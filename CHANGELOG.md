@@ -65,6 +65,24 @@ between releases; cutting a release renames it to the new version and dates it.
   before. Claim writes and validity closes measured within the bench
   host's noise of their cost without the index (587 and 520 a second,
   against 545 and 471).
+- Docs brought back to the code (#503): CLAUDE.md's architecture section
+  points at `docs/architecture.md` instead of restating eight layers; the
+  manual's graph directory tree, lock passage and reaper sentence; the
+  transaction-time design's status; `docs/rules.md`'s sweep wording;
+  `docs/codebase-notes.md`'s query names, now package-prefixed so the
+  test checks them; stale comments in `graph-db.asd`,
+  `transaction-streaming.lisp`, `graph-class.lisp` and the replication
+  tests. The slave double-delivery found on the way is #504.
+
+### Fixed
+
+- `migrate-graph` carries a device's `pull-cursor.dat` and `push-ack.dat`
+  with the other peer sidecars; a migrated device no longer re-pulls the
+  hub's whole feed and re-streams every op it authored (#503).
+
+### Removed
+
+- The unused `txn-log` and `txn-file` graph slots, the
 
 ## [5.1.0] - 2026-11-18
 

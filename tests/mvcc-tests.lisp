@@ -208,7 +208,12 @@ sidecars' keys stay valid and they are carried verbatim."
         (let ((*graph* g))
           (dotimes (i 3) (with-transaction () (make-g-person :name "m")))
           (graph-db::peer-observe-lamport g 40)
-          (graph-db::record-applied-op g op-id 40))
+          (graph-db::record-applied-op g op-id 40)
+          ;; The two Branch B scalars (GH #503): their own files, so a
+          ;; migrated device neither re-pulls the hub's whole feed nor
+          ;; re-streams every op it ever authored.
+          (graph-db::persist-peer-pull-cursor 7 g)
+          (graph-db::persist-peer-push-ack 5 g))
         (close-graph g :snapshot-p nil))
       (let ((g (graph-db::migrate-graph
                 *integration-graph-name* old-dir new-dir
@@ -216,8 +221,8 @@ sidecars' keys stay valid and they are carried verbatim."
                 :snapshot-file (namestring
                                 (merge-pathnames "peer.snapshot" root)))))
         (close-graph g :snapshot-p nil))
-      (dolist (f '("lamport.dat" "applied-ops/struct.dat"
-                   "applied-ops/table.dat"))
+      (dolist (f '("lamport.dat" "pull-cursor.dat" "push-ack.dat"
+                   "applied-ops/struct.dat" "applied-ops/table.dat"))
         (is (probe-file (merge-pathnames f new-dir)) "~A was carried" f))
       (let ((g (open-graph *integration-graph-name* new-dir
                            :peer-role :device :origin-id *migration-origin*
@@ -228,6 +233,10 @@ sidecars' keys stay valid and they are carried verbatim."
                    "the Lamport clock survives the migration")
                (is-true (graph-db::op-applied-p g op-id)
                         "the applied-op index survives the migration")
+               (is (= 7 (graph-db::load-peer-pull-cursor g))
+                   "the pull cursor survives the migration")
+               (is (= 5 (graph-db::load-peer-push-ack g))
+                   "the push ack survives the migration")
                (is (= 3 (length (map-vertices #'identity g :collect-p t
                                               :vertex-type 'g-person)))))
           (close-graph g :snapshot-p nil))))))
