@@ -170,9 +170,9 @@ Transaction time is an audit field: once written it should not change.
   extent)
 ```
 
-(`spacetime/claim-query.lisp:61-71`.) It refuses a second `setf` through the
+(`spacetime/claim-query.lisp:493-505`.) It refuses a second `setf` through the
 decoded accessor on a claim that already carries a stamp, signalling
-`transaction-extent-immutable` (`spacetime/conditions.lisp:95-103`).
+`transaction-extent-immutable` (`spacetime/conditions.lisp:77-86`).
 
 **This is not tamper-proof, and the doc says so plainly rather than
 implying otherwise.** Writing the raw slot,
@@ -370,6 +370,15 @@ transaction-extent-immutable
 No existing export changes meaning.
 
 ## What this unit deliberately does not do
+
+*Status, 2026-11-30 (#503):* three of the four have landed since. Versions
+are retained under MVCC and `:as-of` reads walk them (`%claim-as-of`,
+`spacetime/claim-query.lisp:185`; `docs/time-travel.md`); engine-level
+immutability is the `transaction-extent-transition` constraint on every
+write path, REST included (`spacetime/claim.lisp:506-509`, GH #158); and
+the transaction-time index is `claim-touched-at`, the change feed's cursor
+(`spacetime/claim.lisp:560-563`, GH #392). The list below is what this
+unit shipped without, kept as the record of that decision.
 
 - **No retention of superseded versions**, and so no `:as-of` query. The
   open interval is the seam that lands on later, by closing the end bound
