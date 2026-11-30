@@ -98,9 +98,6 @@ transaction's start epoch (snapshot isolation).  Prototype toggle
 written its own: NIL (the default) keeps every one, as before; an integer
 N >= 1 deletes the complete snap- files beyond the N newest.  CLOSE-GRAPH
 passes it to the snapshot it takes.  GH #441.")
-(alexandria:define-constant +main-table-file+ "main.dat" :test 'equal)
-(alexandria:define-constant +meta-file+ "meta.dat" :test 'equal)
-(alexandria:define-constant +data-file+ "data.dat" :test 'equal)
 
 (defvar *schema-node-metadata* (make-hash-table :test 'equal))
 

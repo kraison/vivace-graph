@@ -18,7 +18,7 @@
 (unless (find-package :ql)
   (load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname))))
 ;; Bind *standard-output*/*error-output* to a real file around quickload: ECL's
-;; first build shells out (osicat C wrappers) via run-program, which needs a
+;; first build shells out (its C compiler) via run-program, which needs a
 ;; stream backed by a real file handle -- under the harness's stdout redirect it
 ;; has none, giving COMPILE-FILE-ERROR.
 (with-open-file (s (merge-pathnames "build.log"

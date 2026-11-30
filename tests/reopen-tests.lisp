@@ -66,9 +66,9 @@
 
 (test schema-class-locks-restored-on-reopen
   "Regression for issue #32: after open-graph, the per-class rw-locks are rebuilt
-(schema-class-locks is not nil), so the class locks work -- new nodes can be
-created post-reopen (make-* goes through with-write-locked-class).  Locks are
-not persisted; restore-schema-locks recreates them from the restored types."
+(schema-class-locks is not nil) and new nodes can be created post-reopen.
+Nothing takes the locks (GH #503), but the table must exist.  Locks are not
+persisted; restore-schema-locks recreates them from the restored types."
   (with-temp-directory (dir)
     (let ((path (namestring dir)) id)
       (let ((g (make-graph *integration-graph-name* path :buffer-pool-size 1000)))

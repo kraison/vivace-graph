@@ -414,8 +414,7 @@ def fig_disk():
            "arrow is a pointer stored in the file; a dashed one is a root",
            "t3")
     f.text(24, 740, "address that names a map. Not drawn: the legacy "
-           "spatial-index.root, read only as a migration signal, and the "
-           "unused main/meta/data.dat constants.", "t3")
+           "spatial-index.root, read only as a migration signal.", "t3")
     return f.svg()
 
 
