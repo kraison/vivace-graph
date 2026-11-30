@@ -29,8 +29,13 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, ~50 files across `tests/` and its
-subdirectories, **5,154 checks** as of 2026-08-31. Run a suite through ASDF:
+**There IS an automated test framework** — FiveAM, 207 files across `tests/`
+and its subdirectories, in thirteen test systems (`graph-db/test`,
+`/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
+`/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
+`/acid-test`, `/stress-test`, `/concurrent-stress-test`, `/perf-test`;
+`tests/README.md`): **22,520 checks** in the nine suites CI runs, as of
+2026-11-28 (run 46143384344; `docs/ci.md`). Run a suite through ASDF:
 
 ```
 (asdf:test-system :graph-db)              ; the main suite
@@ -155,24 +160,67 @@ Scratch locations differ between the two generations of tests:
     `*peer-protocol-version*` bump agreed with its consumers (manual Ch16,
     PR #217).
 
-## Architecture (bottom-up)
+## Architecture
 
-The system is layered. Lower layers know nothing of graph semantics; higher layers build on them.
+The figures are in `docs/architecture.md`: the systems and the core's
+layers in load order, the process and what it talks to, every file of a
+graph directory, the claim model, the threads and locks, and the commit
+path. Each cites the lines it was drawn from, and it is kept true at
+every `/wrap` (the `diagrams` skill). The short version:
 
-1. **Storage primitives** — `mmap.lisp` (CFFI memory-mapped files, with SEGV-retry `:around` methods on `set-byte`/`get-byte`), `posix.lisp` (hand-rolled CFFI bindings for the POSIX calls the embeddable core needs, replacing `osicat` there), `allocator.lisp` (binned heap allocator over an mmap'd region), `buffer-pool.lisp`, `serialize.lisp` (custom binary (de)serialization; type tag bytes are defined in `globals.lisp`), `pcons.lisp`/`pmem.lisp` (persistent cons cells).
-2. **On-disk collections** — `linear-hash.lisp` (linear hashing, the main key→offset table), `skip-list.lisp` + `skip-list-cursors.lisp`, `index-list.lisp`.
-3. **Graph indexes** — `ve-index.lisp` (vertex↔edge adjacency, in/out), `vev-index.lisp` (vertex-edge-vertex), `type-index.lisp` (nodes by type). A graph keeps separate `ve-index-in`, `ve-index-out`, and `vev-index` instances.
-4. **Graph model** — `graph-class.lisp`/`graph.lisp` (the `graph`/`master-graph`/`slave-graph` classes and `make-graph`/`open-graph`/`close-graph`), `schema.lisp` (node-type registry, per-class rw-locks), `node-class.lisp` + `primitive-node.lisp` + `vertex.lisp` + `edge.lisp` (the MOP-based persistent object model), `views.lisp` (map/map-reduce indexes), `gc.lisp`.
-5. **Transactions** — `transactions.lisp` (ACID with read-set/write-set validation and retry; `*maximum-transaction-attempts*` then exclusive lock), `transaction-restore.lisp`, `transaction-log-streaming.lisp`, `transaction-streaming.lisp`. Replication: `backup.lisp`, `replication.lisp`, `txn-log.lisp`.
-6. **Query** — a full embedded Prolog engine: `functor.lisp`, `prologc.lisp` (compiler), `prolog-functors.lisp` (built-in predicates). `select` / `select-flat` / `select-one` / `do-query` are the query entry points. `interface.lisp` + `traverse.lisp` provide the Lisp-method query API (`map-vertices`, `map-edges`, `traverse`, `outgoing-edges`, etc.).
-7. **REST** — `rest.lisp` exposes the graph over HTTP (hunchentoot/ningle/clack); `start-rest` / `stop-rest` / `def-rest-procedure`.
-8. **GUI** — optional `graph-db/gui` subsystem (`gui/`): the web cockpit backend (`start-gui`/`stop-gui`, roster/stats/explorer JSON API + static assets); separate from `rest.lisp`, tested by `graph-db/gui-test` over real HTTP (GH #269).
+- **A dozen systems, one engine.** `graph-db/core` is the embeddable
+  engine: 77 files in one `:serial` chain in `graph-db.asd`. In load
+  order: the storage primitives (`mmap.lisp`, `posix.lisp`,
+  `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
+  every graph of a system directory shares (`system-clock.lisp`,
+  `type-registry.lisp`, `store-registry.lisp`, `type-occupancy.lisp`),
+  the on-disk collections (`linear-hash.lisp`, `allocator.lisp`,
+  `segment.lisp`, `skip-list.lisp`, `mem-skip-list.lisp`,
+  `bplus-tree.lisp`, `spatial-index.lisp`, `index-list.lisp`), the graph
+  indexes (`ve-index.lisp`, `vev-index.lisp`, `type-index.lisp`), the
+  graph model (`graph-class.lisp`/`graph.lisp` with the `graph`,
+  `master-graph`, `slave-graph` and `peer-graph` classes, and
+  `memory-graph` in `memory-graph.lisp`; `schema.lisp`, the MOP node
+  files, `views.lisp`), transactions (`transactions.lisp`: OCC with
+  read-set/write-set validation and retry, `*maximum-transaction-attempts*`
+  then the exclusive lock), on-disk logging, backup and recovery
+  (`transaction-restore.lisp`, `transaction-log-streaming.lisp`,
+  `shadow-store.lisp`, `system-restore.lisp`, `backup.lisp`,
+  `replication.lisp`, `txn-log.lisp`; none of them opens a socket), the
+  Prolog engine (`functor.lisp`, `prologc.lisp`, `prolog-functors.lisp`;
+  `select` / `select-flat` / `select-one` / `do-query`), and the
+  constraint and index files (`unique-constraint.lisp`, `index.lisp`,
+  `count-index.lisp`, `value-constraint.lisp`, `cardinality.lisp`,
+  `domain-range.lisp`, `disjointness.lisp`).
+- **Everything else is an add-on, loaded on request:**
+  `graph-db/replication` (the socket transport, `transaction-streaming.lisp`
+  and `peer-streaming.lisp`, with `peer-merge.lisp`), `/query` (the guarded
+  DSL and the compiled-query cache), `/spacetime` (claims), `/rules`
+  (forward rules over claims), `/algorithms`, `/geos`, `/gui`
+  (`start-gui`/`stop-gui`, GH #269), and `graph-db` itself: the core plus
+  replication, query and `rest.lisp` (`start-rest` / `stop-rest` /
+  `def-rest-procedure`). The add-ons write into the `graph-db` package and
+  plug into the core through its commit validators and after-commit hooks.
+- **The Lisp traversal API lives with the node files:** `map-vertices` in
+  `vertex.lisp`, `map-edges` and `outgoing-edges` in `edge.lisp`, the
+  walker in `traverse.lisp`. `interface.lisp` is the write API (`save`,
+  `mark-deleted`, `copy`).
+- **`mmap.lisp`'s SEGV-retry `:around` methods** are on `set-byte` and
+  `set-bytes`; `get-byte` is plain.
 
 ### On-disk layout
 
-Each graph is a directory. `make-graph`/`open-graph` create/expect: `heap.dat`, `indexes.dat`, `vertex/` and `edge/` (linear-hash tables), `ve-index-in/`, `ve-index-out/`, `vev-index/`, `vertex-index.dat`, `edge-index.dat`, `schema.dat`, and a `.dirty` marker file.
+Each graph is a directory; the table under "On disk" in
+`docs/architecture.md` lists every file, who writes it and what points
+where. In short: the two allocator regions `heap.dat` and `indexes.dat`;
+the linear-hash directories `vertex/`, `edge/`, `ve-index-in/`,
+`ve-index-out/` and `vev-index/`; the type-index files `vertex-index.dat`
+and `edge-index.dat`; `schema.dat`, `views.dat` and the index sidecars;
+`tx/`, `txn-log/` and `transaction-id.dat`; the peer sidecars for a peer
+role; and the `.dirty` marker. The registries live outside it, in
+`*system-directory*`.
 
-**The `.dirty` file is the crash sentinel.** It is written on open and deleted on clean `close-graph`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals an error — recovery (`recover-transactions`, and possibly `snapshot`/`replay`/`restore`) is required. Always `close-graph` to release mmaps and remove `.dirty`.
+**The `.dirty` file is the crash sentinel.** It is written on open and deleted on clean `close-graph`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals an error — recovery (`recover-transactions`, and possibly `snapshot`/`replay`) is required. Always `close-graph` to release mmaps and remove `.dirty`.
 
 ### Defining and using a graph (public API shape)
 
@@ -184,5 +232,5 @@ Each graph is a directory. `make-graph`/`open-graph` create/expect: `heap.dat`, 
 ## Conventions / gotchas
 
 - The compatibility note in `README.md` (2016-12-12) records a breaking change to the UUID/hash scheme: graphs created before commit `58f87d6` are incompatible and must be re-loaded via snapshot + `replay`.
-- Concurrency uses bordeaux-threads plus a custom `rw-lock.lisp` (SBCL/LispWorks/ECL; CCL wraps its native `make-read-write-lock` in a reader gate in `utilities.lisp`, #118); per-class and per-view rw-locks are managed via `with-write-locked-class` / `with-read-locked-class` / `with-*-locked-view-group`.
+- Concurrency uses bordeaux-threads plus a custom `rw-lock.lisp` (SBCL/LispWorks/ECL; CCL wraps its native `make-read-write-lock` in a reader gate in `utilities.lisp`, #118); per-view rw-locks are taken via `with-*-locked-view-group`. The per-class locks `schema.lisp` creates have macros (`with-write-locked-class` / `with-read-locked-class`) but no caller, and the transaction manager's lock is a recursive mutex, not an rw-lock (`transactions.lisp`; #503).
 - Logging is log4cl (`log:info`, `log:error`, …); `examples/example.lisp` shows configuring it to `graph.log` under its scratch root (`/var/tmp/` by default).

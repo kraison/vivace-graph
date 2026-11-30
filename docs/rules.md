@@ -695,7 +695,7 @@ claims `rule/<name>` already holds:
   cannot move -- the dedupe key carries it for a temporal family -- and
   a refreshed extent that overlaps a sibling run is refused at commit
   like any other;
-- an identity no longer derived is **swept** (`mark-deleted`);
+- an identity no longer derived is **swept**: retracted with `retract-claim`, never deleted (below);
 - an identity not held before is **derived** (constructed).
 
 The order matters and is not a preference. `mark-deleted` releases a
@@ -887,7 +887,7 @@ key>)`, producer `rule/<name>`, the rule's `rule-version`, standing
 `:inferred`. Identity keys, not node ids, so provenance survives a
 premise's retraction and regeneration. The records reconcile exactly as
 the claims do: a pair still asked for is kept and re-versioned, one no
-longer asked for is deleted. **One record per pair**: the records
+longer asked for is retracted (`retract-claim`, `rules/run.lisp`). **One record per pair**: the records
 `rule/<name>` holds are the rule's alone, so a second record naming a
 pair already kept, or a record under that producer whose relation is
 not `derived-from`, is swept with them.

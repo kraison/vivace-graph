@@ -168,9 +168,10 @@
 ;;; communication at any time. Each communication loop only continues
 ;;; as long as STOP-REPLICATION-P is false.
 ;;;
-;;; The master accept loop, the master transaction streaming loop, and
-;;; the slave receiving loop all run in their own threads. The slave
-;;; thread runs in its own separate process.
+;;; The master accept loop, each slave session's streaming loop and the
+;;; slave's receiving loop each run in a thread of their own; the last
+;;; is a thread of the slave image (<name>-repl-slave-thread), not a
+;;; separate process.
 
 (defgeneric handshake-plist (graph)
   (:documentation "Return the plist of handshake info for GRAPH.")

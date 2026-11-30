@@ -99,7 +99,7 @@ optional or per variant: the peer sidecars exist only for a peer role,
 the memory-graph backend keeps none of the mapped files and writes a
 `graph.img` instead, and shadow generations live beside the directory,
 not in it. Not drawn: the legacy `spatial-index.root`, read only as a
-migration signal, and the unused `main`/`meta`/`data.dat` constants.
+migration signal.
 
 | file | holds | written by |
 |---|---|---|

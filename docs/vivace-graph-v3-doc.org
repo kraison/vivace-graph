@@ -371,20 +371,39 @@ The root of a VivaceGraph database is a directory you specify. Inside this direc
 
 #+BEGIN_EXAMPLE
 /var/tmp/my-app/
-├── .dirty
-├── config.dat
-├── heap.dat
-├── indexes.dat
-├── schema.dat
-├── edge/
+├── .dirty                  the open marker; close-graph removes it
+├── heap.dat                node data, archived versions, adjacency cells
+├── indexes.dat             every ordered map: views, unique, secondary,
+│                           count and spatial indexes
+├── schema.dat              the cl-store'd schema
+├── views.dat               per view: code, root, backend
+├── spatial-indexes.dat     per spatial index: owner, slot, root, precision
+├── unique-indexes.dat      root addresses, written at close-graph
+├── secondary-indexes.dat
+├── count-indexes.dat
+├── vertex-index.dat        index-list heads by type id
+├── edge-index.dat
+├── transaction-id.dat      the highest committed id
+├── vertex/                 linear hash: id to node head
+│   ├── struct.dat
 │   ├── config.dat
 │   ├── table.dat
 │   └── overflow.dat
-└── vertex/
-    ├── config.dat
-    ├── table.dat
-    └── overflow.dat
+├── edge/                   the same four files
+├── ve-index-in/            linear hash: adjacency heads
+├── ve-index-out/
+├── vev-index/
+├── tx/                     prep-*.txn-tmp, <id>.txn, replication-*.log
+└── txn-log/                snap-<time>-<uuid>, under in-progress/ until complete
 #+END_EXAMPLE
+
+A ~:vector-index~ slot adds a ~vseg-<owner>-<slot>.dat~ segment; a peer
+role adds its sidecars (~lamport.dat~, ~pull-cursor.dat~, ~push-ack.dat~,
+~field-stamps.dat~, ~node-origins.dat~, ~conflicts.dat~, ~rejections.dat~
+and the ~applied-ops/~ table); ~policy.dat~ appears only with
+~:recovery-policy~. The registries every graph of a system shares live
+outside the graph directory, in ~*system-directory*~ (Chapter 17).
+=docs/architecture.md= draws the same directory with what points where.
 
 This chapter will explain the roles of these key files.
 
@@ -862,12 +881,12 @@ A read-write lock enforces a simple but powerful rule:
 - Any number of "readers" can hold the lock simultaneously.
 - Only one "writer" can hold the lock exclusively. If a writer holds the lock, no readers can enter.
 
-VivaceGraph uses these locks to protect critical, shared data structures:
-- *The Transaction Manager:* A lock ensures that assigning new transaction IDs is a serialized, thread-safe process.
-- *Hash Table Buckets:* The buckets of the on-disk linear hash tables are locked during writes to prevent data corruption.
-- *View Groups:* When a view is being updated, its parent group is locked to prevent other threads from reading inconsistent index data.
+VivaceGraph uses locks to protect critical, shared data structures:
+- *The Transaction Manager:* a recursive mutex (the manager's ~lock~ slot in ~transactions.lisp~), not a read-write lock, serializes transaction-id assignment and the commit itself; commit is the only critical section, so nothing reads under it.
+- *Hash Table Buckets:* each on-disk linear hash table keeps a vector of per-bucket mutexes for writes, and read-write locks on its count, split and overflow state (~linear-hash.lisp~).
+- *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index.
 
-The public API for these locks are the ~with-read-lock~ and ~with-write-lock~ macros. As an application developer, you will rarely, if ever, need to use these locks directly. The transaction system and the view manager handle the necessary locking for you. However, their existence is key to understanding how VivaceGraph guarantees thread safety at the lowest levels of the storage engine.
+The per-class read-write locks that ~schema.lisp~ creates for each node type have macros (~with-write-locked-class~ / ~with-read-locked-class~) but no caller; nothing takes them (GH #503). The public API for the locks themselves is the ~with-read-lock~ and ~with-write-lock~ macros. As an application developer, you will rarely, if ever, need them directly: the transaction system and the view manager handle the necessary locking for you. Their existence is key to understanding how VivaceGraph guarantees thread safety at the lowest levels of the storage engine; =docs/architecture.md= draws every thread and lock of a running process.
 
 
 * Part III: Querying and Indexing
@@ -3348,7 +3367,7 @@ destination's registry.
 
 ** Chapter 12: MVCC — Immutable Versioned Nodes
 
-VivaceGraph took early design inspiration from CouchDB, including its idea of keeping previous revisions of a document around rather than overwriting them in place. The MVCC release makes good on that idea: every update or delete now writes a *new* version of a node and *retains* the old one, chained together, until a background reaper decides it is safe to reclaim. This chapter explains how that works and the knobs you have for controlling it.
+VivaceGraph took early design inspiration from CouchDB, including its idea of keeping previous revisions of a document around rather than overwriting them in place. The MVCC release makes good on that idea: every update or delete now writes a *new* version of a node and *retains* the old one, chained together, until the reaper, which runs inside each later commit (there is no reaper thread; see "The reaper: lazy and epoch-gated" below), decides it is safe to reclaim. This chapter explains how that works and the knobs you have for controlling it.
 
 The benefits are threefold:
 

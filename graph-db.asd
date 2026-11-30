@@ -8,8 +8,8 @@
 ;; replication transport, so it drops :hunchentoot :ningle :clack :usocket.
 ;; This is the target for the offline Android field app (cross-compiled under
 ;; ECL); the app calls in-process, not over HTTP.  The full :graph-db system
-;; below is core + the two network leaves and stays behaviour-identical for
-;; existing consumers.
+;; below is core + graph-db/replication + graph-db/query + rest.lisp, and
+;; stays behaviour-identical for existing consumers.
 (defsystem graph-db/core
   :name "VivaceGraph (embeddable core)"
   :maintainer "Kevin Raison"
