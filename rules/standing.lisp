@@ -31,6 +31,8 @@
     ("regex-match/2" . :test) ("fail/0" . :test)
     ("instant</2" . :test) ("instant<=/2" . :test) ("instant>/2" . :test)
     ("instant>=/2" . :test) ("instant=/2" . :test) ("instant-offset/3" . :test)
+    ;; Cartesian tests over points a premise bound (#506)
+    ("point-distance/3" . :test) ("point-within/3" . :test)
     ;; negation as failure: over a premise form or a test
     ("not/1" . :not)
     ;; a row per true branch, unless once or not collapses them

@@ -3132,3 +3132,70 @@ current-only IF form."
     (is (null (graph-db.rules:standing-query-problems *nb-clean-body* g)))
     (is (null (graph-db.rules:standing-query-problems *nb-clean-now-body*
                                                       g)))))
+
+;;; A geometric test in a forward body (GH #506): a membership follows
+;;; the centre it was derived from.
+
+(defparameter *pw-member-head*
+  "(claim ?c rt-claim \"item\" ?i \"in\" \"region\" ?g)")
+(defparameter *pw-member-body*
+  "(claim ?r rt-claim \"item\" ?i \"reads\" \"point\" ?x)
+   (claim ?p rt-claim \"region\" ?g \"centre\" \"point\" ?q)
+   (claim-current ?p)
+   (point-within ?x ?q 30)")
+
+(defun pw-claim (g subject-ns subject relation point)
+  "One binary rt-claim whose object is POINT, in its own transaction."
+  (with-transaction ((graph-db::transaction-manager g))
+    (make-rt-claim-binary :graph g :subject-namespace subject-ns
+                          :subject-key subject :relation relation
+                          :object-namespace :point :object-key point
+                          :producer "scan-z" :standing :observed)))
+
+(defun pw-members (g)
+  "The items the member rule currently holds in a region, sorted."
+  (sort (mapcar #'claim-subject-key (derived g 'rt-claim "member"))
+        #'string<))
+
+(defun pw-seed (g centre)
+  "Three readings and a region centred on CENTRE.  Returns the centre."
+  (pw-claim g :item "i1" "reads" "80,50")
+  (pw-claim g :item "i2" "reads" "20,50")
+  (pw-claim g :item "i3" "reads" "90,50")
+  (pw-claim g :region "g1" "centre" centre))
+
+(test a-rule-reading-point-within-follows-its-centre
+  "The centre retracted and another written is a delta on a premise:
+the memberships that no longer hold are withdrawn and those that now
+hold are derived, and RUN-RULES finds nothing left to do."
+  (with-rules-graph (g)
+    (write-rule g :name "member" :version "1" :family "rt-claim"
+                  :head *pw-member-head* :body *pw-member-body*)
+    (graph-db.rules:enable-forward-rules g)
+    (let ((centre (pw-seed g "50,50")))
+      (is (equal '("i1" "i2") (pw-members g)))
+      (retract-claim centre)
+      (is (null (pw-members g)))
+      (pw-claim g :region "g1" "centre" "60,50")
+      (is (equal '("i1" "i3") (pw-members g)))
+      (is-true (run-rules-is-quiet g)))))
+
+(test run-rules-reads-point-within-as-the-forward-step-does
+  "The same store with no forward mode: one RUN-RULES gives the same
+memberships."
+  (with-rules-graph (g)
+    (write-rule g :name "member" :version "1" :family "rt-claim"
+                  :head *pw-member-head* :body *pw-member-body*)
+    (let ((centre (pw-seed g "50,50")))
+      (retract-claim centre)
+      (pw-claim g :region "g1" "centre" "60,50")
+      (graph-db.rules:run-rules g)
+      (is (equal '("i1" "i3") (pw-members g))))))
+
+(test a-standing-query-may-read-point-within
+  (with-rules-graph (g)
+    (is (null (graph-db.rules:standing-query-problems *pw-member-body* g)))
+    (is (null (graph-db.rules:standing-query-problems
+               "(claim ?r rt-claim \"item\" ?i \"reads\" \"point\" ?x)
+                (point-distance ?x \"50,50\" ?d) (< ?d 30)"
+               g)))))

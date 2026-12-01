@@ -72,6 +72,7 @@ pathname and its `graph-db.rules` package are unchanged.
 (instant< ?a ?b) (instant> ?a ?b) (instant<= ?a ?b) (instant>= ?a ?b)
 (instant= ?a ?b)
 (instant-offset ?x duration ?y)   (now ?t)      ; rule bodies only
+(point-distance ?a ?b ?d)         (point-within ?a ?b ?r)   ; core
 ```
 
 | functor | answers |
@@ -95,6 +96,40 @@ pathname and its `graph-db.rules` package are unchanged.
 | `instant</2` and friends | order two instants by value (GH #388) |
 | `instant-offset/3` | `?y` is `?x` plus an ISO-8601 duration of weeks, days, hours, minutes and seconds (`P1W`, `P2DT3H`, `PT90S`); months and years are refused (#456) |
 | `now/1` | the evaluation instant, one per `run-rules` call and per forward step; a rule body's functor only, refused in free text (#456) |
+| `point-distance/3`, `point-within/3` | the Euclidean distance between two points, and whether it is at most a radius; the core's, pure tests over bound values; "Points" below (#506) |
+
+**Points (#506).** A rule can classify by position. A point is a list
+of reals, or a string of decimal numbers separated by commas -- `"73,33"`,
+`"0.73,0.33"` -- since a claim's keys are strings and a premise binds
+nothing else. A number is the digits 0 to 9 with an optional sign and
+decimal point; a digit of another script is refused. `(point-distance ?a ?b ?d)` unifies `?d` with the Euclidean
+distance, exact when it is rational (`"3,4"` from `"0,0"` is `5`) and a
+double-float otherwise; compare it with `<`, since `5` does not unify
+with `5.0d0`. `(point-within ?a ?b ?r)` succeeds when the distance is at
+most `?r`, a real or a decimal string. It compares squares, so with
+integers or decimal strings the test is exact and a point on the
+boundary is inside on every implementation.
+
+```lisp
+("member"
+ (claim ?c membership "item" ?i "in" "region" ?g)
+ (claim ?r reading "item" ?i "reads" "point" ?x)
+ (claim ?p region "region" ?g "centre" "point" ?q)
+ (claim-current ?p)
+ (point-within ?x ?q 30))
+```
+
+Both read no store, so they are class `:test`: a forward body and a
+standing query may say them, and a centre retracted and written again
+is a delta on a premise -- the memberships that no longer hold are
+withdrawn and those that now hold are derived
+(`a-rule-reading-point-within-follows-its-centre`). An unbound argument
+fails. A malformed point or radius, a negative radius, two points of
+different dimension, or a point of more than 16 coordinates signals
+`query-precondition-error`, as a malformed instant does: a silent
+failure would read as "not within". A string is parsed without the
+reader. These are Cartesian; the geodesic `geo-distance/5` and
+`geo-near/5` take latitude and longitude.
 
 `family` is the **parent** class name a `def-claim-classes` registered,
 never an arity subclass. The registry is `eq`-keyed on the symbol as
@@ -1642,7 +1677,8 @@ full re-evaluation of `text` would add and lose, else a list of
 reasons, each naming its goal. Admitted: top-level `claim/7` and
 `claim-absent/7` with a variable `?c` and a literal relation, or a
 family-wide read (#469); `not` over those, with a literal relation;
-tests over bound values (`=`, `<`, `instant<`, `instant-offset`, ...),
+tests over bound values (`=`, `<`, `instant<`, `instant-offset`,
+`point-within`, ...),
 `once`, `if` and `forall` over tests, and `or` under `once` or `not`;
 `claim-current`; a premise's slot read as a filter with a literal,
 `(claim-standing ?p "observed")`, or a slot no update changes

@@ -707,6 +707,9 @@
            #:geo-distance/5
            #:geo-near/5
            #:geo-within/3
+           ;; Cartesian tests over bound values (#506)
+           #:point-distance/3
+           #:point-within/3
            ;; graph algorithms (optional graph-db/algorithms add-on)
            ;; -- shared
            #:with-algorithm-snapshot

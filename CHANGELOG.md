@@ -45,6 +45,19 @@ between releases; cutting a release renames it to the new version and dates it.
   `:extent-policy :none`, and in a recursive stratum. Needs
   cl-temporal-extent 0.4.0 (`extent-union`).
 
+- **`point-distance/3` and `point-within/3`** (#506): Cartesian tests
+  over bound values. A point is a list of reals or a string of decimal
+  numbers separated by commas, so a claim key can carry one.
+  `point-distance` unifies the Euclidean distance, exact when it is
+  rational; `point-within` succeeds when it is at most a radius,
+  comparing squares, so integers and decimal strings compare exactly
+  and a point on the boundary is inside. They read no store and are
+  class `:test` in `*standing-query-functor-classes*`, so a forward
+  rule can derive a membership from a reading and a centre, and
+  retracting the centre and writing another withdraws and derives the
+  memberships. An unbound argument fails; a malformed one signals
+  `query-precondition-error`.
+
 - `docs/architecture.md`: six hand-placed SVG architecture figures drawn from the code (the layers, the process and what it talks to, the graph directory on disk, the claim model, the threads and locks, the commit path), each with the source lines it rests on; `docs/architecture/figures.py` regenerates them (#502).
 
 - **The `claim-validity` index** (#499): every claim family now declares
