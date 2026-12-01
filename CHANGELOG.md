@@ -13,6 +13,22 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **A rule can state the validity of its conclusion** (#509). A third
+  extent policy for rules, `:stated`, beside the default `:premises`
+  and `:none`. The `rule` record gains `valid-from` and `valid-to`,
+  two slots each naming a body variable as text (`"?start"`), and a
+  solution's validity interval runs from `valid-from`'s value to
+  `valid-to`'s, with premises and thresholds contributing nothing to
+  it. It is for a rule over a relation's earlier value, whose premises
+  never hold at once, so intersecting them would derive nothing even
+  though the rule is true of the history. A bad pairing --
+  `:stated` without a `valid-from`, the two slots naming the same
+  body variable, either slot under another policy -- is refused at
+  commit; a `valid-from` that is not an instant, or a `valid-to`
+  before it, is a `rule-run-refusal` naming the rule at run time.
+  Two stated periods of one base tuple that overlap are still
+  refused until the union across derivations lands.
+
 - `docs/architecture.md`: six hand-placed SVG architecture figures drawn from the code (the layers, the process and what it talks to, the graph directory on disk, the claim model, the threads and locks, the commit path), each with the source lines it rests on; `docs/architecture/figures.py` regenerates them (#502).
 
 - **The `claim-validity` index** (#499): every claim family now declares
