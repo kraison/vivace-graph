@@ -286,3 +286,142 @@
       (dolist (stated-claim stated-claims)
         (is (equal "h1" (claim-subject-key stated-claim)))
         (is-true (claim-extent stated-claim))))))
+
+(test stated-forward-step-agrees
+  (with-rules-graph (stated-g)
+    (stated-rule stated-g)
+    (graph-db.rules:enable-forward-rules stated-g)
+    (stated-seed stated-g)
+    (stated-check-periods stated-g)
+    (is-true (run-rules-is-quiet stated-g))
+    (with-transaction ((graph-db::transaction-manager stated-g))
+      (let ((stated-old
+              (copy (find "h2"
+                          (claims-by-relation stated-g 'rtt-claim "digest")
+                          :key #'claim-subject-key :test #'equal))))
+        (setf (claim-extent stated-old)
+              (interval (ts 2026 2 1) (ts 2026 5 31)))
+        (save stated-old))
+      (stated-digest stated-g "h2" "d2" (ts 2026 6 1)))
+    (let* ((stated-all (derived stated-g 'rtt-claim "changed"))
+           (stated-new (find "h2" stated-all
+                             :key #'claim-subject-key :test #'equal)))
+      (is (= 3 (length stated-all)))
+      (is-true stated-new)
+      (when stated-new
+        (is (local-time:timestamp=
+             (ts 2026 6 1)
+             (temporal-extent:bound-latest
+              (temporal-extent:extent-start (claim-extent stated-new)))))
+        (is (local-time:timestamp=
+             (ts 2026 6 2)
+             (temporal-extent:bound-latest
+              (temporal-extent:extent-end (claim-extent stated-new)))))))
+    (is-true (run-rules-is-quiet stated-g))))
+
+(test stated-rule-survives-a-reopen
+  (let ((graph-db::*cache-enabled* nil))
+    (with-rules-graph-dir (stated-g stated-dir)
+      (stated-seed stated-g)
+      (is (= 2 (graph-db.rules:rule-report-derived
+                (graph-db.rules:run-rule
+                 stated-g (stated-rule stated-g)))))
+      (close-graph stated-g)
+      (setf stated-g (open-graph *graph-name* (namestring stated-dir)))
+      (let* ((graph-db:*graph* stated-g)
+             (stated-report (graph-db.rules:run-rule stated-g "changed")))
+        (is (= 0 (graph-db.rules:rule-report-derived stated-report)))
+        (is (= 2 (graph-db.rules:rule-report-kept stated-report)))
+        (is (= 0 (graph-db.rules:rule-report-swept stated-report)))
+        (stated-check-periods stated-g)))))
+
+(test stated-older-rule-records-run-unchanged
+  "A slot added to a stored type reads NIL on a record that predates it;
+writing neither slot fabricates that state."
+  (let ((graph-db::*cache-enabled* nil))
+    (with-rules-graph-dir (stated-g stated-dir)
+      (stated-seed stated-g)
+      (write-rule stated-g :name "seen" :version "1" :family "rtt-claim"
+                  :extent-policy :premises
+                  :head "(claim ?c rtt-claim \"host\" ?h \"seen\" nil nil)"
+                  :body
+                  "(claim ?new rtt-claim \"host\" ?h \"digest\" ?ons ?d2)
+                   (claim-current ?new)")
+      (is (= 4 (graph-db.rules:rule-report-derived
+                (graph-db.rules:run-rule stated-g "seen"))))
+      (close-graph stated-g)
+      (setf stated-g (open-graph *graph-name* (namestring stated-dir)))
+      (let* ((graph-db:*graph* stated-g)
+             (stated-record
+               (first (graph-db:index-lookup
+                       stated-g 'graph-db.rules:rule
+                       '(graph-db.rules::name) "seen")))
+             (stated-report (graph-db.rules:run-rule stated-g "seen")))
+        (is (null (graph-db.rules:rule-valid-from stated-record)))
+        (is (null (graph-db.rules:rule-valid-to stated-record)))
+        (is (= 0 (graph-db.rules:rule-report-derived stated-report)))
+        (is (= 4 (graph-db.rules:rule-report-kept stated-report)))
+        (is (= 0 (graph-db.rules:rule-report-swept stated-report)))
+        (is (= 4 (length (derived stated-g 'rtt-claim "seen"))))))))
+
+(defun stated-same-bounds-p (stated-a stated-b)
+  "True when two extents start and end at the same instants.  Not
+EQUAL on their sexps: a timestamp is EQUAL only to itself."
+  (flet ((same (x y)
+           (if (temporal-extent:bound-unknown-p x)
+               (temporal-extent:bound-unknown-p y)
+               (and (not (temporal-extent:bound-unknown-p y))
+                    (local-time:timestamp=
+                     (temporal-extent:bound-latest x)
+                     (temporal-extent:bound-latest y))))))
+    (and (same (temporal-extent:extent-start stated-a)
+               (temporal-extent:extent-start stated-b))
+         (same (temporal-extent:extent-end stated-a)
+               (temporal-extent:extent-end stated-b)))))
+
+(test stated-policy-switch-keeps-by-start
+  (with-rules-graph (stated-g)
+    (stated-seed stated-g)
+    (let ((stated-record
+            (write-rule
+             stated-g :name "seen" :version "1" :family "rtt-claim"
+             :extent-policy :premises
+             :head "(claim ?c rtt-claim \"host\" ?h \"seen\" nil nil)"
+             :body
+             "(claim ?new rtt-claim \"host\" ?h \"digest\" ?ons ?d2)
+              (claim-current ?new) (claim-valid-from ?new ?start)
+              (instant-offset ?start \"PT24H\" ?until)")))
+      (is (= 4 (graph-db.rules:rule-report-derived
+                (graph-db.rules:run-rule stated-g stated-record))))
+      (is (= 4 (length (derived stated-g 'rtt-claim "seen")))))
+    (dolist (stated-claim (derived stated-g 'rtt-claim "seen"))
+      (let ((stated-premises
+              (graph-db.rules:premises-of stated-g stated-claim)))
+        (is (= 1 (length stated-premises)))
+        (is-true (stated-same-bounds-p
+                  (claim-extent stated-claim)
+                  (claim-extent (first stated-premises))))))
+    (with-transaction ((graph-db::transaction-manager stated-g))
+      (let ((stated-copy
+              (copy (first (graph-db:index-lookup
+                            stated-g 'graph-db.rules:rule
+                            '(graph-db.rules::name) "seen")))))
+        (setf (graph-db.rules:rule-extent-policy stated-copy) :stated
+              (graph-db.rules:rule-valid-from stated-copy) "?start"
+              (graph-db.rules:rule-valid-to stated-copy) "?until"
+              (graph-db.rules:rule-version stated-copy) "2")
+        (save stated-copy)))
+    (let ((stated-report (graph-db.rules:run-rule stated-g "seen")))
+      (is (= 0 (graph-db.rules:rule-report-derived stated-report)))
+      (is (= 4 (graph-db.rules:rule-report-kept stated-report)))
+      (is (= 0 (graph-db.rules:rule-report-swept stated-report))))
+    (is (= 4 (length (derived stated-g 'rtt-claim "seen"))))
+    (dolist (stated-claim (derived stated-g 'rtt-claim "seen"))
+      (is (equal "2" (claim-rule-version stated-claim)))
+      (let ((stated-extent (claim-extent stated-claim)))
+        (is (local-time:timestamp=
+             (local-time:timestamp+
+              (temporal-extent:bound-latest
+               (temporal-extent:extent-start stated-extent)) 24 :hour)
+             (temporal-extent:bound-latest
+              (temporal-extent:extent-end stated-extent))))))))
