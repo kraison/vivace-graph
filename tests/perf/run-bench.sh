@@ -41,6 +41,9 @@ case "$1" in
   bench-union-forward-step)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-union-forward-step :scale :small)" ;;
+  bench-sequenced-full-pass | bench-sequenced-forward-step)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::$1 :scale :small)" ;;
   *)
     echo "unknown FUNCTION: $1" >&2
     exit 2 ;;
