@@ -321,18 +321,22 @@ its parts the same way, so every path spells the identical symbol
 (defun make-= (x y) `(= ,x ,y))
 
 (defun compile-call (predicate arity args cont)
-  "Compile a call to a prolog predicate."
-  (let ((functor (make-functor-symbol predicate arity)))
+  "Compile a call to a prolog predicate.  CONT, the code for the rest
+of the body, is written once: twice, and every goal doubles the form
+(GH #505)."
+  (let* ((functor (make-functor-symbol predicate arity))
+         (k (if (atom cont) cont (gensym "K"))))
     `(let ((func (or (get-functor-fn ',functor)
                      (gethash ',functor *prolog-global-functors*))))
        (%tick)                          ; account one inference / enforce bounds
        (if (functionp func)
            ;; The ports (GH #124): one special read where the old
            ;; *PROLOG-TRACE* check sat; the untraced call is as before.
-           (let ((hook *prolog-port-hook*))
+           (let ((hook *prolog-port-hook*)
+                 ,@(unless (atom cont) `((,k ,cont))))
              (if hook
-                 (%ported-call hook ',functor func (list ,@args) ,cont)
-                 (funcall func ,@args ,cont)))
+                 (%ported-call hook ',functor func (list ,@args) ,k)
+                 (funcall func ,@args ,k)))
            ;; Unknown predicate: stay noisy (a mistyped goal surfaces) but carry
            ;; an existence_error ball so catch/3 can recover from it.
            (error 'prolog-error

@@ -84,6 +84,14 @@ between releases; cutting a release renames it to the new version and dates it.
   not: the constructor signals `unique-constraint-violation`, and
   `reopen-claim` is the way back. Both now say so, and a test pins the
   refusal (#481).
+- **A query's first native compile is linear in its goals** (#505).
+  `compile-call` wrote the continuation, the code for the rest of the
+  body, into each call twice, so the form the Lisp compiler read doubled
+  with every goal: the drain that first compiled a forward rule of six
+  goals took about 11 s and consed 1.6 GB, and one of eight exhausted a
+  4 GB heap. It is now bound once: 0.4 s and 41 MB for six goals, 49 MB
+  for eight (`tests/perf/run-bench.sh bench-rule-first-compile`, odm).
+  An `if` with an else arm still doubles what follows it (#507).
 
 ### Removed
 

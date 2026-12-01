@@ -522,7 +522,7 @@ of that drain."
 status ~S" goals (length flagged) compiles status))
           (values seconds consed))))))
 
-(defun bench-rule-first-compile (&key (goals '(2 4 6)))
+(defun bench-rule-first-compile (&key (goals '(2 4 6 8)))
   "GH #505: RULE-FIRST-COMPILE-<N> is the seconds and megabytes consed
 by the drain that first compiles a forward rule of N goals.  Before the
 fix both doubled with each goal and 8 goals exhausted a 4 GB heap."

@@ -479,3 +479,23 @@ under the binding, not written inline."
         (is (equal '(42) (eval '(select-flat (?x) (rw-marker ?x)))))))
     ;; Without it the marker is an unknown functor.
     (signals error (eval '(select-flat (?x) (rw-marker ?x))))))
+
+;;; A goal's continuation is generated once (GH #505)
+
+(defun tree-conses (x)
+  "The conses of X read as a tree: a shared subtree counts once per
+path to it, as a compiler walking the form meets it."
+  (if (consp x)
+      (+ 1 (tree-conses (car x)) (tree-conses (cdr x)))
+      0))
+
+(test a-goal-chain-expands-linearly
+  "GH #505: the code COMPILE-CALL generates holds the rest of the body
+once, so a chain of calls grows by the same amount per goal.  Held
+twice, each goal doubles what the Lisp compiler reads."
+  (flet ((size (n)
+           (tree-conses
+            (graph-db::compile-body (loop repeat n collect '(== ?x ?y))
+                                    'cont '()))))
+    (is (= (- (size 12) (size 8)) (- (size 8) (size 4))))
+    (is (< (size 12) (* 4 (size 4))))))
