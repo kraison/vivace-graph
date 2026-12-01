@@ -40,9 +40,8 @@ is a single meaning that all three cases follow.
 
 ## 1. Decided: the meaning
 
-> A derived claim of a temporal family holds at every instant, up to
-> the evaluation instant, at which its rule concludes it from the
-> claims believed now.
+> A derived claim of a temporal family holds at every instant at
+> which its rule concludes it from the claims believed now.
 
 Stored, that is one claim per **run**: a maximal period over which the
 rule concludes one base tuple (producer, subject, relation, object).
@@ -60,9 +59,12 @@ What follows from it:
 - **Retraction means support was withdrawn.** A derived claim is
   retracted when there is no longer any instant at which the rule
   concludes it: a premise was retracted, the rule was retired.
-- **Nothing is derived for the future.** A run is not written before
-  it starts. An end that is already known, a loss threshold's flip
-  instant, is written as the end.
+- **The clock concludes nothing ahead of time.** A gain threshold
+  derives nothing before its flip instant, as today; a loss
+  threshold's flip instant, being already known, is written as the
+  end. A premise whose own validity lies in the future passes through
+  as it does today: the run is written with the start its premises
+  give it.
 - **A rule that reads the past is outside this meaning,** because its
   premises are not a state of the world at one instant. It says so,
   and states its conclusion's period itself.
@@ -81,10 +83,13 @@ behave exactly as they do today.
 - G3. The history of a conclusion's periods is read from current
   claims: `claim-current` and a validity test answer "what held at T,
   as believed now".
-- G4. `run-rules` and the forward step agree, as the forward-rules
-  design requires of every change to either.
-- G5. A full pass costs what the present costs, not what the history
-  costs (§10: one relation in the measured store is 98% history).
+- G4. `run-rules` and the forward step agree, in the forward-rules
+  design's sense: neither undoes what the other wrote, and
+  `run-rules` after a step changes nothing. They do not see the same
+  changes (§4.1).
+- G5. A full pass does not read a relation's closed history to find
+  what holds now (§10: one relation in the measured store is 98%
+  history). §4.2 says how far the indexes of today carry that.
 
 **Non-goals**
 
@@ -165,12 +170,63 @@ Three things decide **which tuples** are reconciled:
   That set is compared with the producer's current claims whose
   extent contains the evaluation instant. A tuple in one and not the
   other gets a tuple reconcile. A tuple in both is left alone, apart
-  from the rule-version refresh a kept claim gets today.
+  from the rule-version refresh a kept claim gets today. Both reads
+  are a **selection**: they run under a snapshot before any write
+  transaction opens, and nothing is written from them (§4.2).
 - **The history pass** (§8.3). Every tuple the body derives over all
   time, and every tuple the producer holds a current claim for.
 
 So closed runs are written by the tuple reconcile and are never
-touched by a full pass. A full pass costs the present.
+touched by a full pass.
+
+### 4.1 What a full pass does not see
+
+A change confined to the past, a premise back-dated into a period
+already over, or a closed premise retracted, leaves every tuple's
+"holds now" as it was. A full pass therefore does not notice it. The
+forward step does, because the change is a delta, and so does a
+history pass.
+
+So **history is exact under forward mode, and after a history pass.**
+A store that only calls `run-rules`, and a premise in another store
+of a `:scope` (the forward step reads one store's commits), keep the
+present exact and repair the past only when asked. §13 lists this as
+the call most worth Kevin's check: the alternative is a full pass
+that takes the changes since its last run from the touched-at index
+(`claim-touched-after/4`), which is a fifth unit.
+
+### 4.2 Selection and write are separate
+
+The validity index answers nothing inside a read-write transaction
+(`%validity-route`, `rules/facts.lisp`), and today a single-store
+full pass evaluates inside its write transaction. So the full pass
+splits in two:
+
+1. **Selection**, read-only, under a snapshot, with no transaction
+   open: the as-of-now evaluation and the read of the producer's
+   claims that hold now. A concurrent writer can make it stale. That
+   costs a tuple reconciled needlessly, or one missed until the next
+   pass or that writer's own delta; it never costs a wrong write.
+2. **Write**: the tuple reconciles, in one transaction as the
+   targeted path is today, each re-deriving its tuple inside it. What
+   is written is serialised against concurrent premises exactly as
+   now.
+
+How far today's indexes carry G5:
+
+- The body's **first** claim goal, key unbound, is answered by the
+  validity index: it reads the present.
+- A **later** goal, its key bound by the join, reads that key's own
+  claims and filters them. It costs that key's history, not the
+  relation's.
+- The **producer's claims that hold now** are read through the
+  validity index on the head's relation when the head's subject
+  namespace is a literal, and filtered to the producer. A head with a
+  variable namespace falls back to `claims-by-producer`, which grows
+  with the producer's history; `compile-rule` says so.
+
+A keyed validity read would remove the second cost. It is not in
+these units; U3's acceptance measures whether it is needed.
 
 ## 5. The units
 
@@ -337,9 +393,19 @@ pieces, each a run. This needs `extent-difference` in
 restricted to the evaluation instant like any other, so negation
 there is ordinary.
 
-A change under a `not` has no delta form, which the forward-rules
-design already says. It sends the rule to its full pass, which under
-U3 costs the present.
+**Currency stays the body's business** (#479). A blocker is whatever
+the negated goals match, so a retracted blocker still blocks unless
+the body tests `claim-current` inside the `not`, as `docs/rules.md`
+tells authors today.
+
+**A change under a `not` selects tuples; it does not go to the full
+pass.** The forward-rules design sends it there because a negated
+goal has no delta form that derives or retracts. It has one that
+*selects*: the rule's body with the negated goals made positive and
+restricted to the changed claim. Its solutions' heads are exactly
+the tuples that blocker can block, and each gets a tuple reconcile.
+That reaches a blocker written or retracted for a period already
+over, which a full pass would not see (§4.1).
 
 ## 10. Measured
 
@@ -403,6 +469,19 @@ rules-as-producers designs pointing here.
   today's behaviour rather than given an approximation: a wrong
   period is worse than a retraction.
 - Four units, not the three first proposed: `not` is its own.
+- **A full pass repairs the present only (§4.1).** History is exact
+  under forward mode or after a history pass. The alternative, a full
+  pass fed from the touched-at index, is left out.
+- The full pass selects under a snapshot and writes in a transaction
+  (§4.2), rather than teaching the validity index to read inside a
+  write transaction.
+- A premise's future validity passes through as today; only clock
+  thresholds wait for their instant. No new kind of timer.
+- A later goal of a join still reads its key's history in a full
+  pass; a keyed validity read waits for a measurement that asks for
+  it.
+- A change under a `not` selects tuples through a positive variant
+  of the negated goals (§9).
 - U1 lands with the overlap refusal still possible for stated
   periods, rather than waiting for U2.
 
@@ -442,9 +521,16 @@ rules-as-producers designs pointing here.
 - A premise that closes closes its conclusion at the same instant; a
   premise that is retracted retracts it.
 - A head derived, ended and derived again holds two current claims.
-- On a store with closed history a full pass reads no closed claim of
-  a relation the validity index covers, shown by its inference count
-  staying flat as history grows.
+- A full pass's selection takes the validity route for its first
+  claim goal and for the head's relation, shown by the route's own
+  report and by its inference count staying flat as closed history is
+  added to those relations.
+- The full pass of the measured store's three-way join is timed
+  before and after; the result decides whether a keyed validity read
+  is filed.
+- A change confined to the past is reconciled by the forward step and
+  by `:history t`, and left alone by a plain full pass: all three
+  pinned.
 - A production over `claim-valid-now` hears `:lost` at a known end
   with no write.
 - The forward step's cost on the measured store is recorded before
@@ -452,5 +538,7 @@ rules-as-producers designs pointing here.
 
 **U4**
 - A conclusion blocked for a period in its middle holds two runs, and
-  one run again when the blocker is retracted.
+  one run again when the blocker is retracted (the body testing
+  `claim-current` inside the `not`), each by a forward step alone.
+- A blocker written for a period already over splits a closed run.
 - A blocker with no extent retracts the conclusion.
