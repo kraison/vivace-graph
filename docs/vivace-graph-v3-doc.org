@@ -1359,7 +1359,9 @@ form first and keeps a per-image cache of compiled shapes:
 - *the cache*: a shape runs interpreted the first time it is seen and
   is compiled on its second lookup (~*compile-query-after*~, 2), then
   runs compiled; ~*compiled-query-cache-size*~ (256) entries, the least
-  recently used evicted; one lock, the compile outside it;
+  recently used evicted; one lock, the compile outside it. The compile
+  is linear in the body's goals (GH #505), except that each ~if~ with an
+  else arm doubles what follows it (GH #507);
 - *what moves it*: the key carries ~graph-db::*functor-generation*~,
   which moves when a user functor's content changes, an assert with
   ~<-~, ~reset-functor~, ~table-functor~, ~untable-functor~, the
@@ -7065,9 +7067,12 @@ bitemporal seam the transaction-time design (#148) left open, and the
 one sanctioned change to that audit field after creation. The claim
 stays in the graph and still occupies its identity tuple; ~claim-current-p~
 is ~nil~ for it, and ~claims-touching~ returns it unless called with
-~:current t~. A claim predating the axis closes as ~[unknown, at)~ — the
-start is not fabricated. Retracting twice is a no-op: a daily sweep must
-not walk the end forward.
+~:current t~. So the family's constructor refuses the same fact with
+~unique-constraint-violation~ after the retraction as it did before:
+asserting it again goes through ~reopen-claim~, below
+(vivace-graph#481). A claim predating the axis closes as
+~[unknown, at)~ — the start is not fabricated. Retracting twice is a
+no-op: a daily sweep must not walk the end forward.
 
 ~reopen-claim~ is its inverse (vivace-graph#396): the same fact asserted
 again later gets a fresh open period ~[at, open)~, the closed one

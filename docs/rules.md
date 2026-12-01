@@ -1620,3 +1620,14 @@ producer, which is its job. One difference from that pass: two
 *current* claims of one identity under one producer (a hand-made
 duplicate) are both met by the full path, which sweeps the second,
 and only one by the per-key path, which leaves the other alone.
+
+**First compile.** The compiled query cache compiles a body's shape
+natively the second time the image runs it (manual, "The compiled query
+cache"), on the thread making that run: for a forward rule, inside a
+drain. The inference budgets do not reach a compile. Its cost is linear
+in the body's goals: about 0.4 s for six goals or for eight, 41 MB and
+49 MB consed (odm, `bench-rule-first-compile`). Until #505 it doubled
+with each goal, and a body of eight exhausted a 4 GB heap. One form
+still doubles it: each `(if test then else)` compiles the goals after it
+into both arms (#507), so a consumer that takes rule text at run time
+should cap the else arms in one body.

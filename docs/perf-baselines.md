@@ -273,3 +273,18 @@ GH #255.)
   about 125× the before. The pair fuses into `claim-touched-after/4`,
   which reads the touched-at index from the cursor; the `claim/7` goal
   filters each row by its bound-claim route.
+- **#505, a goal's continuation written once**:
+  `bench-rule-first-compile` (`tests/perf/run-bench.sh`), odm, SBCL
+  2.6.6, 2026-12-01, third of three runs each side: the drain that
+  first compiles a forward rule took 0.5 s and 36 MB for 2 goals, 2.4 s
+  and 259 MB for 4 and 10.8 s and 1,575 MB for 6 before (cd33177), and
+  0.47 s and 18 MB, 0.31 s and 34 MB and 0.40 s and 41 MB after
+  (6a8a17a); 8 goals, which exhausted a 4 GB heap, take 0.41 s and
+  49 MB. The call path at run time is unchanged within noise:
+  `results/prolog-before-505-odm-cd33177.report` against
+  `results/prolog-after-505-odm-6a8a17a.report`, normal scale, each
+  from a fresh worktree: `k-hop-3-select` 1,587/s before (runs 1 and
+  2: 1,099, 1,639) and 1,316/s after (1,389, 1,667),
+  `guarded-goals-repeat-compiled` 5,154/s (4,425, 4,902) and 5,000/s
+  (5,000, 5,747), `traced-k-hop-3-select` 1,163/s (1,124, 1,235) and
+  1,042/s (893, 1,163).

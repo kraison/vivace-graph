@@ -531,15 +531,17 @@ nothing is known of it but its id (GH #429)."
 longer is, and the record of that belief stays -- the bitemporal
 [recorded, superseded) the #148 design left as a seam (GH #162).
 
-NOT a deletion.  A retracted claim still occupies its identity tuple, so a
-later assertion of the same fact re-opens it (REGISTER-NODE does this),
-and CLAIMS-TOUCHING still returns it unless :CURRENT filters it;
-CLAIM-CURRENT-P tells the two apart.  A claim predating the axis closes as
-[unknown, AT).  Already-retracted claims are left as they are.  JOINS an
-ambient transaction when one is open -- so retract-then-assert inside one
-WITH-TRANSACTION commits or fails as a unit, which membership
-disjointness depends on (GH #157 4b) -- and opens its own otherwise.
-Returns the saved copy, or CLAIM itself when nothing was written."
+NOT a deletion.  A retracted claim still occupies its identity tuple, so
+the family's constructor refuses the same fact again
+(UNIQUE-CONSTRAINT-VIOLATION) and REOPEN-CLAIM is the way back, as
+REGISTER-NODE re-opens (GH #481); CLAIMS-TOUCHING still returns it unless
+:CURRENT filters it, and CLAIM-CURRENT-P tells the two apart.  A claim
+predating the axis closes as [unknown, AT).  Already-retracted claims are
+left as they are.  JOINS an ambient transaction when one is open -- so
+retract-then-assert inside one WITH-TRANSACTION commits or fails as a
+unit, which membership disjointness depends on (GH #157 4b) -- and opens
+its own otherwise.  Returns the saved copy, or CLAIM itself when nothing
+was written."
   (flet ((%retract ()
            (let* ((c (graph-db:copy claim))
                   (e (claim-transaction-extent c))
