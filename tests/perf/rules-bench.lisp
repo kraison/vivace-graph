@@ -432,3 +432,102 @@ CLAIM-WRITES-PER-SECOND and CLAIM-CLOSES-PER-SECOND report both."
           (setf ids (pv-insert-claims g n #'pv-closed-key)))
         (timed-ops ("claim-closes-per-second" n)
           (pv-close-claims g ids))))))
+
+;;;; The first compile of a forward rule against its body's length
+;;;; (#505): the cost of the drain that first compiles a stored rule,
+;;;; per number of goals.  The forward bench's graph and schema; not in
+;;;; RUN-PERF (it empties the query cache).  Reported, not gated: the
+;;;; numbers go to #505.
+
+(defun pc-cell (x y) (format nil "c~D~D" x y))
+
+(defun pc-seed-grid (g side)
+  "A SIDE by SIDE grid of cells under :PF-THINGS: one binary
+\"adjacent\" claim each way between neighbours."
+  (graph-db:with-transaction ((graph-db::transaction-manager g))
+    (dotimes (x side)
+      (dotimes (y side)
+        (loop for (dx dy) in '((1 0) (-1 0) (0 1) (0 -1))
+              for nx = (+ x dx) for ny = (+ y dy)
+              when (and (< -1 nx side) (< -1 ny side))
+                do (make-pf-claim-binary
+                    :graph g :subject-namespace :pf-things
+                    :subject-key (pc-cell x y) :relation "adjacent"
+                    :object-namespace :pf-things
+                    :object-key (pc-cell nx ny)
+                    :producer "perf" :standing :observed))))))
+
+(defun pc-body (goals)
+  "A rule body of GOALS goals, 2, 4, 6 or 8: a unary claim on ?k per
+channel (one for 2 goals, else two), then binary \"adjacent\" claims
+out of ?k (one for 2 goals, else two in a chain); 6 adds CLAIM-CURRENT
+after each unary claim and 8 CLAIM-STANDING as well."
+  (flet ((unary (var rel)
+           (format nil "(claim ~A pf-claim \"pf-things\" ?k ~S nil nil)~A~A"
+                   var rel
+                   (if (>= goals 6)
+                       (format nil " (claim-current ~A)" var)
+                       "")
+                   (if (>= goals 8)
+                       (format nil " (claim-standing ~A ~As)" var var)
+                       "")))
+         (binary (var from to)
+           (format nil "(claim ~A pf-claim \"pf-things\" ~A \"adjacent\" ~
+\"pf-things\" ~A)" var from to)))
+    (format nil "~{~A~^ ~}"
+            (if (= goals 2)
+                (list (unary "?b" "breeze") (binary "?a" "?k" "?n"))
+                (list (unary "?b" "breeze") (unary "?s" "stench")
+                      (binary "?a" "?k" "?n")
+                      (binary "?a2" "?n" "?m"))))))
+
+(defun pc-first-compile (goals)
+  "A 4 by 4 grid under ENABLE-FORWARD-RULES :DRAIN :CALLER and an empty
+query cache; then a rule of GOALS goals is committed, one cell's two
+channel claims are written, each in its own commit, and the queue is
+drained.  => seconds and bytes consed from the rule's commit to the end
+of that drain."
+  (with-perf-forward-graph (g)
+    (pc-seed-grid g 4)
+    (let ((graph-db::*query-default-max-inferences* 1000000)
+          (graph-db::*query-default-timeout* 600))
+      (graph-db.rules:enable-forward-rules g :drain :caller)
+      (graph-db:clear-query-cache)
+      (let ((start (get-internal-real-time))
+            (bytes #+sbcl (sb-ext:get-bytes-consed) #-sbcl 0))
+        (graph-db:with-transaction ((graph-db::transaction-manager g))
+          (graph-db.rules:make-rule
+           :graph g :name (format nil "pc-~D" goals) :version "1"
+           :family "pf-claim"
+           :head "(claim ?c pf-claim \"pf-things\" ?n \"flagged\" nil nil)"
+           :body (pc-body goals)))
+        (dolist (rel '("breeze" "stench"))
+          (graph-db:with-transaction ((graph-db::transaction-manager g))
+            (make-pf-claim-unary :graph g :subject-namespace :pf-things
+                                 :subject-key (pc-cell 1 1) :relation rel
+                                 :producer "perf" :standing :observed)))
+        (graph-db.rules:forward-step g)
+        (let ((seconds (/ (- (get-internal-real-time) start)
+                          (float internal-time-units-per-second)))
+              (consed (- #+sbcl (sb-ext:get-bytes-consed) #-sbcl 0 bytes))
+              (status (graph-db.rules:forward-rules-status g))
+              (flagged (graph-db.spacetime:claims-by-producer
+                        g 'pf-claim (format nil "rule/pc-~D" goals)))
+              (compiles (getf (graph-db:query-cache-stats) :compiles)))
+          ;; A drain that failed, derived nothing or compiled nothing
+          ;; measured something else.
+          (when (or (getf status :failures) (null flagged)
+                    (zerop compiles))
+            (error "first compile at ~D goals: ~D derived, ~D compiles, ~
+status ~S" goals (length flagged) compiles status))
+          (values seconds consed))))))
+
+(defun bench-rule-first-compile (&key (goals '(2 4 6)))
+  "GH #505: RULE-FIRST-COMPILE-<N> is the seconds and megabytes consed
+by the drain that first compiles a forward rule of N goals.  Before the
+fix both doubled with each goal and 8 goals exhausted a 4 GB heap."
+  (dolist (n goals)
+    (multiple-value-bind (seconds consed) (pc-first-compile n)
+      (record (format nil "rule-first-compile-~D" n)
+              :seconds (float-3 seconds)
+              :mb (round consed 1048576)))))

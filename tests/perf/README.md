@@ -33,7 +33,9 @@ release wiring are in `docs/perf-baselines.md` (GH #253).
   runner, first page against last (GH #451); and the validity route's before
   case: a page valid at an instant against the closed history ahead of it,
   the same page against the open claims with no history, and what a claim
-  write and a validity close cost (GH #499).
+  write and a validity close cost (GH #499); and what the drain that
+  first compiles a forward rule costs per goal of its body (GH #505,
+  `tests/perf/run-bench.sh bench-rule-first-compile`).
 - `prolog-bench.lisp` — the Prolog Engine 5.0 before-and-after cases (GH
   #45), one per performance unit of the 5.0 scope.
 - `run-bench.sh` — one bench function alone at small scale in a fresh
