@@ -247,8 +247,8 @@ window) are still refused until U2 merges them.
 
 - `extent-policy` gains a third value, `:stated`.
 - The `rule` record, `rule-spec`, `make-rule-spec` and `def-rule` gain
-  `valid-from` and `valid-to`: each the text of one term over the
-  body's variables.
+  `valid-from` and `valid-to`: each the name of one of the body's
+  variables, as text (`"?start"`).
 - Under `:stated` a solution's extent runs from `valid-from`'s value
   to `valid-to`'s. Premises and thresholds contribute nothing to it;
   the body's tests are tests and nothing more.
@@ -272,11 +272,18 @@ window) are still refused until U2 merges them.
   :body "(claim ?new f \"ns\" ?k \"rel\" ?ons ?d2)
          (claim-current ?new) (claim-valid-from ?new ?start)
          (claim ?old f \"ns\" ?k \"rel\" ?ons1 ?d1) (/= ?d1 ?d2)
+         (claim-valid-to ?old ?end) (instant< ?end ?start)
          (instant-offset ?start \"PT24H\" ?until)")
 ```
 
 The `now` test of the original body is gone: the period says when the
 conclusion holds, so nothing has to stop holding at evaluation time.
+With it goes the restriction of `?new` to the open value, so the body
+says that `?old` ended before `?new` began; without that a
+relation's first value would count as a change from its later ones.
+
+`valid-from` and `valid-to` each name **one variable** the body
+binds. Anything computed is computed in the body, as `?until` is.
 
 ## 7. U2: the union across derivations
 
