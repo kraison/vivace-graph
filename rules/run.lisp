@@ -2118,7 +2118,8 @@ index: bounded by the subject, never by the derivation (#457)."
 transaction: each base tuple of TUPLES re-derived with its head bound,
 its solutions merged into runs (%DESIRED), every current claim the
 producer holds for it a candidate for retraction; then one
-%RECONCILE-CLAIMS and one %RECONCILE-PROVENANCE over them all.  Counts
+%RECONCILE-CLAIMS and one %RECONCILE-PROVENANCE over them all, the
+records of every run that stands reconciled in full.  Counts
 on REPORT, adding to its disjoint count.  => the (dedupe key . claim)
 alist now standing."
   (let ((family (compiled-rule-family compiled))
@@ -2147,6 +2148,10 @@ alist now standing."
                   tail new-tail)))))
     (setf (rule-report-inferences report) inferences
           (rule-report-disjoint-premises report) disjoint)
+    ;; Each run was re-derived whole, so DESIRED names all its
+    ;; premises: a claim re-opened here has its records pruned too.
+    (dolist (key order)
+      (setf (gethash key sweep) t))
     (multiple-value-bind (standing swept)
         (%reconcile-claims compiled graph report desired order
                            :sweep-keys sweep

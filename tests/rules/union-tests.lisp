@@ -530,3 +530,27 @@ end, and moves its identity when the start moves."
                                       (ts 2026 3 1) (ts 2026 3 31)))))
         (is (= 2 (length (union-claims g))))))
     (is-true (run-rules-is-quiet g))))
+
+(test union-forward-a-reopened-run-drops-its-stale-provenance
+  "A run retracted by hand in the commit that loses one of its
+premises is re-opened on what still supports it, and cites only that."
+  (with-rules-graph (g)
+    (union-forward g)
+    (union-deploy g "web" "h1" (ts 2026 2 1) (ts 2026 2 28))
+    (let ((second (union-deploy g "web" "h2"
+                                (ts 2026 2 15) (ts 2026 3 31)))
+          (run (first (union-live g))))
+      (is (= 2 (count-if #'claim-current-p
+                         (derived-from-records g run))))
+      (with-transaction ((graph-db::transaction-manager g))
+        (retract-claim run)
+        (retract-claim second)))
+    (let ((live (union-live g)))
+      (is (= 1 (length live)))
+      (when live
+        (is-true (union-extent-is (claim-extent (first live))
+                                  (ts 2026 2 1) (ts 2026 2 28)))
+        (is (= 1 (count-if #'claim-current-p
+                           (derived-from-records g (first live)))))))
+    (is (= 1 (length (union-claims g))))
+    (is-true (run-rules-is-quiet g))))
