@@ -22,7 +22,9 @@
    (conflicting-ids :initarg :conflicting-ids :reader edv-conflicting-ids))
   (:report
    (lambda (c s)
-     (format s "Temporal family ~S: (~S ~S) ~S~@[ (~S ~S)~] would have ~
+     ;; One argument for the object endpoint: a unary claim's NIL
+     ;; pair behind ~@[ shifted every later argument (#512).
+     (format s "Temporal family ~S: (~S ~S) ~S~@[ ~S~] would have ~
                 ~D live claims with overlapping validity (~{~A~^, ~}).  ~
                 Runs of one base tuple must be pairwise disjoint; close ~
                 the old run with RETRACT-CLAIM, or extend it (COPY, SETF ~
@@ -30,7 +32,8 @@
              (edv-claim-class c)
              (edv-subject-namespace c) (edv-subject-key c)
              (edv-relation c)
-             (edv-object-namespace c) (edv-object-key c)
+             (and (edv-object-namespace c)
+                  (list (edv-object-namespace c) (edv-object-key c)))
              (length (edv-conflicting-ids c))
              (mapcar #'graph-db::string-id (edv-conflicting-ids c))))))
 

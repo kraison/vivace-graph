@@ -86,6 +86,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`extent-disjointness-violation` prints for a unary claim** (#512).
+  Its report passed the object endpoint as two `FORMAT` arguments
+  behind `~@[`, so a unary claim's NIL pair shifted every later
+  argument and printing the condition signalled `TYPE-ERROR`: a rule
+  whose unary head overlapped an existing run failed in `run-rule`
+  where it should have answered `:refused`.
+
 - `migrate-graph` carries a device's `pull-cursor.dat` and `push-ack.dat`
   with the other peer sidecars; a migrated device no longer re-pulls the
   hub's whole feed and re-streams every op it authored (#503).
