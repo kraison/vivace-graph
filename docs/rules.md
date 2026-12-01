@@ -532,17 +532,23 @@ build such an image; never weaken the check.
 ## The store's rule schema (GH #331)
 
 `graph-db.rules:def-rules-schema (graph-name)` declares the store's
-`rule` record (`name version family head body extent-policy enabled`)
-and the `derivation` claim family, both per store like any `def-source`
-or `def-claim-classes` call. `name` is the identity key -- one live
+`rule` record (`name version family head body extent-policy valid-from
+valid-to enabled`) and the `derivation` claim family, both per store
+like any `def-source` or `def-claim-classes` call.
+`name` is the identity key -- one live
 `rule` per name -- so a new version is `copy`, `setf rule-version`,
 `save`, not a second write. A second `def-rules-schema` call (a
 multi-store image) rebinds `make-rule`'s default store, so every
 constructor call after that must pass `:graph` explicitly.
 
 `name` and `version` are canonical strings (`[a-z0-9-]+`) and
-`extent-policy` is one of `:premises` / `:none`; both are commit-time
-constraints, so a raw slot write is refused too.
+`extent-policy` is one of `:premises` / `:none` / `:stated`; both are
+commit-time constraints, so a raw slot write is refused too.
+The `valid-from` and `valid-to` slots each name a body variable as text
+(such as `"?start"`) or are NIL, their default. Under `:stated`,
+`valid-from` is required and `valid-to` is optional; the two must name
+different body variables. Either slot under another policy is refused
+at commit (derived-claim validity design §6).
 
 A store that never evaluated it holds no rules, and says so rather than
 erring: `run-rules` on such a store reports nothing, and `run-rule` by

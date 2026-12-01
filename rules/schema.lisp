@@ -24,6 +24,10 @@ class's name as a string, HEAD and BODY guarded Prolog text."
           (head :type string :accessor rule-head)
           (body :type string :accessor rule-body)
           (extent-policy :initform :premises :accessor rule-extent-policy)
+          (valid-from :type (or string null) :initform nil
+                      :accessor rule-valid-from)
+          (valid-to :type (or string null) :initform nil
+                    :accessor rule-valid-to)
           (enabled :initform t :accessor rule-enabled))
        :identity (:namespace :rule :key-slot name)
        :space :none
@@ -33,7 +37,7 @@ class's name as a string, HEAD and BODY guarded Prolog text."
        :registration :none
        :indexed-text (:text-fn rule-body))
      (graph-db:def-value-constraint rule extent-policy ,graph-name
-       :one-of '(:premises :none) :required t
+       :one-of '(:premises :none :stated) :required t
        :name rule-extent-policy)
      (graph-db.spacetime:def-claim-classes derivation ,graph-name)
      ;; Productions (forward-rules design §7): the record, and the
