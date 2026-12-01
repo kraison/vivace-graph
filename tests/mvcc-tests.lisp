@@ -336,8 +336,9 @@ reaper collapses the chain back to the steady-state size."
       (is (= 5 (slot-value (lookup-vertex id) 'age))))))
 
 (test versioned-reopen-preserves-live-and-chain
-  "CLOSE-GRAPH + OPEN-GRAPH (which runs the version-aware GC-HEAP) preserves the
-live data of a repeatedly-updated node and does not corrupt its retained version
+  "CLOSE-GRAPH + OPEN-GRAPH with :GC-HEAP-P T (the version-aware GC-HEAP;
+no longer the default, GH #510) preserves the live data of a
+repeatedly-updated node and does not corrupt its retained version
 chain."
   (with-temp-directory (dir)
     (let (id)
@@ -347,9 +348,10 @@ chain."
           (with-transaction () (setq id (id (make-g-person :name "r" :age 0))))
           (dotimes (i 4) (bump-age id (1+ i))))
         (close-graph g))
-      ;; Reopen: default :gc-heap-p T sweeps the heap; the version-aware roots
-      ;; must keep the live head's data (and its retained version) alive.
-      (let ((g (open-graph *integration-graph-name* (namestring dir))))
+      ;; Reopen with the sweep asked for: the version-aware roots must
+      ;; keep the live head's data (and its retained version) alive.
+      (let ((g (open-graph *integration-graph-name* (namestring dir)
+                           :gc-heap-p t)))
         (unwind-protect
              (let ((*graph* g))
                (is (= 4 (slot-value (lookup-vertex id) 'age))
