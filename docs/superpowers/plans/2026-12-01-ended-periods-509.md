@@ -622,7 +622,7 @@ in `scope-tests.lisp`,
 Rewritten: `a-loss-threshold-retracts-at-its-flip-instant`, now
 `a-loss-threshold-ends-its-claim-and-keeps-it-current`.
 
-The rules suite: 1,613 checks before the unit, 1,746 after, all
+The rules suite: 1,613 checks before the unit, 1,747 after, all
 passing on SBCL 2.6.6; `tests/check-build-warnings.sh` reports none.
-Eight mutations each failed a test. The spacetime suite, ECL and CCL
+Nine mutations each failed a test. The spacetime suite, ECL and CCL
 were not run.
