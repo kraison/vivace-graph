@@ -761,6 +761,50 @@ body (which sees G's bindings).  G is an opaque cut barrier."
                                      body)
                               cont bindings)))))))
 
+(defun compile-if-else (test then else body cont bindings)
+  "The code for (if TEST THEN ELSE) and BODY, the goals after it.  BODY
+is compiled once, into a local function both arms continue into: twice,
+and each such if doubles what follows it (GH #507).  The arms share it
+as OR's disjuncts share theirs, so the if's variables are bound first
+and a = in TEST or an arm unifies at run time, where BODY can see it."
+  (let* ((barrier (prolog-gensym "IF"))
+         (trail (prolog-gensym "TRAIL"))
+         (floor (prolog-gensym "FLOOR"))
+         (outer *functor*)
+         (outer-flag *clause-cut-flag*)
+         (tail (and body (prolog-gensym "F")))
+         (k (if tail `#',tail cont))
+         (bindings (if tail
+                       (bind-new-variables bindings (list test then else))
+                       bindings))
+         (code
+           `(let ((,trail (fill-pointer *trail*))
+                  (,floor *negation-floor*))
+              ;; BLOCK yields NIL when Test succeeded (return-from in
+              ;; %commit), or :TEST-FAILED when it fell through -- the
+              ;; latter is the only case in which Else runs.  With an
+              ;; else arm Test is read as closed (tabling design D4):
+              ;; the floor covers Test and %unfloor lifts it for Then
+              ;; and, through Then, for BODY.
+              (if (with-negation-floor ()
+                    (block ,barrier
+                      ,(let ((*functor* barrier) (*clause-cut-flag* nil))
+                         (compile-body
+                          (list test
+                                (list '%commit barrier outer outer-flag)
+                                (list '%unfloor floor)
+                                then)
+                          k bindings))
+                      :test-failed))
+                  (progn
+                    (undo-bindings ,trail)
+                    ,(compile-body (list else) k bindings))))))
+    (if tail
+        ;; BODY compiles here, under the clause's own cut scope.
+        `(flet ((,tail () ,(compile-body body cont bindings)))
+           ,code)
+        code)))
+
 (def-prolog-compiler-macro if (goal body cont bindings)
   "(if Test Then) and (if Test Then Else): ISO soft cut.  Commit to the first
 solution of Test; if Test has a solution run Then (seeing Test's bindings),
@@ -771,41 +815,21 @@ barrier; a cut in Then or Else cuts the enclosing clause."
     (if (or (not (<= 2 n 3)) (notevery #'static-goal-p args))
         :pass
         (destructuring-bind (test then &optional else) args
-          (let ((barrier (prolog-gensym "IF"))
-                (trail (prolog-gensym "TRAIL"))
-                (floor (prolog-gensym "FLOOR"))
-                (outer *functor*)
-                (outer-flag *clause-cut-flag*))
-            ;; The Test->commit->Then->tail path is one walk so Test's bindings
-            ;; thread into Then.  %commit returns from BARRIER after the first
-            ;; Test solution; if Test never succeeds the block falls through.
-            (if (= n 2)
+          (if (= n 3)
+              (compile-if-else test then else body cont bindings)
+              ;; The Test->commit->Then->tail path is one walk so Test's
+              ;; bindings thread into Then.  %commit returns from BARRIER
+              ;; after the first Test solution; if Test never succeeds
+              ;; the block falls through.
+              (let ((barrier (prolog-gensym "IF"))
+                    (outer *functor*)
+                    (outer-flag *clause-cut-flag*))
                 `(block ,barrier
                    ,(let ((*functor* barrier) (*clause-cut-flag* nil))
                       (compile-body
                        (list* test (list '%commit barrier outer outer-flag)
                               then body)
-                       cont bindings)))
-                `(let ((,trail (fill-pointer *trail*))
-                       (,floor *negation-floor*))
-                   ;; BLOCK yields NIL when Test succeeded (return-from in
-                   ;; %commit), or :TEST-FAILED when it fell through -- the
-                   ;; latter is the only case in which Else runs.  With an
-                   ;; else arm Test is read as closed (tabling design D4):
-                   ;; the floor covers Test and %unfloor lifts it for Then.
-                   (if (with-negation-floor ()
-                         (block ,barrier
-                           ,(let ((*functor* barrier) (*clause-cut-flag* nil))
-                              (compile-body
-                               (list* test
-                                      (list '%commit barrier outer outer-flag)
-                                      (list '%unfloor floor)
-                                      then body)
-                               cont bindings))
-                           :test-failed))
-                       (progn
-                         (undo-bindings ,trail)
-                         ,(compile-body (cons else body) cont bindings))))))))))
+                       cont bindings)))))))))
 
 ;;; aggregate-all/3 (GH #123, aggregation design D1).  The validator and
 ;;; the result function serve the compiler macro and the runtime functor.

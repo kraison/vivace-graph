@@ -551,6 +551,17 @@ and in if/3 (review finding 5b)."
       (graph-db:table-functor 'tb-ok5 1)
       (finishes (select (:max-inferences 5000) (?x) (tb-ok5 ?x))))))
 
+(test tb-the-goals-after-an-if-else-are-not-under-the-floor
+  "GH #507: the goals after an if with an else arm run from inside the
+Then path, with the floor lifted as it is for Then."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (tb-with-functors ((tb-q 1) (tb-ok6 1))
+      (<- (tb-q a)) (<- (tb-q b))
+      (<- (tb-ok6 ?x) (tb-q ?x) (if (tb-q ?x) (true) (true)) (tb-ok6 ?x))
+      (graph-db:table-functor 'tb-ok6 1)
+      (finishes (select (:max-inferences 5000) (?x) (tb-ok6 ?x))))))
+
 (test tb-runtime-constructs-set-the-floor
   "not/1, forall/2, if/3 and the findall family reached through a
 variable goal set the floor as the compiler macros do (review finding

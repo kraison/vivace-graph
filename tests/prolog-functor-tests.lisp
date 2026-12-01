@@ -538,3 +538,67 @@ and check nothing."
                 (= ?b 5))))
     (is (null (select-flat (?a) (= ?a ?b) (if (is ?a (+ 1 2)) (true))
                 (= ?b 5))))))
+
+;;; The goals after an if with an else arm are generated once (GH #507)
+
+(test an-if-else-chain-expands-linearly
+  "GH #507: the goals after an if with an else arm are generated once,
+so a chain of them grows by the same amount per goal.  Generated into
+both arms, each one doubles what follows it."
+  (flet ((size (n)
+           (tree-conses
+            (graph-db::compile-body
+             (loop repeat n
+                   collect '(if (== ?x ?y) (== ?y ?x) (== ?x ?x)))
+             'cont '()))))
+    (is (= (- (size 12) (size 8)) (- (size 8) (size 4))))
+    (is (< (size 12) (* 4 (size 4))))))
+
+(test the-goals-after-an-if-else-see-either-arm
+  "GH #507: one copy of the goals after an if with an else arm serves
+both arms, so what the test or an arm binds reaches them at run time: a
+= on a fresh variable there is not an alias the copy could read."
+  (with-test-graph (g)
+    (declare (ignore g))
+    ;; bound in Then, in Else, in the test
+    (is (equal '(:yes)
+               (select-flat (?r) (if (< 1 2) (= ?r :yes) (= ?r :no))
+                 (== ?r :yes))))
+    (is (equal '(:no)
+               (select-flat (?r) (if (< 2 1) (= ?r :yes) (= ?r :no))
+                 (== ?r :no))))
+    (is (equal '(5)
+               (select-flat (?x) (if (= ?x 5) (true) (= ?x 6))
+                 (== ?x 5))))
+    ;; aliased before the if, bound in an arm
+    (is (equal '(7)
+               (select-flat (?a) (= ?a ?b) (if (< 1 2) (= ?b 7) (= ?b 8))
+                 (numberp ?a))))
+    ;; first met after the if, aliasing what an arm bound
+    (is (equal '(:yes)
+               (select-flat (?z) (if (< 1 2) (= ?r :yes) (= ?r :no))
+                 (= ?z ?r) (atom ?z))))
+    ;; once per solution of Then, in order
+    (is (equal '(10 20)
+               (select-flat (?z)
+                 (if (true) (or (= ?y 1) (= ?y 2)) (= ?y 3))
+                 (is ?z (* ?y 10)))))
+    ;; two in a row, and one in another's test
+    (is (equal '(3)
+               (select-flat (?s) (if (< 1 2) (= ?a 1) (= ?a 2))
+                 (if (< 2 1) (= ?b 1) (= ?b 2))
+                 (is ?s (+ ?a ?b)))))
+    (is (equal '(:inner)
+               (select-flat (?r)
+                 (if (if (< 1 2) (= ?v :inner) (= ?v :no))
+                     (= ?r ?v)
+                     (= ?r :outer-else))
+                 (atom ?r))))
+    ;; under a not and a once, which compile their goal apart
+    (is (equal '(1)
+               (select-flat (?k) (= ?k 1)
+                 (not (and (if (< 1 2) (= ?w 1) (= ?w 2)) (== ?w 2))))))
+    (is (equal '(:a)
+               (select-flat (?r)
+                 (once (and (if (< 2 1) (= ?r :x) (or (= ?r :a) (= ?r :b)))
+                            (atom ?r))))))))
