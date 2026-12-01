@@ -1128,6 +1128,148 @@ geometry ?AREA.  ?LON/?LAT must be bound numbers and ?AREA a bound geometry."
                                        (clamp-latitude lat))
         (funcall cont)))))
 
+;;; ---------------------------------------------------------------------------
+;;; Cartesian tests over bound values (GH #506): point-distance/3 and
+;;; point-within/3.  A point is a list of reals, or a string of decimal
+;;; numbers separated by commas -- a claim's keys are strings, and a
+;;; premise binds nothing else.  They read no store, so a forward rule's
+;;; delta sees everything they depend on (rules/standing.lisp: :TEST).
+;;; ---------------------------------------------------------------------------
+
+(defparameter *point-max-dimensions* 16
+  "The most coordinates a point may have, so one call's cost is bounded
+by the query's length.")
+
+(defparameter *point-max-number-length* 40
+  "The most characters one number of a point's string may have.")
+
+(defun %point-refuse (control &rest args)
+  "Signal QUERY-PRECONDITION-ERROR: a malformed point must not read as
+\"not within\" (as a malformed instant must not, GH #388)."
+  (error 'query-precondition-error
+         :reason (apply #'format nil control args)))
+
+(defun %parse-decimal (text)
+  "TEXT -- an optional sign, digits, and an optional point with digits
+after it, spaces around it ignored -- as an exact rational.  Never the
+reader, and no exponent.  Signals QUERY-PRECONDITION-ERROR otherwise."
+  (let* ((s (string-trim " " text))
+         (n (length s)))
+    (flet ((bad () (%point-refuse "~S is not a decimal number" text)))
+      (when (or (zerop n) (> n *point-max-number-length*))
+        (bad))
+      (let* ((signed (find (char s 0) "+-"))
+             (dot (position #\. s))
+             (whole (subseq s (if signed 1 0) (or dot n)))
+             (fraction (if dot (subseq s (1+ dot)) "")))
+        (unless (and (plusp (length whole))
+                     (every #'digit-char-p whole)
+                     (every #'digit-char-p fraction)
+                     (or (null dot) (plusp (length fraction))))
+          (bad))
+        (let ((value (+ (parse-integer whole)
+                        (if dot
+                            (/ (parse-integer fraction)
+                               (expt 10 (length fraction)))
+                            0))))
+          (if (char= (char s 0) #\-) (- value) value))))))
+
+(defun %split-on-commas (string)
+  "STRING's pieces between commas, empty ones kept."
+  (loop with start = 0
+        for comma = (position #\, string :start start)
+        collect (subseq string start comma)
+        while comma
+        do (setf start (1+ comma))))
+
+(defun %point-arg (arg)
+  "ARG as a point: a list of reals, or :UNBOUND when ARG or one of its
+coordinates is an unbound variable.  A string's numbers are exact
+rationals.  Signals QUERY-PRECONDITION-ERROR for anything else, and for
+a dimension outside 1 to *POINT-MAX-DIMENSIONS*."
+  (let ((value (var-deref arg)))
+    (flet ((checked (coordinates)
+             (if (<= 1 (length coordinates) *point-max-dimensions*)
+                 coordinates
+                 (%point-refuse "a point has 1 to ~D coordinates, not ~D"
+                                *point-max-dimensions*
+                                (length coordinates)))))
+      (cond ((var-p value) :unbound)
+            ((stringp value)
+             (checked (mapcar #'%parse-decimal (%split-on-commas value))))
+            ((and (consp value) (alexandria:proper-list-p value))
+             (let ((coordinates
+                     (mapcar (lambda (x) (var-deref x)) value)))
+               (cond ((some #'var-p coordinates) :unbound)
+                     ((every #'realp coordinates) (checked coordinates))
+                     (t (%point-refuse "~S is not a point" value)))))
+            (t (%point-refuse "~S is not a point" value))))))
+
+(defun %radius-arg (arg)
+  "ARG as a radius: a real that is not negative, a decimal string read
+exactly, or :UNBOUND.  Signals QUERY-PRECONDITION-ERROR otherwise."
+  (let* ((value (var-deref arg))
+         (radius (cond ((var-p value) :unbound)
+                       ((realp value) value)
+                       ((stringp value) (%parse-decimal value))
+                       (t (%point-refuse "~S is not a radius" value)))))
+    (when (and (realp radius) (minusp radius))
+      (%point-refuse "a radius is not negative: ~S" value))
+    radius))
+
+(defun %point-distance-squared (a b)
+  "The squared Euclidean distance between points A and B, exact when
+every coordinate is rational.  Signals QUERY-PRECONDITION-ERROR when
+their dimensions differ or the arithmetic overflows."
+  (unless (= (length a) (length b))
+    (%point-refuse "points of ~D and ~D coordinates" (length a) (length b)))
+  (handler-case (loop for x in a
+                      for y in b
+                      sum (let ((d (- x y))) (* d d)))
+    (arithmetic-error ()
+      (%point-refuse "the distance between the points is out of range"))))
+
+(defun %exact-sqrt (x)
+  "The square root of X, a real that is not negative: exact when X is
+the square of a rational, else a double-float."
+  (flet ((float-sqrt ()
+           (handler-case (sqrt (coerce x 'double-float))
+             (arithmetic-error ()
+               (%point-refuse "the distance is out of range")))))
+    (if (rationalp x)
+        (let ((n (isqrt (numerator x)))
+              (d (isqrt (denominator x))))
+          (if (and (= (* n n) (numerator x)) (= (* d d) (denominator x)))
+              (/ n d)
+              (float-sqrt)))
+        (float-sqrt))))
+
+(def-global-prolog-functor point-distance/3 (?a ?b ?d cont)
+  "Unify ?D with the Euclidean distance between points ?A and ?B: exact
+when it is rational (3,4 from 0,0 is 5), else a double-float.  A point
+is a list of reals or a string of decimal numbers separated by commas.
+An unbound point fails; a malformed one, or two of different dimension,
+signals QUERY-PRECONDITION-ERROR.  Compare the distance with <, not by
+passing a bound ?D: 5 does not unify with 5.0d0 (GH #506)."
+  (let ((a (%point-arg ?a))
+        (b (%point-arg ?b)))
+    (unless (or (eq a :unbound) (eq b :unbound))
+      (when (unify ?d (%exact-sqrt (%point-distance-squared a b)))
+        (funcall cont)))))
+
+(def-global-prolog-functor point-within/3 (?a ?b ?r cont)
+  "Succeed when points ?A and ?B are at most ?R apart, a point on the
+boundary included.  Squares are compared, so with rational coordinates
+and radius -- integers, or decimal strings -- the test is exact.  An
+unbound argument fails; a malformed one signals
+QUERY-PRECONDITION-ERROR (GH #506)."
+  (let ((a (%point-arg ?a))
+        (b (%point-arg ?b))
+        (r (%radius-arg ?r)))
+    (unless (or (eq a :unbound) (eq b :unbound) (eq r :unbound))
+      (when (<= (%point-distance-squared a b) (* r r))
+        (funcall cont)))))
+
 ;;; Generated edge functors (GH #172, R1).  DEF-NODE-TYPE used to inline
 ;;; two DEF-GLOBAL-PROLOG-FUNCTOR forms per edge type; they live here as
 ;;; closure builders so the runtime schema path installs the identical

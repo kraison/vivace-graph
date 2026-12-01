@@ -3748,6 +3748,29 @@ band, never the whole globe. The candidates are then refined with
 
 ~find-near/5~ takes ~?node scope lat lon radius-metres~; ~find-nearest/5~ takes ~?node scope lat lon k~; ~find-within/3~ and ~find-intersects/3~ take ~?node scope area~. The slot-naming arities put the slot right after the scope: ~find-near/6~ and ~find-nearest/6~ take ~?node scope slot lat lon …~, ~find-within/4~ and ~find-intersects/4~ take ~?node scope slot area~; the old arities remain and resolve the slot as an unnamed Lisp query does (#60). The scope is written as a bare class-name atom (or ~:all~); it already restricts the answer by type, so the ~is-a~ goal these examples once needed is no longer required.
 
+*** Cartesian points in a query (no index)
+Two predicates work on points of a small Cartesian space rather than on
+the globe, and read no index and no store (GH #506). A point is a list
+of reals or a string of decimal numbers separated by commas, such as
+~"73,33"~, so a claim key can carry one.
+
+| Predicate                    | Description                                                                     |
+|------------------------------+---------------------------------------------------------------------------------|
+| ~(point-distance ?a ?b ?d)~  | Unifies ~?d~ with the Euclidean distance: exact when rational, else a double.   |
+| ~(point-within ?a ?b ?r)~    | Succeeds when the distance is at most ~?r~; a point on the boundary is inside. |
+
+#+BEGIN_SRC lisp
+  (select-flat (?d) (point-distance "3,4" "0,0" ?d))          ; => (5)
+  (select-flat (?x) (point-within "80,50" "50,50" 30) (= ?x t)) ; => (T)
+#+END_SRC
+
+~point-within~ compares squares, so with integers or decimal strings it
+is exact. An unbound argument fails; a malformed point or radius, a
+negative radius, points of different dimension, or more than 16
+coordinates signals ~query-precondition-error~. Because they are pure
+tests over bound values, a forward rule may read them: see
+~docs/rules.md~, "Points".
+
 *** Under the hood, and a few caveats
 
 - *Scope resolution is image-wide.* A scope's subclasses come from the class hierarchy (MOP), not from one graph's schema, so a multi-slot subclass defined for another graph in the same image makes an unnamed parent scope signal under ~:error~ in this graph too. Name the slot (#60).
