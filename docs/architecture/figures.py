@@ -347,7 +347,7 @@ def fig_disk():
            "node data at each head's data-pointer",
            "archived heads along prev-pointer (MVCC)",
            "index-list cells of every adjacency chain",
-           "gc-heap sweeps it at open (:gc-heap-p)"], "store")
+           "gc-heap sweeps it when an open recovers"], "store")
     f.cyl(C1, 300, W1, 126, "indexes.dat",
           ["a second allocator region, never reclaimed",
            "every ordered map: views, :unique,",
@@ -552,7 +552,7 @@ CALLER = [
         ("hooks", "*after-commit-hooks*: forward-step")]),
     ("AT OPEN", [
         ("recover", "replay the tx/*.txn left behind"),
-        ("gc-heap", "sweep heap.dat (:gc-heap-p)"),
+        ("gc-heap", "sweep heap.dat, if recovering or asked"),
         ("rebuild", "stale spatial, unique, count indexes")]),
     ("ON DEMAND", [
         ("snapshot", "txn-log/snap-*; close-graph's default"),

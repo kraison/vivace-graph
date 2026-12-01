@@ -1,8 +1,9 @@
 # VivaceGraph architecture
 
 Drawn from experiment at 4d09242, 2026-11-28, and checked against
-fc37a4e, 2026-12-01 (#503: the disk caption, and three vestigial
-constants gone). Each figure names the files it rests on. The figures
+c864d19, 2026-12-01 (#503: the disk caption, and three vestigial
+constants gone; #510: the heap is swept only at an open that recovers,
+or on request). Each figure names the files it rests on. The figures
 are SVG files drawn by `docs/architecture/figures.py`, with every box
 placed by hand, using the shared helpers in `svgfig.py` (vendored from
 the diagrams skill). When a change alters what a figure shows, edit that
@@ -126,7 +127,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `graph.lisp:495-664, 884-1137, 1302-1440`;
+*Drawn from:* `graph.lisp:495-664, 884-1140, 1309-1447`;
 `allocator.lisp:3-8, 222-233`; `linear-hash.lisp:52-55, 258-294`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
@@ -216,7 +217,7 @@ differences in what is recursive (`utilities.lisp:513-523`,
 `transactions.lisp:886-927, 1003-1021, 1220, 2035-2067, 2745-2750,
 2881, 3163-3166, 3296-3298, 3412, 3460-3463, 3492, 3738-3802,
 3878-3880, 3915-3920, 3959-3973`; `graph-class.lisp:110, 214, 303-322,
-445-449, 516-523`; `graph.lisp:649, 1054-1055, 1173-1174`;
+445-449, 516-523`; `graph.lisp:649, 1061-1062, 1176-1177`;
 `gc.lisp:151-172`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-132, 204, 238, 540-543, 612, 746, 763, 1146-1151`;
 `linear-hash.lisp:230-233, 313-316, 420-440`; `type-index.lisp:13-57,
@@ -258,7 +259,7 @@ field-stamp steps a peer adds to the journal write.
 3271-3316, 3346-3381, 3396-3414, 3475-3521, 3540-3682, 3686-3834,
 3878-3906`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:483-493`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
-424-426, 612-615`; `prologc.lisp:1667-1677`;
+424-426, 612-615`; `prologc.lisp:1704-1714`;
 `transaction-streaming.lisp:228-234`; `docs/time-travel.md:27-63`.
 
 Where the other docs disagreed with the code these figures were drawn
