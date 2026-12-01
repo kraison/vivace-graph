@@ -26,8 +26,24 @@ between releases; cutting a release renames it to the new version and dates it.
   body variable, either slot under another policy -- is refused at
   commit; a `valid-from` that is not an instant, or a `valid-to`
   before it, is a `rule-run-refusal` naming the rule at run time.
-  Two stated periods of one base tuple that overlap are still
-  refused until the union across derivations lands.
+  Two stated periods of one base tuple that overlap merge into a run
+  as any temporal derivation's do.
+
+- **Several derivations of one head merge into runs** (#509). A rule
+  whose head family is temporal, whose extent policy is `:premises` or
+  `:stated`, and which is not in a recursive stratum now unions the
+  solutions of one base tuple into runs that neither overlap nor abut,
+  where two overlapping derivations were refused at commit. A run's
+  identity carries its start, so a new derivation that extends it
+  backwards, or bridges two runs, retracts one claim and constructs or
+  extends another; one extended forwards keeps its claim. Forward mode
+  reconciles a whole base tuple from every derivation the producer
+  holds for it, on the forward and lost-premise paths alike, at a cost
+  that grows with the tuple's derivations rather than the store; a
+  changed extent is noted so a later stratum follows in the same step.
+  Ruling T4-R3 still applies to a non-temporal family, to
+  `:extent-policy :none`, and in a recursive stratum. Needs
+  cl-temporal-extent 0.4.0 (`extent-union`).
 
 - `docs/architecture.md`: six hand-placed SVG architecture figures drawn from the code (the layers, the process and what it talks to, the graph directory on disk, the claim model, the threads and locks, the commit path), each with the source lines it rests on; `docs/architecture/figures.py` regenerates them (#502).
 

@@ -203,6 +203,142 @@ the second run compiles it and the rest run compiled.  Runs per second."
           (dotimes (i k)
             (graph-db.rules:run-rule g rule)))))))
 
+;;;; A forward step whose rule merges several derivations of one base
+;;;; tuple into a run (#509): on the forward and lost-premise paths the
+;;;; step re-derives the whole tuple, so its cost grows with that
+;;;; tuple's derivations, not with the store.  A second, non-temporal
+;;;; head family keeps the same step on the older path, where a delta
+;;;; is reconciled claim by claim.  Own graph name and schema, as
+;;;; above.  Reported, not gated: the numbers go to #509.
+
+(defparameter *perf-union-graph-name* :graph-db-perf-union)
+
+(eval-when (:load-toplevel :execute)
+  (setf (gethash *perf-union-graph-name* *schema-node-metadata*) nil))
+
+(graph-db.spacetime:def-claim-classes pu-claim :graph-db-perf-union
+  :temporal t)
+
+(graph-db.spacetime:def-claim-classes pu-flat :graph-db-perf-union)
+
+(graph-db.rules:def-rules-schema :graph-db-perf-union)
+
+(defmacro with-perf-union-graph ((g) &body body)
+  "A fresh on-disk graph holding PU-CLAIM and PU-FLAT claims and the
+rules schema."
+  (let ((d (gensym "DIR")))
+    `(with-temp-directory (,d)
+       (let ((,g (make-graph *perf-union-graph-name* (namestring ,d)
+                             :buffer-pool-size 4000)))
+         (unwind-protect (let ((*graph* ,g)) ,@body)
+           (ignore-errors (close-graph ,g :snapshot-p nil))
+           (collect-garbage))))))
+
+(defun pu-ts (year month day)
+  "A UTC timestamp at the start of DAY."
+  (local-time:encode-timestamp 0 0 0 0 day month year
+                               :timezone local-time:+utc-zone+))
+
+(defparameter +pu-first+ (pu-ts 2026 1 1))
+(defparameter +pu-last+ (pu-ts 2027 12 31))
+
+(defun pu-deployment-start (i)
+  "Deployment I's validity start: +PU-FIRST+ plus I days.  A day is
+86400 seconds, so this stays UTC-safe."
+  (local-time:timestamp+ +pu-first+ (* i 86400) :sec))
+
+(defun pu-write-deployment (g i)
+  "One deployment of \"web\" onto host hI, valid from its start through
++PU-LAST+, in the current transaction."
+  (make-pu-claim-binary
+   :graph g
+   :subject-namespace :app
+   :subject-key "web"
+   :relation "deployed-on"
+   :object-namespace :host
+   :object-key (format nil "h~4,'0D" i)
+   :producer "perf" :standing :observed
+   :extent (graph-db.spacetime:make-interval
+            (graph-db.spacetime:exact-bound (pu-deployment-start i))
+            (graph-db.spacetime:exact-bound +pu-last+))))
+
+(defun pu-insert-deployments (g from to)
+  "Deployments FROM below TO, in batches of 500."
+  (let ((i from))
+    (loop while (< i to) do
+      (graph-db:with-transaction ((graph-db::transaction-manager g))
+        (dotimes (k (min 500 (- to i)))
+          (pu-write-deployment g i)
+          (incf i))))))
+
+(defun pu-timed-deployment-ms (g i)
+  "Commit deployment I in its own transaction.  => the wall
+milliseconds of the commit, its forward step included."
+  (let ((start (get-internal-real-time)))
+    (graph-db:with-transaction ((graph-db::transaction-manager g))
+      (pu-write-deployment g i))
+    (/ (* 1000 (- (get-internal-real-time) start))
+       (float internal-time-units-per-second 1.0d0))))
+
+(defun pu-median (values)
+  "The median of VALUES, the odd count PU-FORWARD-STEP-MS gives it."
+  (let ((sorted (sort (copy-list values) #'<)))
+    (nth (floor (length sorted) 2) sorted)))
+
+(defun pu-forward-step-ms (n merging-p)
+  "A store holding N deployments of \"web\", all valid over one period
+and each derived by rule \"pu-up\"; forward mode on.  => the median
+milliseconds of the next five one-deployment commits' steps, after one
+untimed commit.  MERGING-P derives into the temporal PU-CLAIM, where
+the tuple reconcile re-derives the whole base tuple on each step;
+otherwise into PU-FLAT, where the step reconciles by delta."
+  (let* ((family (if merging-p 'pu-claim 'pu-flat))
+         (family-name (if merging-p "pu-claim" "pu-flat")))
+    (with-perf-union-graph (g)
+      (pu-insert-deployments g 0 n)
+      (graph-db:with-transaction ((graph-db::transaction-manager g))
+        (graph-db.rules:make-rule
+         :graph g :name "pu-up" :version "1" :family family-name
+         :head (format nil "(claim ?c ~A \"app\" ?a \"up\" nil nil)"
+                       family-name)
+         :body (format nil "(claim ?p pu-claim \"app\" ?a ~
+\"deployed-on\" \"host\" ?h) (claim-current ?p)")))
+      (let ((graph-db.rules::*rules-max-solutions* (max 1000 (* 2 n)))
+            (graph-db::*query-default-max-inferences*
+              (max 10000 (* 100 n)))
+            (graph-db::*query-default-timeout* 600))
+        (graph-db.rules:enable-forward-rules g))
+      ;; The figures are vacuous unless the store is at a fixpoint of
+      ;; one claim: a refused or split run would time something else.
+      (let ((standing (length (graph-db.spacetime:claims-by-producer
+                               g family "rule/pu-up"))))
+        (unless (= 1 standing)
+          (error "fixpoint at N=~D has ~D derived claims" n standing)))
+      ;; One untimed commit first, so a first-use cost does not dilute
+      ;; the step measured.
+      (pu-timed-deployment-ms g n)
+      (let ((times (loop for i from (1+ n) below (+ n 6)
+                         collect (pu-timed-deployment-ms g i))))
+        (let ((status (graph-db.rules:forward-rules-status g))
+              (derived (length (graph-db.spacetime:claims-by-producer
+                                g family "rule/pu-up"))))
+          (when (or (getf status :failures) (/= 1 derived))
+            (error "forward step at N=~D reached ~D derived, status ~S"
+                   n derived status)))
+        (pu-median times)))))
+
+(defun bench-union-forward-step ()
+  "GH #509: a forward step for a rule whose head drops the object, so
+one base tuple has N derivations.  UNION-STEP-MERGING-N is the step in
+a temporal family, where it re-derives the whole tuple; UNION-STEP-FLAT-N
+the same step into a non-temporal family, where it reconciles by delta.
+N is 1, 10 and 100; each figure is the median of five commits."
+  (dolist (n '(1 10 100))
+    (record (format nil "union-step-flat-~D" n)
+            :ms (float-3 (pu-forward-step-ms n nil)))
+    (record (format nil "union-step-merging-~D" n)
+            :ms (float-3 (pu-forward-step-ms n t)))))
+
 ;;;; The validity route's before case (#499): a page of claims valid at
 ;;;; an instant against the closed history filed ahead of them, and the
 ;;;; write cost of a claim and of a validity close.  Own graph name and

@@ -304,3 +304,17 @@ GH #255.)
   1,316/s (1,389, 1,667) and 1,471/s (1,724, 1,724),
   `guarded-goals-repeat-compiled` 5,000/s (5,000, 5,747) and 6,173/s
   (4,808, 5,102).
+- **#509, the tuple reconcile**:
+  `bench-union-forward-step` (`tests/perf/run-bench.sh`), odm, SBCL
+  2.6.6, 2026-12-01, third of three runs. A forward step for a rule
+  whose head drops the object, so one base tuple owns N derivations,
+  into a temporal family that merges them into a run or a non-temporal
+  one that does not: `union-step-flat-1` 5.0 ms,
+  `union-step-merging-1` 5.001 ms, `union-step-flat-10` 6.001 ms,
+  `union-step-merging-10` 6.0 ms, `union-step-flat-100` 10.0 ms and
+  `union-step-merging-100` 16.001 ms (runs 1 and 2, flat and merging
+  at N = 1, 10 and 100: 5.0/7.0/10.0 against 5.0/6.001/16.0, and
+  5.0/7.0/10.0 against 6.0/6.0/14.001). The clock reads whole
+  milliseconds. Both steps grow with the tuple's derivations;
+  re-deriving the whole tuple adds about 6 ms at N = 100 and nothing
+  measurable at 1 and 10.
