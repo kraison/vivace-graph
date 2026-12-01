@@ -543,3 +543,32 @@ premise and one that ended in 2025, both written before the opt-in."
 hold at the evaluation instant; :HISTORY schedules every match's."
   (is (eql 1 (seq-settled-timers nil)))
   (is (eql 2 (seq-settled-timers t))))
+
+;;; The as-of reading and the validity route (derived validity §4.2).
+
+(defparameter *seq-apart-body*
+  "(claim ?p rtt-claim \"app\" ?a \"deployed-on\" \"host\" ?h)
+   (/= ?h \"none\") (claim-current ?p)")
+
+(test seq-as-of-goals-bring-claim-current-beside-its-claim
+  "§4.2: the validity route needs the claim goal's two filters right
+behind it, so the as-of reading moves a later (claim-current ?c) up;
+a test moved before another test changes no solution."
+  (with-rules-graph (g)
+    (let* ((c (graph-db.rules:compile-rule
+               g (union-rule g :body *seq-apart-body*)))
+           (goals (graph-db.rules::%as-of-goals c (ts 2026 6 1)))
+           (names (mapcar (lambda (goal) (symbol-name (first goal)))
+                          goals)))
+      (is (equal '("CLAIM" "CLAIM-VALID-AT" "CLAIM-CURRENT" "/=") names))
+      (is (string= "CLAIM-CURRENT-VALID"
+                   (symbol-name
+                    (first (first (graph-db::%fuse-validity goals)))))))
+    (union-deploy g "web" "h1" (ts 2026 1 1))
+    (seq-ended-apps g 0 20)
+    (let ((resolved-here 0))
+      (counting-resolutions (resolved)
+        (seq-run g (ts 2026 12 1))
+        (setf resolved-here resolved))
+      (is (plusp resolved-here))
+      (is (= 1 (length (union-live g)))))))

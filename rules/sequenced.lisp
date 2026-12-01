@@ -107,10 +107,26 @@ less each :LOSS threshold's comparison goal, and less NOW/1 when no
                      &optional (goals (compiled-rule-goals compiled)))
   "GOALS read as of INSTANT (§8.2): each top-level claim read over a
 temporal family is followed at once by (claim-valid-at ?c \"INSTANT\"),
-on that goal's own claim variable.  Nothing else moves."
+on that goal's own claim variable, and then by the body's own
+(claim-current ?c) when a later top-level goal says it -- moved up, so
+the three fuse to the validity route (§4.2).  A test moved ahead of
+other goals changes no solution.  Nothing else moves."
   (let ((at (graph-db::%instant-string instant))
+        (moved '())
         (out '()))
     (dolist (goal goals (nreverse out))
-      (push goal out)
-      (when (%temporal-claim-goal-p goal)
-        (push (list 'graph-db::claim-valid-at (second goal) at) out)))))
+      (cond ((member goal moved :test #'eq))
+            (t
+             (push goal out)
+             (when (%temporal-claim-goal-p goal)
+               (let* ((?c (second goal))
+                      (current
+                        (find-if
+                         (lambda (g)
+                           (and (%engine-goal-p g "CLAIM-CURRENT" 1)
+                                (eq (second g) ?c)))
+                         (rest (member goal goals :test #'eq)))))
+                 (push (list 'graph-db::claim-valid-at ?c at) out)
+                 (when current
+                   (push current out)
+                   (push current moved)))))))))
