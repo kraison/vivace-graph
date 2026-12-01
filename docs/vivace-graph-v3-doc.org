@@ -7065,9 +7065,12 @@ bitemporal seam the transaction-time design (#148) left open, and the
 one sanctioned change to that audit field after creation. The claim
 stays in the graph and still occupies its identity tuple; ~claim-current-p~
 is ~nil~ for it, and ~claims-touching~ returns it unless called with
-~:current t~. A claim predating the axis closes as ~[unknown, at)~ — the
-start is not fabricated. Retracting twice is a no-op: a daily sweep must
-not walk the end forward.
+~:current t~. So the family's constructor refuses the same fact with
+~unique-constraint-violation~ after the retraction as it did before:
+asserting it again goes through ~reopen-claim~, below
+(vivace-graph#481). A claim predating the axis closes as
+~[unknown, at)~ — the start is not fabricated. Retracting twice is a
+no-op: a daily sweep must not walk the end forward.
 
 ~reopen-claim~ is its inverse (vivace-graph#396): the same fact asserted
 again later gets a fresh open period ~[at, open)~, the closed one

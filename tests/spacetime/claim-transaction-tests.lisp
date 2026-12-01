@@ -432,6 +432,28 @@ otherwise; a current claim is left as it is."
                                                (current-claim)))))
                "the refused transaction moved nothing"))))
 
+(test a-constructor-refuses-a-retracted-identity
+  "GH #481: a retracted claim keeps its identity tuple, so the family's
+constructor signals for the same fact after the retraction as before
+it, and writes nothing; REOPEN-CLAIM is the way back."
+  (with-claim-graph (g)
+    (with-transaction () (make-u-at :subject "s1"
+                                    :recorded-at (ts 2026 1 1)))
+    (flet ((claims () (claims-touching g 'ct-claim :ns "s1")))
+      (signals graph-db:unique-constraint-violation
+        (with-transaction () (make-u-at :subject "s1"
+                                        :recorded-at (ts 2026 2 1))))
+      (retract-claim (first (claims)) :at (ts 2026 8 31 12))
+      (is-false (claim-current-p (first (claims))) "control: retracted")
+      (signals graph-db:unique-constraint-violation
+        (with-transaction () (make-u-at :subject "s1"
+                                        :recorded-at (ts 2026 9 1))))
+      (is (= 1 (length (claims))) "no second claim")
+      (is-false (claim-current-p (first (claims)))
+                "the refused constructor re-opened nothing")
+      (is-true (claim-current-p
+                (reopen-claim (first (claims)) :at (ts 2026 9 1)))))))
+
 (test retracting-a-claim-closes-its-period-and-keeps-it
   "GH #162.  A retracted claim is the record of what was believed until
 when: its transaction period closes at AT, the recorded-at start survives,

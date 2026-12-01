@@ -79,6 +79,11 @@ between releases; cutting a release renames it to the new version and dates it.
 - `migrate-graph` carries a device's `pull-cursor.dat` and `push-ack.dat`
   with the other peer sidecars; a migrated device no longer re-pulls the
   hub's whole feed and re-streams every op it authored (#503).
+- `retract-claim`'s docstring and the manual said a later assertion of
+  a retracted fact re-opens it. Through a family's constructor it does
+  not: the constructor signals `unique-constraint-violation`, and
+  `reopen-claim` is the way back. Both now say so, and a test pins the
+  refusal (#481).
 
 ### Removed
 
