@@ -92,6 +92,13 @@ between releases; cutting a release renames it to the new version and dates it.
   4 GB heap. It is now bound once: 0.4 s and 41 MB for six goals, 49 MB
   for eight (`tests/perf/run-bench.sh bench-rule-first-compile`, odm).
   An `if` with an else arm still doubles what follows it (#507).
+- **A goal that binds an aliased variable binds what it stands for**
+  (#508). After `(= ?a ?b)` on two fresh variables `?a` is compiled as
+  `?b`; a functor call, an `or`, an aggregate or a `=` against a
+  compound term that could bind `?a` marked only `?a` as bound, so a
+  later `=` on `?b` compiled to one more alias and checked nothing:
+  `(= ?a ?b) (is ?a (+ 1 2)) (= ?b 5)` answered 5. The binding helpers
+  now follow an alias to the variable the code holds.
 
 ### Removed
 

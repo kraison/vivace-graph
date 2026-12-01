@@ -569,12 +569,22 @@ out."
        (compile-unify-variable y1 x1 bindings))
       (t (values 't (extend-bindings x1 y1 bindings))))))  ; 8,9
 
+(defun self-bind (var bindings)
+  "BINDINGS with VAR bound to itself, unless bound already.  An alias
+is followed to the variable it stands for, which is the one the code
+holds: bound by name alone, a later = on that variable compiles to
+another alias and checks nothing (GH #508)."
+  (let ((b (get-binding var bindings)))
+    (cond ((null b) (extend-bindings var var bindings))
+          ((eq (car b) (cdr b)) bindings)
+          (t (dolist (v (variables-in (cdr b)) bindings)
+               (setf bindings (self-bind v bindings)))))))
+
 (defun bind-variables-in (exp bindings)
   "Bind all variables in exp to themselves, and add that to
-  bindings (except for variables already bound)."
+  bindings (except for variables already bound; SELF-BIND)."
   (dolist (var (variables-in exp))
-    (unless (get-binding var bindings)
-      (setf bindings (extend-bindings var var bindings))))
+    (setf bindings (self-bind var bindings)))
   bindings)
 
 (defun follow-binding (var bindings)
@@ -586,10 +596,9 @@ out."
             b))))
 
 (defun bind-new-variables (bindings goal)
-  "Extend bindings to include any unbound variables in goal."
-  (let ((variables (remove-if #'(lambda (v) (assoc v bindings))
-                              (variables-in goal))))
-    (nconc (mapcar #'self-cons variables) bindings)))
+  "Extend bindings to include any unbound variables in goal, and the
+variables its aliased ones stand for (SELF-BIND)."
+  (bind-variables-in goal bindings))
 
 (defun self-cons (x) (cons x x))
 

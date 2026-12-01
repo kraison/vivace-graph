@@ -499,3 +499,42 @@ twice, each goal doubles what the Lisp compiler reads."
                                     'cont '()))))
     (is (= (- (size 12) (size 8)) (- (size 8) (size 4))))
     (is (< (size 12) (* 4 (size 4))))))
+
+;;; A goal that binds an aliased variable binds what it stands for
+;;; (GH #508)
+
+(test a-goal-binding-an-aliased-variable-binds-its-alias
+  "GH #508: after (= ?a ?b) on two fresh variables, ?a is compiled as
+?b.  A goal that can bind ?a at run time leaves ?b bound to the
+compiler; were only ?a marked, a later = on ?b would be one more alias
+and check nothing."
+  (with-test-graph (g)
+    (declare (ignore g))
+    ;; a functor call
+    (is (null (select-flat (?a) (= ?a ?b) (is ?a (+ 1 2)) (= ?b 5))))
+    (is (equal '(3)
+               (select-flat (?a) (= ?a ?b) (is ?a (+ 1 2)) (= ?b 3))))
+    (is (equal '(3)
+               (select-flat (?c) (= ?a ?b) (is ?a (+ 1 2)) (= ?b ?c)
+                 (numberp ?c))))
+    ;; a chain of aliases
+    (is (null (select-flat (?a) (= ?a ?b) (= ?b ?c) (is ?a (+ 1 2))
+                (= ?c 5))))
+    ;; an or, whose disjuncts share the goals after it
+    (is (equal '(7 8)
+               (select-flat (?a) (= ?a ?b) (or (= ?a 7) (= ?a 8))
+                 (numberp ?a))))
+    ;; a = against a compound term
+    (is (null (select-flat (?x) (= ?a ?b) (= ?x (f ?a)) (= ?x (f 1))
+                (= ?b 2))))
+    ;; an aggregate's result
+    (is (null (select-flat (?n) (= ?n ?m)
+                (aggregate-all count (or (true) (true)) ?n)
+                (= ?m 99))))
+    ;; a goal met through call, once and a two-argument if
+    (is (null (select-flat (?a) (= ?a ?b) (= ?g (is ?a (+ 1 2)))
+                (call ?g) (= ?b 5))))
+    (is (null (select-flat (?a) (= ?a ?b) (once (is ?a (+ 1 2)))
+                (= ?b 5))))
+    (is (null (select-flat (?a) (= ?a ?b) (if (is ?a (+ 1 2)) (true))
+                (= ?b 5))))))
