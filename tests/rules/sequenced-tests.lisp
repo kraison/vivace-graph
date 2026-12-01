@@ -452,3 +452,94 @@ evaluates the body as written and sweeps it."
                     (graph-db.rules:run-rule g "recent" :history t))))
       (is (= 1 (graph-db.rules:rule-report-swept report)))
       (is (null (seq-recent g))))))
+
+;;; The forward step over all time, and the timers (derived validity
+;;; §8.1, §8.5).
+
+(defparameter *seq-young-head*
+  "(claim ?c rtt-claim \"app\" ?a \"young\" nil nil)")
+
+(defparameter *seq-young-body*
+  "(claim ?p rtt-claim \"app\" ?a \"deployed-on\" \"host\" ?h)
+   (claim-current ?p) (claim-valid-from ?p ?s)
+   (instant-offset ?s \"P30D\" ?d) (now ?t) (instant< ?t ?d)")
+
+(test seq-forward-a-premise-already-past-its-flip
+  "Review focus 4: a premise committed after its loss threshold's flip
+instant still derives its closed run; the delta variant does not test
+the clock."
+  (with-rules-graph (g)
+    (write-rule g :name "young" :version "1" :family "rtt-claim"
+                  :head *seq-young-head* :body *seq-young-body*)
+    (graph-db.rules:enable-forward-rules g)
+    (union-deploy g "web" "h1" (ts 2026 2 1))
+    (let ((young (remove-if-not
+                  #'claim-current-p
+                  (claims-by-relation g 'rtt-claim "young"))))
+      (is (= 1 (length young)))
+      ;; The envelope: a loss bound's own start is unknown, so the
+      ;; run's start is a range (EXTENT-INTERSECTION).
+      (when young
+        (let ((extent (claim-extent (first young))))
+          (is (local-time:timestamp=
+               (ts 2026 2 1) (bound-earliest (extent-start extent))))
+          (is (local-time:timestamp=
+               (ts 2026 3 3) (bound-latest (extent-end extent)))))))
+    (is-true (run-rules-is-quiet g))))
+
+(test seq-forward-a-past-change-is-reconciled
+  "§4.1, §15: a change confined to the past is a delta like any other."
+  (with-rules-graph (g)
+    (union-forward g)
+    (union-deploy g "web" "h1" (ts 2026 2 1) (ts 2026 4 30))
+    (union-deploy g "web" "h2" (ts 2026 4 15) (ts 2026 5 31))
+    (let ((web (seq-up g "web")))
+      (is (= 1 (length web)))
+      (when web
+        (is-true (union-extent-is (claim-extent (first web))
+                                  (ts 2026 2 1) (ts 2026 5 31)))))
+    (is-true (run-rules-is-quiet g))))
+
+(test seq-loss-timers-are-not-scheduled
+  "§8.5, plan call 4: a sequenced rule's loss needs no timer, its flip
+instant being the end the run stores; another rule's still does."
+  (with-rules-graph (g)
+    (write-rule g :name "fresh" :version "1" :family "rtt-claim"
+                  :head *fresh-head* :body *fresh-body*)
+    (graph-db.rules:enable-forward-rules g)
+    (commit-runs-web g "h1")
+    (is (equal '("h1") (fresh-hosts g)))
+    (is (eql 0 (getf (graph-db.rules:forward-rules-status g) :timers))))
+  (with-rules-graph (g)
+    (write-rule g :name "fresh-flat" :version "1" :family "rt-claim"
+                  :head "(claim ?c rt-claim \"host\" ?h \"fresh-flat\"
+                                nil nil)"
+                  :body *fresh-body*)
+    (graph-db.rules:enable-forward-rules g)
+    (commit-runs-web g "h1")
+    (is (eql 1 (getf (graph-db.rules:forward-rules-status g) :timers)))))
+
+(defparameter *seq-settled-head*
+  "(claim ?c rtt-claim \"app\" ?a \"seq-settled\" nil nil)")
+
+(defparameter *seq-settled-body*
+  "(claim ?p rtt-claim \"app\" ?a \"deployed-on\" \"host\" ?h)
+   (claim-current ?p) (claim-recorded-at ?p ?r)
+   (instant-offset ?r \"PT30S\" ?d) (now ?t) (instant>= ?t ?d)")
+
+(defun seq-settled-timers (history)
+  "The timers ENABLE-FORWARD-RULES leaves for a gain rule over one open
+premise and one that ended in 2025, both written before the opt-in."
+  (with-rules-graph (g)
+    (write-rule g :name "seq-settled" :version "1" :family "rtt-claim"
+                  :head *seq-settled-head* :body *seq-settled-body*)
+    (union-deploy g "web" "h1" (ts 2026 1 1))
+    (union-deploy g "old" "h2" (ts 2025 1 1) (ts 2025 3 31))
+    (graph-db.rules:enable-forward-rules g :history history)
+    (getf (graph-db.rules:forward-rules-status g) :timers)))
+
+(test seq-a-plain-pass-schedules-from-the-present
+  "Plan call 3: a plain pass schedules the timers of the matches that
+hold at the evaluation instant; :HISTORY schedules every match's."
+  (is (eql 1 (seq-settled-timers nil)))
+  (is (eql 2 (seq-settled-timers t))))

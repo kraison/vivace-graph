@@ -1396,7 +1396,11 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
            (goal-lists (run)
              (let* ((c (%stratum-run-compiled run))
                     (variants (%variants c)))
-               (cond (forward-delta (%variants c :all-goals t))
+               ;; Derived validity §8.1: a sequenced rule's delta
+               ;; variants do not test the clock for a loss.
+               (cond (forward-delta
+                      (%variants c :all-goals t
+                                   :goals (%all-time-goals c)))
                      (*rules-naive-rounds*
                       (list (compiled-rule-goals c)))
                      (variants variants)
