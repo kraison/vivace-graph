@@ -1051,12 +1051,15 @@ policy.dat's ~S; the file wins."
         ;; real data against this (possibly pre-existing) store's heap;
         ;; %ABORT-GRAPH-OPEN must not delete .dirty past this point.
         (setf (%gos-mutated state) t)
-        (when gc-heap-p
-          (gc-heap graph))
         ;; A non-empty WAL tail means this open is a CRASH RECOVERY: the .txn files
         ;; RECOVER-TRANSACTIONS is about to replay were durable but never cleanly
         ;; applied.  Capture that BEFORE the replay marks/consumes them.
         (let ((crash-recovery-p (and (recovery-transaction-files graph) t)))
+          ;; The heap is collected where a leak can be: on a recovering
+          ;; open, or when the caller asks.  GC-HEAP walks every node,
+          ;; so a clean open leaves it out (GH #510).
+          (when (if (eq gc-heap-p :recovery) crash-recovery-p gc-heap-p)
+            (gc-heap graph))
           (recover-transactions graph)
           ;; RE-SEED: the TM was constructed (GH #170, I4) BEFORE this
           ;; replay ran, so its TX-ID-COUNTER was seeded from the
@@ -1181,7 +1184,8 @@ policy.dat's ~S; the file wins."
       graph)))
 
 (defun open-graph (name location &key master-p slave-p master-host replication-port
-                   replication-key package (buffer-pool-p t) (gc-heap-p t)
+                   replication-key package (buffer-pool-p t)
+                   (gc-heap-p :recovery)
                    (buffer-pool-size 100000)
                    (accept-versions (list +storage-version+))
                    keep-revisions regenerate-views
@@ -1209,9 +1213,12 @@ highest id (the spec §6 watermark).
 Signals STORE-NOT-CLOSED-CLEANLY-ERROR if LOCATION holds a .dirty marker,
 which means the graph was not closed cleanly and must be recovered first:
 delete the marker and reopen -- OPEN-GRAPH then runs recovery itself (see
-RECOVER-TRANSACTIONS and the backup/recovery chapter).  By default the heap
-is garbage-collected
-(:GC-HEAP-P) and outstanding transactions are recovered on open.  Views are
+RECOVER-TRANSACTIONS and the backup/recovery chapter).  Outstanding
+transactions are recovered on open.  :GC-HEAP-P says when the on-disk
+heap is collected (GC-HEAP, a walk of every node): :RECOVERY, the
+default, only on an open that recovers transactions; T on every open;
+NIL never (GH #510).  Trap: space leaked by a crash that left no
+transaction file stays until an open or a call asks for it.  Views are
 reconciled against their declarative definitions and kept as-is unless changed
 (see DEF-VIEW); pass :REGENERATE-VIEWS T to force-rebuild every view on open.
 Always CLOSE-GRAPH when finished.

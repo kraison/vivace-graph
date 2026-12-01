@@ -104,7 +104,7 @@ migration signal.
 
 | file | holds | written by |
 |---|---|---|
-| `heap.dat` | node data, archived heads, index-list cells | every commit; `gc-heap` at open |
+| `heap.dat` | node data, archived heads, index-list cells | every commit; `gc-heap` at an open that recovers, or on request (#510) |
 | `indexes.dat` | views, unique, secondary, count and spatial maps | commits; never reclaimed |
 | `vertex/`, `edge/` | linear hash: id to 33- or 73-byte head | commits |
 | `ve-index-in/`, `ve-index-out/`, `vev-index/` | linear hash: adjacency heads | commits |

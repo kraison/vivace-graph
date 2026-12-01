@@ -740,3 +740,81 @@ ABORTED-OPEN-GRAPH-STOPS-REPLICATION-BEFORE-OTHER-TEARDOWN."
                      (position :start-replication order))
                   "~A must attach BEFORE start-replication" name))))))
     (collect-garbage)))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #510: OPEN-GRAPH collects the heap after a recovery or on request
+;;; ---------------------------------------------------------------------------
+
+(defun %oh-block-free-p (graph address)
+  "(values FREE-P FOUND-P) of the heap block at ADDRESS."
+  (let ((free nil) (found nil))
+    (graph-db::map-memory (lambda (addr size free-p)
+                            (declare (ignore size))
+                            (when (= addr address)
+                              (setf free free-p found t)))
+                          (graph-db::heap graph) :include-free-p t)
+    (values free found)))
+
+(defun %oh-leaky-store (path &key crash)
+  "A closed store at PATH with one node and one heap block nothing
+refers to; => that block's address.  With CRASH, a committed
+transaction's file is left as a .txn for the next open to recover, the
+shape of A-CRASH-RECOVERY-OPEN-REBUILDS-THE-COUNTERS.  The block is
+larger than any node here, so a replay cannot be handed it."
+  (let ((g (make-graph :oh-graph path :buffer-pool-size 1000))
+        address)
+    (unwind-protect
+         (let ((*graph* g))
+           (with-transaction () (make-oh-thing :label "kept"))
+           (when crash
+             (let ((graph-db::*delete-committed-transaction-files* nil))
+               (with-transaction () (make-oh-thing :label "replayed"))))
+           (setf address (graph-db::allocate (graph-db::heap g) 5000)))
+      (close-graph g :snapshot-p nil))
+    (when crash
+      (let ((files (directory
+                    (merge-pathnames
+                     "*.committed"
+                     (graph-db::persistent-transaction-directory g)))))
+        (assert (= 1 (length files)))
+        (rename-file (first files)
+                     (make-pathname :type "txn" :defaults (first files)))))
+    address))
+
+(defun %oh-free-after-open (path address &rest open-args)
+  "Open the store at PATH with OPEN-ARGS; => whether the block at
+ADDRESS is free once it is open."
+  (let ((g (apply #'open-graph :oh-graph path open-args)))
+    (unwind-protect
+         (multiple-value-bind (free-p found-p) (%oh-block-free-p g address)
+           (is-true found-p "the block is in the heap")
+           free-p)
+      (close-graph g :snapshot-p nil)
+      (collect-garbage))))
+
+(test a-clean-open-leaves-the-heap-uncollected
+  "GH #510: by default OPEN-GRAPH collects the on-disk heap only when
+it recovers transactions.  A block nothing refers to survives a clean
+reopen, and goes at one that asks with :GC-HEAP-P T."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (address (%oh-leaky-store path)))
+      (is-false (%oh-free-after-open path address)
+                "a clean open collected nothing")
+      (is-false (%oh-free-after-open path address :gc-heap-p nil))
+      (is-true (%oh-free-after-open path address :gc-heap-p t)
+               "asked, it collects"))))
+
+(test an-open-that-recovers-collects-the-heap
+  "GH #510: an open that replays a crashed transaction's file collects
+the heap, where a leak can be; :GC-HEAP-P NIL still refuses."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (address (%oh-leaky-store path :crash t)))
+      (is-true (%oh-free-after-open path address)
+               "the recovering open collected")))
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (address (%oh-leaky-store path :crash t)))
+      (is-false (%oh-free-after-open path address :gc-heap-p nil)
+                "told not to, it did not"))))

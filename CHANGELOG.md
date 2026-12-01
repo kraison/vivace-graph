@@ -43,6 +43,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **`open-graph` no longer collects the on-disk heap at every open**
+  (#510). `gc-heap` walks every vertex and edge of a store, twice, and
+  `:gc-heap-p` defaulted to true: a store of 940,000 claims took 463
+  seconds to open, 428 of them in the collection, and 19 without it.
+  The default is now `:recovery`: the heap is collected only on an
+  open that recovers transactions, where a crashed commit can have
+  leaked space. `:gc-heap-p t` collects at every open as before, and
+  `nil` never does. Space leaked by a crash that left no transaction
+  file is not reclaimed until an open or a `gc-heap` call asks.
+
 - **A page of claims valid at an instant no longer pays for closed
   history** (#499). The three-goal text `(claim ...) (claim-current ?c)
   (claim-valid-at ?c T)` no longer walks the relation's closed history:
