@@ -1,12 +1,13 @@
 # VivaceGraph architecture
 
-Drawn from experiment at 4d09242, 2026-11-28. Each figure names the
-files it rests on. The figures are SVG files drawn by
-`docs/architecture/figures.py`, with every box placed by hand, using the
-shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
-change alters what a figure shows, edit that figure's function, run
-`python3 docs/architecture/figures.py`, look at the result, and update
-this page's date and commit.
+Drawn from experiment at 4d09242, 2026-11-28, and checked against
+fc37a4e, 2026-12-01 (#503: the disk caption, and three vestigial
+constants gone). Each figure names the files it rests on. The figures
+are SVG files drawn by `docs/architecture/figures.py`, with every box
+placed by hand, using the shared helpers in `svgfig.py` (vendored from
+the diagrams skill). When a change alters what a figure shows, edit that
+figure's function, run `python3 docs/architecture/figures.py`, look at
+the result, and update this page's date and commit.
 
 VivaceGraph is a graph database in Common Lisp: an object model over
 memory-mapped files, ACID transactions with multi-version storage, a
@@ -255,10 +256,10 @@ field-stamp steps a peer adds to the journal write.
 430-467, 477-513, 588-598, 667-766, 868-927, 960-1021, 1070-1121,
 2033-2067, 2576-2613, 2815-2919, 2962-2968, 3099-3134, 3163-3166,
 3271-3316, 3346-3381, 3396-3414, 3475-3521, 3540-3682, 3686-3834,
-3878-3906`; `globals.lisp:78-84, 540-548`; `graph-class.lisp:483-493`;
+3878-3906`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:483-493`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
 424-426, 612-615`; `prologc.lisp:1667-1677`;
 `transaction-streaming.lisp:228-234`; `docs/time-travel.md:27-63`.
 
-Where the other docs disagree with the code these figures were drawn
-from: #503.
+Where the other docs disagreed with the code these figures were drawn
+from: #503, fixed at fc37a4e.
