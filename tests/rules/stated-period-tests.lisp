@@ -362,7 +362,7 @@ writing neither slot fabricates that state."
                   "(claim ?new rtt-claim \"host\" ?h \"digest\" ?ons ?d2)
                    (claim-current ?new)")
       (is (= 4 (graph-db.rules:rule-report-derived
-                (graph-db.rules:run-rule stated-g "seen"))))
+                (graph-db.rules:run-rule stated-g "seen" :history t))))
       (close-graph stated-g)
       (setf stated-g (open-graph *graph-name* (namestring stated-dir)))
       (let* ((graph-db:*graph* stated-g)
@@ -370,7 +370,8 @@ writing neither slot fabricates that state."
                (first (graph-db:index-lookup
                        stated-g 'graph-db.rules:rule
                        '(graph-db.rules::name) "seen")))
-             (stated-report (graph-db.rules:run-rule stated-g "seen")))
+             (stated-report (graph-db.rules:run-rule stated-g "seen"
+                                                     :history t)))
         (is (null (graph-db.rules:rule-valid-from stated-record)))
         (is (null (graph-db.rules:rule-valid-to stated-record)))
         (is (= 0 (graph-db.rules:rule-report-derived stated-report)))

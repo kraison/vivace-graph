@@ -171,3 +171,284 @@ a claim-valid-at on its own ?c; a non-temporal one gains nothing."
            (fused (graph-db::%fuse-validity as-of)))
       (is (graph-db.rules::%engine-goal-p
            (first fused) "CLAIM-CURRENT-VALID" 10)))))
+
+;;; The present pass and the history pass (derived validity §4, §8).
+
+(defun seq-premise (g app)
+  "APP's first deployed-on claim."
+  (first (claims-touching g 'rtt-claim :app app :role :subject
+                          :relation "deployed-on")))
+
+(defun seq-up (g app)
+  "APP's current up claims, earliest start first."
+  (remove app (union-live g) :key #'claim-subject-key
+                             :test-not #'string=))
+
+(defun seq-run (g instant &rest keys)
+  "RUN-RULE of the stored up rule as of INSTANT; KEYS are RUN-RULE's."
+  (seq-at (instant)
+    (apply #'graph-db.rules:run-rule g "up" keys)))
+
+(defun seq-store (g)
+  "The up rule; web on h1 over [Feb 1, Apr 30]; api on h2 from Mar 1."
+  (union-rule g)
+  (union-deploy g "web" "h1" (ts 2026 2 1) (ts 2026 4 30))
+  (union-deploy g "api" "h2" (ts 2026 3 1)))
+
+(defun seq-quiet-p (report)
+  "REPORT derived and swept nothing."
+  (and (eq :derived (graph-db.rules:rule-report-outcome report))
+       (zerop (graph-db.rules:rule-report-derived report))
+       (zerop (graph-db.rules:rule-report-swept report))))
+
+(test seq-a-plain-pass-derives-what-holds-now
+  "§8.2: a plain pass reads the present; the ended period is not
+derived."
+  (with-rules-graph (g)
+    (seq-store g)
+    (let ((report (seq-run g (ts 2026 6 1))))
+      (is (eq :derived (graph-db.rules:rule-report-outcome report)))
+      (is (= 1 (graph-db.rules:rule-report-derived report)))
+      (is (null (seq-up g "web")))
+      (let ((api (seq-up g "api")))
+        (is (= 1 (length api)))
+        (when api
+          (is-true (union-extent-is (claim-extent (first api))
+                                    (ts 2026 3 1) nil)))))))
+
+(test seq-a-history-pass-derives-the-past
+  "§8.3: :HISTORY evaluates over all time."
+  (with-rules-graph (g)
+    (seq-store g)
+    (let ((report (seq-run g (ts 2026 6 1) :history t)))
+      (is (= 2 (graph-db.rules:rule-report-derived report)))
+      (let ((web (seq-up g "web")))
+        (is (= 1 (length web)))
+        (when web
+          (is-true (union-extent-is (claim-extent (first web))
+                                    (ts 2026 2 1) (ts 2026 4 30)))))
+      (is (= 1 (length (seq-up g "api")))))))
+
+(test seq-a-plain-pass-leaves-closed-runs-alone
+  "§4: a closed run is written by the tuple reconcile and never touched
+by a full pass."
+  (with-rules-graph (g)
+    (seq-store g)
+    (seq-run g (ts 2026 6 1) :history t)
+    (let ((report (seq-run g (ts 2026 6 1))))
+      (is-true (seq-quiet-p report))
+      (is (= 1 (graph-db.rules:rule-report-kept report)))
+      (is (= 1 (length (seq-up g "web")))))))
+
+(test seq-a-premise-that-closes-closes-its-conclusion
+  "§15: the conclusion ends at the instant its premise does, the same
+claim, still believed."
+  (with-rules-graph (g)
+    (union-rule g)
+    (union-deploy g "api" "h2" (ts 2026 3 1))
+    (seq-run g (ts 2026 6 1))
+    (let ((before (first (seq-up g "api"))))
+      (is-true before)
+      (with-transaction ((graph-db::transaction-manager g))
+        (close-validity (seq-premise g "api") (ts 2026 7 31)))
+      (let ((report (seq-run g (ts 2026 9 1)))
+            (after (seq-up g "api")))
+        (is-true (seq-quiet-p report))
+        (is (= 1 (length after)))
+        (when (and before after)
+          (is (equalp (graph-db:id before) (graph-db:id (first after))))
+          (is-true (union-extent-is (claim-extent (first after))
+                                    (ts 2026 3 1) (ts 2026 7 31))))))))
+
+(test seq-a-retracted-premise-retracts-its-conclusion
+  "§1: retraction means support was withdrawn."
+  (with-rules-graph (g)
+    (union-rule g)
+    (union-deploy g "api" "h2" (ts 2026 3 1))
+    (seq-run g (ts 2026 6 1))
+    (is (= 1 (length (seq-up g "api"))))
+    (with-transaction ((graph-db::transaction-manager g))
+      (retract-claim (seq-premise g "api")))
+    (let ((report (seq-run g (ts 2026 9 1))))
+      (is (= 1 (graph-db.rules:rule-report-swept report)))
+      (is (null (seq-up g "api")))
+      (is (= 1 (length (union-claims g)))))))
+
+(test seq-derived-ended-and-derived-again-is-two-claims
+  "§15: a head derived, ended and derived again holds two current
+claims."
+  (with-rules-graph (g)
+    (union-rule g)
+    (union-deploy g "web" "h1" (ts 2026 2 1) (ts 2026 2 28))
+    (seq-run g (ts 2026 2 15))
+    (is (= 1 (length (seq-up g "web"))))
+    (union-deploy g "web" "h2" (ts 2026 4 1))
+    (seq-run g (ts 2026 4 15))
+    (let ((web (seq-up g "web")))
+      (is (= 2 (length web)))
+      (when (= 2 (length web))
+        (is-true (union-extent-is (claim-extent (first web))
+                                  (ts 2026 2 1) (ts 2026 2 28)))
+        (is-true (union-extent-is (claim-extent (second web))
+                                  (ts 2026 4 1) nil))))))
+
+(test seq-a-past-change-waits-for-a-history-pass
+  "§4.1, §15: a change confined to the past is left alone by a plain
+pass and reconciled by :HISTORY."
+  (with-rules-graph (g)
+    (union-rule g)
+    (union-deploy g "web" "h1" (ts 2026 2 1) (ts 2026 4 30))
+    (seq-run g (ts 2026 9 1) :history t)
+    (union-deploy g "web" "h2" (ts 2026 4 15) (ts 2026 5 31))
+    (let ((report (seq-run g (ts 2026 9 1)))
+          (web (seq-up g "web")))
+      (is-true (seq-quiet-p report))
+      (is (= 1 (length web)))
+      (when web
+        (is-true (union-extent-is (claim-extent (first web))
+                                  (ts 2026 2 1) (ts 2026 4 30)))))
+    (seq-run g (ts 2026 9 1) :history t)
+    (let ((web (seq-up g "web")))
+      (is (= 1 (length web)))
+      (when web
+        (is-true (union-extent-is (claim-extent (first web))
+                                  (ts 2026 2 1) (ts 2026 5 31)))))))
+
+(test seq-a-new-version-rebuilds-what-holds-now
+  "Plan call 1: a tuple that holds now under another rule version is
+re-derived; a closed run keeps the version that wrote it until a
+history pass."
+  (with-rules-graph (g)
+    (seq-store g)
+    (seq-run g (ts 2026 6 1) :history t)
+    (with-transaction ((graph-db::transaction-manager g))
+      (let ((c (copy (graph-db.rules::%stored-rule g "up"))))
+        (setf (graph-db.rules:rule-version c) "2")
+        (save c)))
+    (seq-run g (ts 2026 6 1))
+    (is (equal "2" (claim-rule-version (first (seq-up g "api")))))
+    (is (equal "1" (claim-rule-version (first (seq-up g "web")))))
+    (seq-run g (ts 2026 6 1) :history t)
+    (is (equal "2" (claim-rule-version (first (seq-up g "web")))))))
+
+(defun seq-ended-apps (g from to)
+  "Apps old-FROM below old-TO, each deployed over 2025's first quarter."
+  (loop for i from from below to
+        do (union-deploy g (format nil "old-~4,'0D" i) "h9"
+                         (ts 2025 1 1) (ts 2025 3 31))))
+
+(test seq-the-selection-reads-the-present
+  "§15: the selection takes the validity route for the body's first
+claim goal and for the head's relation, and its cost stays flat as
+closed history is added to both."
+  (with-rules-graph (g)
+    (union-rule g)
+    (dolist (app '("a" "b" "c"))
+      (union-deploy g app "h1" (ts 2026 1 1)))
+    (seq-ended-apps g 0 20)
+    (seq-run g (ts 2026 12 1) :history t)
+    (let ((resolved-1 0) (resolved-2 0) (report-1 nil) (report-2 nil))
+      (counting-resolutions (resolved)
+        (setf report-1 (seq-run g (ts 2026 12 1))
+              resolved-1 resolved))
+      (seq-ended-apps g 20 220)
+      (seq-run g (ts 2026 12 1) :history t)
+      (is (= 223 (length (union-live g))))
+      (counting-resolutions (resolved)
+        (setf report-2 (seq-run g (ts 2026 12 1))
+              resolved-2 resolved))
+      (is-true (seq-quiet-p report-1))
+      (is-true (seq-quiet-p report-2))
+      (is (plusp resolved-1))
+      (is (= resolved-1 resolved-2))
+      (is (= (graph-db.rules:rule-report-inferences report-1)
+             (graph-db.rules:rule-report-inferences report-2))))))
+
+(test seq-a-plain-pass-inside-a-transaction
+  "Review focus 1: inside the caller's transaction the validity index
+answers nothing; the selection still derives the same."
+  (with-rules-graph (g)
+    (seq-store g)
+    (with-transaction ((graph-db::transaction-manager g))
+      (seq-run g (ts 2026 6 1)))
+    (is (null (seq-up g "web")))
+    (is (= 1 (length (seq-up g "api"))))))
+
+(test seq-a-foreign-premise-reaches-the-reconcile
+  "Review focus 2: a premise in another store of the scope is read by
+the selection and by the tuple reconcile."
+  (with-two-stores (a b)
+    (union-rule a)
+    (union-deploy b "web" "h1" (ts 2026 2 1) (ts 2026 4 30))
+    (union-deploy b "api" "h2" (ts 2026 3 1))
+    (let ((report (seq-run a (ts 2026 6 1) :scope (list a b))))
+      (is (eq :derived (graph-db.rules:rule-report-outcome report)))
+      (is (= 1 (length (seq-up a "api"))))
+      (is (null (seq-up a "web"))))
+    (seq-run a (ts 2026 6 1) :scope (list a b) :history t)
+    (let ((web (seq-up a "web")))
+      (is (= 1 (length web)))
+      (when web
+        (is-true (union-extent-is (claim-extent (first web))
+                                  (ts 2026 2 1) (ts 2026 4 30)))))
+    (is (null (claims-by-relation b 'rtt-claim "up")))))
+
+(test seq-an-open-only-filter-loses-the-history
+  "Review focus 3: an open-only filter restricts over all time too, so
+the conclusion is retracted when its premise closes."
+  (with-rules-graph (g)
+    (let ((c (graph-db.rules:compile-rule
+              g (union-rule
+                 g :body (concatenate 'string *union-body*
+                                      " (claim-valid-to ?p nil)")))))
+      (is-true (graph-db.rules:compiled-rule-sequenced-p c)))
+    (union-deploy g "api" "h2" (ts 2026 3 1))
+    (seq-run g (ts 2026 6 1))
+    (is (= 1 (length (seq-up g "api"))))
+    (with-transaction ((graph-db::transaction-manager g))
+      (close-validity (seq-premise g "api") (ts 2026 7 31)))
+    (seq-run g (ts 2026 9 1))
+    (is (null (seq-up g "api")))))
+
+(defparameter *seq-recent-head*
+  "(claim ?c rtt-claim \"app\" ?a \"recent\" nil nil)")
+
+(defparameter *seq-recent-body*
+  "(claim ?p rtt-claim \"app\" ?a \"deployed-on\" \"host\" ?h)
+   (claim-current ?p) (claim-valid-from ?p ?start)
+   (instant-offset ?start \"P30D\" ?until)
+   (now ?t) (instant< ?t ?until)")
+
+(defun seq-recent (g)
+  "The current recent claims."
+  (remove-if-not #'claim-current-p
+                 (claims-by-relation g 'rtt-claim "recent")))
+
+(test seq-a-stated-rule-keeps-its-ended-runs
+  "§8.6, plan call 8: a :STATED rule's plain pass spares a run that
+ended before the evaluation instant, with its records; :HISTORY
+evaluates the body as written and sweeps it."
+  (with-rules-graph (g)
+    (write-rule g :name "recent" :version "1" :family "rtt-claim"
+                  :extent-policy :stated
+                  :valid-from "?start" :valid-to "?until"
+                  :head *seq-recent-head* :body *seq-recent-body*)
+    (union-deploy g "web" "h1" (ts 2026 2 1))
+    (seq-at ((ts 2026 2 10)) (graph-db.rules:run-rule g "recent"))
+    (let ((claim (first (seq-recent g))))
+      (is-true claim)
+      (when claim
+        (is-true (union-extent-is (claim-extent claim)
+                                  (ts 2026 2 1) (ts 2026 3 3)))))
+    (let ((report (seq-at ((ts 2026 6 1))
+                    (graph-db.rules:run-rule g "recent")))
+          (claim (first (seq-recent g))))
+      (is-true (seq-quiet-p report))
+      (is-true claim)
+      (when claim
+        (is (= 1 (count-if #'claim-current-p
+                           (derived-from-records g claim))))))
+    (let ((report (seq-at ((ts 2026 6 1))
+                    (graph-db.rules:run-rule g "recent" :history t))))
+      (is (= 1 (graph-db.rules:rule-report-swept report)))
+      (is (null (seq-recent g))))))

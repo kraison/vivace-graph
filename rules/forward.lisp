@@ -302,7 +302,7 @@ that family only (#469)."
                                 :tag :writes)))))
 
 (defun enable-forward-rules (graph &key (drain :commit) on-queue
-                                        on-failure)
+                                        on-failure history)
   "Derive at commit on GRAPH from now on (spec §5.3): installs the
 post-commit hook once per image, registers GRAPH, and runs RUN-RULES
 once so the store starts at its fixpoint -- a premise committed
@@ -313,8 +313,9 @@ told by ON-QUEUE, a function of the graph called outside every lock
 whenever a delta is queued (#467; docs/rules.md, \"The queue\").
 ON-FAILURE, a function of (NAME TAG TEXT CONDITION), is called for
 everything that lands on the status's failures, outside the step's
-transactions (#468; docs/rules.md, \"Failure\").  Returns GRAPH's
-FORWARD-STATE."
+transactions (#468; docs/rules.md, \"Failure\").  HISTORY is
+RUN-RULES': without it that first run reads the present only (derived
+validity §8.3).  Returns GRAPH's FORWARD-STATE."
   (check-type drain (member :commit :caller))
   (let* ((first-p nil)
          (state (bordeaux-threads:with-lock-held (*forward-states-lock*)
@@ -332,7 +333,8 @@ FORWARD-STATE."
             (forward-state-on-failure state) on-failure))
     (unwind-protect
          (let ((*forward-hook-suppressed* t))
-           (%note-refused-reports state (run-rules graph)))
+           (%note-refused-reports state
+                                  (run-rules graph :history history)))
       (when first-p
         (let ((queued (bordeaux-threads:with-lock-held
                           ((forward-state-lock state))

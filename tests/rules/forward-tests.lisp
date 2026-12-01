@@ -495,7 +495,9 @@ true value, or NIL."
 (defun fresh-hosts (g)
   (mapcar #'claim-subject-key (derived g 'rtt-claim "fresh")))
 
-(test a-loss-threshold-retracts-at-its-flip-instant
+(test a-loss-threshold-ends-its-claim-and-keeps-it-current
+  "Derived validity §8.1: past its flip instant the claim is still
+believed, its end the flip instant, and it no longer holds."
   (with-rules-graph (g)
     (write-rule g :name "fresh" :version "1" :family "rtt-claim"
                   :head *fresh-head* :body *fresh-body*)
@@ -507,10 +509,23 @@ true value, or NIL."
            (c (first (derived g 'rtt-claim "fresh"))))
       (is (local-time:timestamp= flip
                                  (bound-latest (extent-end (claim-extent c)))))
-      (is-true (wait-until (lambda () (null (fresh-hosts g))) 3))
-      (let ((again (first (derived g 'rtt-claim "fresh" :current nil))))
-        (is (equalp (graph-db:id c) (graph-db:id again)))
-        (is-false (claim-current-p again))))
+      (is-true (wait-until
+                (lambda () (local-time:timestamp> (local-time:now) flip))
+                3))
+      ;; Long enough for a timer at the flip instant to have run.
+      (sleep 0.5)
+      (let ((again (first (derived g 'rtt-claim "fresh"))))
+        (is-true again)
+        (when again
+          (is (equalp (graph-db:id c) (graph-db:id again)))
+          (is (local-time:timestamp=
+               flip (bound-latest (extent-end (claim-extent again)))))))
+      (is (= 1 (length (select-flat (?c)
+                         (claim ?c rtt-claim "host" "h1" "fresh" ?ons ?o)
+                         (claim-current ?c)))))
+      (is (null (select-flat (?c)
+                  (claim ?c rtt-claim "host" "h1" "fresh" ?ons ?o)
+                  (claim-valid-now ?c)))))
     (is-true (run-rules-is-quiet g))))
 
 (defparameter *settled-slow-body*
@@ -2418,7 +2433,7 @@ start, so two derived claims of one endpoint pair resolve apart."
     (seed g)
     (seed-temporal g)
     (let* ((r (write-host-version g))
-           (compiled (progn (graph-db.rules:run-rule g r)
+           (compiled (progn (graph-db.rules:run-rule g r :history t)
                             (graph-db.rules:compile-rule g r)))
            (family (graph-db.rules::compiled-rule-family compiled))
            (h1-v2 (remove-if-not
