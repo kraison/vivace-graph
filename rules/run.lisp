@@ -257,6 +257,35 @@ gain, until it for a loss."
   "%PREMISE-EXTENT, then each threshold's bound intersected in for a
 temporal family under :PREMISES (spec §5.2): a gain's flip instant is
 the validity start, a loss's the end.  (VALUES EXTENT DISJOINT-P)."
+  ;; Derived validity §6: the stated period ignores premises and thresholds.
+  (when (eq policy :stated)
+    (let* ((stated-from
+             (graph-db::%instant-arg
+              (%term-value (compiled-rule-valid-from-var compiled)
+                           row vars)))
+           (stated-to
+             (and (compiled-rule-valid-to-var compiled)
+                  (graph-db::%instant-arg
+                   (%term-value (compiled-rule-valid-to-var compiled)
+                                row vars))))
+           (stated-name (rule-spec-name (compiled-rule-spec compiled))))
+      (unless stated-from
+        (error 'rule-run-refusal :tag :rule
+               :text (format nil "~A: valid-from is not an instant"
+                             stated-name)))
+      (when (and stated-to (local-time:timestamp< stated-to stated-from))
+        (error 'rule-run-refusal :tag :rule
+               :text (format nil "~A: valid-to is before valid-from"
+                             stated-name)))
+      (return-from %solution-extent
+        (values
+         (temporal-extent:make-interval
+          (temporal-extent:exact-bound stated-from)
+          (if stated-to
+              (temporal-extent:exact-bound stated-to)
+              (temporal-extent:unknown-bound))
+          :semantics :validity :standing :inferred)
+         nil))))
   (multiple-value-bind (extent disjoint-p) (%premise-extent premises policy)
     (if (or disjoint-p
             (eq policy :none)

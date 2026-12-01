@@ -97,3 +97,192 @@
            (is (null
                 (graph-db.rules::rule-spec-valid-to stated-spec)))))
     (graph-db.rules:undef-rule "stated-image")))
+
+(defun stated-digest (stated-g stated-host stated-digest stated-from
+                      &optional stated-to)
+  "Write one observed digest over [FROM, TO], with NIL an unknown end."
+  (with-transaction ((graph-db::transaction-manager stated-g))
+    (make-rtt-claim-binary
+     :graph stated-g :subject-namespace :host :subject-key stated-host
+     :relation "digest" :object-namespace :digest
+     :object-key stated-digest :producer "scan" :standing :observed
+     :extent (if stated-to
+                 (interval stated-from stated-to)
+                 (temporal-extent:make-interval
+                  (temporal-extent:exact-bound stated-from)
+                  (temporal-extent:unknown-bound)
+                  :semantics :validity :standing :observed)))))
+
+(defun stated-seed (stated-g)
+  "h1: d1 Feb 1-28, d2 Mar 1-31, d1 from Apr 1; h2: d1 from Feb 1."
+  (stated-digest stated-g "h1" "d1" (ts 2026 2 1) (ts 2026 2 28))
+  (stated-digest stated-g "h1" "d2" (ts 2026 3 1) (ts 2026 3 31))
+  (stated-digest stated-g "h1" "d1" (ts 2026 4 1))
+  (stated-digest stated-g "h2" "d1" (ts 2026 2 1)))
+
+(defun stated-claims (stated-g)
+  "All changed claims, including any incorrectly left by a refused run."
+  (claims-by-relation stated-g 'rtt-claim "changed"))
+
+(defun stated-check-periods (stated-g &optional stated-own-ends)
+  "Check both changes and their exact periods (derived validity §6)."
+  (let ((stated-claims (stated-claims stated-g)))
+    (is (= 2 (length stated-claims)))
+    (dolist (stated-month '(3 4))
+      (let ((stated-claim
+              (find-if
+               (lambda (stated-claim)
+                 (local-time:timestamp=
+                  (ts 2026 stated-month 1)
+                  (temporal-extent:bound-latest
+                   (temporal-extent:extent-start
+                    (claim-extent stated-claim)))))
+               stated-claims)))
+        (is-true stated-claim)
+        (when stated-claim
+          (is (equal "h1" (claim-subject-key stated-claim)))
+          (let ((stated-end
+                  (temporal-extent:extent-end
+                   (claim-extent stated-claim))))
+            (if (and stated-own-ends (= stated-month 4))
+                (is (temporal-extent:bound-unknown-p stated-end))
+                (is (local-time:timestamp=
+                     (ts 2026 stated-month (if stated-own-ends 31 2))
+                     (temporal-extent:bound-latest stated-end))))))))))
+
+(defun stated-ends-body ()
+  "Read each new value's end instead of adding a day (spec §6)."
+  (concatenate 'string
+               (subseq *stated-body* 0
+                       (search "(instant-offset" *stated-body*))
+               "(claim-valid-to ?new ?until)"))
+
+(test stated-rule-derives-one-claim-per-change
+  (with-rules-graph (stated-g)
+    (stated-seed stated-g)
+    (let ((stated-report
+            (graph-db.rules:run-rule stated-g (stated-rule stated-g))))
+      (is (eq :derived (graph-db.rules:rule-report-outcome stated-report)))
+      (is (= 2 (graph-db.rules:rule-report-derived stated-report)))
+      (is (= 0 (graph-db.rules:rule-report-disjoint-premises
+                stated-report))))
+    (stated-check-periods stated-g)))
+
+(test stated-claim-cites-its-premises
+  (with-rules-graph (stated-g)
+    (stated-seed stated-g)
+    (graph-db.rules:run-rule stated-g (stated-rule stated-g))
+    (is (= 2 (length (stated-claims stated-g))))
+    (dolist (stated-claim (stated-claims stated-g))
+      (let* ((stated-start
+               (temporal-extent:bound-latest
+                (temporal-extent:extent-start (claim-extent stated-claim))))
+             (stated-month
+               (if (local-time:timestamp= stated-start (ts 2026 3 1))
+                   3 4))
+             (stated-premises
+               (graph-db.rules:premises-of stated-g stated-claim)))
+        (is (= 2 (length stated-premises)))
+        (dolist (stated-expected (list (1- stated-month) stated-month))
+          (is (find-if
+               (lambda (stated-premise)
+                 (and (equal "h1" (claim-subject-key stated-premise))
+                      (equal "digest" (claim-relation stated-premise))
+                      (equal (if (= stated-expected 3) "d2" "d1")
+                             (claim-object-key stated-premise))
+                      (local-time:timestamp=
+                       (ts 2026 stated-expected 1)
+                       (temporal-extent:bound-latest
+                        (temporal-extent:extent-start
+                         (claim-extent stated-premise))))))
+               stated-premises)))))))
+
+(test stated-open-end
+  (with-rules-graph (stated-g)
+    (stated-digest stated-g "h3" "d1" (ts 2026 2 1) (ts 2026 2 28))
+    (stated-digest stated-g "h3" "d2" (ts 2026 3 1))
+    (let ((stated-report
+            (graph-db.rules:run-rule
+             stated-g (stated-rule stated-g :valid-to nil))))
+      (is (= 1 (graph-db.rules:rule-report-derived stated-report))))
+    (is (= 1 (length (stated-claims stated-g))))
+    (dolist (stated-claim (stated-claims stated-g))
+      (let ((stated-extent (claim-extent stated-claim)))
+        (is (local-time:timestamp=
+             (ts 2026 3 1)
+             (temporal-extent:bound-latest
+              (temporal-extent:extent-start stated-extent))))
+        (is (temporal-extent:bound-unknown-p
+             (temporal-extent:extent-end stated-extent)))))))
+
+(test stated-overlapping-periods-are-refused-until-the-union
+  "Unit 2 of the spec merges these into one run and rewrites this test."
+  (with-rules-graph (stated-g)
+    (stated-seed stated-g)
+    (let ((stated-report
+            (graph-db.rules:run-rule
+             stated-g (stated-rule stated-g :valid-to nil))))
+      (is (eq :refused (graph-db.rules:rule-report-outcome stated-report)))
+      (is (= 0 (graph-db.rules:rule-report-derived stated-report))))
+    (is (null (stated-claims stated-g)))))
+
+(test stated-valid-to-nil-per-solution
+  (with-rules-graph (stated-g)
+    (stated-seed stated-g)
+    (let ((stated-report
+            (graph-db.rules:run-rule
+             stated-g (stated-rule stated-g :body (stated-ends-body)))))
+      (is (= 2 (graph-db.rules:rule-report-derived stated-report))))
+    (stated-check-periods stated-g t)))
+
+(test stated-ignores-thresholds
+  (with-rules-graph (stated-g)
+    (stated-seed stated-g)
+    (let ((stated-report
+            (graph-db.rules:run-rule
+             stated-g
+             (stated-rule
+              stated-g :body
+              (concatenate 'string *stated-body*
+                           " (now ?t) (instant>= ?t ?start)")))))
+      (is (= 2 (graph-db.rules:rule-report-derived stated-report))))
+    (stated-check-periods stated-g)))
+
+(test stated-bad-instants-are-refused
+  (dolist (stated-case
+           (list (list (stated-ends-body) "?until" nil
+                       "valid-from is not an instant")
+                 (list *stated-body* "?until" "?start"
+                       "valid-to is before valid-from")
+                 (list *stated-body* "?h" nil nil)))
+    (with-rules-graph (stated-g)
+      (stated-seed stated-g)
+      (let ((stated-report
+              (graph-db.rules:run-rule
+               stated-g
+               (stated-rule stated-g :body (first stated-case)
+                            :valid-from (second stated-case)
+                            :valid-to (third stated-case)))))
+        (is (eq :refused
+                (graph-db.rules:rule-report-outcome stated-report)))
+        (when (fourth stated-case)
+          (is (eq :rule (refusal-tag stated-report)))
+          (is (search (fourth stated-case) (refusal-text stated-report)))))
+      (is (null (stated-claims stated-g))))))
+
+(test stated-on-a-non-temporal-family
+  (with-rules-graph (stated-g)
+    (stated-seed stated-g)
+    (let ((stated-report
+            (graph-db.rules:run-rule
+             stated-g (stated-rule
+                       stated-g :family "rt-claim"
+                       :head
+                       "(claim ?c rt-claim \"host\" ?h \"changed\" nil nil)"))))
+      (is (= 1 (graph-db.rules:rule-report-derived stated-report))))
+    (let ((stated-claims
+            (claims-by-relation stated-g 'rt-claim "changed")))
+      (is (= 1 (length stated-claims)))
+      (dolist (stated-claim stated-claims)
+        (is (equal "h1" (claim-subject-key stated-claim)))
+        (is-true (claim-extent stated-claim))))))
