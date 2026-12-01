@@ -261,7 +261,8 @@ docs/rules.md; GH #304."
                (:file "run-tests") (:file "fixpoint-tests")
                (:file "scope-tests") (:file "forward-tests")
                (:file "explain-tests") (:file "touched-tests")
-               (:file "validity-tests")) ; GH #499
+               (:file "validity-tests") ; GH #499
+               (:file "stated-period-tests"))
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)

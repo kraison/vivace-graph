@@ -14,6 +14,8 @@
 in.  FAMILY is the parent class's name, lowercase; SOURCE is :STORED or
 :DEF-RULE."
   name version family head body (extent-policy :premises) (enabled t)
+  (valid-from nil :type (or string null))
+  (valid-to nil :type (or string null))
   source)
 
 (defstruct (production-spec (:include rule-spec)
@@ -49,7 +51,7 @@ rules are current while their stamp matches (rules/forward.lisp).")
 
 (defun %register-def-rule (name &key version family head body
                                      (extent-policy :premises)
-                                     (enabled t))
+                                     valid-from valid-to (enabled t))
   (check-type name string)
   (check-type version string)
   (check-type head string)
@@ -60,11 +62,13 @@ rules are current while their stamp matches (rules/forward.lisp).")
                          :family (%family-string family)
                          :head head :body body
                          :extent-policy extent-policy :enabled enabled
+                         :valid-from valid-from :valid-to valid-to
                          :source :def-rule))
   name)
 
 (defmacro def-rule (name &key version family head body
-                              (extent-policy :premises) (enabled t))
+                              (extent-policy :premises)
+                              valid-from valid-to (enabled t))
   "Register a rule in the image, not in a store (spec §5): the same
 producer rule/NAME, the same compile and RUN-RULE as a stored rule,
 without a record.  FAMILY is the parent class symbol, unevaluated.
@@ -72,7 +76,8 @@ Compiled per store when run, not here -- the cycle check needs the
 store's other rules.  Returns NAME."
   `(%register-def-rule ,name :version ,version :family ',family
                        :head ,head :body ,body
-                       :extent-policy ,extent-policy :enabled ,enabled))
+                       :extent-policy ,extent-policy :enabled ,enabled
+                       :valid-from ,valid-from :valid-to ,valid-to))
 
 (defun undef-rule (name)
   "Forget the DEF-RULE NAME; T when there was one."
@@ -144,6 +149,8 @@ with only the name a prior COMPILE-RULE stored can re-compile it
                            :family (%family-string (rule-family thing))
                            :head (rule-head thing) :body (rule-body thing)
                            :extent-policy (rule-extent-policy thing)
+                           :valid-from (rule-valid-from thing)
+                           :valid-to (rule-valid-to thing)
                            :enabled (rule-enabled thing)
                            :source :stored))
     (string
@@ -199,6 +206,7 @@ ISO duration or NIL, BOUND-VAR the variable the comparison reads
 (forward-rules design §5.2; %THRESHOLDS)."
   spec family relation
   head-c head-sns head-skey head-ons head-okey unary-p
+  valid-from-var valid-to-var
   vars body-vars premise-vars goals reads (family-reads '())
   negative-reads stratum stratum-relations (thresholds '()))
 
@@ -946,7 +954,30 @@ them (#499)"))
 with claim/7 first (#392)"))
       (let* ((head (first goals))
              (body (%order-body (rest goals)))
-             (body-vars (%body-variables spec body)))
+             (body-vars (%body-variables spec body))
+             (stated-from (rule-spec-valid-from spec))
+             (stated-to (rule-spec-valid-to spec))
+             (stated-from-var
+               (and stated-from
+                    (find stated-from body-vars
+                          :key #'%term-label :test #'string-equal)))
+             (stated-to-var
+               (and stated-to
+                    (find stated-to body-vars
+                          :key #'%term-label :test #'string-equal))))
+        ;; Derived-claim validity §6: names resolve in the guarded body.
+        (when (and (eq :stated (rule-spec-extent-policy spec))
+                   (null stated-from))
+          (%refuse spec ":stated needs valid-from"))
+        (when (and (or stated-from stated-to)
+                   (not (eq :stated (rule-spec-extent-policy spec))))
+          (%refuse spec "valid-from and valid-to are only under :stated"))
+        (when (and stated-from (null stated-from-var))
+          (%refuse spec "~S is not a body variable" stated-from))
+        (when (and stated-to (null stated-to-var))
+          (%refuse spec "~S is not a body variable" stated-to))
+        (when (and stated-from-var (eq stated-from-var stated-to-var))
+          (%refuse spec "valid-from and valid-to name the same variable"))
         (%check-no-bare-var spec head)
         (when (null body)
           (%refuse spec "the body is empty"))
@@ -1010,7 +1041,12 @@ relation unbound: bind the relation"))
                        :spec spec
                        :vars (remove-duplicates
                               (append head-vars premise-vars
-                                      (mapcar #'sixth thresholds)))
+                                      (mapcar #'sixth thresholds)
+                                      (remove nil
+                                              (list stated-from-var
+                                                    stated-to-var))))
+                       :valid-from-var stated-from-var
+                       :valid-to-var stated-to-var
                        :body-vars ordered-body-vars
                        :premise-vars premise-vars
                        :thresholds thresholds

@@ -18,10 +18,12 @@
    #:def-rules-schema #:rule #:make-rule #:rule-p #:rule-name
    #:rule-version #:rule-family #:rule-head #:rule-body
    #:rule-extent-policy #:rule-enabled #:derivation
+   #:rule-valid-from #:rule-valid-to
    ;; the in-image escape hatch (spec §5)
    #:def-rule #:undef-rule #:find-def-rule #:rule-spec #:rule-spec-p
    #:rule-spec-name #:rule-spec-version #:rule-spec-family
    #:rule-spec-head #:rule-spec-body #:rule-spec-extent-policy
+   #:rule-spec-valid-from #:rule-spec-valid-to
    #:rule-spec-enabled
    ;; compiling (spec §6)
    #:compile-rule #:compiled-rule #:compiled-rule-p #:compiled-rule-spec
@@ -29,6 +31,7 @@
    #:compiled-rule-family-reads #:compiled-rule-negative-reads
    #:compiled-rule-stratum #:compiled-rule-stratum-relations
    #:compiled-rule-thresholds
+   #:compiled-rule-valid-from-var #:compiled-rule-valid-to-var
    #:rule-compile-error #:rule-compile-error-rule
    #:rule-compile-error-reason
    ;; running (spec §7)

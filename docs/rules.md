@@ -532,17 +532,23 @@ build such an image; never weaken the check.
 ## The store's rule schema (GH #331)
 
 `graph-db.rules:def-rules-schema (graph-name)` declares the store's
-`rule` record (`name version family head body extent-policy enabled`)
-and the `derivation` claim family, both per store like any `def-source`
-or `def-claim-classes` call. `name` is the identity key -- one live
+`rule` record (`name version family head body extent-policy valid-from
+valid-to enabled`) and the `derivation` claim family, both per store
+like any `def-source` or `def-claim-classes` call.
+`name` is the identity key -- one live
 `rule` per name -- so a new version is `copy`, `setf rule-version`,
 `save`, not a second write. A second `def-rules-schema` call (a
 multi-store image) rebinds `make-rule`'s default store, so every
 constructor call after that must pass `:graph` explicitly.
 
 `name` and `version` are canonical strings (`[a-z0-9-]+`) and
-`extent-policy` is one of `:premises` / `:none`; both are commit-time
-constraints, so a raw slot write is refused too.
+`extent-policy` is one of `:premises` / `:none` / `:stated`; both are
+commit-time constraints, so a raw slot write is refused too.
+The `valid-from` and `valid-to` slots each name a body variable as text
+(such as `"?start"`) or are NIL, their default. Under `:stated`,
+`valid-from` is required and `valid-to` is optional; the two must name
+different body variables. Either slot under another policy is refused
+at commit (derived-claim validity design §6).
 
 A store that never evaluated it holds no rules, and says so rather than
 erring: `run-rules` on such a store reports nothing, and `run-rule` by
@@ -866,6 +872,34 @@ nothing; if no premise has one, the derived claim has none.
 
 `:extent-policy :none` derives claims with no extent at all, for a
 non-temporal family.
+
+Under `:extent-policy :stated`, `valid-from` and optional `valid-to`
+name body variables whose values give each solution's validity interval
+([derived validity design §6](superpowers/specs/2026-12-01-derived-claim-validity-design.md)).
+The interval has `:semantics :validity` and `:standing :inferred`.
+Premise extents and threshold bounds contribute nothing; body tests
+remain tests. An absent `valid-to`, or a NIL value in a solution, means
+an unknown end. A NIL start refuses the run with `valid-from is not an
+instant`; an end before the start refuses it with `valid-to is before
+valid-from`. Both refusals name the rule and carry tag `:rule`. Other
+invalid instant values also refuse the run. Overlapping stated periods
+of one temporal tuple still refuse the run until unit 2 merges them.
+On a non-temporal family the stated extent is attached but does not
+participate in identity.
+
+For example, this rule gives each change a 24-hour period, even though
+the earlier and later values' validity intervals are disjoint:
+
+```lisp
+(def-rule "changed" :version "1" :family f
+  :extent-policy :stated :valid-from "?start" :valid-to "?until"
+  :head "(claim ?c f \"ns\" ?k \"changed\" nil nil)"
+  :body "(claim ?new f \"ns\" ?k \"rel\" ?ons ?d2)
+         (claim-current ?new) (claim-valid-from ?new ?start)
+         (claim ?old f \"ns\" ?k \"rel\" ?ons1 ?d1) (/= ?d1 ?d2)
+         (claim-valid-to ?old ?end) (instant< ?end ?start)
+         (instant-offset ?start \"PT24H\" ?until)")
+```
 
 **The policy is orthogonal to the family's temporality (ruling P7).**
 `:premises` on a *non*-temporal family still intersects and still drops
