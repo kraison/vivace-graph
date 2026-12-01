@@ -202,6 +202,13 @@ ON-QUEUE told, and run here unless the caller drains (#467)."
     (unless (%caller-drains-p state)
       (forward-step graph))))
 
+(defun %timer-due-p (instant now)
+  "True when NOW is strictly after INSTANT (derived validity §8.4): a
+validity extent is closed, so at its last instant the claim still
+holds, and a timer that fired then would change nothing and never fire
+again."
+  (local-time:timestamp> now instant))
+
 (defun %timer-loop (state)
   "The timer thread: sleep until the earliest timer, fire it, repeat;
 leaves when TIMER-STOP is set (DISABLE-FORWARD-RULES)."
@@ -218,14 +225,15 @@ leaves when TIMER-STOP is set (DISABLE-FORWARD-RULES)."
               (cond ((null next)
                      (bordeaux-threads:condition-wait cv lock))
                     (t
-                     (let ((wait (local-time:timestamp-difference
-                                  (threshold-timer-instant next)
-                                  (local-time:now))))
-                       (cond ((<= wait 0)
-                              (setf due (%heap-pop heap))
-                              (return))
-                             (t (bordeaux-threads:condition-wait
-                                 cv lock :timeout wait)))))))))
+                     (let* ((instant (threshold-timer-instant next))
+                            (now (local-time:now))
+                            (wait (local-time:timestamp-difference
+                                   instant now)))
+                       (if (%timer-due-p instant now)
+                           (progn (setf due (%heap-pop heap))
+                                  (return))
+                           (bordeaux-threads:condition-wait
+                            cv lock :timeout (max wait 0.001)))))))))
         (when due
           (handler-case (%fire-threshold state due)
             (error (e)

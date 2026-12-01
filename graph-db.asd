@@ -263,7 +263,8 @@ docs/rules.md; GH #304."
                (:file "explain-tests") (:file "touched-tests")
                (:file "validity-tests") ; GH #499
                (:file "stated-period-tests")
-               (:file "union-tests"))
+               (:file "union-tests")
+               (:file "valid-now-tests"))
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)
