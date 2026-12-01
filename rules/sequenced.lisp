@@ -124,7 +124,8 @@ other goals changes no solution.  Nothing else moves."
                         (find-if
                          (lambda (g)
                            (and (%engine-goal-p g "CLAIM-CURRENT" 1)
-                                (eq (second g) ?c)))
+                                (eq (second g) ?c)
+                                (not (member g moved :test #'eq))))
                          (rest (member goal goals :test #'eq)))))
                  (push (list 'graph-db::claim-valid-at ?c at) out)
                  (when current

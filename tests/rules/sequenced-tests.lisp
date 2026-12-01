@@ -564,6 +564,20 @@ a test moved before another test changes no solution."
       (is (string= "CLAIM-CURRENT-VALID"
                    (symbol-name
                     (first (first (graph-db::%fuse-validity goals)))))))
+    ;; One claim variable read by two goals: the test moves once.
+    (let* ((c (graph-db.rules:compile-rule
+               g (graph-db.rules::%make-rule-spec
+                  :source :def-rule :name "seq-twice" :version "1"
+                  :family "rtt-claim" :head *union-head*
+                  :body "(claim ?p rtt-claim \"app\" ?a \"deployed-on\"
+                                \"host\" ?h)
+                         (claim ?p rtt-claim \"app\" ?a \"deployed-on\"
+                                ?ons ?o)
+                         (claim-current ?p)")))
+           (goals (graph-db.rules::%as-of-goals c (ts 2026 6 1))))
+      (is (= 1 (count "CLAIM-CURRENT" goals
+                      :key (lambda (goal) (symbol-name (first goal)))
+                      :test #'string=))))
     (union-deploy g "web" "h1" (ts 2026 1 1))
     (seq-ended-apps g 0 20)
     (let ((resolved-here 0))
