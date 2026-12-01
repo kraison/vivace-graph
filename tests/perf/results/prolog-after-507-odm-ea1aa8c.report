@@ -1,0 +1,47 @@
+;;;; graph-db perf report
+;;;; tag=after-507 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=odm
+
+;; clause-assert                          OPS 500  SECONDS 1.006  OPS/S 497  
+;; clause-bound-first-arg                 OPS 5000  SECONDS 0.024  OPS/S 208333  
+;; clause-assert-10k                      OPS 10000  SECONDS 23.346  OPS/S 428  
+;; clause-bound-first-arg-10k             OPS 20000  SECONDS 0.129  OPS/S 155034  
+;; guarded-shape-repeat                   OPS 500  SECONDS 0.351  OPS/S 1424  
+;; guarded-goals-repeat-interpreted       OPS 500  SECONDS 0.155  OPS/S 3226  
+;; guarded-goals-repeat-compiled          OPS 500  SECONDS 0.081  OPS/S 6173  
+;; change-feed-cursor                     SECONDS 0.06  
+;; change-feed-cursor-rows                ROWS 1000  
+;; k-hop-3-select                         OPS 100  SECONDS 0.068  OPS/S 1471  
+;; shortest-path-lisp-bfs                 OPS 100  SECONDS 0.192  OPS/S 521  
+;; reachable-closure-handwritten          OPS 100  SECONDS 0.955  OPS/S 105  
+;; aggregate-count-findall                OPS 100  SECONDS 0.016  OPS/S 6250  
+;; k-hop-3-predicate                      OPS 100  SECONDS 0.006  OPS/S 16667  
+;; reachable-predicate                    OPS 100  SECONDS 0.949  OPS/S 105  
+;; aggregate-count-predicate              OPS 100  SECONDS 0.005  OPS/S 20000  
+;; traced-k-hop-3-select                  OPS 100  SECONDS 0.085  OPS/S 1176  
+;; chain-closure-untabled                 SECONDS 0.005  SOLUTIONS 199  
+;; chain-closure-tabled                   SECONDS 0.139  SOLUTIONS 199  
+;; recursive-ring-closure                 SECONDS 0.502  
+;; recursive-ring-outcome                 OUTCOME COMPLETE  SOLUTIONS 200  
+
+(:PERF-REPORT :TAG "after-507" :IMPL "SBCL 2.6.6" :SCALE :NORMAL :GENERATION 5
+ :HOST "odm" :ENTRIES
+ (("clause-assert" :OPS 500 :SECONDS 1.006 :OPS/S 497)
+  ("clause-bound-first-arg" :OPS 5000 :SECONDS 0.024 :OPS/S 208333)
+  ("clause-assert-10k" :OPS 10000 :SECONDS 23.346 :OPS/S 428)
+  ("clause-bound-first-arg-10k" :OPS 20000 :SECONDS 0.129 :OPS/S 155034)
+  ("guarded-shape-repeat" :OPS 500 :SECONDS 0.351 :OPS/S 1424)
+  ("guarded-goals-repeat-interpreted" :OPS 500 :SECONDS 0.155 :OPS/S 3226)
+  ("guarded-goals-repeat-compiled" :OPS 500 :SECONDS 0.081 :OPS/S 6173)
+  ("change-feed-cursor" :SECONDS 0.06) ("change-feed-cursor-rows" :ROWS 1000)
+  ("k-hop-3-select" :OPS 100 :SECONDS 0.068 :OPS/S 1471)
+  ("shortest-path-lisp-bfs" :OPS 100 :SECONDS 0.192 :OPS/S 521)
+  ("reachable-closure-handwritten" :OPS 100 :SECONDS 0.955 :OPS/S 105)
+  ("aggregate-count-findall" :OPS 100 :SECONDS 0.016 :OPS/S 6250)
+  ("k-hop-3-predicate" :OPS 100 :SECONDS 0.006 :OPS/S 16667)
+  ("reachable-predicate" :OPS 100 :SECONDS 0.949 :OPS/S 105)
+  ("aggregate-count-predicate" :OPS 100 :SECONDS 0.005 :OPS/S 20000)
+  ("traced-k-hop-3-select" :OPS 100 :SECONDS 0.085 :OPS/S 1176)
+  ("chain-closure-untabled" :SECONDS 0.005 :SOLUTIONS 199)
+  ("chain-closure-tabled" :SECONDS 0.139 :SOLUTIONS 199)
+  ("recursive-ring-closure" :SECONDS 0.502)
+  ("recursive-ring-outcome" :OUTCOME :COMPLETE :SOLUTIONS 200)))

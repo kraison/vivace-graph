@@ -1360,8 +1360,8 @@ form first and keeps a per-image cache of compiled shapes:
   is compiled on its second lookup (~*compile-query-after*~, 2), then
   runs compiled; ~*compiled-query-cache-size*~ (256) entries, the least
   recently used evicted; one lock, the compile outside it. The compile
-  is linear in the body's goals (GH #505), except that each ~if~ with an
-  else arm doubles what follows it (GH #507);
+  is linear in the body's goals (GH #505), an ~if~ with an else arm
+  included (GH #507);
 - *what moves it*: the key carries ~graph-db::*functor-generation*~,
   which moves when a user functor's content changes, an assert with
   ~<-~, ~reset-functor~, ~table-functor~, ~untable-functor~, the

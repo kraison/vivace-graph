@@ -24,7 +24,7 @@ case "$1" in
   bench-clause-assert | bench-clause-assert-10k \
   | bench-guarded-shape-repeat | bench-recursive-ring \
   | bench-change-feed-cursor | bench-graph-predicates \
-  | bench-traced-k-hop | bench-tabled-chain)
+  | bench-traced-k-hop | bench-tabled-chain | bench-if-else-tail)
     CALL="(graph-db/perf-test::run-prolog-bench :scale :small :only 'graph-db/perf-test::$1)" ;;
   bench-valid-at-page)
     CALL="(graph-db/perf-test::run-perf-only \

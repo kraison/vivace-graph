@@ -288,3 +288,19 @@ GH #255.)
   `guarded-goals-repeat-compiled` 5,154/s (4,425, 4,902) and 5,000/s
   (5,000, 5,747), `traced-k-hop-3-select` 1,163/s (1,124, 1,235) and
   1,042/s (893, 1,163).
+- **#507, the goals after an if with an else arm compiled once**:
+  `bench-if-else-tail` (`tests/perf/run-bench.sh`), odm, SBCL 2.6.6,
+  normal scale, 2026-12-01, third of three runs each side, the after
+  from a fresh worktree. The native compile of a select with N such
+  goals in a row: 4 arms 0.54 s and 60 MB, 6 arms 2.6 s and 379 MB,
+  8 arms 22.4 s and 2,735 MB before (49de6cf); 0.09 s and 8 MB, 0.11 s
+  and 10 MB, 0.10 s and 14 MB after (ea1aa8c). `if-else-tail-run`, the
+  compiled 6-arm select run 200,000 times: 50,376/s before (runs 1 and
+  2: 50,605, 48,970), 118,200/s after (180,826, 134,405); the function
+  it runs is a 64th the size. The rest of the Prolog bench is unchanged
+  within noise with #507 and #508 both in:
+  `results/prolog-after-505-odm-6a8a17a.report` against
+  `results/prolog-after-507-odm-ea1aa8c.report`, `k-hop-3-select`
+  1,316/s (1,389, 1,667) and 1,471/s (1,724, 1,724),
+  `guarded-goals-repeat-compiled` 5,000/s (5,000, 5,747) and 6,173/s
+  (4,808, 5,102).

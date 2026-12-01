@@ -65,6 +65,21 @@ clause's own cut still commits the clause (design D3)."
       (is (equal '(1 z)     (select-flat (?x) (ci-i2 ?x))))
       (is (equal '(1) (select-flat (?x) (= ?g (ci-f ?x)) (call ?g)))))))
 
+(test ci-a-cut-after-an-if-else-commits-the-clause
+  "GH #507: the goals after an if with an else arm are compiled apart
+from its arms, and a cut among them still cuts the clause, whichever
+arm ran."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (ci-with-functors ((ci-g 1) (ci-t 1) (ci-e 1))
+      (<- (ci-g 1)) (<- (ci-g 2))
+      (<- (ci-t ?x) (if (ci-g ?y) (ci-g ?x) (= ?x none)) !)
+      (<- (ci-t z))
+      (<- (ci-e ?x) (if (ci-g 9) (= ?x none) (ci-g ?x)) !)
+      (<- (ci-e z))
+      (is (equal '(1) (select-flat (?x) (ci-t ?x))))
+      (is (equal '(1) (select-flat (?x) (ci-e ?x)))))))
+
 (test ci-a-cut-under-not-does-not-cut-the-clause
   "A cut inside (not ...) is under the barrier: not fails as it should
 and the dispatcher still reaches clause two.  forall expands through
