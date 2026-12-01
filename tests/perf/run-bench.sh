@@ -38,6 +38,9 @@ case "$1" in
   bench-rule-first-compile)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-rule-first-compile :scale :small)" ;;
+  bench-union-forward-step)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-union-forward-step :scale :small)" ;;
   *)
     echo "unknown FUNCTION: $1" >&2
     exit 2 ;;

@@ -377,9 +377,10 @@ extent."
                             (derived g 'rtt-claim "host-version"))))
         (is (= 4 (length before)))
         ;; A second producer's version 2 run overlapping scan-a's makes
-        ;; (h1, 2) derivable twice with overlapping validity: one base
-        ;; tuple, two live runs, EXTENT-DISJOINTNESS-VIOLATION at
-        ;; commit.
+        ;; (h1, 2) derivable twice with overlapping validity.  With
+        ;; merging suspended, as in a recursive stratum (derived
+        ;; validity §7), that is one base tuple with two live runs:
+        ;; EXTENT-DISJOINTNESS-VIOLATION at commit.
         (with-transaction ((graph-db::transaction-manager g))
           (make-rtt-claim-binary :graph g :subject-namespace :app
                                  :subject-key "web" :relation "version"
@@ -387,7 +388,8 @@ extent."
                                  :producer "scan-c" :standing :observed
                                  :extent (interval (ts 2026 3 1)
                                                    (ts 2026 4 30))))
-        (let ((report (graph-db.rules:run-rule g r)))
+        (let ((report (let ((graph-db.rules::*merging-suspended* t))
+                        (graph-db.rules:run-rule g r))))
           (is (eq :refused (graph-db.rules:rule-report-outcome report)))
           (is (= 0 (graph-db.rules:rule-report-swept report)))
           (is (eq 'rtt-claim (refusal-tag report)))

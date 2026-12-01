@@ -697,10 +697,16 @@ claims `rule/<name>` already holds:
   premises: a premise's open end that has since closed, an extent
   change under `:premises` in a non-temporal family, or a rule moved
   from `:extent-policy :none` to `:premises`, all reach the kept claim
-  rather than waiting for something to sweep it. The extent *start*
-  cannot move -- the dedupe key carries it for a temporal family -- and
-  a refreshed extent that overlaps a sibling run is refused at commit
-  like any other;
+  rather than waiting for something to sweep it. For a rule that does
+  not merge, the extent *start* cannot move -- the dedupe key carries
+  it for a temporal family -- and a refreshed extent that overlaps a
+  sibling run is refused at commit like any other. A **merging rule**
+  unions a base tuple's solutions into runs before the reconcile
+  ("Validity of a derived claim"), so a run's start is its identity: a
+  run extended forwards keeps its claim, while one extended backwards,
+  or two runs that merge, retract one claim and construct or extend
+  another. The overlap refusal therefore remains only where merging
+  does not apply, a recursive stratum included;
 - an identity no longer derived is **swept**: retracted with `retract-claim`, never deleted (below);
 - an identity not held before is **derived** (constructed).
 
@@ -734,7 +740,10 @@ relation are one claim; for a temporal family the extent *start* joins
 that key, exactly as `claim-identity-key` does -- so two solutions that
 differ only in extent **kind** (an instant at T against an interval
 starting at T) collapse too, which is what the family's own identity
-rule would have forced anyway (recon note C5, ruling P11).
+rule would have forced anyway (recon note C5, ruling P11). A **merging
+rule**'s solutions do not collapse to one claim: each base tuple's
+solutions merge into its runs, their extents unioned rather than
+narrowed to one.
 
 **The rails, always (ruling P4).** The body runs through
 `run-query-goals`: `:effects nil`, one snapshot -- inherited from the
@@ -870,6 +879,16 @@ nothing; if no premise has one, the derived claim has none.
   construction (`missing-claim-identity-component`), reported with the
   family as the tag.
 
+**A merging rule unions several derivations.** One whose head family is
+temporal, whose extent policy is `:premises` or `:stated`, and which is
+not in a recursive stratum does not keep one claim per derivation. The
+solutions of one **base tuple** -- the identity less the extent start
+-- are merged into **runs**: sorted by start and joined where they
+overlap or abut, two periods abutting when at most one nanosecond lies
+between them, an unknown end absorbing every later solution. A run is
+the union, so it does not depend on the order the solutions arrived.
+`extent-union` (cl-temporal-extent 0.4.0) does the work.
+
 `:extent-policy :none` derives claims with no extent at all, for a
 non-temporal family.
 
@@ -883,7 +902,8 @@ an unknown end. A NIL start refuses the run with `valid-from is not an
 instant`; an end before the start refuses it with `valid-to is before
 valid-from`. Both refusals name the rule and carry tag `:rule`. Other
 invalid instant values also refuse the run. Overlapping stated periods
-of one temporal tuple still refuse the run until unit 2 merges them.
+of one temporal tuple merge into a run as any merging rule's solutions
+do (above); in a recursive stratum they still refuse the run.
 On a non-temporal family the stated extent is attached but does not
 participate in identity.
 
@@ -910,7 +930,10 @@ kept** (ruling T4-R3): the premises of the collapsed solutions are
 unioned, and their extents are not re-intersected. Re-intersecting
 would narrow a claim's validity by the accident of how many ways it was
 derived, which is not what "the intersection of its premises" means for
-a claim derived twice over.
+a claim derived twice over. T4-R3 still applies to a non-temporal
+family, to `:extent-policy :none`, and in a recursive stratum. For a
+**merging rule** it no longer applies: the run is the union (above),
+and does not depend on the order the solutions arrived.
 
 ## Provenance
 
@@ -1363,6 +1386,18 @@ the step derived from a delta, not from the whole store, so a claim it
 did not meet is not thereby lost. What a stratum constructed, re-opened or
 retracted joins the delta the later strata see.
 
+For a **merging rule** a step does not reconcile the delta's own
+solutions. It collects the base tuples those solutions name, and the
+tuples whose lost claims cite a changed premise, and re-derives each
+with its head bound -- the **tuple reconcile** -- keeping, constructing
+or retracting every claim the producer holds for it. The cost grows
+with the touched tuple's derivations, not with the store. A run's
+identity carries its start, so an extended run keeps its claim only
+when the extension is forwards; a run extended backwards, or two runs
+merged, retract one claim and construct or extend another. A kept claim
+whose extent the reconcile changes is recorded as a change, so a rule
+in a later stratum that reads it follows in the same step.
+
 **Lost derivations.** A −1 entry (a deleted or retracted claim) is
 handled by one of three cases, the spec's §4.2 table:
 
@@ -1371,6 +1406,12 @@ handled by one of three cases, the spec's §4.2 table:
 | a non-recursive rule, positively | the **targeted path**: `dependents-of` names the derived claims whose provenance cites it; each is re-derived with its head bound and kept, re-opened, or retracted; provenance is reconciled for those claims alone |
 | a recursive stratum, positively | the stratum re-runs in full through the fixpoint, with the full sweep; provenance cannot bound a closure's loss |
 | any rule under `not`, or a rule reading an unbound relation (a +1 there too) | that stratum runs the **full path**, `run-rule` or the fixpoint with the full sweep |
+
+A **merging rule** takes the tuple reconcile (above) in the first
+case too: the claims that cite the lost premise only name their base
+tuples, and each tuple is re-derived whole. A run that loses a
+derivation in its middle splits into two claims; one that loses its
+only derivation is retracted.
 
 A lost claim a stratum itself derived -- a derived claim somebody
 retracted by hand -- is re-checked on the targeted path too, and

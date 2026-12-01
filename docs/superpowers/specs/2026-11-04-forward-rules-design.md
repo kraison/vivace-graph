@@ -153,6 +153,8 @@ A −1 claim may make a derivation unsupported, and a ±1 claim under a
 | −1 claim cited by a derivation of a **recursive** stratum | Full re-run of that stratum through `run-rules`'s own path. A bound re-derivation could find support in another derived claim that is itself supported only through the lost one (an unfounded cycle); DRed and support counting are non-goals, so the stratum pays the recompute. |
 | ±1 claim in a rule's `negative-reads` | Full re-run of that rule. There is no delta form of a negated goal in either direction (a +1 under a `not` must retract; a −1 under it may derive), and provenance does not cite negated claims. |
 
+**2026-12-01:** for a temporal head family the delta paths reconcile whole base tuples; see `2026-12-01-derived-claim-validity-design.md` §§4 and 7.
+
 **Currency is the body's business, in both modes.** `claim/7`
 generates retracted claims by design (`docs/rules.md`, "Retracted
 claims are generated"), and `claim-current/1` is how a body says "still

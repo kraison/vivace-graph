@@ -215,16 +215,30 @@
         (is (temporal-extent:bound-unknown-p
              (temporal-extent:extent-end stated-extent)))))))
 
-(test stated-overlapping-periods-are-refused-until-the-union
-  "Unit 2 of the spec merges these into one run and rewrites this test."
+(test stated-overlapping-periods-are-one-run
+  "Derived validity §7.1: several derivations of one base tuple merge
+into runs, never a refusal."
   (with-rules-graph (stated-g)
     (stated-seed stated-g)
     (let ((stated-report
             (graph-db.rules:run-rule
              stated-g (stated-rule stated-g :valid-to nil))))
-      (is (eq :refused (graph-db.rules:rule-report-outcome stated-report)))
-      (is (= 0 (graph-db.rules:rule-report-derived stated-report))))
-    (is (null (stated-claims stated-g)))))
+      (is (eq :derived (graph-db.rules:rule-report-outcome stated-report)))
+      (is (= 1 (graph-db.rules:rule-report-derived stated-report))))
+    (let ((stated-claims (stated-claims stated-g)))
+      (is (= 1 (length stated-claims)))
+      (dolist (stated-claim stated-claims)
+        (is (claim-current-p stated-claim))
+        (let ((stated-extent (claim-extent stated-claim)))
+          (is (local-time:timestamp=
+               (ts 2026 3 1)
+               (temporal-extent:bound-latest
+                (temporal-extent:extent-start stated-extent))))
+          (is (temporal-extent:bound-unknown-p
+               (temporal-extent:extent-end stated-extent))))
+        (is (= 3 (length
+                  (graph-db.rules:premises-of
+                   stated-g stated-claim))))))))
 
 (test stated-valid-to-nil-per-solution
   (with-rules-graph (stated-g)

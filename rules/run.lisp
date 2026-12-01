@@ -26,6 +26,10 @@ count -- a guard on the delta logic, not a budget (GH #333).")
   "True to re-evaluate every rule in full each round instead of the
 delta variants: the test reference for the semi-naive answer.")
 
+(defvar *merging-suspended* nil
+  "True while a recursive stratum runs: no rule merges there
+(derived-validity design, non-goals).")
+
 (define-condition rule-run-refusal (error)
   ((tag :initarg :tag :reader rule-run-refusal-tag)
    (text :initarg :text :reader rule-run-refusal-text))
@@ -357,6 +361,13 @@ spacetime/claim.lisp)."
                             (%extent-sexp-key (cdr sexp))))
         (t sexp)))
 
+(defun %extent-moved-p (claim extent)
+  "EXTENT, what this run derives, is not the one CLAIM stores."
+  (not (equal (%extent-sexp-key
+               (and extent (graph-db.spacetime:extent->sexp extent)))
+              (%extent-sexp-key
+               (graph-db.spacetime:claim-extent-sexp claim)))))
+
 (defun %refresh-kept (claim version extent &optional (method nil methodp))
   "CLAIM brought to the current derivation's VERSION, EXTENT and -- when
 METHOD is supplied -- METHOD, and RE-OPENED if it was retracted, by ONE
@@ -370,11 +381,7 @@ D4 of the forward-rules design (§4.2): a derivation the rule supports
 is believed, whoever retracted it; REGISTER-NODE re-opens the same way.
 METHOD is refreshed rather than the record swept and rewritten, since a
 sweep keeps the identity occupied (ruling P10, D4)."
-  (let* ((sexp (and extent (graph-db.spacetime:extent->sexp extent)))
-         (extent-moved
-           (not (equal (%extent-sexp-key sexp)
-                       (%extent-sexp-key
-                        (graph-db.spacetime:claim-extent-sexp claim)))))
+  (let* ((extent-moved (%extent-moved-p claim extent))
          (version-moved
            (not (equal version
                        (graph-db.spacetime:claim-rule-version claim))))
@@ -479,6 +486,82 @@ run writes does not depend on hash order."
             (setf (cdr seen)
                   (%merge-store-name (cdr seen) (cdr r))))))))
 
+(defun %merging-rule-p (compiled)
+  "True when COMPILED's solutions merge into runs (derived validity
+§7.1): a temporal head family under :PREMISES or :STATED, not
+recursive, and not inside a recursive stratum."
+  (and (not *merging-suspended*)
+       (graph-db.spacetime:claim-family-temporal-p
+        (compiled-rule-family compiled))
+       (member (rule-spec-extent-policy (compiled-rule-spec compiled))
+               '(:premises :stated))
+       (not (%compiled-recursive-p compiled))))
+
+(defun %base-tuple-key (sns skey rel ons okey)
+  "A derived claim's base tuple, its identity less the extent start:
+%DEDUPE-KEY's first five components, EQUAL-comparable."
+  (list sns skey rel ons okey))
+
+(defun %merge-runs (entries)
+  "ENTRIES -- (ARGS . PREMISES) conses of one base tuple, ARGS carrying
+:EXTENT -- merged into runs: the maximal periods that do not overlap
+and do not abut (derived validity §7.1).  Entries with no extent
+collapse into one, first; the others sort by start and fold, an entry
+joining the run when EXTENT-UNION with :GAP-NSEC 1 answers.  A run's
+ARGS are its first entry's with the run's extent, its PREMISES the
+union.  The inputs are not mutated.  => a fresh list, in run order."
+  (labels ((copy-refs (refs)
+             (mapcar (lambda (r) (cons (car r) (cdr r))) refs))
+           (start< (a b)
+             (let ((x (temporal-extent:bound-earliest
+                       (temporal-extent:extent-start a)))
+                   (y (temporal-extent:bound-earliest
+                       (temporal-extent:extent-start b))))
+               (cond ((eq x :unbounded) (not (eq y :unbounded)))
+                     ((eq y :unbounded) nil)
+                     (t (local-time:timestamp< x y)))))
+           (run (args premises extent)
+             (let ((copy (copy-list args)))
+               (setf (getf copy :extent) extent)
+               (cons copy premises))))
+    (let* ((timeless (remove-if (lambda (e) (getf (car e) :extent))
+                                entries))
+           (timed (remove-if-not (lambda (e) (getf (car e) :extent))
+                                 entries))
+           (sorted (stable-sort
+                    (copy-list timed) #'start<
+                    :key (lambda (e) (getf (car e) :extent))))
+           (runs '()))
+      (when timeless
+        (let ((premises (copy-refs (cdr (first timeless)))))
+          (dolist (e (rest timeless))
+            (setf premises
+                  (%merge-premise-refs premises (copy-refs (cdr e)))))
+          (push (cons (copy-list (car (first timeless))) premises) runs)))
+      (let ((extent nil) (args nil) (premises nil))
+        (dolist (e sorted)
+          (let ((its (getf (car e) :extent))
+                (refs (copy-refs (cdr e))))
+            (if (null args)
+                (setf extent its
+                      args (car e)
+                      premises refs)
+                (let ((union
+                        (temporal-extent:extent-union
+                         extent its :gap-nsec 1
+                         :semantics :validity :standing :inferred)))
+                  (if union
+                      (setf extent union
+                            premises (%merge-premise-refs premises refs))
+                      (progn
+                        (push (run args premises extent) runs)
+                        (setf extent its
+                              args (car e)
+                              premises refs)))))))
+        (when args
+          (push (run args premises extent) runs))
+        (nreverse runs)))))
+
 ;; Tests swap %DESIRED with (SETF FDEFINITION); ECL needs NOTINLINE for
 ;; the swap to reach same-file callers (GH #428, #430).
 (declaim (notinline %desired))
@@ -488,16 +571,22 @@ run writes does not depend on hash order."
 fixpoint round's variant of it (GH #333) -- as spec §7.3 has it:
 (VALUES TABLE ORDER), TABLE a dedupe key -> (ARGS . PREMISES) hash and
 ORDER its keys in the order the solutions first named them; disjoint
-solutions counted on REPORT and dropped.  A premise is (IDENTITY-KEY .
-STORE-NAME), read here and never as a node (S3-P3, recon C4).  Owns
-REPORT's disjoint count, hence the reset: %DERIVE cannot clear it,
-since a cross-store run evaluates once and reconciles per attempt."
+solutions counted on REPORT and dropped.  For a merging rule (derived
+validity §7.1) TABLE/ORDER are over runs: each base tuple's solutions
+merge, tuples in first-seen order and a tuple's runs by start (§7.3).
+A premise is (IDENTITY-KEY . STORE-NAME), read here and never as a node
+(S3-P3, recon C4).  Owns REPORT's disjoint count, hence the reset:
+%DERIVE cannot clear it, since a cross-store run evaluates once and
+reconciles per attempt."
   (setf (rule-report-disjoint-premises report) 0)
   (let* ((spec (compiled-rule-spec compiled))
          (family (compiled-rule-family compiled))
          (vars (compiled-rule-vars compiled))
          (policy (rule-spec-extent-policy spec))
          (unary-p (compiled-rule-unary-p compiled))
+         (merging-p (%merging-rule-p compiled))
+         (tuples (and merging-p (make-hash-table :test 'equal)))
+         (tuple-order '())
          (claims (make-hash-table :test 'equal))
          (order '()))
     (dolist (row (%solutions compiled graph report goals))
@@ -531,23 +620,49 @@ since a cross-store run evaluates once and reconciles per attempt."
               ;; evaluation, both on the nodes (recon C4).
               (let* ((refs (mapcar (lambda (n) (%premise-ref n graph))
                                    premises))
-                     (key (%dedupe-key family sns skey
-                                       (compiled-rule-relation compiled)
-                                       ons okey extent))
-                     (entry (gethash key claims)))
-                (if entry
-                    (setf (cdr entry)
-                          (%merge-premise-refs (cdr entry) refs))
-                    (progn
-                      (setf (gethash key claims)
-                            (cons (list* :subject-namespace sns
-                                         :subject-key skey
-                                         :extent extent
-                                         (unless unary-p
-                                           (list :object-namespace ons
-                                                 :object-key okey)))
-                                  (%merge-premise-refs '() refs)))
-                      (push key order))))))))
+                     (args (list* :subject-namespace sns
+                                  :subject-key skey
+                                  :extent extent
+                                  (unless unary-p
+                                    (list :object-namespace ons
+                                          :object-key okey)))))
+                (if merging-p
+                    (let ((bkey (%base-tuple-key
+                                 sns skey
+                                 (compiled-rule-relation compiled)
+                                 ons okey)))
+                      ;; Newest first; reversed where the runs merge.
+                      (unless (gethash bkey tuples)
+                        (push bkey tuple-order))
+                      (push (cons args (%merge-premise-refs '() refs))
+                            (gethash bkey tuples)))
+                    (let* ((key (%dedupe-key
+                                 family sns skey
+                                 (compiled-rule-relation compiled)
+                                 ons okey extent))
+                           (entry (gethash key claims)))
+                      (if entry
+                          (setf (cdr entry)
+                                (%merge-premise-refs (cdr entry) refs))
+                          (progn
+                            (setf (gethash key claims)
+                                  (cons args
+                                        (%merge-premise-refs '() refs)))
+                            (push key order))))))))))
+    (when merging-p
+      (dolist (bkey (nreverse tuple-order))
+        (dolist (run (%merge-runs (reverse (gethash bkey tuples))))
+          (let* ((run-args (car run))
+                 (key (%dedupe-key
+                       family
+                       (getf run-args :subject-namespace)
+                       (getf run-args :subject-key)
+                       (compiled-rule-relation compiled)
+                       (getf run-args :object-namespace)
+                       (getf run-args :object-key)
+                       (getf run-args :extent))))
+            (setf (gethash key claims) run)
+            (push key order)))))
     (values claims (nreverse order))))
 
 (defun %reconcile-claims (compiled graph report desired order
@@ -565,6 +680,9 @@ meet is not thereby lost (forward-rules design §4.1; an empty table
 sweeps nothing).  That path never enumerates the producer: each key
 of ORDER and of SWEEP-KEYS is resolved through EXISTING, a %EXISTING
 (a lazy one when not given), inside this transaction (#457 spec §3).
+A merging rule's kept current claim whose extent this run changes is
+noted as a +1 change: a run is extended in place, and the strata
+reading it must follow (derived validity §7.3).
 => (VALUES STANDING SWEPT): an alist of (dedupe key . claim) for every
 claim of the derivation that now stands, and the claims retracted
 here."
@@ -577,6 +695,7 @@ here."
          (producer (rule-producer spec))
          (version (rule-spec-version spec))
          (parent (graph-db.spacetime:claim-family-parent family))
+         (note-moved (%merging-rule-p compiled))
          ;; SEEN, not an ASSOC over STANDING: *RULES-MAX-SOLUTIONS* is
          ;; 100000, and the alist scan would be quadratic in it.
          (seen (make-hash-table :test 'equal))
@@ -588,11 +707,12 @@ here."
              ;; The extent %DESIRED holds for this key, i.e. the FIRST
              ;; solution's where several collapsed (ruling T4-R3) --
              ;; what a fresh construction would have used.
-             (let ((was-current (graph-db.spacetime:claim-current-p c))
-                   (kept (%refresh-kept
-                          c version
-                          (getf (car (gethash key desired)) :extent))))
-               (unless was-current (%note-change kept 1))
+             (let* ((was-current (graph-db.spacetime:claim-current-p c))
+                    (extent (getf (car (gethash key desired)) :extent))
+                    (moved (and note-moved was-current
+                                (%extent-moved-p c extent)))
+                    (kept (%refresh-kept c version extent)))
+               (when (or moved (not was-current)) (%note-change kept 1))
                (when existing (%note-existing existing key kept))
                (push (cons key kept) standing)))
            (sweep (c)
@@ -991,10 +1111,12 @@ producer's standing claims, seeded before round 0 on the full path and
 lazy on a delta run (#457); NEW-KEYS is the identities %MERGE-DESIRED
 reports as first seen THIS round, reset before each round's evaluation
 and consumed by %ROUND-DELTA, so a round never rescans the whole
-cumulative ORDER."
+cumulative ORDER.  For a merging rule on a delta run NEW-KEYS holds
+the base tuples this round's solutions named and TUPLES every one
+reconciled so far (derived validity §4)."
   compiled report family
   (desired (make-hash-table :test 'equal)) (order '()) order-tail
-  existing new-keys)
+  existing new-keys (tuples (make-hash-table :test 'equal)))
 
 (defstruct (%existing (:constructor %make-existing))
   "A rule's standing claims by dedupe key, as %ROUND-DELTA and the
@@ -1156,7 +1278,11 @@ excluded (the stratum's prior output is what a body reads), and the
 reconcile sweeps nothing (:SWEEP-KEYS an empty table) -- what the
 delta did not reach is not thereby lost.  Non-recursive strata take
 this path too; a non-recursive rule's rounds end when the delta of its
-own relations is empty."
+own relations is empty.  A merging rule (%MERGING-RULE-P) is not
+reconciled from its delta solutions: a run needs every derivation of
+its base tuple, so the solutions only name the tuples, and
+%RECONCILE-TUPLE-SET re-derives and reconciles each whole, once, in
+the round that named it (derived validity §4)."
   (let* ((foreign (rest scope))
          (forward-sweep (and forward-delta
                              (make-hash-table :test 'equal)))
@@ -1185,7 +1311,9 @@ own relations is empty."
                                    (compiled-rule-family c))))
                        stratum)))
     (%check-no-foreign-read-in-transaction "RUN-RULES" foreign)
-    (let* ((derived-table nil)
+    (let* ((*merging-suspended*
+             (and (some #'%compiled-recursive-p stratum) t))
+           (derived-table nil)
            (start (get-internal-real-time))
            (delta nil)
            (jobs '())
@@ -1219,7 +1347,9 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
                    (%stratum-run-desired run) (make-hash-table :test 'equal)
                    (%stratum-run-order run) '()
                    (%stratum-run-order-tail run) nil
-                   (%stratum-run-new-keys run) '())
+                   (%stratum-run-new-keys run) '()
+                   (%stratum-run-tuples run) (make-hash-table
+                                              :test 'equal))
              (let ((report (%stratum-run-report run)))
                (setf (rule-report-outcome report) :derived
                      (rule-report-derived report) 0
@@ -1249,6 +1379,32 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
                        derived-table)))
                (%desired (%stratum-run-compiled run) graph
                          (%stratum-run-report run) goals)))
+           (tuple-run-p (run)
+             ;; Derived validity §4: on a delta run a merging rule is
+             ;; reconciled per base tuple.
+             (and forward-delta
+                  (%merging-rule-p (%stratum-run-compiled run))))
+           (note-tuples (run goals)
+             ;; The delta solutions only name the tuples; the tuple
+             ;; reconcile recounts their disjoint premises.
+             (let* ((report (%stratum-run-report run))
+                    (sofar (rule-report-disjoint-premises report))
+                    (seen (%stratum-run-tuples run)))
+               (dolist (key (nth-value 1 (evaluate run goals)))
+                 (let ((tuple (butlast key)))
+                   (unless (gethash tuple seen)
+                     (setf (gethash tuple seen) t)
+                     (push tuple (%stratum-run-new-keys run)))))
+               (setf (rule-report-disjoint-premises report) sofar)))
+           (reconcile-tuples (run)
+             ;; => the claims now standing for this round's tuples: the
+             ;; delta the next round reads, as %ROUND-DELTA's is.
+             (let ((tuples (reverse (%stratum-run-new-keys run))))
+               (and tuples
+                    (mapcar #'cdr
+                            (%reconcile-tuple-set
+                             graph (%stratum-run-compiled run)
+                             (%stratum-run-report run) tuples)))))
            (per-rule (run thunk)
              ;; A refusal names RUN's own family, the tag RUN-RULE uses
              ;; for the same condition (GH #333).
@@ -1256,6 +1412,25 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
                (graph-db.spacetime:missing-claim-identity-component (c)
                  (error 'rule-run-refusal :tag (%stratum-run-family run)
                         :text (princ-to-string c)))))
+           (merge-solutions (run goals)
+             ;; M2: %DESIRED owns REPORT's disjoint count and resets
+             ;; it per evaluation, so the total over a stratum's
+             ;; variants and rounds is accumulated here, where the
+             ;; rounds are.
+             (let* ((report (%stratum-run-report run))
+                    (sofar (rule-report-disjoint-premises report)))
+               (multiple-value-bind (table order) (evaluate run goals)
+                 (incf (rule-report-disjoint-premises report) sofar)
+                 (multiple-value-bind (head tail new-keys)
+                     (%merge-desired (%stratum-run-desired run)
+                                     (%stratum-run-order run)
+                                     (%stratum-run-order-tail run)
+                                     table order)
+                   (setf (%stratum-run-order run) head
+                         (%stratum-run-order-tail run) tail)
+                   (setf (%stratum-run-new-keys run)
+                         (append (%stratum-run-new-keys run)
+                                 new-keys))))))
            (evaluate-phase ()
              (dolist (run runs)
                (setf (%stratum-run-new-keys run) '())
@@ -1263,28 +1438,9 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
                 run
                 (lambda ()
                   (dolist (goals (goal-lists run))
-                    ;; M2: %DESIRED owns REPORT's disjoint count and
-                    ;; resets it per evaluation, so the total over a
-                    ;; stratum's variants and rounds is accumulated
-                    ;; here, where the rounds are.
-                    (let* ((report (%stratum-run-report run))
-                           (sofar (rule-report-disjoint-premises
-                                   report)))
-                      (multiple-value-bind (table order)
-                          (evaluate run goals)
-                        (incf (rule-report-disjoint-premises report)
-                              sofar)
-                        (multiple-value-bind (head tail new-keys)
-                            (%merge-desired
-                             (%stratum-run-desired run)
-                             (%stratum-run-order run)
-                             (%stratum-run-order-tail run)
-                             table order)
-                          (setf (%stratum-run-order run) head
-                                (%stratum-run-order-tail run) tail)
-                          (setf (%stratum-run-new-keys run)
-                                (append (%stratum-run-new-keys run)
-                                        new-keys))))))))))
+                    (if (tuple-run-p run)
+                        (note-tuples run goals)
+                        (merge-solutions run goals)))))))
            (construct-phase (base-derived)
              ;; JOBS, not the index itself: on the cross-store path
              ;; this runs inside a transaction that may unwind and be
@@ -1301,14 +1457,18 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
                               (per-rule
                                run
                                (lambda ()
-                                 (%round-delta
-                                  c graph
-                                  (%stratum-run-desired run)
-                                  (%stratum-run-existing run)
-                                  (%stratum-run-new-keys run))))
-                            (setf (rule-report-derived
-                                   (%stratum-run-report run))
-                                  (+ base count))
+                                 (if (tuple-run-p run)
+                                     (reconcile-tuples run)
+                                     (%round-delta
+                                      c graph
+                                      (%stratum-run-desired run)
+                                      (%stratum-run-existing run)
+                                      (%stratum-run-new-keys run)))))
+                            ;; A tuple run counts on its own report.
+                            (when count
+                              (setf (rule-report-derived
+                                     (%stratum-run-report run))
+                                    (+ base count)))
                             (when new
                               (setf (gethash rel next)
                                     (append (gethash rel next) new))
@@ -1399,10 +1559,12 @@ rounds" *rules-max-rounds*)))
                  (setf delta next)
                  (incf round)
                  (unless any (return))))
-             (if foreign
-                 (graph-db:with-transaction (:graph graph)
-                   (mapc #'finish-run runs))
-                 (mapc #'finish-run runs))))
+             ;; A tuple run reconciled each tuple whole in its round.
+             (let ((unfinished (remove-if #'tuple-run-p runs)))
+               (if foreign
+                   (graph-db:with-transaction (:graph graph)
+                     (mapc #'finish-run unfinished))
+                   (mapc #'finish-run unfinished)))))
         (handler-case
             (if foreign
                 (run-to-fixpoint)
@@ -1909,33 +2071,139 @@ those one of PRODUCERS derived whatever their relation."
                                            producers :test #'string=)))
                        collect claim)))
 
-(defun %head-binding-goals (compiled claim)
-  "Goals binding COMPILED's head variables to CLAIM's endpoints, so the
-body re-derives that one identity: =/2 on each variable term, a
-literal term left to the head's own check."
+(defun %head-goals (compiled sns skey ons okey)
+  "Goals binding COMPILED's head variables to one base tuple's
+endpoints, so the body re-derives that tuple alone: =/2 on each
+variable term, a literal term left to the head's own check."
   (let ((goals '()))
     (flet ((bind (term value)
              (when (and term (%variable-p term))
                (push (list '= term value) goals))))
-      (bind (compiled-rule-head-sns compiled)
-            (graph-db.spacetime:claim-subject-namespace claim))
-      (bind (compiled-rule-head-skey compiled)
-            (graph-db.spacetime:claim-subject-key claim))
+      (bind (compiled-rule-head-sns compiled) sns)
+      (bind (compiled-rule-head-skey compiled) skey)
       (unless (compiled-rule-unary-p compiled)
-        (bind (compiled-rule-head-ons compiled)
-              (graph-db.spacetime:claim-object-namespace claim))
-        (bind (compiled-rule-head-okey compiled)
-              (graph-db.spacetime:claim-object-key claim))))
+        (bind (compiled-rule-head-ons compiled) ons)
+        (bind (compiled-rule-head-okey compiled) okey)))
     goals))
+
+(defun %head-binding-goals (compiled claim)
+  "%HEAD-GOALS for CLAIM's endpoints: the body re-derives that one
+identity."
+  (let ((binary (not (compiled-rule-unary-p compiled))))
+    (%head-goals
+     compiled
+     (graph-db.spacetime:claim-subject-namespace claim)
+     (graph-db.spacetime:claim-subject-key claim)
+     (and binary (graph-db.spacetime:claim-object-namespace claim))
+     (and binary (graph-db.spacetime:claim-object-key claim)))))
+
+(defun %tuple-claims (graph compiled tuple)
+  "Every claim COMPILED's producer holds under base tuple TUPLE
+(%BASE-TUPLE-KEY), current or retracted, through the subject-relation
+index: bounded by the subject, never by the derivation (#457)."
+  (let ((family (compiled-rule-family compiled))
+        (producer (rule-producer (compiled-rule-spec compiled))))
+    (loop for c in (graph-db:index-lookup
+                    graph
+                    (graph-db.spacetime:claim-family-parent family)
+                    graph-db::+claim-subject-relation-index-slots+
+                    (subseq tuple 0 3))
+          when (and (string= producer
+                             (graph-db.spacetime:claim-producer c))
+                    (equal tuple (butlast (%existing-key c family))))
+            collect c)))
+
+(defun %reconcile-tuple-set (graph compiled report tuples)
+  "The tuple reconcile (derived validity §4), inside the caller's
+transaction: each base tuple of TUPLES re-derived with its head bound,
+its solutions merged into runs (%DESIRED), every current claim the
+producer holds for it a candidate for retraction; then one
+%RECONCILE-CLAIMS and one %RECONCILE-PROVENANCE over them all, the
+records of every run that stands reconciled in full.  Counts
+on REPORT, adding to its disjoint count.  => the (dedupe key . claim)
+alist now standing."
+  (let ((family (compiled-rule-family compiled))
+        (desired (make-hash-table :test 'equal))
+        (order '())
+        (tail nil)
+        (sweep (make-hash-table :test 'equal))
+        (inferences 0)
+        (disjoint (rule-report-disjoint-premises report))
+        (graph-db::*claim-scope* (list graph)))
+    (dolist (tuple tuples)
+      (dolist (c (%tuple-claims graph compiled tuple))
+        (when (graph-db.spacetime:claim-current-p c)
+          (setf (gethash (%existing-key c family) sweep) t)))
+      (destructuring-bind (sns skey rel ons okey) tuple
+        (declare (ignore rel))
+        (multiple-value-bind (table keys)
+            (%desired compiled graph report
+                      (append (%head-goals compiled sns skey ons okey)
+                              (compiled-rule-goals compiled)))
+          (incf inferences (rule-report-inferences report))
+          (incf disjoint (rule-report-disjoint-premises report))
+          (multiple-value-bind (head new-tail)
+              (%merge-desired desired order tail table keys)
+            (setf order head
+                  tail new-tail)))))
+    (setf (rule-report-inferences report) inferences
+          (rule-report-disjoint-premises report) disjoint)
+    ;; Each run was re-derived whole, so DESIRED names all its
+    ;; premises: a claim re-opened here has its records pruned too.
+    (dolist (key order)
+      (setf (gethash key sweep) t))
+    (multiple-value-bind (standing swept)
+        (%reconcile-claims compiled graph report desired order
+                           :sweep-keys sweep
+                           ;; Fresh per attempt (#457 spec §3).
+                           :existing (%lazy-existing graph compiled))
+      (%reconcile-provenance compiled graph desired standing
+                             :sweep-keys sweep :swept swept)
+      standing)))
+
+(defun %rederive-claims (graph compiled report claims)
+  "%REDERIVE-DEPENDENTS' work for a rule that does not merge, inside
+its transaction: each of CLAIMS re-derived with its head bound and
+reconciled under its own dedupe key."
+  (let ((family (compiled-rule-family compiled))
+        (desired (make-hash-table :test 'equal))
+        (order '())
+        (tail nil)
+        (sweep (make-hash-table :test 'equal))
+        (inferences 0)
+        (graph-db::*claim-scope* (list graph)))
+    (dolist (c claims)
+      (setf (gethash (%existing-key c family) sweep) t)
+      (multiple-value-bind (table keys)
+          (%desired compiled graph report
+                    (append (%head-binding-goals compiled c)
+                            (compiled-rule-goals compiled)))
+        (incf inferences (rule-report-inferences report))
+        (multiple-value-bind (head new-tail)
+            (%merge-desired desired order tail table keys)
+          (setf order head
+                tail new-tail))))
+    (setf (rule-report-inferences report) inferences)
+    (multiple-value-bind (standing swept)
+        (%reconcile-claims compiled graph report desired order
+                           :sweep-keys sweep
+                           ;; Fresh per attempt: a retry must not
+                           ;; reuse what a failed one resolved (#457
+                           ;; spec §3).
+                           :existing (%lazy-existing graph compiled))
+      (%reconcile-provenance compiled graph desired standing
+                             :sweep-keys sweep :swept swept))))
 
 (defun %rederive-dependents (graph compiled claims)
   "Spec §4.2 case (a), the targeted path: each of CLAIMS -- derived
 claims of COMPILED's producer that cite a retracted premise, or are
 themselves retracted -- re-derived with its head bound, then kept
 (re-opened when retracted), or retracted when nothing supports it
-now; provenance reconciled for these claims alone (:SWEEP-KEYS).  One
-transaction; a refusal is reported as RUN-RULE reports one.  =>
-RULE-REPORT with PATH :TARGETED."
+now; provenance reconciled for these claims alone (:SWEEP-KEYS).  For
+a merging rule the claims only name their base tuples, each reconciled
+whole (%RECONCILE-TUPLE-SET, derived validity §4).  One transaction; a
+refusal is reported as RUN-RULE reports one.  => RULE-REPORT with PATH
+:TARGETED."
   (let* ((spec (compiled-rule-spec compiled))
          (family (compiled-rule-family compiled))
          (report (%make-rule-report :rule-name (rule-spec-name spec)
@@ -1955,36 +2223,18 @@ RULE-REPORT with PATH :TARGETED."
           (graph-db:with-transaction (:graph graph)
             (setf (rule-report-derived report) 0
                   (rule-report-kept report) 0
-                  (rule-report-swept report) 0)
+                  (rule-report-swept report) 0
+                  (rule-report-disjoint-premises report) 0)
             (%reset-changes)
-            (let ((desired (make-hash-table :test 'equal))
-                  (order '())
-                  (tail nil)
-                  (sweep (make-hash-table :test 'equal))
-                  (inferences 0)
-                  (graph-db::*claim-scope* (list graph)))
-              (dolist (c claims)
-                (setf (gethash (%existing-key c family) sweep) t)
-                (multiple-value-bind (table keys)
-                    (%desired compiled graph report
-                              (append (%head-binding-goals compiled c)
-                                      (compiled-rule-goals compiled)))
-                  (incf inferences (rule-report-inferences report))
-                  (multiple-value-bind (head new-tail)
-                      (%merge-desired desired order tail table keys)
-                    (setf order head
-                          tail new-tail))))
-              (setf (rule-report-inferences report) inferences)
-              (multiple-value-bind (standing swept)
-                  (%reconcile-claims compiled graph report desired order
-                                     :sweep-keys sweep
-                                     ;; Fresh per attempt: a retry must
-                                     ;; not reuse what a failed one
-                                     ;; resolved (#457 spec §3).
-                                     :existing (%lazy-existing graph
-                                                               compiled))
-                (%reconcile-provenance compiled graph desired standing
-                                       :sweep-keys sweep :swept swept))))
+            (if (%merging-rule-p compiled)
+                (%reconcile-tuple-set
+                 graph compiled report
+                 (remove-duplicates
+                  (mapcar (lambda (c)
+                            (butlast (%existing-key c family)))
+                          claims)
+                  :test #'equal :from-end t))
+                (%rederive-claims graph compiled report claims)))
         (rule-run-refusal (c)
           (refuse (rule-run-refusal-tag c) (rule-run-refusal-text c) c))
         (graph-db:prolog-permission-error (c)
