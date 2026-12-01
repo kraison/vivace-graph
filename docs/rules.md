@@ -101,7 +101,8 @@ pathname and its `graph-db.rules` package are unchanged.
 **Points (#506).** A rule can classify by position. A point is a list
 of reals, or a string of decimal numbers separated by commas -- `"73,33"`,
 `"0.73,0.33"` -- since a claim's keys are strings and a premise binds
-nothing else. `(point-distance ?a ?b ?d)` unifies `?d` with the Euclidean
+nothing else. A number is the digits 0 to 9 with an optional sign and
+decimal point; a digit of another script is refused. `(point-distance ?a ?b ?d)` unifies `?d` with the Euclidean
 distance, exact when it is rational (`"3,4"` from `"0,0"` is `5`) and a
 double-float otherwise; compare it with `<`, since `5` does not unify
 with `5.0d0`. `(point-within ?a ?b ?r)` succeeds when the distance is at

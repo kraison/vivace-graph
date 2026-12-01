@@ -1152,10 +1152,12 @@ by the query's length.")
 (defun %parse-decimal (text)
   "TEXT -- an optional sign, digits, and an optional point with digits
 after it, spaces around it ignored -- as an exact rational.  Never the
-reader, and no exponent.  Signals QUERY-PRECONDITION-ERROR otherwise."
+reader, and no exponent.  A digit is one of 0 to 9: DIGIT-CHAR-P takes
+some of other scripts.  Signals QUERY-PRECONDITION-ERROR otherwise."
   (let* ((s (string-trim " " text))
          (n (length s)))
-    (flet ((bad () (%point-refuse "~S is not a decimal number" text)))
+    (flet ((bad () (%point-refuse "~S is not a decimal number" text))
+           (digit-p (c) (char<= #\0 c #\9)))
       (when (or (zerop n) (> n *point-max-number-length*))
         (bad))
       (let* ((signed (find (char s 0) "+-"))
@@ -1163,8 +1165,8 @@ reader, and no exponent.  Signals QUERY-PRECONDITION-ERROR otherwise."
              (whole (subseq s (if signed 1 0) (or dot n)))
              (fraction (if dot (subseq s (1+ dot)) "")))
         (unless (and (plusp (length whole))
-                     (every #'digit-char-p whole)
-                     (every #'digit-char-p fraction)
+                     (every #'digit-p whole)
+                     (every #'digit-p fraction)
                      (or (null dot) (plusp (length fraction))))
           (bad))
         (let ((value (+ (parse-integer whole)
@@ -1267,7 +1269,10 @@ QUERY-PRECONDITION-ERROR (GH #506)."
         (b (%point-arg ?b))
         (r (%radius-arg ?r)))
     (unless (or (eq a :unbound) (eq b :unbound) (eq r :unbound))
-      (when (<= (%point-distance-squared a b) (* r r))
+      (when (<= (%point-distance-squared a b)
+                (handler-case (* r r)
+                  (arithmetic-error ()
+                    (%point-refuse "the radius ~S is out of range" r))))
         (funcall cont)))))
 
 ;;; Generated edge functors (GH #172, R1).  DEF-NODE-TYPE used to inline

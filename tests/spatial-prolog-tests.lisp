@@ -157,3 +157,35 @@ exactly: 0.3 squared is 0.09 as a rational, and is not as a float."
       (select-flat (?d)
         (point-distance
          "11111111111111111111111111111111111111111" "0" ?d)))))
+
+(test a-digit-of-another-script-is-no-digit
+  "DIGIT-CHAR-P takes some digits of other scripts and PARSE-INTEGER reads
+them, unevenly; a coordinate is ASCII digits only (GH #506)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (signals query-precondition-error
+      (select-flat (?d)
+        (is ?p (format nil "~c,~c" (code-char #x663) (code-char #x664)))
+        (point-distance ?p "0,0" ?d)))
+    (signals query-precondition-error
+      (select-flat (?x)
+        (is ?r (string (code-char #x663)))
+        (point-within "0,0" "1,1" ?r)
+        (= ?x t)))
+    (signals query-precondition-error
+      (select-flat (?d)
+        (is ?p (format nil "1.~c,2" (code-char #x664)))
+        (point-distance ?p "0,0" ?d)))))
+
+(test a-radius-too-large-to-square-signals
+  "The radius is squared: a float too large for that signals the
+precondition error, not a raw arithmetic one (GH #506)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (signals query-precondition-error
+      (select-flat (?x) (point-within "0,0" "1,1" 1d200) (= ?x t)))
+    ;; A large rational radius is exact, and no error.
+    (is (select-flat (?x)
+          (point-within "0,0" "1,1"
+                        "1000000000000000000000000000000000000")
+          (= ?x t)))))
