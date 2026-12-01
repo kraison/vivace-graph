@@ -37,7 +37,8 @@ release wiring are in `docs/perf-baselines.md` (GH #253).
   first compiles a forward rule costs per goal of its body (GH #505,
   `tests/perf/run-bench.sh bench-rule-first-compile`).
 - `prolog-bench.lisp` — the Prolog Engine 5.0 before-and-after cases (GH
-  #45), one per performance unit of the 5.0 scope.
+  #45), one per performance unit of the 5.0 scope; and `bench-if-else-tail`
+  (GH #507), run alone with `tests/perf/run-bench.sh bench-if-else-tail`.
 - `run-bench.sh` — one bench function alone at small scale in a fresh
   SBCL, e.g. `tests/perf/run-bench.sh run-prolog-bench` (GH #45).
 - `variance.py` — run-to-run variance analysis over report files.
