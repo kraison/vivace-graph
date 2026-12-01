@@ -1,9 +1,10 @@
 # VivaceGraph architecture
 
 Drawn from experiment at 4d09242, 2026-11-28, and checked against
-c864d19, 2026-12-01 (#503: the disk caption, and three vestigial
+77e1164, 2026-12-01 (#503: the disk caption, and three vestigial
 constants gone; #510: the heap is swept only at an open that recovers,
-or on request). Each figure names the files it rests on. The figures
+or on request; #509: the rule record's `:stated` extent policy and its
+two slots, in the claim model). Each figure names the files it rests on. The figures
 are SVG files drawn by `docs/architecture/figures.py`, with every box
 placed by hand, using the shared helpers in `svgfig.py` (vendored from
 the diagrams skill). When a change alters what a figure shows, edit that

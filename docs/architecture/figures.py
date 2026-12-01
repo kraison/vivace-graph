@@ -434,7 +434,8 @@ def fig_claims():
                     ["version · enabled",
                      "family: a claim class name",
                      "head · body",
-                     "extent-policy :premises|:none"],
+                     "extent-policy :premises|:none",
+                     "  |:stated: valid-from, valid-to"],
                     "def-rule, retire-rule", w=LW)
     prod = f.entity(LX, 530, "RULES SCHEMA", "production (def-source)",
                     "name · namespace :production",
