@@ -1760,7 +1760,6 @@ ended runs (derived validity §8.2, §8.3, §8.6)."
                             (compiled-rule-family compiled)))
                    (goals (%all-time-goals compiled))
                    (spare (and (not history)
-                               (%merging-rule-p compiled)
                                (eq :stated (rule-spec-extent-policy spec))
                                graph-db::*evaluation-instant*)))
               (handler-case
@@ -2242,7 +2241,7 @@ transaction and reading GRAPH alone: %DERIVE-TUPLES, then
 (defun %held-now-tuples (graph compiled instant report)
   "The base tuples of COMPILED's producer's current claims in GRAPH
 whose validity contains INSTANT, each with its claim's rule version:
-a list of (TUPLE . VERSION).  Through the head's relation when the
+an EQUAL hash of tuple -> version.  Through the head's relation when the
 head's subject namespace is a literal, so the validity index answers
 outside a transaction; else CLAIMS-BY-PRODUCER, which grows with the
 producer's history (derived validity §4.2).  Call it inside the
@@ -2281,13 +2280,12 @@ selection's snapshot.  Sets REPORT's inference count to its own."
                           c probe)))
                   (graph-db.spacetime:claims-by-producer
                    graph parent producer)))))
-         (held '()))
-    (dolist (c claims (nreverse held))
+         (held (make-hash-table :test 'equal)))
+    (dolist (c claims held)
       (let ((tuple (butlast (%existing-key c family))))
-        (unless (assoc tuple held :test #'equal)
-          (push (cons tuple
-                      (graph-db.spacetime:claim-rule-version c))
-                held))))))
+        (unless (nth-value 1 (gethash tuple held))
+          (setf (gethash tuple held)
+                (graph-db.spacetime:claim-rule-version c)))))))
 
 (defun %run-present-pass (graph compiled report scope)
   "The plain full pass of a sequenced rule (derived validity §4, §8.2).
@@ -2303,7 +2301,7 @@ docs/rules.md).  => REPORT."
          (instant graph-db::*evaluation-instant*)
          (version (rule-spec-version (compiled-rule-spec compiled)))
          (now-tuples '())
-         (held '())
+         (held nil)
          (selecting 0))
     (flet ((select ()
              (let ((graph-db::*claim-scope* scope))
@@ -2328,14 +2326,23 @@ docs/rules.md).  => REPORT."
       (dolist (tuple now-tuples)
         (setf (gethash tuple now-set) t))
       (dolist (tuple now-tuples)
-        (let ((entry (assoc tuple held :test #'equal)))
-          (if (and entry (equal version (cdr entry)))
+        (multiple-value-bind (held-version held-p) (gethash tuple held)
+          (if (and held-p (equal version held-version))
               (incf alone)
               (push tuple todo))))
-      (dolist (entry held)
-        (unless (gethash (car entry) now-set)
-          (push (car entry) todo)))
       (setf todo (nreverse todo))
+      ;; The held-only tuples in a fixed order: hash order is not one.
+      (let ((gone '()))
+        (maphash (lambda (tuple held-version)
+                   (declare (ignore held-version))
+                   (unless (gethash tuple now-set)
+                     (push tuple gone)))
+                 held)
+        (setf todo
+              (append todo
+                      (sort gone #'string<
+                            :key (lambda (tuple)
+                                   (format nil "~{~S~^ ~}" tuple))))))
       (setf (rule-report-disjoint-premises report) 0
             (rule-report-inferences report) 0)
       (flet ((reset ()

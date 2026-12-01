@@ -572,3 +572,20 @@ a test moved before another test changes no solution."
         (setf resolved-here resolved))
       (is (plusp resolved-here))
       (is (= 1 (length (union-live g)))))))
+
+(test seq-a-stated-rule-in-a-plain-family-keeps-its-ended-claim
+  "§8.6 names every :STATED rule: in a family without temporal identity
+a plain pass spares the ended claim too."
+  (with-rules-graph (g)
+    (write-rule g :name "recent" :version "1" :family "rt-claim"
+                  :extent-policy :stated
+                  :valid-from "?start" :valid-to "?until"
+                  :head "(claim ?c rt-claim \"app\" ?a \"recent\" nil nil)"
+                  :body *seq-recent-body*)
+    (union-deploy g "web" "h1" (ts 2026 2 1))
+    (seq-at ((ts 2026 2 10)) (graph-db.rules:run-rule g "recent"))
+    (is (= 1 (length (derived g 'rt-claim "recent"))))
+    (let ((report (seq-at ((ts 2026 6 1))
+                    (graph-db.rules:run-rule g "recent"))))
+      (is-true (seq-quiet-p report))
+      (is (= 1 (length (derived g 'rt-claim "recent")))))))
