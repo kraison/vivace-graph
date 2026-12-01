@@ -26,6 +26,10 @@ count -- a guard on the delta logic, not a budget (GH #333).")
   "True to re-evaluate every rule in full each round instead of the
 delta variants: the test reference for the semi-naive answer.")
 
+(defvar *merging-suspended* nil
+  "True while a recursive stratum runs: no rule merges there
+(derived-validity design, non-goals).")
+
 (define-condition rule-run-refusal (error)
   ((tag :initarg :tag :reader rule-run-refusal-tag)
    (text :initarg :text :reader rule-run-refusal-text))
@@ -479,6 +483,82 @@ run writes does not depend on hash order."
             (setf (cdr seen)
                   (%merge-store-name (cdr seen) (cdr r))))))))
 
+(defun %merging-rule-p (compiled)
+  "True when COMPILED's solutions merge into runs (derived validity
+§7.1): a temporal head family under :PREMISES or :STATED, not
+recursive, and not inside a recursive stratum."
+  (and (not *merging-suspended*)
+       (graph-db.spacetime:claim-family-temporal-p
+        (compiled-rule-family compiled))
+       (member (rule-spec-extent-policy (compiled-rule-spec compiled))
+               '(:premises :stated))
+       (not (%compiled-recursive-p compiled))))
+
+(defun %base-tuple-key (sns skey rel ons okey)
+  "A derived claim's base tuple, its identity less the extent start:
+%DEDUPE-KEY's first five components, EQUAL-comparable."
+  (list sns skey rel ons okey))
+
+(defun %merge-runs (entries)
+  "ENTRIES -- (ARGS . PREMISES) conses of one base tuple, ARGS carrying
+:EXTENT -- merged into runs: the maximal periods that do not overlap
+and do not abut (derived validity §7.1).  Entries with no extent
+collapse into one, first; the others sort by start and fold, an entry
+joining the run when EXTENT-UNION with :GAP-NSEC 1 answers.  A run's
+ARGS are its first entry's with the run's extent, its PREMISES the
+union.  The inputs are not mutated.  => a fresh list, in run order."
+  (labels ((copy-refs (refs)
+             (mapcar (lambda (r) (cons (car r) (cdr r))) refs))
+           (start< (a b)
+             (let ((x (temporal-extent:bound-earliest
+                       (temporal-extent:extent-start a)))
+                   (y (temporal-extent:bound-earliest
+                       (temporal-extent:extent-start b))))
+               (cond ((eq x :unbounded) (not (eq y :unbounded)))
+                     ((eq y :unbounded) nil)
+                     (t (local-time:timestamp< x y)))))
+           (run (args premises extent)
+             (let ((copy (copy-list args)))
+               (setf (getf copy :extent) extent)
+               (cons copy premises))))
+    (let* ((timeless (remove-if (lambda (e) (getf (car e) :extent))
+                                entries))
+           (timed (remove-if-not (lambda (e) (getf (car e) :extent))
+                                 entries))
+           (sorted (stable-sort
+                    (copy-list timed) #'start<
+                    :key (lambda (e) (getf (car e) :extent))))
+           (runs '()))
+      (when timeless
+        (let ((premises (copy-refs (cdr (first timeless)))))
+          (dolist (e (rest timeless))
+            (setf premises
+                  (%merge-premise-refs premises (copy-refs (cdr e)))))
+          (push (cons (copy-list (car (first timeless))) premises) runs)))
+      (let ((extent nil) (args nil) (premises nil))
+        (dolist (e sorted)
+          (let ((its (getf (car e) :extent))
+                (refs (copy-refs (cdr e))))
+            (if (null args)
+                (setf extent its
+                      args (car e)
+                      premises refs)
+                (let ((union
+                        (temporal-extent:extent-union
+                         extent its :gap-nsec 1
+                         :semantics :validity :standing :inferred)))
+                  (if union
+                      (setf extent union
+                            premises (%merge-premise-refs premises refs))
+                      (progn
+                        (push (run args premises extent) runs)
+                        (setf extent its
+                              args (car e)
+                              premises refs)))))))
+        (when args
+          (push (run args premises extent) runs))
+        (nreverse runs)))))
+
 ;; Tests swap %DESIRED with (SETF FDEFINITION); ECL needs NOTINLINE for
 ;; the swap to reach same-file callers (GH #428, #430).
 (declaim (notinline %desired))
@@ -488,16 +568,22 @@ run writes does not depend on hash order."
 fixpoint round's variant of it (GH #333) -- as spec §7.3 has it:
 (VALUES TABLE ORDER), TABLE a dedupe key -> (ARGS . PREMISES) hash and
 ORDER its keys in the order the solutions first named them; disjoint
-solutions counted on REPORT and dropped.  A premise is (IDENTITY-KEY .
-STORE-NAME), read here and never as a node (S3-P3, recon C4).  Owns
-REPORT's disjoint count, hence the reset: %DERIVE cannot clear it,
-since a cross-store run evaluates once and reconciles per attempt."
+solutions counted on REPORT and dropped.  For a merging rule (derived
+validity §7.1) TABLE/ORDER are over runs: each base tuple's solutions
+merge, tuples in first-seen order and a tuple's runs by start (§7.3).
+A premise is (IDENTITY-KEY . STORE-NAME), read here and never as a node
+(S3-P3, recon C4).  Owns REPORT's disjoint count, hence the reset:
+%DERIVE cannot clear it, since a cross-store run evaluates once and
+reconciles per attempt."
   (setf (rule-report-disjoint-premises report) 0)
   (let* ((spec (compiled-rule-spec compiled))
          (family (compiled-rule-family compiled))
          (vars (compiled-rule-vars compiled))
          (policy (rule-spec-extent-policy spec))
          (unary-p (compiled-rule-unary-p compiled))
+         (merging-p (%merging-rule-p compiled))
+         (tuples (and merging-p (make-hash-table :test 'equal)))
+         (tuple-order '())
          (claims (make-hash-table :test 'equal))
          (order '()))
     (dolist (row (%solutions compiled graph report goals))
@@ -531,23 +617,49 @@ since a cross-store run evaluates once and reconciles per attempt."
               ;; evaluation, both on the nodes (recon C4).
               (let* ((refs (mapcar (lambda (n) (%premise-ref n graph))
                                    premises))
-                     (key (%dedupe-key family sns skey
-                                       (compiled-rule-relation compiled)
-                                       ons okey extent))
-                     (entry (gethash key claims)))
-                (if entry
-                    (setf (cdr entry)
-                          (%merge-premise-refs (cdr entry) refs))
-                    (progn
-                      (setf (gethash key claims)
-                            (cons (list* :subject-namespace sns
-                                         :subject-key skey
-                                         :extent extent
-                                         (unless unary-p
-                                           (list :object-namespace ons
-                                                 :object-key okey)))
-                                  (%merge-premise-refs '() refs)))
-                      (push key order))))))))
+                     (args (list* :subject-namespace sns
+                                  :subject-key skey
+                                  :extent extent
+                                  (unless unary-p
+                                    (list :object-namespace ons
+                                          :object-key okey)))))
+                (if merging-p
+                    (let ((bkey (%base-tuple-key
+                                 sns skey
+                                 (compiled-rule-relation compiled)
+                                 ons okey)))
+                      ;; Newest first; reversed where the runs merge.
+                      (unless (gethash bkey tuples)
+                        (push bkey tuple-order))
+                      (push (cons args (%merge-premise-refs '() refs))
+                            (gethash bkey tuples)))
+                    (let* ((key (%dedupe-key
+                                 family sns skey
+                                 (compiled-rule-relation compiled)
+                                 ons okey extent))
+                           (entry (gethash key claims)))
+                      (if entry
+                          (setf (cdr entry)
+                                (%merge-premise-refs (cdr entry) refs))
+                          (progn
+                            (setf (gethash key claims)
+                                  (cons args
+                                        (%merge-premise-refs '() refs)))
+                            (push key order))))))))))
+    (when merging-p
+      (dolist (bkey (nreverse tuple-order))
+        (dolist (run (%merge-runs (reverse (gethash bkey tuples))))
+          (let* ((run-args (car run))
+                 (key (%dedupe-key
+                       family
+                       (getf run-args :subject-namespace)
+                       (getf run-args :subject-key)
+                       (compiled-rule-relation compiled)
+                       (getf run-args :object-namespace)
+                       (getf run-args :object-key)
+                       (getf run-args :extent))))
+            (setf (gethash key claims) run)
+            (push key order)))))
     (values claims (nreverse order))))
 
 (defun %reconcile-claims (compiled graph report desired order
@@ -1185,7 +1297,9 @@ own relations is empty."
                                    (compiled-rule-family c))))
                        stratum)))
     (%check-no-foreign-read-in-transaction "RUN-RULES" foreign)
-    (let* ((derived-table nil)
+    (let* ((*merging-suspended*
+             (and (some #'%compiled-recursive-p stratum) t))
+           (derived-table nil)
            (start (get-internal-real-time))
            (delta nil)
            (jobs '())
