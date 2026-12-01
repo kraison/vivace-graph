@@ -91,7 +91,16 @@ between releases; cutting a release renames it to the new version and dates it.
   goals took about 11 s and consed 1.6 GB, and one of eight exhausted a
   4 GB heap. It is now bound once: 0.4 s and 41 MB for six goals, 49 MB
   for eight (`tests/perf/run-bench.sh bench-rule-first-compile`, odm).
-  An `if` with an else arm still doubles what follows it (#507).
+- **The goals after an `if` with an else arm compile once** (#507). The
+  `if` compiler macro compiled them into both arms, so each
+  `(if Test Then Else)` in a body doubled the rest of it: eight in a row
+  took 22 s and 2.7 GB to compile. They now compile into one local
+  function both arms continue into, as `or`'s disjuncts do: 0.1 s and
+  14 MB (`tests/perf/run-bench.sh bench-if-else-tail`, odm). A `=` on a
+  fresh variable in the test or an arm of such an `if` is now a run-time
+  unification, not a compile-time alias; answers are unchanged, and the
+  compiled 6-arm bench select runs at 118,200/s where it ran at
+  50,376/s.
 - **A goal that binds an aliased variable binds what it stands for**
   (#508). After `(= ?a ?b)` on two fresh variables `?a` is compiled as
   `?b`; a functor call, an `or`, an aggregate or a `=` against a
