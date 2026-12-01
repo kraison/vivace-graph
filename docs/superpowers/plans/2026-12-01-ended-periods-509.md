@@ -580,3 +580,49 @@ first. Each has its test in the task named.
   and how; the bench rows; the measured store's rows; and anything
   under "Calls this plan makes" or "Review focus" that behaved
   otherwise than written.
+
+---
+
+## After the build (2026-12-01)
+
+Where the branch departs from the plan above:
+
+- **`%as-of-goals` moves one goal** (Task 3 says nothing moves). A
+  later top-level `(claim-current ?c)` is brought up behind its claim
+  goal, so the three fuse to the validity route. The measured store's
+  join has two comparisons between them, and without the move its
+  plain pass read the first relation's whole history (9.4 s against
+  0.4 s; spec §10.1).
+- **The `:stated` spare applies in any family** (Task 4 gated it on a
+  temporal head). The spec's §8.6 names every `:stated` rule; a
+  reviewer worker caught the gate.
+- **`%held-now-tuples` answers a hash table,** not a list, so the
+  present pass does not look a tuple up in time proportional to the
+  present.
+- **One test asserts an envelope, not exact bounds:** a loss threshold
+  over a premise with an exact start gives a ranged start, which
+  predates this unit (#514).
+- **A keyed validity read is not filed** (Task 6, step 2): spec
+  §10.1.
+
+Existing tests given `:history t` and nothing else, fourteen: in
+`union-tests.lisp`, `union-overlapping-derivations-are-one-run`,
+`union-a-gap-makes-two-runs`, `union-abutting-derivations-are-one-run`,
+`union-two-nanoseconds-apart-are-two-runs`,
+`union-does-not-depend-on-order`, `union-a-second-run-is-quiet` and
+`union-a-rerun-follows-the-facts`; in `run-tests.lisp`,
+`validity-is-the-intersection-of-the-premises`,
+`a-refused-derivation-leaves-the-previous-one-intact`,
+`a-temporal-rerun-keeps-its-claims` and
+`a-kept-claims-extent-follows-its-premises`; in `forward-tests.lisp`,
+`claim-by-dedupe-key-matches-a-temporal-claim-by-its-extent-start`;
+in `scope-tests.lisp`,
+`cross-store-validity-intersects-across-stores`; in
+`stated-period-tests.lisp`, `stated-older-rule-records-run-unchanged`.
+Rewritten: `a-loss-threshold-retracts-at-its-flip-instant`, now
+`a-loss-threshold-ends-its-claim-and-keeps-it-current`.
+
+The rules suite: 1,613 checks before the unit, 1,746 after, all
+passing on SBCL 2.6.6; `tests/check-build-warnings.sh` reports none.
+Eight mutations each failed a test. The spacetime suite, ECL and CCL
+were not run.
