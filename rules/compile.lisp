@@ -203,12 +203,15 @@ run.lisp, GH #333).  THRESHOLDS is one entry per comparison of NOW/1's
 instant: (GOAL DIRECTION CLAIM-VAR SOURCE OFFSET BOUND-VAR), DIRECTION
 :GAIN or :LOSS, SOURCE the claim-instant functor's name, OFFSET its
 ISO duration or NIL, BOUND-VAR the variable the comparison reads
-(forward-rules design §5.2; %THRESHOLDS)."
+(forward-rules design §5.2; %THRESHOLDS).  UNSEQUENCED-REASON says why
+this rule is not sequenced, or NIL when it is (derived validity §8.6;
+%SEQUENCED-PROBLEM, sequenced.lisp)."
   spec family relation
   head-c head-sns head-skey head-ons head-okey unary-p
   valid-from-var valid-to-var
   vars body-vars premise-vars goals reads (family-reads '())
-  negative-reads stratum stratum-relations (thresholds '()))
+  negative-reads stratum stratum-relations (thresholds '())
+  (unsequenced-reason nil))
 
 ;;; Reading the text
 
@@ -1090,25 +1093,30 @@ relation unbound: bind the relation"))
                   (setf relations (%production-relations
                                    spec reads families negative relations
                                    graph others)))
-                (apply #'%make-compiled-rule
-                       :spec spec
-                       :vars (remove-duplicates
-                              (append head-vars premise-vars
-                                      (mapcar #'sixth thresholds)
-                                      (remove nil
-                                              (list stated-from-var
-                                                    stated-to-var))))
-                       :valid-from-var stated-from-var
-                       :valid-to-var stated-to-var
-                       :body-vars ordered-body-vars
-                       :premise-vars premise-vars
-                       :thresholds thresholds
-                       :goals body :reads reads :family-reads families
-                       :negative-reads negative
-                       :stratum (sort (cons name (copy-list stratum))
-                                      #'string<)
-                       :stratum-relations relations
-                       parsed)))))))))
+                (let ((compiled
+                        (apply #'%make-compiled-rule
+                               :spec spec
+                               :vars (remove-duplicates
+                                      (append head-vars premise-vars
+                                              (mapcar #'sixth thresholds)
+                                              (remove nil
+                                                      (list stated-from-var
+                                                            stated-to-var))))
+                               :valid-from-var stated-from-var
+                               :valid-to-var stated-to-var
+                               :body-vars ordered-body-vars
+                               :premise-vars premise-vars
+                               :thresholds thresholds
+                               :goals body :reads reads
+                               :family-reads families
+                               :negative-reads negative
+                               :stratum (sort (cons name (copy-list stratum))
+                                              #'string<)
+                               :stratum-relations relations
+                               parsed)))
+                  (setf (compiled-rule-unsequenced-reason compiled)
+                        (%sequenced-problem compiled))
+                  compiled)))))))))
 
 ;;; The write validator (ruling P3)
 
