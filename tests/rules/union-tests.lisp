@@ -500,3 +500,33 @@ the same step, when runs merge and when one is only extended."
         (is-true (union-extent-is (claim-extent (first served))
                                   (ts 2026 2 1) (ts 2026 6 30)))))
     (is-true (run-rules-is-quiet g))))
+
+(test union-forward-follows-an-edited-premise
+  "A premise whose period is edited in place: the run follows its
+end, and moves its identity when the start moves."
+  (with-rules-graph (g)
+    (union-forward g)
+    (let ((deployment (union-deploy g "web" "h1"
+                                    (ts 2026 2 1) (ts 2026 4 30))))
+      (flet ((edit (from to)
+               (with-transaction ((graph-db::transaction-manager g))
+                 (let ((copy (copy (graph-db:lookup-vertex
+                                    (graph-db:id deployment)
+                                    :graph g))))
+                   (setf (claim-extent copy) (interval from to))
+                   (save copy)))))
+        (edit (ts 2026 2 1) (ts 2026 3 31))
+        (let ((live (union-live g)))
+          (is (= 1 (length live)))
+          (when live
+            (is-true (union-extent-is (claim-extent (first live))
+                                      (ts 2026 2 1) (ts 2026 3 31)))))
+        (is (= 1 (length (union-claims g))))
+        (edit (ts 2026 3 1) (ts 2026 3 31))
+        (let ((live (union-live g)))
+          (is (= 1 (length live)))
+          (when live
+            (is-true (union-extent-is (claim-extent (first live))
+                                      (ts 2026 3 1) (ts 2026 3 31)))))
+        (is (= 2 (length (union-claims g))))))
+    (is-true (run-rules-is-quiet g))))
