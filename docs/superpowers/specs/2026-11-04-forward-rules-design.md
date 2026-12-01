@@ -239,6 +239,10 @@ instant under the `:premises` extent policy; one whose body has a loss
 threshold is retracted at the flip instant, with that instant as its
 validity end.
 
+*2026-12-01:* for a sequenced rule in a temporal family a loss
+threshold now bounds the end and no longer retracts; see the
+derived-validity design §8.
+
 Timers: when a step or a `run-rules` evaluates a threshold goal for a
 match, it schedules a timer for that match at its flip instant if the
 instant is in the future. When the timer fires it enqueues a positive

@@ -334,3 +334,12 @@ GH #255.)
   `seq-step-0` 6.0 ms, `seq-step-1000` 9.0 ms and `seq-step-10000`
   7.0 ms. The host ran other suites at the same time. A pass grows
   with the history; a step does not.
+- **#509, unit 3, against closed history, the after**: the same two
+  benches, same host and SBCL, 2026-12-01, at 0126ab1 with the unit
+  in: a plain pass reads the present, so it derives the 100 open
+  apps' claims and no ended one. `seq-full-0` 423 ms and
+  `seq-again-0` 35 ms, `seq-full-1000` 448 ms and `seq-again-1000`
+  30 ms, `seq-full-10000` 280 ms and `seq-again-10000` 16 ms;
+  `seq-step-0` 6.0 ms, `seq-step-1000` 8.0 ms and `seq-step-10000`
+  6.0 ms. A plain pass no longer grows with the history (161 s to
+  0.28 s at N = 10,000); a step is unchanged.

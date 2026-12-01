@@ -437,6 +437,43 @@ What is not measured: the forward step under the tuple reconcile, and
 the validity index's cost in a full pass (#500 is open on it). Both
 are in the acceptance of the unit that introduces them.
 
+### 10.1 Unit 3, before and after
+
+The same copy, SBCL 2.6.6, 2026-12-01; before at 564a72b, after at
+9f3e8cd; other suites ran on the host during both. Three rules with
+no "open only" filter, heads in the temporal family: a clock rule
+over the 1,007-claim relation, the three-way join, and a `:stated`
+rule over a relation's earlier value.
+
+| | Before | After |
+|---|---|---|
+| Clock rule, from scratch | 0.60 s | 0.63 s |
+| Clock rule, again | 0.08 s, 6,042 inferences | 0.05 s, 334 inferences |
+| Join, from scratch | 62.6 s, 1,030 runs | 7.0 s, the 435 that hold now |
+| Join, again | 14.7 s | 0.4 to 0.7 s |
+| Join, `:history t` | | 52.4 s, the other 595 runs |
+| `:stated` rule, from scratch and again | 0.16 s, 0.04 s | 0.16 s, 0.04 s |
+| `enable-forward-rules` | 13.5 s | 0.38 s |
+| `run-rules` behind the forward steps | 17.6 s | 0.44 s |
+| One change and its forward step | 0.08 to 0.12 s | 0.08 to 0.14 s |
+
+- **A plain pass no longer pays for history.** The join's rerun fell
+  from 14.7 s to under a second, and the run `enable-forward-rules`
+  makes from 13.5 s to 0.38 s.
+- **The first goal has to reach the validity index.** The join's body
+  puts two comparisons between its first claim goal and that goal's
+  `claim-current`. With the restriction written right behind the
+  claim goal and the test left where it was, nothing fused and the
+  rerun took 9.4 s. The as-of reading now moves the test up
+  (`%as-of-goals`).
+- **A keyed validity read is not filed.** With the first goal on the
+  index, the later goals of the join read their own keys' claims and
+  the whole selection takes under a second for 435 tuples.
+- **The forward step costs what it did.** The tuple reconcile reading
+  over all time adds nothing measurable to a step.
+- **History is derived when asked.** `:history t` on the join costs
+  what the full pass cost before.
+
 ## 11. What changes for a store with rules today
 
 - **Non-temporal head families and `:extent-policy :none`:** nothing.
