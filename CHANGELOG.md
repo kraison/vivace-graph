@@ -177,6 +177,20 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`and` is admitted in guarded text, and is the conjunction to write
+  under `not`** (#515). The guard listed `and` among the control
+  constructs and then refused it as an unregistered functor, because
+  its symbol is CL's and nothing registers a functor for it. So the
+  documented "no current claim" negation was `(not (if C
+  (claim-current ?c)))`, and `if` commits to C's first solution: where
+  a tuple holds several claims, a retracted one ahead of a current one
+  made the `not` succeed. `(not (and C (claim-current ?c)))` asks
+  every claim. `and` takes any number of written-out goals, in rule
+  bodies, free text and `aggregate-all`'s goal; a sequenced rule reads
+  `(not (and C T ...))` as a blocker, and `standing-query-problems`
+  admits it. `if` keeps its meaning; `docs/rules.md` ("Two negations")
+  now says to write `and`.
+
 - **`extent-disjointness-violation` prints for a unary claim** (#512).
   Its report passed the object endpoint as two `FORMAT` arguments
   behind `~@[`, so a unary claim's NIL pair shifted every later

@@ -3139,6 +3139,64 @@ each commit, so nothing else reports the difference."
   (with-rules-graph (g)
     (not-over-a-lost-derivation g :drain :caller)))
 
+;;; The current-only form written with AND (#515)
+
+(defparameter *nb-clean-and-head*
+  "(claim ?c rt-claim \"host\" ?h \"nb-clean-and\" nil nil)")
+(defparameter *nb-clean-and-body*
+  "(claim ?p rt-claim \"host\" ?h \"runs\" \"app\" \"web\") (claim-current ?p)
+   (not (and (claim ?r rt-claim \"host\" ?h \"nb-flagged\" nil nil)
+             (claim-current ?r)))")
+
+(defun and-under-not-over-a-lost-derivation (g &rest enable-args)
+  "#515: NB-CLEAN-AND says the current-only negation with AND.  It is
+blocked for h1 while NB-FLAGGED is derived and fires once the
+derivation is lost, and RUN-RULES agrees after each commit."
+  (write-rule g :name "nb-flagged" :version "1" :family "rt-claim"
+                :head *nb-flagged-head* :body *nb-flagged-body*)
+  (write-rule g :name "nb-clean-and" :version "1" :family "rt-claim"
+                :head *nb-clean-and-head* :body *nb-clean-and-body*)
+  (apply #'graph-db.rules:enable-forward-rules g enable-args)
+  (flet ((settle ()
+           (when (eq (getf enable-args :drain) :caller)
+             (graph-db.rules:forward-step g))))
+    (seed g)
+    (settle)
+    (is (equal '("h2") (nb-hosts g "nb-clean-and")))
+    (is-true (run-rules-is-quiet g))
+    (retract-claim (find "db" (claims-touching g 'rt-claim :host "h1"
+                                               :role :subject
+                                               :relation "runs")
+                         :key #'claim-object-key :test #'string=))
+    (settle)
+    (is (null (nb-hosts g "nb-flagged")) "the derivation is lost")
+    (is (equal '("h1" "h2") (nb-hosts g "nb-clean-and"))
+        "the AND form fires for h1")
+    (is-true (run-rules-is-quiet g))))
+
+(test and-under-not-fires-when-the-derivation-is-lost
+  (with-rules-graph (g)
+    (and-under-not-over-a-lost-derivation g)))
+
+(test and-under-not-fires-under-drain-caller
+  (with-rules-graph (g)
+    (and-under-not-over-a-lost-derivation g :drain :caller)))
+
+(test standing-query-problems-admits-and-under-not
+  "#515: the AND form is admitted without a reason, as the IF form
+is; a claim read under an AND that no NOT covers is a reason."
+  (with-rules-graph (g)
+    (is (null (graph-db.rules:standing-query-problems *nb-clean-and-body*
+                                                      g)))
+    (let ((problems
+            (graph-db.rules:standing-query-problems
+             "(claim ?p rt-claim \"host\" ?h \"up\" nil nil)
+              (and (claim ?q rt-claim \"host\" ?h \"a\" nil nil)
+                   (claim-current ?q))"
+             g)))
+      (is (and problems (search "nested under and" (first problems)))
+          "~S" problems))))
+
 (test standing-query-problems-on-both-negation-forms
   "GH #479: the call recorded in docs/rules.md, Two negations: plain NOT
 over a derived relation is admitted without a reason, and so is the

@@ -454,8 +454,10 @@ functor per running query, which is nobody's predicate."
   "NAME-STRING -> canonical symbol for the Prolog control constructs,
 enumerated from the image: every GRAPH-DB symbol carrying a
 PROLOG-COMPILER-MACRO property, plus the two cut spellings COMPILE-BODY
-compares by EQ.  Derived from the image, not hand-listed, minus
-*PROLOG-EXCLUDED-PREDICATES*."
+compares by EQ, and AND.  Derived from the image, not hand-listed,
+minus *PROLOG-EXCLUDED-PREDICATES*.  AND is named because its symbol
+is CL's and no runtime functor registers it, so neither walk finds it
+(#515)."
   (let ((table (make-hash-table :test 'equal))
         (pkg (find-package :graph-db)))
     (do-symbols (s pkg)
@@ -463,7 +465,7 @@ compares by EQ.  Derived from the image, not hand-listed, minus
                  (get s 'graph-db::prolog-compiler-macro)
                  (not (%excluded-predicate-p (symbol-name s))))
         (setf (gethash (symbol-name s) table) s)))
-    (dolist (name '("!" "CUT") table)
+    (dolist (name '("!" "CUT" "AND") table)
       (let ((s (find-symbol name pkg)))
         (when s (setf (gethash name table) s))))))
 
