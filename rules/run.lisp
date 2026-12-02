@@ -135,9 +135,9 @@ rules design §7)."
         ((rule-spec-p rule) (format nil "rule/~A" (rule-spec-name rule)))
         (t (format nil "rule/~A" rule))))
 
-(defun %stored-rule (graph name)
+(defun find-rule (graph name)
   "GRAPH's stored RULE record named NAME, or NIL -- a deleted record is
-NIL, as FIND-PRODUCTION answers for productions."
+NIL, as FIND-PRODUCTION answers for productions (#516)."
   (let ((stored (and (%graph-declares-p graph 'rule)
                      (first (graph-db:index-lookup
                              graph 'rule '(name) name)))))
@@ -154,7 +154,7 @@ some store has run DEF-RULES-SCHEMA."
        (and class (typep rule class)))
      (%production-spec-of-record rule))
     ((stringp rule)
-     (let ((stored (%stored-rule graph rule)))
+     (let ((stored (find-rule graph rule)))
        (cond (stored (rule-spec-of stored))
              ((find-def-rule rule))
              ((or (%stored-production graph rule)
@@ -2051,7 +2051,7 @@ rule).  A name with no stored rule or production signals.  => a
 RULE-REPORT with :OUTCOME :RETIRED, SWEPT the claims and RECORDS the
 provenance records retracted."
   (check-type name string)
-  (let* ((rule (%stored-rule graph name))
+  (let* ((rule (find-rule graph name))
          (production (and (null rule) (find-production graph name)))
          (record (or rule production)))
     (unless record

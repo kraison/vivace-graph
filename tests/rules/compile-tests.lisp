@@ -448,3 +448,94 @@ to its reads, so reading what it writes is a cycle."
            (signals graph-db.rules:rule-compile-error
              (graph-db.rules:compile-production g "loop")))
       (graph-db.rules:undef-production "loop"))))
+
+;;; A rule's text compiled before it is stored (#516)
+
+(test a-text-spec-compiles-without-being-stored-or-registered
+  "#516: MAKE-RULE-SPEC builds what COMPILE-RULE takes, and nothing
+is stored or registered by either."
+  (with-rules-graph (g)
+    (let* ((text (graph-db.rules:make-rule-spec
+                  :name "web-hosts" :version "1" :family "rt-claim"
+                  :head *web-hosts-head* :body *web-hosts-body*))
+           (c (graph-db.rules:compile-rule g text)))
+      (is (graph-db.rules:rule-spec-p text))
+      (is (eq :premises (graph-db.rules:rule-spec-extent-policy text)))
+      (is (graph-db.rules:compiled-rule-p c))
+      (is (string= "hosted-on" (graph-db.rules:compiled-rule-relation c)))
+      (is (null (graph-db.rules:find-rule g "web-hosts")))
+      (is (null (graph-db.rules:find-def-rule "web-hosts")))
+      (is (null (graph-db.rules:rules-in-scope g))))))
+
+(test a-text-spec-may-carry-a-stored-rule-s-name
+  "#516: new text for a rule that is stored compiles: the stored one
+of that name is what it would replace, not a collision."
+  (with-rules-graph (g)
+    (write-rule g :name "web-hosts" :version "1" :family "rt-claim"
+                  :head *web-hosts-head* :body *web-hosts-body*)
+    (finishes
+      (graph-db.rules:compile-rule
+       g (graph-db.rules:make-rule-spec
+          :name "web-hosts" :version "2" :family "rt-claim"
+          :head *web-hosts-head* :body *web-hosts-body*)))
+    (signals graph-db.rules:rule-compile-error
+      (graph-db.rules:compile-rule
+       g (graph-db.rules:make-rule-spec
+          :name "web-hosts" :version "2" :family "rt-claim"
+          :head *web-hosts-head* :body "(no-such-functor ?x)")))))
+
+(test make-rule-spec-refuses-what-is-not-text
+  (signals type-error
+    (graph-db.rules:make-rule-spec
+     :name 'web-hosts :version "1" :family "rt-claim"
+     :head *web-hosts-head* :body *web-hosts-body*))
+  (signals type-error
+    (graph-db.rules:make-rule-spec
+     :name "web-hosts" :version "1" :family "rt-claim"
+     :head *web-hosts-head* :body nil)))
+
+(test text-specs-compile-against-each-other-through-others
+  "#516: a set of unwritten rules is checked as a set: OTHERS is the
+store's rules in scope plus the set."
+  (with-rules-graph (g)
+    (let* ((a (graph-db.rules:make-rule-spec
+               :name "web-hosts" :version "1" :family "rt-claim"
+               :head *web-hosts-head* :body *web-hosts-body*))
+           (b (graph-db.rules:make-rule-spec
+               :name "b" :version "1" :family "rt-claim"
+               :head *head-y* :body *body-x*))
+           (others (append (list a b)
+                           (graph-db.rules:rules-in-scope g))))
+      (is (graph-db.rules:compiled-rule-p
+           (graph-db.rules:compile-rule g a :others others)))
+      (is (graph-db.rules:compiled-rule-p
+           (graph-db.rules:compile-rule g b :others others))))))
+
+(test find-rule-answers-the-stored-record-or-nil
+  "#516: as FIND-PRODUCTION does for productions."
+  (with-rules-graph (g)
+    (is (null (graph-db.rules:find-rule g "web-hosts")))
+    (write-rule g :name "web-hosts" :version "1" :family "rt-claim"
+                  :head *web-hosts-head* :body *web-hosts-body*)
+    (let ((r (graph-db.rules:find-rule g "web-hosts")))
+      (is (graph-db.rules:rule-p r))
+      (is (equal "web-hosts" (and r (graph-db.rules:rule-name r))))
+      (with-transaction ((graph-db::transaction-manager g))
+        (mark-deleted r)))
+    (is (null (graph-db.rules:find-rule g "web-hosts")))))
+
+(test rules-in-scope-lists-stored-and-image-rules
+  "#516: the enabled stored rules and the enabled def-rules, as specs."
+  (with-rules-graph (g)
+    (write-rule g :name "web-hosts" :version "1" :family "rt-claim"
+                  :head *web-hosts-head* :body *web-hosts-body*)
+    (write-rule g :name "off" :version "1" :family "rt-claim"
+                  :head *head-y* :body *body-x* :enabled nil)
+    (graph-db.rules:def-rule "in-image" :version "1" :family rt-claim
+      :head *head-y* :body *body-x*)
+    (unwind-protect
+         (is (equal '("in-image" "web-hosts")
+                    (sort (mapcar #'graph-db.rules:rule-spec-name
+                                  (graph-db.rules:rules-in-scope g))
+                          #'string<)))
+      (graph-db.rules:undef-rule "in-image"))))

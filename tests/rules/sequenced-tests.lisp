@@ -323,7 +323,7 @@ history pass."
     (seq-store g)
     (seq-run g (ts 2026 6 1) :history t)
     (with-transaction ((graph-db::transaction-manager g))
-      (let ((c (copy (graph-db.rules::%stored-rule g "up"))))
+      (let ((c (copy (graph-db.rules:find-rule g "up"))))
         (setf (graph-db.rules:rule-version c) "2")
         (save c)))
     (seq-run g (ts 2026 6 1))
