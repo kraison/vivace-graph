@@ -969,8 +969,10 @@ order: `"a production"`; `"the head family is not temporal"`;
 `"the extent policy is stated"` or `"the extent policy is none"`;
 `"the rule is recursive"`; and for a top-level goal, `"<goal> does
 not name its claim or its family"`, `"<goal> reads the present"` (a
-`claim-valid-now/1`), `"<goal> is a not over a claim"`, or
-`"<goal> is not a claim goal, a test or a threshold"`. A rule in a
+`claim-valid-now/1`), `"<goal> is a not over more than one claim goal
+and its tests"` (a `not` that reads a claim and is no blocker; "Two
+negations" below), or `"<goal> is not a claim goal, a test or a
+threshold"`. A rule in a
 recursive stratum is unsequenced at run time too, as merging is
 suspended there; `%sequenced-rule-p` is the test the run paths use.
 
@@ -981,14 +983,17 @@ compiled goal list:
 - **over all time** -- `%all-time-goals`: every goal, less each loss
   threshold's comparison, which bounds the end instead, and less
   `now/1` when no gain threshold remains. A loss is therefore not a
-  test here: after its instant the run is still derived;
+  test here: after its instant the run is still derived. Each blocker
+  `not` is replaced by a goal collecting the claims it matches;
 - **as of an instant** -- `%as-of-goals`: each top-level claim goal
   over a temporal family is followed at once by `claim-valid-at/2` on
   its own claim variable, so it selects the claims valid at the
   instant. Where a later top-level goal says `claim-current` of that
   claim, the test is moved up behind it, so the three fuse to
   `claim-current-valid/10` and the validity index answers. Moving a
-  test ahead of other goals changes no solution.
+  test ahead of other goals changes no solution. Each negated claim
+  is restricted to the instant too: no matching claim may be valid
+  there. A claim with no extent counts as valid at every instant.
 
 The tuple reconcile, and so the forward step's delta variants, read
 over all time. A plain full pass reads as of the evaluation instant
@@ -1004,7 +1009,10 @@ premise retracted -- leaves every tuple's "holds now" as it was, so it
 is not noticed. Nor is a change to when a present run will end: a
 premise's open end closed at a future instant leaves both sides
 holding now, so the tuple is left alone until that end passes. A
-forward step sees both, because the change is a delta, and so does
+plain pass sees a blocker that covers the evaluation instant. A
+blocker written for a period already over, or one still to come,
+leaves "holds now" as it was and is not noticed. A forward step sees
+these changes, because the change is a delta, and so does
 `:history t`. Use `:history t` for a new rule on a store that has a
 past, for a new version, and as the repair of last resort; a closed
 run otherwise keeps the rule version that wrote it.
@@ -1085,6 +1093,9 @@ family, to `:extent-policy :none`, and in a recursive stratum. For a
 and does not depend on the order the solutions arrived.
 
 ## Provenance
+
+A blocker is not a premise: no `derived-from` record names it, and
+`premises-of` does not list it.
 
 Every (derived claim, premise) pair is one binary claim of the
 `derivation` family (spec §9): subject `(:claim . <derived identity
@@ -1255,6 +1266,51 @@ plain form over a derived relation: closed-world over the record is a
 legitimate meaning, and the lint cannot know which one the author
 wants. `claim-absent` is neither: it reads a recorded search, not a
 lost derivation.
+
+**The trap in that form: `(if C T)` commits to C's first solution**
+(#515). Where one base tuple holds several claims, as it does in a
+temporal family with a claim per period, the form tests only the
+first the index returns: a retracted claim ahead of a current one
+answers "not there". A sequenced rule does not depend on this (below);
+every other rule and free text do.
+
+### A blocker in a sequenced rule
+
+A top-level `(not C)` or `(not (if C T))` is a *blocker* when C is
+one `claim/7` or `claim-absent/7` goal that names its claim variable
+and T is a test of it, or a nested `if` of tests. It keeps an otherwise
+sequenced rule sequenced. `compiled-rule-blockers` holds one entry
+per blocker. A `not` over anything else that reads a claim, such as
+a join of two claim goals, leaves the rule unsequenced with the reason
+`"<goal> is a not over more than one claim goal and its tests"`.
+
+The conclusion holds where its premises hold and no blocker does.
+In the tuple reconcile, `%desired` takes each solution's premises'
+intersection, bounded by its thresholds, and `%minus-blockers` cuts
+out the validity of every matching blocker. `extent-difference`
+(cl-temporal-extent 0.5.0) does the cutting. What remains may be
+several pieces; each merges into runs as any solution does.
+
+The cut uses the blocker's outer envelope, from the earliest of its
+start to the latest of its end. Each piece stays one nanosecond clear
+of it, the same convention under which two runs abut. A blocker with
+no validity extent blocks all time. Any blocker drops a solution
+that itself has no extent. A wholly blocked solution is counted
+nowhere, including under `disjoint-premises`.
+
+**Currency stays the body's business** (#479, above). A retracted
+blocker read by `claim/7` still blocks unless the body tests
+`claim-current` inside the `not`; with that test, retracting the
+blocker brings the conclusion's period back whole. `claim-absent/7`
+already excludes retracted claims.
+
+**Every matching claim counts.** A sequenced rule reads a blocker as
+"each C that passes T" and collects all of them, where the `if` as
+written would test one (#515). An unsequenced rule and free text
+still get the `if` as written.
+
+A blocker that names no variable of the head is a global switch:
+when it changes, it selects every tuple the rule derives.
 
 ## Recursive rules
 
@@ -1550,6 +1606,18 @@ merged, retract one claim and construct or extend another. A kept claim
 whose extent the reconcile changes is recorded as a change, so a rule
 in a later stratum that reads it follows in the same step.
 
+For a **sequenced rule**, a commit that writes, retracts or edits a
+claim of a negated relation selects tuples too. `%blocker-delta`
+collects the changed claims; `%blocker-variants` makes the negated
+claim goal positive and binds it to the changed claim, then reads the
+body without its blockers. Its solutions name the base tuples that
+claim can block, and each gets the tuple reconcile. A blocker written
+for a period already over therefore splits a closed run at once.
+If a touched `not` belongs to an unsequenced rule, every rule of its
+stratum takes the full path instead (`%delta-touch`,
+`run-forward-strata`); a sequenced rule sharing that stratum then
+sees only the blocker of now, until `:history t`.
+
 **Lost derivations.** A −1 entry (a deleted or retracted claim) is
 handled by one of three cases, the spec's §4.2 table:
 
@@ -1557,7 +1625,7 @@ handled by one of three cases, the spec's §4.2 table:
 |---|---|
 | a non-recursive rule, positively | the **targeted path**: `dependents-of` names the derived claims whose provenance cites it; each is re-derived with its head bound and kept, re-opened, or retracted; provenance is reconciled for those claims alone |
 | a recursive stratum, positively | the stratum re-runs in full through the fixpoint, with the full sweep; provenance cannot bound a closure's loss |
-| any rule under `not`, or a rule reading an unbound relation (a +1 there too) | that stratum runs the **full path**, `run-rule` or the fixpoint with the full sweep |
+| an unsequenced rule under `not`, or a rule reading an unbound relation (a +1 there too) | that stratum runs the **full path**, `run-rule` or the fixpoint with the full sweep |
 
 A **merging rule** takes the tuple reconcile (above) in the first
 case too: the claims that cite the lost premise only name their base
@@ -1700,8 +1768,11 @@ its gain thresholds are scheduled, a plain pass from the matches that
 hold at the evaluation instant and `:history t` from every match. So
 a premise whose validity starts later gets its gain timer from its
 own commit, from `:history t`, or from the first pass after it
-starts. A timer is due only strictly after its instant, since a
-validity interval is closed. A loss over a premise whose start is
+starts. `%schedule-rule` also leaves out a sequenced rule's blockers:
+a blocker may end before a gain's flip instant, and a timer that finds
+its tuple blocked changes nothing. A timer is due only strictly after
+its instant, since a validity interval is closed. A loss over a
+premise whose start is
 exact gives the derived claim a ranged start; its envelope, which
 `claim-valid-from/2` and `claim-valid-at/2` read, is right (#514). When it fires the match's premise claims re-enter
 the step as a delta: +1 for a gain, so the rule derives; for a loss

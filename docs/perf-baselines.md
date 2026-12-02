@@ -343,3 +343,32 @@ GH #255.)
   `seq-step-0` 6.0 ms, `seq-step-1000` 8.0 ms and `seq-step-10000`
   6.0 ms. A plain pass no longer grows with the history (161 s to
   0.28 s at N = 10,000); a step is unchanged.
+- **#509, unit 4, a rule with `not` over a claim, the before**:
+  `bench-blocked-full-pass` and `bench-blocked-forward-step`
+  (`tests/perf/run-bench.sh`), odm, SBCL 2.6.6, 2026-12-02, at
+  3f1d95d with unit 4's code not in yet: the rule is unit 3's with
+  `(not (claim ?m pu-claim "app" ?a "paused" nil nil))` added, which
+  keeps it out of the sequenced set, so a full pass evaluates the
+  body as written and a change under the `not` runs the rule in
+  full. The store is unit 3's: 100 apps with one open deployment
+  each, plus N other apps whose one deployment ended in 2021. One
+  `run-rule` from scratch and the same call again, each the median
+  of five fresh stores: `not-full-0` 338 ms and `not-again-0` 24 ms,
+  `not-full-1000` 5,945 ms and `not-again-1000` 259 ms,
+  `not-full-10000` 154,194 ms and `not-again-10000` 2,193 ms. With
+  forward mode on, one commit that writes a `paused` claim for one
+  open app over March 2020 and its step, the median of five on one
+  store: `not-step-0` 18.0 ms, `not-step-1000` 292 ms and
+  `not-step-10000` 2,668 ms. The host ran a test suite at the same
+  time. Both the pass and the step grow with the history.
+- **#509, unit 4, a rule with `not` over a claim, the after**: the
+  same two benches, same host and SBCL, 2026-12-02, at 3f2900a with
+  the unit in: the rule is sequenced, so a plain pass reads the
+  present and the `paused` claim selects the one tuple it can block.
+  `not-full-0` 385 ms and `not-again-0` 45 ms, `not-full-1000`
+  422 ms and `not-again-1000` 30 ms, `not-full-10000` 287 ms and
+  `not-again-10000` 19 ms; `not-step-0` 7.0 ms, `not-step-1000`
+  9.0 ms and `not-step-10000` 7.0 ms. The host ran another
+  measurement at the same time. Neither the pass nor the step grows
+  with the history any more: 154 s to 0.29 s for the pass and 2.7 s
+  to 7 ms for the step at N = 10,000.

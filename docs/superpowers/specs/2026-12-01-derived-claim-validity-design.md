@@ -387,6 +387,11 @@ the evaluation instant.
 
 ## 9. U4: `not` over a claim
 
+*Built 2026-12-02. The build narrows this section in one place: a
+blocker is one claim goal and its tests, not a join of claims. That
+and the plan's other calls are in
+`docs/superpowers/plans/2026-12-02-not-over-a-claim-509.md`.*
+
 Until U4 a rule with `not` over a claim goal is not sequenced, so its
 conclusion is retracted when a blocker appears, as today.
 
@@ -473,6 +478,38 @@ rule over a relation's earlier value.
   over all time adds nothing measurable to a step.
 - **History is derived when asked.** `:history t` on the join costs
   what the full pass cost before.
+
+### 10.2 Unit 4, before and after
+
+The same copy, SBCL 2.6.6, 2026-12-02; before at 3f1d95d, after at
+3f2900a; a bench ran on the host during both. The clock rule of 10.1
+with a `not` over a claim added, written twice: with a plain `not`,
+and with `claim-current` tested inside it. The relation under the
+`not` holds no claim until the run writes one.
+
+| | Before | After |
+|---|---|---|
+| Sequenced | no | yes, both forms |
+| From scratch | 1.31 s, 0.49 s | 1.24 s, 0.38 s |
+| Again | 0.21 s, 7,048 inferences | 0.14 s, 359 inferences |
+| `:history t` | | 0.36 s, the one closed run |
+| `enable-forward-rules` | 0.76 s | 0.09 s |
+| A blocker written, its step | 0.34 s, the full path | 0.51 s the first, the forward path |
+| That blocker retracted, its step | 0.51 s, the full path | 0.02 s |
+| `run-rules` behind the steps | 0.43 s | 0.03 s |
+
+- **A blocker closes the conclusion and no longer retracts it.**
+  Before, the blocked host's claim was retracted. After, it is
+  current with its end a nanosecond before the blocker begins.
+- **Currency is the body's business, as before** (#479). With the
+  plain `not` the retracted blocker still blocks in both columns:
+  before, the claim stays retracted; after, its run stays ended.
+  With `claim-current` inside the `not` the claim comes back, open.
+- **A change under a `not` costs a tuple, not the rule.** The step
+  takes the forward path and reconciles the one host. The first such
+  step pays for compiling the selecting variant.
+- **A plain pass reads the present** for a rule with a `not` too: the
+  rerun's inferences fall from 7,048 to 359.
 
 ## 11. What changes for a store with rules today
 

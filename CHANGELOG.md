@@ -114,6 +114,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A sequenced rule's `not` over a claim cuts the conclusion's
+  period around the blocker** (#509). The conclusion no longer
+  disappears whole when a blocker appears. It comes back whole when
+  the blocker is retracted if the body tests `claim-current` inside
+  the `not`. Unsupported claim-reading negations stay unsequenced
+  with the reason "<goal> is a not over more than one claim goal and
+  its tests". Cutting uses `extent-difference` and requires
+  cl-temporal-extent 0.5.0 or later.
+
 - **A derived claim of a temporal family is no longer retracted when
   its period ends** (#509). A loss threshold now bounds the claim's
   validity end instead of retracting it at the flip instant: the run

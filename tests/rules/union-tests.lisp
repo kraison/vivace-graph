@@ -473,8 +473,9 @@ the same step, when runs merge and when one is only extended."
     (is-true (run-rules-is-quiet g))))
 
 (test union-forward-a-full-pass-tells-the-later-stratum
-  "A change under a NOT runs the rule in full (forward-rules design
-§4.2); the run it extends in place still reaches the rule reading it."
+  "A change under a NOT selects the tuples it can block (derived
+validity §9); the run a premise extends in place in the same commit
+still reaches the rule reading it."
   (with-rules-graph (g)
     (union-rule g :body (concatenate
                          'string *union-body*

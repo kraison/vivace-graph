@@ -524,6 +524,121 @@ one store, in milliseconds; N is 0, 1,000 and 10,000."
     (record (format nil "seq-step-~D" n)
             :ms (float-3 (ps-step-ms n)))))
 
+;;;; A rule blocked by a not over a claim (#509): the sequenced bench's
+;;;; store and shape, its body carrying (not (claim ...)).  Before unit
+;;;; 4 the forward step falls back to a full pass; after, a blocker's
+;;;; change picks the tuples it can block.  Reported, not gated: the
+;;;; numbers go to #509.
+
+(defun pn-make-rule (g)
+  "Store the union bench's \"up\" rule as \"not-up\", blocked by a
+paused claim, in G."
+  (graph-db:with-transaction ((graph-db::transaction-manager g))
+    (graph-db.rules:make-rule
+     :graph g :name "not-up" :version "1" :family "pu-claim"
+     :head "(claim ?c pu-claim \"app\" ?a \"up\" nil nil)"
+     :body (concatenate
+            'string
+            "(claim ?p pu-claim \"app\" ?a \"deployed-on\" \"host\" ?h) "
+            "(claim-current ?p) "
+            "(not (claim ?m pu-claim \"app\" ?a \"paused\" nil nil))"))))
+
+(defun pn-check-standing (g n)
+  "Error unless rule \"not-up\" holds between 99 and N + 110 claims of
+pu-claim: room for the unblocked apps and a cut period's pieces."
+  (let ((standing (length (graph-db.spacetime:claims-by-producer
+                           g 'pu-claim "rule/not-up"))))
+    (unless (<= 99 standing (+ n 110))
+      (error "N=~D: ~D claims of rule/not-up, wanted 99 to ~D"
+             n standing (+ n 110)))))
+
+(defun pn-full-and-again-ms (n)
+  "A fresh store with 100 open and N ended deployments, one RUN-RULE
+of the blocked rule from scratch and the same call again.
+=> (values full-ms again-ms)."
+  (with-perf-union-graph (g)
+    (ps-seed g n)
+    (let ((rule (pn-make-rule g))
+          (graph-db.rules::*rules-max-solutions*
+            (max 1000 (* 2 (+ n 100))))
+          (graph-db::*query-default-max-inferences*
+            (max 10000 (* 100 (+ n 100))))
+          (graph-db::*query-default-timeout* 600))
+      (let ((full (ps-run-rule-ms g rule)))
+        (pn-check-standing g n)
+        (let ((again (ps-run-rule-ms g rule)))
+          (pn-check-standing g n)
+          (values full again))))))
+
+(defun pn-pause-ms (g i)
+  "Write app I's \"paused\" claim over March 2020 in its own
+transaction.  => the wall milliseconds of the commit, its forward step
+included."
+  (let ((start (get-internal-real-time)))
+    (graph-db:with-transaction ((graph-db::transaction-manager g))
+      (make-pu-claim-unary
+       :graph g
+       :subject-namespace :app
+       :subject-key (ps-app-key i)
+       :relation "paused"
+       :producer "perf" :standing :observed
+       :extent (graph-db.spacetime:make-interval
+                (graph-db.spacetime:exact-bound (pu-ts 2020 3 1))
+                (graph-db.spacetime:exact-bound (pu-ts 2020 3 31)))))
+    (/ (* 1000 (- (get-internal-real-time) start))
+       (float internal-time-units-per-second 1.0d0))))
+
+(defun pn-step-ms (n)
+  "A fresh store at its fixpoint with 100 open and N ended deployments
+and the blocked rule; add six open apps' paused claims in turn, each
+in one commit with its forward step.  => the median milliseconds of
+the five after the first."
+  (with-perf-union-graph (g)
+    (ps-seed g n)
+    (pn-make-rule g)
+    (let ((graph-db.rules::*rules-max-solutions*
+            (max 1000 (* 2 (+ n 100))))
+          (graph-db::*query-default-max-inferences*
+            (max 10000 (* 100 (+ n 100))))
+          (graph-db::*query-default-timeout* 600))
+      (graph-db.rules:enable-forward-rules g))
+    (flet ((check ()
+             (let ((status (graph-db.rules:forward-rules-status g)))
+               (when (getf status :failures)
+                 (error "forward step at N=~D failed: ~S" n status)))
+             (pn-check-standing g n)))
+      (check)
+      ;; One untimed pause first, so a first-use cost does not dilute
+      ;; the steps measured.
+      (pn-pause-ms g 99)
+      (let ((times (loop for i below 5 collect (pn-pause-ms g i))))
+        (check)
+        (pu-median times)))))
+
+(defun bench-blocked-full-pass ()
+  "GH #509: one RUN-RULE of a rule blocked by a not over a claim, over
+100 open apps and N that ended in 2021, from scratch and again.
+NOT-FULL-N and NOT-AGAIN-N are the medians of five fresh stores' first
+and second runs, in milliseconds; N is 0, 1,000 and 10,000."
+  (dolist (n '(0 1000 10000))
+    (let ((full '()) (again '()))
+      (loop repeat 5 do
+        (multiple-value-bind (f a) (pn-full-and-again-ms n)
+          (push f full)
+          (push a again)))
+      (record (format nil "not-full-~D" n)
+              :ms (float-3 (pu-median full)))
+      (record (format nil "not-again-~D" n)
+              :ms (float-3 (pu-median again))))))
+
+(defun bench-blocked-forward-step ()
+  "GH #509: with forward mode on, one commit writing a blocker for an
+open app and its step.  NOT-STEP-N is the median of five on one
+store, in milliseconds; N is 0, 1,000 and 10,000."
+  (dolist (n '(0 1000 10000))
+    (record (format nil "not-step-~D" n)
+            :ms (float-3 (pn-step-ms n)))))
+
 ;;;; The validity route's before case (#499): a page of claims valid at
 ;;;; an instant against the closed history filed ahead of them, and the
 ;;;; write cost of a claim and of a validity close.  Own graph name and
