@@ -13,6 +13,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **One running query can be stopped from another thread** (#519).
+  A caller binds `*query-control*` to a `query-control`
+  (`make-query-control`) around a query, or around a request that
+  runs several. The per-inference check counts into it, budget or no
+  budget (`query-control-inferences`, readable from any thread), and
+  after `request-query-stop` the query ends at its next inference
+  with a `prolog-resource-error` that `query-stopped-p` tells from a
+  budget's. A rule run ended so reports a `:stopped` refusal beside
+  `:budget`. With no control bound nothing changes.
 - **A rule's text can be compiled before it is stored** (#516).
   `make-rule-spec` builds the `rule-spec` that `compile-rule` takes
   without storing a record or registering a `def-rule`, and such a

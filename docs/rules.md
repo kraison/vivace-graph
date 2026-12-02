@@ -925,6 +925,10 @@ else one of:
 - `:budget` -- the rails: the inference budget, the timeout, or a goal
   refused as `cost-unbounded` -- told apart by `condition`, a
   `prolog-cost-unbounded-error` for the last;
+- `:stopped` -- a stop requested from outside the run, through the
+  query control bound around it (`request-query-stop`, GH #519);
+  `condition` is the `prolog-resource-error`, and `query-stopped-p`
+  is true of it;
 - `:solutions` -- the `*rules-max-solutions*` cap.
 
 The vocabulary is closed: a `constraint-violation` none of the three

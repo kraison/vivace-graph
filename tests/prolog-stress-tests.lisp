@@ -409,3 +409,123 @@ user-defined (<-) rule is gated just like a direct one."
                                 (select-flat (?p) (is-a ?p g-person)))))
                  "retract inside the rule was blocked under :effects nil")))
       (drop-rule 'zap 1))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #519: a control object for one running query.  A caller binds
+;;; *QUERY-CONTROL*; %TICK counts into it, and ends the query when
+;;; another thread has requested its stop.
+;;; ---------------------------------------------------------------------------
+
+(defun %qc-spin (control)
+  "Run the (repeat) (fail) loop with CONTROL bound, no budget and no
+deadline; => the PROLOG-RESOURCE-ERROR that ended it, or NIL."
+  (handler-case
+      (in-test-package
+        (let ((graph-db:*query-control* control))
+          (with-query-timeout (30)
+            (select (:max-inferences nil :timeout nil) ()
+                    (repeat) (fail))))
+        nil)
+    (graph-db:prolog-resource-error (c) c)))
+
+(test a-stop-request-ends-a-spinning-query
+  "A query with no budget of its own is ended by a stop requested from
+another thread; the condition names the stop, not a budget."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (let* ((control (graph-db:make-query-control))
+           (stopper (bt:make-thread
+                     (lambda ()
+                       (sleep 0.1)
+                       (graph-db:request-query-stop control "test"))))
+           (c (%qc-spin control)))
+      (bt:join-thread stopper)
+      (is-true c "the spin loop was ended")
+      (when c
+        (is-true (graph-db:query-stopped-p c))
+        (is (equal '(:resource-error :stopped)
+                   (second (graph-db:prolog-error-ball c)))))
+      (is (plusp (graph-db:query-control-inferences control)))
+      (is (equal "test" (graph-db:query-control-stop control))))))
+
+(test the-count-is-readable-from-another-thread
+  "While the query runs in one thread, another reads a count that
+moves."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (let* ((control (graph-db:make-query-control))
+           (seen '())
+           (watcher
+             (bt:make-thread
+              (lambda ()
+                (loop repeat 500
+                      until (>= (length seen) 2)
+                      do (sleep 0.01)
+                         (let ((n (graph-db:query-control-inferences
+                                   control)))
+                           (when (and (plusp n)
+                                      (or (null seen) (> n (first seen))))
+                             (push n seen))))
+                (graph-db:request-query-stop control)))))
+      (is-true (%qc-spin control))
+      (bt:join-thread watcher)
+      (is (= 2 (length seen)) "two growing counts were read: ~S" seen)
+      (is-true (graph-db:query-control-stop control)
+               "a stop with no reason still reads as requested"))))
+
+(test a-control-counts-without-a-budget
+  "The control's count moves whether or not the query has a budget,
+and one control spans the queries run under it."
+  (with-test-graph (g)
+    (build-knows-chain 6)
+    (defining-reach
+      (let ((control (graph-db:make-query-control))
+            first)
+        (let ((graph-db:*query-control* control))
+          (is (= 15 (length (with-query-timeout (15)
+                              (select (:max-inferences nil) (?x ?y)
+                                      (reach ?x ?y))))))
+          (setf first (graph-db:query-control-inferences control))
+          (is (plusp first) "counted with no budget")
+          (is (= 15 (length (with-query-timeout (15)
+                              (select (:max-inferences 1000000) (?x ?y)
+                                      (reach ?x ?y))))))
+          (is (> (graph-db:query-control-inferences control) first)
+              "the second query counted into the same control"))
+        (is-false (graph-db:query-control-stop control))))))
+
+(test a-stop-already-requested-ends-a-query-at-once
+  "A control whose stop is set ends any query run under it at its
+first inference; without the control the same query runs."
+  (with-test-graph (g)
+    (build-knows-chain 6)
+    (defining-reach
+      (let ((control (graph-db:make-query-control)))
+        (graph-db:request-query-stop control "before")
+        (let ((c (handler-case
+                     (let ((graph-db:*query-control* control))
+                       (with-query-timeout (15)
+                         (select (:max-inferences 1000000) (?x ?y)
+                                 (reach ?x ?y)))
+                       nil)
+                   (graph-db:prolog-resource-error (c) c))))
+          (is-true c)
+          (when c (is-true (graph-db:query-stopped-p c))))
+        (is (<= (graph-db:query-control-inferences control) 1)))
+      (is (= 15 (length (with-query-timeout (15)
+                          (select (:max-inferences 1000000) (?x ?y)
+                                  (reach ?x ?y)))))
+          "no control bound, nothing changed"))))
+
+(test a-budget-error-is-not-a-stop
+  "QUERY-STOPPED-P tells a stop from an exhausted budget."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (let ((c (handler-case
+                 (in-test-package
+                   (with-query-timeout (15)
+                     (select (:max-inferences 1000) () (repeat) (fail)))
+                   nil)
+               (graph-db:prolog-resource-error (c) c))))
+      (is-true c)
+      (when c (is-false (graph-db:query-stopped-p c))))))

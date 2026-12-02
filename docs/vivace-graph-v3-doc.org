@@ -1160,6 +1160,23 @@ image started. A clause of another arity than the functor's signals
 never raise that, only a direct ~add-functor-clause~ or
 ~make-functor :clauses~ can.
 
+*** Stopping a running query from outside: ~query-control~
+
+A query's own bounds, the inference budget and the deadline, are fixed
+when it starts. A program that serves several queries at once sometimes
+needs to end one for a reason that arises later: memory is short, the
+client has gone, an operator asked. It binds ~*query-control*~ to a
+~(make-query-control)~ around the query, or around a whole request that
+runs several, and keeps the object. From any thread,
+~(query-control-inferences control)~ reads how many inferences have
+been made under it (with or without a budget; the figure may lag by a
+few), and ~(request-query-stop control "why")~ asks them to end: each
+signals ~prolog-resource-error~ at its next inference, and
+~query-stopped-p~ tells that condition from a budget's. A control stays
+stopped, so use one per request. Like the budget, the stop is seen at
+an inference: a functor already running in one atomic Lisp call ends
+only when it returns. With no control bound nothing changes (GH #519).
+
 *** Tabled predicates: ~table-functor~
 
 A recursive rule over a graph that may hold a cycle never finishes

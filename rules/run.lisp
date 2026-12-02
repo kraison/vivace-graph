@@ -126,6 +126,11 @@ SWEPT then the claims (#477); 0 on every other path."
   (disjoint-premises 0) (refusals '()) (inferences 0) (elapsed 0)
   (rounds 1) (stratum '()) (path nil) (condition nil) (records 0))
 
+(defun %budget-or-stopped (condition)
+  "The refusal tag of a Prolog error that ended a run: :STOPPED for a
+stop requested through the query's control (GH #519), else :BUDGET."
+  (if (graph-db:query-stopped-p condition) :stopped :budget))
+
 (defun rule-producer (rule)
   "The producer string RULE writes as: rule/NAME for a rule, given as
 its spec or its name; production/NAME for a PRODUCTION-SPEC (forward-
@@ -1671,7 +1676,8 @@ rounds" *rules-max-rounds*)))
           (graph-db:prolog-permission-error (c)
             (%refuse-stratum runs :rule (princ-to-string c) foreign c))
           (graph-db:prolog-error (c)
-            (%refuse-stratum runs :budget (princ-to-string c) foreign c))
+            (%refuse-stratum runs (%budget-or-stopped c)
+                             (princ-to-string c) foreign c))
           (graph-db:constraint-violation (c)
             (%refuse-stratum runs (%violation-family c)
                              (princ-to-string c) foreign c))
@@ -1844,7 +1850,7 @@ ended runs (derived validity §8.2, §8.3, §8.6)."
                 (graph-db:prolog-permission-error (c)
                   (refuse :rule (princ-to-string c) c))
                 (graph-db:prolog-error (c)
-                  (refuse :budget (princ-to-string c) c))
+                  (refuse (%budget-or-stopped c) (princ-to-string c) c))
                 (graph-db.spacetime:missing-claim-identity-component (c)
                   (refuse family (princ-to-string c) c))
                 (graph-db:constraint-violation (c)
@@ -2531,7 +2537,7 @@ refusal is reported as RUN-RULE reports one.  => RULE-REPORT with PATH
         (graph-db:prolog-permission-error (c)
           (refuse :rule (princ-to-string c) c))
         (graph-db:prolog-error (c)
-          (refuse :budget (princ-to-string c) c))
+          (refuse (%budget-or-stopped c) (princ-to-string c) c))
         (graph-db.spacetime:missing-claim-identity-component (c)
           (refuse (graph-db.spacetime:claim-family-parent family)
                   (princ-to-string c) c))

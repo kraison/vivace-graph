@@ -1019,3 +1019,26 @@ shares one with nobody."
       (is (equal '("web-hosts")
                  (graph-db.rules:rule-report-stratum report)))
       (is (= 1 (graph-db.rules:rule-report-rounds report))))))
+
+(test a-stopped-run-is-refused-as-stopped
+  "GH #519: a run under a control whose stop is requested reports
+:REFUSED with a :STOPPED refusal, where an exhausted budget reports
+:BUDGET; without the control the rule derives."
+  (with-rules-graph (g)
+    (seed g)
+    (write-rule g :name "routed" :version "1" :family "rt-claim"
+                  :head *walker-head* :body *routed-body*)
+    (let ((control (graph-db:make-query-control)))
+      (graph-db:request-query-stop control "test")
+      (let* ((graph-db:*query-control* control)
+             (report (graph-db.rules:run-rule g "routed")))
+        (is (eq :refused (graph-db.rules:rule-report-outcome report)))
+        (is (eq :stopped (refusal-tag report)))
+        (is-true (graph-db:query-stopped-p
+                  (graph-db.rules:rule-report-condition report)))))
+    (let ((graph-db.rules:*rules-max-inferences* 1))
+      (is (eq :budget
+              (refusal-tag (graph-db.rules:run-rule g "routed")))))
+    (is (eq :derived
+            (graph-db.rules:rule-report-outcome
+             (graph-db.rules:run-rule g "routed"))))))

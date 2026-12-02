@@ -557,6 +557,10 @@
            #:prolog-error-ball
            #:prolog-throw
            #:prolog-resource-error
+           ;; one running query's control (GH #519)
+           #:query-control #:make-query-control
+           #:query-control-stop #:query-control-inferences
+           #:*query-control* #:request-query-stop #:query-stopped-p
            #:prolog-unstratified-error
            ;; cost-boundedness classification (GH #285)
            #:declare-functor-cost-unbounded #:functor-cost-unbounded-p
