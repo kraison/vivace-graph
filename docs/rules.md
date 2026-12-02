@@ -360,8 +360,8 @@ generates now. The comparison stays in the body, so a claim the index
 skips is one it would have rejected. Not fused, and so a filter paid
 for by the comparison: `?c` bound by an earlier goal, a `claim/7` goal
 with a key bound (a key probe is already cheaper than the family's
-tail), a goal between the three, the pair inside `or`, `not`, `if`,
-`once` or `forall`, `instant>=`, a cursor variable the `claim/7` goal
+tail), a goal between the three, the pair inside `and`, `or`, `not`,
+`if`, `once` or `forall`, `instant>=`, a cursor variable the `claim/7` goal
 itself binds. The generator reads every store in scope and merges
 them into one sequence ascending by touched instant, this run's own
 derivation last, under `*claim-exclude-producers*` as `claim/7`'s
@@ -463,8 +463,8 @@ costs one comparison per earlier key plus its own keys' claims, at any
 depth (GH #451). The comparison stays in the body, so a claim the route
 skips is always one the comparison would have rejected. Not fused, and
 so paid for by the comparison alone: `>=`, `<`, a numeric bound, any
-goal or cut between the two, a comparison inside `or`, `not`, `if`,
-`once` or `forall`.
+goal or cut between the two, a comparison inside `and`, `or`, `not`,
+`if`, `once` or `forall`.
 A `select` is rewritten when its file compiles, so a file compiled
 before `graph-db/rules` loaded is not fused until recompiled; a guarded
 query is compiled per request and always is.
@@ -1251,34 +1251,38 @@ its retraction (a lost derivation is retracted, never deleted) leaves
 the record in place and the `not` stays false, and `run-rules` agrees,
 so nothing reports it. An author who means "no *current* claim of this
 shape", the stratified-negation reading, writes the test inside the
-negation:
+negation, as a conjunction:
 
 ```lisp
-(not (if (claim ?r rt-claim "cell" ?n "rival" "cell" ?m)
-         (claim-current ?r)))
+(not (and (claim ?r rt-claim "cell" ?n "rival" "cell" ?m)
+          (claim-current ?r)))
 ```
 
 which fires again the moment the blocker is retracted, under
 `run-rules`, `:drain :commit` and `:drain :caller` alike
-(`tests/rules/forward-tests.lisp`, the `nb-` rules pin both forms).
-`standing-query-problems` admits both and gives no reason for the
-plain form over a derived relation: closed-world over the record is a
-legitimate meaning, and the lint cannot know which one the author
-wants. `claim-absent` is neither: it reads a recorded search, not a
-lost derivation.
+(`tests/rules/forward-tests.lisp`, the `nb-` rules pin the forms).
+`and` takes any number of written-out goals, in a rule body and in
+free text. `standing-query-problems` admits the plain form and this
+one, and gives no reason for the plain form over a derived relation:
+closed-world over the record is a legitimate meaning, and the lint
+cannot know which one the author wants. `claim-absent` is neither: it
+reads a recorded search, not a lost derivation.
 
-**The trap in that form: `(if C T)` commits to C's first solution**
-(#515). Where one base tuple holds several claims, as it does in a
-temporal family with a claim per period, the form tests only the
-first the index returns: a retracted claim ahead of a current one
-answers "not there". A sequenced rule does not depend on this (below);
-every other rule and free text do.
+**Write `and` there, not `if`** (#515). Until `and` was admitted in
+text the documented form was `(not (if C T))`, and `(if C T)` commits
+to C's first solution. Where one base tuple holds several claims, as
+it does in a temporal family with a claim per period, that form tests
+only the first the index returns: a retracted claim ahead of a current
+one answers "not there". It is still right where a tuple holds one
+claim, and a sequenced rule reads it as the conjunction (below); in
+every other rule and in free text it means what `if` means.
 
 ### A blocker in a sequenced rule
 
-A top-level `(not C)` or `(not (if C T))` is a *blocker* when C is
-one `claim/7` or `claim-absent/7` goal that names its claim variable
-and T is a test of it, or a nested `if` of tests. It keeps an otherwise
+A top-level `(not C)`, `(not (and C T ...))` or `(not (if C T))` is a
+*blocker* when C is one `claim/7` or `claim-absent/7` goal that names
+its claim variable and each T is a test of it, or a nested `and` or
+`if` of tests. It keeps an otherwise
 sequenced rule sequenced. `compiled-rule-blockers` holds one entry
 per blocker. A `not` over anything else that reads a claim, such as
 a join of two claim goals, leaves the rule unsequenced with the reason
@@ -1305,9 +1309,9 @@ blocker brings the conclusion's period back whole. `claim-absent/7`
 already excludes retracted claims.
 
 **Every matching claim counts.** A sequenced rule reads a blocker as
-"each C that passes T" and collects all of them, where the `if` as
-written would test one (#515). An unsequenced rule and free text
-still get the `if` as written.
+"each C that passes T" and collects all of them, whether the body
+says `and` or `if`. Outside a sequenced rule only `and` asks every
+claim: `if` as written tests one (#515).
 
 A blocker that names no variable of the head is a global switch:
 when it changes, it selects every tuple the rule derives.
@@ -1885,13 +1889,15 @@ reasons, each naming its goal. Admitted: top-level `claim/7` and
 family-wide read (#469); `not` over those, with a literal relation;
 tests over bound values (`=`, `<`, `instant<`, `instant-offset`,
 `point-within`, ...),
-`once`, `if` and `forall` over tests, and `or` under `once` or `not`;
+`and`, `once`, `if` and `forall` over tests, and `or` under `once` or
+`not`;
 `claim-current`; a premise's slot read as a filter with a literal,
 `(claim-standing ?p "observed")`, or a slot no update changes
 (`claim-relation`, `claim-producer` of a premise). Refused: every other
 store read (`is-a`, `related`, `claimed`, `find-*`, views, edges,
 `node-slot-value`, a `claim-producer` generator); a claim read nested
-under `once`, `if` or `forall`; an `or` anywhere else, since it yields
+under `and`, `once`, `if` or `forall` with no `not` above it; an `or`
+anywhere else, since it yields
 a row per true branch and a production holds one row per
 instantiation; `unique`, which keeps a seen-table across the query's
 solutions; a slot an update can change read into a variable (the row

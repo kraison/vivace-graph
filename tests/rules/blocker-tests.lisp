@@ -178,6 +178,77 @@ answers each current claim, whichever the index returns first."
             (is (equalp (graph-db:id left)
                         (graph-db:id (first blockers))))))))))
 
+;;; AND under a NOT (#515)
+
+(defparameter *blk-and-body*
+  (concatenate
+   'string *union-body*
+   " (not (and (claim ?m rtt-claim \"app\" ?a \"paused\" nil nil)
+               (claim-current ?m)))"))
+
+(defparameter *blk-and-two-body*
+  (concatenate
+   'string *union-body*
+   " (not (and (claim ?m rtt-claim \"app\" ?a \"paused\" nil nil)
+               (claim-current ?m)
+               (claim-standing ?m \"observed\")))"))
+
+(defparameter *blk-and-join-body*
+  (concatenate
+   'string *union-body*
+   " (not (and (claim ?m rtt-claim \"app\" ?a \"paused\" nil nil)
+               (claim ?n rtt-claim \"app\" ?a \"frozen\" nil nil)))"))
+
+(defun blk-two-pauses-one-retracted (g retracted)
+  "web deployed, paused in March and in May, RETRACTED (:march or
+:may) retracted.  => the pause still current."
+  (union-deploy g "web" "h1" (ts 2026 2 1))
+  (let ((march (blk-pause g "web" (ts 2026 3 1) (ts 2026 3 31)))
+        (may (blk-pause g "web" (ts 2026 5 1) (ts 2026 5 31))))
+    (blk-retract g (if (eq retracted :march) march may))
+    (if (eq retracted :march) may march)))
+
+(test blk-an-and-under-not-tests-every-claim
+  "#515: run as written, (not (and C (claim-current ?m))) asks every
+claim C matches, whichever the index returns first."
+  (dolist (retracted '(:march :may))
+    (with-rules-graph (g)
+      (blk-two-pauses-one-retracted g retracted)
+      (let ((c (blk-compile g *blk-and-body*)))
+        (is (null (blk-apps g c (graph-db.rules::compiled-rule-goals c)))
+            "~A retracted: the other pause is current" retracted)))))
+
+(test blk-an-and-under-not-is-a-blocker
+  "(not (and C T ...)) is a blocker as (not (if C T)) is: the rule is
+sequenced and the collector carries every test after C."
+  (with-rules-graph (g)
+    (dolist (body (list *blk-and-body* *blk-and-two-body*))
+      (let ((c (blk-compile g body)))
+        (is-true (graph-db.rules:compiled-rule-sequenced-p c))
+        (is (= 1 (length (blk-entries c))))))
+    (let* ((c (blk-compile g *blk-and-two-body*))
+           (entry (first (blk-entries c)))
+           (inner (third (third entry))))
+      (is (equal '("AND" "CLAIM" "CLAIM-CURRENT" "CLAIM-STANDING")
+                 (cons (blk-head-name inner)
+                       (mapcar #'blk-head-name (rest inner)))))
+      (is (eq (second entry) (second inner))))
+    (is (search "more than one claim goal"
+                (seq-reason (blk-compile g *blk-and-join-body*))))))
+
+(test blk-an-and-blocker-reads-only-current-claims
+  "The AND form in a full pass: a retracted pause cuts nothing."
+  (with-rules-graph (g)
+    (blk-rule g :body *blk-and-body*)
+    (union-deploy g "web" "h1" (ts 2026 2 1))
+    (blk-retract g (blk-pause g "web" (ts 2026 3 1) (ts 2026 3 31)))
+    (blk-pause g "web" (ts 2026 5 1) (ts 2026 5 31))
+    (seq-run g (ts 2026 6 1) :history t)
+    (is-true (blk-runs-are
+              g "web"
+              (list (ts 2026 2 1) (blk-before (ts 2026 5 1)))
+              (list (blk-after (ts 2026 5 31)) nil)))))
+
 (test blk-as-of-goals-restrict-the-blocker
   "As of an instant the negated claim is restricted to it; a blocker
 with no extent blocks at every instant (plan call 11)."

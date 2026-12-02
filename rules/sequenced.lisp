@@ -36,40 +36,52 @@
 ;;; Blockers: a NOT over one claim goal (derived validity §9)
 
 (defun %if2-goal-p (goal)
-  "(if A B): the text's conjunction under a NOT.  The trap: IF commits
-to A's first solution (#515), so a blocker is never evaluated as IF."
+  "(if A B): read under a NOT as the conjunction (and A B).  The trap:
+run as written, IF commits to A's first solution (#515), so a blocker
+is never evaluated as IF."
   (and (consp goal) (symbolp (first goal))
        (string= (symbol-name (first goal)) "IF")
        (= 3 (length goal))))
 
-(defun %blocker-tests (goal)
-  "GOAL as the tests a blocker may carry: one goal of a class in
-+SEQUENCED-NEGATED-CLASSES+, or an IF of two such at any depth,
+(defun %conjunction-goals (goal)
+  "The goals of (and G ...) or (if A B), in order.  NIL for any other
+goal."
+  (and (or (%and-goal-p goal) (%if2-goal-p goal))
+       (rest goal)))
+
+(defun %blocker-tests (goals)
+  "GOALS as the tests a blocker may carry: each a goal of a class in
++SEQUENCED-NEGATED-CLASSES+, or an AND or IF of such at any depth,
 flattened in order.  => (VALUES TESTS OK-P)."
-  (cond ((%if2-goal-p goal)
-         (multiple-value-bind (a a-ok) (%blocker-tests (second goal))
-           (multiple-value-bind (b b-ok) (%blocker-tests (third goal))
-             (values (append a b) (and a-ok b-ok)))))
-        ((member (%functor-class goal) +sequenced-negated-classes+)
-         (values (list goal) t))
-        (t (values '() nil))))
+  (let ((tests '()))
+    (dolist (goal goals (values (nreverse tests) t))
+      (let ((inner (%conjunction-goals goal)))
+        (cond (inner
+               (multiple-value-bind (more ok) (%blocker-tests inner)
+                 (unless ok (return (values '() nil)))
+                 (setf tests (revappend more tests))))
+              ((member (%functor-class goal)
+                       +sequenced-negated-classes+)
+               (push goal tests))
+              (t (return (values '() nil))))))))
 
 (defun %blocker-parts (goal)
-  "(VALUES CLAIM-GOAL TESTS) when GOAL is a blocker: (not C) or
-(not (if C T)), C a claim read that names its claim and T its tests
-(%BLOCKER-TESTS).  NIL otherwise."
+  "(VALUES CLAIM-GOAL TESTS) when GOAL is a blocker: (not C),
+(not (and C T ...)) or (not (if C T)), C a claim read that names its
+claim and each T a test of it (%BLOCKER-TESTS).  NIL otherwise."
   (when (%not-goal-p goal)
-    (let ((inner (second goal)))
+    (let* ((inner (second goal))
+           (parts (%conjunction-goals inner)))
       (flet ((named (claim)
                (graph-db::%named-variable-p (second claim))))
         (cond ((%claim-read-goal-p inner)
                (and (named inner) (values inner '())))
-              ((and (%if2-goal-p inner)
-                    (%claim-read-goal-p (second inner))
-                    (named (second inner)))
+              ((and parts
+                    (%claim-read-goal-p (first parts))
+                    (named (first parts)))
                (multiple-value-bind (tests ok)
-                   (%blocker-tests (third inner))
-                 (and ok (values (second inner) tests)))))))))
+                   (%blocker-tests (rest parts))
+                 (and ok (values (first parts) tests)))))))))
 
 (defun %blockers (goals)
   "COMPILED-RULE-BLOCKERS for the body GOALS: per top-level blocker,

@@ -445,6 +445,36 @@ does, then explains the same goals (design D5, GH #124)."
     (signals graph-db.query:prolog-guard-error
       (graph-db.query:profile-text "(no-such-functor ?x)" g))))
 
+;;; and in free text (GH #515).
+
+(test guard-admits-and-over-written-out-goals
+  "AND is a conjunction wherever a goal may stand: at the top level,
+under NOT, where it asks every solution, and as aggregate-all's goal.
+A variable among its goals is refused."
+  (with-query-graph (g)
+    (seed g)
+    (flet ((ranks (text)
+             (sort (mapcar #'second (nth-value 1 (q g text))) #'<)))
+      (is (equal '(2)
+                 (ranks "(and (is-a ?i qt-item)
+                              (node-slot-value ?i rank ?r) (= ?r 2))")))
+      ;; b links to c: only b has a link to an item of rank 3.
+      (is (equal '(1 3)
+                 (ranks "(is-a ?i qt-item) (node-slot-value ?i rank ?r)
+                         (not (and (qt-links ?i ?j)
+                                   (node-slot-value ?j rank 3)))")))
+      (is (equal '(2)
+                 (mapcar (lambda (row) (first (last row)))
+                         (nth-value
+                          1 (q g "(aggregate-all count
+                                    (and (is-a ?i qt-item)
+                                         (node-slot-value ?i rank ?r)
+                                         (> ?r 1))
+                                    ?n)"
+                               :format :raw))))))
+    (let ((m (ag-refusal g "(is-a ?i qt-item) (not (and ?g (fail)))")))
+      (is (and (stringp m) (search "goals" m)) "~A" m))))
+
 ;;; aggregate-all in free text (GH #123, aggregation design D1, D6).
 
 (defun ag-refusal (g text)

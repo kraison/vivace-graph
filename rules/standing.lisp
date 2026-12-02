@@ -103,11 +103,19 @@ across solutions; :EFFECT; :CLOCK; :WITHHELD; :STORE-READ.")
        (format nil "~(~A~)/~D" (symbol-name (first goal))
                (1- (length goal)))))
 
+(defun %and-goal-p (goal)
+  "(and G ...): the text's conjunction, at any arity (#515)."
+  (and (consp goal) (symbolp (first goal))
+       (string= (symbol-name (first goal)) "AND")))
+
 (defun %functor-class (goal)
+  "GOAL's class.  AND has no functor to list: it is :CONTROL at any
+arity."
   (let ((key (%functor-key goal)))
-    (or (and key (cdr (assoc key *standing-query-functor-classes*
-                             :test #'string=)))
-        :store-read)))
+    (cond ((%and-goal-p goal) :control)
+          ((and key (cdr (assoc key *standing-query-functor-classes*
+                                :test #'string=))))
+          (t :store-read))))
 
 (defun %goal-label (goal)
   "GOAL as the author wrote it: symbols bare and lowercased, strings

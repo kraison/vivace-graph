@@ -321,6 +321,11 @@ header and the block comments above `*prolog-excluded-predicates*`,
 `*prolog-goal-argument-control*`, and `*prolog-cost-unbounded-predicates*`
 for exactly what is admitted and why each exclusion exists.
 
+`and` is a conjunction of any number of written-out goals, wherever a
+goal may stand. Its use is under `not` and as `aggregate-all`'s goal,
+where one goal has to say several: `(not (and A B))` asks every
+solution of A, where `(not (if A B))` asks only the first (#515).
+
 **Defence in depth, not the front line.** The GUI Prolog handler still
 has a `cost-unbounded-goal` arm (`prolog-cost-unbounded-error`), but it
 is normally unreachable through the guard: the whitelist already
