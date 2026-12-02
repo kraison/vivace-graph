@@ -105,7 +105,8 @@ store cannot be created or opened without it.  Bind or SETF ~
                                   (store-not-closed-location error))))
                (format stream "~A exists; graph not closed properly.  ~
 Run recovery -- the procedure is: delete ~A and reopen; OPEN-GRAPH ~
-then runs recovery itself." dirty dirty)))))
+then runs recovery itself.  A caller that knows no live process holds ~
+the store may instead reopen with :IF-NOT-CLOSED :RECOVER." dirty dirty)))))
 
 (define-condition dirty-marker-already-gone-warning (warning)
   ;; Named, not a bare string WARN, so a caller or test can HANDLER-BIND

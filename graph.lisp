@@ -377,8 +377,10 @@ GRAPH itself existed; GRAPH is the constructed instance once
 MAKE-INSTANCE succeeds (RAW is cleared then -- GRAPH's own slots take
 over).  MUTATED is set just before the first step that can write real
 data against an EXISTING store's heap (recovery/rebuild on OPEN-GRAPH,
-WAL replay on MAKE-GRAPH) -- see %ABORT-GRAPH-OPEN, GH #224 review C1."
-  raw graph mutated)
+WAL replay on MAKE-GRAPH) -- see %ABORT-GRAPH-OPEN, GH #224 review C1.
+INHERITED-MARKER is set when a recovering open found a .dirty marker
+already there (GH #518): an abort must leave that one."
+  raw graph mutated inherited-marker)
 
 (defun %close-open-resource (r)
   "Best-effort close of one fd-bearing resource R of unknown runtime
@@ -435,13 +437,16 @@ store now genuinely requires recovery.  When nothing mutating ran,
 whatever is durable is exactly what a fresh MAKE-GRAPH/an unmodified
 reopen wrote, and .dirty existing at all here means (by each function's
 own upfront invariant) THIS open is the one that wrote it, so deleting
-it is safe (GH #224 review C1).
+it is safe (GH #224 review C1).  The one exception is a recovering
+open (GH #518), which found the marker there: %GOS-INHERITED-MARKER
+keeps it.
 
 Never signals -- the caller's UNWIND-PROTECT re-raises the original
 condition unchanged."
   (let ((raw (%gos-raw state))
         (graph (%gos-graph state))
-        (mutated (%gos-mutated state)))
+        (mutated (or (%gos-mutated state)
+                     (%gos-inherited-marker state))))
     (dolist (r raw) (%close-open-resource r))
     (when graph
       (ignore-errors (stop-replication graph))
@@ -858,7 +863,8 @@ policy.dat's ~S; the file wins."
                               peer-schema-version index-backend
                               spatial-index-backend spatial-precision
                               spatial-max-cells system-clock shadow-p
-                              recovery-policy initial-accepting-state)
+                              recovery-policy initial-accepting-state
+                              if-not-closed)
   ;; Private body of OPEN-GRAPH (GH #224): everything that opens an fd
   ;; or registers the graph lives here, wrapped by OPEN-GRAPH's
   ;; UNWIND-PROTECT.  STATE is a (RAW . GRAPH) cons this function
@@ -871,7 +877,13 @@ policy.dat's ~S; the file wins."
     (unless (probe-file path)
       (error "Unable to open graph location ~A" path))
     (when (probe-file dirty-file)
-      (error 'store-not-closed-cleanly-error :location location))
+      (unless (eq if-not-closed :recover)
+        (error 'store-not-closed-cleanly-error :location location))
+      ;; GH #518: the caller vouches that no live process holds the
+      ;; store.  The marker stays until this open writes its own.
+      (log:warn "~A was not closed cleanly; opening it to recover."
+                location)
+      (setf (%gos-inherited-marker state) t))
     (log:info "Opening graph.")
     (when buffer-pool-p
       (log:info "Initializing buffer pool.")
@@ -1016,7 +1028,9 @@ policy.dat's ~S; the file wins."
         ;; the spatial index.  Runs after UPDATE-SCHEMA so node classes are
         ;; instantiated/finalized, and before the graph starts taking writes.
         (restore-vector-segments graph)
-        (with-open-file (out dirty-file :direction :output)
+        ;; :SUPERSEDE for a recovering open's inherited marker (GH #518).
+        (with-open-file (out dirty-file :direction :output
+                                        :if-exists :supersede)
           (format out "~S" (get-universal-time)))
         ;; The TM must exist BEFORE this graph is published to *GRAPHS*/
         ;; the open-store vector below (GH #170, I4) -- but it starts at
@@ -1183,6 +1197,15 @@ policy.dat's ~S; the file wins."
       (%set-accepting-p (transaction-manager graph) initial-accepting-state)
       graph)))
 
+(defun store-closed-cleanly-p (location)
+  "True when the store under directory LOCATION holds no .dirty marker:
+its last close completed, or it was never opened.  NIL while a process
+has it open and after one died with it open; the marker cannot tell
+those apart (GH #518)."
+  (not (probe-file
+        (merge-pathnames ".dirty"
+                         (uiop:ensure-directory-pathname location)))))
+
 (defun open-graph (name location &key master-p slave-p master-host replication-port
                    replication-key package (buffer-pool-p t)
                    (gc-heap-p :recovery)
@@ -1203,7 +1226,8 @@ policy.dat's ~S; the file wins."
                    (spatial-max-cells +spatial-insert-max-cells+)
                    (system-clock *system-clock*)
                    shadow-p recovery-policy
-                   (initial-accepting-state t))
+                   (initial-accepting-state t)
+                   (if-not-closed :error))
   "Open the existing graph named NAME whose files live under directory
 LOCATION, register it, and return it.  Use this to reopen a graph created
 earlier with MAKE-GRAPH; the keyword arguments mirror MAKE-GRAPH's, including
@@ -1213,7 +1237,12 @@ highest id (the spec §6 watermark).
 Signals STORE-NOT-CLOSED-CLEANLY-ERROR if LOCATION holds a .dirty marker,
 which means the graph was not closed cleanly and must be recovered first:
 delete the marker and reopen -- OPEN-GRAPH then runs recovery itself (see
-RECOVER-TRANSACTIONS and the backup/recovery chapter).  Outstanding
+RECOVER-TRANSACTIONS and the backup/recovery chapter).  With
+:IF-NOT-CLOSED :RECOVER (the default is :ERROR) the open proceeds over
+the marker instead and recovers; STORE-CLOSED-CLEANLY-P asks beforehand.
+Trap: the caller then vouches that no live process holds the store --
+the marker cannot tell a crash from a second holder, and two holders
+corrupt it (GH #518).  Outstanding
 transactions are recovered on open.  :GC-HEAP-P says when the on-disk
 heap is collected (GC-HEAP, a walk of every node): :RECOVERY, the
 default, only on an open that recovers transactions; T on every open;
@@ -1269,6 +1298,7 @@ accepting, as before)."
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (uiop:ensure-directory-pathname location)))
+  (check-type if-not-closed (member :error :recover))
   ;; GH #224: STATE (%GRAPH-OPEN-STATE) is what %OPEN-GRAPH-1 updates
   ;; as it goes; DONE distinguishes a clean return from a non-local
   ;; exit.  The original condition always propagates unchanged.
@@ -1302,7 +1332,8 @@ accepting, as before)."
                           :system-clock system-clock
                           :shadow-p shadow-p
                           :recovery-policy recovery-policy
-                          :initial-accepting-state initial-accepting-state)
+                          :initial-accepting-state initial-accepting-state
+                          :if-not-closed if-not-closed)
           (setf done t))
       (unless done (%abort-graph-open state)))))
 

@@ -818,3 +818,122 @@ the heap, where a leak can be; :GC-HEAP-P NIL still refuses."
            (address (%oh-leaky-store path :crash t)))
       (is-false (%oh-free-after-open path address :gc-heap-p nil)
                 "told not to, it did not"))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #518: an open that recovers on the caller's word
+;;; ---------------------------------------------------------------------------
+
+(defun %oh-leave-marker (path)
+  "Write the .dirty marker a killed process leaves under PATH."
+  (with-open-file (out (%oh-dirty-file path) :direction :output
+                       :if-does-not-exist :create
+                       :if-exists :supersede)
+    (format out "~S" (get-universal-time))))
+
+(defun %oh-labels (g)
+  "The sorted labels of G's OH-THING vertices."
+  (sort (map-vertices (lambda (v) (slot-value v 'label)) g
+                      :collect-p t :vertex-type 'oh-thing)
+        #'string<))
+
+(test an-unclean-store-opens-when-told-to-recover
+  "GH #518: with :IF-NOT-CLOSED :RECOVER the marker is cleared and the
+open proceeds; what was committed is there, and a clean close leaves
+no marker."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path)
+      (%oh-leave-marker path)
+      (let ((g (open-graph :oh-graph path :buffer-pool-size 1000
+                           :if-not-closed :recover)))
+        (unwind-protect
+             (is (equal '("kept") (%oh-labels g)))
+          (close-graph g :snapshot-p nil)))
+      (is-false (probe-file (%oh-dirty-file path))
+                "a clean close after a recovering open leaves no marker")
+      (collect-garbage))))
+
+(test an-unclean-store-still-refuses-by-default
+  "GH #518: the default and :IF-NOT-CLOSED :ERROR refuse as before,
+and leave the marker."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path)
+      (%oh-leave-marker path)
+      (dolist (args '(() (:if-not-closed :error)))
+        (signals store-not-closed-cleanly-error
+          (close-graph (apply #'open-graph :oh-graph path
+                              :buffer-pool-size 1000 args)
+                       :snapshot-p nil))
+        (is-true (probe-file (%oh-dirty-file path))
+                 "the refusal left the marker (~S)" args))
+      (collect-garbage))))
+
+(test a-recovering-open-replays-the-log-tail
+  "GH #518: a store left with its marker AND a committed transaction's
+file opens with :RECOVER and holds the replayed write."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path :crash t)
+      (%oh-leave-marker path)
+      (let ((g (open-graph :oh-graph path :buffer-pool-size 1000
+                           :if-not-closed :recover)))
+        (unwind-protect
+             (is (equal '("kept" "replayed") (%oh-labels g)))
+          (close-graph g :snapshot-p nil)))
+      (collect-garbage))))
+
+(test store-closed-cleanly-p-reads-the-marker
+  "GH #518: NIL while the marker is there, T after a clean close."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path)
+      (is-true (store-closed-cleanly-p path))
+      (%oh-leave-marker path)
+      (is-false (store-closed-cleanly-p path))
+      ;; A slashless location names the same store (GH #222).
+      (is-false (store-closed-cleanly-p (string-right-trim "/" path)))
+      (let ((g (open-graph :oh-graph path :buffer-pool-size 1000
+                           :if-not-closed :recover)))
+        (is-false (store-closed-cleanly-p path)
+                  "an open store is not closed")
+        (close-graph g :snapshot-p nil))
+      (is-true (store-closed-cleanly-p path))
+      (collect-garbage))))
+
+(test if-not-closed-refuses-another-word
+  "GH #518: a value that is neither :ERROR nor :RECOVER is a TYPE-ERROR
+before any side effect; the marker stays."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path)
+      (%oh-leave-marker path)
+      (signals type-error
+        (close-graph (open-graph :oh-graph path :buffer-pool-size 1000
+                                 :if-not-closed :maybe)
+                     :snapshot-p nil))
+      (is-true (probe-file (%oh-dirty-file path)))
+      (is-false (graph-db::lookup-graph :oh-graph)
+                "nothing was registered")
+      (collect-garbage))))
+
+(test an-aborted-recovering-open-keeps-the-marker
+  "GH #518: a recovering open that aborts before it mutates anything
+leaves the marker it found: the store is still not closed cleanly."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path)
+      (%oh-leave-marker path)
+      (%oh-with-injected-failure 'graph-db::%register-open-store
+        (signals error
+          (open-graph :oh-graph path :buffer-pool-size 1000
+                      :if-not-closed :recover)))
+      (is-true (probe-file (%oh-dirty-file path))
+               "the inherited marker survived the abort")
+      (is-false (store-closed-cleanly-p path))
+      (let ((g (open-graph :oh-graph path :buffer-pool-size 1000
+                           :if-not-closed :recover)))
+        (unwind-protect
+             (is (equal '("kept") (%oh-labels g)))
+          (close-graph g :snapshot-p nil)))
+      (collect-garbage))))

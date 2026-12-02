@@ -582,6 +582,8 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
 
+A program that must come back by itself after a crash can skip the manual step: ~(open-graph name location :if-not-closed :recover)~ proceeds over the marker and recovers, and ~(store-closed-cleanly-p location)~ says beforehand whether it will have to. The default, ~:error~, is the refusal above. *The caller vouches for exclusion:* the marker cannot tell a crashed process from a live one, and two processes holding one store corrupt it. A program can know: for instance, it holds the system clock's directory lock for the directory the store lives beside, and opens its stores only after the clock. An open that aborts before it has changed anything leaves the marker it found (GH #518).
+
 *** An alternative: the in-memory backend
 
 Everything above describes the *on-disk* storage engine, VivaceGraph's default. For graphs that fit in RAM — and especially for mobile/ECL deployments where per-read deserialization is costly — VivaceGraph also ships an *in-memory* backend that holds the graph as live Lisp objects, constructed with ~make-memory-graph~ instead of ~make-graph~. It reuses the same journal for durability (plus a checkpoint image) but replaces the heap and linear-hash tables with in-RAM structures. See Chapter 15.
