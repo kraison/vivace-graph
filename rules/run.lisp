@@ -566,6 +566,28 @@ union.  The inputs are not mutated.  => a fresh list, in run order."
           (push (run args premises extent) runs))
         (nreverse runs)))))
 
+(defun %minus-blockers (extent blockers)
+  "EXTENT less the validity of each of BLOCKERS, claim nodes (derived
+validity §9): the pieces left, in time order, each a nanosecond clear
+of what cut it.  A blocker with no extent blocks all time, and any
+blocker drops a solution that has no extent.  => a list of extents;
+(EXTENT) with no blockers."
+  (cond ((null blockers) (list extent))
+        ((null extent) '())
+        (t
+         (let ((pieces (list extent)))
+           (dolist (blocker blockers pieces)
+             (let ((cut (graph-db.spacetime:claim-extent blocker)))
+               (setf pieces
+                     (and cut
+                          (loop for piece in pieces
+                                append (temporal-extent:extent-difference
+                                        piece cut :gap-nsec 1
+                                        :semantics :validity
+                                        :standing :inferred))))
+               (when (null pieces)
+                 (return '()))))))))
+
 ;; Tests swap %DESIRED with (SETF FDEFINITION); ECL needs NOTINLINE for
 ;; the swap to reach same-file callers (GH #428, #430).
 (declaim (notinline %desired))
@@ -578,6 +600,8 @@ ORDER its keys in the order the solutions first named them; disjoint
 solutions counted on REPORT and dropped.  For a merging rule (derived
 validity §7.1) TABLE/ORDER are over runs: each base tuple's solutions
 merge, tuples in first-seen order and a tuple's runs by start (§7.3).
+Where GOALS hold a blocker's collector, the blockers' periods are cut
+out of the solution's and each piece is an entry (§9, %MINUS-BLOCKERS).
 A premise is (IDENTITY-KEY . STORE-NAME), read here and never as a node
 (S3-P3, recon C4).  Owns REPORT's disjoint count, hence the reset:
 %DERIVE cannot clear it, since a cross-store run evaluates once and
@@ -585,7 +609,12 @@ reconciles per attempt."
   (setf (rule-report-disjoint-premises report) 0)
   (let* ((spec (compiled-rule-spec compiled))
          (family (compiled-rule-family compiled))
-         (vars (compiled-rule-vars compiled))
+         ;; The blockers whose collector GOALS hold, and their lists.
+         (active (remove-if-not
+                  (lambda (entry) (member (third entry) goals :test #'eq))
+                  (compiled-rule-blockers compiled)))
+         (vars (append (compiled-rule-vars compiled)
+                       (mapcar #'fourth active)))
          (policy (rule-spec-extent-policy spec))
          (unary-p (compiled-rule-unary-p compiled))
          (merging-p (%merging-rule-p compiled))
@@ -593,7 +622,7 @@ reconciles per attempt."
          (tuple-order '())
          (claims (make-hash-table :test 'equal))
          (order '()))
-    (dolist (row (%solutions compiled graph report goals))
+    (dolist (row (%solutions compiled graph report goals vars))
       (let* ((premises
                (remove-if-not
                 #'graph-db::node-p
@@ -621,38 +650,51 @@ reconciles per attempt."
           (if disjoint-p
               (incf (rule-report-disjoint-premises report))
               ;; The refs after %PREMISE-EXTENT and inside the
-              ;; evaluation, both on the nodes (recon C4).
-              (let* ((refs (mapcar (lambda (n) (%premise-ref n graph))
-                                   premises))
-                     (args (list* :subject-namespace sns
-                                  :subject-key skey
-                                  :extent extent
-                                  (unless unary-p
-                                    (list :object-namespace ons
-                                          :object-key okey)))))
-                (if merging-p
-                    (let ((bkey (%base-tuple-key
-                                 sns skey
-                                 (compiled-rule-relation compiled)
-                                 ons okey)))
-                      ;; Newest first; reversed where the runs merge.
-                      (unless (gethash bkey tuples)
-                        (push bkey tuple-order))
-                      (push (cons args (%merge-premise-refs '() refs))
-                            (gethash bkey tuples)))
-                    (let* ((key (%dedupe-key
-                                 family sns skey
-                                 (compiled-rule-relation compiled)
-                                 ons okey extent))
-                           (entry (gethash key claims)))
-                      (if entry
-                          (setf (cdr entry)
-                                (%merge-premise-refs (cdr entry) refs))
-                          (progn
-                            (setf (gethash key claims)
-                                  (cons args
-                                        (%merge-premise-refs '() refs)))
-                            (push key order))))))))))
+              ;; evaluation, both on the nodes (recon C4); the
+              ;; blockers' extents are read here for the same reason.
+              (let ((refs (mapcar (lambda (n) (%premise-ref n graph))
+                                  premises))
+                    (blockers
+                      (loop for entry in active
+                            for held = (%term-value (fourth entry)
+                                                    row vars)
+                            when (listp held)
+                              append (remove-if-not #'graph-db::node-p
+                                                    held))))
+                (dolist (extent (%minus-blockers extent blockers))
+                  (let ((args (list* :subject-namespace sns
+                                     :subject-key skey
+                                     :extent extent
+                                     (unless unary-p
+                                       (list :object-namespace ons
+                                             :object-key okey)))))
+                    (if merging-p
+                        (let ((bkey (%base-tuple-key
+                                     sns skey
+                                     (compiled-rule-relation compiled)
+                                     ons okey)))
+                          ;; Newest first; reversed where the runs
+                          ;; merge.
+                          (unless (gethash bkey tuples)
+                            (push bkey tuple-order))
+                          (push (cons args
+                                      (%merge-premise-refs '() refs))
+                                (gethash bkey tuples)))
+                        (let* ((key (%dedupe-key
+                                     family sns skey
+                                     (compiled-rule-relation compiled)
+                                     ons okey extent))
+                               (entry (gethash key claims)))
+                          (if entry
+                              (setf (cdr entry)
+                                    (%merge-premise-refs (cdr entry)
+                                                         refs))
+                              (progn
+                                (setf (gethash key claims)
+                                      (cons args
+                                            (%merge-premise-refs
+                                             '() refs)))
+                                (push key order))))))))))))
     (when merging-p
       (dolist (bkey (nreverse tuple-order))
         (dolist (run (%merge-runs (reverse (gethash bkey tuples))))
@@ -1251,7 +1293,8 @@ GH #333)."
       (setf (rule-report-condition r) condition
             (rule-report-refusals r) (list (cons tag text))))))
 
-(defun %run-stratum (graph stratum scope &key forward-delta)
+(defun %run-stratum (graph stratum scope
+                     &key forward-delta blocker-delta)
   "STRATUM (compiled rules sharing a recursive stratum) to its fixpoint
 (spec §3): a recomputation reads base facts plus the delta, never the
 stratum's own prior output, since that output is exactly what this
@@ -1316,7 +1359,12 @@ own relations is empty.  A merging rule (%MERGING-RULE-P) is not
 reconciled from its delta solutions: a run needs every derivation of
 its base tuple, so the solutions only name the tuples, and
 %RECONCILE-TUPLE-SET re-derives and reconciles each whole, once, in
-the round that named it (derived validity §4)."
+the round that named it (derived validity §4).
+
+BLOCKER-DELTA (derived validity §9) is a relation -> claims table, the
+blockers a commit wrote, retracted or changed.  In round 0 a sequenced
+rule's %BLOCKER-VARIANTS read it, and their solutions name tuples for
+that round's reconcile like the positive variants'."
   (let* ((foreign (rest scope))
          (forward-sweep (and forward-delta
                              (make-hash-table :test 'equal)))
@@ -1406,9 +1454,9 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
                      (variants variants)
                      ((zerop round) (list (compiled-rule-goals c)))
                      (t nil))))
-           (evaluate (run goals)
+           (evaluate (run goals &optional (rule-delta delta))
              (let ((graph-db::*claim-scope* scope)
-                   (graph-db:*rule-delta* delta)
+                   (graph-db:*rule-delta* rule-delta)
                    (graph-db::*claim-exclude-producers*
                      (unless (or forward-delta *rules-naive-rounds*)
                        producers))
@@ -1422,13 +1470,14 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
              ;; reconciled per base tuple.
              (and forward-delta
                   (%merging-rule-p (%stratum-run-compiled run))))
-           (note-tuples (run goals)
+           (note-tuples (run goals &optional (rule-delta delta))
              ;; The delta solutions only name the tuples; the tuple
              ;; reconcile recounts their disjoint premises.
              (let* ((report (%stratum-run-report run))
                     (sofar (rule-report-disjoint-premises report))
                     (seen (%stratum-run-tuples run)))
-               (dolist (key (nth-value 1 (evaluate run goals)))
+               (dolist (key (nth-value 1 (evaluate run goals
+                                                   rule-delta)))
                  (let ((tuple (butlast key)))
                    (unless (gethash tuple seen)
                      (setf (gethash tuple seen) t)
@@ -1478,7 +1527,14 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
                   (dolist (goals (goal-lists run))
                     (if (tuple-run-p run)
                         (note-tuples run goals)
-                        (merge-solutions run goals)))))))
+                        (merge-solutions run goals)))
+                  ;; §9: a changed blocker names the tuples it can
+                  ;; block, once.
+                  (when (and blocker-delta (zerop round)
+                             (tuple-run-p run))
+                    (dolist (goals (%blocker-variants
+                                    (%stratum-run-compiled run)))
+                      (note-tuples run goals blocker-delta)))))))
            (construct-phase (base-derived)
              ;; JOBS, not the index itself: on the cross-store path
              ;; this runs inside a transaction that may unwind and be
@@ -2033,13 +2089,18 @@ STRATUM: :FORWARD when every touch is on a bound positive read (a +1
 runs the delta variants, a -1 the targeted re-derivation, §4.2), :FULL
 when any touch is on a NOT or on a rule reading :ANY relation, NIL
 when it reads nothing the delta names.  A recursive stratum touched by
-a -1 is promoted to :FULL by the caller."
+a -1 is promoted to :FULL by the caller.  A touch on a NOT of a
+sequenced rule, in a stratum with no recursive rule, is :FORWARD: its
+blockers select tuples (derived validity §9, %BLOCKER-DELTA)."
   (let ((mode nil)
-        (producers (%stratum-producers stratum)))
+        (producers (%stratum-producers stratum))
+        (recursive (some #'%compiled-recursive-p stratum)))
     (dolist (c stratum mode)
       (let ((reads (compiled-rule-reads c))
             (families (compiled-rule-family-reads c))
-            (negative (compiled-rule-negative-reads c)))
+            (negative (compiled-rule-negative-reads c))
+            (selects (and (not recursive)
+                          (compiled-rule-sequenced-p c))))
         (loop for rel being the hash-keys of delta
                 using (hash-value entries)
               do (let ((positive (or (eq reads :any)
@@ -2056,11 +2117,12 @@ a -1 is promoted to :FULL by the caller."
                        (negated (or (eq negative :any)
                                     (member rel negative
                                             :test #'string=))))
-                   (cond ((or negated (and positive (eq reads :any)))
+                   (cond ((or (and negated (not selects))
+                              (and positive (eq reads :any)))
                           (return-from %delta-touch :full))
                          ;; A lost claim this stratum itself derived
                          ;; (a hand retraction) is re-checked (§4.2).
-                         ((or positive
+                         ((or positive negated
                               (some (lambda (e)
                                       (and (minusp (cdr e))
                                            (member
@@ -2130,6 +2192,25 @@ those one of PRODUCERS derived whatever their relation."
                                             claim)
                                            producers :test #'string=)))
                        collect claim)))
+
+(defun %blocker-delta (delta stratum)
+  "DELTA's claims of either weight under the negative reads of
+STRATUM's sequenced rules, as the relation -> claims table RULE-DELTA/2
+reads: the blockers written, retracted or changed (derived validity
+§9).  Empty when STRATUM has a recursive rule."
+  (let ((table (make-hash-table :test 'equal)))
+    (unless (some #'%compiled-recursive-p stratum)
+      (let ((relations
+              (loop for c in stratum
+                    for negative = (compiled-rule-negative-reads c)
+                    when (and (compiled-rule-sequenced-p c)
+                              (listp negative))
+                      append negative)))
+        (maphash (lambda (rel entries)
+                   (when (member rel relations :test #'string=)
+                     (setf (gethash rel table) (mapcar #'car entries))))
+                 delta)))
+    table))
 
 (defun %head-goals (compiled sns skey ons okey)
   "Goals binding COMPILED's head variables to one base tuple's
@@ -2551,18 +2632,24 @@ post-commit hook.  => the RULE-REPORTs, in the order run."
                          (ecase mode
                            (:forward
                             (let ((positive (%positive-delta pending reads
-                                                             families)))
+                                                             families))
+                                  (blockers (%blocker-delta pending
+                                                            stratum)))
                               (append
                                (%targeted-reports graph stratum lost)
-                               (when (plusp (hash-table-count positive))
+                               (when (or (plusp (hash-table-count
+                                                 positive))
+                                         (plusp (hash-table-count
+                                                 blockers)))
                                  (mapc (lambda (r)
                                          (setf (rule-report-path r)
                                                :forward))
                                        (unit (lambda ()
                                                (%run-stratum
                                                 graph stratum scope
-                                                :forward-delta
-                                                positive))))))))
+                                                :forward-delta positive
+                                                :blocker-delta
+                                                blockers))))))))
                            (:full
                             (mapc (lambda (r)
                                     (setf (rule-report-path r) :full))

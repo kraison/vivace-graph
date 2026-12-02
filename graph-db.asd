@@ -266,7 +266,8 @@ docs/rules.md; GH #304."
                (:file "stated-period-tests")
                (:file "union-tests")
                (:file "valid-now-tests")
-               (:file "sequenced-tests"))
+               (:file "sequenced-tests")
+               (:file "blocker-tests"))
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)
@@ -596,7 +597,7 @@ and read-only neighborhood exploration."
   :description "The claim record and source-onboarding contract over
 cl-temporal-extent."
   :depends-on (:graph-db/core :local-time
-               (:version :cl-temporal-extent "0.4.0"))
+               (:version :cl-temporal-extent "0.5.0"))
   :pathname "spacetime/"
   :serial t
   :components ((:file "package")

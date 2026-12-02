@@ -1,6 +1,6 @@
-;;;; rules/sequenced.lisp -- is a rule sequenced, and the body's other
-;;;; readings: all time, and as of an instant (derived validity §8.1,
-;;;; §8.2, §8.6, #509).
+;;;; rules/sequenced.lisp -- is a rule sequenced, the body's other
+;;;; readings (all time, as of an instant), and a NOT over a claim as a
+;;;; blocker (derived validity §8.1, §8.2, §8.6, §9, #509).
 ;;;;
 ;;;; Last in the system: it reads %FUNCTOR-CLASS and %GOAL-LABEL from
 ;;;; rules/standing.lisp.
@@ -33,16 +33,83 @@
             (graph-db.spacetime:claim-family (third goal)))
          (graph-db.spacetime:unknown-claim-family () nil))))
 
-(defun %not-over-claim-p (goal)
-  "GOAL is a NOT over a claim read."
-  (and (%not-goal-p goal)
-       (%claim-read-goal-p (second goal))))
+;;; Blockers: a NOT over one claim goal (derived validity §9)
+
+(defun %if2-goal-p (goal)
+  "(if A B): the text's conjunction under a NOT.  The trap: IF commits
+to A's first solution (#515), so a blocker is never evaluated as IF."
+  (and (consp goal) (symbolp (first goal))
+       (string= (symbol-name (first goal)) "IF")
+       (= 3 (length goal))))
+
+(defun %blocker-tests (goal)
+  "GOAL as the tests a blocker may carry: one goal of a class in
++SEQUENCED-NEGATED-CLASSES+, or an IF of two such at any depth,
+flattened in order.  => (VALUES TESTS OK-P)."
+  (cond ((%if2-goal-p goal)
+         (multiple-value-bind (a a-ok) (%blocker-tests (second goal))
+           (multiple-value-bind (b b-ok) (%blocker-tests (third goal))
+             (values (append a b) (and a-ok b-ok)))))
+        ((member (%functor-class goal) +sequenced-negated-classes+)
+         (values (list goal) t))
+        (t (values '() nil))))
+
+(defun %blocker-parts (goal)
+  "(VALUES CLAIM-GOAL TESTS) when GOAL is a blocker: (not C) or
+(not (if C T)), C a claim read that names its claim and T its tests
+(%BLOCKER-TESTS).  NIL otherwise."
+  (when (%not-goal-p goal)
+    (let ((inner (second goal)))
+      (flet ((named (claim)
+               (graph-db::%named-variable-p (second claim))))
+        (cond ((%claim-read-goal-p inner)
+               (and (named inner) (values inner '())))
+              ((and (%if2-goal-p inner)
+                    (%claim-read-goal-p (second inner))
+                    (named (second inner)))
+               (multiple-value-bind (tests ok)
+                   (%blocker-tests (third inner))
+                 (and ok (values (second inner) tests)))))))))
+
+(defun %blockers (goals)
+  "COMPILED-RULE-BLOCKERS for the body GOALS: per top-level blocker,
+(NOT-GOAL CLAIM-GOAL COLLECTOR VAR).  COLLECTOR binds the fresh VAR to
+every claim the negated goal matches -- AND, never the text's IF."
+  (loop for goal in goals
+        for (claim tests) = (multiple-value-list (%blocker-parts goal))
+        when claim
+          collect (let ((var (make-symbol "?%BLOCKERS")))
+                    (list goal claim
+                          (list 'graph-db::aggregate-all
+                                (list 'graph-db::bag (second claim))
+                                (if tests
+                                    (list* 'and claim tests)
+                                    claim)
+                                var)
+                          var))))
+
+(defun %goals-without-blockers (compiled goals)
+  "GOALS less every blocker's NOT-GOAL and COLLECTOR, by EQ."
+  (let ((blockers (compiled-rule-blockers compiled)))
+    (remove-if (lambda (goal)
+                 (some (lambda (entry)
+                         (or (eq goal (first entry))
+                             (eq goal (third entry))))
+                       blockers))
+               goals)))
+
+(defun %mentions-claim-read-p (form)
+  "A claim read anywhere in FORM."
+  (and (consp form)
+       (or (%claim-read-goal-p form)
+           (some #'%mentions-claim-read-p form))))
 
 (defun %sequenced-goal-problem (goal)
   "Why the top-level GOAL keeps a rule out of §8.6's sequenced set, or
-NIL for a claim goal, a test or a threshold -- its reason names the
-goal."
-  (let ((label (%goal-label goal)))
+NIL for a claim goal, a test, a threshold or a blocker (§9) -- its
+reason names the goal."
+  (let ((label (%goal-label goal))
+        (class (%functor-class goal)))
     (cond
       ((%claim-read-goal-p goal)
        (unless (and (graph-db::%named-variable-p (second goal))
@@ -50,13 +117,14 @@ goal."
          (format nil "~A does not name its claim or its family" label)))
       ((%engine-goal-p goal "CLAIM-VALID-NOW" 1)
        (format nil "~A reads the present" label))
-      ((%not-over-claim-p goal)
-       (format nil "~A is a not over a claim" label))
-      ((let ((class (%functor-class goal)))
-         (if (eq class :not)
-             (not (member (%functor-class (second goal))
-                          +sequenced-negated-classes+))
-             (not (member class +sequenced-goal-classes+))))
+      ((%blocker-parts goal) nil)
+      ((and (%not-goal-p goal) (%mentions-claim-read-p (second goal)))
+       (format nil "~A is a not over more than one claim goal and ~
+its tests" label))
+      ((if (eq class :not)
+           (not (member (%functor-class (second goal))
+                        +sequenced-negated-classes+))
+           (not (member class +sequenced-goal-classes+)))
        (format nil "~A is not a claim goal, a test or a threshold"
                label)))))
 
@@ -86,22 +154,56 @@ run time (§8.6, *MERGING-SUSPENDED*)."
        (not *merging-suspended*)))
 
 (defun %all-time-goals (compiled)
-  "COMPILED's body read over all time (§8.1): a sequenced rule's goals
-less each :LOSS threshold's comparison goal, and less NOW/1 when no
-:GAIN threshold remains; any other rule's goals, EQ."
+  "COMPILED's body read over all time (§8.1, §9): a sequenced rule's
+goals less each :LOSS threshold's comparison goal, less NOW/1 when no
+:GAIN threshold remains, and with each blocker's NOT replaced in place
+by its collector; any other rule's goals, EQ."
   (if (not (%sequenced-rule-p compiled))
       (compiled-rule-goals compiled)
       (let* ((thresholds (compiled-rule-thresholds compiled))
+             (blockers (compiled-rule-blockers compiled))
              (losses (loop for th in thresholds
                            when (eq (second th) :loss)
                              collect (first th)))
              (gain-p (some (lambda (th) (eq (second th) :gain))
                            thresholds)))
-        (remove-if (lambda (goal)
-                     (or (member goal losses :test #'eq)
-                         (and (not gain-p)
-                              (%engine-goal-p goal "NOW" 1))))
-                   (compiled-rule-goals compiled)))))
+        (mapcar (lambda (goal)
+                  (let ((entry (assoc goal blockers :test #'eq)))
+                    (if entry (third entry) goal)))
+                (remove-if (lambda (goal)
+                             (or (member goal losses :test #'eq)
+                                 (and (not gain-p)
+                                      (%engine-goal-p goal "NOW" 1))))
+                           (compiled-rule-goals compiled))))))
+
+(defun %blocker-variants (compiled)
+  "One goal list per blocker of a sequenced rule (§9): RULE-DELTA/2 on
+the blocker's claim, its claim goal, then the body over all time with
+no blocker left.  Its solutions' heads are the tuples a changed
+blocker can block.  NIL for any other rule."
+  (when (%sequenced-rule-p compiled)
+    (let ((body (%goals-without-blockers compiled
+                                         (%all-time-goals compiled))))
+      (loop for (nil claim) in (compiled-rule-blockers compiled)
+            collect (list* (list 'graph-db::rule-delta
+                                 (second claim) (sixth claim))
+                           claim body)))))
+
+(defun %blocker-as-of (entry at)
+  "ENTRY's NOT restricted to the instant string AT (§9): no claim the
+negated goal matches is valid at AT.  A blocker with no extent blocks
+at every instant, hence the second arm."
+  (destructuring-bind (not-goal claim collector var) entry
+    (declare (ignore not-goal var))
+    (let* ((?b (second claim))
+           (inner (third collector))
+           (tests (if (eq inner claim) '() (cddr inner)))
+           (cover (list 'or
+                        (list 'graph-db::claim-valid-at ?b at)
+                        (list 'not
+                              (list 'graph-db::claim-valid-from
+                                    ?b (make-symbol "?%ANY"))))))
+      (list 'not (list* 'and claim cover tests)))))
 
 (defun %as-of-goals (compiled instant
                      &optional (goals (compiled-rule-goals compiled)))
@@ -110,12 +212,17 @@ temporal family is followed at once by (claim-valid-at ?c \"INSTANT\"),
 on that goal's own claim variable, and then by the body's own
 (claim-current ?c) when a later top-level goal says it -- moved up, so
 the three fuse to the validity route (§4.2).  A test moved ahead of
-other goals changes no solution.  Nothing else moves."
+other goals changes no solution.  Nothing else moves.  A blocker's NOT
+is restricted to INSTANT too (%BLOCKER-AS-OF, §9)."
   (let ((at (graph-db::%instant-string instant))
+        (blockers (compiled-rule-blockers compiled))
         (moved '())
         (out '()))
     (dolist (goal goals (nreverse out))
       (cond ((member goal moved :test #'eq))
+            ((assoc goal blockers :test #'eq)
+             (push (%blocker-as-of (assoc goal blockers :test #'eq) at)
+                   out))
             (t
              (push goal out)
              (when (%temporal-claim-goal-p goal)

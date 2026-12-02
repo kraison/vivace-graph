@@ -67,12 +67,17 @@ otherwise -- each with a flip instant still ahead.  For a sequenced
 rule a :LOSS is never scheduled, its flip instant being the end the
 run already stores, and without DELTA the body is read as of the
 evaluation instant unless a :HISTORY pass runs (derived validity
-§8.5).  The trap: a premise whose validity starts later gets its
-timer from its own commit or a history pass (docs/rules.md)."
+§8.5).  Its blockers are left out: one may end before the flip, and a
+timer that finds its tuple blocked changes nothing (§9).  The trap: a
+premise whose validity starts later gets its timer from its own commit
+or a history pass (docs/rules.md)."
   (let* ((sequenced (%sequenced-rule-p compiled))
          (now (or graph-db::*evaluation-instant*
                   (graph-db.spacetime::%st-now)))
-         (plain (%goals-without-thresholds compiled))
+         (plain (if sequenced
+                    (%goals-without-blockers
+                     compiled (%goals-without-thresholds compiled))
+                    (%goals-without-thresholds compiled)))
          (goals (if (and sequenced (null delta) (not *history-pass*))
                     (%as-of-goals compiled now plain)
                     plain))

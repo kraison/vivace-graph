@@ -8,7 +8,8 @@
 (defparameter *seq-not-claim-body*
   "(claim ?p rtt-claim \"app\" ?a \"deployed-on\" \"host\" ?h)
    (claim-current ?p)
-   (not (claim ?q rtt-claim \"app\" ?a \"blocked\" \"host\" ?h))")
+   (not (if (claim ?q rtt-claim \"app\" ?a \"blocked\" \"host\" ?h)
+            (claim ?r rtt-claim \"app\" ?a \"frozen\" \"host\" ?h)))")
 
 (defparameter *seq-control-body*
   "(claim ?p rtt-claim \"app\" ?a \"deployed-on\" \"host\" ?h)
@@ -78,7 +79,7 @@
                                          :family "rtt-claim"
                                          :head *tt-head*
                                          :body *tt-step-body*))))
-    (is (search "is a not over a claim"
+    (is (search "is a not over more than one claim goal"
                 (seq-reason (seq-compile g :name "seq-not-claim"
                                          :family "rtt-claim"
                                          :head *union-head*

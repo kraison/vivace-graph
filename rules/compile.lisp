@@ -205,13 +205,15 @@ instant: (GOAL DIRECTION CLAIM-VAR SOURCE OFFSET BOUND-VAR), DIRECTION
 ISO duration or NIL, BOUND-VAR the variable the comparison reads
 (forward-rules design §5.2; %THRESHOLDS).  UNSEQUENCED-REASON says why
 this rule is not sequenced, or NIL when it is (derived validity §8.6;
-%SEQUENCED-PROBLEM, sequenced.lisp)."
+%SEQUENCED-PROBLEM, sequenced.lisp).  BLOCKERS is one entry per
+top-level NOT over one claim goal: (NOT-GOAL CLAIM-GOAL COLLECTOR VAR)
+(derived validity §9; %BLOCKERS, sequenced.lisp)."
   spec family relation
   head-c head-sns head-skey head-ons head-okey unary-p
   valid-from-var valid-to-var
   vars body-vars premise-vars goals reads (family-reads '())
   negative-reads stratum stratum-relations (thresholds '())
-  (unsequenced-reason nil))
+  (unsequenced-reason nil) (blockers '()))
 
 ;;; Reading the text
 
@@ -1114,7 +1116,9 @@ relation unbound: bind the relation"))
                                               #'string<)
                                :stratum-relations relations
                                parsed)))
-                  (setf (compiled-rule-unsequenced-reason compiled)
+                  (setf (compiled-rule-blockers compiled)
+                        (%blockers body)
+                        (compiled-rule-unsequenced-reason compiled)
                         (%sequenced-problem compiled))
                   compiled)))))))))
 
