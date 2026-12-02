@@ -800,6 +800,32 @@ from -- never the one recorded at creation (GH #143)."
         (when collect-p
           (nreverse result))))))
 
+(defun %map-bucket-value-offsets (fn lhash file offset)
+  ;; READ-BUCKET's walk of one bucket and its overflow chain, with
+  ;; no value deserialized.
+  (let ((begin-offset offset)
+        (key-bytes (%lhash-key-bytes lhash)))
+    (dotimes (i (%lhash-bucket-size lhash))
+      (let ((key (funcall (%lhash-key-deserializer lhash) file offset)))
+        (when (funcall (%lhash-test lhash) (%lhash-null-key lhash) key)
+          (return-from %map-bucket-value-offsets nil))
+        (funcall fn file (+ offset key-bytes))
+        (incf offset (+ key-bytes (%lhash-value-bytes lhash)))))
+    (let ((overflow-offset (read-overflow-offset lhash file begin-offset)))
+      (unless (= 0 overflow-offset)
+        (%map-bucket-value-offsets fn lhash (%lhash-overflow lhash)
+                                   overflow-offset)))))
+
+(defun map-lhash-value-offsets (fn lhash)
+  "Call FN with the file and the offset of each value stored in LHASH,
+none deserialized: for a pass that reads a field or two of each value
+(GH #511).  Returns NIL.  Trap: as MAP-LHASH, it holds the split lock
+for reading throughout, and is no snapshot of a table being written."
+  (with-read-lock ((%lhash-split-lock lhash))
+    (dotimes (bucket (%bucket-count lhash))
+      (%map-bucket-value-offsets fn lhash (%lhash-table lhash)
+                                 (bucket-offset lhash bucket)))))
+
 (defun analyze-lhash (lhash)
   (with-read-lock ((%lhash-split-lock lhash))
     (let ((result nil) (bucket-count (%bucket-count lhash)))

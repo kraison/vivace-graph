@@ -818,3 +818,166 @@ the heap, where a leak can be; :GC-HEAP-P NIL still refuses."
            (address (%oh-leaky-store path :crash t)))
       (is-false (%oh-free-after-open path address :gc-heap-p nil)
                 "told not to, it did not"))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #511: the collection reads each node's stored head.
+;;; ---------------------------------------------------------------------------
+
+(def-edge oh-link () ((note :type string)) :oh-graph)
+
+(defun %oh-node-walk-addresses (graph)
+  "The heap addresses the collection marked before GH #511, sorted: for
+each node MAP-VERTICES and MAP-EDGES hand over, its data block, and the
+head and data block of each retained version behind it."
+  (let ((seen '())
+        (heap (graph-db::heap graph)))
+    (flet ((mark (node)
+             (let ((data (graph-db::data-pointer node)))
+               (unless (zerop data) (push data seen)))
+             (let ((p (graph-db::prev-pointer node)))
+               (loop until (zerop p)
+                     do (push p seen)
+                        (let ((data (nth-value
+                                     9 (graph-db::deserialize-node-head
+                                        heap p)))
+                              (prev (nth-value
+                                     11 (graph-db::deserialize-node-head
+                                         heap p))))
+                          (when (plusp data) (push data seen))
+                          (setf p prev))))))
+      (map-vertices #'mark graph)
+      (map-edges #'mark graph))
+    (sort (remove-duplicates seen) #'<)))
+
+(defun %oh-head-walk-addresses (graph)
+  "The heap addresses MAP-LIVE-NODE-ADDRESSES hands over, sorted."
+  (let ((seen '()))
+    (graph-db::map-live-node-addresses (lambda (address)
+                                         (push address seen))
+                                       graph)
+    (sort (remove-duplicates seen) #'<)))
+
+(defun %oh-relabel (id label)
+  (with-transaction ()
+    (let ((copy (copy (lookup-vertex id))))
+      (setf (slot-value copy 'label) label)
+      (save copy))))
+
+(defun %oh-renote (id note)
+  (with-transaction ()
+    (let ((copy (copy (lookup-edge id))))
+      (setf (slot-value copy 'note) note)
+      (save copy))))
+
+(defun %oh-linked-store (g)
+  "Fill G: ten things, nine links between neighbours, a thing and a link
+changed three times each behind a read pin so their versions are
+retained, and a thing with no link and a link deleted.  => the things'
+ids and the links' ids, in order."
+  (let ((*graph* g)
+        (tm (graph-db::transaction-manager g))
+        things links)
+    (with-transaction ()
+      (dotimes (i 10)
+        (push (make-oh-thing :label (format nil "thing ~D" i)) things)))
+    (setf things (nreverse things))
+    (with-transaction ()
+      (loop for (from to) on things
+            while to
+            do (push (make-oh-link :from from :to to :note "first")
+                     links)))
+    (setf things (mapcar #'id things)
+          links (mapcar #'id (nreverse links)))
+    (let ((token (graph-db::pin-read-epoch tm)))
+      (unwind-protect
+           (dotimes (i 3)
+             (%oh-relabel (first things) (format nil "relabelled ~D" i))
+             (%oh-renote (first links) (format nil "renoted ~D" i)))
+        (graph-db::unpin-read-epoch tm token)))
+    (with-transaction ()
+      (mark-deleted (make-oh-thing :label "gone")))
+    (with-transaction ()
+      (mark-deleted (lookup-edge (car (last links)))))
+    (values things links)))
+
+(test the-head-walk-marks-what-the-node-walk-marked
+  "GH #511: read from the stored heads, the live nodes' addresses are
+the ones the node-building walk found: data blocks and retained
+versions, deleted nodes left out."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir)
+                         :buffer-pool-size 1000)))
+      (unwind-protect
+           (let ((*graph* g))
+             (%oh-linked-store g)
+             (let ((nodes (%oh-node-walk-addresses g))
+                   (heads (%oh-head-walk-addresses g)))
+               ;; Ten things and eight links live: more addresses than
+               ;; that means the retained versions are among them.
+               (is (> (length nodes) 18)
+                   "the fixture has version chains: ~D addresses"
+                   (length nodes))
+               (is (equal nodes heads))))
+        (close-graph g :snapshot-p nil)))))
+
+(test the-head-walk-keeps-an-edge-whose-endpoint-is-deleted
+  "GH #511: the one difference.  An edge that is not deleted, with a
+deleted endpoint, still names its data block in its head; the
+node-building walk skipped it as inactive and the block was freed
+under it.  The head walk marks it."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir)
+                         :buffer-pool-size 1000)))
+      (unwind-protect
+           (let ((*graph* g))
+             (multiple-value-bind (things links) (%oh-linked-store g)
+               ;; The third thing ends the second link and starts the
+               ;; third.
+               (with-transaction ()
+                 (mark-deleted (lookup-vertex (third things))))
+               (let ((nodes (%oh-node-walk-addresses g))
+                     (heads (%oh-head-walk-addresses g))
+                     (orphans
+                       (sort (list (graph-db::data-pointer
+                                    (lookup-edge (second links)))
+                                   (graph-db::data-pointer
+                                    (lookup-edge (third links))))
+                             #'<)))
+                 (is (subsetp nodes heads))
+                 (is (equal orphans
+                            (sort (set-difference heads nodes) #'<))))))
+        (close-graph g :snapshot-p nil)))))
+
+(test a-collection-keeps-every-live-node-readable
+  "GH #511: after a reopen that collects, each thing's label and each
+link's note read as they were, and the leak is gone."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir))
+          things links leak)
+      (let ((g (make-graph :oh-graph path :buffer-pool-size 1000)))
+        (unwind-protect
+             (progn
+               (multiple-value-setq (things links) (%oh-linked-store g))
+               (setf leak (graph-db::allocate (graph-db::heap g) 5000)))
+          (close-graph g :snapshot-p nil)))
+      (let ((g (open-graph :oh-graph path :gc-heap-p t)))
+        (unwind-protect
+             (let ((*graph* g))
+               (is-true (%oh-block-free-p g leak) "the leak was freed")
+               (is (string= "relabelled 2"
+                            (slot-value (lookup-vertex (first things))
+                                        'label)))
+               (is (equal (loop for i from 1 to 9
+                                collect (format nil "thing ~D" i))
+                          (loop for id in (rest things)
+                                collect (slot-value (lookup-vertex id)
+                                                    'label))))
+               (is (string= "renoted 2"
+                            (slot-value (lookup-edge (first links))
+                                        'note)))
+               (is (equal (make-list 7 :initial-element "first")
+                          (loop for id in (butlast (rest links))
+                                collect (slot-value (lookup-edge id)
+                                                    'note)))))
+          (close-graph g :snapshot-p nil)
+          (collect-garbage))))))

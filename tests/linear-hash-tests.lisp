@@ -155,3 +155,21 @@ slot must describe where the lhash was OPENED from."
       (let ((h3 (open-lhash orig)))
         (is (= 7 (lhash-get h3 k)) "and the original still reads")
         (close-lhash h3)))))
+
+(test the-raw-walk-visits-each-stored-value-once
+  "GH #511: MAP-LHASH-VALUE-OFFSETS hands over the place of each stored
+value, undeserialized, through splits and overflow buckets alike."
+  (with-temp-lhash (h :buckets 4 :bucket-size 2)
+    (let ((entries (loop for i from 1 to 600 collect (cons (gen-id) i)))
+          (seen '()))
+      (loop for (k . v) in entries do (lhash-insert h k v))
+      ;; The fixture reaches the case: some bucket has overflowed.
+      (is (> (graph-db::read-lhash-next-overflow-pointer h) 1))
+      (loop for (k . nil) in (subseq entries 0 100)
+            do (lhash-remove h k))
+      (graph-db::map-lhash-value-offsets
+       (lambda (file offset)
+         (push (graph-db::deserialize-uint64 file offset) seen))
+       h)
+      (is (equal (loop for i from 101 to 600 collect i)
+                 (sort seen #'<))))))
