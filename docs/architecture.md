@@ -180,8 +180,8 @@ heads, not an entity of the model.
 `spacetime/resolve.lisp:9-72`; `spacetime/link.lisp:41-143, 285-300`;
 `spacetime/register.lisp:297-313, 374-398`;
 `spacetime/membership.lisp:36-42, 83-102`; `rules/schema.lisp:6-56`;
-`rules/compile.lisp:12-43, 178-203, 271-277`; `rules/run.lisp:125-132,
-550-576, 600-608, 615-719, 2162-2380`; `rules/facts.lisp:17-33, 65-73,
+`rules/compile.lisp:12-43, 185-216, 265-288`; `rules/run.lisp:102-136,
+509-568, 594-713, 723-822, 2241-2486`; `rules/facts.lisp:17-33, 65-73,
 1164-1187`; `rules/forward.lisp:15-50, 260-272`;
 `rules/productions.lisp:7-13`; `query/compiled-cache.lisp:115-132,
 187`; `docs/rules.md:881-905`.
@@ -214,7 +214,7 @@ differences in what is recursive (`utilities.lisp:513-523`,
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 320-332, 467-478`;
 `transaction-streaming.lisp:218-234, 270-317, 366-452, 460-495`;
 `peer-streaming.lisp:955, 992, 1045-1062, 1326, 1420, 1482-1563,
-1691-1734, 1744-1782`; `rules/thresholds.lisp:195-290`;
+1691-1734, 1744-1782`; `rules/thresholds.lisp:200-295`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
 `transactions.lisp:886-927, 1003-1021, 1220, 2035-2067, 2745-2750,

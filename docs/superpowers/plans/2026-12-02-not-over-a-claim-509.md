@@ -550,3 +550,44 @@ sequenced before its blockers are subtracted.
   "Calls this plan makes" or "Review focus" that behaved otherwise
   than written; and the two things asked of Kevin: the library's
   merge and push, then this branch's.
+
+---
+
+## After the build (2026-12-02)
+
+Where the branch departs from the plan above:
+
+- **Tasks 3 and 4 are one commit** (3f2900a). With a blocker rule
+  sequenced and its blockers' changes still sent to the full path,
+  the forward step runs a present pass and misses a change confined
+  to the past: `union-forward-a-full-pass-tells-the-later-stratum`
+  failed between the two.
+- **There is no reason `"<goal> does not name its claim"`.** The
+  guard refuses a bare `?` in a rule body before the rule is
+  compiled, so the case cannot arise; a `not` that reads a claim and
+  is no blocker has the one reason.
+- **`blk-blockers-that-overlap-cut-once` uses two producers.** One
+  producer's claims of one base tuple may not overlap in a temporal
+  family, so two overlapping blockers of one producer cannot exist
+  there.
+- **The retracted-blocker reading test is its own test,**
+  `blk-a-tested-blocker-reads-every-claim`.
+- **The bench is committed after the code** (6096895), with its
+  before rows measured at 3f1d95d from a separate checkout.
+- **Review focus 1 and call 2 were checked before the plan was
+  written** (a scratch run at 93b6022), which is where #515 came
+  from.
+
+Existing tests edited, two, as the plan names them: the `not` case
+of `seq-reasons-name-what-keeps-a-rule-out` with its body, and the
+docstring of `union-forward-a-full-pass-tells-the-later-stratum`.
+
+The rules suite: 1,747 checks before the unit, 1,824 after, all
+passing on SBCL 2.6.6. `tests/check-build-warnings.sh` reports none;
+its first run under a fresh FASL cache counted two of a dependency's
+(#513). Eight mutations each failed the test named for them. The
+library's suite passes with `extent-difference`, and one mutation of
+it fails a test. The spacetime suite, ECL and CCL were not run.
+
+Task 1 and the bench and documents of Tasks 2 and 5 went to
+local-agent workers; Tasks 3 and 4 were written in the session.

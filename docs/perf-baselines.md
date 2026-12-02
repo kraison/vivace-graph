@@ -361,3 +361,14 @@ GH #255.)
   store: `not-step-0` 18.0 ms, `not-step-1000` 292 ms and
   `not-step-10000` 2,668 ms. The host ran a test suite at the same
   time. Both the pass and the step grow with the history.
+- **#509, unit 4, a rule with `not` over a claim, the after**: the
+  same two benches, same host and SBCL, 2026-12-02, at 3f2900a with
+  the unit in: the rule is sequenced, so a plain pass reads the
+  present and the `paused` claim selects the one tuple it can block.
+  `not-full-0` 385 ms and `not-again-0` 45 ms, `not-full-1000`
+  422 ms and `not-again-1000` 30 ms, `not-full-10000` 287 ms and
+  `not-again-10000` 19 ms; `not-step-0` 7.0 ms, `not-step-1000`
+  9.0 ms and `not-step-10000` 7.0 ms. The host ran another
+  measurement at the same time. Neither the pass nor the step grows
+  with the history any more: 154 s to 0.29 s for the pass and 2.7 s
+  to 7 ms for the step at N = 10,000.
