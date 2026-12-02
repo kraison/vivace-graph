@@ -13,6 +13,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **A rule's text can be compiled before it is stored** (#516).
+  `make-rule-spec` builds the `rule-spec` that `compile-rule` takes
+  without storing a record or registering a `def-rule`, and such a
+  spec may carry a stored rule's name: it stands for the replacement.
+  `rules-in-scope` is exported, so a caller can check a set of
+  unwritten rules against each other and the store through
+  `compile-rule`'s `:others`. `find-rule` answers a stored rule by
+  name, beside `find-production`. All three existed internally;
+  nothing changes meaning.
+
 - **`claim-valid-now/1`, the reader's "holds now"** (#509): true when
   the evaluation instant is inside a claim's validity, by
   `claim-valid-at/2`'s own test. Unlike `now/1` it is open to free

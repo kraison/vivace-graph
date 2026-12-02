@@ -584,7 +584,9 @@ valid-to enabled`) and the `derivation` claim family, both per store
 like any `def-source` or `def-claim-classes` call.
 `name` is the identity key -- one live
 `rule` per name -- so a new version is `copy`, `setf rule-version`,
-`save`, not a second write. A second `def-rules-schema` call (a
+`save`, not a second write. `(find-rule graph name)` answers the
+stored record or NIL, a deleted one being NIL, as `find-production`
+does (#516). A second `def-rules-schema` call (a
 multi-store image) rebinds `make-rule`'s default store, so every
 constructor call after that must pass `:graph` explicitly.
 
@@ -699,6 +701,28 @@ only that family's claims; the targeted path is unchanged.
 
 **A name belongs to one source.** A stored `rule` and a `def-rule` of
 the same name is a collision, refused whichever arrives second.
+
+**Text that is not stored yet (#516).** `(make-rule-spec :name ...
+:version ... :family ... :head ... :body ...)`, with the extent
+keywords of a `rule`, builds a `rule-spec` for `compile-rule` and
+nothing else: no record is written and nothing is registered in the
+image. Such a spec may carry a stored rule's name; compiled, it
+stands for the text that would replace that rule, so it is no
+collision. A caller that validates a set of rules before writing any
+of them compiles each with the whole set in `:others`:
+
+```lisp
+(let* ((specs (list a b))
+       (others (append specs (rules-in-scope graph))))
+  (dolist (spec specs)
+    (compile-rule graph spec :others others)))
+```
+
+`rules-in-scope` answers the specs a compile checks against: the
+store's enabled rules, the enabled `def-rule`s and every production.
+`compile-rule` drops from `:others` any spec of the compiled rule's
+own name, so a stored rule and its replacement may both be in the
+list.
 
 **A `rule` write that does not compile is refused at commit** (ruling
 P3). `%validate-rule-writes` sits on `graph-db:*commit-validators*`

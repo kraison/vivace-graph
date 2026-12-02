@@ -11,8 +11,8 @@
 
 (defstruct (rule-spec (:constructor %make-rule-spec))
   "One rule as text: the slots of a RULE record, whichever way it came
-in.  FAMILY is the parent class's name, lowercase; SOURCE is :STORED or
-:DEF-RULE."
+in.  FAMILY is the parent class's name, lowercase; SOURCE is :STORED,
+:DEF-RULE, or :TEXT for MAKE-RULE-SPEC's, which is neither."
   name version family head body (extent-policy :premises) (enabled t)
   (valid-from nil :type (or string null))
   (valid-to nil :type (or string null))
@@ -65,6 +65,26 @@ rules are current while their stamp matches (rules/forward.lisp).")
                          :valid-from valid-from :valid-to valid-to
                          :source :def-rule))
   name)
+
+(defun make-rule-spec (&key name version family head body
+                            (extent-policy :premises)
+                            valid-from valid-to (enabled t))
+  "A RULE-SPEC of a rule's text, for COMPILE-RULE: nothing is stored
+or registered (#516).  FAMILY is the parent class's name, a symbol or
+a string.  A spec may carry a stored rule's name: compiled, it stands
+for the text that would replace it.  To check a set of unwritten
+rules against each other, pass them all in COMPILE-RULE's :OTHERS
+with RULES-IN-SCOPE."
+  (check-type name string)
+  (check-type version string)
+  (check-type head string)
+  (check-type body string)
+  (%make-rule-spec :name name :version version
+                   :family (%family-string family)
+                   :head head :body body
+                   :extent-policy extent-policy :enabled enabled
+                   :valid-from valid-from :valid-to valid-to
+                   :source :text))
 
 (defmacro def-rule (name &key version family head body
                               (extent-policy :premises)
