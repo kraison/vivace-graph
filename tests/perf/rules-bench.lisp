@@ -339,6 +339,191 @@ N is 1, 10 and 100; each figure is the median of five commits."
     (record (format nil "union-step-merging-~D" n)
             :ms (float-3 (pu-forward-step-ms n t)))))
 
+;;;; A full pass and a forward step against closed history (#509): the
+;;;; union bench's store, 100 open deployments and N that ended in 2021.
+;;;; Before unit 3 a full pass reads every ended deployment; after, a
+;;;; plain pass reads only what holds now.  Reported, not gated: the
+;;;; numbers go to #509.
+
+(defparameter +ps-start+ (pu-ts 2020 1 1))
+(defparameter +ps-old-end+ (pu-ts 2021 5 31))
+(defparameter +ps-close+ (pu-ts 2021 6 30))
+
+(defun ps-app-key (i)
+  "App I's key: APP-000, ..."
+  (format nil "app-~3,'0D" i))
+
+(defun ps-old-key (i)
+  "Old app I's key: OLD-00000, ..."
+  (format nil "old-~5,'0D" i))
+
+(defun ps-open-extent ()
+  "An extent from +PS-START+ with no known end."
+  (graph-db.spacetime:make-interval
+   (graph-db.spacetime:exact-bound +ps-start+)
+   (graph-db.spacetime:unknown-bound)))
+
+(defun ps-old-extent ()
+  "An extent over [+PS-START+, +PS-OLD-END+]."
+  (graph-db.spacetime:make-interval
+   (graph-db.spacetime:exact-bound +ps-start+)
+   (graph-db.spacetime:exact-bound +ps-old-end+)))
+
+(defun ps-write-deployment (g key extent host)
+  "One \"deployed-on\" claim for KEY over EXTENT onto HOST, in the
+current transaction.  => the claim."
+  (make-pu-claim-binary
+   :graph g
+   :subject-namespace :app
+   :subject-key key
+   :relation "deployed-on"
+   :object-namespace :host
+   :object-key host
+   :producer "perf" :standing :observed
+   :extent extent))
+
+(defun ps-seed (g n)
+  "100 open apps' deployments and N ended apps' deployments.
+=> a vector of the 100 open deployment ids, in app order."
+  (let ((ids (make-array 100)))
+    (graph-db:with-transaction ((graph-db::transaction-manager g))
+      (dotimes (i 100)
+        (setf (aref ids i)
+              (graph-db:id
+               (ps-write-deployment g (ps-app-key i) (ps-open-extent)
+                                    (format nil "h~3,'0D" i))))))
+    (let ((i 0))
+      (loop while (< i n) do
+        (graph-db:with-transaction ((graph-db::transaction-manager g))
+          (dotimes (k (min 500 (- n i)))
+            (ps-write-deployment g (ps-old-key i) (ps-old-extent)
+                                 (format nil "h~5,'0D" i))
+            (incf i)))))
+    ids))
+
+(defun ps-make-up-rule (g)
+  "Store the union bench's \"up\" rule as \"seq-up\" in G."
+  (graph-db:with-transaction ((graph-db::transaction-manager g))
+    (graph-db.rules:make-rule
+     :graph g :name "seq-up" :version "1" :family "pu-claim"
+     :head "(claim ?c pu-claim \"app\" ?a \"up\" nil nil)"
+     :body (concatenate
+            'string
+            "(claim ?p pu-claim \"app\" ?a \"deployed-on\" \"host\" ?h) "
+            "(claim-current ?p)"))))
+
+(defun ps-run-rule-ms (g rule)
+  "One RUN-RULE of RULE.  => wall milliseconds; signal on a refusal."
+  (let ((start (get-internal-real-time))
+        (report (graph-db.rules:run-rule g rule)))
+    (when (eq (graph-db.rules:rule-report-outcome report) :refused)
+      (error "run-rule refused: ~S"
+             (graph-db.rules:rule-report-refusals report)))
+    (/ (* 1000 (- (get-internal-real-time) start))
+       (float internal-time-units-per-second 1.0d0))))
+
+(defun ps-check-standing (g n)
+  "Error unless rule \"seq-up\" holds a claim for each of the 100 open
+apps: a pass that reads the present derives those and no ended one."
+  (let ((standing (length (graph-db.spacetime:claims-by-producer
+                           g 'pu-claim "rule/seq-up"))))
+    (unless (<= 100 standing (+ n 100))
+      (error "N=~D: ~D claims of rule/seq-up, wanted 100 to ~D"
+             n standing (+ n 100)))))
+
+(defun ps-full-and-again-ms (n)
+  "A fresh store with 100 open and N ended deployments, one RUN-RULE
+from scratch and the same call again.  => (values full-ms again-ms)."
+  (with-perf-union-graph (g)
+    (ps-seed g n)
+    (let ((rule (ps-make-up-rule g))
+          (graph-db.rules::*rules-max-solutions*
+            (max 1000 (* 2 (+ n 100))))
+          (graph-db::*query-default-max-inferences*
+            (max 10000 (* 100 (+ n 100))))
+          (graph-db::*query-default-timeout* 600))
+      (let ((full (ps-run-rule-ms g rule)))
+        (ps-check-standing g n)
+        (let ((again (ps-run-rule-ms g rule)))
+          (ps-check-standing g n)
+          (values full again))))))
+
+(defun ps-close-deployment (g id)
+  "Close deployment ID at +PS-CLOSE+, as PV-CLOSE-CLAIM closes one."
+  (let* ((c (lookup-vertex id :graph g))
+         (start (graph-db.spacetime:extent-start
+                 (graph-db.spacetime:claim-extent c)))
+         (k (copy c)))
+    (setf (graph-db.spacetime:claim-extent k)
+          (graph-db.spacetime:make-interval
+           start
+           (graph-db.spacetime:exact-bound +ps-close+)))
+    (save k)))
+
+(defun ps-close-ms (g id)
+  "Close deployment ID in its own transaction.  => the wall
+milliseconds of the commit, its forward step included."
+  (let ((start (get-internal-real-time)))
+    (graph-db:with-transaction ((graph-db::transaction-manager g))
+      (ps-close-deployment g id))
+    (/ (* 1000 (- (get-internal-real-time) start))
+       (float internal-time-units-per-second 1.0d0))))
+
+(defun ps-check-forward (g n)
+  "Error on a forward failure, or unless rule \"seq-up\" stands
+(PS-CHECK-STANDING)."
+  (let ((status (graph-db.rules:forward-rules-status g)))
+    (when (getf status :failures)
+      (error "forward step at N=~D failed: ~S" n status)))
+  (ps-check-standing g n))
+
+(defun ps-step-ms (n)
+  "A fresh store at its fixpoint with 100 open and N ended deployments;
+close five open deployments in turn, each in one commit with its
+forward step.  => the median milliseconds."
+  (with-perf-union-graph (g)
+    (let ((ids (ps-seed g n)))
+      (ps-make-up-rule g)
+      (let ((graph-db.rules::*rules-max-solutions*
+              (max 1000 (* 2 (+ n 100))))
+            (graph-db::*query-default-max-inferences*
+              (max 10000 (* 100 (+ n 100))))
+            (graph-db::*query-default-timeout* 600))
+        (graph-db.rules:enable-forward-rules g))
+      (ps-check-forward g n)
+      ;; One untimed close first, so a first-use cost does not dilute
+      ;; the steps measured.
+      (ps-close-ms g (aref ids 99))
+      (let ((times (loop for i below 5
+                         collect (ps-close-ms g (aref ids i)))))
+        (ps-check-forward g n)
+        (pu-median times)))))
+
+(defun bench-sequenced-full-pass ()
+  "GH #509: one RUN-RULE over 100 open apps and N that ended in 2021,
+from scratch and again.  SEQ-FULL-N and SEQ-AGAIN-N are the medians of
+five fresh stores' first and second runs, in milliseconds.  Before unit
+3 the pass evaluates the body as written, so every run reads the ended
+deployments; N is 0, 1,000 and 10,000."
+  (dolist (n '(0 1000 10000))
+    (let ((full '()) (again '()))
+      (loop repeat 5 do
+        (multiple-value-bind (f a) (ps-full-and-again-ms n)
+          (push f full)
+          (push a again)))
+      (record (format nil "seq-full-~D" n)
+              :ms (float-3 (pu-median full)))
+      (record (format nil "seq-again-~D" n)
+              :ms (float-3 (pu-median again))))))
+
+(defun bench-sequenced-forward-step ()
+  "GH #509: with forward mode on, one commit closing an open deployment
+at +PS-CLOSE+ and its step.  SEQ-STEP-N is the median of five closes on
+one store, in milliseconds; N is 0, 1,000 and 10,000."
+  (dolist (n '(0 1000 10000))
+    (record (format nil "seq-step-~D" n)
+            :ms (float-3 (ps-step-ms n)))))
+
 ;;;; The validity route's before case (#499): a page of claims valid at
 ;;;; an instant against the closed history filed ahead of them, and the
 ;;;; write cost of a claim and of a validity close.  Own graph name and

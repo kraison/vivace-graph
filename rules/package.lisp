@@ -31,6 +31,7 @@
    #:compiled-rule-family-reads #:compiled-rule-negative-reads
    #:compiled-rule-stratum #:compiled-rule-stratum-relations
    #:compiled-rule-thresholds
+   #:compiled-rule-unsequenced-reason #:compiled-rule-sequenced-p
    #:compiled-rule-valid-from-var #:compiled-rule-valid-to-var
    #:rule-compile-error #:rule-compile-error-rule
    #:rule-compile-error-reason

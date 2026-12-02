@@ -203,12 +203,15 @@ run.lisp, GH #333).  THRESHOLDS is one entry per comparison of NOW/1's
 instant: (GOAL DIRECTION CLAIM-VAR SOURCE OFFSET BOUND-VAR), DIRECTION
 :GAIN or :LOSS, SOURCE the claim-instant functor's name, OFFSET its
 ISO duration or NIL, BOUND-VAR the variable the comparison reads
-(forward-rules design §5.2; %THRESHOLDS)."
+(forward-rules design §5.2; %THRESHOLDS).  UNSEQUENCED-REASON says why
+this rule is not sequenced, or NIL when it is (derived validity §8.6;
+%SEQUENCED-PROBLEM, sequenced.lisp)."
   spec family relation
   head-c head-sns head-skey head-ons head-okey unary-p
   valid-from-var valid-to-var
   vars body-vars premise-vars goals reads (family-reads '())
-  negative-reads stratum stratum-relations (thresholds '()))
+  negative-reads stratum stratum-relations (thresholds '())
+  (unsequenced-reason nil))
 
 ;;; Reading the text
 
@@ -527,6 +530,53 @@ each, in first-appearance order."
                   (%variable-p (second goal)))
           collect (second goal) into vars
         finally (return (remove-duplicates vars :from-end t))))
+
+;;; CLAIM-VALID-NOW/1 (derived validity §8.4)
+
+(defun %claim-valid-now-goal-p (goal)
+  "GOAL is a CLAIM-VALID-NOW/1 call."
+  (%engine-goal-p goal "CLAIM-VALID-NOW" 1))
+
+(defun %expand-claim-valid-now (spec body premise-vars)
+  "BODY with each top-level (claim-valid-now ?c) followed directly by
+(claim-valid-from ?c ?from) and (claim-valid-to ?c ?to), on fresh
+uninterned variables, and the gain and loss threshold entries those
+goals read.  => (VALUES BODY ENTRIES).  ?C must be a premise's claim
+variable, and the goal may stand nowhere but the body's top level;
+both are refused here (derived validity §8.4)."
+  (flet ((refuse-goal (goal why)
+           (%refuse spec "~A: ~A (derived validity §8.4)"
+                    (string-downcase (princ-to-string goal)) why)))
+    ;; A nested occurrence would hide the present-reading from the
+    ;; thresholds, so it is refused rather than compiled.
+    (labels ((nested (form)
+               (when (consp form)
+                 (when (%claim-valid-now-goal-p form)
+                   (refuse-goal form "claim-valid-now is only a ~
+top-level body goal"))
+                 (dolist (sub form) (nested sub)))))
+      (dolist (goal body)
+        (when (consp goal)
+          (dolist (sub (rest goal)) (nested sub)))))
+    (let ((out '())
+          (entries '()))
+      (dolist (goal body)
+        (if (not (%claim-valid-now-goal-p goal))
+            (push goal out)
+            (let ((?c (second goal)))
+              (unless (and (%variable-p ?c) (member ?c premise-vars))
+                (refuse-goal goal "claim-valid-now reads a premise's ~
+claim, so bind ?c with claim/7 first"))
+              (let ((?from (make-symbol "?%FROM"))
+                    (?to (make-symbol "?%TO")))
+                (push goal out)
+                (push (list 'graph-db::claim-valid-from ?c ?from) out)
+                (push (list 'graph-db::claim-valid-to ?c ?to) out)
+                (push (list goal :gain ?c "CLAIM-VALID-FROM" nil ?from)
+                      entries)
+                (push (list goal :loss ?c "CLAIM-VALID-TO" nil ?to)
+                      entries)))))
+      (values (nreverse out) (nreverse entries)))))
 
 ;;; Thresholds (forward-rules design §5.2)
 
@@ -982,7 +1032,13 @@ with claim/7 first (#392)"))
         (when (null body)
           (%refuse spec "the body is empty"))
         (let* ((premise-vars (%premise-vars body))
-               (thresholds (%thresholds spec body premise-vars))
+               (expanded (multiple-value-list
+                          (%expand-claim-valid-now
+                           spec body premise-vars)))
+               (body (first expanded))
+               (thresholds (append
+                            (%thresholds spec body premise-vars)
+                            (second expanded)))
                (parsed (%parse-head spec head body-vars premise-vars))
                ;; The guard's order is first appearance; the head's
                ;; own variables and the synthesised ones drop out.
@@ -1037,25 +1093,30 @@ relation unbound: bind the relation"))
                   (setf relations (%production-relations
                                    spec reads families negative relations
                                    graph others)))
-                (apply #'%make-compiled-rule
-                       :spec spec
-                       :vars (remove-duplicates
-                              (append head-vars premise-vars
-                                      (mapcar #'sixth thresholds)
-                                      (remove nil
-                                              (list stated-from-var
-                                                    stated-to-var))))
-                       :valid-from-var stated-from-var
-                       :valid-to-var stated-to-var
-                       :body-vars ordered-body-vars
-                       :premise-vars premise-vars
-                       :thresholds thresholds
-                       :goals body :reads reads :family-reads families
-                       :negative-reads negative
-                       :stratum (sort (cons name (copy-list stratum))
-                                      #'string<)
-                       :stratum-relations relations
-                       parsed)))))))))
+                (let ((compiled
+                        (apply #'%make-compiled-rule
+                               :spec spec
+                               :vars (remove-duplicates
+                                      (append head-vars premise-vars
+                                              (mapcar #'sixth thresholds)
+                                              (remove nil
+                                                      (list stated-from-var
+                                                            stated-to-var))))
+                               :valid-from-var stated-from-var
+                               :valid-to-var stated-to-var
+                               :body-vars ordered-body-vars
+                               :premise-vars premise-vars
+                               :thresholds thresholds
+                               :goals body :reads reads
+                               :family-reads families
+                               :negative-reads negative
+                               :stratum (sort (cons name (copy-list stratum))
+                                              #'string<)
+                               :stratum-relations relations
+                               parsed)))
+                  (setf (compiled-rule-unsequenced-reason compiled)
+                        (%sequenced-problem compiled))
+                  compiled)))))))))
 
 ;;; The write validator (ruling P3)
 

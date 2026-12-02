@@ -57,7 +57,7 @@
     ("repeat/0" . :effect) ("lisp/2" . :effect) ("lispp/1" . :effect)
     ("param/2" . :effect)
     ;; the clock
-    ("now/1" . :clock)
+    ("now/1" . :clock) ("claim-valid-now/1" . :clock)
     ;; the engine's own, withheld from text
     ("rule-delta/2" . :withheld) ("claim-after/9" . :withheld)
     ("claim-touched-after/4" . :withheld)

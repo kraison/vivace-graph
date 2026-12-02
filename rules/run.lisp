@@ -30,6 +30,10 @@ delta variants: the test reference for the semi-naive answer.")
   "True while a recursive stratum runs: no rule merges there
 (derived-validity design, non-goals).")
 
+(defvar *history-pass* nil
+  "True while a :HISTORY pass runs: the threshold scheduler then reads
+every match, not the present's (derived validity §8.3).")
+
 (define-condition rule-run-refusal (error)
   ((tag :initarg :tag :reader rule-run-refusal-tag)
    (text :initarg :text :reader rule-run-refusal-text))
@@ -665,8 +669,18 @@ reconciles per attempt."
             (push key order)))))
     (values claims (nreverse order))))
 
+(defun %ended-before-p (claim instant)
+  "CLAIM's validity has a known end before INSTANT."
+  (let* ((extent (graph-db.spacetime:claim-extent claim))
+         (end (and extent
+                   (temporal-extent:bound-latest
+                    (temporal-extent:extent-end extent)))))
+    (and (typep end 'local-time:timestamp)
+         (local-time:timestamp< end instant))))
+
 (defun %reconcile-claims (compiled graph report desired order
-                          &key (sweep-keys nil sweep-p) existing)
+                          &key (sweep-keys nil sweep-p) existing
+                               spare-ended-before)
   "Ruling P10 under D4, inside the transaction: the producer's existing
 claims kept when re-derived -- with the version AND the extent this run
 derives, since neither is part of every identity, and re-opened if
@@ -682,10 +696,13 @@ of ORDER and of SWEEP-KEYS is resolved through EXISTING, a %EXISTING
 (a lazy one when not given), inside this transaction (#457 spec §3).
 A merging rule's kept current claim whose extent this run changes is
 noted as a +1 change: a run is extended in place, and the strata
-reading it must follow (derived validity §7.3).
-=> (VALUES STANDING SWEPT): an alist of (dedupe key . claim) for every
-claim of the derivation that now stands, and the claims retracted
-here."
+reading it must follow (derived validity §7.3).  With
+SPARE-ENDED-BEFORE, an instant, the enumerating pass leaves alone a
+current claim it did not re-derive whose validity ended before it: a
+:STATED rule's plain pass (derived validity §8.6).
+=> (VALUES STANDING SWEPT SPARED): an alist of (dedupe key . claim)
+for every claim of the derivation that now stands, the claims
+retracted here, and the claims spared."
   ;; CLAIMS-BY-PRODUCER and INDEX-LOOKUP overlay the open transaction's
   ;; writes (GH #324, #408), so the producer's claims are read BEFORE
   ;; this function constructs any: the reconcile compares against the
@@ -700,7 +717,8 @@ here."
          ;; 100000, and the alist scan would be quadratic in it.
          (seen (make-hash-table :test 'equal))
          (standing '())
-         (swept '()))
+         (swept '())
+         (spared '()))
     (flet ((keep (c key)
              (incf (rule-report-kept report))
              (setf (gethash key seen) t)
@@ -740,8 +758,11 @@ here."
                  (cond ((and (nth-value 1 (gethash key desired))
                              (not (gethash key seen)))
                         (keep c key))
-                       ((graph-db.spacetime:claim-current-p c)
-                        (sweep c))))))))
+                       ((not (graph-db.spacetime:claim-current-p c)))
+                       ((and spare-ended-before
+                             (%ended-before-p c spare-ended-before))
+                        (push c spared))
+                       (t (sweep c))))))))
     (let ((ctor (%constructor family (compiled-rule-unary-p compiled))))
       (dolist (key order)
         (unless (gethash key seen)
@@ -755,10 +776,11 @@ here."
             (%note-change claim 1)
             (when existing (%note-existing existing key claim))
             (push (cons key claim) standing)))))
-    (values standing swept)))
+    (values standing swept spared)))
 
 (defun %reconcile-provenance (compiled graph desired standing
-                              &key (sweep-keys nil sweep-p) swept)
+                              &key (sweep-keys nil sweep-p) swept
+                                   spared)
   "Spec §9 under ruling P10 and D4: one DERIVED-FROM record per (derived
 claim, premise) the derivation now asks for, its METHOD the premise's
 store name and NIL for the rule's own store (spec §10); records the
@@ -771,13 +793,19 @@ under a sweep key or among SWEPT; records of other claims are kept
 as they are and wanted ones still added -- DESIRED is then partial and
 a record it does not name may still be supported (§4.1).  With
 SWEEP-KEYS the records are read per claim of STANDING and SWEPT, never
-per producer (#457 spec §3)."
+per producer (#457 spec §3).  The records of the claims in SPARED
+(%RECONCILE-CLAIMS) are left as they are."
   (let* ((spec (compiled-rule-spec compiled))
          (producer (rule-producer spec))
          (version (rule-spec-version spec))
          (wanted (make-hash-table :test 'equal))
          (kept (make-hash-table :test 'equal))
-         (touched (make-hash-table :test 'equal)))
+         (touched (make-hash-table :test 'equal))
+         (spared-keys (make-hash-table :test 'equal)))
+    (dolist (c spared)
+      (setf (gethash (graph-db.spacetime:claim-identity-key c)
+                     spared-keys)
+            t))
     (when sweep-p
       (loop for (key . claim) in standing
             when (gethash key sweep-keys)
@@ -814,6 +842,8 @@ per producer (#457 spec §3)."
                         ;; No extent on a DERIVATION record, ever; NIL
                         ;; never differs from the NIL it stores.
                         (%refresh-kept r version nil name))
+                       ((gethash (graph-db.spacetime:claim-subject-key r)
+                                 spared-keys))
                        ((and (graph-db.spacetime:claim-current-p r)
                              (or (not sweep-p)
                                  (gethash
@@ -850,9 +880,11 @@ per producer (#457 spec §3)."
                   :method name :standing :inferred)))
              wanted)))
 
-(defun %derive (compiled graph report desired order)
+(defun %derive (compiled graph report desired order
+                &key spare-ended-before)
   "Spec §7 as ruling P10 has it, inside the transaction: reconcile the
 claims DESIRED/ORDER name, and their provenance, against what stands.
+SPARE-ENDED-BEFORE is %RECONCILE-CLAIMS'.
 The three counts are REPORT's, so an attempt starts by clearing them:
 CALL-WITH-TRANSACTION re-invokes its thunk on VALIDATION-CONFLICT
 (*MAXIMUM-TRANSACTION-ATTEMPTS*, transactions.lisp) and a retry must
@@ -864,9 +896,11 @@ is %DESIRED's for the same reason."
         (rule-report-kept report) 0
         (rule-report-swept report) 0)
   (%reset-changes)
-  (multiple-value-bind (standing swept)
-      (%reconcile-claims compiled graph report desired order)
-    (%reconcile-provenance compiled graph desired standing :swept swept)
+  (multiple-value-bind (standing swept spared)
+      (%reconcile-claims compiled graph report desired order
+                         :spare-ended-before spare-ended-before)
+    (%reconcile-provenance compiled graph desired standing
+                           :swept swept :spared spared)
     report))
 
 ;;; Refusals
@@ -1362,7 +1396,11 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
            (goal-lists (run)
              (let* ((c (%stratum-run-compiled run))
                     (variants (%variants c)))
-               (cond (forward-delta (%variants c :all-goals t))
+               ;; Derived validity §8.1: a sequenced rule's delta
+               ;; variants do not test the clock for a loss.
+               (cond (forward-delta
+                      (%variants c :all-goals t
+                                   :goals (%all-time-goals c)))
                      (*rules-naive-rounds*
                       (list (compiled-rule-goals c)))
                      (variants variants)
@@ -1591,8 +1629,11 @@ rounds" *rules-max-rounds*)))
         (mapcar #'%stratum-run-report runs)))))
 
 
-(defun %run-compiled-rule (graph rule &key scope)
-  "Run RULE, compiling it if needed, and reconcile its derivation."
+(defun %run-compiled-rule (graph rule &key scope history)
+  "Run RULE, compiling it if needed, and reconcile its derivation.
+A sequenced rule takes %RUN-PRESENT-PASS, or with HISTORY the body over
+all time with the full sweep; a :STATED rule's plain pass spares its
+ended runs (derived validity §8.2, §8.3, §8.6)."
   (let* ((scope (%normalize-scope graph scope))
          (foreign (rest scope))
          (spec (if (compiled-rule-p rule)
@@ -1715,23 +1756,31 @@ rounds" *rules-max-rounds*)))
                               :rule
                               "rule is not runnable in this store")
                              report)))))
-            (let ((family (graph-db.spacetime:claim-family-parent
-                          (compiled-rule-family compiled))))
+            (let* ((family (graph-db.spacetime:claim-family-parent
+                            (compiled-rule-family compiled)))
+                   (goals (%all-time-goals compiled))
+                   (spare (and (not history)
+                               (eq :stated (rule-spec-extent-policy spec))
+                               graph-db::*evaluation-instant*)))
               (handler-case
                   (flet ((evaluate ()
                            (let ((graph-db::*claim-scope* scope))
-                             (%desired compiled graph report))))
-                    (if foreign
-                        (multiple-value-bind (desired order)
-                            (%under-snapshots scope #'evaluate)
-                          (graph-db:with-transaction (:graph graph)
-                            (%derive compiled graph report desired
-                                     order)))
-                        (graph-db:with-transaction (:graph graph)
-                          (multiple-value-bind (desired order)
-                              (evaluate)
-                            (%derive compiled graph report desired
-                                     order)))))
+                             (%desired compiled graph report goals))))
+                    (cond
+                      ((and (%sequenced-rule-p compiled) (not history))
+                       (%run-present-pass graph compiled report scope))
+                      (foreign
+                       (multiple-value-bind (desired order)
+                           (%under-snapshots scope #'evaluate)
+                         (graph-db:with-transaction (:graph graph)
+                           (%derive compiled graph report desired order
+                                    :spare-ended-before spare))))
+                      (t
+                       (graph-db:with-transaction (:graph graph)
+                         (multiple-value-bind (desired order)
+                             (evaluate)
+                           (%derive compiled graph report desired order
+                                    :spare-ended-before spare))))))
                 (rule-run-refusal (c)
                   (refuse (rule-run-refusal-tag c)
                           (rule-run-refusal-text c) c))
@@ -1755,7 +1804,7 @@ rounds" *rules-max-rounds*)))
              (float internal-time-units-per-second 1.0d0)))
     report))
 
-(defun run-rule (graph rule &key scope)
+(defun run-rule (graph rule &key scope history)
   "Derive RULE afresh and reconcile the result with its previous
 derivation (spec §7, ruling P10).  RULE is a RULE record, a RULE-SPEC,
 or a name (stored first, then DEF-RULE).  SCOPE (spec §10) is the open
@@ -1775,8 +1824,17 @@ constraint, a missing extent -- is reported, never signalled, and
 unwinds the whole run so the previous derivation stands; an operator
 error (no resource bound, no such rule, a SCOPE that is not a list of
 open, keyword-named stores, a foreign store in SCOPE inside the
-caller's transaction) signals."
-  (%run-compiled-rule graph rule :scope scope))
+caller's transaction) signals.
+
+A sequenced rule (COMPILED-RULE-SEQUENCED-P) is evaluated as of the
+evaluation instant and reconciles only the base tuples whose \"holds
+now\" changed; its ended runs stay.  HISTORY evaluates it over all time
+and reconciles everything: a new rule on a store with a past, a new
+version, the repair of last resort.  The trap: without HISTORY a change
+confined to the past is not seen (docs/rules.md, derived validity
+§4.1)."
+  (let ((*history-pass* (and history t)))
+    (%run-compiled-rule graph rule :scope scope :history history)))
 
 ;;; Every rule a store can run
 
@@ -1853,7 +1911,7 @@ compiler's strata disagree with the reads."
         (push ready done)))
     (nreverse done)))
 
-(defun run-rules (graph &key scope)
+(defun run-rules (graph &key scope history)
   "Every enabled rule GRAPH can run -- its stored rules, plus the
 DEF-RULEs whose family it carries (ruling P8) -- in strata order (GH
 #333): a stratum with a genuinely recursive rule (%COMPILED-RECURSIVE-P)
@@ -1865,10 +1923,11 @@ A rule that does not compile is reported :REFUSED and skipped; the
 rest still run.  => the reports, the refused ones first and then the
 rest in the order run.  Compile and the strata order stay
 single-store, so a cycle through another store's rules is not
-detected (S3-P5)."
+detected (S3-P5).  HISTORY is RUN-RULE's, for every sequenced rule."
   (let ((scope (%normalize-scope graph scope))
         (reports '())
         (compiled '())
+        (*history-pass* (and history t))
         (graph-db::*evaluation-instant*
           (or graph-db::*evaluation-instant* (graph-db.spacetime::%st-now))))
     ;; One scope and one edges cache for every rule compiled (#474).
@@ -1896,7 +1955,8 @@ detected (S3-P5)."
       (if (some #'%compiled-recursive-p stratum)
           (dolist (r (%run-stratum graph stratum scope)) (push r reports))
           (dolist (c stratum)
-            (push (run-rule graph (compiled-rule-spec c) :scope scope)
+            (push (run-rule graph (compiled-rule-spec c) :scope scope
+                                                         :history history)
                   reports))))
     ;; Forward mode's timers follow every full run (spec §5.2).
     (%schedule graph compiled nil)
@@ -2113,33 +2173,26 @@ index: bounded by the subject, never by the derivation (#457)."
                     (equal tuple (butlast (%existing-key c family))))
             collect c)))
 
-(defun %reconcile-tuple-set (graph compiled report tuples)
-  "The tuple reconcile (derived validity §4), inside the caller's
-transaction: each base tuple of TUPLES re-derived with its head bound,
-its solutions merged into runs (%DESIRED), every current claim the
-producer holds for it a candidate for retraction; then one
-%RECONCILE-CLAIMS and one %RECONCILE-PROVENANCE over them all, the
-records of every run that stands reconciled in full.  Counts
-on REPORT, adding to its disjoint count.  => the (dedupe key . claim)
-alist now standing."
-  (let ((family (compiled-rule-family compiled))
-        (desired (make-hash-table :test 'equal))
+(defun %derive-tuples (graph compiled report tuples)
+  "The tuple reconcile's evaluation (derived validity §4): each base
+tuple of TUPLES re-derived with its head bound, over all time
+(%ALL-TIME-GOALS), its solutions merged into runs (%DESIRED).  Reads
+under the ambient *CLAIM-SCOPE*.  Sets REPORT's inference count to the
+tuples' sum and adds to its disjoint count.
+=> (VALUES DESIRED ORDER)."
+  (let ((desired (make-hash-table :test 'equal))
         (order '())
         (tail nil)
-        (sweep (make-hash-table :test 'equal))
+        (goals (%all-time-goals compiled))
         (inferences 0)
-        (disjoint (rule-report-disjoint-premises report))
-        (graph-db::*claim-scope* (list graph)))
+        (disjoint (rule-report-disjoint-premises report)))
     (dolist (tuple tuples)
-      (dolist (c (%tuple-claims graph compiled tuple))
-        (when (graph-db.spacetime:claim-current-p c)
-          (setf (gethash (%existing-key c family) sweep) t)))
       (destructuring-bind (sns skey rel ons okey) tuple
         (declare (ignore rel))
         (multiple-value-bind (table keys)
             (%desired compiled graph report
                       (append (%head-goals compiled sns skey ons okey)
-                              (compiled-rule-goals compiled)))
+                              goals))
           (incf inferences (rule-report-inferences report))
           (incf disjoint (rule-report-disjoint-premises report))
           (multiple-value-bind (head new-tail)
@@ -2148,6 +2201,21 @@ alist now standing."
                   tail new-tail)))))
     (setf (rule-report-inferences report) inferences
           (rule-report-disjoint-premises report) disjoint)
+    (values desired order)))
+
+(defun %write-tuples (graph compiled report tuples desired order)
+  "The tuple reconcile's write, inside the caller's transaction:
+DESIRED/ORDER (%DERIVE-TUPLES) against every current claim the producer
+holds for TUPLES, each a candidate for retraction; one
+%RECONCILE-CLAIMS and one %RECONCILE-PROVENANCE over them all, the
+records of every run that stands reconciled in full.  Counts on
+REPORT.  => the (dedupe key . claim) alist now standing."
+  (let ((family (compiled-rule-family compiled))
+        (sweep (make-hash-table :test 'equal)))
+    (dolist (tuple tuples)
+      (dolist (c (%tuple-claims graph compiled tuple))
+        (when (graph-db.spacetime:claim-current-p c)
+          (setf (gethash (%existing-key c family) sweep) t))))
     ;; Each run was re-derived whole, so DESIRED names all its
     ;; premises: a claim re-opened here has its records pruned too.
     (dolist (key order)
@@ -2160,6 +2228,148 @@ alist now standing."
       (%reconcile-provenance compiled graph desired standing
                              :sweep-keys sweep :swept swept)
       standing)))
+
+(defun %reconcile-tuple-set (graph compiled report tuples)
+  "The tuple reconcile (derived validity §4), inside the caller's
+transaction and reading GRAPH alone: %DERIVE-TUPLES, then
+%WRITE-TUPLES.  => the (dedupe key . claim) alist now standing."
+  (let ((graph-db::*claim-scope* (list graph)))
+    (multiple-value-bind (desired order)
+        (%derive-tuples graph compiled report tuples)
+      (%write-tuples graph compiled report tuples desired order))))
+
+(defun %held-now-tuples (graph compiled instant report)
+  "The base tuples of COMPILED's producer's current claims in GRAPH
+whose validity contains INSTANT, each with its claim's rule version:
+an EQUAL hash of tuple -> version.  Through the head's relation when the
+head's subject namespace is a literal, so the validity index answers
+outside a transaction; else CLAIMS-BY-PRODUCER, which grows with the
+producer's history (derived validity §4.2).  Call it inside the
+selection's snapshot.  Sets REPORT's inference count to its own."
+  (let* ((family (compiled-rule-family compiled))
+         (parent (graph-db.spacetime:claim-family-parent family))
+         (producer (rule-producer (compiled-rule-spec compiled)))
+         (sns (compiled-rule-head-sns compiled))
+         (graph-db::*claim-scope* (list graph))
+         (claims
+           (if (keywordp sns)
+               (let ((?c (make-symbol "?%HELD"))
+                     (?k (make-symbol "?%HELD-KEY"))
+                     (?ons (make-symbol "?%HELD-ONS"))
+                     (?ok (make-symbol "?%HELD-OKEY")))
+                 (mapcar
+                  #'first
+                  (%solutions
+                   compiled graph report
+                   (list (list 'graph-db::claim ?c parent
+                               (graph-db::%keyword-string sns) ?k
+                               (compiled-rule-relation compiled)
+                               ?ons ?ok)
+                         (list 'graph-db::claim-current ?c)
+                         (list 'graph-db::claim-valid-at ?c
+                               (graph-db::%instant-string instant))
+                         (list 'graph-db::claim-producer ?c producer))
+                   (list ?c))))
+               (let ((probe (graph-db.spacetime:make-instant
+                             (graph-db.spacetime:exact-bound instant))))
+                 (setf (rule-report-inferences report) 0)
+                 (remove-if-not
+                  (lambda (c)
+                    (and (graph-db.spacetime:claim-current-p c)
+                         (graph-db.spacetime::%claim-validity-touches-p
+                          c probe)))
+                  (graph-db.spacetime:claims-by-producer
+                   graph parent producer)))))
+         (held (make-hash-table :test 'equal)))
+    (dolist (c claims held)
+      (let ((tuple (butlast (%existing-key c family))))
+        (unless (nth-value 1 (gethash tuple held))
+          (setf (gethash tuple held)
+                (graph-db.spacetime:claim-rule-version c)))))))
+
+(defun %run-present-pass (graph compiled report scope)
+  "The plain full pass of a sequenced rule (derived validity §4, §8.2).
+Selection, under SCOPE's snapshots and opening no transaction: the base
+tuples the body derives as of the evaluation instant, and the ones the
+producer holds a current claim for at it.  A tuple on one side only,
+or on both under another rule version, gets a tuple reconcile; the
+rest are left alone and counted KEPT.  Inside a caller's transaction
+the selection reads through it.  The trap: a change confined to the
+past, or to when a present run will end, is not seen (§4.1,
+docs/rules.md).  => REPORT."
+  (let* ((foreign (rest scope))
+         (instant graph-db::*evaluation-instant*)
+         (version (rule-spec-version (compiled-rule-spec compiled)))
+         (now-tuples '())
+         (held nil)
+         (selecting 0))
+    (flet ((select ()
+             (let ((graph-db::*claim-scope* scope))
+               (setf now-tuples
+                     (remove-duplicates
+                      (mapcar #'butlast
+                              (nth-value
+                               1 (%desired compiled graph report
+                                           (%as-of-goals compiled
+                                                         instant))))
+                      :test #'equal :from-end t)))
+             (setf selecting (rule-report-inferences report)
+                   held (%held-now-tuples graph compiled instant
+                                          report))
+             (incf selecting (rule-report-inferences report))))
+      (if graph-db::*transaction*
+          (select)
+          (%under-snapshots scope #'select)))
+    (let* ((now-set (make-hash-table :test 'equal))
+           (alone 0)
+           (todo '()))
+      (dolist (tuple now-tuples)
+        (setf (gethash tuple now-set) t))
+      (dolist (tuple now-tuples)
+        (multiple-value-bind (held-version held-p) (gethash tuple held)
+          (if (and held-p (equal version held-version))
+              (incf alone)
+              (push tuple todo))))
+      (setf todo (nreverse todo))
+      ;; The held-only tuples in a fixed order: hash order is not one.
+      (let ((gone '()))
+        (maphash (lambda (tuple held-version)
+                   (declare (ignore held-version))
+                   (unless (gethash tuple now-set)
+                     (push tuple gone)))
+                 held)
+        (setf todo
+              (append todo
+                      (sort gone #'string<
+                            :key (lambda (tuple)
+                                   (format nil "~{~S~^ ~}" tuple))))))
+      (setf (rule-report-disjoint-premises report) 0
+            (rule-report-inferences report) 0)
+      (flet ((reset ()
+               (setf (rule-report-derived report) 0
+                     (rule-report-kept report) 0
+                     (rule-report-swept report) 0)
+               (%reset-changes)))
+        (cond ((null todo))
+              (foreign
+               (multiple-value-bind (desired order)
+                   (%under-snapshots
+                    scope
+                    (lambda ()
+                      (let ((graph-db::*claim-scope* scope))
+                        (%derive-tuples graph compiled report todo))))
+                 (graph-db:with-transaction (:graph graph)
+                   (reset)
+                   (%write-tuples graph compiled report todo
+                                  desired order))))
+              (t
+               (graph-db:with-transaction (:graph graph)
+                 (reset)
+                 (setf (rule-report-disjoint-premises report) 0)
+                 (%reconcile-tuple-set graph compiled report todo)))))
+      (incf (rule-report-kept report) alone)
+      (incf (rule-report-inferences report) selecting)
+      report)))
 
 (defun %rederive-claims (graph compiled report claims)
   "%REDERIVE-DEPENDENTS' work for a rule that does not merge, inside

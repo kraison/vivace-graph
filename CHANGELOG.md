@@ -13,6 +13,32 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **`claim-valid-now/1`, the reader's "holds now"** (#509): true when
+  the evaluation instant is inside a claim's validity, by
+  `claim-valid-at/2`'s own test. Unlike `now/1` it is open to free
+  text, since it exposes no instant as a fact; a claim with no extent,
+  or an unbound claim argument, fails it. In a rule body the compiler
+  records it as a gain on the claim's start and a loss on its end, so
+  a production over a derived relation hears `:added` when a run
+  starts and `:lost` when it ends. It does not take the validity
+  route: a reader that needs the index writes `claim-valid-at/2` with
+  the instant.
+
+- **`:history` on `run-rule`, `run-rules` and
+  `enable-forward-rules`** (#509): a full pass evaluates the body over
+  all time and reconciles every tuple of a sequenced rule, closed runs
+  included. It applies a new rule to a store that has a past, rebuilds
+  history after a version change, and is the repair of last resort;
+  without it a plain pass reads the present only.
+
+- **`compiled-rule-sequenced-p` and `compiled-rule-unsequenced-reason`**
+  (#509): exported. A rule is sequenced when its head family is
+  temporal, its extent policy is `:premises`, it is not recursive and
+  not in a recursive stratum, and its body holds only claim goals,
+  `claim-absent/7`, tests, thresholds and `not` over tests. The second
+  answers NIL for a sequenced rule, else the first reason in the
+  compiler's order, naming the goal it applies to.
+
 - **A rule can state the validity of its conclusion** (#509). A third
   extent policy for rules, `:stated`, beside the default `:premises`
   and `:none`. The `rule` record gains `valid-from` and `valid-to`,
@@ -87,6 +113,17 @@ between releases; cutting a release renames it to the new version and dates it.
   the run-time choice for a hand-written goal.
 
 ### Changed
+
+- **A derived claim of a temporal family is no longer retracted when
+  its period ends** (#509). A loss threshold now bounds the claim's
+  validity end instead of retracting it at the flip instant: the run
+  stays current, with a closed end, and `claim-current/1` on it means
+  the rule still concludes that period. A plain full pass no longer
+  re-derives closed history; it reads the present and reconciles only
+  the base tuples whose "holds now" changed, while `:history t` reads
+  all time. A reader that used `claim-current` to mean "holds now"
+  says `claim-valid-now` instead; this is the one change an existing
+  consumer must act on.
 
 - **`open-graph` no longer collects the on-disk heap at every open**
   (#510). `gc-heap` walks every vertex and edge of a store, twice, and

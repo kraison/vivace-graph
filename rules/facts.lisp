@@ -1202,6 +1202,22 @@ validity route\" (#499)."
                    (graph-db.spacetime:exact-bound at))))
       (funcall cont))))
 
+(def-global-prolog-functor claim-valid-now/1 (?c cont)
+  "True when ?C is inside the evaluation instant's validity -- the
+reader's \"holds now\" (derived validity §8.4).  The instant is
+*EVALUATION-INSTANT*, or the store clock when nothing bound it; the
+test is CLAIM-VALID-AT/2's own.  A claim with no extent, and an
+unbound ?C, make no validity statement and fail.  Unlike NOW/1, free
+text may say it: it exposes no instant as a fact."
+  (let ((c (%claim-arg ?c))
+        (at (or *evaluation-instant*
+                (graph-db.spacetime::%st-now))))
+    (when (and c at
+               (graph-db.spacetime::%claim-validity-touches-p
+                c (graph-db.spacetime:make-instant
+                   (graph-db.spacetime:exact-bound at))))
+      (funcall cont))))
+
 ;;; The fused validity goal (GH #499, design §2, §4).  CLAIM/7's and
 ;;; CLAIM-AFTER/9's rows, current at ?C's transaction period and
 ;;; possibly valid at ?AT.  The validity route answers from the

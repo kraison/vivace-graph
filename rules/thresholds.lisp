@@ -63,20 +63,33 @@ match looks like before and after its flip instants."
 (defun %schedule-rule (graph state compiled delta)
   "Schedule the timers COMPILED's matches ask for: the threshold-less
 body's solutions -- those DELTA reaches when it is given, all of them
-otherwise -- each with a flip instant still ahead."
-  (let* ((goals (%goals-without-thresholds compiled))
-         (thresholds (compiled-rule-thresholds compiled))
+otherwise -- each with a flip instant still ahead.  For a sequenced
+rule a :LOSS is never scheduled, its flip instant being the end the
+run already stores, and without DELTA the body is read as of the
+evaluation instant unless a :HISTORY pass runs (derived validity
+§8.5).  The trap: a premise whose validity starts later gets its
+timer from its own commit or a history pass (docs/rules.md)."
+  (let* ((sequenced (%sequenced-rule-p compiled))
+         (now (or graph-db::*evaluation-instant*
+                  (graph-db.spacetime::%st-now)))
+         (plain (%goals-without-thresholds compiled))
+         (goals (if (and sequenced (null delta) (not *history-pass*))
+                    (%as-of-goals compiled now plain)
+                    plain))
+         (thresholds (if sequenced
+                         (remove :loss
+                                 (compiled-rule-thresholds compiled)
+                                 :key #'second)
+                         (compiled-rule-thresholds compiled)))
          (premise-vars (compiled-rule-premise-vars compiled))
          (vars (remove-duplicates
                 (append premise-vars (mapcar #'sixth thresholds))))
          (report (%make-rule-report
                   :rule-name (rule-spec-name (compiled-rule-spec compiled))))
-         (now (or graph-db::*evaluation-instant*
-                  (graph-db.spacetime::%st-now)))
          (goal-lists (if delta
                          (%variants compiled :all-goals t :goals goals)
                          (list goals))))
-    (dolist (gl goal-lists)
+    (dolist (gl (and thresholds goal-lists))
       (let ((rows (let ((graph-db::*claim-scope* (list graph))
                         (graph-db:*rule-delta* delta))
                     (%solutions compiled graph report gl vars))))
@@ -100,7 +113,17 @@ recorded on the status, never signalled into the step."
     (when state
       (dolist (c compiled-rules)
         (when (compiled-rule-thresholds c)
-          (handler-case (%schedule-rule graph state c delta)
+          (handler-case
+              ;; A recursive stratum suspends sequencing, as it
+              ;; suspends merging (derived validity §8.6).
+              (let ((*merging-suspended*
+                      (and (some (lambda (o)
+                                   (and (equal (compiled-rule-stratum o)
+                                               (compiled-rule-stratum c))
+                                        (%compiled-recursive-p o)))
+                                 compiled-rules)
+                           t)))
+                (%schedule-rule graph state c delta))
             (error (e)
               (%note-failure state
                              (rule-spec-name (compiled-rule-spec c))
@@ -202,6 +225,13 @@ ON-QUEUE told, and run here unless the caller drains (#467)."
     (unless (%caller-drains-p state)
       (forward-step graph))))
 
+(defun %timer-due-p (instant now)
+  "True when NOW is strictly after INSTANT (derived validity §8.4): a
+validity extent is closed, so at its last instant the claim still
+holds, and a timer that fired then would change nothing and never fire
+again."
+  (local-time:timestamp> now instant))
+
 (defun %timer-loop (state)
   "The timer thread: sleep until the earliest timer, fire it, repeat;
 leaves when TIMER-STOP is set (DISABLE-FORWARD-RULES)."
@@ -218,14 +248,15 @@ leaves when TIMER-STOP is set (DISABLE-FORWARD-RULES)."
               (cond ((null next)
                      (bordeaux-threads:condition-wait cv lock))
                     (t
-                     (let ((wait (local-time:timestamp-difference
-                                  (threshold-timer-instant next)
-                                  (local-time:now))))
-                       (cond ((<= wait 0)
-                              (setf due (%heap-pop heap))
-                              (return))
-                             (t (bordeaux-threads:condition-wait
-                                 cv lock :timeout wait)))))))))
+                     (let* ((instant (threshold-timer-instant next))
+                            (now (local-time:now))
+                            (wait (local-time:timestamp-difference
+                                   instant now)))
+                       (if (%timer-due-p instant now)
+                           (progn (setf due (%heap-pop heap))
+                                  (return))
+                           (bordeaux-threads:condition-wait
+                            cv lock :timeout (max wait 0.001)))))))))
         (when due
           (handler-case (%fire-threshold state due)
             (error (e)

@@ -75,7 +75,8 @@
     (union-deploy union-g "web" "h1" (ts 2026 2 1) (ts 2026 4 30))
     (union-deploy union-g "web" "h2" (ts 2026 3 1) (ts 2026 6 30))
     (let ((union-report
-            (graph-db.rules:run-rule union-g (union-rule union-g))))
+            (graph-db.rules:run-rule union-g (union-rule union-g)
+                                    :history t)))
       (is (= 1 (graph-db.rules:rule-report-derived union-report))))
     (let ((union-current
             (remove-if-not #'claim-current-p (union-claims union-g))))
@@ -94,7 +95,8 @@
     (union-deploy union-g "web" "h1" (ts 2026 2 1) (ts 2026 2 28))
     (union-deploy union-g "web" "h2" (ts 2026 4 1) (ts 2026 4 30))
     (let ((union-report
-            (graph-db.rules:run-rule union-g (union-rule union-g))))
+            (graph-db.rules:run-rule union-g (union-rule union-g)
+                                    :history t)))
       (is (= 2 (graph-db.rules:rule-report-derived union-report))))
     (let ((union-current
             (remove-if-not #'claim-current-p (union-claims union-g))))
@@ -117,7 +119,8 @@
                   (local-time:timestamp- (ts 2026 3 1) 1 :nsec))
     (union-deploy union-g "web" "h2" (ts 2026 3 1) (ts 2026 3 31))
     (let ((union-report
-            (graph-db.rules:run-rule union-g (union-rule union-g))))
+            (graph-db.rules:run-rule union-g (union-rule union-g)
+                                    :history t)))
       (is (= 1 (graph-db.rules:rule-report-derived union-report))))
     (let ((union-current
             (remove-if-not #'claim-current-p (union-claims union-g))))
@@ -133,7 +136,8 @@
                   (local-time:timestamp- (ts 2026 3 1) 2 :nsec))
     (union-deploy union-g "web" "h2" (ts 2026 3 1) (ts 2026 3 31))
     (let ((union-report
-            (graph-db.rules:run-rule union-g (union-rule union-g))))
+            (graph-db.rules:run-rule union-g (union-rule union-g)
+                                    :history t)))
       (is (= 2 (graph-db.rules:rule-report-derived union-report))))
     (let ((union-current
             (remove-if-not #'claim-current-p (union-claims union-g))))
@@ -158,7 +162,8 @@
     (with-rules-graph (union-g)
       (union-write-order union-g union-order)
       (let ((union-report
-              (graph-db.rules:run-rule union-g (union-rule union-g))))
+              (graph-db.rules:run-rule union-g (union-rule union-g)
+                                      :history t)))
         (is (= 1 (graph-db.rules:rule-report-derived union-report))))
       (let ((union-current
               (remove-if-not #'claim-current-p (union-claims union-g))))
@@ -225,9 +230,9 @@
     (union-deploy union-g "web" "h1" (ts 2026 2 1) (ts 2026 4 30))
     (union-deploy union-g "web" "h2" (ts 2026 3 1) (ts 2026 6 30))
     (let ((union-record (union-rule union-g)))
-      (graph-db.rules:run-rule union-g union-record)
+      (graph-db.rules:run-rule union-g union-record :history t)
       (let ((union-report
-              (graph-db.rules:run-rule union-g union-record)))
+              (graph-db.rules:run-rule union-g union-record :history t)))
         (is (= 0 (graph-db.rules:rule-report-derived union-report)))
         (is (= 1 (graph-db.rules:rule-report-kept union-report)))
         (is (= 0 (graph-db.rules:rule-report-swept union-report)))))))
@@ -239,11 +244,11 @@ retracts the one whose start it moved away."
     (union-deploy union-g "web" "h1" (ts 2026 2 1) (ts 2026 2 28))
     (union-deploy union-g "web" "h2" (ts 2026 4 1) (ts 2026 4 30))
     (let ((union-record (union-rule union-g)))
-      (graph-db.rules:run-rule union-g union-record)
+      (graph-db.rules:run-rule union-g union-record :history t)
       (is (= 2 (length (union-claims union-g))))
       (union-deploy union-g "web" "h3" (ts 2026 2 15) (ts 2026 4 15))
       (let ((union-report
-              (graph-db.rules:run-rule union-g union-record)))
+              (graph-db.rules:run-rule union-g union-record :history t)))
         (is (= 1 (graph-db.rules:rule-report-kept union-report)))
         (is (= 1 (graph-db.rules:rule-report-swept union-report))))
       (is (= 2 (length (union-claims union-g))))

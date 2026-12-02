@@ -64,6 +64,7 @@ pathname and its `graph-db.rules` package are unchanged.
                      skey-after okey-after instant)
 (claim-absent ?c family ?sns ?skey ?rel ?ons ?okey)
 (claim-current ?c)          (claim-valid-at ?c instant)
+(claim-valid-now ?c)
 (claim-valid-from ?c ?from) (claim-valid-to ?c ?to)
 (claim-recorded-at ?c ?at)  (claim-retracted-at ?c ?at)
 (claim-touched-at ?c ?at)   (claim-touched-after ?c ?at after family)
@@ -83,6 +84,7 @@ pathname and its `graph-db.rules` package are unchanged.
 | `claim-absent/7` | `claim/7`'s rows restricted to current claims of standing `:searched-empty` or `:determined-empty`: the determined absences (D2) |
 | `claim-current/1` | true while the transaction period is open |
 | `claim-valid-at/2` | true when the validity extent covers `instant` |
+| `claim-valid-now/1` | true when the evaluation instant is inside the validity extent: the reader's "held now", open to free text; it does not take the validity route (#509) |
 | `claim-valid-from/2` | the validity start, as an instant string (GH #388) |
 | `claim-valid-to/2` | the validity end, as an instant string, or NIL when open |
 | `claim-recorded-at/2` | when the claim was recorded, as an instant string |
@@ -153,7 +155,8 @@ guard the schema's own canonical symbol is what reaches the goal.
   `claim-valid-at/2` mean "held now": it reads validity only, so a
   retracted claim still answers it. "Held now" is **both** --
   `claim-current/1` and `claim-valid-at/2` with the present instant
-  (GH #388, #391).
+  (GH #388, #391) -- and, since #509, the one goal
+  `claim-valid-now/1`.
 - `claim-rule-version/2` answers NIL as a **solution**, not a failure,
   so a claim no rule wrote is still returned.
 - `claim-valid-at/2` takes an RFC 3339 / ISO-8601 string or a
@@ -164,6 +167,15 @@ guard the schema's own canonical symbol is what reaches the goal.
   `query-precondition-error`, which `run-guarded-prolog` answers as
   `prolog-ill-typed-error` (GH #388; before it, the goal failed
   silently and a bad timestamp looked like no match).
+- `claim-valid-now/1` (#509) is the reader's "held now" in one goal:
+  true when the evaluation instant -- `now/1`'s instant, one per
+  `run-rules` call and per forward step, or the store clock when
+  nothing bound it -- is inside `?c`'s validity, by `claim-valid-at/2`'s
+  own test. A claim with no extent, and an unbound `?c`, fail it.
+  Unlike `now/1` it is open to free text, since it exposes no instant
+  as a fact. It does not take the validity route: a reader that needs
+  the index writes `claim-valid-at/2` with the instant instead, beside
+  `claim-current/1`.
 - `claim-valid-from/2` and `claim-valid-to/2` (GH #388) bind the
   validity extent's two ends as **strings in one spelling**: RFC 3339,
   UTC, nanosecond precision, 30 characters --
@@ -710,16 +722,30 @@ the reason a stored rule's write is refused.
 
 ## Running a rule
 
-`graph-db.rules:run-rule (graph rule &key scope) => rule-report`
-derives `rule` afresh and reconciles the result with its previous
-derivation (spec §7). `rule` is a `rule` record, a `rule-spec`, or a
-name -- looked up in the store first, then among the `def-rule`s.
-Without a `scope`, or with one naming only `graph`, it is **one
-transaction**; with another store in it the body is evaluated first and
-only the reconcile is transactional (see `:scope` below). `run-rule` on
-a disabled rule, or a `def-rule` whose family this store lacks, is a
-`:refused` report tagged `:rule` -- on every path, whether or not the
-rule is part of a recursive stratum (GH #333).
+`graph-db.rules:run-rule (graph rule &key scope history) =>
+rule-report` derives `rule` afresh and reconciles the result with its
+previous derivation (spec §7). `rule` is a `rule` record, a
+`rule-spec`, or a name -- looked up in the store first, then among the
+`def-rule`s. Without a `scope`, or with one naming only `graph`, it is
+**one transaction**; with another store in it the body is evaluated
+first and only the reconcile is transactional (see `:scope` below).
+`run-rule` on a disabled rule, or a `def-rule` whose family this store
+lacks, is a `:refused` report tagged `:rule` -- on every path, whether
+or not the rule is part of a recursive stratum (GH #333).
+
+**A plain pass reads the present; `:history` reads all time.** For a
+sequenced rule (below, "Validity of a derived claim";
+`compiled-rule-sequenced-p`) a plain `run-rule` evaluates the body as
+of the evaluation instant and reconciles only the base tuples whose
+"holds now" changed, or whose current claim carries another rule
+version. Its `kept` counts the tuples it left alone -- one current
+claim each at that instant -- plus the claims its tuple reconciles
+kept. A run that has ended stays current, with its closed end.
+`:history t` evaluates the body over all time and reconciles every
+tuple: a new rule on a store with a past, a new version, and the
+repair of last resort. Without it a change confined to the past, or
+to when a present run will end, is not seen (design §4.1). Every other
+rule behaves as before.
 
 **Reconcile, not sweep-then-insert (ruling P10).** `run-rule` evaluates
 the body first, then compares the identities it derived against the
@@ -923,6 +949,94 @@ overlap or abut, two periods abutting when at most one nanosecond lies
 between them, an unknown end absorbing every later solution. A run is
 the union, so it does not depend on the order the solutions arrived.
 `extent-union` (cl-temporal-extent 0.4.0) does the work.
+
+### Ended runs stay current
+
+A derived claim of a temporal family is *believed* and *holds now* as
+two different things (derived validity design §1). A run that has
+ended stays current, with a closed end: `claim-current/1` on a derived
+claim means the rule still concludes that period from what is
+believed, and whether it holds now is its validity, read with
+`claim-valid-now/1` or `claim-valid-at/2`. Retraction means support
+was withdrawn -- a premise was retracted, or the rule retired -- not
+that the period ended. A premise that closes closes its conclusion at
+the same instant, and the conclusion stays current.
+
+This applies to a **sequenced** rule. `compile-rule` marks one, and
+`compiled-rule-sequenced-p` answers which; when a rule is not,
+`compiled-rule-unsequenced-reason` gives the first reason, in this
+order: `"a production"`; `"the head family is not temporal"`;
+`"the extent policy is stated"` or `"the extent policy is none"`;
+`"the rule is recursive"`; and for a top-level goal, `"<goal> does
+not name its claim or its family"`, `"<goal> reads the present"` (a
+`claim-valid-now/1`), `"<goal> is a not over a claim"`, or
+`"<goal> is not a claim goal, a test or a threshold"`. A rule in a
+recursive stratum is unsequenced at run time too, as merging is
+suspended there; `%sequenced-rule-p` is the test the run paths use.
+
+A sequenced rule's body has three readings, each built from the
+compiled goal list:
+
+- **as written** -- `compiled-rule-goals`;
+- **over all time** -- `%all-time-goals`: every goal, less each loss
+  threshold's comparison, which bounds the end instead, and less
+  `now/1` when no gain threshold remains. A loss is therefore not a
+  test here: after its instant the run is still derived;
+- **as of an instant** -- `%as-of-goals`: each top-level claim goal
+  over a temporal family is followed at once by `claim-valid-at/2` on
+  its own claim variable, so it selects the claims valid at the
+  instant. Where a later top-level goal says `claim-current` of that
+  claim, the test is moved up behind it, so the three fuse to
+  `claim-current-valid/10` and the validity index answers. Moving a
+  test ahead of other goals changes no solution.
+
+The tuple reconcile, and so the forward step's delta variants, read
+over all time. A plain full pass reads as of the evaluation instant
+and reconciles only the base tuples whose "holds now" changed, or
+whose current claim carries another rule version -- a new version may
+derive another period, so the old period must not keep the new
+version's stamp. A `:history t` pass evaluates over all time with the
+full sweep.
+
+**What a plain pass does not see** (design §4.1): a change confined to
+the past -- a premise back-dated into a period already over, a closed
+premise retracted -- leaves every tuple's "holds now" as it was, so it
+is not noticed. Nor is a change to when a present run will end: a
+premise's open end closed at a future instant leaves both sides
+holding now, so the tuple is left alone until that end passes. A
+forward step sees both, because the change is a delta, and so does
+`:history t`. Use `:history t` for a new rule on a store that has a
+past, for a new version, and as the repair of last resort; a closed
+run otherwise keeps the rule version that wrote it.
+
+**Where the validity index answers the selection.** It answers only
+outside a transaction, for a first claim goal the body says
+`claim-current` of, and for the head's relation when the head's
+subject namespace is a literal. A first goal that never says
+`claim-current` reads its relation's claims and filters them, at the
+cost of that relation's history. Inside a
+caller's transaction the selection reads through it by the slower
+route, with the same result. A later goal of a join still reads and
+filters its own key's claims, at that key's cost whatever the route.
+
+**An open-only filter defeats this.** `(claim-valid-to ?p nil)` in the
+body is a goal like any other and stays in the over-all-time reading,
+so the body matches only a premise that is open. The conclusion is
+then retracted when the premise closes, instead of being written with
+its closed end. The compile result still says "sequenced"; the filter,
+not the engine, chose the old behaviour. A body under this meaning has
+no "open only" filter: the engine decides when to read the present and
+when to read all time.
+
+**A `:stated` rule**, in any family, is evaluated as written in
+every pass, since its period comes from the record and not from the
+premises. Its plain pass
+spares a run that ended before the evaluation instant -- the claim and
+its `derived-from` records stay current -- where `:history t`
+evaluates the body as written and sweeps it. A `now` comparison in
+such a body stays a test, so a rule that keeps a loss test is
+retracted at its flip in forward mode and by `:history t`; a plain
+pass spares it. State the period in `valid-from` / `valid-to` instead.
 
 `:extent-policy :none` derives claims with no extent at all, for a
 non-temporal family.
@@ -1273,12 +1387,13 @@ compiled rule; a member that does not compile refuses the whole call
 
 ## `run-rules`
 
-`graph-db.rules:run-rules (graph &key scope) => list of rule-report`
-runs every enabled rule the store can run, passing `scope` through to
-each, in dependency order. `scope` is checked once at entry, so a scope
-that is not open, keyword-named stores signals even on a store with no
-runnable rule. The order is: a rule that reads relation R runs after
-every rule that derives R (spec §7). Strata are the compiler's
+`graph-db.rules:run-rules (graph &key scope history) => list of
+rule-report` runs every enabled rule the store can run, passing
+`scope` through to each, in dependency order; `history` is
+`run-rule`'s, for every sequenced rule. `scope` is checked once at
+entry, so a scope that is not open, keyword-named stores signals even
+on a store with no runnable rule. The order is: a rule that reads
+relation R runs after every rule that derives R (spec §7). Strata are the compiler's
 components, so the order always exists; ties keep the order the rules
 came in. Both the compile and that order stay single-store, so a
 cycle that runs through another store's rules is not detected.
@@ -1386,7 +1501,9 @@ follow-on transaction, not part of the committing one). Nothing calls
 
 `enable-forward-rules` registers the store and runs `run-rules` once,
 so a store with premises committed before the opt-in starts at its
-fixpoint. The opt-in is per open graph object and lives in the image:
+fixpoint; its `:history` keyword is `run-rules`', so without it that
+first run reads the present only. The opt-in is per open graph object
+and lives in the image:
 reopen the store, opt in again. Disable and close do not wait for a
 step running on another user thread, even though status then says disabled.
 Stop the caller's committers -- and under `:drain :caller` its
@@ -1573,14 +1690,32 @@ before the instant, true from it: `(instant>= ?t ?d)`) or a **loss**
 
 Under the `:premises` extent policy on a temporal family, a gain sets
 the derived claim's validity start to the flip instant and a loss sets
-its end. When a step or a `run-rules` evaluates a threshold rule, it
-also evaluates the body without its thresholds for the matches the
-delta reaches and schedules a **timer** at every flip instant still
-ahead. When the timer fires the match's premise claims re-enter the
-step as a delta: +1 for a gain, so the rule derives; +1 and −1 for a
-loss, so the targeted path retracts what no longer holds. Timers are
-in memory, per enabled graph, on one thread named "forward timer";
-`disable-forward-rules` and `close-graph` stop it, and
+its end. In a **sequenced** rule a loss only bounds the end: after its
+flip instant the claim is still current and no longer valid, and its
+loss timer is not scheduled. A gain timer still derives the claim at
+its instant. When a step or a `run-rules` evaluates a threshold rule,
+it also evaluates the body without its thresholds and schedules a
+**timer** at every flip instant still ahead; for a sequenced rule only
+its gain thresholds are scheduled, a plain pass from the matches that
+hold at the evaluation instant and `:history t` from every match. So
+a premise whose validity starts later gets its gain timer from its
+own commit, from `:history t`, or from the first pass after it
+starts. A timer is due only strictly after its instant, since a
+validity interval is closed. A loss over a premise whose start is
+exact gives the derived claim a ranged start; its envelope, which
+`claim-valid-from/2` and `claim-valid-at/2` read, is right (#514). When it fires the match's premise claims re-enter
+the step as a delta: +1 for a gain, so the rule derives; for a loss
+that is still scheduled (a rule that is not sequenced), +1 and −1, so
+the targeted path retracts what no longer holds.
+
+`claim-valid-now/1` is recorded as a gain on the claim's start and a
+loss on its end. A production over a derived relation therefore hears
+`:added` when a run starts and `:lost` when it ends, with no write to
+the derived relation: the timer at the known end supplies the
+`:lost`.
+
+Timers are in memory, per enabled graph, on one thread named "forward
+timer"; `disable-forward-rules` and `close-graph` stop it, and
 `enable-forward-rules` rebuilds the timers from the store when it runs
 `run-rules`. `forward-rules-status` counts them under `:timers`.
 

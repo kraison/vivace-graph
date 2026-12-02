@@ -247,7 +247,8 @@ docs/rules.md; GH #304."
   :components ((:file "package") (:file "facts") (:file "schema")
                (:file "compile") (:file "run") (:file "delta")
                (:file "forward") (:file "thresholds")
-               (:file "productions") (:file "standing"))
+               (:file "productions") (:file "standing")
+               (:file "sequenced"))
   :in-order-to ((test-op (test-op :graph-db/rules-test))))
 
 (defsystem graph-db/rules-test
@@ -263,7 +264,9 @@ docs/rules.md; GH #304."
                (:file "explain-tests") (:file "touched-tests")
                (:file "validity-tests") ; GH #499
                (:file "stated-period-tests")
-               (:file "union-tests"))
+               (:file "union-tests")
+               (:file "valid-now-tests")
+               (:file "sequenced-tests"))
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)

@@ -1,10 +1,12 @@
 # VivaceGraph architecture
 
 Drawn from experiment at 4d09242, 2026-11-28, and checked against
-77e1164, 2026-12-01 (#503: the disk caption, and three vestigial
+9f93563, 2026-12-01 (#503: the disk caption, and three vestigial
 constants gone; #510: the heap is swept only at an open that recovers,
 or on request; #509: the rule record's `:stated` extent policy and its
-two slots, in the claim model). Each figure names the files it rests on. The figures
+two slots, in the claim model; #509's unit 3 changes no figure, and
+the lines cited in `rules/` follow it). Each figure names the files
+it rests on. The figures
 are SVG files drawn by `docs/architecture/figures.py`, with every box
 placed by hand, using the shared helpers in `svgfig.py` (vendored from
 the diagrams skill). When a change alters what a figure shows, edit that
@@ -47,7 +49,7 @@ which is why the rows are a load order and not a strict dependency
 order. The add-ons write into the `graph-db` package and plug into the
 core through hooks: commit validators (`spacetime/membership.lisp:206`,
 `spacetime/temporal.lisp:115`) and after-commit hooks
-(`rules/forward.lisp:321`).
+(`rules/forward.lisp:322`).
 
 *Drawn from:* `graph-db.asd:13-173` (core), `:183-197`, `:202-216`,
 `:237-250`, `:275-296`, `:306-327`, `:494-522`, `:553-562`,
@@ -178,8 +180,8 @@ heads, not an entity of the model.
 `spacetime/resolve.lisp:9-72`; `spacetime/link.lisp:41-143, 285-300`;
 `spacetime/register.lisp:297-313, 374-398`;
 `spacetime/membership.lisp:36-42, 83-102`; `rules/schema.lisp:6-56`;
-`rules/compile.lisp:12-43, 178-203, 268-274`; `rules/run.lisp:121-128,
-546-572, 596-604, 611-702, 2102-2170`; `rules/facts.lisp:17-33, 65-73,
+`rules/compile.lisp:12-43, 178-203, 271-277`; `rules/run.lisp:125-132,
+550-576, 600-608, 615-719, 2162-2380`; `rules/facts.lisp:17-33, 65-73,
 1164-1187`; `rules/forward.lisp:15-50, 260-272`;
 `rules/productions.lisp:7-13`; `query/compiled-cache.lisp:115-132,
 187`; `docs/rules.md:881-905`.
@@ -212,8 +214,8 @@ differences in what is recursive (`utilities.lisp:513-523`,
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 320-332, 467-478`;
 `transaction-streaming.lisp:218-234, 270-317, 366-452, 460-495`;
 `peer-streaming.lisp:955, 992, 1045-1062, 1326, 1420, 1482-1563,
-1691-1734, 1744-1782`; `rules/thresholds.lisp:172-259`;
-`rules/forward.lisp:38-52, 167-212, 247-258, 291-364`;
+1691-1734, 1744-1782`; `rules/thresholds.lisp:195-290`;
+`rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
 `transactions.lisp:886-927, 1003-1021, 1220, 2035-2067, 2745-2750,
 2881, 3163-3166, 3296-3298, 3412, 3460-3463, 3492, 3738-3802,
