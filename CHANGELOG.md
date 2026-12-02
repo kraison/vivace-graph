@@ -154,6 +154,19 @@ between releases; cutting a release renames it to the new version and dates it.
   `nil` never does. Space leaked by a crash that left no transaction
   file is not reclaimed until an open or a `gc-heap` call asks.
 
+- **The heap collection reads each node's stored head** (#511).
+  `gc-heap` found the addresses the nodes hold by walking every vertex
+  and edge twice and building each as an object of its class. It now
+  reads the data pointer and the previous-version pointer from the
+  stored heads in one pass of the vertex and edge tables
+  (`map-live-node-addresses`, over the new `map-lhash-value-offsets`).
+  On a store of about 940,000 claims that part of a collection went
+  from 427 seconds to 5, for the same 3,023,500 addresses; the index
+  lists (9 seconds) and the allocation table (1 second) are as they
+  were. One difference: an edge that is not deleted but has a deleted
+  endpoint keeps its data block. The old walk skipped such an edge as
+  inactive, and its block was freed while its head still named it.
+
 - **A page of claims valid at an instant no longer pays for closed
   history** (#499). The three-goal text `(claim ...) (claim-current ?c)
   (claim-valid-at ?c T)` no longer walks the relation's closed history:
