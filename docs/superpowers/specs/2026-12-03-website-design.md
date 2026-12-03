@@ -111,7 +111,8 @@ Measured on 2026-12-03.
 - **A dependency outside these repositories.** The memory server
   loads cl-mcp, which loads `opsis/conditions` from Abhijit Rao's
   `quasi/opsis`. opsis has no LICENSE file (its `.asd` says MIT), no
-  tags, and is not in Quicklisp.
+  tags, and is not in Quicklisp. It is to be forked under kraison
+  (below).
 - **Licences.** GitHub cannot identify the licence of vivace-graph,
   cl-temporal-extent or vivace-cabinet (`NOASSERTION`): each LICENSE is
   MIT text with a non-standard first line. cl-mcp gained an MIT
@@ -184,8 +185,8 @@ The site gets a repository of its own, holding:
 - the Hugo configuration and the theme;
 - the pages written for the site (Home, Try it, Concepts, articles);
 - a **manifest**: for each repository, its URL, the tag to build from
-  (or a commit, for a dependency with no tags, such as opsis), and
-  which of its files become which pages;
+  (or a commit, for a dependency with no tags), and which of its files
+  become which pages;
 - the build script, the API reference generator and the guide script.
 
 Nothing from another repository is copied into it by hand.
@@ -298,15 +299,34 @@ the new card text is drafted for him.
 - Done 2026-12-03: cl-mcp's LICENSE and the fork notices in both
   forks' READMEs.
 
-## Open questions for Kevin
+- opsis forked under kraison with an MIT LICENSE naming Abhijit Rao,
+  credited as cl-mcp is, and tagged.
 
-1. Does this unit include cutting the next engine release from
-   `experiment`, and does the site wait for it?
-2. How is opsis covered in the guide: on its `.asd`'s MIT line,
-   pinned by commit; by asking Abhijit Rao to add a LICENSE; or by a
-   fork under kraison with one?
-3. May the site go live in stages (Home, Concepts, Docs, Libraries
-   first; Try it when its check passes), or only all at once?
+## Decided after the builder check (Kevin, 2026-12-03)
+
+1. **The next engine release waits for the current work on
+   `experiment` to settle;** Kevin will cut it as soon as he can. The
+   public site goes live from that release's tag, not from `v5.1.0`.
+2. **opsis is forked under kraison** with a LICENSE, and the guide
+   pins the fork.
+3. **The site goes live in stages:** Home, Concepts, Docs and
+   Libraries with the engine release; Try it once its check passes on
+   the pinned versions.
+
+## Order of the work
+
+Proposed: nothing below waits for the release except going live.
+
+- **Now:** the site's repository; the mockups and, once Kevin picks,
+  the theme; the pages written for the site; the build, the manifest
+  and the API reference generator; the guide script and its check;
+  the LICENSE fixes; the opsis fork; the Apache change, prepared. The
+  build runs against `experiment` and is previewed locally; nothing is
+  deployed.
+- **At the engine release:** tag cl-llm, cl-temporal-extent,
+  vivace-cabinet, cl-mcp, cl-mcp-server and opsis at commits that work
+  with it; move the manifest to those tags; go live with stage one.
+- **After:** Try it goes live when its check passes on the tags.
 
 ### Later, not in this unit
 
