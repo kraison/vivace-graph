@@ -954,7 +954,11 @@ plus each version's retained data block."
             (handler-case (free heap data-ptr)
               (error (c) (log:error "reaper: free data ~A failed: ~A" data-ptr c))))
           (handler-case (free heap p)
-            (error (c) (log:error "reaper: free head ~A failed: ~A" p c)))
+            (error (c)
+              (log:error "reaper: free head ~A failed: ~A" p c)
+              ;; A head that cannot be freed is not this chain's, and
+              ;; what it holds is no predecessor (GH #524).
+              (return)))
           (setq p next))))))
 
 (defun reap-node-chain (live-node graph floor keep)

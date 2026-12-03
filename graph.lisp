@@ -1107,12 +1107,15 @@ policy.dat's ~S; the file wins."
         ;; RECOVER-TRANSACTIONS is about to replay were durable but never cleanly
         ;; applied.  Capture that BEFORE the replay marks/consumes them.
         (let ((crash-recovery-p (and (recovery-transaction-files graph) t)))
+          (recover-transactions graph)
           ;; The heap is collected where a leak can be: on a recovering
           ;; open, or when the caller asks.  GC-HEAP walks every node,
-          ;; so a clean open leaves it out (GH #510).
+          ;; so a clean open leaves it out (GH #510).  After the
+          ;; replay: before it the store is part-way through a
+          ;; transaction, and a deleted node's versions, freed here,
+          ;; are what the replay then chains to (GH #524).
           (when (if (eq gc-heap-p :recovery) crash-recovery-p gc-heap-p)
             (gc-heap graph))
-          (recover-transactions graph)
           ;; RE-SEED: the TM was constructed (GH #170, I4) BEFORE this
           ;; replay ran, so its TX-ID-COUNTER was seeded from the
           ;; PRE-recovery highest-transaction-id.  Each replayed write

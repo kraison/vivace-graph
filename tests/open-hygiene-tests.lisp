@@ -1259,3 +1259,114 @@ hold geometry."
            (is-true (%oh-may-hold-geometry-p :oh-bare-graph)
                     "a method on ~S" base)
         (remove-method #'node-geometry method)))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #524: the heap is collected after the replay, and the reaper
+;;; stops at a version head it cannot free.
+;;; ---------------------------------------------------------------------------
+
+#+sbcl
+(defmacro with-oh-timeout ((seconds) &body body)
+  "BODY, failing the test when it has not returned in SECONDS: the
+defect under test is an endless loop."
+  `(handler-case (sb-ext:with-timeout ,seconds ,@body)
+     (sb-ext:timeout ()
+       (fail "did not return within ~D s" ,seconds)
+       nil)))
+#-sbcl
+(defmacro with-oh-timeout ((seconds) &body body)
+  (declare (ignore seconds))
+  `(progn ,@body))
+
+(defun %oh-store-stopped-after-the-heap (path)
+  "A closed store at PATH: two things committed, then a transaction
+that relabels one and deletes the other, stopped after its writes
+reached the heap, its log file left for the next open."
+  (let ((g (make-graph :oh-graph path :buffer-pool-size 1000))
+        kept gone)
+    (unwind-protect
+         (let ((*graph* g))
+           (with-transaction ()
+             (setf kept (id (make-oh-thing :label "kept"))
+                   gone (id (make-oh-thing :label "gone"))))
+           (setf graph-db::*after-apply-tx-writes-hook*
+                 (lambda () (error "stopped after the heap apply")))
+           (handler-case
+               (with-transaction ()
+                 (let ((copy (copy (lookup-vertex kept))))
+                   (setf (slot-value copy 'label) "relabelled")
+                   (save copy))
+                 (mark-deleted (lookup-vertex gone)))
+             (error () nil)))
+      (setf graph-db::*after-apply-tx-writes-hook* nil)
+      (close-graph g :snapshot-p nil))))
+
+(test a-replayed-delete-recovers
+  "GH #524: a transaction that deletes a node is replayed over a heap
+its writes had already reached.  The open returns, by default and when
+told to collect, and the store holds what the transaction committed."
+  (dolist (args '(() (:gc-heap-p t)))
+    (with-temp-directory (dir)
+      (let ((path (namestring dir)))
+        (%oh-store-stopped-after-the-heap path)
+        (let ((g (with-oh-timeout (20)
+                   (apply #'open-graph :oh-graph path
+                          :buffer-pool-size 1000 args))))
+          (when g
+            (unwind-protect
+                 (is (equal '("relabelled") (%oh-labels g))
+                     "after an open with ~S" args)
+              (close-graph g :snapshot-p nil))))
+        (collect-garbage)))))
+
+(test a-recovering-open-collects-after-the-replay
+  "GH #524: the heap is collected over a store in which every logged
+transaction is whole, so after the replay, not before."
+  (let ((order '())
+        (gc (fdefinition 'graph-db::gc-heap))
+        (replay (fdefinition 'graph-db::recover-transactions)))
+    (with-temp-directory (dir)
+      (let ((path (namestring dir)))
+        (%oh-leaky-store path :crash t)
+        (unwind-protect
+             (progn
+               (setf (fdefinition 'graph-db::gc-heap)
+                     (lambda (graph)
+                       (push :collect order)
+                       (funcall gc graph))
+                     (fdefinition 'graph-db::recover-transactions)
+                     (lambda (graph)
+                       (push :replay order)
+                       (funcall replay graph)))
+               (close-graph (open-graph :oh-graph path
+                                        :buffer-pool-size 1000)
+                            :snapshot-p nil))
+          (setf (fdefinition 'graph-db::gc-heap) gc
+                (fdefinition 'graph-db::recover-transactions) replay))
+        (collect-garbage)))
+    (is (equal '(:replay :collect) (reverse order)))))
+
+(test the-reaper-stops-at-a-head-it-cannot-free
+  "GH #524: a version chain that runs into freed space, here a head
+that names itself as its predecessor.  The walk ends at the head it
+cannot free; it used to take that head as the next one, for ever."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir)
+                         :buffer-pool-size 1000)))
+      (unwind-protect
+           (let* ((*graph* g)
+                  (node (with-transaction ()
+                          (make-oh-thing :label "thing")))
+                  (address (graph-db::archive-node-version node g)))
+             ;; The archived copy owns no data block and precedes
+             ;; itself.  NODE is not read again.
+             (setf (graph-db::data-pointer node) 0
+                   (graph-db::prev-pointer node) address)
+             (graph-db::serialize-vertex-head (graph-db::heap g) node
+                                              address)
+             (is (eq :returned
+                     (with-oh-timeout (20)
+                       (graph-db::%free-version-chain address g)
+                       :returned))))
+        (close-graph g :snapshot-p nil)
+        (collect-garbage)))))
