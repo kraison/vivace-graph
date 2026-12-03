@@ -160,8 +160,8 @@ between releases; cutting a release renames it to the new version and dates it.
     commit would. This amends ruling R8 of the count index design.
   - *Where the scan stays:* a store with no journal (written by an
     older engine), a plan too large for the record (1 MiB), a graph
-    with a peer role, and a machine that has booted since the journal
-    was written. The journal's header holds the machine's boot
+    with a peer role, a store on the B+ tree backend, and a machine
+    that has booted since the journal was written. The journal's header holds the machine's boot
     identity (Linux's `boot_id`, macOS's boot session); it is trusted
     only within one boot, since a killed process leaves its writes in
     order and a dead operating system does not (#522). A scan that is

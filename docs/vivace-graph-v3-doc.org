@@ -614,8 +614,8 @@ Each used to cost a walk of every node after any replay (#521).
   commit would, because nothing of it reached the store.
 - /Where the counts are still rebuilt by scan./ A store with no
   journal, a plan too large for the journal's record, a graph with a
-  peer role, and a machine that has booted since the journal was
-  written. The journal's header holds the machine's boot identity
+  peer role, a store on the B+ tree backend, and a machine that has
+  booted since the journal was written. The journal's header holds the machine's boot identity
   and is believed only within one boot: a killed process leaves
   every byte it stored, in order, in the kernel's page cache, and an
   operating system that dies does not. A scan that is owed is
