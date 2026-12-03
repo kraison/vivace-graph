@@ -133,7 +133,7 @@ work of an apply has reached POINT."
 
 (defun %count-plan (writes graph)
   "The plan for WRITES: a list of (CIX KEY ALL CURRENT OLD), one for
-each key of GRAPH's built count maps the writes change on balance.
+each key of GRAPH's built count maps the writes touch.
 ALL and CURRENT are the pair KEY must hold afterwards (ALL of 0: no
 key), OLD the pair it holds now, or NIL.  The deltas are the ones
 APPLY-TX-WRITE-TO-COUNT-INDEXES makes, summed per key."
@@ -144,16 +144,15 @@ APPLY-TX-WRITE-TO-COUNT-INDEXES makes, summed per key."
     (maphash
      (lambda (k change)
        (destructuring-bind (cix d-all . d-current) change
-         (unless (and (zerop d-all) (zerop d-current))
-           (let* ((key (cdr k))
-                  (node (find-in-skip-list (count-index-skip-list cix)
-                                           key))
-                  (old (and node (%sn-value node)))
-                  (all (max 0 (+ (if old (car old) 0) d-all)))
-                  (current (and (count-index-current-p cix)
-                                (+ (if old (or (cdr old) 0) 0)
-                                   d-current))))
-             (push (list cix key all current old) plan)))))
+         (let* ((key (cdr k))
+                (node (find-in-skip-list (count-index-skip-list cix)
+                                         key))
+                (old (and node (%sn-value node)))
+                (all (max 0 (+ (if old (car old) 0) d-all)))
+                (current (and (count-index-current-p cix)
+                              (+ (if old (or (cdr old) 0) 0)
+                                 d-current))))
+           (push (list cix key all current old) plan))))
      *count-plan*)
     plan))
 
@@ -226,14 +225,26 @@ plan read: no key when ALL is 0 (R4)."
            (add-to-skip-list sl key (cons all current)))
           (t (update-in-skip-list sl key (cons all current) old)))))
 
+(defun %count-key-torn-p (sl node)
+  "True when NODE of the skip list SL is one a killed process left
+half-way through a splice: marked for removal and still linked, or
+linked and never marked whole.  An add or a remove of its key would
+wait on the dead writer for ever."
+  (or (%sn-marked-p sl node)
+      (not (%sn-fully-linked-p sl node))))
+
 ;; A test swaps it with (SETF FDEFINITION).
 (declaim (notinline %count-set-again))
 (defun %count-set-again (cix key all current)
   "Set KEY of CIX to (ALL . CURRENT) whatever it holds: a replay's
 step.  The pair there may be one the crash interrupted, so it is
-replaced, never updated in place."
-  (let ((sl (count-index-skip-list cix)))
-    (when (find-in-skip-list sl key)
+replaced, never updated in place.  Signals for a key the crash left
+half-spliced: the caller rebuilds by scan."
+  (let* ((sl (count-index-skip-list cix))
+         (node (find-in-skip-list sl key)))
+    (when node
+      (when (%count-key-torn-p sl node)
+        (error "count key ~S was left half-spliced" key))
       (remove-from-skip-list sl key))
     (when (plusp all)
       (add-to-skip-list sl key (cons all current)))))
@@ -326,6 +337,19 @@ any re-apply (R8)."
             ((= state +cj-plan+) :set-again)
             (t :stale)))))
 
+(defun %count-maps-replayable-p (graph)
+  "True when every count map of GRAPH is a skip list: the one backend
+whose half-finished splice %COUNT-SET-AGAIN can tell.  Any other is
+rebuilt by scan after a replay, as before the journal."
+  (let ((ok t))
+    (when (count-indexes graph)
+      (maphash (lambda (k cix)
+                 (declare (ignore k))
+                 (unless (skip-list-p (count-index-skip-list cix))
+                   (setf ok nil)))
+               (count-indexes graph)))
+    ok))
+
 (defun prepare-count-recovery (graph replay-p)
   "Before an open's replay: reopen GRAPH's count roots (C5), open its
 journal and decide whether the replay may trust it (C4, C7).  REPLAY-P
@@ -338,7 +362,8 @@ first (C8)."
          (trusted (and restored journal (not owed)
                        (%count-journal-graph-p graph)
                        (%cj-usable-p journal)
-                       (%cj-same-boot-p journal)))
+                       (%cj-same-boot-p journal)
+                       (%count-maps-replayable-p graph)))
          (scan (or (not restored) owed
                    (and replay-p (not trusted)))))
     (setf (count-journal-trusted-p graph) (and replay-p trusted t))
