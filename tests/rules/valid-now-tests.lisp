@@ -129,8 +129,10 @@ when its run starts and :lost when its known end passes, by a timer."
                            :body *valid-now-watch-body*
                            :action (note-firing "valid-now-watch"))
       (graph-db.rules:enable-forward-rules g)
+      ;; Three seconds of validity, not one: on a loaded ECL image the
+      ;; end passed before the first read below (#533, as #494).
       (let* ((from (local-time:timestamp- (local-time:now) 1 :sec))
-             (to (local-time:timestamp+ (local-time:now) 1 :sec)))
+             (to (local-time:timestamp+ (local-time:now) 3 :sec)))
         (union-deploy g "web" "h1" from to)
         (is (equal '(:added) (mapcar #'second (fired))))
         (is (eql 1 (getf (graph-db.rules:forward-rules-status g)
@@ -138,7 +140,7 @@ when its run starts and :lost when its known end passes, by a timer."
         (is-true (wait-until
                   (lambda ()
                     (member :lost (mapcar #'second (fired))))
-                  3))
+                  6))
         (let ((premise
                 (first (claims-touching g 'rtt-claim :app "web"
                                         :role :subject
