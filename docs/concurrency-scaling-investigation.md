@@ -12,7 +12,7 @@ ECL ≥ 26.5.5 at high `*stress-thread-count*` (16/32/64). SBCL is unaffected.
 
 ## Update 2026-06-04 — validated on real hardware; fix #1 landed
 
-The convoy is **confirmed on the target hardware** (odm, 32-core, CCL 1.13 /
+The convoy is **confirmed on the target hardware** (`linux-xen-1`, 32-core, CCL 1.13 /
 ECL 26.5.5); the original 4-core + SBCL-microbench analysis was correct.
 
 Real-HW baseline @64 threads, `concurrent-stress`, instantaneous CPU sampled on
@@ -269,7 +269,7 @@ green and users have a clear expectation.
     a benchmark gate** (and wouldn't help ECL, which has no atomics). Option (b)
     — native rwlocks — is moot for the custom-lock impls (SBCL/ECL lack a drop-in
     recursive+downgradeable rwlock; CCL already native).
-  - **Validation (odm 32-core):** SBCL (2.1.11) + ECL (26.5.5) concurrency +
+  - **Validation (`linux-xen-1` 32-core):** SBCL (2.1.11) + ECL (26.5.5) concurrency +
     acid + concurrent-stress all green; rw-lock-suite 20/20. CCL is a no-op for
     this change (rw-lock.lisp excluded from its build) and keeps a **separate,
     pre-existing intermittent** concurrent-stress flake (varying test each run) —

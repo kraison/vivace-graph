@@ -428,7 +428,7 @@ git commit -m "prolog: first-argument indexing of asserted clauses (#121)"
   `ci`-free facts (`pbp-fact10k`), then `(scale 20000)` bound lookups,
   as `bench-clause-assert` does; reset the functor first the same way.
 - [ ] **Step 2:** `tests/perf/run-bench.sh run-prolog-bench` green at
-  small scale; then three runs at `:normal` on odm with nothing else
+  small scale; then three runs at `:normal` on `linux-xen-1` with nothing else
   running (the `~/.cache/vg-runs/prolog-before.sh` recipe), the third
   run's `clause-assert`, `clause-bound-first-arg` and
   `clause-assert-10k` rows on #121 beside the before rows, and the

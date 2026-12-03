@@ -267,8 +267,8 @@ address with the flag, inspect the sentinel):
 
 | host | kernel | result |
 | --- | --- | --- |
-| hypnos | 5.15.0-179 | **honoured** — rejected with `EEXIST`, sentinel intact |
-| odm | 4.15.0-213 | **ignored → advisory hint placement**: mapping landed at a *different* address, sentinel **intact** |
+| `linux-server-1` | 5.15.0-179 | **honoured** — rejected with `EEXIST`, sentinel intact |
+| `linux-xen-1` | 4.15.0-213 | **ignored → advisory hint placement**: mapping landed at a *different* address, sentinel **intact** |
 
 An unknown mmap flag is ignored, which leaves the address argument as a *hint* — it does **not**
 imply `MAP_FIXED`. Nothing is clobbered. So:
@@ -278,7 +278,7 @@ imply `MAP_FIXED`. Nothing is clobbered. So:
   fall back. No kernel-version gate is required.
 - Never pass plain `MAP_FIXED` as a fallback. *That* would clobber — but nothing requires it.
 - On a kernel without the flag Part 3 is merely **useless** (the claim usually lands elsewhere and
-  is unwound), not dangerous. That is why odm cannot exercise it, and why the flag is still worth
+  is unwound), not dangerous. That is why `linux-xen-1` cannot exercise it, and why the flag is still worth
   passing where available: it turns a wasted map-then-unmap into a clean rejection.
 - macOS has no `MAP_FIXED_NOREPLACE`; the address check alone still makes the attempt safe there,
   just less efficient.
@@ -405,7 +405,7 @@ on the dev hub.
 
 ## 6. Deployment note
 
-vivace-graph's live consumers are mine-action's two hosts: a macOS dev hub and odm (Linux, 192 GB).
+vivace-graph's live consumers are mine-action's two hosts: a macOS dev hub and `linux-xen-1` (Linux, 192 GB).
 Both are 64-bit, which is what makes Part 2's generous reservation floor uncontroversial and Part
 3's Linux-first scope acceptable.
 

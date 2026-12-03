@@ -1112,9 +1112,9 @@ Expected: no over-80 line among the lines this branch added.
 
 ---
 
-### Task 7: Measurement on ma-dev (after the engine PR merges; needs host access)
+### Task 7: Measurement on a downstream application's dev instance (after the engine PR merges; needs host access)
 
-**Gate:** the engine PR merged to `experiment`; ma-dev's engine checkout at that merge; a mine-action session on odm with the knowledge store and the spine open read-write. This task is a runbook, executed by Kevin or an agent with host access, and its output is a comment on #333.
+**Gate:** the engine PR merged to `experiment`; the dev instance's engine checkout at that merge; a mine-action session on `linux-xen-1` with the knowledge store and the spine open read-write. This task is a runbook, executed by Kevin or an agent with host access, and its output is a comment on #333.
 
 - [ ] **Step 1: Two closure rules** in the private tenant (mine-action), written as stored rules on the respective stores. Domain-neutral shape, filled with the tenant's family and relation names:
   - Knowledge store: family the tenant's document-claim family; base relation the supersession relation; head relation `"supersedes-transitively"` — the two-rule closure of Task 4's `write-closure`, endpoints the tenant's document namespace.

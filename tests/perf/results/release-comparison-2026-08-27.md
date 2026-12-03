@@ -1,6 +1,6 @@
 # Release-baseline comparison: v2.1.1 / v3.0.0 / experiment (GH #263)
 
-Date 2026-08-27. Host `odm`, SBCL 2.6.6, fresh image per run, three
+Date 2026-08-27. Host `linux-xen-1`, SBCL 2.6.6, fresh image per run, three
 `:normal` runs per tree, **round-robin interleaved** (v2.1.1 → v3.0.0 →
 experiment, ×3) so host-state drift spreads fairly. Each tree ran **its
 own** `tests/perf/` suite (the intersection method — see #263): trees

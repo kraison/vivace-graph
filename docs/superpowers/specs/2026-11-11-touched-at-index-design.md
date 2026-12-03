@@ -181,7 +181,7 @@ until recompiled, as for `claim-after/9`.
 
 `bench-change-feed-cursor` (unit 1b) as it stands: N claims, a cursor
 past 95 % of them, the claim-first text through `run-guarded-prolog`
-with `:limit 1000`. Before rows at bc44486 on odm, third of three runs,
+with `:limit 1000`. Before rows at bc44486 on `linux-xen-1`, third of three runs,
 on #392 before the code changes; after rows at the unit's head, same
 host, both tables on the issue, reports under `tests/perf/results/`.
 

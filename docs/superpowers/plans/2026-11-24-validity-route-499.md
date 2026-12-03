@@ -118,7 +118,7 @@ base commit before any engine change.
   figures and exit 0. Also run `tests/check-build-warnings.sh`.
 - [ ] **Step 6: Commit** the three files: `perf: the validity-route
   before case's benches (#499)`.
-- [ ] **Step 7 (session, on odm): record the before case.**
+- [ ] **Step 7 (session, on `linux-xen-1`): record the before case.**
   - Run both benches at normal scale on this commit.
   - Paste the figures into "Before case" at the end of this plan, and
     into a comment on #499 naming the host and commit.
@@ -486,9 +486,9 @@ carries the five low findings from Task 4's review.
 - [ ] **Step 6: Commit**: `rules: the validity route under a snapshot
   no commit has passed (#499)`.
 
-### Task 5 (session, on odm): the after case and the store measurement
+### Task 5 (session, on `linux-xen-1`): the after case and the store measurement
 
-Spec §6. Run in the session: it needs the store copy and cl-llm on odm.
+Spec §6. Run in the session: it needs the store copy and cl-llm on `linux-xen-1`.
 
 - [ ] **Step 1:** Rerun Task 1's benches at normal scale on the branch
   head. Put the figures beside the before case below. Acceptance:
@@ -514,7 +514,7 @@ Spec §6. Run in the session: it needs the store copy and cl-llm on odm.
 
 ## Before case
 
-Recorded 2026-11-24 on odm (SBCL 2.6.6, perf generation 5), at commit
+Recorded 2026-11-24 on `linux-xen-1` (SBCL 2.6.6, perf generation 5), at commit
 3b0b1f4, the base engine with the benches, at normal scale. Another
 worker's SBCL build was running at the same time, so the seconds are
 noisy; the inference budgets are exact.
@@ -534,7 +534,7 @@ second.
 
 ## After case
 
-Recorded 2026-11-24 on odm (SBCL 2.6.6, perf generation 5), at normal
+Recorded 2026-11-24 on `linux-xen-1` (SBCL 2.6.6, perf generation 5), at normal
 scale, on e1b06b2 (code identical to f99ee39, the run's tag). The page
 runs through `run-guarded-prolog`, so it reads under `:snapshot t`.
 

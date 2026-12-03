@@ -378,7 +378,7 @@ Both repositories, in this unit.
 real `:registration` facets in place of `:none`, and `spine-register.lisp`
 is reduced to what the substrate does not do.
 
-**Verified against deployed data, on a copy.** ma-dev is this host, and
+**Verified against deployed data, on a copy.** The downstream application's dev instance is this host, and
 `/data0/mine-action-dev/graphs/spine` holds real registration claims
 (384 MB; 873 GB free). The live server holds that graph open — a second
 process opening it is refused with `.dirty exists`, and running recovery

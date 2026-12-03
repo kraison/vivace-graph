@@ -158,7 +158,7 @@ first. Each has its test in the task named.
   call again. `seq-step-N`: with forward mode on, one commit that
   closes one open deployment at a past instant, and its step. Each
   the median of five, on a fresh store per figure.
-- [ ] **Step 2: record the before rows** on odm at this branch's
+- [ ] **Step 2: record the before rows** on `linux-xen-1` at this branch's
   base commit, in `docs/perf-baselines.md` in the form the #509
   entry there uses, saying the unit's code is not yet in.
 - [ ] **Step 3 (session): the measured store's before rows**, on a
@@ -552,7 +552,7 @@ first. Each has its test in the task named.
   path, the spec's §10, and a dated pointer in
   `docs/superpowers/specs/2026-11-04-forward-rules-design.md` §5.2
 
-- [ ] **Step 1: the after rows** of Task 1's two benches on odm, in
+- [ ] **Step 1: the after rows** of Task 1's two benches on `linux-xen-1`, in
   the same entry, beside the before rows.
 - [ ] **Step 2 (session): the measured store's after rows**, on a
   fresh copy, the same steps as Task 1's plus the join's plain

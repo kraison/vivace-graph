@@ -23,7 +23,7 @@ that refuses and one that answers.
 | # | Ruling | Why |
 |---|--------|-----|
 | R1 | Phase 3 splits: unit 1 is fixpoint iteration in `graph-db/rules`; unit 2 (tabling for `select`, magic sets) waits for a `select`-side workload. | `run-rule` already evaluates a body to all solutions and materialises claims; recursion is iteration over that, and the only real workload is rule-shaped. |
-| R2 | Measured on two real corpora on ma-dev: a supersession-chain closure over the knowledge store (thousands of claims, cyclic-capable through curation error) and a containment closure over the spine (~300k claims, a tree). | The issue's precondition: size against real volume, not estimates. The first proves termination on cycles; the second proves cost. |
+| R2 | Measured on two real corpora on a downstream application's dev instance: a supersession-chain closure over the knowledge store (thousands of claims, cyclic-capable through curation error) and a containment closure over the spine (~300k claims, a tree). | The issue's precondition: size against real volume, not estimates. The first proves termination on cycles; the second proves cost. |
 | R3 | Semi-naive iteration: later rounds evaluate only body variants bound to the previous round's new claims. Naive re-evaluation is the test reference; magic sets are unit 2's. | Rounds × full evaluation is what a 300k-claim corpus would condemn; the delta is a small internal generator. |
 | R4 | Stratified negation is a compile-time refusal; `:any` reads stay refused. | An unstratified fixpoint is undefined; an unbound relation puts every rule in one stratum. |
 | R5 | The sweep moves from per-run to per-fixpoint. | A per-round sweep would delete claims derived earlier in the same run. |
@@ -207,7 +207,7 @@ a-later-premise trap is per round now, and documented as such.
 
 ## 6. Measurement (acceptance)
 
-On ma-dev (odm), engine at this unit's merge, third of three runs
+On a downstream application's dev instance (`linux-xen-1`), engine at this unit's merge, third of three runs
 recorded: (a) a closure over the knowledge store's document-supersession
 family — rounds, claims derived, elapsed, and whether a cycle was
 present; (b) a containment closure over the spine's ~300k claims —

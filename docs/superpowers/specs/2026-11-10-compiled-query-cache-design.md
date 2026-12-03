@@ -46,7 +46,7 @@ pb-thing thing-id "t-3")` and `... "t-4"` are one entry.
   `run-guarded-goals` (the GUI, the blackboard), the JSON pattern DSL,
   and `graph-db/rules`' `%solutions` (every round of `run-rule` and the
   forward step).
-- Measured on odm, third run: `guarded-shape-repeat` (the unit 1b case,
+- Measured on `linux-xen-1`, third run: `guarded-shape-repeat` (the unit 1b case,
   1,208/s before), `two-hop-related` (spacetime-bench, the consumer's
   read), and a new rules re-run case, before and after.
 
@@ -335,12 +335,12 @@ prefixed `cq-`:
 
 ## Measurement
 
-Before, on odm at the pre-unit commit (task 1): `guarded-shape-repeat`
+Before, on `linux-xen-1` at the pre-unit commit (task 1): `guarded-shape-repeat`
 re-run (1,475/s at unit 3's run), `two-hop-related` from
 `bench-claim-linking` (its spacetime-bench baseline), and a new
 `rules-rerun` case in rules-bench.lisp: one rule over the forward-step
 fixture's claims run `(scale 20)` times through `run-rule`, ops per
-second. After: the same three, third run on odm, both tables on #376,
+second. After: the same three, third run on `linux-xen-1`, both tables on #376,
 `docs/perf-baselines.md` entry. Expected: the shape-repeat and two-hop
 rows move toward the compiled solving rate (#373's note: the Lisp edge
 path at about 8,000/s minus guard overhead); the rules re-run row shows
@@ -360,7 +360,7 @@ the rounds' repeated shapes compiled once.
   `cq-two-threads-one-shape`).
 - The three consumers covered (`run-guarded-prolog`, the DSL through
   `run-query-goals`, the rules' `%solutions`).
-- Before/after on odm, third run; full SBCL suite green on the
+- Before/after on `linux-xen-1`, third run; full SBCL suite green on the
   post-merge run.
 
 ## Left to the builder

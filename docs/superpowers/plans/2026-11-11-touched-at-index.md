@@ -398,7 +398,7 @@ Add `(claim-touched-after ?c ?t after family)` to the functor block and a table 
 
 - [ ] **Step 3: The after rows**
 
-On odm, main checkout at the branch's head (or the worktree with `CL_SOURCE_REGISTRY` pinned), three runs:
+On `linux-xen-1`, main checkout at the branch's head (or the worktree with `CL_SOURCE_REGISTRY` pinned), three runs:
 
 ```bash
 for i in 1 2 3; do sbcl --dynamic-space-size 16384 --non-interactive \

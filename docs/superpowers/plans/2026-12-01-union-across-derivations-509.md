@@ -284,7 +284,7 @@ first. Each has its test in the task named.
 - [ ] **Step 1: the bench.** `bench-union-forward-step`: a store
   with the rule "up" and one app whose tuple has N deployments
   (N = 1, 10, 100) that all overlap; time one forward step that adds
-  a deployment, median of five. Record on odm: the same three steps
+  a deployment, median of five. Record on `linux-xen-1`: the same three steps
   for a rule that is not merging (head family `rt-claim`) as the
   "before" row, and the merging rule as the "after" row, in
   `docs/perf-baselines.md` in the form the file already uses (review

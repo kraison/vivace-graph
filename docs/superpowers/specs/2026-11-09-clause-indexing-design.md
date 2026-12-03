@@ -280,7 +280,7 @@ unchanged and green:
 
 ## Measurement
 
-Before, from unit 1b on odm (SBCL 2.6.6, bench commit 55240fd,
+Before, from unit 1b on `linux-xen-1` (SBCL 2.6.6, bench commit 55240fd,
 `tests/perf/results/prolog-before-linux-xen-1-55240fd.report`):
 `clause-assert` 16/s, `clause-bound-first-arg` 49,998/s over 500
 clauses. After: the same bench, third run, on #121; plus one run of a

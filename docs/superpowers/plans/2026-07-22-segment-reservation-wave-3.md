@@ -18,8 +18,8 @@ Part 3. **That was asserted, never tested, and it is wrong.** A C probe on two k
 
 | host | kernel | result |
 | --- | --- | --- |
-| hypnos | 5.15.0-179 | **honoured** — rejected `EEXIST`, sentinel intact |
-| odm | 4.15.0-213 | **ignored → advisory hint**: landed at a *different* address, sentinel **intact** |
+| `linux-server-1` | 5.15.0-179 | **honoured** — rejected `EEXIST`, sentinel intact |
+| `linux-xen-1` | 4.15.0-213 | **ignored → advisory hint**: landed at a *different* address, sentinel **intact** |
 
 An unknown mmap flag is ignored, which leaves the address argument a *hint*; it does not imply
 `MAP_FIXED`. So:
@@ -34,7 +34,7 @@ An unknown mmap flag is ignored, which leaves the address argument a *hint*; it 
 
 - **This is the engine.** Branch `experiment`; no branches, no push, no merge.
 - **Spaces, never tabs.** Ignore ECL — no live consumer.
-- **Search boundary:** `/Users/kraison/work/vivace-graph-v3` (plus the hypnos sandbox path when testing there).
+- **Search boundary:** `/Users/kraison/work/vivace-graph-v3` (plus the `linux-server-1` sandbox path when testing there).
 - `git add` only files you change. Unrelated untracked paths exist (`.local/`, `tools/`, `docs/android-*.md`, `docs/ecl-change-class-leak-report.md`). Never `git add -A`.
 - Add a `CHANGELOG.md` `[Unreleased]` entry.
 
@@ -125,15 +125,15 @@ Baselines are identical everywhere: main **2636 / 0**, concurrency **1664 / 0**.
     --eval '(funcall (read-from-string "graph-db/test::run-tests"))' 2>&1 | tail -6
   ```
   and the same with `:graph-db/concurrency-test` / `graph-db/concurrency-test::run-concurrency-tests`.
-- **hypnos** (Linux 5.15, SBCL 2.6.5) — the flag **is** honoured; this is where the adjacent path
+- **`linux-server-1`** (Linux 5.15, SBCL 2.6.5) — the flag **is** honoured; this is where the adjacent path
   actually succeeds. Sandbox: `~/part3-test/vivace-graph-v3`, branch `part3`, runner
-  `~/part3-test/run-suite.sh [main|concurrency]`. `ssh -p 2222 raison@hypnos.chatsubo.net`.
+  `~/part3-test/run-suite.sh [main|concurrency]`. Reachable by `ssh` on port 2222.
   Move commits with `git bundle` (`git bundle create /tmp/vg-p3.bundle <base>..experiment`,
   `scp -P 2222`, then `git fetch /tmp/vg-p3.bundle experiment:<branch>` in the sandbox).
   **Do not touch `~/work/vivace-graph-v3` or `~/quicklisp/local-projects/` there.**
-- **odm** (Linux 4.15, SBCL 2.1.11) — the flag is **ignored**, so this is where the fallback path
+- **`linux-xen-1`** (Linux 4.15, SBCL 2.1.11) — the flag is **ignored**, so this is where the fallback path
   is exercised for real. Sandbox `~/part3-test`-equivalent is `~/part4-test`; runner
-  `~/part4-test/run-suite.sh`. ⚠ **A production `ma-server` is live on odm.** Never push, never
+  `~/part4-test/run-suite.sh`. ⚠ **A production `ma-server` is live on `linux-xen-1`.** Never push, never
   touch `~/work/vivace-graph-v3`, `~/quicklisp/local-projects/`, or `/var/tmp/mine-action`, never
   run `systemctl`, never kill a process.
 

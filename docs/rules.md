@@ -1977,7 +1977,7 @@ natively the second time the image runs it (manual, "The compiled query
 cache"), on the thread making that run: for a forward rule, inside a
 drain. The inference budgets do not reach a compile. Its cost is linear
 in the body's goals: about 0.4 s for six goals or for eight, 41 MB and
-49 MB consed (odm, `bench-rule-first-compile`). Until #505 it doubled
+49 MB consed (`linux-xen-1`, `bench-rule-first-compile`). Until #505 it doubled
 with each goal, and a body of eight exhausted a 4 GB heap. Until #507
 each `(if test then else)` doubled it too, compiling the goals after it
 into both arms; they now compile once, and eight such goals in a row

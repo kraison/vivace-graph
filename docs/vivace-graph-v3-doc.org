@@ -1269,7 +1269,7 @@ tables above): two left-recursive clauses over ~outgoing-edges/4~,
 one table per start, which is the shape to copy for a closure of your
 own.
 
-Measured on odm (SBCL 2.6.6, third of three runs,
+Measured on ~linux-xen-1~ (SBCL 2.6.6, third of three runs,
 ~tests/perf/results/prolog-after-u4-linux-xen-1-d5eaa6e.report~): the 200-node
 ring went from control stack exhausted in 0.09 s with no solution to
 200 solutions in 0.44 s; down a 200-node chain, where the untabled
@@ -1412,7 +1412,7 @@ A size of zero turns the cache off. A workload that asserts with ~<-~
 between its queries keeps every shape cold, since each assert is a new
 generation and no shape reaches its second hit; assert first, then
 query.
-On the unit 6 bench (odm, GH #376) the repeated guarded shape, the
+On the unit 6 bench (~linux-xen-1~, GH #376) the repeated guarded shape, the
 consumer's two-hop read and a rule run twenty times are measured
 before and after; the rows are in ~docs/perf-baselines.md~.
 
@@ -4110,7 +4110,7 @@ different predicates: ~reachable/2~ is a yes/no Dijkstra check between
 two bound vertices over every edge type; ~reachable/3~ enumerates the
 closure from a bound start over one edge type through a per-query
 table, composes with other goals, and is admitted in guarded text.
-On the unit 5 bench (GH #123, odm) ~shortest-path/4~ answers 100
+On the unit 5 bench (GH #123, ~linux-xen-1~) ~shortest-path/4~ answers 100
 pairs at 961/s where a hand-written Lisp breadth-first search ran at
 224 to 1,064/s.
 

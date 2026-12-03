@@ -126,7 +126,7 @@ GH #255.)
 - **`scan-in-tx` against `scan-committed`** (`bench-tx-scan`, GH #408).
   The same 200 adjacency scans, first inside the transaction that wrote
   1,000 edges, then after it commits. The gap is the own-write overlay:
-  O(pending writes) per scan in this unit. First measurement, odm, SBCL
+  O(pending writes) per scan in this unit. First measurement, `linux-xen-1`, SBCL
   2.6.6, generation 5, 2026-10-29: 1,695 ops/s in the transaction
   against 5,263 committed (3.1×). If that ratio grows with the write set
   in a real workload, the fix is maintained per-transaction buckets
@@ -135,7 +135,7 @@ GH #255.)
 
 - **The Prolog Engine 5.0 "before"** (`run-prolog-bench`, GH #45).
   `results/prolog-before-linux-xen-1-55240fd.report` is the third of three
-  normal-scale runs on odm, SBCL 2.6.6, generation 5, 2026-11-09, taken
+  normal-scale runs on `linux-xen-1`, SBCL 2.6.6, generation 5, 2026-11-09, taken
   before any unit's code changed: 500 clause asserts at 16/s and 5,000
   bound-first-argument lookups at 50,000/s (#121); 500 repeated guarded
   shapes at 1,208/s (#376); a change-feed cursor over 20,000 claims in
@@ -279,7 +279,7 @@ GH #255.)
   which reads the touched-at index from the cursor; the `claim/7` goal
   filters each row by its bound-claim route.
 - **#505, a goal's continuation written once**:
-  `bench-rule-first-compile` (`tests/perf/run-bench.sh`), odm, SBCL
+  `bench-rule-first-compile` (`tests/perf/run-bench.sh`), `linux-xen-1`, SBCL
   2.6.6, 2026-12-01, third of three runs each side: the drain that
   first compiles a forward rule took 0.5 s and 36 MB for 2 goals, 2.4 s
   and 259 MB for 4 and 10.8 s and 1,575 MB for 6 before (cd33177), and
@@ -294,7 +294,7 @@ GH #255.)
   (5,000, 5,747), `traced-k-hop-3-select` 1,163/s (1,124, 1,235) and
   1,042/s (893, 1,163).
 - **#507, the goals after an if with an else arm compiled once**:
-  `bench-if-else-tail` (`tests/perf/run-bench.sh`), odm, SBCL 2.6.6,
+  `bench-if-else-tail` (`tests/perf/run-bench.sh`), `linux-xen-1`, SBCL 2.6.6,
   normal scale, 2026-12-01, third of three runs each side, the after
   from a fresh worktree. The native compile of a select with N such
   goals in a row: 4 arms 0.54 s and 60 MB, 6 arms 2.6 s and 379 MB,
@@ -310,7 +310,7 @@ GH #255.)
   `guarded-goals-repeat-compiled` 5,000/s (5,000, 5,747) and 6,173/s
   (4,808, 5,102).
 - **#509, the tuple reconcile**:
-  `bench-union-forward-step` (`tests/perf/run-bench.sh`), odm, SBCL
+  `bench-union-forward-step` (`tests/perf/run-bench.sh`), `linux-xen-1`, SBCL
   2.6.6, 2026-12-01, third of three runs. A forward step for a rule
   whose head drops the object, so one base tuple owns N derivations,
   into a temporal family that merges them into a run or a non-temporal
@@ -325,7 +325,7 @@ GH #255.)
   measurable at 1 and 10.
 - **#509, unit 3, against closed history, the before**:
   `bench-sequenced-full-pass` and `bench-sequenced-forward-step`
-  (`tests/perf/run-bench.sh`), odm, SBCL 2.6.6, 2026-12-01, at
+  (`tests/perf/run-bench.sh`), `linux-xen-1`, SBCL 2.6.6, 2026-12-01, at
   564a72b with unit 3's passes not in yet: a full pass evaluates the
   body as written, so it reads and derives every ended deployment.
   The store holds 100 apps with one open deployment each from
@@ -350,7 +350,7 @@ GH #255.)
   0.28 s at N = 10,000); a step is unchanged.
 - **#509, unit 4, a rule with `not` over a claim, the before**:
   `bench-blocked-full-pass` and `bench-blocked-forward-step`
-  (`tests/perf/run-bench.sh`), odm, SBCL 2.6.6, 2026-12-02, at
+  (`tests/perf/run-bench.sh`), `linux-xen-1`, SBCL 2.6.6, 2026-12-02, at
   3f1d95d with unit 4's code not in yet: the rule is unit 3's with
   `(not (claim ?m pu-claim "app" ?a "paused" nil nil))` added, which
   keeps it out of the sequenced set, so a full pass evaluates the

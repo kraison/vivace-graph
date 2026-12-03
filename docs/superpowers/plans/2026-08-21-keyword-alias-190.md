@@ -38,7 +38,7 @@ suffix/bare-name match, error on ambiguity — chosen for the peer wire).
   implementation (listed per test below); actually run the ablation for the
   ambiguity guard.
 - ECL is demoted: verify on SBCL only, say so explicitly.
-- Host safety: a live `ma-dev-server` runs on this host. **Never
+- Host safety: the downstream application's dev server is live on this host. **Never
   `pkill`/`pgrep -f` on `sbcl` or a bare path** — kill only the specific PID
   you started. Never two SBCL builds at once (shared FASL cache). Never open a
   graph under `/data0`.

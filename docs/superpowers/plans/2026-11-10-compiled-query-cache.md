@@ -6,7 +6,7 @@
 compiled from its second execution, with literals lifted so one entry
 serves every key, rows identical to the interpreted path, a bounded
 thread-safe cache invalidated when a user functor's content changes,
-and before/after rows on odm.
+and before/after rows on `linux-xen-1`.
 
 **Architecture:** `%canonical-query` renames variables and lifts
 literals into a vector bound by an internal `%bind-literals` compiler
@@ -86,7 +86,7 @@ header for the call; `tests/perf/run-bench.sh` is Prolog-only, so a
 one-line `sbcl --eval` as unit 5's task 1 did)
 Expected: a `rules-rerun` row.
 
-- [ ] **Step 2: Third run on odm at normal scale, post the before**
+- [ ] **Step 2: Third run on `linux-xen-1` at normal scale, post the before**
 
 Three runs of `bench-guarded-shape-repeat` (`run-prolog-bench :only`),
 `bench-claim-linking` (spacetime-bench, for `two-hop-related`) and
@@ -257,7 +257,7 @@ stats show two compiles instead of one, as a mutation.
 
 - [ ] **Step 2: Docs**
 
-- [ ] **Step 3: Third run on odm, record, post**
+- [ ] **Step 3: Third run on `linux-xen-1`, record, post**
 
 The three cases, tag `after-u6`, third reports kept; the before/after
 table on #376; the baselines entry.

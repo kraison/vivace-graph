@@ -38,7 +38,7 @@ what this unit builds:
   gets one row per path.
 
 Measured on the unit 1b bench's cases plus the ones this unit adds,
-before and after, on odm, third run; and the spine row deferred from
+before and after, on `linux-xen-1`, third run; and the spine row deferred from
 unit 4, run where the application's schema is.
 
 ## Goals
@@ -412,7 +412,7 @@ two existing copies stay).
 
 ## Measurement
 
-Before, recorded on odm before the code (task 1): the existing
+Before, recorded on `linux-xen-1` before the code (task 1): the existing
 `k-hop-3-select` (0.049 s, 2,041/s) and `shortest-path-lisp-bfs`
 (658/s) rows from the unit 1b report, re-run at the pre-unit commit,
 plus two new cases in `bench-graph-predicates`: `reachable-closure-
@@ -422,12 +422,12 @@ ring from 100 starts: the closure a reader writes today) and
 the two-hop neighbourhood of 100 starts). After: `k-hop-3-predicate`,
 `shortest-path-predicate` (`shortest-path/4` over the same pairs, with
 `graph-db/algorithms` loaded), `reachable-predicate`, `aggregate-count-
-predicate`; third run on odm, both tables on #123, `docs/perf-
+predicate`; third run on `linux-xen-1`, both tables on #123, `docs/perf-
 baselines.md` entry.
 
 The spine row deferred from unit 4: `reachable/3` over the spine's
-edge type on a copy of ma-dev's store, run in the application's own
-image on odm (where its schema is loaded), three runs, the third on
+edge type on a copy of the dev instance's store, run in the application's own
+image on `linux-xen-1` (where its schema is loaded), three runs, the third on
 #123 in domain-neutral terms (edge type name and counts, no domain
 content). If the application image cannot run it inside the unit's
 budget, the row is deferred again with the reason, and the unit does
@@ -441,7 +441,7 @@ not wait on it.
 - `reachable/3` terminating on a cycle and `k-hop/4` distinct at
   level K: the `gp-` tests.
 - `shortest-path/4` measured beside the BFS row; nothing rebuilt.
-- Before/after on odm, third run, both tables on #123; full SBCL suite
+- Before/after on `linux-xen-1`, third run, both tables on #123; full SBCL suite
   green on the post-merge run.
 
 ## Left to the builder

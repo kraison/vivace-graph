@@ -103,7 +103,7 @@ and semi-naive (#333), and tabling supplies the binding-passing that
 magic sets emulate for the top-down `select` side, so the remaining
 case is a bound query over a stored rule set at volume, which has no
 workload yet. #122's own warning stands: tabling is sized against a
-synthetic cyclic graph in the suite and against the spine on ma-dev
+synthetic cyclic graph in the suite and against the spine on the dev instance
 for the third-run measurement. Inline, with its own design spec.
 
 ### Unit 5: aggregation and graph predicates (#123, bullets 2 and 3)
@@ -183,7 +183,7 @@ this scope: **the bench comes before the code.**
   - `reachable` and `shortest_path` over a generated graph (Unit 5,
     #123), which before the unit is the hand-written `select` closure
     the predicate replaces.
-- The bench's third-run numbers on odm at the pre-unit commit go on
+- The bench's third-run numbers on `linux-xen-1` at the pre-unit commit go on
   the unit's issue before its code changes; the unit's plan ends with
   the same bench, same host, third run, and both tables on the issue.
   The release notes for 5.0 quote the pairs.

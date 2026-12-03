@@ -1,5 +1,5 @@
 ;;;; graph-db perf report
-;;;; tag=experiment-sbcl-odm impl=SBCL 2.1.11.debian scale=NORMAL
+;;;; tag=experiment-sbcl-linux-xen-1 impl=SBCL 2.1.11.debian scale=NORMAL
 
 ;; insert-vertices                        OPS 20000  SECONDS 8.0  OPS/S 2500  
 ;; lookup-by-id                           OPS 20000  SECONDS 0.672  OPS/S 29760  
@@ -20,7 +20,7 @@
 ;; restore-replay                         SECONDS 6.472  
 ;; reopen                                 SECONDS 1.32  
 
-(:PERF-REPORT :TAG "experiment-sbcl-odm" :IMPL "SBCL 2.1.11.debian" :SCALE
+(:PERF-REPORT :TAG "experiment-sbcl-linux-xen-1" :IMPL "SBCL 2.1.11.debian" :SCALE
  :NORMAL :ENTRIES
  (("insert-vertices" :OPS 20000 :SECONDS 8.0 :OPS/S 2500)
   ("lookup-by-id" :OPS 20000 :SECONDS 0.672 :OPS/S 29760)

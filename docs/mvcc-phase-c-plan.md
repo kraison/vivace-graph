@@ -6,7 +6,7 @@ DESIGN DRAFT for review. Builds on the completed MVCC work (P1–P5 + P4 "Option
 lookup/typed-scan snapshot isolation, all on `experiment`). Supersedes the
 "Option C (versioned indexes)" line item that P4 deferred. Do the work on a new
 branch `mvcc-phase-c` off `experiment`; full SBCL suite per phase, then the
-cross-impl matrix (SBCL/CCL/ECL on odm) + the two-process replication harness,
+cross-impl matrix (SBCL/CCL/ECL on `linux-xen-1`) + the two-process replication harness,
 exactly as MVCC P1–P5 were validated.
 
 2026-09-07: C-3 shipped ahead of C-0–C-2 on the existing chains and
@@ -290,7 +290,7 @@ Shipped; see `docs/time-travel.md`.
 ## Validation each phase
 
 unit + acid + concurrency + stress + concurrent-stress on SBCL, then the
-cross-impl matrix (SBCL/CCL/ECL on odm) + the two-process replication harness
+cross-impl matrix (SBCL/CCL/ECL on `linux-xen-1`) + the two-process replication harness
 (`tests/replication/`). full-system-storm must stay clean. Show the full diff
 (fenced ```diff block) before each commit. Document migration in README
 (precedent: the head v2 + 2016 UUID notes).

@@ -123,7 +123,7 @@ matter."
   "#434: %POSIX-DATA-EXTENTS lists (START . END) data runs and the file
 length.  Run boundaries are the filesystem's -- ext4 reports 4 KiB
 blocks, APFS 16 KiB and it may allocate a small gap between two writes
-(seen on thoth, 2026-10-31) -- so this asserts what every filesystem
+(seen on mac-m3max-1, 2026-10-31) -- so this asserts what every filesystem
 must agree on: written pages lie inside runs, a wide gap lies inside
 none, data is far below the apparent size, a trailing hole from
 ftruncate adds nothing.  SUPPORTED-P is NIL only without SEEK_DATA,
