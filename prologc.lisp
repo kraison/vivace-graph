@@ -1515,11 +1515,21 @@ DECLARE-FUNCTOR-COST-UNBOUNDED's static one does (GH #334).")
        (equal (second (prolog-error-ball condition))
               '(:resource-error :stopped))))
 
+#+ecl
+(defvar *stack-guard-p* nil
+  "True inside CALL-EXTENDING-STACKS (GH #495).")
+
+#+ecl
+(defvar *stack-outgrown* nil
+  "True once this query has outgrown the frame stack.  %TICK then
+throws to CALL-EXTENDING-STACKS, which ends the query (GH #495).")
+
 (declaim (inline %tick))
 (defun %tick ()
   "Account one inference and abort the query (PROLOG-RESOURCE-ERROR) if a
 resource bound is exceeded or its control's stop was requested.  With no
 bound and no control, a no-op."
+  #+ecl (when *stack-outgrown* (throw '%stack-outgrown nil))
   (let ((control *query-control*))
     (when control
       (setf (query-control-inferences control)
@@ -1629,6 +1639,57 @@ always allowed and are not tagged.")
                 (iterate:for v iterate:in (cdr plist) iterate::by 'cddr)
                 (iterate:collect (cons k v))))
 
+#+ecl
+(defun %extend-stack (condition)
+  "Extend the frame stack CONDITION reports full, and mark the query."
+  (let ((extend (find-restart 'continue condition)))
+    (when (and extend
+               (eq (ext:stack-overflow-type condition) 'ext:frame-stack))
+      (setf *stack-outgrown* t)
+      (invoke-restart extend))))
+
+#+ecl
+(defun %guard-frame-stack (thunk limit)
+  "Call THUNK, extending the frame stack when it fills.  => THUNK's
+values in a list, or :OUTGROWN when %TICK ended the query.  The
+stack's limit goes back to LIMIT here, after the throw has landed: a
+resize moves the stack under an unwind in flight (GH #495)."
+  (let ((*stack-guard-p* t)
+        (*stack-outgrown* nil)
+        (values :outgrown))
+    (catch '%stack-outgrown
+      (setf values
+            (multiple-value-list
+             (handler-bind ((ext:stack-overflow #'%extend-stack))
+               (funcall thunk)))))
+    (when *stack-outgrown*
+      (ignore-errors (ext:set-limit 'ext:frame-stack limit)))
+    values))
+
+(defun call-extending-stacks (thunk)
+  "Call THUNK.  On ECL, a recursion that fills the frame stack ends
+with a PROLOG-RESOURCE-ERROR at its next inference, signalled from
+here, and the stack's limit is put back.  ECL takes a frame a level
+and does not survive a non-local exit from the overflow itself:
+manual Ch9, GH #495."
+  #-ecl (funcall thunk)
+  #+ecl
+  (if *stack-guard-p*
+      (funcall thunk)
+      (let* ((limit (ext:get-limit 'ext:frame-stack))
+             (values (%guard-frame-stack thunk limit)))
+        (when (eq values :outgrown)
+          (error 'prolog-resource-error
+                 :reason (format nil "the recursion outgrew ECL's frame ~
+stack (~D); raise it and EXT:C-STACK with EXT:SET-LIMIT" limit)
+                 :ball (resource-error-ball :stack)))
+        (values-list values))))
+
+(defun %run-select (function)
+  "Run FUNCTION, a SELECT's top-level functor, to its end."
+  (call-extending-stacks
+   (lambda () (funcall function #'prolog-ignore))))
+
 (defmacro select (options vars &rest goals)
   "Run the Prolog query GOALS and collect the bindings of the result VARS.
 
@@ -1734,7 +1795,7 @@ SELECT-FIRST for common shorthands."
                    (as-of
                     ;; GH #115: the query at a named epoch.
                     `(call-with-read-snapshot
-                      (lambda () (funcall func #'prolog-ignore)) *graph*
+                      (lambda () (%run-select func)) *graph*
                       :as-of ,as-of
                       :if-reaped ,(or (cdr (assoc :if-reaped options))
                                       :error)))
@@ -1745,8 +1806,8 @@ SELECT-FIRST for common shorthands."
                     ;; Inherits an enclosing transaction if one is
                     ;; already active.
                     `(call-with-read-snapshot
-                      (lambda () (funcall func #'prolog-ignore)) *graph*))
-                   (t `(funcall func #'prolog-ignore)))))
+                      (lambda () (%run-select func)) *graph*))
+                   (t `(%run-select func)))))
          (progn
            (delete-functor functor)
            (release-prolog-symbol top-level-query)))
