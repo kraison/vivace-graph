@@ -124,9 +124,12 @@ Measured on 2026-12-03.
   `quasi/opsis`. opsis has no LICENSE file (its `.asd` says MIT), no
   tags, and is not in Quicklisp. It is to be forked under kraison
   (below).
-- **Licences.** GitHub cannot identify the licence of vivace-graph,
-  cl-temporal-extent or vivace-cabinet (`NOASSERTION`): each LICENSE is
-  MIT text with a non-standard first line. cl-mcp gained an MIT
+- **Licences.** vivace-graph's and cl-temporal-extent's LICENSE is
+  MIT with an X11-style clause against promoting the software with
+  the copyright holder's name, which Kevin keeps **(Kevin,
+  2026-12-03)**. GitHub cannot name it and shows it as unidentified;
+  the system definitions and READMEs now state it, and the site's
+  pages say the same. vivace-cabinet is plain MIT. cl-mcp gained an MIT
   LICENSE naming Abhijit Rao and Kevin Raison on 2026-12-03 (550734a),
   and both forks' READMEs now credit him.
 - **Docstrings.** In an image of the engine from September 2026, 266
@@ -323,15 +326,14 @@ left it, in the older design docs, which the site does not publish.
 
 ### Before launch
 
-- LICENSE files that GitHub identifies as MIT in vivace-graph,
-  cl-temporal-extent and vivace-cabinet.
 - A first tagged release of each library the site documents.
-- cl-llm's README install line corrected.
 - Done 2026-12-03: cl-mcp's LICENSE and the fork notices in both
   forks' READMEs.
-
-- opsis forked under kraison with an MIT LICENSE naming Abhijit Rao,
-  credited as cl-mcp is, and tagged.
+- Done 2026-12-03 (#526): each licence stated where it is declared,
+  with vivace-cabinet's LICENSE in a form GitHub identifies as MIT;
+  opsis forked under kraison with an MIT LICENSE naming Abhijit Rao,
+  credited as cl-mcp is, and tagged `v0.1.0`; cl-llm's README install
+  section says what to clone.
 
 ## Decided after the builder check (Kevin, 2026-12-03)
 
