@@ -724,6 +724,35 @@ store's enabled rules, the enabled `def-rule`s and every production.
 own name, so a stored rule and its replacement may both be in the
 list.
 
+**Text or Lisp forms (#531).** A rule's head and body, and a
+production's body, are stored and screened as text, since that is how
+they arrive from a model or another program. Every place that takes
+that text also takes Lisp forms and stores `rule-text` of them:
+`make-rule-spec`, `def-rule`, `def-production`, and the `rule` and
+`production` records' constructors and setters. A goal is a list whose
+first element is a symbol, and a body is one goal or a list of goals:
+
+```lisp
+(make-rule-spec
+ :name "at-risk" :version "1" :family "field-claim"
+ :head '(claim ?d field-claim "pump" ?p "at-risk" nil nil)
+ :body '((claim ?a field-claim "pump" ?p "located-in" "field" ?f)
+         (claim ?b field-claim "field" ?f "flooded" nil nil)
+         (claim-current ?a) (claim-current ?b)))
+```
+
+`(rule-text x)` returns a string as it is. A form it prints:
+- symbols by their bare lower-case names, never with a package, since
+  the guard reads the text in a package of its own;
+- strings and numbers readably;
+- a dotted tail as ` . `.
+
+It signals `rule-text-error`, a `type-error`, for anything but a string
+or a list, `nil` among them, and for anything the guard could not read.
+That includes a keyword: the guard refuses colons, so write a namespace
+as a string. A record still holds text, so a stored rule is the same
+whichever way it was written, and the text is screened as before.
+
 **A `rule` write that does not compile is refused at commit** (ruling
 P3). `%validate-rule-writes` sits on `graph-db:*commit-validators*`
 and compiles every written `rule` against the store as the commit will

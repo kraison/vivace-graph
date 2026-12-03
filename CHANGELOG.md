@@ -13,6 +13,19 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **Rule text may be written as Lisp forms** (#531). A rule's head
+  and body, and a production's body, still accept text. Every place
+  that takes them now also takes a goal or a list of goals, and stores
+  the text `graph-db.rules:rule-text` prints for it:
+  - `make-rule-spec`;
+  - `def-rule`;
+  - `def-production`;
+  - the `rule` and `production` records' constructors and setters.
+
+  Symbols print without their package, so a rule can be written at a
+  Lisp prompt without building strings. A form the guard could not
+  read, such as a keyword, signals `rule-text-error`, a `type-error`,
+  as a non-string did before (`docs/rules.md`, "Compiling a rule").
 - **An open may recover a store that was not closed cleanly** (#518).
   `open-graph` takes `:if-not-closed`: `:error`, the default, refuses
   over the `.dirty` marker as before; `:recover` proceeds and runs the

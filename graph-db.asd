@@ -269,7 +269,8 @@ docs/rules.md; GH #304."
                (:file "union-tests")
                (:file "valid-now-tests")
                (:file "sequenced-tests")
-               (:file "blocker-tests"))
+               (:file "blocker-tests")
+               (:file "text-tests"))     ; GH #531
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)

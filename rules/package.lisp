@@ -27,6 +27,8 @@
    #:rule-spec-enabled
    ;; compiling (spec §6); a rule's text before it is stored (#516)
    #:make-rule-spec #:rules-in-scope
+   ;; a rule's text written as Lisp forms (#531)
+   #:rule-text #:rule-text-error #:rule-text-error-form
    #:compile-rule #:compiled-rule #:compiled-rule-p #:compiled-rule-spec
    #:compiled-rule-relation #:compiled-rule-reads
    #:compiled-rule-family-reads #:compiled-rule-negative-reads

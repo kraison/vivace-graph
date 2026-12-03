@@ -45,6 +45,74 @@ by the store's families (ruling P8).")
   "Bumped by every DEF-RULE and UNDEF-RULE; a forward state's compiled
 rules are current while their stamp matches (rules/forward.lisp).")
 
+;;; Rule text from Lisp forms (#531)
+
+(define-condition rule-text-error (type-error)
+  ((reason :initarg :reason :reader rule-text-error-reason))
+  (:report (lambda (c s)
+             (format s "~S cannot be written as rule text: ~A"
+                     (type-error-datum c) (rule-text-error-reason c))))
+  (:documentation "A TYPE-ERROR, so what was refused as not being text
+before #531 is still refused as one."))
+
+(defun rule-text-error-form (condition)
+  "The form CONDITION, a RULE-TEXT-ERROR, could not write as text."
+  (type-error-datum condition))
+
+(defun %write-rule-term (term out)
+  "Write TERM to OUT as guarded Prolog text: see RULE-TEXT."
+  (flet ((refuse (reason)
+           (error 'rule-text-error :datum term :reason reason
+                                   :expected-type '(or symbol string
+                                                    number cons))))
+    (typecase term
+      (null (write-string "nil" out))
+      (keyword (refuse "the guard refuses a colon; write it as a string"))
+      (symbol
+       (let ((name (string-downcase (symbol-name term))))
+         (when (or (zerop (length name))
+                   (find-if (lambda (c)
+                              (or (find c "()\"';`,#|\\:")
+                                  (member c '(#\Space #\Tab #\Newline
+                                              #\Return #\Page))))
+                            name))
+           (refuse "its name would not read back as one symbol"))
+         (write-string name out)))
+      (string (let ((*print-escape* t)) (prin1 term out)))
+      (number (let ((*print-base* 10) (*print-radix* nil)
+                    (*print-readably* nil))
+                (prin1 term out)))
+      (cons
+       (write-char #\( out)
+       (loop for tail on term
+             do (%write-rule-term (car tail) out)
+                (cond ((consp (cdr tail)) (write-char #\Space out))
+                      ((cdr tail)
+                       (write-string " . " out)
+                       (%write-rule-term (cdr tail) out))))
+       (write-char #\) out))
+      (t (refuse "the guard reads only symbols, strings, numbers, lists")))))
+
+(defun rule-text (x)
+  "X as the Prolog text a rule's head or body, or a production's body,
+is stored and screened as.  A string is returned as it is.  A goal -- a
+list whose first element is a symbol -- or a list of goals is printed:
+symbols by their bare lower-case names, never with a package (the guard
+reads the text in a package of its own), strings and numbers readably.
+Signals RULE-TEXT-ERROR, a TYPE-ERROR, for anything but a string or a
+list, NIL among them, and for what the guard could not read, a keyword
+above all."
+  (cond ((stringp x) x)
+        ((not (consp x))
+         (error 'rule-text-error :datum x :expected-type '(or string cons)
+                                 :reason "it is neither text nor a goal"))
+        ((and (consp x) (consp (car x)))
+         (with-output-to-string (out)
+           (loop for (goal . more) on x
+                 do (%write-rule-term goal out)
+                    (when more (write-char #\Space out)))))
+        (t (with-output-to-string (out) (%write-rule-term x out)))))
+
 (defun %family-string (family)
   "FAMILY -- a symbol or a string -- as the lowercase name a RULE stores."
   (string-downcase (string family)))
@@ -52,6 +120,8 @@ rules are current while their stamp matches (rules/forward.lisp).")
 (defun %register-def-rule (name &key version family head body
                                      (extent-policy :premises)
                                      valid-from valid-to (enabled t))
+  (setf head (rule-text head)
+        body (rule-text body))
   (check-type name string)
   (check-type version string)
   (check-type head string)
@@ -71,10 +141,12 @@ rules are current while their stamp matches (rules/forward.lisp).")
                             valid-from valid-to (enabled t))
   "A RULE-SPEC of a rule's text, for COMPILE-RULE: nothing is stored
 or registered (#516).  FAMILY is the parent class's name, a symbol or
-a string.  A spec may carry a stored rule's name: compiled, it stands
-for the text that would replace it.  To check a set of unwritten
-rules against each other, pass them all in COMPILE-RULE's :OTHERS
-with RULES-IN-SCOPE."
+a string; HEAD and BODY are text or Lisp forms (RULE-TEXT, #531).  A
+spec may carry a stored rule's name: compiled, it stands for the text
+that would replace it.  To check a set of unwritten rules against each
+other, pass them all in COMPILE-RULE's :OTHERS with RULES-IN-SCOPE."
+  (setf head (rule-text head)
+        body (rule-text body))
   (check-type name string)
   (check-type version string)
   (check-type head string)
@@ -106,6 +178,7 @@ store's other rules.  Returns NAME."
 
 (defun %register-def-production (name &key version family body
                                            (salience 0) writes action)
+  (setf body (rule-text body))
   (check-type name string)
   (check-type version string)
   (check-type body string)
