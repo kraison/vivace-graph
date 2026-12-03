@@ -180,7 +180,8 @@ Accepted by Kevin on 2026-12-03.
 
 ### The site's repository
 
-The site gets a repository of its own, holding:
+The site gets a public repository of its own, `kraison/vivace-graph-site`
+(Claude's call), holding:
 
 - the Hugo configuration and the theme;
 - the pages written for the site (Home, Try it, Concepts, articles);
