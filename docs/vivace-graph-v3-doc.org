@@ -633,9 +633,22 @@ wait for. The node can only be a key of the transaction that was
 being applied, and the replay of that transaction is the list's sole
 writer, so the replay unlinks such a node where it meets one and
 goes on (#527). Each forward pointer is written with one store, so a
-kill leaves the old pointer or the new. The B+ tree backend rewrites
-whole pages and has no such repair: it stays experimental, and its
-count maps are rebuilt by scan after a replay.
+kill leaves the old pointer or the new.
+
+*A B+ tree the kill interrupted.* The B+ tree backend changes pages in
+place, a split or a merge several of them, so a kill part-way leaves
+a tree that is wrong and cannot be finished: after a split whose
+parent was never written a lookup misses the new page's keys and a
+scan over it does not end. So the tree is marked instead. An insert
+or a remove sets a byte in the tree's header before it changes
+anything and clears it once the change is written, and a killed
+process leaves it set. An open does not use a marked tree: it
+rebuilds the index that tree backs from the nodes, before the log is
+replayed (#528). That is a scan of one index after an unlucky kill,
+where the skip list finishes its splice in place. Count maps on this
+backend are rebuilt by scan after any replay. A tree a killed process
+of an older release left has no mark; regenerate that store's
+indexes. A tree that no kill can leave wrong is #529.
 
 *** An alternative: the in-memory backend
 

@@ -17,6 +17,11 @@
 # nodes.  A round whose open replayed a log file (files > 0) and built
 # nothing by scan (builds = 0) is one the journal settled.
 #
+# KJ_BACKEND=bplus-tree runs the store on the B+ tree backend, where
+# a kill inside a write leaves the tree marked and the open rebuilds
+# its index (GH #528): marked counts the trees an open found so.  On
+# that backend the count maps are rebuilt after every replay, so no
+# round is settled by the journal.
 # KJ_TREE names another checkout to load graph-db from; the scratch
 # store goes under ${TMPDIR:-/tmp}/graph-db-kill-journal-* and is
 # removed at the end, unless a round failed: then it is kept, with the
@@ -85,7 +90,8 @@ for round in $(seq 1 "$ROUNDS"); do
   esac
   case "$line" in
     "CHECK files=0 "*) ;;
-    *"builds=0 stale=NIL equal=T indexes=T"*) settled=$((settled + 1)) ;;
+    *"builds=0 marked=0 stale=NIL equal=T indexes=T"*)
+      settled=$((settled + 1)) ;;
   esac
 done
 

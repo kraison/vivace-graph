@@ -254,6 +254,23 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A B+ tree a killed process was writing is rebuilt, not read**
+  (#528). The B+ tree backend changes pages in place: a split writes
+  two pages and then their parent, a merge a page and then its parent.
+  A process killed in between left a tree that was wrong on disk with
+  nothing to tell: after a split whose parent was never written, a
+  lookup missed every key of the new page, a scan over it never ended,
+  and a replayed add put a second copy in. Each insert and remove now
+  sets a byte in the tree's header before it changes anything and
+  clears it when the change is written; a killed process leaves it
+  set. `open-bplus-tree` refuses such a tree
+  (`bplus-tree-interrupted-write`), and the index it backs is rebuilt
+  from the nodes before the log is replayed: one scan, after an
+  unlucky kill, for a unique, ordered, view, spatial or count index.
+  The interrupted tree's pages are not reclaimed. A tree left by a
+  killed process of an older release carries no mark and cannot be
+  told: regenerate such a store's indexes. Making the tree itself
+  safe against a kill, with copy-on-write pages, is #529.
 - **A recovering open finishes a skip-list splice the kill left
   half-done** (#527). An add links a node level by level and then
   marks it whole; a remove marks it and then unlinks it. A process
@@ -266,9 +283,8 @@ between releases; cutting a release renames it to the new version and dates it.
   pointer is now written with one 64-bit store (`set-word`), where a
   kill between its eight byte stores could leave a pointer that was
   neither the old one nor the new. This covers the unique, ordered,
-  view, spatial and count indexes on the skip-list backend. The B+
-  tree backend, which rewrites whole pages, is not covered and stays
-  experimental.
+  view, spatial and count indexes on the skip-list backend; the B+
+  tree backend's answer is #528.
 - **A recovering open that replays a delete returns** (#524). The
   open collected the heap before it replayed the log. Over a store
   part-way through a transaction that frees a deleted node's archived

@@ -71,7 +71,9 @@ inside one image; this is the same question asked of a real kill. It
 loads this checkout (or `KJ_TREE`), takes about 25 seconds a round,
 and exits 0 only when every round's indexes agree with the scan. Run
 it after a change to the commit path, the replay, the skip list or
-`count-journal.lisp`.
+`count-journal.lisp`. `KJ_BACKEND=bplus-tree` runs it on the B+ tree
+backend (#528): there the `marked` figure counts the trees an open
+found a killed writer had left marked, and rebuilt.
 
 ## Running on ECL and CCL
 

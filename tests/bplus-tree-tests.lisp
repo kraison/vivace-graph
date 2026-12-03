@@ -215,3 +215,81 @@ A reader hammering the key during 5000 updates must never miss it."
         (bt:join-thread reader))
       (is (zerop misses) "the reader found the key absent ~D times" misses)
       (is (equal "a" (bpt-value tree 1))))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #528: the writing mark.
+;;; ---------------------------------------------------------------------------
+
+(defun bpt-writing-mark (heap tree)
+  "The byte in TREE's header that is 1 while a write is changing it."
+  (graph-db::get-byte heap (+ (graph-db::%bpt-address tree)
+                              graph-db::+bpt-h-writing-offset+)))
+
+(defun bpt-marks-during-writes (heap thunk)
+  "The writing mark of the tree at each page write THUNK makes."
+  (let ((orig (fdefinition 'graph-db::%bpt-write-page))
+        (seen '()))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db::%bpt-write-page)
+                 (lambda (tree addr buf)
+                   (push (bpt-writing-mark heap tree) seen)
+                   (funcall orig tree addr buf)))
+           (funcall thunk))
+      (setf (fdefinition 'graph-db::%bpt-write-page) orig))
+    seen))
+
+(test bplus-a-write-is-marked-while-it-runs
+  "GH #528: every page an insert or a remove writes, splits, merges and
+the root's growth and collapse included, is written with the header's
+mark set; the mark is clear once the write has returned."
+  (with-temp-memory (heap)
+    (let ((tree (make-integer-bplus-tree heap)))
+      (is (zerop (bpt-writing-mark heap tree)) "a new tree is unmarked")
+      (let ((seen (bpt-marks-during-writes
+                   heap (lambda ()
+                          (dotimes (i 400)
+                            (add-to-skip-list tree i "v"))))))
+        (is (> (length seen) 400) "sanity: inserts split pages")
+        (is (every (lambda (mark) (= 1 mark)) seen))
+        (is (zerop (bpt-writing-mark heap tree))))
+      (let ((seen (bpt-marks-during-writes
+                   heap (lambda ()
+                          (dotimes (i 400)
+                            (remove-from-skip-list tree i))))))
+        (is (>= (length seen) 400))
+        (is (every (lambda (mark) (= 1 mark)) seen))
+        (is (zerop (bpt-writing-mark heap tree)))))))
+
+(test bplus-a-marked-tree-is-refused-at-open
+  "GH #528: a tree whose mark a killed process left set is not opened;
+one whose mark is clear is."
+  (with-temp-memory (heap)
+    (let* ((tree (make-integer-bplus-tree heap))
+           (address (graph-db::%bpt-address tree))
+           (mark (+ address graph-db::+bpt-h-writing-offset+)))
+      (dotimes (i 50) (add-to-skip-list tree i "v"))
+      (flet ((reopen ()
+               (graph-db::open-bplus-tree
+                :address address :heap heap
+                :key-comparison '< :key-equal '=
+                :value-serializer 'graph-db::serialize
+                :value-deserializer 'graph-db::deserialize)))
+        (graph-db::set-byte heap mark 1)
+        (signals graph-db::bplus-tree-interrupted-write (reopen))
+        (graph-db::set-byte heap mark 0)
+        (is (string= "v" (bpt-value (reopen) 7)))))))
+
+(test bplus-a-new-tree-on-a-reused-block-is-unmarked
+  "GH #528: a header block the allocator hands out again may hold
+anything where the mark lives; a new tree clears it."
+  (with-temp-memory (heap)
+    (let ((block (graph-db::allocate heap graph-db::+bplus-header-size+)))
+      (dotimes (i graph-db::+bplus-header-size+)
+        (graph-db::set-byte heap (+ block i) 1))
+      (graph-db::free heap block)
+      (let ((tree (make-integer-bplus-tree heap)))
+        (is (= block (graph-db::%bpt-address tree))
+            "sanity: the header reuses the freed block")
+        (is (zerop (bpt-writing-mark heap tree)))))))
+
