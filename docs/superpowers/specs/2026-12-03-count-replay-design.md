@@ -5,8 +5,8 @@ is built: `%graph-may-hold-geometry-p`). **Amends:** ruling R8 of
 `2026-09-08-count-index-design.md`. **Prior decisions:** #361 (the
 count index), #520 (index roots are reopened before the log is
 replayed), #518 (an open may recover on the caller's word).
-**Date:** 2026-12-03. **Status:** proposed, awaiting approval; the
-boot check (C7) added the same day on Kevin's word.
+**Date:** 2026-12-03. **Status:** approved by Kevin 2026-12-03, with
+the boot check (C7) added on his word and C8 with it.
 
 ## 0. Problem
 
