@@ -414,6 +414,21 @@ retryable network error, retries with an exponential retry timeout."
           (error "Failed to connect to master ~A:~A: ~A"
                  host port condition))))))
 
+(defun apply-replicated-transaction (transaction graph)
+  "Apply TRANSACTION, which the master sent, to the slave GRAPH, unless
+GRAPH has applied it already.  => true when it was applied.  A master
+that commits while a slave catches up sends that transaction twice,
+from its log and from the session's mailbox, and an apply is not
+idempotent (GH #504).  The master sends in id order, so one at or
+below the highest id applied is a second copy."
+  (let ((id (transaction-id transaction)))
+    (cond ((<= id (load-highest-transaction-id graph))
+           (log:debug "Dropping transaction ~D, applied already" id)
+           nil)
+          (t
+           (apply-transaction transaction graph)
+           t))))
+
 (defgeneric slave-loop (graph)
   (:documentation
    "This function is called in a slave to connect to a master and
@@ -449,8 +464,9 @@ retryable network error, retries with an exponential retry timeout."
                   (let ((transaction (stream-transaction-to-disk packet
                                                                  socket
                                                                  graph)))
-                    (apply-transaction transaction graph)
-                    (mark-as-committed (transaction-pathname transaction)))))))))))
+                    (apply-replicated-transaction transaction graph)
+                    (mark-as-committed
+                     (transaction-pathname transaction)))))))))))
 
 
 ;;; Starting/stopping replication
