@@ -1376,7 +1376,10 @@ the crash."
              (signals unique-constraint-violation
                (let ((*graph* g))
                  (with-transaction ()
-                   (make-ix-lazy-unique :tag "late" :graph g)))))
+                   (make-ix-lazy-unique :tag "late" :graph g))))
+             (is-true (graph-db:unique-lookup g 'ix-lazy-unique 'tag
+                                              "u0000")
+                      "the keys claimed before it are gone"))
         (when g (ignore-errors (close-graph g :snapshot-p nil)))
         (collect-garbage)))))
 
