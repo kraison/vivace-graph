@@ -50,6 +50,13 @@
   ;;(setf (cffi:mem-aref (m-pointer (memory-mmap memory)) :unsigned-char offset) byte))
   (set-byte (memory-mmap memory) offset byte))
 
+(defmethod set-word ((memory memory) offset word)
+  (declare (type word offset word))
+  (unless (>= offset (memory-data-offset memory))
+    (error "SEGV: Tried to write word ~S at unsafe position ~S in ~S"
+           word offset memory))
+  (set-word (memory-mmap memory) offset word))
+
 (defmethod get-byte ((memory memory) offset)
   (declare (type word offset))
   ;;(cffi:mem-aref (m-pointer (memory-mmap memory)) :unsigned-char offset))

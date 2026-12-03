@@ -103,7 +103,7 @@ record written to mapped memory, no system call. Against that, a key
 touched by several writes of one transaction is now read and written
 once, not once per write.
 
-**Measured before the code changes, and after** (on odm): commits per
+**Measured before the code changes, and after** (on one host): commits per
 second of single-claim writes, and of a 1,000-claim transaction, on a
 store with the claim family's count declarations. A loss above the
 run-to-run spread is reported before the unit is called done.

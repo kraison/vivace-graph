@@ -1,8 +1,8 @@
 ;;;; tests/count-journal-kill.lisp -- the writer and the checker of
-;;;; tests/count-journal-kill.sh (GH #521): a process committing to a
-;;;; store with count indexes is killed, and the next open's counts
-;;;; are compared with a scan's.  Not a FiveAM test: a kill needs a
-;;;; process of its own.
+;;;; tests/count-journal-kill.sh (GH #521, #527): a process committing
+;;;; to a store with count, unique and ordered indexes is killed, and
+;;;; what the next open's indexes answer is compared with a scan of
+;;;; its nodes.  Not a FiveAM test: a kill needs a process of its own.
 ;;;;
 ;;;; Environment: KJ_ROOT, a scratch directory; KJ_MODE, write or
 ;;;; check.
@@ -19,8 +19,10 @@
 (log:config :error)
 
 (def-vertex kj-claim ()
-  ((ns :initarg :ns) (key :initarg :key) (rel :initarg :rel))
+  ((ns :initarg :ns) (key :initarg :key :unique t) (rel :initarg :rel))
   :kj-graph)
+
+(def-index kj-claim (ns rel) :kj-graph)
 
 (defun kj-live-p (node)
   (not (equal (slot-value node 'rel) "dead")))
@@ -104,10 +106,45 @@ transaction touches a committed claim at most once."
                           (set-difference ids deleted
                                           :test #'equalp)))))))
 
+(defun kj-indexes-agree-p (graph)
+  "True when GRAPH's unique index on KEY and its ordered index on
+(NS REL) answer exactly its claims: each claim found under its key,
+and each (ns rel) holding the claims a scan puts there and no other."
+  (let ((groups (make-hash-table :test 'equal))
+        (ok t))
+    (map-vertices
+     (lambda (claim)
+       (let ((found (unique-lookup graph 'kj-claim 'key
+                                   (slot-value claim 'key))))
+         (unless (and found (equalp (id found) (id claim)))
+           (setf ok nil)
+           (format t "UNIQUE ~S finds ~S~%" (slot-value claim 'key)
+                   found)))
+       (push (id claim)
+             (gethash (list (slot-value claim 'ns)
+                            (slot-value claim 'rel))
+                      groups)))
+     graph :vertex-type 'kj-claim)
+    (dotimes (n 5)
+      (dolist (rel '("at" "near" "dead"))
+        (let* ((ns (format nil "ns~D" n))
+               (scanned (gethash (list ns rel) groups))
+               (held (mapcar #'id (index-lookup graph 'kj-claim
+                                                '(ns rel)
+                                                (list ns rel)))))
+          (unless (and (= (length held) (length scanned))
+                       (null (set-difference held scanned
+                                             :test #'equalp)))
+            (setf ok nil)
+            (format t "ORDERED ~S ~S holds ~D, a scan ~D~%" ns rel
+                    (length held) (length scanned))))))
+    ok))
+
 (defun kj-check (root)
   "Open the killed store and print one line: how many log files the
 open replayed, how many maps it built by scan, whether its count maps
-equal a scan's, and how many claims it holds."
+equal a scan's, whether its unique and ordered indexes agree with its
+nodes, and how many claims it holds."
   (let* ((files (length (directory (format nil "~Astore/tx/*.txn"
                                            root))))
          (graph (kj-open root))
@@ -119,8 +156,9 @@ equal a scan's, and how many claims it holds."
                 (truth (progn (rebuild-count-indexes graph)
                               (kj-dump graph))))
            (format t "CHECK files=~D builds=~D stale=~A equal=~A ~
-claims=~D~%"
+indexes=~A claims=~D~%"
                    files builds (and stale t) (and (equal dump truth) t)
+                   (kj-indexes-agree-p graph)
                    (length (map-vertices #'id graph :collect-p t
                                          :vertex-type 'kj-claim)))
            (unless (equal dump truth)

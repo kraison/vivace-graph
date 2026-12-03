@@ -1370,3 +1370,129 @@ cannot free; it used to take that head as the next one, for ever."
                        :returned))))
         (close-graph g :snapshot-p nil)
         (collect-garbage)))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #527: a recovering open over indexes whose skip lists hold a
+;;; splice the kill left half-done.
+;;; ---------------------------------------------------------------------------
+
+(def-vertex oh-entry ()
+  ((code :type string :unique t)
+   (kind :type string :index t))
+  :oh-index-graph)
+
+(defun %oh-flat (tree)
+  "The atoms of TREE, in order; a string or a vector is an atom."
+  (cond ((null tree) nil)
+        ((consp tree) (append (%oh-flat (car tree)) (%oh-flat (cdr tree))))
+        (t (list tree))))
+
+(defun %oh-index-lists (g)
+  "The skip lists of G's unique index on OH-ENTRY.CODE and its ordered
+index on OH-ENTRY.KIND, as two values."
+  (flet ((the-one (table accessor)
+           (let ((found '()))
+             (maphash (lambda (k index)
+                        (when (eq (car k) 'oh-entry)
+                          (push (funcall accessor index) found)))
+                      table)
+             (assert (= 1 (length found)))
+             (first found))))
+    (values (the-one (graph-db::unique-indexes g)
+                     #'graph-db::unique-index-skip-list)
+            (the-one (graph-db::secondary-indexes g)
+                     #'graph-db::slot-index-skip-list))))
+
+(defun %oh-index-node (sl &rest wanted)
+  "The one node of SL whose key holds every one of WANTED."
+  (let ((found (remove-if-not
+                (lambda (node)
+                  (let ((atoms (%oh-flat (graph-db::%sn-key node))))
+                    (every (lambda (w) (member w atoms :test #'equalp))
+                           wanted)))
+                (graph-db::skip-list-to-node-list sl))))
+    (assert (= 1 (length found)) () "~D nodes hold ~S" (length found)
+            wanted)
+    (first found)))
+
+(defun %oh-entries (g)
+  "What G's indexes answer: the codes found one by one through the
+unique index, and the codes under each kind through the ordered one."
+  (flet ((codes (nodes)
+           (sort (mapcar (lambda (n) (slot-value n 'code)) nodes)
+                 #'string<)))
+    (list (loop for code in '("a" "b" "c")
+                when (graph-db::unique-lookup g 'oh-entry 'code code)
+                  collect code)
+          (codes (graph-db::index-lookup g 'oh-entry 'kind "x"))
+          (codes (graph-db::index-lookup g 'oh-entry 'kind "y")))))
+
+(defun %oh-torn-index-store (path tear)
+  "A closed store at PATH: entries a and b of kind x committed, then a
+transaction that deletes a, moves b to kind y and creates c of kind y,
+stopped after its writes reached the heap and before any index, its
+log file left.  TEAR is then called with the graph, the two skip
+lists and the ids of a and b."
+  (let ((g (make-graph :oh-index-graph path :buffer-pool-size 1000))
+        a b)
+    (unwind-protect
+         (let ((*graph* g))
+           (with-transaction ()
+             (setf a (id (make-oh-entry :code "a" :kind "x"))
+                   b (id (make-oh-entry :code "b" :kind "x"))))
+           (setf graph-db::*after-apply-tx-writes-hook*
+                 (lambda () (error "stopped after the heap apply")))
+           (handler-case
+               (with-transaction ()
+                 (mark-deleted (lookup-vertex a))
+                 (let ((copy (copy (lookup-vertex b))))
+                   (setf (slot-value copy 'kind) "y")
+                   (save copy))
+                 (make-oh-entry :code "c" :kind "y"))
+             (error () nil))
+           (multiple-value-bind (unique ordered) (%oh-index-lists g)
+             (funcall tear g unique ordered a b)))
+      (setf graph-db::*after-apply-tx-writes-hook* nil)
+      (close-graph g :snapshot-p nil))))
+
+(test a-recovering-open-finishes-a-half-done-splice
+  "GH #527: the kill landed inside the splice of one of the
+transaction's own index keys -- a removal that marked the node and
+never unlinked it, or a node linked and never marked whole.  The
+replay touches that key; it used to wait on the dead writer for ever.
+The open returns and both indexes answer what the transaction
+committed."
+  (dolist (tear
+           (list
+            ;; The unique index: a's key, half-removed.
+            (lambda (g unique ordered a b)
+              (declare (ignore g ordered a b))
+              (graph-db::mark-node unique (%oh-index-node unique "a")))
+            ;; The ordered index: b's old entry, half-removed.
+            (lambda (g unique ordered a b)
+              (declare (ignore g unique a))
+              (graph-db::mark-node ordered
+                                   (%oh-index-node ordered "x" b)))
+            ;; The ordered index: a's entry, never marked whole.
+            (lambda (g unique ordered a b)
+              (declare (ignore g unique b))
+              (graph-db::unset-node-fully-linked
+               ordered (%oh-index-node ordered "x" a)))
+            ;; The unique index: b's key, never marked whole.  The
+            ;; replay re-adds b under the same code.
+            (lambda (g unique ordered a b)
+              (declare (ignore g ordered a b))
+              (graph-db::unset-node-fully-linked
+               unique (%oh-index-node unique "b")))))
+    (with-temp-directory (dir)
+      (let ((path (namestring dir)))
+        (%oh-torn-index-store path tear)
+        (let ((g (with-oh-timeout (30)
+                   (open-graph :oh-index-graph path
+                               :buffer-pool-size 1000))))
+          (when g
+            (unwind-protect
+                 (is (equal '(("b" "c") () ("b" "c"))
+                            (%oh-entries g)))
+              (close-graph g :snapshot-p nil))))
+        (collect-garbage)))))

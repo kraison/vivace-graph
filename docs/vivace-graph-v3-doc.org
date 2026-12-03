@@ -614,8 +614,8 @@ Each used to cost a walk of every node after any replay (#521).
   commit would, because nothing of it reached the store.
 - /Where the counts are still rebuilt by scan./ A store with no
   journal, a plan too large for the journal's record, a graph with a
-  peer role, and a machine that has booted since the journal was
-  written. The journal's header holds the machine's boot identity
+  peer role, a store on the B+ tree backend, and a machine that has
+  booted since the journal was written. The journal's header holds the machine's boot identity
   and is believed only within one boot: a killed process leaves
   every byte it stored, in order, in the kernel's page cache, and an
   operating system that dies does not. A scan that is owed is
@@ -624,6 +624,18 @@ Each used to cost a walk of every node after any replay (#521).
 The heap is collected, where ~:gc-heap-p~ asks, after the replay: the
 store is then whole, where before the replay a deleted node's
 archived version could be freed and chained to again (#524).
+
+*A splice the kill interrupted.* The on-disk skip list links a new
+node level by level and then marks it whole, and marks a node removed
+before it unlinks it. Among live threads either state tells the
+others to wait. A killed process leaves it on disk with nobody to
+wait for. The node can only be a key of the transaction that was
+being applied, and the replay of that transaction is the list's sole
+writer, so the replay unlinks such a node where it meets one and
+goes on (#527). Each forward pointer is written with one store, so a
+kill leaves the old pointer or the new. The B+ tree backend rewrites
+whole pages and has no such repair: it stays experimental, and its
+count maps are rebuilt by scan after a replay.
 
 *** An alternative: the in-memory backend
 

@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 #
-# Kill a process that is committing to a store with count indexes, and
-# compare the next open's counts with a scan's (GH #521, the count
-# journal).  The FiveAM tests stop a commit at chosen points inside
-# one image; this is the real thing, a SIGKILL at a random moment.
+# Kill a process that is committing to a store with count, unique and
+# ordered indexes, and compare what the next open's indexes answer
+# with a scan of its nodes (GH #521, the count journal; GH #527, a
+# splice the kill interrupts).  The FiveAM tests stop a commit at
+# chosen points inside one image; this is the real thing, a SIGKILL at
+# a random moment.
 #
 # Usage:
 #   tests/count-journal-kill.sh [ROUNDS]        # default 20
 #
 # Each round starts a writer on the same store, kills it between 0.2
 # and 2.2 seconds after it begins to write, then opens the store and
-# prints a CHECK line.  It exits 0 only when every round's maps equal
-# the scan's.  A round whose open replayed a log file (files > 0) and
-# built nothing by scan (builds = 0) is one the journal settled.
+# prints a CHECK line.  It exits 0 only when every round's count maps
+# equal the scan's and its unique and ordered indexes agree with its
+# nodes.  A round whose open replayed a log file (files > 0) and built
+# nothing by scan (builds = 0) is one the journal settled.
 #
 # KJ_TREE names another checkout to load graph-db from; the scratch
 # store goes under ${TMPDIR:-/tmp}/graph-db-kill-journal-* and is
@@ -71,17 +74,18 @@ for round in $(seq 1 "$ROUNDS"); do
   wait "$writer" 2>/dev/null
   rm -rf "$ROOT/killed"
   cp -a "$ROOT/store" "$ROOT/killed"
-  line="$( (KJ_MODE=check run) 2>&1 | grep '^CHECK\|^MAPS\|^SCAN')"
+  line="$( (KJ_MODE=check run) 2>&1 \
+            | grep '^CHECK\|^MAPS\|^SCAN\|^UNIQUE\|^ORDERED')"
   echo "round $round: $line"
   case "$line" in
-    *"equal=T"*) ;;
+    *"equal=T indexes=T"*) ;;
     *) bad=1
        echo "kept: $ROOT"
        break ;;
   esac
   case "$line" in
     "CHECK files=0 "*) ;;
-    *"builds=0 stale=NIL equal=T"*) settled=$((settled + 1)) ;;
+    *"builds=0 stale=NIL equal=T indexes=T"*) settled=$((settled + 1)) ;;
   esac
 done
 
