@@ -43,6 +43,16 @@ CL-STORE:STORE a live index sidecar in place."
     (cl-store:store object tmp)
     (%posix-rename tmp path)))
 
+(defun %drop-retired-roots (file records retired-p)
+  "Rewrite the root sidecar FILE without those of RECORDS that RETIRED-P
+is true of; returns them.  Call it before their pages are freed: a file
+that still names a freed address has it freed again, under whatever
+holds the blocks by then, at the open after an unclean close (GH #520)."
+  (let ((retired (remove-if-not retired-p records)))
+    (when retired
+      (%atomic-cl-store (remove-if retired-p records) file))
+    retired))
+
 (defun spatial-indexes-root-file (location)
   (format nil "~A/spatial-indexes.dat" location))
 
@@ -1119,11 +1129,14 @@ policy.dat's ~S; the file wins."
         ;; Unique constraints (issue #6): reopen the persistent unique skip-lists from
         ;; the sidecar (durable, no scan); only rebuild from nodes if there is no
         ;; sidecar -- a fresh graph, or a crash before CLOSE-GRAPH saved the roots.
+        ;; A rebuild writes its roots now, not at the close (GH #520).
         (unless (restore-unique-index-roots graph)
-          (rebuild-unique-indexes graph))
+          (rebuild-unique-indexes graph)
+          (save-unique-index-roots graph))
         ;; General ordered indexes: same reopen-or-rebuild story as unique.
         (unless (restore-secondary-index-roots graph)
-          (rebuild-secondary-indexes graph))
+          (rebuild-secondary-indexes graph)
+          (save-secondary-index-roots graph))
         ;; Build any def-index'd index not covered by the sidecar (declared before
         ;; this graph existed, or added since the last close); no-op otherwise.
         (install-secondary-indexes graph)

@@ -404,7 +404,9 @@ unmarked by anything but a scan or a restore is rebuilt here."
          (cix (and reg (gethash (%count-index-key spec) reg))))
     (if (and cix (count-index-built-p cix))
         cix
-        (%build-count-index-for-spec graph spec))))
+        (prog1 (%build-count-index-for-spec graph spec)
+          ;; The file names a map when it is built (GH #520).
+          (save-count-index-roots graph)))))
 
 (defun install-count-indexes (graph)
   "Scan-build every count index declared for GRAPH that is not BUILT-P:
@@ -445,6 +447,9 @@ see %COUNT-REFRESH."
   (setf (count-indexes-stale-p graph) nil)
   (dolist (spec (%registered-count-index-specs graph))
     (%build-count-index-for-spec graph spec))
+  ;; The file names the fresh maps now: left naming the ones they
+  ;; replaced, an unclean close reopens those, counters stale (GH #520).
+  (save-count-index-roots graph)
   graph)
 
 ;;; --------------------------------------------------------------------
@@ -478,6 +483,20 @@ every open would rescan and discard the sidecar."
                (count-indexes graph))
       (%atomic-cl-store roots (count-index-root-file (location graph))))))
 
+(defun %count-root-spec (graph record)
+  "The live declaration the sidecar RECORD's map reopens under, or NIL:
+withdrawn, re-shaped, or naming another CURRENT-P, which is a
+withdrawal for this record (GH #361)."
+  (destructuring-bind (owner stored-slots address
+                       &optional backend current-p) record
+    (declare (ignore address backend))
+    (let ((declared (%count-spec-for owner
+                                     (%normalize-slots stored-slots)
+                                     graph)))
+      (and declared
+           (eq current-p (count-index-spec-current-p declared))
+           declared))))
+
 (defun %restore-one-count-root (graph record)
   "Reopen one sidecar RECORD of GRAPH into the count registry, or -- its
 declaration withdrawn, re-shaped, or now naming a different CURRENT-P --
@@ -489,13 +508,9 @@ silently wrong CURRENT until something rebuilt; INSTALL-COUNT-INDEXES
 scan-builds the map instead (GH #361)."
   (destructuring-bind (owner stored-slots address
                        &optional (backend :skip-list) current-p) record
+    (declare (ignorable current-p))
     (let* ((slot-names (%normalize-slots stored-slots))
-           (declared (%count-spec-for owner slot-names graph))
-           ;; A changed CURRENT-P is a withdrawal for this record.
-           (spec (and declared
-                      (eq current-p
-                          (count-index-spec-current-p declared))
-                      declared)))
+           (spec (%count-root-spec graph record)))
       (if spec
           (let ((reg (%count-registry graph))
                 (key (cons owner slot-names)))
@@ -540,6 +555,10 @@ and INSTALL-COUNT-INDEXES builds the rest."
     (when (probe-file file)
       (handler-case
           (let ((records (cl-store:restore file)))
+            ;; The file drops a record before its pages go (GH #520).
+            (%drop-retired-roots
+             file records
+             (lambda (r) (not (%count-root-spec graph r))))
             (dolist (r records t)
               (%restore-one-count-root graph r)))
         (error (e)
