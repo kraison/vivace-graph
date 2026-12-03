@@ -782,6 +782,7 @@ cl-temporal-extent."
                (:file "count-index-tests")   ; GH #361
                (:file "count-journal-tests") ; GH #521
                (:file "bplus-recovery-tests") ; GH #528
+               (:file "replicated-apply-tests") ; GH #504
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140
                (:file "index-prolog-tests")        ; GH #102

@@ -267,6 +267,17 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A slave applies a transaction once** (#504). A master registers
+  a slave's session before it replays its log to it, so that nothing
+  is missed; a transaction committed during that catch-up was then
+  sent twice, from the log and from the session's mailbox, and the
+  slave applied both. A create applied twice left two entries in the
+  type index and was counted twice. The slave now applies a
+  transaction only when its id is above the highest it has applied.
+  The master sends in id order, so this drops exactly the second
+  copies. A slave whose own highest id is above its master's, which a
+  master rebuilt from an older state would cause, now drops what it
+  used to apply; the handshake does not detect that case.
 - **A B+ tree a killed process was writing is rebuilt, not read**
   (#528). The B+ tree backend changes pages in place: a split writes
   two pages and then their parent, a merge a page and then its parent.
