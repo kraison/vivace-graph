@@ -2897,7 +2897,10 @@ reaches the Prolog compiler. In order (~gui/prolog.lisp~):
    so every symbol a hostile query interned leaves with the request
    that made it. The suite proves this: fifty hostile queries with
    distinct names add no symbol to ~GRAPH-DB~ or ~KEYWORD~ and no
-   package to the image.
+   package to the image. On ECL the package is emptied, renamed and
+   kept for the next request instead: ECL's ~find-package~ faults on
+   a package another thread is deleting (#498,
+   ~docs/guarded-query.md~).
 
 The pipeline is also exported in pieces (~docs/guarded-query.md~):
 ~guard-query-text~ is steps 2 to 4, returning the guarded goals for a
