@@ -145,6 +145,11 @@ between releases; cutting a release renames it to the new version and dates it.
   `~/.config/vivace-graph/perf-host`, never by its host name; existing
   reports and baselines are renamed to the aliases** (#525).
 
+- **The licence is stated where tools and readers look** (#526).
+  `graph-db` and `graph-db/core` carry `:license`, the README has a
+  License section, and `LICENSE` opens with a standard copyright line.
+  The terms are unchanged: MIT with an X11-style advertising clause.
+
 - **A sequenced rule's `not` over a claim cuts the conclusion's
   period around the blocker** (#509). The conclusion no longer
   disappears whole when a blocker appears. It comes back whole when

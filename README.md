@@ -242,3 +242,10 @@ commit 58f87d60e767d868cf30b8e6f1ec0bfc9d6d0b1e , existing graphs will
 not work.  I suggest that you take a snapshot of your graph(s) and
 reload them using the REPLAY function.  Please let me know if you have
 any questions or concerns.
+
+License
+-------
+
+MIT, with an X11-style clause: the copyright holder's name may not be
+used to promote the software without written permission.  Copyright (c)
+2026 Kevin Thomas Raison.  The full text is in `LICENSE`.

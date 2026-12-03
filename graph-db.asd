@@ -14,6 +14,7 @@
   :name "VivaceGraph (embeddable core)"
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
+  :license "MIT with an X11-style advertising clause; see LICENSE"
   :version "5.1.0"
   :depends-on (:bordeaux-threads
                :alexandria
@@ -282,6 +283,7 @@ docs/rules.md; GH #304."
   :name "VivaceGraph"
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
+  :license "MIT with an X11-style advertising clause; see LICENSE"
   :version "5.1.0"
   :depends-on (:graph-db/replication
                :graph-db/query
