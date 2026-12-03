@@ -607,7 +607,17 @@ the ordered map on the graph's backend."
                       :canonicalizers canonicalizers)))
             (setf (slot-index-skip-list six)
                   (make-secondary-skip-list graph (length slot-names)))
-            (setf (gethash key reg) six))))))
+            (values (setf (gethash key reg) six) t))))))
+
+(defun %slot-index-for-write (graph descriptor)
+  "%SLOT-INDEX-FOR on the commit path.  An index a first write creates
+is whole from its first entry, so the root sidecar names it at once:
+named only at the close, it is missing from the file an unclean close
+leaves (GH #520).  Trap: a build by scan uses %SLOT-INDEX-FOR and
+writes the file when it is done, never before."
+  (multiple-value-bind (six created-p) (%slot-index-for graph descriptor)
+    (when created-p (save-secondary-index-roots graph))
+    six))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Maintenance (APPLY, post-durability, journal-replayable -- no enforcement)
@@ -622,7 +632,7 @@ the ordered map on the graph's backend."
       ;; it).  A null component does NOT gate here -- %INDEX-TUPLE-KEY still
       ;; indexes the row, under +NULL-COMPONENT+ (GH #107).
       (when (%tuple-indexable-p node slot-names)
-        (let* ((six (%slot-index-for graph d))
+        (let* ((six (%slot-index-for-write graph d))
                (key (%index-tuple-key six node)))
           (when key (ix-put six key (id node))))))))
 
@@ -631,7 +641,7 @@ the ordered map on the graph's backend."
   (dolist (d (class-secondary-index-descriptors (class-of node) graph))
     (let ((slot-names (first d)))
       (when (%tuple-indexable-p node slot-names)
-        (let* ((six (%slot-index-for graph d))
+        (let* ((six (%slot-index-for-write graph d))
                (key (%index-tuple-key six node)))
           (when key (ix-remove six key (id node))))))))
 

@@ -1242,6 +1242,144 @@ again, and the next open builds a second copy beside the first."
         (%ix-twice-unique-undeclare)
         (collect-garbage)))))
 
+(defun %ix-leave-one-transaction-to-replay (g)
+  "Rename G's one kept .committed file to .txn, for the next open to
+replay (the shape of %OH-LEAKY-STORE).  Call it after the close."
+  (let ((files (directory
+                (merge-pathnames
+                 "*.committed"
+                 (graph-db::persistent-transaction-directory g)))))
+    (assert (= 1 (length files)))
+    (rename-file (first files)
+                 (make-pathname :type "txn" :defaults (first files)))))
+
+(test a-replayed-write-is-in-the-index-the-root-file-names
+  "GH #520: a transaction that was in the log and not yet in the index
+when the process died is replayed into the index the root file names.
+The entry is taken out by hand to stand for the crash."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir)) (g nil))
+      (unwind-protect
+           (progn
+             (%ix-twice-declare)
+             (setf g (make-graph :ix-twice-graph path
+                                 :buffer-pool-size 1000))
+             (%ix-twice-fill g #'make-ix-kept-item "a" 5)
+             (let* ((graph-db::*delete-committed-transaction-files* nil)
+                    (*graph* g)
+                    (node (with-transaction ()
+                            (make-ix-kept-item :tag "late" :graph g)))
+                    (six (gethash '(ix-kept-item tag)
+                                  (graph-db::secondary-indexes g))))
+               (graph-db::ix-remove
+                six (graph-db::%index-tuple-key six node) (id node))
+               (is (null (index-lookup g 'ix-kept-item 'tag "late"))
+                   "control: the entry is out of the index"))
+             (close-graph g :snapshot-p nil)
+             (%ix-leave-one-transaction-to-replay g)
+             (setf g (open-graph :ix-twice-graph path
+                                 :buffer-pool-size 1000))
+             (is (= 1 (length (index-lookup g 'ix-kept-item 'tag "late")))
+                 "the replayed write is not in the index")
+             (is (null (%ix-twice-missing g "a" 5))))
+        (when g (ignore-errors (close-graph g :snapshot-p nil)))
+        (%ix-twice-undeclare)
+        (collect-garbage)))))
+
+(def-vertex ix-lazy-item ()
+  ((tag :type string :index t))
+  :ix-twice-graph)
+
+(def-vertex ix-lazy-unique ()
+  ((tag :type string :unique t))
+  :ix-twice-graph)
+
+(test an-index-a-first-write-creates-is-in-the-sidecar-at-once
+  "GH #520: a slot's :INDEX and :UNIQUE indexes are created by the
+first write of the class, on the commit path.  The root files name
+them then: named only at the close, they are missing from the file an
+unclean close leaves, and the next open starts them empty."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (ordered (graph-db::secondary-index-root-file path))
+           (unique (graph-db::unique-index-root-file path))
+           (g (make-graph :ix-twice-graph path :buffer-pool-size 1000)))
+      (unwind-protect
+           (progn
+             (%ix-twice-fill g #'make-ix-lazy-item "l" 3)
+             (%ix-twice-fill g #'make-ix-lazy-unique "u" 3)
+             (is-true (probe-file ordered))
+             (is-true (probe-file unique))
+             (when (probe-file ordered)
+               (is (member 'ix-lazy-item (%ix-root-owners ordered))))
+             (when (probe-file unique)
+               (is (member 'ix-lazy-unique (%ix-root-owners unique)))))
+        (close-graph g :snapshot-p nil)
+        (collect-garbage)))))
+
+(test a-first-write-s-index-survives-an-unclean-close
+  "GH #520: a root file exists, a first write then creates another
+index, more writes follow, and the process dies -- the file is put
+back as it was then.  The next open answers for every write."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::secondary-index-root-file path))
+           (at-crash nil) (g nil))
+      (flet ((missing (count)
+               (loop for i below count
+                     for tag = (format nil "l~4,'0D" i)
+                     unless (= 1 (length (index-lookup g 'ix-lazy-item
+                                                       'tag tag)))
+                       collect tag)))
+        (unwind-protect
+             (progn
+               (%ix-twice-declare)
+               (setf g (make-graph :ix-twice-graph path
+                                   :buffer-pool-size 1000))
+               (%ix-twice-fill g #'make-ix-kept-item "a" 5)
+               (%ix-twice-fill g #'make-ix-lazy-item "l" 40)
+               (setf at-crash (alexandria:read-file-into-byte-vector file))
+               (close-graph g :snapshot-p nil)
+               (alexandria:write-byte-vector-into-file
+                at-crash file :if-exists :supersede)
+               (setf g (open-graph :ix-twice-graph path
+                                   :buffer-pool-size 1000))
+               (is (null (missing 40))))
+          (when g (ignore-errors (close-graph g :snapshot-p nil)))
+          (%ix-twice-undeclare)
+          (collect-garbage))))))
+
+(test a-replayed-write-keeps-its-unique-key
+  "GH #520, the unique index: a transaction replayed from the log
+claims its key in the index the root file names, so a second node of
+that key is still refused.  The key is released by hand to stand for
+the crash."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir)) (g nil))
+      (unwind-protect
+           (progn
+             (setf g (make-graph :ix-twice-graph path
+                                 :buffer-pool-size 1000))
+             (%ix-twice-fill g #'make-ix-lazy-unique "u" 3)
+             (let* ((graph-db::*delete-committed-transaction-files* nil)
+                    (*graph* g)
+                    (node (with-transaction ()
+                            (make-ix-lazy-unique :tag "late" :graph g))))
+               (graph-db::%uix-release node g)
+               (is (null (graph-db:unique-lookup g 'ix-lazy-unique 'tag
+                                                 "late"))
+                   "control: the key is released"))
+             (close-graph g :snapshot-p nil)
+             (%ix-leave-one-transaction-to-replay g)
+             (setf g (open-graph :ix-twice-graph path
+                                 :buffer-pool-size 1000))
+             (signals unique-constraint-violation
+               (let ((*graph* g))
+                 (with-transaction ()
+                   (make-ix-lazy-unique :tag "late" :graph g)))))
+        (when g (ignore-errors (close-graph g :snapshot-p nil)))
+        (collect-garbage)))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; GH #350: distinct-prefix walk and counts (spec 2026-09-07 §2)
 ;;; ---------------------------------------------------------------------------

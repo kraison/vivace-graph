@@ -241,7 +241,14 @@ from SPEC on creation."
                                          #+ccl :shared #+ccl t
                                          #+graph-db-ecl-sync-hash :synchronized
                                          #+graph-db-ecl-sync-hash t)))
-              (setf (gethash key reg) uix)))))))
+              (values (setf (gethash key reg) uix) t)))))))
+
+(defun %unique-index-for-write (graph descriptor)
+  "%UNIQUE-INDEX-FOR on the commit path: an index a first write creates
+is in the root sidecar at once, as %SLOT-INDEX-FOR-WRITE's (GH #520)."
+  (multiple-value-bind (uix created-p) (%unique-index-for graph descriptor)
+    (when created-p (save-unique-index-roots graph))
+    uix))
 
 ;;; ---------------------------------------------------------------------------
 ;;; DEF-UNIQUE: a class-level, MULTI-SLOT uniqueness constraint (GH #107).
@@ -624,7 +631,7 @@ does not undo."
                    (find :origin tuples :key #'fourth)))
       (set-node-origin graph (id node) (%current-authoring-origin graph)))
     (dolist (d slots)
-      (let* ((uix (%unique-index-for graph d))
+      (let* ((uix (%unique-index-for-write graph d))
              (key (%unique-key uix (slot-value node (first d)) node graph)))
         (when key (uix-put uix key (id node)))))
     ;; A NIL UIX means the constraint is not built; claiming into a
@@ -645,7 +652,7 @@ of an update."
         (let ((key (%unique-tuple-key uix node graph)))
           (when key (uix-remove uix key (id node)))))))
   (dolist (d (class-unique-slots (class-of node)))
-    (let* ((uix (%unique-index-for graph d))
+    (let* ((uix (%unique-index-for-write graph d))
            (key (%unique-key uix (slot-value node (first d)) node graph)))
       (when key (uix-remove uix key (id node))))))
 
@@ -706,7 +713,7 @@ journaled.  Checks both the single-slot (:UNIQUE) and multi-slot
       (let ((node (node write)))
         (unless (deleted-p node)              ; a delete/mark-deleted claims nothing
           (dolist (d (class-unique-slots (class-of node)))
-            (let* ((uix (%unique-index-for graph d))
+            (let* ((uix (%unique-index-for-write graph d))
                    (val (slot-value node (first d)))
                    (key (%unique-key uix val node graph)))
               (%check-unique-key uix key (unique-index-owner-name uix)

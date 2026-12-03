@@ -32,6 +32,11 @@
 ;;; was exhausted.  Reopening by address is what closes that.
 ;;; ---------------------------------------------------------------------------
 
+(defvar *sidecar-write-lock* (make-recursive-lock "sidecar write")
+  "Held for one sidecar's write: a root file is written from the commit
+path and from a build on another thread (GH #520), and both would use
+the one .tmp name.")
+
 (defun %atomic-cl-store (object path)
   "CL-STORE OBJECT to PATH torn-write-safe (GH #63): write to PATH.tmp in the
 same directory, then rename(2) (%POSIX-RENAME) into place.  A crash mid-write
@@ -40,8 +45,9 @@ complete sidecar or the new one, never a partial write.  Shared by the
 spatial/unique/secondary index sidecar writers -- the only three that
 CL-STORE:STORE a live index sidecar in place."
   (let ((tmp (format nil "~A.tmp" (namestring path))))
-    (cl-store:store object tmp)
-    (%posix-rename tmp path)))
+    (with-recursive-lock-held (*sidecar-write-lock*)
+      (cl-store:store object tmp)
+      (%posix-rename tmp path))))
 
 (defun %drop-retired-roots (file records retired-p)
   "Rewrite the root sidecar FILE without those of RECORDS that RETIRED-P
@@ -1061,6 +1067,27 @@ policy.dat's ~S; the file wins."
         ;; real data against this (possibly pre-existing) store's heap;
         ;; %ABORT-GRAPH-OPEN must not delete .dirty past this point.
         (setf (%gos-mutated state) t)
+        ;; The unique and ordered indexes are reopened BEFORE the replay
+        ;; below: a replayed write is applied to the registry's indexes,
+        ;; and with the registry still empty it went into fresh ones that
+        ;; the restore then replaced (GH #520).  The replay's adds are
+        ;; idempotent, so a rebuild or a build by scan may precede it too.
+        ;;
+        ;; Unique constraints (issue #6): reopen the persistent unique
+        ;; skip-lists from the sidecar (durable, no scan); rebuild from
+        ;; nodes only if there is no sidecar, and write the roots then.
+        (unless (restore-unique-index-roots graph)
+          (rebuild-unique-indexes graph)
+          (save-unique-index-roots graph))
+        ;; General ordered indexes: same reopen-or-rebuild story as unique.
+        (unless (restore-secondary-index-roots graph)
+          (rebuild-secondary-indexes graph)
+          (save-secondary-index-roots graph))
+        ;; Build any def-index'd index not covered by the sidecar (declared before
+        ;; this graph existed, or added since the last close); no-op otherwise.
+        (install-secondary-indexes graph)
+        ;; Same for a def-unique'd multi-slot constraint (GH #107).
+        (install-unique-tuple-constraints graph)
         ;; A non-empty WAL tail means this open is a CRASH RECOVERY: the .txn files
         ;; RECOVER-TRANSACTIONS is about to replay were durable but never cleanly
         ;; applied.  Capture that BEFORE the replay marks/consumes them.
@@ -1126,22 +1153,6 @@ policy.dat's ~S; the file wins."
             ;; replayed tail.  This LET closes before that restore, so the
             ;; flag is what carries the decision to rebuild past it.
             (setf (count-indexes-stale-p graph) t)))
-        ;; Unique constraints (issue #6): reopen the persistent unique skip-lists from
-        ;; the sidecar (durable, no scan); only rebuild from nodes if there is no
-        ;; sidecar -- a fresh graph, or a crash before CLOSE-GRAPH saved the roots.
-        ;; A rebuild writes its roots now, not at the close (GH #520).
-        (unless (restore-unique-index-roots graph)
-          (rebuild-unique-indexes graph)
-          (save-unique-index-roots graph))
-        ;; General ordered indexes: same reopen-or-rebuild story as unique.
-        (unless (restore-secondary-index-roots graph)
-          (rebuild-secondary-indexes graph)
-          (save-secondary-index-roots graph))
-        ;; Build any def-index'd index not covered by the sidecar (declared before
-        ;; this graph existed, or added since the last close); no-op otherwise.
-        (install-secondary-indexes graph)
-        ;; Same for a def-unique'd multi-slot constraint (GH #107).
-        (install-unique-tuple-constraints graph)
         ;; Counting indexes (GH #361): reopen-or-rebuild like the others,
         ;; then build any declaration the sidecar did not cover.
         (unless (restore-count-index-roots graph)
