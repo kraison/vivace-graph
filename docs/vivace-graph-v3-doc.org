@@ -1262,6 +1262,14 @@ query, the stack's limit is put back, and ~select~ signals
 after another never reaches the C stack, whose overflow a thread other
 than the first survives once at most.
 
+On macOS this covers the first thread only. ECL sizes every thread's
+C stack from the process's limit, 8 MB, but macOS gives a thread other
+than the first 512 KB, so there the C stack is gone long before the
+frame stack fills and ECL raises no condition: the image dies. Measured
+on ECL 26.5.5, macOS arm64: a query 150 levels deep answers on a worker
+thread and one 200 deep kills the image; on the first thread 1,500
+answer and 3,000 end with the resource error (GH #534).
+
 A program that needs a deeper recursion on ECL raises both limits
 before the query, in the thread that runs it:
 ~(ext:set-limit 'ext:frame-stack n)~ and
