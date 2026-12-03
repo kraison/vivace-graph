@@ -968,6 +968,422 @@ seam -- and a re-shaped record takes the same path."
           "the dropped record's pages were stranded, not reclaimed"))))
 
 ;;; ---------------------------------------------------------------------------
+;;; GH #520: a root sidecar names only what is live
+;;; ---------------------------------------------------------------------------
+
+;; No :index slot options: the declared-p predicate's class arm would
+;; keep a record alive past the undef (see the #147 test above).
+(def-vertex ix-kept-item () ((tag :type string)) :ix-twice-graph)
+(def-vertex ix-gone-item () ((tag :type string)) :ix-twice-graph)
+
+(defun %ix-root-owners (file)
+  "The owners the root sidecar FILE names, as it is on disk now."
+  (mapcar #'first (cl-store:restore file)))
+
+(defun %ix-twice-declare ()
+  (graph-db:ensure-index 'ix-kept-item 'tag :ix-twice-graph
+                         :name 'twice-kept)
+  (graph-db:ensure-index 'ix-gone-item 'tag :ix-twice-graph
+                         :name 'twice-gone))
+
+(defun %ix-twice-undeclare ()
+  "Silent cleanup: UNDEF-INDEX warns when nothing matches (#152)."
+  (graph-db:unregister-index-spec 'ix-kept-item :ix-twice-graph
+                                  :name 'twice-kept)
+  (graph-db:unregister-index-spec 'ix-gone-item :ix-twice-graph
+                                  :name 'twice-gone))
+
+(defun %ix-twice-fill (g maker prefix count)
+  "COUNT nodes made by MAKER in G, tagged PREFIX and four digits."
+  (let ((*graph* g))
+    (with-transaction ()
+      (dotimes (i count)
+        (funcall maker :tag (format nil "~A~4,'0D" prefix i) :graph g)))))
+
+(defun %ix-twice-store (path)
+  "A closed store at PATH, both indexes declared: 200 nodes under the
+one to be withdrawn, 5 under the one kept."
+  (%ix-twice-declare)
+  (let ((g (make-graph :ix-twice-graph path :buffer-pool-size 1000)))
+    (unwind-protect
+         (progn (%ix-twice-fill g #'make-ix-gone-item "g" 200)
+                (%ix-twice-fill g #'make-ix-kept-item "a" 5))
+      (close-graph g :snapshot-p nil))))
+
+(defun %ix-twice-missing (g prefix count)
+  "The tags of PREFIX the kept index does not answer with one node."
+  (loop for i below count
+        for tag = (format nil "~A~4,'0D" prefix i)
+        unless (= 1 (length (index-lookup g 'ix-kept-item 'tag tag)))
+          collect tag))
+
+(test a-reclaimed-record-leaves-the-sidecar-before-its-pages-go
+  "GH #520: the open that reclaims a withdrawn index rewrites the
+sidecar without its record before it frees a page.  The file is read
+through the DELETE-VIEW-INDEX seam, at the moment of the free."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::secondary-index-root-file path))
+           (at-free '())
+           (orig (fdefinition 'graph-db::delete-view-index)))
+      (unwind-protect
+           (progn
+             (%ix-twice-store path)
+             (is (member 'ix-gone-item (%ix-root-owners file))
+                 "control: the clean close recorded it")
+             (graph-db:unregister-index-spec 'ix-gone-item :ix-twice-graph
+                                             :name 'twice-gone)
+             (setf (fdefinition 'graph-db::delete-view-index)
+                   (lambda (idx)
+                     (push (%ix-root-owners file) at-free)
+                     (funcall orig idx)))
+             (let ((g (open-graph :ix-twice-graph path
+                                  :buffer-pool-size 1000)))
+               (close-graph g :snapshot-p nil))
+             (is (= 1 (length at-free)) "control: one index was freed")
+             (is (not (member 'ix-gone-item (first at-free)))
+                 "the file still named the index while it was freed")
+             (is (member 'ix-kept-item (first at-free))
+                 "the kept index's record went with it"))
+        (setf (fdefinition 'graph-db::delete-view-index) orig)
+        (%ix-twice-undeclare)
+        (collect-garbage)))))
+
+(def-vertex ix-late-item () ((tag :type string)) :ix-twice-graph)
+
+(defun %ix-freed-addresses (thunk)
+  "The root addresses of the indexes THUNK frees, through the
+DELETE-VIEW-INDEX seam."
+  (let ((freed '())
+        (orig (fdefinition 'graph-db::delete-view-index)))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db::delete-view-index)
+                 (lambda (idx)
+                   (push (graph-db::view-index-address idx) freed)
+                   (funcall orig idx)))
+           (funcall thunk))
+      (setf (fdefinition 'graph-db::delete-view-index) orig))
+    (reverse freed)))
+
+(defun %ix-root-address (file owner)
+  "The address the root sidecar FILE gives OWNER's index."
+  (third (find owner (cl-store:restore file) :key #'first)))
+
+(test the-open-after-an-unclean-close-frees-the-index-that-was-live
+  "GH #520: an open reclaims a withdrawn index, the index is declared
+and built again, as a run-time declaration is at every start, and the
+process dies -- here the root file is put back as it was then.  The
+next open frees the index that was live, and not the address the first
+open freed: another index's head is there by then."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::secondary-index-root-file path))
+           (first-address nil) (live-address nil) (at-crash nil))
+      (flet ((withdraw ()
+               (graph-db:unregister-index-spec
+                'ix-gone-item :ix-twice-graph :name 'twice-gone)))
+        (unwind-protect
+             (progn
+               (%ix-twice-store path)
+               (setf first-address (%ix-root-address file 'ix-gone-item))
+               (withdraw)
+               (let (g)
+                 (is (equal (list first-address)
+                            (%ix-freed-addresses
+                             (lambda ()
+                               (setf g (open-graph
+                                        :ix-twice-graph path
+                                        :buffer-pool-size 1000)))))
+                     "control: the first open reclaimed it")
+                 (unwind-protect
+                      (progn
+                        ;; Another index takes the freed head first.
+                        (graph-db:ensure-index 'ix-late-item 'tag
+                                               :ix-twice-graph
+                                               :name 'twice-late)
+                        (%ix-twice-declare)
+                        (setf live-address
+                              (graph-db::view-index-address
+                               (graph-db::slot-index-skip-list
+                                (gethash '(ix-gone-item tag)
+                                         (graph-db::secondary-indexes
+                                          g))))
+                              at-crash
+                              (alexandria:read-file-into-byte-vector
+                               file)))
+                   (close-graph g :snapshot-p nil)))
+               (is (/= first-address live-address)
+                   "control: the index was built again elsewhere")
+               (alexandria:write-byte-vector-into-file
+                at-crash file :if-exists :supersede)
+               (withdraw)
+               (let (g)
+                 (unwind-protect
+                      (progn
+                        (is (equal (list live-address)
+                                   (%ix-freed-addresses
+                                    (lambda ()
+                                      (setf g (open-graph
+                                               :ix-twice-graph path
+                                               :buffer-pool-size
+                                               1000)))))
+                            "it did not free the index that was live")
+                        (%ix-twice-fill g #'make-ix-kept-item "m" 300)
+                        (is (null (%ix-twice-missing g "a" 5)))
+                        (is (null (%ix-twice-missing g "m" 300))))
+                   (when g (close-graph g :snapshot-p nil)))))
+          (%ix-twice-undeclare)
+          (graph-db:unregister-index-spec 'ix-late-item :ix-twice-graph
+                                          :name 'twice-late)
+          (collect-garbage))))))
+
+(test an-index-built-after-open-is-in-the-sidecar-at-once
+  "GH #520: ENSURE-INDEX on an open graph records the index's root when
+it is built, not at the close: after an unclean close its root is
+known, and it is neither lost nor built again beside itself."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::secondary-index-root-file path))
+           (g (make-graph :ix-twice-graph path :buffer-pool-size 1000)))
+      (unwind-protect
+           (progn
+             (%ix-twice-fill g #'make-ix-kept-item "a" 5)
+             (%ix-twice-declare)
+             (is-true (probe-file file) "no root file before the close")
+             (when (probe-file file)
+               (let ((owners (%ix-root-owners file)))
+                 (is (member 'ix-kept-item owners))
+                 (is (member 'ix-gone-item owners)))))
+        (close-graph g :snapshot-p nil)
+        (%ix-twice-undeclare)
+        (collect-garbage)))))
+
+(defun %ix-twice-unique-undeclare ()
+  (graph-db:unregister-unique-tuple-spec 'ix-gone-item :ix-twice-graph
+                                         :name 'twice-gone-u))
+
+(test a-reclaimed-unique-record-leaves-the-sidecar-before-its-pages-go
+  "GH #520, the unique sidecar: as the secondary one."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::unique-index-root-file path))
+           (at-free '())
+           (orig (fdefinition 'graph-db::delete-view-index)))
+      (unwind-protect
+           (progn
+             (let ((g (make-graph :ix-twice-graph path
+                                  :buffer-pool-size 1000)))
+               (unwind-protect
+                    (progn
+                      (graph-db:ensure-unique 'ix-gone-item '(tag)
+                                              :ix-twice-graph
+                                              :name 'twice-gone-u)
+                      (is-true (probe-file file)
+                               "built after open: no root file yet")
+                      (when (probe-file file)
+                        (is (member 'ix-gone-item (%ix-root-owners file))
+                            "built after open, and not in the file"))
+                      (%ix-twice-fill g #'make-ix-gone-item "g" 20))
+                 (close-graph g :snapshot-p nil)))
+             (is (member 'ix-gone-item (%ix-root-owners file))
+                 "control: the clean close recorded it")
+             (%ix-twice-unique-undeclare)
+             (setf (fdefinition 'graph-db::delete-view-index)
+                   (lambda (idx)
+                     (push (%ix-root-owners file) at-free)
+                     (funcall orig idx)))
+             (let ((g (open-graph :ix-twice-graph path
+                                  :buffer-pool-size 1000)))
+               (close-graph g :snapshot-p nil))
+             (is (= 1 (length at-free)) "control: one index was freed")
+             (is (not (member 'ix-gone-item (first at-free)))
+                 "the file still named the index while it was freed"))
+        (setf (fdefinition 'graph-db::delete-view-index) orig)
+        (%ix-twice-unique-undeclare)
+        (collect-garbage)))))
+
+(test an-open-that-rebuilds-for-want-of-a-root-file-writes-one
+  "GH #520: with no root file an open rebuilds the indexes by scan, and
+writes the file then.  Left to the close, an unclean close finds none
+again, and the next open builds a second copy beside the first."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (ordered (graph-db::secondary-index-root-file path))
+           (unique (graph-db::unique-index-root-file path)))
+      (unwind-protect
+           (progn
+             (%ix-twice-declare)
+             (graph-db:ensure-unique 'ix-gone-item '(tag) :ix-twice-graph
+                                     :name 'twice-gone-u)
+             (let ((g (make-graph :ix-twice-graph path
+                                  :buffer-pool-size 1000)))
+               (unwind-protect
+                    (progn
+                      (%ix-twice-fill g #'make-ix-gone-item "g" 20)
+                      (%ix-twice-fill g #'make-ix-kept-item "a" 5))
+                 (close-graph g :snapshot-p nil)))
+             (delete-file ordered)
+             (delete-file unique)
+             (let ((g (open-graph :ix-twice-graph path
+                                  :buffer-pool-size 1000)))
+               (unwind-protect
+                    (progn
+                      (is-true (probe-file ordered))
+                      (is-true (probe-file unique))
+                      (when (probe-file ordered)
+                        (is (member 'ix-kept-item
+                                    (%ix-root-owners ordered))))
+                      (when (probe-file unique)
+                        (is (member 'ix-gone-item
+                                    (%ix-root-owners unique)))))
+                 (close-graph g :snapshot-p nil))))
+        (%ix-twice-undeclare)
+        (%ix-twice-unique-undeclare)
+        (collect-garbage)))))
+
+(defun %ix-leave-one-transaction-to-replay (g)
+  "Rename G's one kept .committed file to .txn, for the next open to
+replay (the shape of %OH-LEAKY-STORE).  Call it after the close."
+  (let ((files (directory
+                (merge-pathnames
+                 "*.committed"
+                 (graph-db::persistent-transaction-directory g)))))
+    (assert (= 1 (length files)))
+    (rename-file (first files)
+                 (make-pathname :type "txn" :defaults (first files)))))
+
+(test a-replayed-write-is-in-the-index-the-root-file-names
+  "GH #520: a transaction that was in the log and not yet in the index
+when the process died is replayed into the index the root file names.
+The entry is taken out by hand to stand for the crash."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir)) (g nil))
+      (unwind-protect
+           (progn
+             (%ix-twice-declare)
+             (setf g (make-graph :ix-twice-graph path
+                                 :buffer-pool-size 1000))
+             (%ix-twice-fill g #'make-ix-kept-item "a" 5)
+             (let* ((graph-db::*delete-committed-transaction-files* nil)
+                    (*graph* g)
+                    (node (with-transaction ()
+                            (make-ix-kept-item :tag "late" :graph g)))
+                    (six (gethash '(ix-kept-item tag)
+                                  (graph-db::secondary-indexes g))))
+               (graph-db::ix-remove
+                six (graph-db::%index-tuple-key six node) (id node))
+               (is (null (index-lookup g 'ix-kept-item 'tag "late"))
+                   "control: the entry is out of the index"))
+             (close-graph g :snapshot-p nil)
+             (%ix-leave-one-transaction-to-replay g)
+             (setf g (open-graph :ix-twice-graph path
+                                 :buffer-pool-size 1000))
+             (is (= 1 (length (index-lookup g 'ix-kept-item 'tag "late")))
+                 "the replayed write is not in the index")
+             (is (null (%ix-twice-missing g "a" 5))))
+        (when g (ignore-errors (close-graph g :snapshot-p nil)))
+        (%ix-twice-undeclare)
+        (collect-garbage)))))
+
+(def-vertex ix-lazy-item ()
+  ((tag :type string :index t))
+  :ix-twice-graph)
+
+(def-vertex ix-lazy-unique ()
+  ((tag :type string :unique t))
+  :ix-twice-graph)
+
+(test an-index-a-first-write-creates-is-in-the-sidecar-at-once
+  "GH #520: a slot's :INDEX and :UNIQUE indexes are created by the
+first write of the class, on the commit path.  The root files name
+them then: named only at the close, they are missing from the file an
+unclean close leaves, and the next open starts them empty."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (ordered (graph-db::secondary-index-root-file path))
+           (unique (graph-db::unique-index-root-file path))
+           (g (make-graph :ix-twice-graph path :buffer-pool-size 1000)))
+      (unwind-protect
+           (progn
+             (%ix-twice-fill g #'make-ix-lazy-item "l" 3)
+             (%ix-twice-fill g #'make-ix-lazy-unique "u" 3)
+             (is-true (probe-file ordered))
+             (is-true (probe-file unique))
+             (when (probe-file ordered)
+               (is (member 'ix-lazy-item (%ix-root-owners ordered))))
+             (when (probe-file unique)
+               (is (member 'ix-lazy-unique (%ix-root-owners unique)))))
+        (close-graph g :snapshot-p nil)
+        (collect-garbage)))))
+
+(test a-first-write-s-index-survives-an-unclean-close
+  "GH #520: a root file exists, a first write then creates another
+index, more writes follow, and the process dies -- the file is put
+back as it was then.  The next open answers for every write."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::secondary-index-root-file path))
+           (at-crash nil) (g nil))
+      (flet ((missing (count)
+               (loop for i below count
+                     for tag = (format nil "l~4,'0D" i)
+                     unless (= 1 (length (index-lookup g 'ix-lazy-item
+                                                       'tag tag)))
+                       collect tag)))
+        (unwind-protect
+             (progn
+               (%ix-twice-declare)
+               (setf g (make-graph :ix-twice-graph path
+                                   :buffer-pool-size 1000))
+               (%ix-twice-fill g #'make-ix-kept-item "a" 5)
+               (%ix-twice-fill g #'make-ix-lazy-item "l" 40)
+               (setf at-crash (alexandria:read-file-into-byte-vector file))
+               (close-graph g :snapshot-p nil)
+               (alexandria:write-byte-vector-into-file
+                at-crash file :if-exists :supersede)
+               (setf g (open-graph :ix-twice-graph path
+                                   :buffer-pool-size 1000))
+               (is (null (missing 40))))
+          (when g (ignore-errors (close-graph g :snapshot-p nil)))
+          (%ix-twice-undeclare)
+          (collect-garbage))))))
+
+(test a-replayed-write-keeps-its-unique-key
+  "GH #520, the unique index: a transaction replayed from the log
+claims its key in the index the root file names, so a second node of
+that key is still refused.  The key is released by hand to stand for
+the crash."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir)) (g nil))
+      (unwind-protect
+           (progn
+             (setf g (make-graph :ix-twice-graph path
+                                 :buffer-pool-size 1000))
+             (%ix-twice-fill g #'make-ix-lazy-unique "u" 3)
+             (let* ((graph-db::*delete-committed-transaction-files* nil)
+                    (*graph* g)
+                    (node (with-transaction ()
+                            (make-ix-lazy-unique :tag "late" :graph g))))
+               (graph-db::%uix-release node g)
+               (is (null (graph-db:unique-lookup g 'ix-lazy-unique 'tag
+                                                 "late"))
+                   "control: the key is released"))
+             (close-graph g :snapshot-p nil)
+             (%ix-leave-one-transaction-to-replay g)
+             (setf g (open-graph :ix-twice-graph path
+                                 :buffer-pool-size 1000))
+             (signals unique-constraint-violation
+               (let ((*graph* g))
+                 (with-transaction ()
+                   (make-ix-lazy-unique :tag "late" :graph g))))
+             (is-true (graph-db:unique-lookup g 'ix-lazy-unique 'tag
+                                              "u0000")
+                      "the keys claimed before it are gone"))
+        (when g (ignore-errors (close-graph g :snapshot-p nil)))
+        (collect-garbage)))))
+
+;;; ---------------------------------------------------------------------------
 ;;; GH #350: distinct-prefix walk and counts (spec 2026-09-07 §2)
 ;;; ---------------------------------------------------------------------------
 

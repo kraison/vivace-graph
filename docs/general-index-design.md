@@ -247,7 +247,8 @@ as-of extent sees later commits, and a walk is not an atomic snapshot.
 Mirror `:unique` exactly (it already solved both backends):
 
 - **On-disk:** each `slot-index` is a persistent heap ordered map; save `(owner slot
-  canonicalizer address backend-tag)` to a `secondary-indexes.dat` sidecar at `close-graph`;
+  canonicalizer address backend-tag)` to a `secondary-indexes.dat` sidecar at `close-graph`
+  (and, since #520, whenever a root is built or reclaimed);
   reopen via `open-heap-index` at `open-graph` (no node scan). Fall back to a node-scan
   rebuild if the sidecar is absent/stale (fresh graph or crash-before-save).
 - **Memory:** ride the #50 checkpoint image — `%dump-secondary-indexes` /

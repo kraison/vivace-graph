@@ -200,6 +200,32 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A root sidecar names only indexes that are live** (#520). The
+  ordered, unique and count sidecars were written at `close-graph`
+  alone. An open that reclaimed a retired index (#147) left the file
+  naming the freed address, so after an unclean close the next open
+  freed that address again, under whatever held the blocks by then:
+  another index's nodes were freed while in use and later overwritten.
+  A store whose declarations arrive after `open-graph` (`ensure-index`,
+  `ensure-unique`, `register-source`) reclaims at every open, and met
+  this at its second unclean close. Now the open rewrites the file
+  without a record before it frees that record's pages, and the file is
+  written when an index is built after open, when the count maps are
+  rebuilt, when an open rebuilds for want of a file, and when a first
+  write creates a slot's `:index` or `:unique` index. Before, such an
+  index's root was lost at an unclean close, and a rebuilt count map's
+  file kept naming the map it replaced, stale counters included.
+
+- **A transaction replayed from the log reaches the indexes** (#520).
+  `open-graph` replayed the log before it reopened the unique and
+  ordered indexes from their root files. The replay applies a write to
+  the indexes in the graph's registry, which was still empty, so the
+  write went into fresh indexes that the restore then replaced. After
+  a clean close and a crash, a transaction that was in the log and not
+  yet in the index was in the store and in no ordered index, and its
+  unique key was free to be claimed again. The roots are now reopened,
+  rebuilt or built before the replay, whose adds are idempotent.
+
 - **`and` is admitted in guarded text, and is the conjunction to write
   under `not`** (#515). The guard listed `and` among the control
   constructs and then refused it as an unregistered functor, because

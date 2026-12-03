@@ -241,7 +241,14 @@ from SPEC on creation."
                                          #+ccl :shared #+ccl t
                                          #+graph-db-ecl-sync-hash :synchronized
                                          #+graph-db-ecl-sync-hash t)))
-              (setf (gethash key reg) uix)))))))
+              (values (setf (gethash key reg) uix) t)))))))
+
+(defun %unique-index-for-write (graph descriptor)
+  "%UNIQUE-INDEX-FOR on the commit path: an index a first write creates
+is in the root sidecar at once, as %SLOT-INDEX-FOR-WRITE's (GH #520)."
+  (multiple-value-bind (uix created-p) (%unique-index-for graph descriptor)
+    (when created-p (save-unique-index-roots graph))
+    uix))
 
 ;;; ---------------------------------------------------------------------------
 ;;; DEF-UNIQUE: a class-level, MULTI-SLOT uniqueness constraint (GH #107).
@@ -523,12 +530,14 @@ deliberately intolerant (GH #129)."
 
 (defun %ensure-unique-tuple-built (graph spec &key strict-p)
   "Build SPEC's multi-slot unique index unless it already exists in GRAPH's
-registry (idempotent) -- mirrors %ENSURE-INDEX-BUILT (index.lisp).  See
+registry (idempotent) -- mirrors %ENSURE-INDEX-BUILT (index.lisp), the
+root sidecar written at the build included (GH #520).  See
 %BUILD-UNIQUE-TUPLE-FOR-SPEC for STRICT-P."
   (let ((key (cons (unique-tuple-spec-owner-name spec)
                    (unique-tuple-spec-slot-names spec))))
     (unless (and (unique-indexes graph) (gethash key (unique-indexes graph)))
-      (%build-unique-tuple-for-spec graph spec :strict-p strict-p))))
+      (prog1 (%build-unique-tuple-for-spec graph spec :strict-p strict-p)
+        (save-unique-index-roots graph)))))
 
 (defun install-unique-tuple-constraints (graph)
   "Phase 2 (mirror INSTALL-SECONDARY-INDEXES, index.lisp): build any
@@ -622,7 +631,7 @@ does not undo."
                    (find :origin tuples :key #'fourth)))
       (set-node-origin graph (id node) (%current-authoring-origin graph)))
     (dolist (d slots)
-      (let* ((uix (%unique-index-for graph d))
+      (let* ((uix (%unique-index-for-write graph d))
              (key (%unique-key uix (slot-value node (first d)) node graph)))
         (when key (uix-put uix key (id node)))))
     ;; A NIL UIX means the constraint is not built; claiming into a
@@ -643,7 +652,7 @@ of an update."
         (let ((key (%unique-tuple-key uix node graph)))
           (when key (uix-remove uix key (id node)))))))
   (dolist (d (class-unique-slots (class-of node)))
-    (let* ((uix (%unique-index-for graph d))
+    (let* ((uix (%unique-index-for-write graph d))
            (key (%unique-key uix (slot-value node (first d)) node graph)))
       (when key (uix-remove uix key (id node))))))
 
@@ -704,7 +713,7 @@ journaled.  Checks both the single-slot (:UNIQUE) and multi-slot
       (let ((node (node write)))
         (unless (deleted-p node)              ; a delete/mark-deleted claims nothing
           (dolist (d (class-unique-slots (class-of node)))
-            (let* ((uix (%unique-index-for graph d))
+            (let* ((uix (%unique-index-for-write graph d))
                    (val (slot-value node (first d)))
                    (key (%unique-key uix val node graph)))
               (%check-unique-key uix key (unique-index-owner-name uix)
@@ -1022,6 +1031,13 @@ must not trigger a spurious rebuild -- hence T from the empty loop, not NIL."
                 (reg (or (unique-indexes graph)
                          (setf (unique-indexes graph)
                                (%make-uix-registry-table)))))
+            ;; The file drops a record before the loop below frees
+            ;; its pages (GH #520).
+            (%drop-retired-roots
+             file records
+             (lambda (r)
+               (not (%unique-spec-declared-p
+                     (first r) (%normalize-slots (second r)) graph))))
             (dolist (r records t)
               ;; BACKEND is absent in pre-B+-tree sidecars (5-tuples) -> defaults to
               ;; :skip-list, so an existing graph reopens exactly as before.

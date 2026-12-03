@@ -378,7 +378,8 @@ The root of a VivaceGraph database is a directory you specify. Inside this direc
 ├── schema.dat              the cl-store'd schema
 ├── views.dat               per view: code, root, backend
 ├── spatial-indexes.dat     per spatial index: owner, slot, root, precision
-├── unique-indexes.dat      root addresses, written at close-graph
+├── unique-indexes.dat      root addresses, written when a root is built,
+│                           rebuilt or reclaimed, and at close-graph
 ├── secondary-indexes.dat
 ├── count-indexes.dat
 ├── vertex-index.dat        index-list heads by type id
@@ -581,6 +582,17 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
   - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. Each file's header carries its transaction-id (written after the commit lock; 0 if the process died in the instant between the rename and that write), and recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246).
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
+
+*What an open does with the log and the index roots.* An open reopens
+the unique and ordered indexes from their root files
+(~unique-indexes.dat~, ~secondary-indexes.dat~), or rebuilds them by
+scan when there is no file, and only then replays ~tx/*.txn~. A
+replayed write is applied to those indexes, and its adds are
+idempotent, so a write that was in the log and not yet in an index is
+put there. The root files are written whenever a root is built,
+rebuilt or reclaimed, a first write's index included, and a reclaimed
+record leaves the file before its pages are freed. So after an unclean
+close a file names the indexes that were live, and no other (#520).
 
 *** An alternative: the in-memory backend
 
