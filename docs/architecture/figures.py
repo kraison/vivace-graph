@@ -32,8 +32,8 @@ ROW_H, ROW_P = 86, 100
 CORE = [  # top row first: title, then up to three file lines, then exports
     ("8  API, secondary indexes, constraints, the in-RAM backend",
      ["interface · traverse · memory-graph · unique-constraint · index",
-      "count-index · value-constraint · cardinality · domain-range",
-      "evaluator · disjointness · spatial-registry"],
+      "count-index · count-journal · value-constraint · cardinality",
+      "domain-range · evaluator · disjointness · spatial-registry"],
      "save, mark-deleted, traverse; def-index, def-unique; "
      "make-memory-graph"),
     ("7  Prolog engine",
@@ -369,13 +369,15 @@ def fig_disk():
           ["and edge-index.dat: a raw array of",
            "index-list heads by type id; 4096",
            "slots, grows on demand"], "store")
-    f.box(C2, 390, W2, 170, "index sidecars",
+    f.box(C2, 390, W2, 188, "index sidecars",
           ["schema.dat  the cl-store'd schema",
            "views.dat  per view: code, root, backend",
            "spatial-indexes.dat  owner, slot, root,",
            "   precision, backend, histogram",
            "unique-, secondary-, count-indexes.dat",
            "   roots only; written at close via .tmp",
+           "count-journal.dat  the boot identity and",
+           "   the counts the last commit set",
            "vseg-<owner>-<slot>.dat  vector segments"])
     # outside the directory
     f.cyl(C3, 60, W3, 108, "the system directory",
@@ -554,7 +556,7 @@ CALLER = [
     ("AT OPEN", [
         ("recover", "replay the tx/*.txn left behind"),
         ("gc-heap", "sweep heap.dat, if recovering or asked"),
-        ("rebuild", "stale spatial, unique, count indexes")]),
+        ("rebuild", "spatial; counts the journal cannot settle")]),
     ("ON DEMAND", [
         ("snapshot", "txn-log/snap-*; close-graph's default"),
         ("replay", "a snapshot into a fresh store"),
@@ -738,9 +740,10 @@ COMMIT = [
                    ":committing transaction still needs"]),
         ("finalize", ["rename to tx/<hex id>.txn: the durability point;",
                       "masters and peers append replication-<id>.log"]),
-        ("apply", ["*commit-epoch*; archive the old head on prev-pointer;",
-                   "cache; views; spatial; vectors; unique, secondary",
-                   "and count indexes; reap-old-versions; watermark"]),
+        ("apply", ["the count plan to count-journal.dat; *commit-epoch*;",
+                   "archive the old head on prev-pointer; cache; views;",
+                   "spatial; vectors; unique and secondary indexes; the",
+                   "planned counts set; reap-old-versions; watermark"]),
         ("broadcast", ["a master: the tx into each slave session's mailbox"])]),
     ("AFTER", [
         ("committed", ["state :committed; patch the .txn header id"]),

@@ -169,7 +169,7 @@ path. Each cites the lines it was drawn from, and it is kept true at
 every `/wrap` (the `diagrams` skill). The short version:
 
 - **A dozen systems, one engine.** `graph-db/core` is the embeddable
-  engine: 77 files in one `:serial` chain in `graph-db.asd`. In load
+  engine: 78 files in one `:serial` chain in `graph-db.asd`. In load
   order: the storage primitives (`mmap.lisp`, `posix.lisp`,
   `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
   every graph of a system directory shares (`system-clock.lisp`,
@@ -190,8 +190,8 @@ every `/wrap` (the `diagrams` skill). The short version:
   Prolog engine (`functor.lisp`, `prologc.lisp`, `prolog-functors.lisp`;
   `select` / `select-flat` / `select-one` / `do-query`), and the
   constraint and index files (`unique-constraint.lisp`, `index.lisp`,
-  `count-index.lisp`, `value-constraint.lisp`, `cardinality.lisp`,
-  `domain-range.lisp`, `disjointness.lisp`).
+  `count-index.lisp`, `count-journal.lisp`, `value-constraint.lisp`,
+  `cardinality.lisp`, `domain-range.lisp`, `disjointness.lisp`).
 - **Everything else is an add-on, loaded on request:**
   `graph-db/replication` (the socket transport, `transaction-streaming.lisp`
   and `peer-streaming.lisp`, with `peer-merge.lisp`), `/query` (the guarded
