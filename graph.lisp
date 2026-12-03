@@ -9,6 +9,7 @@
                 restore-secondary-index-roots install-secondary-indexes
                 ;; spatial-query.lisp / spatial-registry.lisp (both load later)
                 rebuild-spatial-indexes report-degraded-spatial-indexes
+                %graph-may-hold-geometry-p
                 install-spatial-indexes))
 ;; transactions.lisp and tx-overlay.lisp load later too; VECTOR-SEARCH's
 ;; overlay half (GH #410) calls these.
@@ -1160,7 +1161,10 @@ policy.dat's ~S; the file wins."
           ;; index creation: crash-correctness comes from this rebuild, not from
           ;; CL-STORE I/O under the transaction-manager lock.)
           (when crash-recovery-p
-            (rebuild-spatial-indexes graph)
+            ;; Nothing to re-derive where no node can hold a geometry:
+            ;; the rebuild would walk every node for nothing (GH #521).
+            (when (%graph-may-hold-geometry-p graph)
+              (rebuild-spatial-indexes graph))
             ;; Counting indexes (GH #361, R8): the replay above ran under
             ;; *ADD-TO-INDEXES-UNLESS-PRESENT-P*, which counts nothing, and
             ;; the restore below reopens the PRE-crash maps -- missing the

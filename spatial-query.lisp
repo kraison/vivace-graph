@@ -405,6 +405,37 @@ INDEX, never per node: a rebuild must not produce a warning storm."
              (spatial-indexes graph)))
   nil)
 
+(defun %application-method-applies-p (generic-function class)
+  "True when GENERIC-FUNCTION has a method, other than the built-in
+ones on T and NODE, that can apply to an instance of CLASS.  A
+specializer that is not a class (EQL) cannot be ruled out, so counts."
+  (dolist (method (generic-function-methods generic-function) nil)
+    (let ((spec (first (method-specializers method))))
+      (cond ((not (typep spec 'class)) (return t))
+            ((member (class-name spec) '(t node)))
+            ((subtypep class spec) (return t))))))
+
+(defun %class-may-hold-geometry-p (class)
+  "NIL only when no instance of CLASS can have a geometry: it declares
+no geometry slot and no application method on NODE-GEOMETRY or
+NODE-GEOMETRIES applies to it.  A CLASS of NIL (not loaded) and one not
+finalized cannot be read, so answer T."
+  (or (null class)
+      (not (class-finalized-p class))
+      (and (node-geometry-index-slots class) t)
+      (%application-method-applies-p #'node-geometry class)
+      (%application-method-applies-p #'node-geometries class)))
+
+(defun %graph-may-hold-geometry-p (graph)
+  "NIL only when REBUILD-SPATIAL-INDEXES on GRAPH would walk every node
+and write nothing: GRAPH holds no spatial index, and no class of its
+schema, nor VERTEX nor EDGE, may hold a geometry (GH #521)."
+  (or (and (all-spatial-indexes graph) t)
+      (some #'%class-may-hold-geometry-p
+            (list* (find-class 'vertex) (find-class 'edge)
+                   (mapcar (lambda (claim) (find-class (first claim) nil))
+                           (%store-schema-claims (schema graph)))))))
+
 (defun rebuild-spatial-indexes (graph)
   "Rebuild GRAPH's spatial indexes from scratch: drop every current index, then
 re-index each live node into the (owner . slot) index of each of its geometries.

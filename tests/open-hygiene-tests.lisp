@@ -1099,3 +1099,163 @@ link's note read as they were, and the leak is gone."
                                                     'note)))))
           (close-graph g :snapshot-p nil)
           (collect-garbage))))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #521: a recovering open rebuilds the spatial indexes only where
+;;; the store can hold a geometry.
+;;; ---------------------------------------------------------------------------
+
+;; One graph for each way a class comes to hold a geometry, so :OH-GRAPH
+;; stays without any.
+(def-vertex oh-place () ((spot :type geometry :index t)) :oh-geo-graph)
+(def-vertex oh-computed () ((label :type string)) :oh-method-graph)
+(defmethod node-geometry ((node oh-computed))
+  (make-point 12.34d0 45.67d0))
+(def-vertex oh-plural () ((label :type string)) :oh-plural-graph)
+(defmethod node-geometries ((node oh-plural))
+  nil)
+;; Never finalized: its superclass is not defined.
+(defclass oh-unfinalized (oh-never-defined) ())
+
+(defun %oh-store-with-a-log-tail (name path write &key crash)
+  "A closed store of graph NAME at PATH after one transaction that
+calls WRITE.  With CRASH a second one is left as a .txn for the next
+open to replay, and the marker with it."
+  (let ((g (make-graph name path :buffer-pool-size 1000)))
+    (unwind-protect
+         (let ((*graph* g))
+           (with-transaction () (funcall write))
+           (when crash
+             (let ((graph-db::*delete-committed-transaction-files* nil))
+               (with-transaction () (funcall write)))))
+      (close-graph g :snapshot-p nil))
+    (when crash
+      (let ((files (directory
+                    (merge-pathnames
+                     "*.committed"
+                     (graph-db::persistent-transaction-directory g)))))
+        (assert (= 1 (length files)))
+        (rename-file (first files)
+                     (make-pathname :type "txn" :defaults (first files))))
+      (%oh-leave-marker path))))
+
+(defun %oh-spatial-rebuilds-at-open (name write &key crash)
+  "(values CALLS INDEXES): how often opening such a store calls
+REBUILD-SPATIAL-INDEXES, and how many spatial indexes it then holds."
+  (let ((orig (fdefinition 'rebuild-spatial-indexes))
+        (calls 0)
+        (indexes 0))
+    (with-temp-directory (dir)
+      (let ((path (namestring dir)))
+        (%oh-store-with-a-log-tail name path write :crash crash)
+        (unwind-protect
+             (progn
+               (setf (fdefinition 'rebuild-spatial-indexes)
+                     (lambda (graph)
+                       (incf calls)
+                       (funcall orig graph)))
+               (let ((g (open-graph name path :buffer-pool-size 1000
+                                    :if-not-closed :recover)))
+                 (unwind-protect
+                      (setf indexes (length (all-spatial-indexes g)))
+                   (close-graph g :snapshot-p nil))))
+          (setf (fdefinition 'rebuild-spatial-indexes) orig))
+        (collect-garbage)))
+    (values calls indexes)))
+
+(test a-recovering-open-of-a-store-without-geometry-rebuilds-nothing
+  "GH #521: replaying a transaction adds no spatial rebuild to the open
+of a store no class of which can hold a geometry."
+  (flet ((write-thing () (make-oh-thing :label "thing")))
+    (is (= (%oh-spatial-rebuilds-at-open :oh-graph #'write-thing)
+           (%oh-spatial-rebuilds-at-open :oh-graph #'write-thing
+                                         :crash t)))))
+
+(test a-recovering-open-of-a-store-with-geometry-still-rebuilds
+  "GH #521: where a class has a geometry slot the replay is followed by
+the rebuild, as before, and the index is there after it."
+  (flet ((write-place ()
+           (make-oh-place :spot (make-point 12.34d0 45.67d0))))
+    (let ((clean (%oh-spatial-rebuilds-at-open :oh-geo-graph
+                                               #'write-place)))
+      (multiple-value-bind (crashed indexes)
+          (%oh-spatial-rebuilds-at-open :oh-geo-graph #'write-place
+                                        :crash t)
+        (is (= (1+ clean) crashed))
+        (is (= 1 indexes))))))
+
+(defun %oh-may-hold-geometry-p (name)
+  "GRAPH-MAY-HOLD-GEOMETRY-P of a new, empty store of graph NAME."
+  (with-temp-directory (dir)
+    (let ((g (make-graph name (namestring dir) :buffer-pool-size 1000)))
+      (unwind-protect (graph-db::%graph-may-hold-geometry-p g)
+        (close-graph g :snapshot-p nil)
+        (collect-garbage)))))
+
+(test what-makes-a-store-one-that-may-hold-geometry
+  "GH #521: a geometry slot, an application method on NODE-GEOMETRY or
+on NODE-GEOMETRIES that applies to a class of the store, or a spatial
+index already there; and nothing else."
+  (is-false (%oh-may-hold-geometry-p :oh-graph))
+  (is-true (%oh-may-hold-geometry-p :oh-geo-graph) "a geometry slot")
+  (is-true (%oh-may-hold-geometry-p :oh-method-graph)
+           "a NODE-GEOMETRY method")
+  (is-true (%oh-may-hold-geometry-p :oh-plural-graph)
+           "a NODE-GEOMETRIES method")
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir)
+                         :buffer-pool-size 1000)))
+      (unwind-protect
+           (let ((indexes (graph-db::spatial-indexes g))
+                 (key (cons 'oh-thing 'gone)))
+             (setf (gethash key indexes) :an-index-left-behind)
+             (is-true (graph-db::%graph-may-hold-geometry-p g)
+                      "an index is there to be dropped")
+             (remhash key indexes))
+        (close-graph g :snapshot-p nil)
+        (collect-garbage)))))
+
+(test a-class-that-cannot-be-read-may-hold-geometry
+  "GH #521: a class that is missing or not finalized cannot be ruled
+out, so the rebuild runs."
+  (is-true (graph-db::%class-may-hold-geometry-p nil))
+  (is-true (graph-db::%class-may-hold-geometry-p
+            (find-class 'oh-unfinalized)))
+  (is-false (graph-db::%class-may-hold-geometry-p
+             (find-class 'oh-thing))))
+
+;; Generic functions of our own, to ask which methods count.
+(defgeneric oh-only-built-in (node)
+  (:method (node) (declare (ignore node)) nil)
+  (:method ((node graph-db::node)) nil))
+(defgeneric oh-on-a-class (node)
+  (:method (node) (declare (ignore node)) nil)
+  (:method ((node oh-vec)) nil))
+(defgeneric oh-on-an-object (node)
+  (:method (node) (declare (ignore node)) nil)
+  (:method ((node (eql :one))) nil))
+
+(test which-methods-make-a-class-one-that-may-hold-geometry
+  "GH #521: the methods on T and NODE are the engine's own; a method on
+a class counts for that class and below; an EQL method counts for all."
+  (let ((thing (find-class 'oh-thing))
+        (vec (find-class 'oh-vec)))
+    (flet ((applies-p (generic-function class)
+             (graph-db::%application-method-applies-p generic-function
+                                                      class)))
+      (is-false (applies-p #'oh-only-built-in thing))
+      (is-false (applies-p #'oh-on-a-class thing))
+      (is-true (applies-p #'oh-on-a-class vec))
+      (is-true (applies-p #'oh-on-an-object thing)))))
+
+(test a-method-on-vertex-or-edge-reaches-a-store-with-no-type
+  "GH #521: a node of no declared type is a VERTEX or an EDGE, so a
+method on either makes even a store with an empty schema one that may
+hold geometry."
+  (dolist (base '(graph-db::vertex graph-db::edge))
+    (is-false (%oh-may-hold-geometry-p :oh-bare-graph))
+    (let ((method (eval `(defmethod node-geometry ((node ,base)) nil))))
+      (unwind-protect
+           (is-true (%oh-may-hold-geometry-p :oh-bare-graph)
+                    "a method on ~S" base)
+        (remove-method #'node-geometry method)))))
