@@ -116,7 +116,7 @@ migration signal.
 | `schema.dat` | the cl-store'd schema | `def-vertex`, `def-edge`, runtime schema |
 | `views.dat` | per view: code, root, backend | view creation and deletion |
 | `spatial-indexes.dat` | per spatial index: owner, slot, root, precision | make-graph, close, rebuilds |
-| `unique-`, `secondary-`, `count-indexes.dat` | root addresses | close-graph, via `.tmp` and rename |
+| `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
 | `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit; masters and peers log |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |

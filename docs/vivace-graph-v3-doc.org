@@ -378,7 +378,8 @@ The root of a VivaceGraph database is a directory you specify. Inside this direc
 ├── schema.dat              the cl-store'd schema
 ├── views.dat               per view: code, root, backend
 ├── spatial-indexes.dat     per spatial index: owner, slot, root, precision
-├── unique-indexes.dat      root addresses, written at close-graph
+├── unique-indexes.dat      root addresses, written when a root is built,
+│                           rebuilt or reclaimed, and at close-graph
 ├── secondary-indexes.dat
 ├── count-indexes.dat
 ├── vertex-index.dat        index-list heads by type id
