@@ -1,0 +1,133 @@
+# Count indexes after a replayed transaction: design
+
+**Issue:** kraison/vivace-graph#521, its count half (the spatial half
+is built: `%graph-may-hold-geometry-p`). **Amends:** ruling R8 of
+`2026-09-08-count-index-design.md`. **Prior decisions:** #361 (the
+count index), #520 (index roots are reopened before the log is
+replayed), #518 (an open may recover on the caller's word).
+**Date:** 2026-12-03. **Status:** proposed, awaiting approval.
+
+## 0. Problem
+
+A count is not idempotent: replaying a write that was already counted
+doubles it. So R8 has a replay count nothing and mark the maps stale,
+and the open then rebuilds every count map by scanning every node of
+every owner class, once per declaration. On a store of 940,000 claims
+that is 1,208 seconds for one replayed transaction (#521).
+
+The scan is there because the open cannot tell which of a replayed
+transaction's count steps reached the maps before the process died.
+This design records that, so the replay can finish the job exactly and
+the scan is kept for the cases where nothing was recorded.
+
+## 1. What a crash leaves
+
+From `%commit` (`transactions.lisp`): under the manager lock a commit
+renames its `.txn` file into place, runs `apply-transaction` (the count
+pass is its seventh step), and releases the lock; the file is deleted
+just after. One commit applies at a time and in id order. So when a
+process dies:
+
+- every `.txn` file but the newest belongs to a transaction whose
+  apply, count pass included, had finished;
+- the newest may have died before its count pass, inside it, or after.
+
+Only the middle case is ambiguous, and only for the keys that one
+transaction touches. A replay cannot recompute those changes from the
+log alone once the heap holds the new version:
+`deserialize-tx-write-vector` gives a logged old node the heap
+addresses of the store's present node, which by then is the new one.
+
+## 2. Rulings
+
+| # | Ruling | Why |
+|---|--------|-----|
+| C1 | The counts are planned and recorded first, then set. As the first step of `apply-transaction`, before any write reaches the heap, the transaction's writes are folded into one net change per key, each key's present pair is read, and the pair it must hold afterwards is computed. That plan is written to a per-graph **count journal**. The count pass, in its present place, sets each key to its planned pair. | Setting a key to a recorded value can be repeated; adding to it cannot. Recorded before the heap changes, the plan never has to be recomputed from a store that is part-way through the transaction. |
+| C2 | The journal is one record, overwritten by each commit: a valid byte, the transaction id, and the list of (map, key, all, current). The valid byte is cleared first and set last. A plan too large for the record is written as "too large" with its id. | A single byte store cannot be torn by a killed process, so a half-written record reads as none. One record is enough: §1 says only the newest transaction can be in doubt. |
+| C3 | A replay settles each transaction from the journal. Not the newest file, or older than the journal's id: counted, do nothing. Equal to the journal's id: set every planned pair again. The newest file and newer than the journal's id, or the journal reads as none: nothing of it reached the store, so the replay is its first apply and plans, records and sets as a commit does. | The journal is written before the heap, so a transaction it does not name was not applied at all, and its old nodes are still the store's. |
+| C4 | The scan stays for what the journal cannot answer: no journal file (a store last written by an older engine), a "too large" record for the transaction in doubt, and every graph with a peer role. | A peer's re-pull applies writes twice outside the commit path (R8's second case); nothing here covers it, so it keeps R8 whole. |
+| C5 | The count roots are reopened before the log is replayed, as the unique and ordered roots are since #520. | The replay now writes the maps, so they must be open. |
+| C6 | Process death only. After an operating-system crash or power loss the maps and the journal may disagree, and this design does not detect it. | The engine as a whole promises a committed write across a process crash, not a power loss (`system-clock.lisp`, the comment at its flush); a count is not held to more than the node it counts. |
+
+R8 then reads: a counter is never re-applied; a crash-recovery replay
+settles it from the count journal (this design), and a device re-pull
+marks the maps stale as before.
+
+## 3. Mechanism
+
+**The plan.** For each write and each applicable declaration with a
+built map, the deltas are the ones the three methods of
+`apply-tx-write-to-count-indexes` compute today, from the write's old
+and new node. They are summed per (map, key) in a table; a key whose
+net change is zero in both counters is dropped. A declaration with no
+built map marks the graph stale, as today. CURRENT-P is called on the
+same two node objects as today, earlier in the apply.
+
+**The journal.** A small memory-mapped file in the graph directory,
+`count-journal.dat`, created with the first count declaration's first
+commit. Fixed size; a plan that does not fit is recorded as "too
+large". A commit of one claim under six declarations plans about
+fifteen keys.
+
+**Setting.** A key is set without relying on the pair found there:
+remove when the planned `all` is zero, else write the planned pair.
+At commit the present pair was just read by the plan; at replay it may
+be a value the crash interrupted.
+
+**Replay.** `recover-transactions` reads the journal once, then for
+each file in id order applies C3. A replay that plans afresh writes
+the journal first, so a second crash during recovery is the same case
+again. A planned entry whose map is not open at replay (its
+declaration changed) is skipped: the open builds that map by scan
+afterwards.
+
+**Other writers.** A memory graph keeps its maps in RAM and replays
+its whole journal at every open; unchanged. A slave applies the
+master's stream and has no log of its own to replay; unchanged.
+
+## 4. What it costs
+
+Per commit on a graph with count declarations: one small table, one
+record written to mapped memory, no system call. Against that, a key
+touched by several writes of one transaction is now read and written
+once, not once per write.
+
+**Measured before the code changes, and after** (on odm): commits per
+second of single-claim writes, and of a 1,000-claim transaction, on a
+store with the claim family's count declarations. A loss above the
+run-to-run spread is reported before the unit is called done.
+
+## 5. Testing
+
+- **Every stopping point.** A transaction of several writes whose
+  keys overlap is committed with the count pass stopped after the
+  journal's valid byte is cleared, after it is set, and after each of
+  the n key sets in turn. Each store is reopened with `:recover`, and
+  every count map must equal what a scan of the nodes builds.
+- **Before and after:** stopped after the file is renamed and before
+  the journal is written; after the heap apply and before the count
+  pass; after the count pass and before the file is deleted.
+- **A second crash:** the recovery's own pass stopped at each point,
+  then recovered again.
+- **Two files:** an older, finished transaction's file beside the
+  newest one; the older is not counted twice.
+- **The scan cases of C4:** no journal file; a "too large" record; a
+  graph with a peer role. Each rebuilds as today.
+- **Not re-scanned:** a recovering open of a journalled store does not
+  call `rebuild-count-indexes`.
+- Each test is checked by removing the line it protects.
+
+## 6. Acceptance
+
+On the store of #521, an open that replays one transaction takes about
+what a clean open takes, and the counts it answers equal a scan's.
+
+## 7. Out of scope
+
+- One walk per class for the scan that remains (#521, part 2): worth
+  doing only if C4's cases turn out to matter.
+- The stale flag a device re-pull leaves in memory, and what a crash
+  after a re-pull leaves on disk: R8's existing behaviour.
+- A store written by an older engine after this one has journalled
+  it: the older engine does not keep the journal.
+- Snapshot-consistent counts (R1 of the count design).
