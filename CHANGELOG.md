@@ -183,8 +183,8 @@ between releases; cutting a release renames it to the new version and dates it.
   disappears whole when a blocker appears. It comes back whole when
   the blocker is retracted if the body tests `claim-current` inside
   the `not`. Unsupported claim-reading negations stay unsequenced
-  with the reason "<goal> is a not over more than one claim goal and
-  its tests". Cutting uses `extent-difference` and requires
+  with the reason `"<goal> is a not over more than one claim goal and
+  its tests"`. Cutting uses `extent-difference` and requires
   cl-temporal-extent 0.5.0 or later.
 
 - **A derived claim of a temporal family is no longer retracted when
