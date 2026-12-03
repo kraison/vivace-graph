@@ -285,6 +285,16 @@ between releases; cutting a release renames it to the new version and dates it.
   neither the old one nor the new. This covers the unique, ordered,
   view, spatial and count indexes on the skip-list backend; the B+
   tree backend's answer is #528.
+- **On ECL a recursion past the frame stack ends the query, not the
+  image** (#495). ECL takes a frame for every level of a recursive
+  clause and holds 2,048 by default; a non-local exit from the overflow
+  kills a plain ECL image silently and hangs one with other threads,
+  which is what two tests of the main suite did. `select` now extends
+  the stack at the overflow, ends the query at its next inference with
+  `prolog-resource-error` and puts the limit back. To recurse deeper on
+  ECL, raise `ext:frame-stack` and `ext:c-stack` in the thread that
+  runs the query (manual, "How deep a recursion may go, and ECL").
+  Other implementations are unchanged.
 - **A recovering open that replays a delete returns** (#524). The
   open collected the heap before it replayed the log. Over a store
   part-way through a transaction that frees a deleted node's archived
