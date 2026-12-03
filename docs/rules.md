@@ -1839,7 +1839,10 @@ own commit, from `:history t`, or from the first pass after it
 starts. `%schedule-rule` also leaves out a sequenced rule's blockers:
 a blocker may end before a gain's flip instant, and a timer that finds
 its tuple blocked changes nothing. A timer is due only strictly after
-its instant, since a validity interval is closed. A loss over a
+its instant, since a validity interval is closed. A run at exactly a
+flip instant counts the flip as ahead when it comes strictly after
+that instant: the end `claim-valid-now` reads, a loss by `instant<=`,
+a gain by `instant>` (#535). A loss over a
 premise whose start is
 exact gives the derived claim a ranged start; its envelope, which
 `claim-valid-from/2` and `claim-valid-at/2` read, is right (#514). When it fires the match's premise claims re-enter
