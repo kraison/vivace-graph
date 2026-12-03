@@ -183,11 +183,10 @@ L1: 50%, L2: 25%, L3: 12.5%, ..."
         (setf (gethash addr (%sl-node-cache skip-list)) node)))))
 
 (defun set-node-pointer (skip-list node level addr)
-  (let ((offset (+ (%sn-addr node) 10 (* level 8))))
-    (dotimes (i 8)
-      (set-byte (%sl-heap skip-list) offset (ldb (byte 8 (* i 8)) addr))
-      (incf offset))
-    (setf (aref (%sn-pointers node) level) addr)))
+  "Point NODE's LEVEL forward pointer at ADDR.  One store, so a killed
+process leaves the old pointer or the new (GH #527, SET-WORD)."
+  (set-word (%sl-heap skip-list) (+ (%sn-addr node) 10 (* level 8)) addr)
+  (setf (aref (%sn-pointers node) level) addr))
 
 (defun get-node-pointer (skip-list node level)
   "NODE's LEVEL forward pointer, read FRESH from the heap, refreshing the
@@ -231,6 +230,26 @@ object snapshot: a cached node can carry pre-update pointers (GH #298)."
 (defun %sn-fully-linked-p (skip-list node)
   (let ((flags (read-skip-flags skip-list node)))
     (ldb-test (byte 1 1) flags)))
+
+;;; A splice a killed process left half-done (GH #527).  An add links a
+;;; node level by level and then marks it whole; a remove marks it and
+;;; then unlinks it level by level.  Among live threads either state
+;;; means another writer is mid-splice, and the others wait or retry.
+;;; After a kill it means nobody will finish, and the wait never ends.
+
+(defvar *skip-list-sole-writer-p* nil
+  "True while the caller is the only writer an on-disk skip list can
+have: the replay of a recovering open.  A node met half-spliced is then
+a killed writer's and is unlinked, not waited for (GH #527).")
+
+(defun %sn-torn-p (skip-list node)
+  "True when NODE, not the head or the tail, is marked for removal or
+was never marked whole."
+  (let ((addr (%sn-addr node)))
+    (and (/= addr (%sn-addr (%sl-head skip-list)))
+         (/= addr (%sn-addr (%sl-tail skip-list)))
+         (or (%sn-marked-p skip-list node)
+             (not (%sn-fully-linked-p skip-list node))))))
 
 (defun read-uint64-from-seq (seq)
   (let ((int 0))
@@ -625,12 +644,83 @@ without re-grabbing, and the caller's unwind released it anyway."
                        (aref succs level) curr)))))
     (values the-node level-found preds succs)))
 
+(defun %unlink-dead-node (skip-list node preds)
+  "Unlink NODE, which a killed writer left half-added or half-removed,
+from each level it is still linked at, and hand its block to the
+deferred frees.  PREDS are %FIND-IN-SKIP-LIST's for NODE's key.  A
+half-removed node was still counted; a half-added one never was."
+  (let ((addr (%sn-addr node))
+        (key (%sn-key node))
+        (tail (%sn-addr (%sl-tail skip-list)))
+        (counted (%sn-marked-p skip-list node)))
+    (loop for level from (1- (%sn-level node)) downto 0
+          do (let ((pred (aref preds level)))
+               ;; PRED sits before the first node of KEY; NODE may
+               ;; follow others of the same key in a list that allows
+               ;; duplicates.
+               (loop
+                 (let ((next (get-node-pointer skip-list pred level)))
+                   (cond ((= next addr)
+                          (set-node-pointer
+                           skip-list pred level
+                           (get-node-pointer skip-list node level))
+                          (return))
+                         ((or (zerop next) (= next tail))
+                          (return))
+                         (t
+                          (let ((after (read-skip-node skip-list next)))
+                            (if (funcall (%sl-key-equal skip-list)
+                                         key (%sn-key after))
+                                (setf pred after)
+                                (return)))))))))
+    (when counted
+      (decf-skip-list-count skip-list))
+    (invalidate-cached-skip-node skip-list addr)
+    (with-recursive-lock-held ((%sl-length-lock skip-list))
+      (push addr (%sl-deferred-frees skip-list)))
+    t))
+
+(defun %clear-dead-nodes (skip-list key)
+  "Under *SKIP-LIST-SOLE-WRITER-P*, before an operation on KEY: unlink
+every half-spliced node the operation would meet -- one of KEY, or one
+of KEY's neighbours at any level, which an add or a remove validates.
+At most one exists, the splice the kill interrupted; the loop ends
+when a search meets none."
+  (let* ((levels (%sl-max-level skip-list))
+         (preds (make-array levels))
+         (succs (make-array levels))
+         (tail (%sn-addr (%sl-tail skip-list))))
+    (loop
+      (%find-in-skip-list skip-list key preds succs)
+      (let ((dead
+              (or (loop for level from 0 below levels
+                        thereis (find-if (lambda (node)
+                                           (%sn-torn-p skip-list node))
+                                         (list (aref preds level)
+                                               (aref succs level))))
+                  ;; The other nodes of KEY, along the base level.
+                  (loop for node = (aref succs 0)
+                          then (read-skip-node
+                                skip-list
+                                (get-node-pointer skip-list node 0))
+                        while (and (/= (%sn-addr node) tail)
+                                   (funcall (%sl-key-equal skip-list)
+                                            key (%sn-key node)))
+                        when (%sn-torn-p skip-list node)
+                          return node))))
+        (unless dead
+          (return))
+        (%find-in-skip-list skip-list (%sn-key dead) preds succs)
+        (%unlink-dead-node skip-list dead preds)))))
+
 ;; Generic so a memory-graph's MEM-SKIP-LIST can supply its own (used by
 ;; map-reduce views); the on-disk (heap) list is the method below.
 (defgeneric find-in-skip-list (skip-list key &optional preds succs))
 
 (defmethod find-in-skip-list ((skip-list skip-list) key &optional preds succs)
   (with-sl-read-lock (skip-list)
+    (when *skip-list-sole-writer-p*
+      (%clear-dead-nodes skip-list key))
     (%find-in-skip-list skip-list key preds succs)))
 
 (defun %find-kv-in-skip-list (skip-list key value &optional preds succs)
@@ -683,6 +773,8 @@ without re-grabbing, and the caller's unwind released it anyway."
 (defmethod add-to-skip-list ((skip-list skip-list) key value)
   (with-sl-write-lock (skip-list)
     (log:debug "ADDING ~A/~A TO ~A" key value skip-list)
+    (when *skip-list-sole-writer-p*
+      (%clear-dead-nodes skip-list key))
     (let ((top-level (random-level (%sl-max-level skip-list)))
           (preds (make-array (%sl-max-level skip-list)))
           (succs (make-array (%sl-max-level skip-list))))
@@ -754,6 +846,8 @@ without re-grabbing, and the caller's unwind released it anyway."
 
 (defmethod update-in-skip-list ((skip-list skip-list) key value &optional old-value)
   (with-sl-write-lock (skip-list)
+    (when *skip-list-sole-writer-p*
+      (%clear-dead-nodes skip-list key))
     (let ((lock nil))
       (let ((node (%find-in-skip-list skip-list key)))
         (if node
@@ -816,6 +910,8 @@ pair (needed for duplicate-key lists); without it, removes one occurrence of
 KEY (arbitrary when duplicates exist).  Returns T if a node was removed, NIL if
 none matched."
   (with-sl-write-lock (skip-list)
+    (when *skip-list-sole-writer-p*
+      (%clear-dead-nodes skip-list key))
     (let ((preds (make-array (%sl-max-level skip-list)))
           (succs (make-array (%sl-max-level skip-list)))
           ;; Target a SPECIFIC node and use find-kv-in-skip-list's preds/succs,

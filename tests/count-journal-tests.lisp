@@ -519,6 +519,67 @@ as the journal set them, and clears the mark."
                                :name ix-count-cj-key))
           (collect-garbage))))))
 
+;;; A kill inside a skip-list splice.
+
+#+sbcl
+(defmacro with-cj-timeout ((seconds) &body body)
+  "BODY, failing the test when it has not returned in SECONDS: what
+these tests guard against is an endless wait."
+  `(handler-case (sb-ext:with-timeout ,seconds ,@body)
+     (sb-ext:timeout ()
+       (fail "did not return within ~D s" ,seconds)
+       nil)))
+#-sbcl
+(defmacro with-cj-timeout ((seconds) &body body)
+  (declare (ignore seconds))
+  `(progn ,@body))
+
+(defun %cj-count-map (g slots)
+  (graph-db::count-index-skip-list
+   (graph-db::%require-count-index g 'ix-claim slots)))
+
+(defun %cj-half-add (sl key value)
+  "Leave KEY in the skip list SL as a killed ADD-TO-SKIP-LIST leaves
+it: linked at the base level and never marked whole."
+  (let* ((levels (graph-db::%sl-max-level sl))
+         (preds (make-array levels))
+         (succs (make-array levels)))
+    (graph-db::%find-in-skip-list sl key preds succs)
+    (let ((node (graph-db::make-skip-node sl key value 1)))
+      (graph-db::set-node-pointer
+       sl node 0 (graph-db::%sn-addr (aref succs 0)))
+      (graph-db::set-node-pointer
+       sl (aref preds 0) 0 (graph-db::%sn-addr node)))))
+
+(defun %cj-half-remove (sl key)
+  "Leave KEY in SL as a killed REMOVE-FROM-SKIP-LIST leaves it:
+marked, and still linked."
+  (graph-db::mark-node sl (graph-db::find-in-skip-list sl key)))
+
+(test a-key-left-half-spliced-is-finished-by-the-replay
+  "The kill landed inside a skip-list splice of a count key: an add
+that linked the key and never marked it whole, or a remove that
+marked it and never unlinked it.  The replay is the list's sole
+writer, so the node is unlinked as a dead writer's and the key set
+again (GH #527); no scan."
+  (with-cj-boot ("boot-a")
+    (let ((expected (%cj-committed-dump)))
+      (dolist (tear (list (lambda (g)
+                            ;; A key the plan adds.
+                            (%cj-half-add (%cj-count-map g '(ns key))
+                                          '(2 "ops" "e3") '(1 . 1)))
+                          (lambda (g)
+                            ;; A key the plan changes.
+                            (%cj-half-remove (%cj-count-map g '(ns key))
+                                             '(1 "ops")))))
+        (with-temp-directory (dir)
+          (let ((path (namestring dir)))
+            (is-true (%cj-stopped-store path :journal-written
+                                        :after-stop tear))
+            (with-cj-timeout (60)
+              (%cj-is-settled path expected
+                              "a half-spliced key"))))))))
+
 (test a-b-plus-tree-count-map-keeps-the-scan
   "The journal is believed only for skip-list maps.  A store on the
 B+ tree backend records its plan all the same and is rebuilt by scan

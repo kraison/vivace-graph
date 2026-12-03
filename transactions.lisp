@@ -3919,6 +3919,9 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
 the newest file's count work can be in doubt (GH #521, design C3)."
   (let* ((transaction (load-recovery-transaction transaction-file))
          (*add-to-indexes-unless-present-p* t)
+         ;; Nothing else writes during a replay, so a half-spliced
+         ;; skip-list node is a killed writer's (GH #527).
+         (*skip-list-sole-writer-p* t)
          (*count-replay*
            (count-replay-mode graph (transaction-id transaction)
                               newest-p)))

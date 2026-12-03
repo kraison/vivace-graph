@@ -230,7 +230,9 @@ plan read: no key when ALL is 0 (R4)."
 (defun %count-set-again (cix key all current)
   "Set KEY of CIX to (ALL . CURRENT) whatever it holds: a replay's
 step.  The pair there may be one the crash interrupted, so it is
-replaced, never updated in place."
+replaced, never updated in place.  A key the crash left half-spliced
+is unlinked by the skip list itself, the replay being its sole writer
+(GH #527)."
   (let ((sl (count-index-skip-list cix)))
     (when (find-in-skip-list sl key)
       (remove-from-skip-list sl key))

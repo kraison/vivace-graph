@@ -64,6 +64,51 @@
       (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
       (set-byte mf offset byte))))
 
+;; One 64-bit store (GH #527).  SERIALIZE-UINT64 writes a word a byte at
+;; a time, and a process killed between two of those bytes leaves a
+;; pointer that is neither the old one nor the new.  SET-WORD stores the
+;; same little-endian word with one machine instruction, so a killed
+;; process leaves one or the other.  Every supported target is
+;; little-endian (see segment.lisp); a big-endian one falls back to the
+;; byte loop.  Not covered: on arm64, an unaligned store that crosses
+;; into a page not yet mapped.
+(defgeneric set-word (mf offset word)
+  (:documentation "Store the 64-bit WORD at OFFSET of MF, little-endian,
+as one store; returns WORD."))
+
+(defmethod set-word :around (mf offset word)
+  (handler-case
+      (call-next-method)
+    #+sbcl
+    (sb-kernel::memory-fault-error (c)
+      (incf *mmap-segv-retries*)
+      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
+      (set-word mf offset word))
+    #+ccl
+    (CCL::INVALID-MEMORY-ACCESS (c)
+      (incf *mmap-segv-retries*)
+      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
+      (set-word mf offset word))
+    #+ecl
+    (ext:segmentation-violation (c)
+      (incf *mmap-segv-retries*)
+      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
+      (set-word mf offset word))))
+
+(defmethod set-word ((mapped-file mapped-file) offset word)
+  (declare (type word offset word))
+  #+big-endian
+  (dotimes (i 8)
+    (%set-byte mapped-file (+ offset i) (ldb (byte 8 (* i 8)) word)))
+  #+(and ecl (not big-endian))
+  (ffi:c-inline ((m-pointer mapped-file) offset word)
+                (:pointer-void :cl-index :uint64-t) :uint64-t
+                "*((uint64_t *)(((char*)#0)+#1))=#2"
+                :one-liner t)
+  #+(and (not ecl) (not big-endian))
+  (setf (cffi:mem-ref (m-pointer mapped-file) :uint64 offset) word)
+  word)
+
 ;; Raw write.  Safe lock-free because the mapping's base pointer is stable for
 ;; its lifetime (see mmap-file / extend-mapped-file).
 (declaim (inline %set-byte))
