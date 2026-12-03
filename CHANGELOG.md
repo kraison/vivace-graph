@@ -198,9 +198,20 @@ between releases; cutting a release renames it to the new version and dates it.
   this at its second unclean close. Now the open rewrites the file
   without a record before it frees that record's pages, and the file is
   written when an index is built after open, when the count maps are
-  rebuilt, and when an open rebuilds for want of a file. Before, such
-  an index's root was lost at an unclean close, and a rebuilt count
-  map's file kept naming the map it replaced, stale counters included.
+  rebuilt, when an open rebuilds for want of a file, and when a first
+  write creates a slot's `:index` or `:unique` index. Before, such an
+  index's root was lost at an unclean close, and a rebuilt count map's
+  file kept naming the map it replaced, stale counters included.
+
+- **A transaction replayed from the log reaches the indexes** (#520).
+  `open-graph` replayed the log before it reopened the unique and
+  ordered indexes from their root files. The replay applies a write to
+  the indexes in the graph's registry, which was still empty, so the
+  write went into fresh indexes that the restore then replaced. After
+  a clean close and a crash, a transaction that was in the log and not
+  yet in the index was in the store and in no ordered index, and its
+  unique key was free to be claimed again. The roots are now reopened,
+  rebuilt or built before the replay, whose adds are idempotent.
 
 - **`and` is admitted in guarded text, and is the conjunction to write
   under `not`** (#515). The guard listed `and` among the control

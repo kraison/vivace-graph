@@ -583,6 +583,17 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
 
+*What an open does with the log and the index roots.* An open reopens
+the unique and ordered indexes from their root files
+(~unique-indexes.dat~, ~secondary-indexes.dat~), or rebuilds them by
+scan when there is no file, and only then replays ~tx/*.txn~. A
+replayed write is applied to those indexes, and its adds are
+idempotent, so a write that was in the log and not yet in an index is
+put there. The root files are written whenever a root is built,
+rebuilt or reclaimed, a first write's index included, and a reclaimed
+record leaves the file before its pages are freed. So after an unclean
+close a file names the indexes that were live, and no other (#520).
+
 *** An alternative: the in-memory backend
 
 Everything above describes the *on-disk* storage engine, VivaceGraph's default. For graphs that fit in RAM — and especially for mobile/ECL deployments where per-read deserialization is costly — VivaceGraph also ships an *in-memory* backend that holds the graph as live Lisp objects, constructed with ~make-memory-graph~ instead of ~make-graph~. It reuses the same journal for durability (plus a checkpoint image) but replaces the heap and linear-hash tables with in-RAM structures. See Chapter 15.
