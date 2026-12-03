@@ -245,6 +245,21 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A recovering open finishes a skip-list splice the kill left
+  half-done** (#527). An add links a node level by level and then
+  marks it whole; a remove marks it and then unlinks it. A process
+  killed in between left, on disk, a node that the next add of its
+  key waited on for ever and that a remove could not remove; a
+  recovering open whose replay touched that key never returned. The
+  replay is the only writer a skip list can have, so under it a node
+  met in either state is unlinked as a dead writer's and the
+  operation goes on; among live threads nothing changes. A forward
+  pointer is now written with one 64-bit store (`set-word`), where a
+  kill between its eight byte stores could leave a pointer that was
+  neither the old one nor the new. This covers the unique, ordered,
+  view, spatial and count indexes on the skip-list backend. The B+
+  tree backend, which rewrites whole pages, is not covered and stays
+  experimental.
 - **A recovering open that replays a delete returns** (#524). The
   open collected the heap before it replayed the log. Over a store
   part-way through a transaction that frees a deleted node's archived

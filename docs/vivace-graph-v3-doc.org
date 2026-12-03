@@ -625,6 +625,18 @@ The heap is collected, where ~:gc-heap-p~ asks, after the replay: the
 store is then whole, where before the replay a deleted node's
 archived version could be freed and chained to again (#524).
 
+*A splice the kill interrupted.* The on-disk skip list links a new
+node level by level and then marks it whole, and marks a node removed
+before it unlinks it. Among live threads either state tells the
+others to wait. A killed process leaves it on disk with nobody to
+wait for. The node can only be a key of the transaction that was
+being applied, and the replay of that transaction is the list's sole
+writer, so the replay unlinks such a node where it meets one and
+goes on (#527). Each forward pointer is written with one store, so a
+kill leaves the old pointer or the new. The B+ tree backend rewrites
+whole pages and has no such repair: it stays experimental, and its
+count maps are rebuilt by scan after a replay.
+
 *** An alternative: the in-memory backend
 
 Everything above describes the *on-disk* storage engine, VivaceGraph's default. For graphs that fit in RAM — and especially for mobile/ECL deployments where per-read deserialization is costly — VivaceGraph also ships an *in-memory* backend that holds the graph as live Lisp objects, constructed with ~make-memory-graph~ instead of ~make-graph~. It reuses the same journal for durability (plus a checkpoint image) but replaces the heap and linear-hash tables with in-RAM structures. See Chapter 15.
