@@ -1,5 +1,10 @@
 # mem-probe: on-device memory split (for the Android/ECL harness)
 
+> A record from August 2026, kept as written. The eager type index it
+> sets out to measure (131,072 index-lists at open) was removed in
+> 4.0.0: the type index now starts at 4,096 slots in a mapped file and
+> fills lazily (`type-index.lisp`, #166).
+
 **Purpose.** Answer the open question from the memory-analysis record (§5; it lives
 in the downstream application's repository) with numbers
 *from the AOT aarch64 runtime*, before anyone designs a fix. Two questions in particular:
