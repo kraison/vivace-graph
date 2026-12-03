@@ -99,7 +99,9 @@ not, so it inherits this."
   "A clause whose last goal calls itself recurses as deep as before
 #121: the dispatcher tail-calls its last candidate and the clause
 closure's body is in tail position, so the default control stack
-holds a depth the old single-function functor held (design D2)."
+holds a depth the old single-function functor held (design D2).
+ECL makes no tail call and takes a frame a level, so there the depth
+is one its default frame stack holds (GH #495)."
   (with-test-graph (g)
     (declare (ignore g))
     (ci-with-functors ((ci-down 1))
@@ -107,9 +109,42 @@ holds a depth the old single-function functor held (design D2)."
       (<- (ci-down ?n) (> ?n 0) (lisp ?m (1- ?n)) (ci-down ?m))
       (let ((outcome (handler-case
                          (select (:max-inferences 10000000) (?r)
-                           (lisp ?x 200000) (ci-down ?x) (= ?r done))
+                           (lisp ?x #+ecl 1500 #-ecl 200000)
+                           (ci-down ?x) (= ?r done))
                        (storage-condition () :stack-exhausted))))
         (is (equal '((done)) outcome))))))
+
+#+ecl
+(defun ci-deep-then-shallow ()
+  "A recursion ECL's frame stack cannot hold, then one it can.  => how
+the first ended, whether the stack's limit is where it was, and the
+second's rows."
+  (let ((limit (ext:get-limit 'ext:frame-stack)))
+    (list (handler-case
+              (select (:max-inferences 10000000) (?r)
+                (lisp ?x 200000) (ci-down ?x) (= ?r done))
+            (graph-db:prolog-resource-error () :too-deep))
+          (= limit (ext:get-limit 'ext:frame-stack))
+          (select () (?r) (lisp ?x 100) (ci-down ?x) (= ?r done)))))
+
+#+ecl
+(test ci-a-recursion-past-ecls-frame-stack-is-a-resource-error
+  "GH #495: ECL does not survive a non-local exit from a frame stack
+overflow; a query that reached one hung the image.  SELECT extends
+the stack, ends the query at its next inference and puts the limit
+back, so the query after it answers: three times over, and on a
+worker thread, where an overflow of the C stack kills the image."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (ci-with-functors ((ci-down 1))
+      (<- (ci-down 0))
+      (<- (ci-down ?n) (> ?n 0) (lisp ?m (1- ?n)) (ci-down ?m))
+      (dotimes (i 3)
+        (is (equal '(:too-deep t ((done))) (ci-deep-then-shallow))))
+      (is (equal '(:too-deep t ((done)))
+                 (bt:join-thread
+                  (bt:make-thread #'ci-deep-then-shallow
+                                  :name "ci-deep")))))))
 
 (test ci-an-assert-after-set-functor-fn-wins
   "A function set by SET-FUNCTOR-FN answers until the next assert, which

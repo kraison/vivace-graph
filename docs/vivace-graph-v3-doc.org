@@ -1245,6 +1245,29 @@ stopped, so use one per request. Like the budget, the stop is seen at
 an inference: a functor already running in one atomic Lisp call ends
 only when it returns. With no control bound nothing changes (GH #519).
 
+*** How deep a recursion may go, and ECL
+
+A clause whose last goal calls itself runs as a tail call on SBCL and
+CCL: the depth is bounded by the inference budget, not by a stack. ECL
+makes no tail call and takes one entry of its frame stack for every
+level, and that stack holds 2,048 entries by default, in every thread.
+ECL signals the overflow properly, but an image does not survive a
+non-local exit from a handler of it: a plain image exits silently, and
+one with other threads stops with every thread waiting. So ~select~
+handles the overflow itself on ECL. It takes ECL's restart, which
+extends the stack, and marks the query; the next inference ends the
+query, the stack's limit is put back, and ~select~ signals
+~prolog-resource-error~. The limit is put back so that one deep query
+after another never reaches the C stack, whose overflow a thread other
+than the first survives once at most.
+
+A program that needs a deeper recursion on ECL raises both limits
+before the query, in the thread that runs it:
+~(ext:set-limit 'ext:frame-stack n)~ and
+~(ext:set-limit 'ext:c-stack bytes)~. Measured on ECL 26.5.5, Linux
+x86-64: 3,000 levels fit the default 8 MB C stack and 3,500 did not,
+and 200,000 levels needed a C stack of 1 GB (GH #495).
+
 *** Tabled predicates: ~table-functor~
 
 A recursive rule over a graph that may hold a cycle never finishes

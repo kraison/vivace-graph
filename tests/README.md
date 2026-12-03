@@ -86,6 +86,10 @@ sessions. Recorded 2026-10-07 from those runs (GH #403):
   have a file handle". Run under a pty. ECL buffers output, so a frozen
   log does not show the current test; attach `gdb` to find it. Raise the
   GC heap cap first: `(ext:set-limit 'ext:heap-size 0)`.
+  A silent exit with status 0, or every thread in `futex_wait`, after a
+  deep recursion is a frame stack overflow that some handler left by a
+  non-local exit: ECL does not survive that (#495; `select` guards its
+  own queries).
 - **CCL (Linux only).** Run with `< /dev/null` and a hard `timeout`: on
   error CCL drops to a stdin listener, and an EOF'd listener exits 0, so
   a crash would read as success. Keep driver scripts out of `/tmp`
