@@ -60,4 +60,36 @@ class's name as a string, HEAD and BODY guarded Prolog text."
        :registration :none
        :indexed-text (:text-fn production-body))
      (graph-db.spacetime:def-claim-classes firing ,graph-name)
+     (%install-rule-text-coercions)
      ',graph-name))
+
+(defvar *rule-text-setters* nil
+  "T once the RULE and PRODUCTION records' setters take Lisp forms.")
+
+(defun %coerce-text-arguments (args keys)
+  "Keyword argument list ARGS with the values of KEYS as RULE-TEXT."
+  (loop for (key value) on args by #'cddr
+        nconc (list key (if (member key keys) (rule-text value) value))))
+
+(defun %install-rule-text-coercions ()
+  "Let the RULE and PRODUCTION records take Lisp forms for their text,
+storing RULE-TEXT of them (#531).  A store's DEF-RULES-SCHEMA defines
+MAKE-RULE and MAKE-PRODUCTION afresh, so each is wrapped every time;
+the setters' methods, once the classes exist."
+  (flet ((wrap (name keys)
+           (let ((make (fdefinition name)))
+             (setf (fdefinition name)
+                   (lambda (&rest args)
+                     (apply make (%coerce-text-arguments args keys)))))))
+    (wrap 'make-rule '(:head :body))
+    (wrap 'make-production '(:body)))
+  (unless *rule-text-setters*
+    (eval
+     '(progn
+       (defmethod (setf rule-head) :around (new (record rule))
+         (call-next-method (rule-text new) record))
+       (defmethod (setf rule-body) :around (new (record rule))
+         (call-next-method (rule-text new) record))
+       (defmethod (setf production-body) :around (new (record production))
+         (call-next-method (rule-text new) record))))
+    (setf *rule-text-setters* t)))
