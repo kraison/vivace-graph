@@ -676,6 +676,29 @@ after an unclean close, reopen that one with its stale counters."
         (ignore-errors (close-graph g :snapshot-p nil))
         (collect-garbage)))))
 
+(test a-count-index-declared-on-an-open-graph-is-in-the-sidecar-at-once
+  "GH #520: DEF-COUNT-INDEX on an open graph builds the map and the
+sidecar names it then.  The slots are (ns rel), declared nowhere else."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::count-index-root-file path))
+           (g (make-graph *ix-graph-name* path :buffer-pool-size 1000)))
+      (unwind-protect
+           (let ((*graph* g))
+             (with-transaction ()
+               (make-ix-claim :ns "ops" :key "e1" :rel "at"))
+             (def-count-index ix-claim (ns rel) :graph-db-index-test
+               :name ix-count-late)
+             (is-true (probe-file file) "no root file before the close")
+             (when (probe-file file)
+               (is (member '(ns rel) (%count-root-slots file)
+                           :test #'equal)
+                   "the file does not name the map just built")))
+        (ignore-errors (close-graph g :snapshot-p nil))
+        (graph-db:unregister-count-index-spec
+         'ix-claim :graph-db-index-test :name 'ix-count-late)
+        (collect-garbage)))))
+
 (test a-rebuild-retires-the-old-map-and-close-frees-it
   "Spec §2.3, last paragraph: MAP-COUNT-INDEX readers hold no lock, so a
 rebuild must build a FRESH map and swap it in -- never free pages under
