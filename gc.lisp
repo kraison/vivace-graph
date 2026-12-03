@@ -1,18 +1,39 @@
 (in-package :graph-db)
 
 ;;; Mapping graph nodes
-(defun map-all-nodes (fn graph)
-  "Call FN for each node (vertex or edge) in GRAPH. "
-  (map-vertices fn graph)
-  (map-edges fn graph))
+(defun %map-version-chain-addresses (fn heap pointer)
+  ;; The head block and the data block of each archived version from
+  ;; POINTER back along the PREV-POINTERs.
+  (loop until (zerop pointer)
+        do (funcall fn pointer)
+           (multiple-value-bind (d w hw tiw vw vew vvw type-id rev data
+                                 epoch prev)
+               (deserialize-node-head heap pointer)
+             (declare (ignore d w hw tiw vw vew vvw type-id rev epoch))
+             (when (> data 0)
+               (funcall fn data))
+             (setf pointer prev))))
 
-(defun map-node-addresses (fn graph)
-  "Call FN with the heap address of each node in GRAPH."
-  (map-all-nodes (lambda (node)
-                   (let ((data-pointer (data-pointer node)))
-                     (unless (zerop data-pointer)
-                       (funcall fn data-pointer))))
-                 graph))
+(defun map-live-node-addresses (fn graph)
+  "Call FN with every heap address the nodes of GRAPH hold: the data
+block of each written node that is not deleted, and the head and data
+block of each archived MVCC version behind it.  Read from the stored
+heads in one pass of the vertex and edge tables; no node is built
+(GH #511).  Trap: an edge counts by its own deleted flag, whatever
+became of its endpoints, since its head names its block until it is
+deleted itself."
+  (let ((heap (heap graph)))
+    (flet ((head (file offset)
+             (multiple-value-bind (deleted-p written-p hw tiw vw vew vvw
+                                   type-id rev data epoch prev)
+                 (funcall *node-head-reader* file offset)
+               (declare (ignore hw tiw vw vew vvw type-id rev epoch))
+               (when (and written-p (not deleted-p))
+                 (unless (zerop data)
+                   (funcall fn data))
+                 (%map-version-chain-addresses fn heap prev)))))
+      (map-lhash-value-offsets #'head (vertex-table graph))
+      (map-lhash-value-offsets #'head (edge-table graph)))))
 
 ;;; Mapping graph index lists
 (defun map-index-list-addresses (fn index-list)
@@ -105,30 +126,10 @@ walking the heap."
                 (funcall fn allocation-data-offset))
               (heap graph)))
 
-(defun map-version-chain-addresses (fn graph)
-  "Call FN with the heap address of every archived MVCC version head AND its
-retained data block, reachable via PREV-POINTER chains from the live nodes.
-Without this, GC-HEAP (which roots only live heads) would free the retained
-version chain on the next OPEN-GRAPH, leaving live PREV-POINTERs dangling."
-  (map-all-nodes
-   (lambda (node)
-     (let ((p (prev-pointer node)))
-       (loop
-         (when (zerop p) (return))
-         (funcall fn p)                       ; the archived head block
-         (multiple-value-bind (d w hw tiw vw vew vvw type-id rev data-ptr epoch prev off)
-             (deserialize-node-head (heap graph) p)
-           (declare (ignore d w hw tiw vw vew vvw type-id rev epoch off))
-           (when (> data-ptr 0)
-             (funcall fn data-ptr))            ; the archived version's data block
-           (setf p prev)))))
-   graph))
-
 (defun map-all-graph-allocations (fn graph)
   "Call FN for each heap address referenced through a data structure
 within GRAPH."
-  (map-node-addresses fn graph)
-  (map-version-chain-addresses fn graph)
+  (map-live-node-addresses fn graph)
   (map-all-index-list-addresses fn graph))
 
 (defun heap-allocation-table (graph)
