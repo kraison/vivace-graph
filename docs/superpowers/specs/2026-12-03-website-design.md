@@ -23,6 +23,26 @@ chatsubolabs.com site **(Kevin)**.
 - **Buyers** come later, as a separate side of the site. They are out
   of scope here **(Kevin)**.
 
+## Positioning
+
+Decided by Kevin, 2026-12-03, while choosing the look (#2):
+
+- **VivaceGraph is presented first as a graph database, a Prolog
+  engine and a modern expert system.** The engine reasons backward
+  with compiled, tabled Prolog. It reasons forward with rules that run
+  incrementally from each commit and with productions that act. It
+  explains every conclusion, and enforces its ontology inside the
+  transaction.
+- **Its use with language models comes second:** as an agent's
+  memory, and as the symbolic half of a neuro-symbolic system, where a
+  model's logic runs under the engine's budgets and checks.
+- **Time is not the lead.** Some research found two time axes and
+  revision without loss widely shared; what sets the engine apart there
+  (absence in kinds, imprecise time, derived validity) supports the
+  story rather than leading it.
+- **Research that is not yet in the public engine stays off the
+  site** until Kevin decides where it goes.
+
 ## Goals
 
 1. A first-time AI visitor can follow a guide and, the same day, have a
