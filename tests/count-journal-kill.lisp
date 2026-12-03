@@ -33,29 +33,44 @@
 (def-count-index kj-claim (rel) :kj-graph :name kj-rel)
 
 (defvar *kj-builds* 0)
+(defvar *kj-marked* 0)
+
+(defun kj-backend ()
+  (if (equal (uiop:getenv "KJ_BACKEND") "bplus-tree")
+      :bplus-tree
+      :skip-list))
 
 (defun kj-open (root)
-  "Open the store under ROOT, making it the first time; count the maps
-the open builds by scan in *KJ-BUILDS*."
+  "Open the store under ROOT, making it the first time, on KJ-BACKEND
+both times: an index the open rebuilds is made on the backend the open
+names.  Count the maps the open builds by scan in *KJ-BUILDS*, and the
+B+ trees it finds marked by a killed writer in *KJ-MARKED*."
   (let ((path (format nil "~Astore/" root))
-        (orig (fdefinition '%build-count-index-for-spec)))
-    (setf *kj-builds* 0)
+        (build (fdefinition '%build-count-index-for-spec))
+        (reopen (fdefinition 'open-bplus-tree)))
+    (setf *kj-builds* 0
+          *kj-marked* 0)
     (unwind-protect
          (progn
            (setf (fdefinition '%build-count-index-for-spec)
                  (lambda (graph spec)
                    (incf *kj-builds*)
-                   (funcall orig graph spec)))
+                   (funcall build graph spec))
+                 (fdefinition 'open-bplus-tree)
+                 (lambda (&rest args)
+                   (handler-bind ((bplus-tree-interrupted-write
+                                    (lambda (c)
+                                      (declare (ignore c))
+                                      (incf *kj-marked*))))
+                     (apply reopen args))))
            (if (probe-file (format nil "~Aheap.dat" path))
-               (open-graph :kj-graph path :if-not-closed :recover)
+               (open-graph :kj-graph path :if-not-closed :recover
+                                          :index-backend (kj-backend))
                (progn (ensure-directories-exist path)
-                      (make-graph
-                       :kj-graph path
-                       :index-backend
-                       (if (equal (uiop:getenv "KJ_BACKEND") "bplus-tree")
-                           :bplus-tree
-                           :skip-list)))))
-      (setf (fdefinition '%build-count-index-for-spec) orig))))
+                      (make-graph :kj-graph path
+                                  :index-backend (kj-backend)))))
+      (setf (fdefinition '%build-count-index-for-spec) build
+            (fdefinition 'open-bplus-tree) reopen))))
 
 (defun kj-dump (graph)
   "Every entry of GRAPH's two count maps, at every depth."
@@ -154,16 +169,18 @@ nodes, and how many claims it holds."
   (let* ((files (length (directory (format nil "~Astore/tx/*.txn"
                                            root))))
          (graph (kj-open root))
-         (builds *kj-builds*))
+         (builds *kj-builds*)
+         (marked *kj-marked*))
     (unwind-protect
          (let* ((*graph* graph)
                 (stale (count-indexes-stale-p graph))
                 (dump (kj-dump graph))
                 (truth (progn (rebuild-count-indexes graph)
                               (kj-dump graph))))
-           (format t "CHECK files=~D builds=~D stale=~A equal=~A ~
-indexes=~A claims=~D~%"
-                   files builds (and stale t) (and (equal dump truth) t)
+           (format t "CHECK files=~D builds=~D marked=~D stale=~A ~
+equal=~A indexes=~A claims=~D~%"
+                   files builds marked (and stale t)
+                   (and (equal dump truth) t)
                    (kj-indexes-agree-p graph)
                    (length (map-vertices #'id graph :collect-p t
                                          :vertex-type 'kj-claim)))
