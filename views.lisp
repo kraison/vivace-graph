@@ -164,8 +164,9 @@ once per entry you want the node to contribute (zero, one, or many times)."
 (defmethod restore-views ((graph graph))
   "Reopen GRAPH's views from views.dat.  => the view table, and the
 (CLASS-NAME . VIEW-NAME) of each view whose index a killed process was
-writing: it is restored with no index, for the caller to regenerate
-(GH #528)."
+writing: it is restored with no index.  INSTALL-VIEWS regenerates one
+that is declared; the caller must regenerate one that is not (GH
+#528)."
   (let ((views-file (format nil "~A/views.dat" (location graph)))
         (interrupted '())
         (view-table (make-hash-table
@@ -205,9 +206,6 @@ writing: it is restored with no index, for the caller to regenerate
                       (bplus-tree-interrupted-write (c)
                         (log:warn "view ~S.~S: ~A" view-group-name
                                   view-name c)
-                        ;; No pointer: the interrupted tree is never
-                        ;; walked, to be read or to be freed.
-                        (setf (view-pointer v) nil)
                         (push (cons view-group-name view-name)
                               interrupted)))
                     ;;(log:info "~A didn't have a pointer; cannot restore skip list!" v)

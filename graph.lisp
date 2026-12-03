@@ -1031,9 +1031,12 @@ policy.dat's ~S; the file wins."
           (if regenerate-views
               (regenerate-all-views graph)
               ;; A view whose B+ tree a killed process was writing
-              ;; came back with no index (GH #528).
+              ;; came back with no index (GH #528).  INSTALL-VIEWS has
+              ;; regenerated it if it is declared in this image; one
+              ;; that only views.dat knows still has none.
               (loop for (class-name . view-name) in interrupted
-                    when (lookup-view graph class-name view-name)
+                    for view = (lookup-view graph class-name view-name)
+                    when (and view (null (view-skip-list view)))
                       do (regenerate-view graph class-name view-name))))
         (setf (graph-default-spatial-precision graph) (or spatial-precision 7))
         (setf (graph-default-spatial-max-cells graph) (or spatial-max-cells +spatial-insert-max-cells+))
