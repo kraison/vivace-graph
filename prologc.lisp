@@ -1499,10 +1499,34 @@ DECLARE-FUNCTOR-COST-UNBOUNDED's static one does (GH #334).")
     (+ (get-internal-real-time)
        (round (* seconds internal-time-units-per-second)))))
 
+(defun %query-stopped (control)
+  "Signal the PROLOG-RESOURCE-ERROR of a stop requested through CONTROL
+(GH #519).  Out of line: %TICK is inlined into every clause."
+  (error 'prolog-resource-error
+         :reason (format nil "query stopped~@[: ~A~]"
+                         (let ((why (query-control-stop control)))
+                           (and (not (eq why t)) why)))
+         :ball (resource-error-ball :stopped)))
+
+(defun query-stopped-p (condition)
+  "True when CONDITION is the PROLOG-RESOURCE-ERROR of a requested stop
+(REQUEST-QUERY-STOP), not of a budget or a deadline (GH #519)."
+  (and (typep condition 'prolog-resource-error)
+       (equal (second (prolog-error-ball condition))
+              '(:resource-error :stopped))))
+
 (declaim (inline %tick))
 (defun %tick ()
   "Account one inference and abort the query (PROLOG-RESOURCE-ERROR) if a
-resource bound is exceeded.  A no-op when no bound is in effect."
+resource bound is exceeded or its control's stop was requested.  With no
+bound and no control, a no-op."
+  (let ((control *query-control*))
+    (when control
+      (setf (query-control-inferences control)
+            (logand most-positive-fixnum
+                    (1+ (query-control-inferences control))))
+      (when (query-control-stop control)
+        (%query-stopped control))))
   (when *inference-budget*
     (when (> (incf *inference-count*) *inference-budget*)
       (error 'prolog-resource-error

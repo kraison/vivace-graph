@@ -475,6 +475,24 @@ is the compiled 6-arm select run K times."
         (timed-ops ("if-else-tail-run" k)
           (dotimes (i k) (funcall run)))))))
 
+(defun bench-inference-loop ()
+  "GH #519: the per-inference check alone.  A (repeat) (fail) loop
+runs until its budget ends it, so the row is N inferences that do
+nothing else.  Run alone (run-bench.sh): it is not one of the five."
+  (let ((n (scale 500000000 100000000)))
+    (with-perf-graph (g)
+      (timed-ops ("inference-loop" n)
+        (handler-case
+            (graph-db:select (:max-inferences n) () (repeat) (fail))
+          (graph-db:prolog-resource-error () nil)))
+      ;; The same loop with a control bound: it counts into the
+      ;; control as well.
+      (let ((graph-db:*query-control* (graph-db:make-query-control)))
+        (timed-ops ("inference-loop-controlled" n)
+          (handler-case
+              (graph-db:select (:max-inferences n) () (repeat) (fail))
+            (graph-db:prolog-resource-error () nil)))))))
+
 (defun run-prolog-bench (&key (scale *perf-scale*) (tag "prolog")
                               (output (report-pathname tag))
                               (only nil))
