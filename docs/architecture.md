@@ -108,7 +108,7 @@ migration signal.
 
 | file | holds | written by |
 |---|---|---|
-| `heap.dat` | node data, archived heads, index-list cells | every commit; `gc-heap` at an open that recovers, or on request (#510) |
+| `heap.dat` | node data, archived heads, index-list cells | every commit; `gc-heap` at an open that recovers, after its replay, or on request (#510, #524) |
 | `indexes.dat` | views, unique, secondary, count and spatial maps | commits; never reclaimed |
 | `vertex/`, `edge/` | linear hash: id to 33- or 73-byte head | commits |
 | `ve-index-in/`, `ve-index-out/`, `vev-index/` | linear hash: adjacency heads | commits |
@@ -117,6 +117,7 @@ migration signal.
 | `views.dat` | per view: code, root, backend | view creation and deletion |
 | `spatial-indexes.dat` | per spatial index: owner, slot, root, precision | make-graph, close, rebuilds |
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520) |
+| `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
 | `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit; masters and peers log |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |

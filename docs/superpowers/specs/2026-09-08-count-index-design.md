@@ -11,7 +11,10 @@ will commit), #345 (value indexes keep live membership), #113
 approved in review, sections 1–3; amended 2026-09-08 against the engine
 facts note (and R6/R7 re-ruled: the as-of path keeps #350's walk) (`docs/superpowers/notes/2026-09-08-count-index-engine-facts.md`),
 which overturned eight assumptions of the first draft (§X there);
-implemented on `feat/count-index`.
+implemented on `feat/count-index`. **Amended 2026-12-03:** R8's
+crash-recovery half by `2026-12-03-count-replay-design.md` (#521): a
+replay settles the counts from the count journal, and the scan stays
+for the cases that design lists.
 
 ## 0. Problem
 

@@ -596,14 +596,34 @@ rebuilt or reclaimed, a first write's index included, and a reclaimed
 record leaves the file before its pages are freed. So after an unclean
 close a file names the indexes that were live, and no other (#520).
 
-*What a replay costs beyond the log.* After replaying a transaction
-the open re-derives the spatial indexes from the nodes, since a
-replayed insert cannot repair an index's precision histogram, and
-rebuilds every count index by scan, since a count cannot be applied
-twice. Both walk every node. The spatial walk is skipped when the
-store can hold no geometry: it has no spatial index, and no class of
-its schema, nor ~vertex~ nor ~edge~, has a geometry slot or an
-application method on ~node-geometry~ or ~node-geometries~ (#521).
+*What a replay costs beyond the log.* Two kinds of index cannot simply
+take a replayed write: a spatial index's precision histogram is not
+repaired by a replayed insert, and a count cannot be applied twice.
+Each used to cost a walk of every node after any replay (#521).
+
+- /Spatial./ The indexes are re-derived from the nodes, unless the
+  store can hold no geometry: it has no spatial index, and no class
+  of its schema, nor ~vertex~ nor ~edge~, has a geometry slot or an
+  application method on ~node-geometry~ or ~node-geometries~.
+- /Counts./ A commit records, in the graph's count journal
+  (~count-journal.dat~), the pair each count key will hold, before a
+  write reaches the heap; its count pass then sets those pairs. Only
+  the newest log file can be in doubt, since commits apply one at a
+  time: the replay sets its recorded pairs again, counts nothing for
+  older files, and runs a transaction the journal does not name as a
+  commit would, because nothing of it reached the store.
+- /Where the counts are still rebuilt by scan./ A store with no
+  journal, a plan too large for the journal's record, a graph with a
+  peer role, and a machine that has booted since the journal was
+  written. The journal's header holds the machine's boot identity
+  and is believed only within one boot: a killed process leaves
+  every byte it stored, in order, in the kernel's page cache, and an
+  operating system that dies does not. A scan that is owed is
+  recorded in the header until it completes.
+
+The heap is collected, where ~:gc-heap-p~ asks, after the replay: the
+store is then whole, where before the replay a deleted node's
+archived version could be freed and chained to again (#524).
 
 *** An alternative: the in-memory backend
 
@@ -7307,7 +7327,7 @@ This chapter provides a categorized reference for the most important exported sy
   Creates a new, empty graph database at the specified ~location~. The ~name~ must be a keyword and should match the graph name used in your schema definitions. A ~location~ already carrying a ~.dirty~ marker is refused upfront with ~store-not-closed-cleanly-error~, before anything is created (GH #246). ~:index-backend~ (~:skip-list~, the default, or ~:bplus-tree~) selects the ordered-index engine for this graph's views/unique/spatial indexes; it defaults to the global ~*index-backend*~. Returns a `graph` object. See Chapter 3, "Ordered indexes and pluggable backends."
 
 - ~open-graph (name location &key index-backend initial-accepting-state ... )~ ::
-  Opens an existing graph database from ~location~. Fails with ~store-not-closed-cleanly-error~ if the database was not closed cleanly (i.e., if the ~.dirty~ file exists); delete the marker and reopen — ~open-graph~ then runs recovery itself (GH #246), which fails with ~transaction-file-id-mismatch~ on a ~tx/*.txn~ file whose header id disagrees with its filename (#422). ~:index-backend~ governs only *new* indexes created after open; each existing index reopens on the backend it was written with (its persisted tag). ~:initial-accepting-state~ (default ~t~, GH #170) is the state the graph is left in once this call returns — used by ~shadow-store~'s reopen to come back ~:read-only~. The transaction manager itself always starts at ~:opening~ (review round 3), before the graph is registered anywhere, for the duration of ~open-graph~'s own internal rebuild/recovery steps; it flips to ~:initial-accepting-state~ only at the very end, once the graph is fully open. Returns a `graph` object. ~:gc-heap-p~ says when the on-disk heap is collected, a walk of every node: ~:recovery~ (the default) only on an open that recovers transactions, ~t~ on every open, ~nil~ never (GH #510).
+  Opens an existing graph database from ~location~. Fails with ~store-not-closed-cleanly-error~ if the database was not closed cleanly (i.e., if the ~.dirty~ file exists); delete the marker and reopen — ~open-graph~ then runs recovery itself (GH #246), which fails with ~transaction-file-id-mismatch~ on a ~tx/*.txn~ file whose header id disagrees with its filename (#422). ~:index-backend~ governs only *new* indexes created after open; each existing index reopens on the backend it was written with (its persisted tag). ~:initial-accepting-state~ (default ~t~, GH #170) is the state the graph is left in once this call returns — used by ~shadow-store~'s reopen to come back ~:read-only~. The transaction manager itself always starts at ~:opening~ (review round 3), before the graph is registered anywhere, for the duration of ~open-graph~'s own internal rebuild/recovery steps; it flips to ~:initial-accepting-state~ only at the very end, once the graph is fully open. Returns a `graph` object. ~:gc-heap-p~ says when the on-disk heap is collected, a walk of every node: ~:recovery~ (the default) only on an open that recovers transactions, ~t~ on every open, ~nil~ never (GH #510); it runs after the log is replayed (GH #524).
 
 - ~make-memory-graph (name location &key lazy peer-role origin-id peer-host ... )~ ::
   Like ~make-graph~, but constructs an *in-memory* graph (Chapter 15): the graph lives as live Lisp objects in RAM, with the same schema/transaction/query API. ~location~ still holds the durable journal, checkpoint image, schema and peer state. Pass ~:lazy t~ for fault-on-access materialization (near-instant open); accepts the same peer arguments as ~make-graph~ for an in-memory peer device, and ~:system-clock~ (default ~*system-clock*~) to join the image-level epoch clock (GH #176).

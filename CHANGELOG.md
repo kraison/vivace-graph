@@ -141,17 +141,33 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
-- **A recovering open rebuilds the spatial indexes only where a node
-  can hold a geometry** (#521). After replaying a transaction the open
-  re-derived every spatial index by walking every node, whether or not
-  the store had one: 218 seconds on a store of about 940,000 claims
-  with no geometry. It now skips the walk when the store holds no
-  spatial index and no class of its schema, nor `vertex` nor `edge`,
-  has a geometry slot or an application method on `node-geometry` or
-  `node-geometries`. A store that can hold a geometry is rebuilt as
-  before. The count indexes are still rebuilt by scan after a replay;
-  that half of #521 is designed in
-  `docs/superpowers/specs/2026-12-03-count-replay-design.md`.
+- **A recovering open no longer rescans the store after a replayed
+  transaction** (#521). After replaying one transaction the open
+  re-derived every spatial index and rebuilt every count index by
+  walking every node: 218 and 1,208 seconds on a store of about
+  940,000 claims.
+  - *Spatial:* the walk is skipped when the store holds no spatial
+    index and no class of its schema, nor `vertex` nor `edge`, has a
+    geometry slot or an application method on `node-geometry` or
+    `node-geometries`. A store that can hold a geometry is rebuilt as
+    before.
+  - *Counts:* a commit now plans the pair each count key will hold
+    and records the plan in the graph's **count journal**
+    (`count-journal.dat`) before a write reaches the heap, then sets
+    those pairs. A replay sets the recorded pairs again for the one
+    transaction that can be in doubt, counts nothing for older log
+    files, and runs a transaction that never reached the store as a
+    commit would. This amends ruling R8 of the count index design.
+  - *Where the scan stays:* a store with no journal (written by an
+    older engine), a plan too large for the record (1 MiB), a graph
+    with a peer role, and a machine that has booted since the journal
+    was written. The journal's header holds the machine's boot
+    identity (Linux's `boot_id`, macOS's boot session); it is trusted
+    only within one boot, since a killed process leaves its writes in
+    order and a dead operating system does not (#522). A scan that is
+    owed is recorded until it completes, so an open interrupted
+    during the scan is followed by one that scans.
+  Design: `docs/superpowers/specs/2026-12-03-count-replay-design.md`.
 
 - **A sequenced rule's `not` over a claim cuts the conclusion's
   period around the blocker** (#509). The conclusion no longer
@@ -228,6 +244,15 @@ between releases; cutting a release renames it to the new version and dates it.
   tests. The slave double-delivery found on the way is #504.
 
 ### Fixed
+
+- **A recovering open that replays a delete returns** (#524). The
+  open collected the heap before it replayed the log. Over a store
+  part-way through a transaction that frees a deleted node's archived
+  version; the replay of the delete then chained to the freed block,
+  the version chain named itself, and the reaper walked it without
+  end, logging the same error. The heap is now collected after the
+  replay, and the reaper ends its walk at a version head it cannot
+  free. An open with `:gc-heap-p nil` was not affected.
 
 - **A root sidecar names only indexes that are live** (#520). The
   ordered, unique and count sidecars were written at `close-graph`
