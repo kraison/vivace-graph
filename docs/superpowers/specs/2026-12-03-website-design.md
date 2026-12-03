@@ -253,6 +253,13 @@ make the gap visible, not hide it.
 
 ### The Try it guide
 
+> **Replaced on 2026-12-03** by the written pages' design,
+> `docs/superpowers/specs/2026-12-03-written-pages-design.md` in
+> kraison/vivace-graph-site (Kevin's decisions on
+> kraison/vivace-graph-site#3). The guide is now three parts: the
+> graph, rules that act, and agent memory. Its check runs on GitHub's
+> hosted runner. The text below is the original.
+
 The steps, for macOS and Linux:
 
 1. Install SBCL.
@@ -275,6 +282,10 @@ page and the check cannot disagree. The check runs on every new tag
 of either repository before the manifest moves to it.
 
 ### Concepts
+
+> **Replaced on 2026-12-03** by the same design. The Concepts pages
+> are seven, in the positioning's order: the graph, rules, explanations,
+> the ontology, claims, time, and working with a model.
 
 Pages written for the site and reviewed by Kevin: claims (subject,
 relation, object, producer, standing and two time axes); revision and
