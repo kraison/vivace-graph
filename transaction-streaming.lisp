@@ -423,7 +423,8 @@ idempotent (GH #504).  The master sends in id order, so one at or
 below the highest id applied is a second copy."
   (let ((id (transaction-id transaction)))
     (cond ((<= id (load-highest-transaction-id graph))
-           (log:debug "Dropping transaction ~D, applied already" id)
+           (log:info "Dropping transaction ~D from the master: at or ~
+below the highest applied" id)
            nil)
           (t
            (apply-transaction transaction graph)
