@@ -613,13 +613,18 @@ one less, and a remove of it answers that there is nothing to remove."
 
 (test an-update-over-a-half-spliced-key-inserts
   "GH #527: UPDATE-IN-SKIP-LIST is an upsert; over a dead writer's node
-it inserts, as over no node."
-  (with-temp-memory (heap)
-    (let* ((sl (sl-three heap))
-           (node (sl-half-add sl 2 "torn")))
-      (as-sole-writer (update-in-skip-list sl 2 "two"))
-      (is-false (sl-linked-anywhere-p sl node))
-      (is (string= "two" (sl-find-value sl 2))))))
+it inserts, as over no node.  With the old value passed it would
+otherwise write the new one into the dead node, in place."
+  (dolist (old '(() ("torn")))
+    (with-temp-memory (heap)
+      (let* ((sl (sl-three heap))
+             (node (sl-half-add sl 2 "torn")))
+        (as-sole-writer (apply #'update-in-skip-list sl 2 "two" old))
+        (is-false (sl-linked-anywhere-p sl node)
+                  "old value ~S" old)
+        (is (string= "two" (sl-find-value sl 2)))
+        (is (equal '(1 2 3 5)
+                   (mapcar #'car (skip-list-to-list sl))))))))
 
 (test a-half-spliced-neighbour-does-not-hold-up-another-key
   "GH #527: an add or a remove validates the nodes it splices
@@ -656,21 +661,25 @@ touched, which the replay of its transaction does."
 
 (test a-half-spliced-duplicate-leaves-the-others-of-its-key
   "GH #527: in a list that allows duplicates the dead node is one of
-several of its key.  The others stay, and another of the key can be
-added."
+several of its key, here the middle one of three, each one level
+tall, so no search for the key stops beside it.  It is unlinked, the
+others stay, and another of the key can be added."
   (with-temp-memory (heap)
     (let ((sl (make-integer-skip-list heap :duplicates-allowed-p t)))
       (add-to-skip-list sl 1 :x)
-      (dolist (v '(:a :b :c)) (add-to-skip-list sl 2 v))
       (add-to-skip-list sl 3 :y)
-      (sl-half-remove sl (find-kv-in-skip-list sl 2 :b))
-      (let ((torn (sl-half-add sl 2 :torn)))
+      ;; Each lands before the last: the base level reads c, b, a.
+      (sl-whole-add sl 2 :a 1)
+      (let ((middle (sl-whole-add sl 2 :b 1)))
+        (sl-whole-add sl 2 :c 1)
+        (sl-half-remove sl middle)
         (is-true (as-sole-writer (add-to-skip-list sl 2 :d)))
-        (is-false (sl-linked-anywhere-p sl torn)))
+        (is-false (sl-linked-anywhere-p sl middle)))
       (is (equal '(:a :c :d)
                  (sort (copy-list (skip-list-fetch-all sl 2))
                        #'string<)))
-      (is (= 5 (length (skip-list-to-node-list sl)))))))
+      (is (= 5 (length (skip-list-to-node-list sl))))
+      (is (= 5 (graph-db::%sl-length sl))))))
 
 (test a-node-pointer-is-one-word
   "GH #527: SET-NODE-POINTER stores the pointer SET-WORD's way and it
