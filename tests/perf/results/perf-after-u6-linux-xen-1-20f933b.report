@@ -1,5 +1,5 @@
 ;;;; graph-db perf report
-;;;; tag=after-u6-3 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=odm
+;;;; tag=after-u6-3 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
 
 ;; guarded-shape-repeat                   OPS 500  SECONDS 0.267  OPS/S 1873  
 ;; guarded-goals-repeat-interpreted       OPS 500  SECONDS 0.063  OPS/S 7936  
@@ -17,7 +17,7 @@
 ;; rules-rerun                            OPS 20  SECONDS 11.367  OPS/S 2  
 
 (:PERF-REPORT :TAG "after-u6-3" :IMPL "SBCL 2.6.6" :SCALE :NORMAL :GENERATION 5
- :HOST "odm" :ENTRIES
+ :HOST "linux-xen-1" :ENTRIES
  (("guarded-shape-repeat" :OPS 500 :SECONDS 0.267 :OPS/S 1873)
   ("guarded-goals-repeat-interpreted" :OPS 500 :SECONDS 0.063 :OPS/S 7936)
   ("guarded-goals-repeat-compiled" :OPS 500 :SECONDS 0.042 :OPS/S 11904)

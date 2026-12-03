@@ -1,5 +1,5 @@
 ;;;; graph-db perf report
-;;;; tag=before-505 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=odm
+;;;; tag=before-505 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
 
 ;; clause-assert                          OPS 500  SECONDS 1.136  OPS/S 440  
 ;; clause-bound-first-arg                 OPS 5000  SECONDS 0.019  OPS/S 263144  
@@ -24,7 +24,7 @@
 ;; recursive-ring-outcome                 OUTCOME COMPLETE  SOLUTIONS 200  
 
 (:PERF-REPORT :TAG "before-505" :IMPL "SBCL 2.6.6" :SCALE :NORMAL :GENERATION 5
- :HOST "odm" :ENTRIES
+ :HOST "linux-xen-1" :ENTRIES
  (("clause-assert" :OPS 500 :SECONDS 1.136 :OPS/S 440)
   ("clause-bound-first-arg" :OPS 5000 :SECONDS 0.019 :OPS/S 263144)
   ("clause-assert-10k" :OPS 10000 :SECONDS 25.411 :OPS/S 394)

@@ -432,7 +432,7 @@ git commit -m "prolog: first-argument indexing of asserted clauses (#121)"
   running (the `~/.cache/vg-runs/prolog-before.sh` recipe), the third
   run's `clause-assert`, `clause-bound-first-arg` and
   `clause-assert-10k` rows on #121 beside the before rows, and the
-  report committed as `tests/perf/results/prolog-after-u2-odm-<commit>.report`.
+  report committed as `tests/perf/results/prolog-after-u2-linux-xen-1-<commit>.report`.
   If `clause-assert-10k` exceeds a minute at `:normal`, drop it from
   `run-prolog-bench`'s default list, keep it runnable by name, and say
   so on #121.
@@ -449,7 +449,7 @@ git commit -m "prolog: first-argument indexing of asserted clauses (#121)"
 - [ ] **Step 6: Commit.**
 
 ```bash
-git add tests/perf/prolog-bench.lisp tests/perf/run-bench.sh tests/perf/results/prolog-after-u2-odm-*.report docs/vivace-graph-v3-doc.org docs/codebase-notes.md
+git add tests/perf/prolog-bench.lisp tests/perf/run-bench.sh tests/perf/results/prolog-after-u2-linux-xen-1-*.report docs/vivace-graph-v3-doc.org docs/codebase-notes.md
 git commit -m "prolog: clause indexing measured; manual and notes (#121)"
 ```
 

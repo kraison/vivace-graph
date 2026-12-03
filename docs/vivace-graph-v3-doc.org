@@ -1270,7 +1270,7 @@ one table per start, which is the shape to copy for a closure of your
 own.
 
 Measured on odm (SBCL 2.6.6, third of three runs,
-~tests/perf/results/prolog-after-u4-odm-d5eaa6e.report~): the 200-node
+~tests/perf/results/prolog-after-u4-linux-xen-1-d5eaa6e.report~): the 200-node
 ring went from control stack exhausted in 0.09 s with no solution to
 200 solutions in 0.44 s; down a 200-node chain, where the untabled
 recursion finishes, the tabled closure takes 0.11 s against 0.08 s

@@ -141,6 +141,10 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **Perf reports name the machine by an alias, from `VG_PERF_HOST` or
+  `~/.config/vivace-graph/perf-host`, never by its host name; existing
+  reports and baselines are renamed to the aliases** (#525).
+
 - **A sequenced rule's `not` over a claim cuts the conclusion's
   period around the blocker** (#509). The conclusion no longer
   disappears whole when a blocker appears. It comes back whole when

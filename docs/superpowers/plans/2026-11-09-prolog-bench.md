@@ -196,7 +196,7 @@ git commit -m "perf: the Prolog bench, one before-and-after case per 5.0 unit (#
   third run's ten rows, host, SBCL version and commit, on #121, #376,
   #122, #392 and #123, each its own two rows, and the whole table on
   #45. Commit the third run's report file under `tests/perf/results/`
-  as `prolog-before-odm-<commit>.report`.
+  as `prolog-before-linux-xen-1-<commit>.report`.
 
 ### Landing
 

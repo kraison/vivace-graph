@@ -91,7 +91,7 @@ Expected: a `rules-rerun` row.
 Three runs of `bench-guarded-shape-repeat` (`run-prolog-bench :only`),
 `bench-claim-linking` (spacetime-bench, for `two-hop-related`) and
 `bench-rules-rerun`, tag `before-u6`; the third reports kept as
-`tests/perf/results/{prolog,spacetime,rules}-before-u6-odm-0729954.report`;
+`tests/perf/results/{prolog,spacetime,rules}-before-u6-linux-xen-1-0729954.report`;
 the three rows on #376 beside the unit 1b row; a baselines entry.
 
 - [ ] **Step 3: Commit**

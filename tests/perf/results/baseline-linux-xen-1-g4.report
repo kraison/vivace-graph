@@ -1,5 +1,5 @@
 ;;;; graph-db perf report
-;;;; tag=237-watermark-fix impl=SBCL 2.6.6 scale=NORMAL generation=4 host=odm
+;;;; tag=237-watermark-fix impl=SBCL 2.6.6 scale=NORMAL generation=4 host=linux-xen-1
 
 ;; insert-vertices                        OPS 20000  SECONDS 3.624  OPS/S 5518  
 ;; lookup-by-id                           OPS 20000  SECONDS 0.806  OPS/S 24813  
@@ -61,7 +61,7 @@
 ;; vector-knn-k10-20k                     OPS 100  SECONDS 2.369  OPS/S 42  
 
 (:PERF-REPORT :TAG "237-watermark-fix" :IMPL "SBCL 2.6.6" :SCALE :NORMAL
- :GENERATION 4 :HOST "odm" :ENTRIES
+ :GENERATION 4 :HOST "linux-xen-1" :ENTRIES
  (("insert-vertices" :OPS 20000 :SECONDS 3.624 :OPS/S 5518)
   ("lookup-by-id" :OPS 20000 :SECONDS 0.806 :OPS/S 24813)
   ("scan-vertices" :OPS 20000 :SECONDS 0.504 :OPS/S 39680)

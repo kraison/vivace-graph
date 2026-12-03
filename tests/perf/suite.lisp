@@ -30,11 +30,28 @@ eras still visible in results/ (2.1.1 / 3.0 A-B / mvcc phase runs).
 g4->g5: peer-apply now includes the created-manifest accumulation its
 #260 exclusion note used to carve out.")
 
-(defun perf-host ()
-  "Sanitized (machine-instance): lowercase, [a-z0-9-] only."
-  (string-downcase
-   (substitute-if #\- (lambda (c) (not (or (alphanumericp c) (char= c #\-))))
-                  (machine-instance))))
+(defun perf-host-file ()
+  "The file whose first line names this machine's perf alias."
+  (uiop:xdg-config-home "vivace-graph/perf-host"))
+
+(defun perf-host (&key (env (uiop:getenv "VG_PERF_HOST"))
+                       (file (perf-host-file)))
+  "The machine's perf alias: ENV, else the first line of FILE, trimmed
+and sanitized to lowercase, [a-z0-9-] only.  \"unnamed-host\" when
+neither names one.  Never the machine's host name."
+  (flet ((given (s)
+           (let ((s (and s (string-trim '(#\Space #\Tab #\Return) s))))
+             (and s (plusp (length s)) s))))
+    (let ((name (or (given env)
+                    (and file
+                         (probe-file file)
+                         (with-open-file (s file)
+                           (given (read-line s nil nil))))
+                    "unnamed-host")))
+      (string-downcase
+       (substitute-if #\- (lambda (c) (not (or (alphanumericp c)
+                                               (char= c #\-))))
+                      name)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Report collection

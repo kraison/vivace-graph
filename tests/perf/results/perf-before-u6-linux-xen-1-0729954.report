@@ -1,5 +1,5 @@
 ;;;; graph-db perf report
-;;;; tag=before-u6-3 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=odm
+;;;; tag=before-u6-3 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
 
 ;; guarded-shape-repeat                   OPS 500  SECONDS 0.249  OPS/S 2008  
 ;; claim-writes-unlinked                  OPS 4000  SECONDS 4.122  OPS/S 970  
@@ -15,7 +15,7 @@
 ;; rules-rerun                            OPS 20  SECONDS 12.096  OPS/S 2  
 
 (:PERF-REPORT :TAG "before-u6-3" :IMPL "SBCL 2.6.6" :SCALE :NORMAL :GENERATION
- 5 :HOST "odm" :ENTRIES
+ 5 :HOST "linux-xen-1" :ENTRIES
  (("guarded-shape-repeat" :OPS 500 :SECONDS 0.249 :OPS/S 2008)
   ("claim-writes-unlinked" :OPS 4000 :SECONDS 4.122 :OPS/S 970)
   ("claim-sweep-backfill" :SECONDS 22.334)

@@ -106,7 +106,7 @@ and `aggregate-count-findall`; no `*-predicate` rows.
 - [ ] **Step 3: Third run on odm at normal scale, post the before**
 
 Three runs, tag `before-u5`, `:only 'bench-graph-predicates`; the
-third report to `tests/perf/results/prolog-before-u5-odm-<sha>.report`
+third report to `tests/perf/results/prolog-before-u5-linux-xen-1-<sha>.report`
 (sha: the engine commit, 4d2fd2c); the six rows on #123 beside the
 unit 1b rows; a `docs/perf-baselines.md` entry.
 
@@ -350,7 +350,7 @@ git commit -m "prolog: reachable/3 tabled and k-hop/4 (#123)"
   `lisp`)
 - Modify: `CHANGELOG.md` (`## [Unreleased]`, Added)
 - Modify: `docs/perf-baselines.md`
-- Add: `tests/perf/results/prolog-after-u5-odm-<sha>.report`
+- Add: `tests/perf/results/prolog-after-u5-linux-xen-1-<sha>.report`
 
 - [ ] **Step 1: Write the docs**
 

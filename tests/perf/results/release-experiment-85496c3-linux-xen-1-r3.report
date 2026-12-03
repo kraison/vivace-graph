@@ -1,5 +1,5 @@
 ;;;; graph-db perf report
-;;;; tag=rel-head-r3 impl=SBCL 2.6.6 scale=NORMAL generation=4 host=odm
+;;;; tag=rel-head-r3 impl=SBCL 2.6.6 scale=NORMAL generation=4 host=linux-xen-1
 
 ;; insert-vertices                        OPS 20000  SECONDS 3.888  OPS/S 5144  
 ;; lookup-by-id                           OPS 20000  SECONDS 0.785  OPS/S 25477  
@@ -61,7 +61,7 @@
 ;; vector-knn-k10-20k                     OPS 100  SECONDS 2.585  OPS/S 39  
 
 (:PERF-REPORT :TAG "rel-head-r3" :IMPL "SBCL 2.6.6" :SCALE :NORMAL :GENERATION
- 4 :HOST "odm" :ENTRIES
+ 4 :HOST "linux-xen-1" :ENTRIES
  (("insert-vertices" :OPS 20000 :SECONDS 3.888 :OPS/S 5144)
   ("lookup-by-id" :OPS 20000 :SECONDS 0.785 :OPS/S 25477)
   ("scan-vertices" :OPS 20000 :SECONDS 0.524 :OPS/S 38166)

@@ -1,5 +1,5 @@
 ;;;; graph-db perf report
-;;;; tag=373-before-3 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=odm
+;;;; tag=373-before-3 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
 
 ;; claim-writes-unlinked                  OPS 4000  SECONDS 4.306  OPS/S 929  
 ;; claim-sweep-backfill                   SECONDS 24.159  
@@ -13,7 +13,7 @@
 ;; two-hop-speedup-prolog                 RATIO 0.253  
 
 (:PERF-REPORT :TAG "373-before-3" :IMPL "SBCL 2.6.6" :SCALE :NORMAL :GENERATION
- 5 :HOST "odm" :ENTRIES
+ 5 :HOST "linux-xen-1" :ENTRIES
  (("claim-writes-unlinked" :OPS 4000 :SECONDS 4.306 :OPS/S 929)
   ("claim-sweep-backfill" :SECONDS 24.159)
   ("claim-sweep-backfill-linked" :EDGES 8000)

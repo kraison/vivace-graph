@@ -1,5 +1,5 @@
 ;;;; graph-db perf report
-;;;; tag=prolog impl=SBCL 2.6.6 scale=NORMAL generation=5 host=odm
+;;;; tag=prolog impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
 
 ;; clause-assert                          OPS 500  SECONDS 1.167  OPS/S 428  
 ;; clause-bound-first-arg                 OPS 5000  SECONDS 0.018  OPS/S 277762  
@@ -15,7 +15,7 @@
 ;; recursive-ring-outcome                 OUTCOME STACK-EXHAUSTED  SOLUTIONS 0  
 
 (:PERF-REPORT :TAG "prolog" :IMPL "SBCL 2.6.6" :SCALE :NORMAL :GENERATION 5
- :HOST "odm" :ENTRIES
+ :HOST "linux-xen-1" :ENTRIES
  (("clause-assert" :OPS 500 :SECONDS 1.167 :OPS/S 428)
   ("clause-bound-first-arg" :OPS 5000 :SECONDS 0.018 :OPS/S 277762)
   ("clause-assert-10k" :OPS 10000 :SECONDS 18.895 :OPS/S 529)

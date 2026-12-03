@@ -566,7 +566,7 @@ git commit -m "prolog: profile-goals, and the guarded text entries (#124)"
   `k-hop-3-select`, `clause-bound-first-arg`, `guarded-shape-repeat`
   against the unit 2 after rows (expected unchanged within noise), and
   the new `traced-k-hop` row for the record. Report committed as
-  `tests/perf/results/prolog-after-u3-odm-<commit>.report`; the rows on
+  `tests/perf/results/prolog-after-u3-linux-xen-1-<commit>.report`; the rows on
   #124.
 - [ ] **Step 2:** The manual section, with a real trace pasted from a
   run of the `ancestor/2` example.
@@ -574,7 +574,7 @@ git commit -m "prolog: profile-goals, and the guarded text entries (#124)"
   more; commit.
 
 ```bash
-git add docs/vivace-graph-v3-doc.org docs/codebase-notes.md docs/perf-baselines.md tests/perf/prolog-bench.lisp tests/perf/results/prolog-after-u3-odm-*.report
+git add docs/vivace-graph-v3-doc.org docs/codebase-notes.md docs/perf-baselines.md tests/perf/prolog-bench.lisp tests/perf/results/prolog-after-u3-linux-xen-1-*.report
 git commit -m "prolog: tracer and explain measured; manual and notes (#124)"
 ```
 

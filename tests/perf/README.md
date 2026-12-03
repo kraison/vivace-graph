@@ -46,16 +46,19 @@ release wiring are in `docs/perf-baselines.md` (GH #253).
 
 ## Generations, and the one comparison rule
 
-Every report is stamped with host, impl, scale and **suite generation**
-(`*perf-suite-generation*` in `suite.lisp`, bumped whenever a change alters
-an existing bench's work or labels). **Never compare reports across suite
-generations or hosts** — `check-perf` refuses to; such a diff is a setup
-mistake, not a perf result.
+Every report is stamped with the host's alias, impl, scale and **suite
+generation** (`*perf-suite-generation*` in `suite.lisp`, bumped whenever a
+change alters an existing bench's work or labels). The alias is set with
+`VG_PERF_HOST`, or the first line of `~/.config/vivace-graph/perf-host`; a
+machine with neither stamps `unnamed-host`. **Never compare reports across
+suite generations or hosts** — `check-perf` refuses to; such a diff is a
+setup mistake, not a perf result.
 
 ## results/
 
 - `baseline-<host>-g<gen>.report` — the blessed baselines `check-perf` gates
-  against; committed via reviewed diff only (`docs/perf-baselines.md`).
+  against; `<host>` is the host's alias (see above), and each is committed
+  via reviewed diff only (`docs/perf-baselines.md`).
 - `release-<tag>-<host>-r<N>.report` + `release-comparison-<date>.md` — the
   release-measurement records: each tag runs its *own* suite and only
   verified-identical benches are compared (the intersection method — the

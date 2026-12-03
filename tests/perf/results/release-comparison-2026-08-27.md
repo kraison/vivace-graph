@@ -8,7 +8,7 @@ at `v2.1.1` (18 labels), `v3.0.0` (24), `experiment@85496c3` (58).
 Every intersecting bench implementation was verified **byte-identical**
 across the three tags before the runs (Phase-0 survey on #263), with
 one exception, `reopen`, noted below. Values are medians of three;
-raw reports: `release-*-odm-r{1,2,3}.report` alongside this file.
+raw reports: `release-*-linux-xen-1-r{1,2,3}.report` alongside this file.
 
 This is a dated judgment document over a verified intersection — NOT a
 `check-perf` gate. The never-compare-across-generations rule stands;

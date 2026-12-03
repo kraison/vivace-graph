@@ -17,7 +17,7 @@ A recursive rule over a cyclic graph does not terminate today. The
 unit 1b bench's 200-node ring with `(<- (pbp-path ?a ?c) (p-knows ?a
 ?b) (pbp-path ?b ?c))` exhausts SBCL's control stack in 0.09 s before
 it reaches a 200,000-inference budget, and returns nothing
-(`tests/perf/results/prolog-before-odm-55240fd.report`). The rules
+(`tests/perf/results/prolog-before-linux-xen-1-55240fd.report`). The rules
 layer answers recursion bottom-up (#333), but an ad-hoc `select`, a
 guarded query from the web surface and unit 5's `reachable/3` all run
 top-down through the compiler, and for them #122 asks for tabling: a

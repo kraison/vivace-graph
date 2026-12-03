@@ -16,7 +16,10 @@ sbcl --dynamic-space-size 16384
 ```
 
 `run-perf` writes a report file (path printed at the end) stamped with
-tag, impl, scale, **suite generation** and **host**.
+tag, impl, scale, **suite generation** and the **host's alias**. The
+alias is set with `VG_PERF_HOST`, or the first line of
+`~/.config/vivace-graph/perf-host`; a machine with neither stamps
+`unnamed-host`.
 
 On a fresh host, make sure ASDF resolves `graph-db` to the intended
 checkout (Quicklisp `local-projects` symlink, or push the repo dir onto
@@ -46,6 +49,8 @@ per-generation files:
 ```
 tests/perf/results/baseline-<host>-g<generation>.report
 ```
+
+`<host>` here is the host's alias, not its host name (see above).
 
 `check-perf` refuses to compare reports whose generation, host, or
 scale differ — that is a setup mistake, not a perf result.
@@ -129,7 +134,7 @@ GH #255.)
   scan.
 
 - **The Prolog Engine 5.0 "before"** (`run-prolog-bench`, GH #45).
-  `results/prolog-before-odm-55240fd.report` is the third of three
+  `results/prolog-before-linux-xen-1-55240fd.report` is the third of three
   normal-scale runs on odm, SBCL 2.6.6, generation 5, 2026-11-09, taken
   before any unit's code changed: 500 clause asserts at 16/s and 5,000
   bound-first-argument lookups at 50,000/s (#121); 500 repeated guarded
@@ -139,7 +144,7 @@ GH #255.)
   stack in 0.09 s with no solution (#122). Each unit reruns the same
   bench when it lands and posts both rows on its issue.
 - **Unit 2, clause indexing, after** (#121):
-  `results/prolog-after-u2-odm-6e416f7.report`, same host, SBCL and
+  `results/prolog-after-u2-linux-xen-1-6e416f7.report`, same host, SBCL and
   generation, 2026-11-09, third of three runs. 500 asserts at 430/s
   (was 16/s; runs 1 and 2: 488/s, 289/s), 5,000 bound lookups at
   263,144/s (was 49,998/s); the new `clause-assert-10k` case asserts
@@ -157,7 +162,7 @@ GH #255.)
   0.065 s against 0.09 s before, a smaller frame per level, not a
   change of outcome. The other rows are unchanged within noise.
 - **Unit 3, tracer and explain, after** (#124):
-  `results/prolog-after-u3-odm-d1b81b7.report`, same host, SBCL and
+  `results/prolog-after-u3-linux-xen-1-d1b81b7.report`, same host, SBCL and
   generation, 2026-11-09, third of three runs. The untraced call path
   is unchanged within noise against the unit 2 report: `k-hop-3-select`
   2,273/s (was 2,041/s; runs 1 and 2: 2,041, 2,128), bound lookups
@@ -167,7 +172,7 @@ GH #255.)
   1,408), so tracing roughly halves this query's throughput when it is
   on and costs nothing when it is off.
 - **Unit 4, tabling, the chain case's before** (#122):
-  `results/prolog-before-u4-chain-odm-1798080.report`, same host, SBCL
+  `results/prolog-before-u4-chain-linux-xen-1-1798080.report`, same host, SBCL
   and generation, 2026-11-10, third of three runs, taken before any
   tabling code. The new `bench-tabled-chain` case runs the ring's
   recursive `pbp-path/2` down a 200-node chain, which has no cycle, so
@@ -177,7 +182,7 @@ GH #255.)
   ring row stays the termination check, this one is the per-call cost
   of a table against a plain recursion.
 - **Unit 4, tabling, after** (#122):
-  `results/prolog-after-u4-odm-d5eaa6e.report`, same host, SBCL and
+  `results/prolog-after-u4-linux-xen-1-d5eaa6e.report`, same host, SBCL and
   generation, 2026-11-10, third of three runs, `pbp-path/2` tabled by
   the bench. `recursive-ring-closure` completes: 200 solutions in
   0.444 s (runs 1 and 2: 0.487, 0.545) where the before exhausted the
@@ -189,7 +194,7 @@ GH #255.)
   (#122: a bare bench image cannot open the application's store
   without its schema classes).
 - **Unit 5, aggregation and graph predicates, the before** (#123):
-  `results/prolog-before-u5-odm-4d2fd2c.report`, same host, SBCL and
+  `results/prolog-before-u5-linux-xen-1-4d2fd2c.report`, same host, SBCL and
   generation, 2026-11-10, third of three runs, engine at the unit 4
   merge. `bench-graph-predicates` gains two hand-written rows:
   `reachable-closure-handwritten`, a left-recursive tabled `pbp-lpath/2`
@@ -204,7 +209,7 @@ GH #255.)
   `aggregate-count-predicate` and `shortest-path-predicate` when the
   predicates exist in the image.
 - **Unit 5, aggregation and graph predicates, after** (#123):
-  `results/prolog-after-u5-odm-faacd94.report`, same host, SBCL and
+  `results/prolog-after-u5-linux-xen-1-faacd94.report`, same host, SBCL and
   generation, 2026-11-10, third of three runs, `graph-db/algorithms`
   loaded. `k-hop-3-predicate` 33,333/s (runs 1 and 2: 20,000, 25,000)
   against `k-hop-3-select` 1,064/s: distinct nodes at distance 3
@@ -218,7 +223,7 @@ GH #255.)
   neighbourhood either way. The spine row stays deferred (#123: the
   predicate reaches the application's image with the release).
 - **Unit 6, the compiled query cache, the before** (#376):
-  `results/perf-before-u6-odm-0729954.report`, same host, SBCL and
+  `results/perf-before-u6-linux-xen-1-0729954.report`, same host, SBCL and
   generation, 2026-11-10, third of three runs, engine at the unit 5
   merge, the three cases in one image through the new `run-perf-only`.
   `guarded-shape-repeat` 2,008/s (runs 1 and 2: 1,520, 1,634);
@@ -228,7 +233,7 @@ GH #255.)
   the 20 runs, 0.60 s per run (12.2, 12.6). Each run of a rule
   interprets its body's `select` afresh today.
 - **Unit 6, the compiled query cache, after** (#376):
-  `results/perf-after-u6-odm-20f933b.report`, same host, SBCL and
+  `results/perf-after-u6-linux-xen-1-20f933b.report`, same host, SBCL and
   generation, 2026-11-10, third of three runs. Where the cache applies
   it is 1.5×: the new `guarded-goals-repeat` pair (goals guarded once,
   500 runs) 11,904/s compiled (runs 1 and 2: 12,499, 13,513) against
@@ -241,21 +246,21 @@ GH #255.)
   840; `rules-rerun` 11.4 s for 20 runs (11.4, 11.3) against 12.1,
   the rest of a run being its sweep and writes.
 - **Unit 7, the touched-at index, the before** (#392):
-  `results/perf-before-u7-odm-bc44486.report`, same host, SBCL and
+  `results/perf-before-u7-linux-xen-1-bc44486.report`, same host, SBCL and
   generation, 2026-11-11, third of three runs, engine at the unit 6
   merge, `bench-change-feed-cursor` alone through `run-perf-only`:
   the claim-first feed text over 20,000 claims with the cursor past
   95 % of them, 5.98 s (runs 1 and 2: 7.02, 6.16) for its 1,000 rows.
   The goal enumerates the namespace key by key and filters by instant.
 - **#373, the near endpoint checked once per adjacency read, the
-  before**: `results/perf-before-373-odm-7f8149b.report`, same host,
+  before**: `results/perf-before-373-linux-xen-1-7f8149b.report`, same host,
   SBCL and generation, 2026-11-17, third of three runs,
   `bench-claim-linking` alone through `run-perf-only`:
   `two-hop-node-claims` 5128/s (4545, 5128), `two-hop-claim-endpoint`
   7142/s (4545, 7142), `two-hop-claims-touching` 3571/s (3390, 3448),
   `two-hop-related` 905/s (803, 930), `claim-sweep-backfill` 24.2 s
   (24.5, 23.4). Every emitted edge paid two endpoint lookups.
-- **#373, after**: `results/perf-after-373-odm-f4b0c1b.report`, same
+- **#373, after**: `results/perf-after-373-linux-xen-1-f4b0c1b.report`, same
   host, 2026-11-17, third of three runs: `two-hop-node-claims` 5000/s
   (5128, 4878), `two-hop-claim-endpoint` 6666/s (6451, 6896),
   `two-hop-claims-touching` 2500/s (3571, 3390), `two-hop-related`
@@ -267,7 +272,7 @@ GH #255.)
   `tests/graph-tests.lisp`, not as a speed-up; what remains of the
   edge path's cost on this bench is not the endpoint validation.
 - **Unit 7, the touched-at index, after** (#392):
-  `results/perf-after-u7-odm-b7de121.report`, same host, SBCL and
+  `results/perf-after-u7-linux-xen-1-b7de121.report`, same host, SBCL and
   generation, 2026-11-12, third of three runs, the same bench and
   text: 0.047 s (runs 1 and 2: 0.058, 0.046) for the same 1,000 rows,
   about 125× the before. The pair fuses into `claim-touched-after/4`,
@@ -281,8 +286,8 @@ GH #255.)
   0.47 s and 18 MB, 0.31 s and 34 MB and 0.40 s and 41 MB after
   (6a8a17a); 8 goals, which exhausted a 4 GB heap, take 0.41 s and
   49 MB. The call path at run time is unchanged within noise:
-  `results/prolog-before-505-odm-cd33177.report` against
-  `results/prolog-after-505-odm-6a8a17a.report`, normal scale, each
+  `results/prolog-before-505-linux-xen-1-cd33177.report` against
+  `results/prolog-after-505-linux-xen-1-6a8a17a.report`, normal scale, each
   from a fresh worktree: `k-hop-3-select` 1,587/s before (runs 1 and
   2: 1,099, 1,639) and 1,316/s after (1,389, 1,667),
   `guarded-goals-repeat-compiled` 5,154/s (4,425, 4,902) and 5,000/s
@@ -299,8 +304,8 @@ GH #255.)
   2: 50,605, 48,970), 118,200/s after (180,826, 134,405); the function
   it runs is a 64th the size. The rest of the Prolog bench is unchanged
   within noise with #507 and #508 both in:
-  `results/prolog-after-505-odm-6a8a17a.report` against
-  `results/prolog-after-507-odm-ea1aa8c.report`, `k-hop-3-select`
+  `results/prolog-after-505-linux-xen-1-6a8a17a.report` against
+  `results/prolog-after-507-linux-xen-1-ea1aa8c.report`, `k-hop-3-select`
   1,316/s (1,389, 1,667) and 1,471/s (1,724, 1,724),
   `guarded-goals-repeat-compiled` 5,000/s (5,000, 5,747) and 6,173/s
   (4,808, 5,102).
