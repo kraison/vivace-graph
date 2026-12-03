@@ -149,6 +149,7 @@
                ;; Counting index (GH #361): its own registry and graph
                ;; slot, parallel to DEF-INDEX's.
                (:file "count-index" :depends-on ("index"))
+               (:file "count-journal" :depends-on ("count-index"))
                ;; Declarative value constraints (GH #149).  After INDEX for
                ;; %SPEC-IDENTITY; no index of its own to build.
                (:file "value-constraint" :depends-on ("index"))
@@ -776,6 +777,7 @@ cl-temporal-extent."
                (:file "unique-constraint-tests")
                (:file "index-tests")
                (:file "count-index-tests")   ; GH #361
+               (:file "count-journal-tests") ; GH #521
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140
                (:file "index-prolog-tests")        ; GH #102

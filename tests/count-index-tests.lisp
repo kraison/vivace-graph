@@ -774,13 +774,15 @@ write")
           (collect-garbage))))))
 
 (test a-crash-recovery-open-rebuilds-the-counters
-  "Spec R8, facts D20/X7: RECOVER-TRANSACTIONS replays the WAL tail
-under *ADD-TO-INDEXES-UNLESS-PRESENT-P*, which counts nothing, and the
-replay precedes the sidecar restore -- so OPEN-GRAPH must rebuild by
-scan after restoring.  The crash shape is CRASH-RECOVERY-RESEEDS-THE-
-TX-ID-WATERMARK's (detach-tests): a .committed file renamed back to
-.txn.  The probe is the assertion; the count alone would be vacuous,
-the pre-crash sidecar holding the same value."
+  "Spec R8 as GH #521 amends it, facts D20/X7: where no count journal
+says what a replayed transaction had counted -- here the journal file
+is removed, a store an older engine wrote -- the replay counts nothing
+and OPEN-GRAPH rebuilds by scan.  With the journal the replay settles
+the counts itself: count-journal-tests.  The crash shape is
+CRASH-RECOVERY-RESEEDS-THE-TX-ID-WATERMARK's (detach-tests): a
+.committed file renamed back to .txn.  The probe is the assertion; the
+count alone would be vacuous, the pre-crash sidecar holding the same
+value."
   (with-temp-directory (dir)
     (let ((path (namestring dir)))
       (let ((g (make-graph *ix-graph-name* path :buffer-pool-size 1000)))
@@ -801,7 +803,9 @@ the pre-crash sidecar holding the same value."
               "sanity: exactly one committed file survived")
           (rename-file (first files)
                        (make-pathname :type "txn"
-                                      :defaults (first files)))))
+                                      :defaults (first files))))
+        (delete-file (merge-pathnames "count-journal.dat"
+                                      (pathname path))))
       (let (g)
         (is (plusp (%count-builds
                     (lambda ()

@@ -10,7 +10,12 @@
                 ;; spatial-query.lisp / spatial-registry.lisp (both load later)
                 rebuild-spatial-indexes report-degraded-spatial-indexes
                 %graph-may-hold-geometry-p
+                ;; count-journal.lisp (GH #521)
+                close-count-journal
                 install-spatial-indexes))
+;; count-journal.lisp (GH #521).
+(declaim (ftype (function (t t) t)
+                prepare-count-recovery finish-count-recovery))
 ;; transactions.lisp and tx-overlay.lisp load later too; VECTOR-SEARCH's
 ;; overlay half (GH #410) calls these.
 (declaim (ftype function current-overlay overlay-effective-write
@@ -472,6 +477,8 @@ condition unchanged."
                    (declare (ignore k))
                    (ignore-errors (close-vector-segment seg)))
                  (vector-segments graph)))
+      ;; The count journal is a mapping and an fd too (GH #521).
+      (ignore-errors (close-count-journal graph))
       (ignore-errors
         (when (eq graph (gethash (graph-name graph) *graphs*))
           (remhash (graph-name graph) *graphs*)))
@@ -1106,7 +1113,13 @@ policy.dat's ~S; the file wins."
         ;; A non-empty WAL tail means this open is a CRASH RECOVERY: the .txn files
         ;; RECOVER-TRANSACTIONS is about to replay were durable but never cleanly
         ;; applied.  Capture that BEFORE the replay marks/consumes them.
-        (let ((crash-recovery-p (and (recovery-transaction-files graph) t)))
+        (let ((crash-recovery-p (and (recovery-transaction-files graph) t))
+              (count-scan-p nil))
+          ;; The count roots are reopened before the replay too, and
+          ;; the count journal says whether the replay may settle the
+          ;; counts or a scan must (GH #521).
+          (setf count-scan-p
+                (prepare-count-recovery graph crash-recovery-p))
           (recover-transactions graph)
           ;; The heap is collected where a leak can be: on a recovering
           ;; open, or when the caller asks.  GC-HEAP walks every node,
@@ -1167,22 +1180,11 @@ policy.dat's ~S; the file wins."
             ;; Nothing to re-derive where no node can hold a geometry:
             ;; the rebuild would walk every node for nothing (GH #521).
             (when (%graph-may-hold-geometry-p graph)
-              (rebuild-spatial-indexes graph))
-            ;; Counting indexes (GH #361, R8): the replay above ran under
-            ;; *ADD-TO-INDEXES-UNLESS-PRESENT-P*, which counts nothing, and
-            ;; the restore below reopens the PRE-crash maps -- missing the
-            ;; replayed tail.  This LET closes before that restore, so the
-            ;; flag is what carries the decision to rebuild past it.
-            (setf (count-indexes-stale-p graph) t)))
-        ;; Counting indexes (GH #361): reopen-or-rebuild like the others,
-        ;; then build any declaration the sidecar did not cover.
-        (unless (restore-count-index-roots graph)
-          (rebuild-count-indexes graph))
-        (install-count-indexes graph)
-        ;; A crash-recovery replay left the counters stale (R8, above):
-        ;; only a scan can put back what the replay did not count.
-        (when (count-indexes-stale-p graph)
-          (rebuild-count-indexes graph)))
+              (rebuild-spatial-indexes graph)))
+          ;; Counting indexes (GH #361, #521): rebuilt by scan where the
+          ;; replay could not settle them, then any declaration the
+          ;; sidecar did not cover is built.
+          (finish-count-recovery graph count-scan-p)))
       (when slave-p
         (setf (master-host graph) master-host))
       (when peer-role
@@ -1481,6 +1483,7 @@ a snapshot failure does NOT abort the close (GH #120)."
       (maphash (lambda (k seg) (declare (ignore k)) (close-vector-segment seg))
                (vector-segments graph))
       (clrhash (vector-segments graph))
+      (close-count-journal graph)
       (when (memory-p (indexes graph))
         (log:info "Closing ~A" (indexes graph))
         (close-memory (indexes graph)))

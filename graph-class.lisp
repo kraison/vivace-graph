@@ -208,6 +208,11 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    ;; Count maps a rebuild swapped out: freed by CLOSE-GRAPH, never
    ;; mid-session -- a MAP-COUNT-INDEX reader holds no lock (spec §2.3).
    (retired-count-maps :accessor retired-count-maps :initform nil)
+   ;; The count journal's mapping, and whether this open's replay may
+   ;; trust it (GH #521, count-journal.lisp).
+   (count-journal :accessor count-journal :initform nil)
+   (count-journal-trusted-p :accessor count-journal-trusted-p
+                            :initform nil)
    (views-lock :accessor views-lock :initarg :views-lock
                :initform (make-recursive-lock))
    (views :accessor views :initarg :views)
