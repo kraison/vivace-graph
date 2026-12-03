@@ -184,9 +184,10 @@ the two in `open-graph`. What the building added to the rulings:
   and at a commit's first use otherwise. The record is 1 MiB less the
   header; a one-claim commit under three declarations writes about
   330 bytes.
-- **The stale flag still means a scan.** A declaration with no map
-  marks the graph stale during a replay as during a commit, and the
-  open then rebuilds every map. It could build only the missing one.
+- **A declaration with no map costs its own scan only.** A replay
+  that plans for one marks the graph stale, as a commit does; the
+  open then builds that map from the replayed nodes and clears the
+  mark, where the first build rebuilt every map.
 
 **What it costs, measured** (section 4; `bench-count-commits`, small
 scale, seven alternating runs of the engine before and after on one

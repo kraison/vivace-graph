@@ -363,14 +363,18 @@ RECOVERY's to find."
 
 (defun finish-count-recovery (graph scan-p)
   "After an open's replay: rebuild GRAPH's count maps by scan when
-SCAN-P or when the replay owed one, build what is declared and has no
-map, then clear the owed scan and write this boot's identity -- last,
-so an open stopped part-way is not believed (C7, C8)."
-  (when (or scan-p (%count-scan-owed-p graph)
-            (count-indexes-stale-p graph))
+SCAN-P or when a scan is owed, build what is declared and has no map,
+then clear the owed scan and write this boot's identity -- last, so
+an open stopped part-way is not believed (C7, C8)."
+  (when (or scan-p (%count-scan-owed-p graph))
     (rebuild-count-indexes graph))
   (install-count-indexes graph)
-  (setf (count-journal-trusted-p graph) nil)
+  ;; A replay that planned for a declaration with no map marked the
+  ;; maps stale, as a commit does.  INSTALL-COUNT-INDEXES has just
+  ;; built that map from the replayed nodes; every other map was set
+  ;; from the journal or rebuilt above.
+  (setf (count-indexes-stale-p graph) nil
+        (count-journal-trusted-p graph) nil)
   (when (and (indexes graph) (%count-declared-p graph))
     (%open-count-journal graph :create t))
   (let ((journal (count-journal graph)))

@@ -468,6 +468,57 @@ each time; anywhere it answers a string or NIL and never signals."
         "~S" identity)))
 
 
+(test a-root-file-that-fails-part-way-is-rebuilt-whole
+  "Spec section 2.4 of the count index, kept: a root file whose
+records cannot all be reopened is not half believed.  Every map is
+rebuilt by scan, the reopened ones too."
+  (with-cj-boot ("boot-a")
+    (let ((expected (%cj-committed-dump)))
+      (with-temp-directory (dir)
+        (let* ((path (namestring dir))
+               (file (merge-pathnames "count-indexes.dat"
+                                      (pathname path))))
+          (%cj-stopped-store path nil)
+          (let ((records (cl-store:restore file)))
+            (is (= 3 (length records)) "sanity: three maps")
+            (cl-store:store (append (butlast records) (list :not-a-record))
+                            file))
+          (multiple-value-bind (dump truth builds) (%cj-recover path)
+            (is (equal truth dump))
+            (is (equal expected dump))
+            (is (= 3 builds) "all three maps, ~D built" builds)))))))
+
+(test a-declaration-with-no-map-costs-its-own-scan-only
+  "A count index declared between the crash and the open has no map.
+The replay plans for it, finds none and marks the maps stale; the
+open builds that one map from the replayed nodes, leaves the others
+as the journal set them, and clears the mark."
+  (with-cj-boot ("boot-a")
+    (let ((expected (%cj-committed-dump)))
+      (with-temp-directory (dir)
+        (let ((path (namestring dir)))
+          (%cj-stopped-store path :before-journal)
+          (def-count-index ix-claim (key) :graph-db-index-test
+            :name ix-count-cj-key)
+          (unwind-protect
+               (let (g)
+                 (is (= 1 (%count-builds
+                           (lambda () (setf g (%cj-open path)))))
+                     "only the new map is built")
+                 (unwind-protect
+                      (let ((*graph* g))
+                        (is-false (graph-db::count-indexes-stale-p g))
+                        (is (equal expected (%cj-dump g)))
+                        (let ((held (%entries g '(key))))
+                          (is (= 5 (reduce #'+ held :key #'second))
+                              "the new map counts the replayed claims")
+                          (graph-db::rebuild-count-indexes g)
+                          (is (equal held (%entries g '(key))))))
+                   (close-graph g :snapshot-p nil)))
+            (undef-count-index ix-claim :graph-db-index-test
+                               :name ix-count-cj-key))
+          (collect-garbage))))))
+
 (test a-b-plus-tree-count-map-keeps-the-scan
   "The journal is believed only for skip-list maps.  A store on the
 B+ tree backend records its plan all the same and is rebuilt by scan
