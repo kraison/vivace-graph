@@ -64,13 +64,14 @@ CL_SOURCE_REGISTRY='(:source-registry (:tree "/path/to/your/checkout/") :inherit
 
 `tests/count-journal-kill.sh [ROUNDS]` kills, with `SIGKILL` at a
 random moment, a process that is committing creates, updates and
-deletes to a store with count indexes, then opens the store and
-compares its count maps with a scan of its nodes (#521). The FiveAM
-suite `count-journal-suite` stops a commit at chosen points inside one
-image; this is the same question asked of a real kill. It loads this
-checkout (or `KJ_TREE`), takes about 25 seconds a round, and exits 0
-only when every round's maps equal the scan's. Run it after a change
-to the commit path, the replay or `count-journal.lisp`.
+deletes to a store with count, unique and ordered indexes, then opens
+the store and compares what those indexes answer with a scan of its
+nodes (#521, #527). The FiveAM suites stop a commit at chosen points
+inside one image; this is the same question asked of a real kill. It
+loads this checkout (or `KJ_TREE`), takes about 25 seconds a round,
+and exits 0 only when every round's indexes agree with the scan. Run
+it after a change to the commit path, the replay, the skip list or
+`count-journal.lisp`.
 
 ## Running on ECL and CCL
 
