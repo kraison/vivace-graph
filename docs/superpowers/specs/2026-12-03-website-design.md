@@ -84,14 +84,21 @@ Measured on 2026-12-03.
   `cl-mcp-server`'s docs follow a tutorials / how-to / reference /
   explanation layout.
 - **Private names in user docs.** The manual, `README.md` and
-  `docs/rules.md` mention no private project; the only hits are a
-  benchmark host's name (five times) and the word "blackboard" once in
-  `docs/rules.md`.
+  `docs/rules.md` name no private consumer. They, cl-llm's docs and
+  cl-mcp-server's (which ships blackboard tools and a how-to for them)
+  do mention the blackboard and link to its private repository, and
+  use host names such as a benchmark host's as examples.
 - **Releases.** Only vivace-graph has release tags: `v5.1.0` (on
-  `master`, 2026-11-18) is the latest, and `experiment` is 99 commits
-  ahead of it. cl-llm, cl-temporal-extent, vivace-cabinet, cl-mcp and
-  cl-mcp-server have no tags; cl-llm and cl-temporal-extent declare
-  version 0.1.0.
+  `master`, 2026-11-18) is the latest, and `experiment` is about 100
+  commits ahead of it. cl-llm, cl-temporal-extent, vivace-cabinet,
+  cl-mcp and cl-mcp-server have no tags; cl-llm declares version 0.1.0
+  and cl-temporal-extent 0.5.0.
+- **The site cannot build on `v5.1.0`.** cl-llm's memory server calls
+  `open-graph ... :if-not-closed` (`agent/mcp/config.lisp`), which
+  exists only after that tag, and cl-llm's CI tests against
+  `experiment` alone. `docs/architecture.md` and its figures also
+  arrived after the tag. Cutting a release means the full validation
+  matrix (`docs/ci.md`, "Cutting a release").
 - **Not in Quicklisp.** None of graph-db, cl-llm, cl-temporal-extent
   or cl-mcp is in the Quicklisp dist, so today a newcomer clones each
   into `local-projects`. cl-llm's README says `(ql:quickload :cl-llm)`
@@ -101,10 +108,15 @@ Measured on 2026-12-03.
   server"): `claude mcp add ... scripts/run-memory-mcp.sh`, with
   `CL_LLM_MEMORY_QUERY_TOOL=1` adding the guarded Prolog tool. Its docs
   are written against the engine's `experiment` branch.
+- **A dependency outside these repositories.** The memory server
+  loads cl-mcp, which loads `opsis/conditions` from Abhijit Rao's
+  `quasi/opsis`. opsis has no LICENSE file (its `.asd` says MIT), no
+  tags, and is not in Quicklisp.
 - **Licences.** GitHub cannot identify the licence of vivace-graph,
   cl-temporal-extent or vivace-cabinet (`NOASSERTION`): each LICENSE is
-  MIT text with a non-standard first line. cl-mcp has no LICENSE file,
-  here or upstream; its `.asd` says MIT.
+  MIT text with a non-standard first line. cl-mcp gained an MIT
+  LICENSE naming Abhijit Rao and Kevin Raison on 2026-12-03 (550734a),
+  and both forks' READMEs now credit him.
 - **Docstrings.** In an image of the engine from September 2026, 266
   of the `graph-db` package's 567 exported functions and macros (47%)
   and 16 of its 77 exported classes have a docstring.
@@ -171,8 +183,9 @@ The site gets a repository of its own, holding:
 
 - the Hugo configuration and the theme;
 - the pages written for the site (Home, Try it, Concepts, articles);
-- a **manifest**: for each repository, its URL, the tag to build from,
-  and which of its files become which pages;
+- a **manifest**: for each repository, its URL, the tag to build from
+  (or a commit, for a dependency with no tags, such as opsis), and
+  which of its files become which pages;
 - the build script, the API reference generator and the guide script.
 
 Nothing from another repository is copied into it by hand.
@@ -239,7 +252,7 @@ document that covers it.
 Each library's page is built from its README and doc files at its
 tag. The cl-mcp and cl-mcp-server pages open with a notice that they
 are forks of Abhijit Rao's originals, linking them, and what the forks
-add; the same notice is being added to both READMEs.
+add; both READMEs carry the same notice since 2026-12-03.
 
 ### Look
 
@@ -253,9 +266,12 @@ itself.
 ### Deploy
 
 The build output is copied over SSH into a directory on the web
-server that the `Alias` serves. One command builds and deploys from
-the manifest. The Apache change and the directory are recorded in the
-infra repository's notes for that host.
+server that the `Alias` serves; that server is the one already
+serving chatsubolabs.com, not one under migration. One command builds
+and deploys from the manifest. The Apache change and the directory
+are recorded in the infra repository's notes for that host. The
+builder prepares both, and the change to the live virtual host is
+applied on Kevin's go-ahead (Claude's call).
 
 On chatsubolabs.com, two edits in WordPress: a menu link to the site,
 and the VivaceGraph card in Selected Work rewritten to describe v5 and
@@ -264,19 +280,33 @@ the new card text is drafted for him.
 
 ### Checks
 
-- No page contains a private project's name (a word list kept outside
-  the public repository and passed to the build).
+- No page contains a private consumer's name (a word list kept outside
+  the public repository and passed to the build). The word
+  "blackboard" and host names used as examples are not on it: they
+  are already in shipped public docs (Claude's call).
+- No link to a private repository; one found is fixed at its source,
+  as text without the link, before the tag (Claude's call).
 - No broken internal links.
 - The guide script passes on the pinned tags.
 
 ### Before launch
 
 - LICENSE files that GitHub identifies as MIT in vivace-graph,
-  cl-temporal-extent and vivace-cabinet; a decision on cl-mcp's
-  licence.
+  cl-temporal-extent and vivace-cabinet.
 - A first tagged release of each library the site documents.
 - cl-llm's README install line corrected.
-- The fork notices in the cl-mcp and cl-mcp-server READMEs.
+- Done 2026-12-03: cl-mcp's LICENSE and the fork notices in both
+  forks' READMEs.
+
+## Open questions for Kevin
+
+1. Does this unit include cutting the next engine release from
+   `experiment`, and does the site wait for it?
+2. How is opsis covered in the guide: on its `.asd`'s MIT line,
+   pinned by commit; by asking Abhijit Rao to add a LICENSE; or by a
+   fork under kraison with one?
+3. May the site go live in stages (Home, Concepts, Docs, Libraries
+   first; Try it when its check passes), or only all at once?
 
 ### Later, not in this unit
 
