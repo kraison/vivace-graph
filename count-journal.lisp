@@ -225,26 +225,14 @@ plan read: no key when ALL is 0 (R4)."
            (add-to-skip-list sl key (cons all current)))
           (t (update-in-skip-list sl key (cons all current) old)))))
 
-(defun %count-key-torn-p (sl node)
-  "True when NODE of the skip list SL is one a killed process left
-half-way through a splice: marked for removal and still linked, or
-linked and never marked whole.  An add or a remove of its key would
-wait on the dead writer for ever."
-  (or (%sn-marked-p sl node)
-      (not (%sn-fully-linked-p sl node))))
-
 ;; A test swaps it with (SETF FDEFINITION).
 (declaim (notinline %count-set-again))
 (defun %count-set-again (cix key all current)
   "Set KEY of CIX to (ALL . CURRENT) whatever it holds: a replay's
 step.  The pair there may be one the crash interrupted, so it is
-replaced, never updated in place.  Signals for a key the crash left
-half-spliced: the caller rebuilds by scan."
-  (let* ((sl (count-index-skip-list cix))
-         (node (find-in-skip-list sl key)))
-    (when node
-      (when (%count-key-torn-p sl node)
-        (error "count key ~S was left half-spliced" key))
+replaced, never updated in place."
+  (let ((sl (count-index-skip-list cix)))
+    (when (find-in-skip-list sl key)
       (remove-from-skip-list sl key))
     (when (plusp all)
       (add-to-skip-list sl key (cons all current)))))
@@ -338,9 +326,10 @@ any re-apply (R8)."
             (t :stale)))))
 
 (defun %count-maps-replayable-p (graph)
-  "True when every count map of GRAPH is a skip list: the one backend
-whose half-finished splice %COUNT-SET-AGAIN can tell.  Any other is
-rebuilt by scan after a replay, as before the journal."
+  "True when every count map of GRAPH is a skip list.  The B+ tree
+backend rewrites whole pages, and a kill inside one leaves a map no
+replay can set a key in; its maps are rebuilt by scan after a replay,
+as before the journal."
   (let ((ok t))
     (when (count-indexes graph)
       (maphash (lambda (k cix)
@@ -355,16 +344,16 @@ rebuilt by scan after a replay, as before the journal."
 journal and decide whether the replay may trust it (C4, C7).  REPLAY-P
 when there is a log to replay.  Returns true when the count maps must
 be rebuilt by scan afterwards; a scan owed over a replay is recorded
-first (C8)."
+first (C8).  A scan an earlier open left owed is FINISH-COUNT-
+RECOVERY's to find."
   (let* ((restored (restore-count-index-roots graph))
          (journal (and (indexes graph) (%open-count-journal graph)))
-         (owed (%count-scan-owed-p graph))
-         (trusted (and restored journal (not owed)
+         (trusted (and restored journal
                        (%count-journal-graph-p graph)
                        (%cj-usable-p journal)
                        (%cj-same-boot-p journal)
                        (%count-maps-replayable-p graph)))
-         (scan (or (not restored) owed
+         (scan (or (not restored)
                    (and replay-p (not trusted)))))
     (setf (count-journal-trusted-p graph) (and replay-p trusted t))
     (when (and scan replay-p (indexes graph)

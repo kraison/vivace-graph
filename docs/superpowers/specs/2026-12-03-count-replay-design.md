@@ -156,16 +156,20 @@ what a clean open takes, and the counts it answers equal a scan's.
 `count-journal.lisp`, with the two hooks in `apply-transaction` and
 the two in `open-graph`. What the building added to the rulings:
 
-- **C9, a half-spliced key.** The on-disk skip list links a node and
-  then marks it whole, or marks it removed and then unlinks it; a kill
-  between the two leaves a key that the next add or remove waits on
-  for ever (#527). Before the journal the count maps were built afresh
-  after any replay and could not be reached. A replay now looks at a
-  key before setting it again and scans when it finds one so.
+- **C9, a half-spliced key is the skip list's to finish.** The
+  on-disk skip list links a node and then marks it whole, or marks it
+  removed and then unlinks it; a kill between the two leaves a key
+  that the next add or remove, of it or of a key beside it, waits on
+  for ever (#527). Before the journal the count maps were built
+  afresh after any replay and could not be reached; with it they can.
+  The journal does not guard against this itself: a first guard that
+  looked only at the key being set let a marked neighbour hang the
+  replay. #527 fixes it in the skip list, for every index, and lands
+  with this.
 - **C10, skip lists only.** The journal is believed only where every
-  count map is a skip list, the backend whose half-finished splice can
-  be told. A B+ tree store records its plan and is rebuilt by scan
-  after a replay, as before.
+  count map is a skip list. The B+ tree backend rewrites whole pages;
+  a store on it records its plan and is rebuilt by scan after a
+  replay, as before.
 - **Local commits only.** A restore's and a slave's applies count as
   they did; only a commit of the store's own, and the replay of its
   log, use the journal.
