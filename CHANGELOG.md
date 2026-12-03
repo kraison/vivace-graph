@@ -13,6 +13,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **An open may recover a store that was not closed cleanly** (#518).
+  `open-graph` takes `:if-not-closed`: `:error`, the default, refuses
+  over the `.dirty` marker as before; `:recover` proceeds and runs the
+  recovery every open runs. The caller vouches that no live process
+  holds the store: the marker cannot tell a crash from a second
+  holder. `store-closed-cleanly-p` asks whether a store's last close
+  completed. `make-graph` and the memory graph are unchanged, and no
+  lock is put on a store (#193).
 - **A rule's text can be compiled before it is stored** (#516).
   `make-rule-spec` builds the `rule-spec` that `compile-rule` takes
   without storing a record or registering a `def-rule`, and such a

@@ -134,6 +134,7 @@
            ;; .dirty refusal (GH #246)
            #:store-not-closed-cleanly-error
            #:store-not-closed-location
+           #:store-closed-cleanly-p
            #:dirty-marker-already-gone-warning
            #:dirty-marker-already-gone-location
            ;; edge store-occupancy sidecar (GH #167)
