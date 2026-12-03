@@ -1219,25 +1219,37 @@ exactly, or :UNBOUND.  Signals QUERY-PRECONDITION-ERROR otherwise."
       (%point-refuse "a radius is not negative: ~S" value))
     radius))
 
+(defun %in-range (thunk control &rest args)
+  "THUNK's value, a real.  A float overflow is refused with CONTROL and
+ARGS, whether it is signalled or, with float traps off as on CCL,
+comes back as an infinity or a NaN (GH #533)."
+  (or (handler-case
+          (let ((value (funcall thunk)))
+            (and (or (not (floatp value))
+                     (<= most-negative-double-float value
+                         most-positive-double-float))
+                 value))
+        (arithmetic-error () nil))
+      (apply #'%point-refuse control args)))
+
 (defun %point-distance-squared (a b)
   "The squared Euclidean distance between points A and B, exact when
 every coordinate is rational.  Signals QUERY-PRECONDITION-ERROR when
 their dimensions differ or the arithmetic overflows."
   (unless (= (length a) (length b))
     (%point-refuse "points of ~D and ~D coordinates" (length a) (length b)))
-  (handler-case (loop for x in a
-                      for y in b
-                      sum (let ((d (- x y))) (* d d)))
-    (arithmetic-error ()
-      (%point-refuse "the distance between the points is out of range"))))
+  (%in-range (lambda ()
+               (loop for x in a
+                     for y in b
+                     sum (let ((d (- x y))) (* d d))))
+             "the distance between the points is out of range"))
 
 (defun %exact-sqrt (x)
   "The square root of X, a real that is not negative: exact when X is
 the square of a rational, else a double-float."
   (flet ((float-sqrt ()
-           (handler-case (sqrt (coerce x 'double-float))
-             (arithmetic-error ()
-               (%point-refuse "the distance is out of range")))))
+           (%in-range (lambda () (sqrt (coerce x 'double-float)))
+                      "the distance is out of range")))
     (if (rationalp x)
         (let ((n (isqrt (numerator x)))
               (d (isqrt (denominator x))))
@@ -1270,9 +1282,8 @@ QUERY-PRECONDITION-ERROR (GH #506)."
         (r (%radius-arg ?r)))
     (unless (or (eq a :unbound) (eq b :unbound) (eq r :unbound))
       (when (<= (%point-distance-squared a b)
-                (handler-case (* r r)
-                  (arithmetic-error ()
-                    (%point-refuse "the radius ~S is out of range" r))))
+                (%in-range (lambda () (* r r))
+                           "the radius ~S is out of range" r))
         (funcall cont)))))
 
 ;;; Generated edge functors (GH #172, R1).  DEF-NODE-TYPE used to inline

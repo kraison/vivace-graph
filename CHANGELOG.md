@@ -275,6 +275,12 @@ between releases; cutting a release renames it to the new version and dates it.
   loss by `instant<=` and for a gain by `instant>`. A run at the
   instant now sets the timer. A nanosecond clock rarely lands there;
   ECL's whole-second clock often does. Found by the 5.2.0 gate.
+- **On CCL an out-of-range radius or distance is refused** (#533).
+  CCL runs with float traps off, so a float overflow returns an
+  infinity instead of signalling; `point-within/3` with a radius too
+  large to square answered instead of signalling
+  `query-precondition-error`. `point-distance/3` and `point-within/3`
+  now refuse an infinite or NaN result as well as a signalled one.
 - **On CCL the open end of a claim's validity is one object** (#533).
   `+validity-open+` was a constant list, and CCL gives compiled code
   its own copy of one, so a caller that held the key by identity
