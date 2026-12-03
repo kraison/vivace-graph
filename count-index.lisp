@@ -222,12 +222,21 @@ count) -- the write-side mirror of %INDEX-TUPLE-KEY."
   (let ((p (count-index-current-p cix)))
     (if (and p (funcall p node)) 1 0)))
 
+(defvar *count-plan* nil
+  "While a commit's count plan is made, the table %COUNT-ADJUST adds
+its deltas to instead of writing them (GH #521, count-journal.lisp).")
+(declaim (ftype (function (t t t t) t) %count-plan-add))
+
 (defun %count-adjust (cix components d-all d-current)
   "Add D-ALL / D-CURRENT to the pair under COMPONENTS in CIX: create the
 key, remove it when ALL reaches 0 (R4).  Read then branch --
 UPDATE-IN-SKIP-LIST inserts on the on-disk backends and not on the
 memory one -- and pass the old value so the update stays in place
-(facts X2, B8).  No lock of its own (R9)."
+(facts X2, B8).  No lock of its own (R9).  While *COUNT-PLAN* is bound
+the delta is planned, not written."
+  (when *count-plan*
+    (return-from %count-adjust
+      (%count-plan-add cix components d-all d-current)))
   (let* ((sl (count-index-skip-list cix))
          (key (cons (length components) (copy-list components)))
          (node (find-in-skip-list sl key))

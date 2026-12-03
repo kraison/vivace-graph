@@ -5,7 +5,12 @@ Drawn from experiment at 4d09242, 2026-11-28, and checked against
 constants gone; #510: the heap is swept only at an open that recovers,
 or on request; #509: the rule record's `:stated` extent policy and its
 two slots, in the claim model; #509's unit 3 changes no figure, and
-the lines cited in `rules/` follow it). Each figure names the files
+the lines cited in `rules/` follow it), and against the #521 branch,
+2026-12-03 (#521: `count-journal.dat` on disk, the count plan in the
+commit path and `count-journal` in the core's row 8; #524: the heap
+is swept after the replay; the lines cited in `graph.lisp`,
+`transactions.lisp` and `graph-db.asd` are as of 9f93563, and the two
+units moved them by up to 80). Each figure names the files
 it rests on. The figures
 are SVG files drawn by `docs/architecture/figures.py`, with every box
 placed by hand, using the shared helpers in `svgfig.py` (vendored from
@@ -30,7 +35,7 @@ lacks, and it points into the manual rather than repeating it.
 ## The layers
 
 `graph-db.asd` defines a dozen systems. `graph-db/core` is the engine:
-seventy-seven files in one dependency chain, drawn here as eight rows in
+seventy-eight files in one dependency chain, drawn here as eight rows in
 load order, the storage primitives at the bottom. Everything above the
 core is an add-on that loads only when asked for. The full `graph-db`
 system is the core plus the network transport, the guarded-query
@@ -108,7 +113,7 @@ migration signal.
 
 | file | holds | written by |
 |---|---|---|
-| `heap.dat` | node data, archived heads, index-list cells | every commit; `gc-heap` at an open that recovers, or on request (#510) |
+| `heap.dat` | node data, archived heads, index-list cells | every commit; `gc-heap` at an open that recovers, after its replay, or on request (#510, #524) |
 | `indexes.dat` | views, unique, secondary, count and spatial maps | commits; never reclaimed |
 | `vertex/`, `edge/` | linear hash: id to 33- or 73-byte head | commits |
 | `ve-index-in/`, `ve-index-out/`, `vev-index/` | linear hash: adjacency heads | commits |
@@ -117,6 +122,7 @@ migration signal.
 | `views.dat` | per view: code, root, backend | view creation and deletion |
 | `spatial-indexes.dat` | per spatial index: owner, slot, root, precision | make-graph, close, rebuilds |
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520) |
+| `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
 | `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit; masters and peers log |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |

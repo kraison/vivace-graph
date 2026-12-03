@@ -9,6 +9,9 @@
                 apply-tx-writes-to-count-indexes
                 validate-value-constraints validate-cardinality-constraints
                 validate-domain-range-constraints))
+;; count-journal.lisp (GH #521).
+(declaim (ftype (function (t t t) t)
+                prepare-count-pass finish-count-pass count-replay-mode))
 
 ;; *TRANSACTION* is defvar'd in globals.lisp: vertex.lisp, edge.lisp and
 ;; primitive-node.lisp read it and compile before this file (GH #439).
@@ -51,6 +54,16 @@ per graph and may compose; read-write transactions are not (GH #53).")
   unqiueness in the index. Needed when potentially recovering from a
   transaction multiple times, e.g. if the recovery crashes and has to
   be restarted.")
+(defvar *count-replay* nil
+  "How the apply of one logged transaction settles the count indexes:
+:SKIP, :SET-AGAIN, :PLAN or :STALE, bound by RECOVER-TRANSACTIONS from
+COUNT-REPLAY-MODE; NIL outside a replay and where the count journal is
+not trusted (GH #521, count-journal.lisp).")
+(defvar *count-pass-hook* nil
+  "When non-NIL, a function of one argument called at each point of an
+apply's count work: :BEFORE-JOURNAL, :JOURNAL-CLEARED,
+:JOURNAL-HALF-WRITTEN, :JOURNAL-WRITTEN, the index of each key set,
+:AFTER-SETS.  For tests that stop an apply there (GH #521).")
 
 ;;; Psyching-out set-byte
 
@@ -954,7 +967,11 @@ plus each version's retained data block."
             (handler-case (free heap data-ptr)
               (error (c) (log:error "reaper: free data ~A failed: ~A" data-ptr c))))
           (handler-case (free heap p)
-            (error (c) (log:error "reaper: free head ~A failed: ~A" p c)))
+            (error (c)
+              (log:error "reaper: free head ~A failed: ~A" p c)
+              ;; A head that cannot be freed is not this chain's, and
+              ;; what it holds is no predecessor (GH #524).
+              (return)))
           (setq p next))))))
 
 (defun reap-node-chain (live-node graph floor keep)
@@ -2041,7 +2058,8 @@ With no FILTER, returns WRITES unchanged."
             ;; helpers below already thread GRAPH explicitly.
             (*graph* graph)
             ;; MVCC: every write in this transaction is stamped with this id.
-            (*commit-epoch* (transaction-id transaction)))
+            (*commit-epoch* (transaction-id transaction))
+            (count-pass nil))
         ;; Subset replication: on a slave with a replication-filter, drop the
         ;; writes outside its subset BEFORE applying, so the lhash, views and
         ;; spatial index all stay consistent.  The highest-transaction-id is
@@ -2049,6 +2067,9 @@ With no FILTER, returns WRITES unchanged."
         (when (slave-graph-p graph)
           (setq writes (reconcile-slave-writes
                         writes (replication-filter graph) graph)))
+        ;; The counts are planned and recorded before a write reaches
+        ;; the heap, and set in the count pass's place (GH #521).
+        (setq count-pass (prepare-count-pass transaction writes graph))
         (apply-tx-writes writes graph)
         (when *after-apply-tx-writes-hook*
           (let ((hook *after-apply-tx-writes-hook*))
@@ -2059,7 +2080,7 @@ With no FILTER, returns WRITES unchanged."
         (apply-tx-writes-to-vector-segments writes graph)
         (apply-tx-writes-to-unique-indexes writes graph)   ; issue #6
         (apply-tx-writes-to-secondary-indexes writes graph) ; general ordered index
-        (apply-tx-writes-to-count-indexes writes graph)     ; GH #361
+        (finish-count-pass count-pass writes graph) ; GH #361, #521
         (reap-old-versions writes graph)
         (persist-highest-transaction-id (transaction-id transaction) graph)))))
 
@@ -3893,17 +3914,28 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
     (mapcar 'load-recovery-transaction
             (recovery-transaction-files graph))))
 
+(defun %recover-transaction-file (graph transaction-file newest-p)
+  "Replay one logged transaction of GRAPH and consume its file.  Only
+the newest file's count work can be in doubt (GH #521, design C3)."
+  (let* ((transaction (load-recovery-transaction transaction-file))
+         (*add-to-indexes-unless-present-p* t)
+         (*count-replay*
+           (count-replay-mode graph (transaction-id transaction)
+                              newest-p)))
+    (apply-transaction transaction graph)
+    ;; A memory-graph keeps its journal until a clean-close checkpoint
+    ;; clears it, so replay must not consume the tail (a crash between
+    ;; open and the next checkpoint would otherwise lose it).
+    (unless (retain-committed-transaction-p graph)
+      (mark-as-committed transaction-file))))
+
 (defgeneric recover-transactions (graph)
   (:method (graph)
-    (dolist (transaction-file (recovery-transaction-files graph))
-      (let ((transaction (load-recovery-transaction transaction-file))
-            (*add-to-indexes-unless-present-p* t))
-        (apply-transaction transaction graph)
-        ;; A memory-graph keeps its journal until a clean-close checkpoint clears
-        ;; it, so replay must not consume the tail (a crash between open and the
-        ;; next checkpoint would otherwise lose it).
-        (unless (retain-committed-transaction-p graph)
-          (mark-as-committed transaction-file))))))
+    (let* ((files (recovery-transaction-files graph))
+           (newest (car (last files))))
+      (dolist (transaction-file files)
+        (%recover-transaction-file graph transaction-file
+                                   (eq transaction-file newest))))))
 
 (defclass restore-transaction (recovery-transaction) ()
   (:default-initargs

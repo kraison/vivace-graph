@@ -692,13 +692,13 @@ reads."
    (graph-db.spacetime:exact-bound +pv-start+)
    (graph-db.spacetime:unknown-bound)))
 
-(defun pv-insert-claims (g n key-function)
+(defun pv-insert-claims (g n key-function &optional (batch 500))
   "N binary PV-CLAIM claims with an open validity extent, keys from
-KEY-FUNCTION, in batches of 500.  => their ids in key order."
+KEY-FUNCTION, in transactions of BATCH.  => their ids in key order."
   (let ((ids (make-array n)) (i 0))
     (loop while (< i n) do
       (graph-db:with-transaction ()
-        (dotimes (k (min 500 (- n i)))
+        (dotimes (k (min batch (- n i)))
           (let ((c (make-pv-claim-binary
                     :graph g
                     :subject-namespace :pv-things
@@ -868,6 +868,30 @@ CLAIM-WRITES-PER-SECOND and CLAIM-CLOSES-PER-SECOND report both."
           (setf ids (pv-insert-claims g n #'pv-closed-key)))
         (timed-ops ("claim-closes-per-second" n)
           (pv-close-claims g ids))))))
+
+(defun pv-retract-claims (g ids)
+  "Retract every claim in IDS, one transaction each: an update that
+moves each count's CURRENT and leaves its ALL."
+  (loop for id across ids
+        do (graph-db.spacetime:retract-claim
+            (lookup-vertex id :graph g))))
+
+(defun bench-count-commits ()
+  "GH #521: what a commit costs on a claim family, whose three count
+declarations every claim write adjusts.  (SCALE 20000) claims one to
+a transaction, the same claims retracted one to a transaction, then
+(SCALE 100000) more in transactions of 1,000.  The before and after
+of the count journal (the 2026-12-03 count-replay design, section 4)."
+  (let ((singles (scale 20000))
+        (bulk (scale 100000)))
+    (with-perf-validity-graph (g)
+      (let ((ids nil))
+        (timed-ops ("count-single-claim-commits-per-second" singles)
+          (setf ids (pv-insert-claims g singles #'pv-closed-key 1)))
+        (timed-ops ("count-single-retracts-per-second" singles)
+          (pv-retract-claims g ids))
+        (timed-ops ("count-claims-per-second-in-1000s" bulk)
+          (pv-insert-claims g bulk #'pv-open-key 1000))))))
 
 ;;;; The first compile of a forward rule against its body's length
 ;;;; (#505): the cost of the drain that first compiles a stored rule,
