@@ -36,6 +36,9 @@ case "$1" in
   bench-claim-writes)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-claim-writes :scale :small)" ;;
+  bench-count-commits)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-count-commits :scale :small)" ;;
   bench-rule-first-compile)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-rule-first-compile :scale :small)" ;;
