@@ -267,6 +267,11 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **On CCL the open end of a claim's validity is one object** (#533).
+  `+validity-open+` was a constant list, and CCL gives compiled code
+  its own copy of one, so a caller that held the key by identity
+  missed. It is a variable now. No stored key changes, and SBCL and
+  ECL behave as before.
 - **A slave applies a transaction once** (#504). A master registers
   a slave's session before it replays its log to it, so that nothing
   is missed; a transaction committed during that catch-up was then

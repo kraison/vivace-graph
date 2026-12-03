@@ -189,12 +189,12 @@ period is open -- current, as CLAIM-CURRENT-P reads it (GH #499).")
   "The CLAIM-VALIDITY currency component of a claim whose transaction
 period is closed -- retracted, as CLAIM-CURRENT-P reads it (GH #499).")
 
-(alexandria:define-constant +validity-open+ (list most-negative-fixnum)
-  :test 'equal
-  :documentation
+(defparameter +validity-open+ (list most-negative-fixnum)
   "The CLAIM-VALIDITY end component of a claim whose validity is open.
 A list, so %INDEX-COMP-LESSP orders it before every (day sec nsec) end
-key (GH #499, design §1).")
+key (GH #499, design §1).  A variable, not a constant: compiled code
+on CCL gets a copy of a constant list, and callers hold this one by
+identity (GH #533).")
 
 (defun extent-sexp-currency-key (sexp)
   "The CLAIM-VALIDITY currency component of SEXP's transaction extent:
