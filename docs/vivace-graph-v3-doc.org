@@ -1265,8 +1265,8 @@ A program that needs a deeper recursion on ECL raises both limits
 before the query, in the thread that runs it:
 ~(ext:set-limit 'ext:frame-stack n)~ and
 ~(ext:set-limit 'ext:c-stack bytes)~. Measured on ECL 26.5.5, Linux
-x86-64: about 3,300 levels fit the default 8 MB C stack, and 200,000
-levels needed a C stack of 1 GB (GH #495).
+x86-64: 3,000 levels fit the default 8 MB C stack and 3,500 did not,
+and 200,000 levels needed a C stack of 1 GB (GH #495).
 
 *** Tabled predicates: ~table-functor~
 
