@@ -5,7 +5,8 @@ is built: `%graph-may-hold-geometry-p`). **Amends:** ruling R8 of
 `2026-09-08-count-index-design.md`. **Prior decisions:** #361 (the
 count index), #520 (index roots are reopened before the log is
 replayed), #518 (an open may recover on the caller's word).
-**Date:** 2026-12-03. **Status:** proposed, awaiting approval.
+**Date:** 2026-12-03. **Status:** proposed, awaiting approval; the
+boot check (C7) added the same day on Kevin's word.
 
 ## 0. Problem
 
@@ -45,9 +46,11 @@ addresses of the store's present node, which by then is the new one.
 | C1 | The counts are planned and recorded first, then set. As the first step of `apply-transaction`, before any write reaches the heap, the transaction's writes are folded into one net change per key, each key's present pair is read, and the pair it must hold afterwards is computed. That plan is written to a per-graph **count journal**. The count pass, in its present place, sets each key to its planned pair. | Setting a key to a recorded value can be repeated; adding to it cannot. Recorded before the heap changes, the plan never has to be recomputed from a store that is part-way through the transaction. |
 | C2 | The journal is one record, overwritten by each commit: a valid byte, the transaction id, and the list of (map, key, all, current). The valid byte is cleared first and set last. A plan too large for the record is written as "too large" with its id. | A single byte store cannot be torn by a killed process, so a half-written record reads as none. One record is enough: §1 says only the newest transaction can be in doubt. |
 | C3 | A replay settles each transaction from the journal. Not the newest file, or older than the journal's id: counted, do nothing. Equal to the journal's id: set every planned pair again. The newest file and newer than the journal's id, or the journal reads as none: nothing of it reached the store, so the replay is its first apply and plans, records and sets as a commit does. | The journal is written before the heap, so a transaction it does not name was not applied at all, and its old nodes are still the store's. |
-| C4 | The scan stays for what the journal cannot answer: no journal file (a store last written by an older engine), a "too large" record for the transaction in doubt, and every graph with a peer role. | A peer's re-pull applies writes twice outside the commit path (R8's second case); nothing here covers it, so it keeps R8 whole. |
+| C4 | The scan stays for what the journal cannot answer: no journal file (a store last written by an older engine), a "too large" record for the transaction in doubt, a machine that has booted since the journal was written (C7), and every graph with a peer role. | A peer's re-pull applies writes twice outside the commit path (R8's second case); nothing here covers it, so it keeps R8 whole. |
 | C5 | The count roots are reopened before the log is replayed, as the unique and ordered roots are since #520. | The replay now writes the maps, so they must be open. |
-| C6 | Process death only. After an operating-system crash or power loss the maps and the journal may disagree, and this design does not detect it. | The engine as a whole promises a committed write across a process crash, not a power loss (`system-clock.lisp`, the comment at its flush); a count is not held to more than the node it counts. |
+| C6 | The journal is trusted across a process death only. A killed process leaves every byte it stored, in order, in the kernel's page cache. An operating system that dies leaves whichever pages it had written back, in no order, so the journal and the maps may disagree. | The engine as a whole promises a committed write across a process crash, not a power loss (`system-clock.lisp`, the comment at its flush). Making it hold across a power loss is #522. |
+| C7 | The journal's header holds the **boot identity** of the machine that last finished opening the store. A recovering open reads it first: the same as the machine's now, the journal is trusted (C3); different, or unreadable on either side, the counts are rebuilt by scan. The header is rewritten only when the open's recovery is complete. | Today a log file that survives a power loss gets a scan, which makes the counts agree with whatever nodes survived. Without this check the journal would be believed there and the counts could be silently off. With it no case is worse than today. |
+| C8 | A scan that is owed is recorded in the journal's header before the replay consumes the first log file, and cleared when the scan completes; an open scans whenever it is set, log files or none. On a graph with a peer role the header carries only this. | The open decides to scan from the presence of `.txn` files, and the replay deletes them before the scan runs. A second kill in between leaves, today, an open that reopens the old maps as they were. |
 
 R8 then reads: a counter is never re-applied; a crash-recovery replay
 settles it from the count journal (this design), and a device re-pull
@@ -64,10 +67,17 @@ built map marks the graph stale, as today. CURRENT-P is called on the
 same two node objects as today, earlier in the apply.
 
 **The journal.** A small memory-mapped file in the graph directory,
-`count-journal.dat`, created with the first count declaration's first
-commit. Fixed size; a plan that does not fit is recorded as "too
-large". A commit of one claim under six declarations plans about
-fifteen keys.
+`count-journal.dat`, on every on-disk graph with a count declaration:
+a header (the boot identity, the scan-owed byte) and the one record.
+Fixed size; a plan that does not fit is recorded as "too large". A
+commit of one claim under six declarations plans about fifteen keys.
+
+**The boot identity.** Read once at open, never on the commit path:
+on Linux the file `/proc/sys/kernel/random/boot_id`; on macOS the
+`kern.bootsessionuuid` sysctl (read on macOS 27.2). Anywhere else, or
+when the read fails, there is none, and none never matches. A store
+copied to another machine, or one whose machine was restarted without
+a clean close, is scanned: the safe direction.
 
 **Setting.** A key is set without relying on the pair found there:
 remove when the planned `all` is zero, else write the planned pair.
@@ -112,7 +122,13 @@ run-to-run spread is reported before the unit is called done.
 - **Two files:** an older, finished transaction's file beside the
   newest one; the older is not counted twice.
 - **The scan cases of C4:** no journal file; a "too large" record; a
-  graph with a peer role. Each rebuilds as today.
+  graph with a peer role; a header whose boot identity is another's,
+  and one with none. Each rebuilds as today.
+- **A scan interrupted (C8):** the recovery stopped after the replay
+  has deleted the log files and before the scan completes; the next
+  open, with no log file, scans.
+- **The header is written last:** a recovery stopped part-way leaves
+  the old boot identity in place.
 - **Not re-scanned:** a recovering open of a journalled store does not
   call `rebuild-count-indexes`.
 - Each test is checked by removing the line it protects.
@@ -124,6 +140,8 @@ what a clean open takes, and the counts it answers equal a scan's.
 
 ## 7. Out of scope
 
+- A committed write that survives a power loss (#522): fsync on the
+  commit path, for the log and the mapped files.
 - One walk per class for the scan that remains (#521, part 2): worth
   doing only if C4's cases turn out to matter.
 - The stale flag a device re-pull leaves in memory, and what a crash
