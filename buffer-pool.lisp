@@ -140,8 +140,12 @@
 (defun reset-buffer-pool-stats ()
   (setq *buffer-pool-stats* (make-buffer-pool-stats)))
 
+;;; The MAKE-*-BUFFER functions look GRAPH-DB up once, at load: on ECL
+;;; a FIND-PACKAGE faults while another thread deletes any package, and
+;;; the monitor thread makes buffers all day (GH #498).
+
 (defun make-pcons-buffer ()
-  (let ((*package* (find-package :graph-db)))
+  (let ((*package* (load-time-value (find-package :graph-db))))
     ;;(log:debug "refreshing pcons buffer")
     (let ((p (%make-pcons)))
       #+sbcl
@@ -156,7 +160,7 @@
         (push p (first (gethash :pcons *buffer-pool*)))))))
 
 (defun make-vertex-buffer ()
-  (let ((*package* (find-package :graph-db)))
+  (let ((*package* (load-time-value (find-package :graph-db))))
     ;;(log:debug "refreshing vertex buffer")
     (let ((v (make-instance 'vertex :id (gen-vertex-id))))
       #+sbcl
@@ -171,7 +175,7 @@
         (push v (first (gethash :vertex *buffer-pool*)))))))
 
 (defun make-edge-buffer ()
-  (let ((*package* (find-package :graph-db)))
+  (let ((*package* (load-time-value (find-package :graph-db))))
     ;;(log:debug "refreshing edge buffer")
     (let ((e (make-instance 'edge :id (gen-edge-id))))
       #+sbcl
@@ -186,7 +190,7 @@
         (push e (first (gethash :edge *buffer-pool*)))))))
 
 (defun make-skip-node-buffer ()
-  (let ((*package* (find-package :graph-db)))
+  (let ((*package* (load-time-value (find-package :graph-db))))
     ;;(log:debug "refreshing skip-node buffer")
     (let ((s (%make-skip-node)))
       #+sbcl
@@ -201,7 +205,7 @@
         (push s (first (gethash :skip-node *buffer-pool*)))))))
 
 (defun make-byte-vector-8-buffer ()
-  (let ((*package* (find-package :graph-db)))
+  (let ((*package* (load-time-value (find-package :graph-db))))
     ;;(log:debug "refreshing byte-vector-buffer-8")
     (let ((b (make-byte-vector 8)))
       #+sbcl
@@ -216,7 +220,7 @@
         (push b (first (gethash 8 *buffer-pool*)))))))
 
 (defun make-byte-vector-16-buffer ()
-  (let ((*package* (find-package :graph-db)))
+  (let ((*package* (load-time-value (find-package :graph-db))))
     ;;(log:debug "refreshing byte-vector-buffer-16")
     (let ((b (make-byte-vector 16)))
       #+sbcl
@@ -231,7 +235,7 @@
         (push b (first (gethash 16 *buffer-pool*)))))))
 
 (defun make-byte-vector-20-buffer ()
-  (let ((*package* (find-package :graph-db)))
+  (let ((*package* (load-time-value (find-package :graph-db))))
     ;;(log:debug "refreshing byte-vector-buffer-20")
     (let ((b (make-byte-vector 20)))
       #+sbcl
@@ -246,7 +250,7 @@
         (push b (first (gethash 20 *buffer-pool*)))))))
 
 (defun make-byte-vector-24-buffer ()
-  (let ((*package* (find-package :graph-db)))
+  (let ((*package* (load-time-value (find-package :graph-db))))
     ;;(log:debug "refreshing byte-vector-buffer-24")
     (let ((b (make-byte-vector 24)))
       #+sbcl
@@ -261,7 +265,7 @@
         (push b (first (gethash 24 *buffer-pool*)))))))
 
 (defun make-byte-vector-36-buffer ()
-  (let ((*package* (find-package :graph-db)))
+  (let ((*package* (load-time-value (find-package :graph-db))))
     ;;(log:debug "refreshing byte-vector-buffer-36")
     (let ((b (make-byte-vector 36)))
       #+sbcl
