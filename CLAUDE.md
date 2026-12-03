@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 VivaceGraph (`graph-db`) is an ACID-compliant object graph database written in pure Common Lisp, taking design inspiration from CouchDB, neo4j and AllegroGraph. It supports user-defined indexes, map-reduce views, master/slave replication, and a Prolog-like query language. The on-disk store is built from scratch on memory-mapped files — there is no external storage engine.
 
-Supported implementations: SBCL (>= 1.045), Clozure CL (CCL; Linux x86_64 only — see below), ECL (>= 21.2.1; full suite green on ECL 21.2.1 and 26.5.5, macOS arm64 + Linux), and LispWorks. CCL is usable on Linux but **not on Apple-Silicon macOS**: the Clozure ARM64 port has been stalled for ~5 years, and macOS support for Intel (x86_64) binaries is nearly gone, so there is no working CCL on an M-series Mac (development here is on an M3). On Apple Silicon, develop/test with SBCL or ECL; reach for CCL only on Linux. Code is heavily conditionalized with `#+sbcl` / `#+ccl` / `#+ecl` / `#+lispworks` reader macros — when editing low-level code (locks, MOP, mmap, hash tables) you usually must handle all four. ECL has its own gotchas worth knowing before touching that code: it has no custom hash-table tests (use `equalp`, never `:test`/`:hash-function`), cl-store can't serialize structs without the shim in `cl-store-ecl.lisp`, `defstruct` makes a setf *expander* but no `(setf accessor)` function, and any per-impl reader-conditional that wraps a value or a macro `,@body` must include an `#+ecl` branch or the form silently becomes empty; its `find-package` faults while another thread is in `delete-package`, so nothing deletes a package at run time there (#498); and it does not survive a non-local exit from a frame stack overflow, which a recursion about 2,000 deep reaches (#495). CCL's own: a file stream is private to the thread that opened it unless opened with `:sharing :lock`, so a stream another thread writes or flushes needs it (#315); its fixnum is 60 bits, ECL's 61, SBCL's 62 (#424); a second `join-thread` on a finished thread blocks forever, so guard a repeat join with `thread-alive-p` (#433).
+Supported implementations: SBCL (>= 1.045), Clozure CL (CCL; Linux x86_64 only — see below), ECL (>= 26.5.5, as the README says; the main, rules and query suites ran green on 26.5.5 on Linux x86-64 at d296c58, 2026-12-03, the first whole main-suite run there since #495 appeared; macOS arm64 was last run whole at the 5.1.0 gate, #497), and LispWorks. CCL is usable on Linux but **not on Apple-Silicon macOS**: the Clozure ARM64 port has been stalled for ~5 years, and macOS support for Intel (x86_64) binaries is nearly gone, so there is no working CCL on an M-series Mac (development here is on an M3). On Apple Silicon, develop/test with SBCL or ECL; reach for CCL only on Linux. Code is heavily conditionalized with `#+sbcl` / `#+ccl` / `#+ecl` / `#+lispworks` reader macros — when editing low-level code (locks, MOP, mmap, hash tables) you usually must handle all four. ECL has its own gotchas worth knowing before touching that code: it has no custom hash-table tests (use `equalp`, never `:test`/`:hash-function`), cl-store can't serialize structs without the shim in `cl-store-ecl.lisp`, `defstruct` makes a setf *expander* but no `(setf accessor)` function, and any per-impl reader-conditional that wraps a value or a macro `,@body` must include an `#+ecl` branch or the form silently becomes empty; its `find-package` faults while another thread is in `delete-package`, so nothing deletes a package at run time there (#498); and it does not survive a non-local exit from a frame stack overflow, which a recursion about 2,000 deep reaches (#495). CCL's own: a file stream is private to the thread that opened it unless opened with `:sharing :lock`, so a stream another thread writes or flushes needs it (#315); its fixnum is 60 bits, ECL's 61, SBCL's 62 (#424); a second `join-thread` on a finished thread blocks forever, so guard a repeat join with `thread-alive-p` (#433).
 
 ## Loading, building, running
 
@@ -29,13 +29,13 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, 207 files across `tests/`
+**There IS an automated test framework** — FiveAM, 217 `.lisp` files across `tests/`
 and its subdirectories, in thirteen test systems (`graph-db/test`,
 `/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
 `/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
 `/acid-test`, `/stress-test`, `/concurrent-stress-test`, `/perf-test`;
-`tests/README.md`): **22,520 checks** in the nine suites CI runs, as of
-2026-11-28 (run 46143384344; `docs/ci.md`). Run a suite through ASDF:
+`tests/README.md`): **23,690 checks** in the nine suites CI runs, as of
+2026-12-03 (run 47153982556; `docs/ci.md`). Run a suite through ASDF:
 
 ```
 (asdf:test-system :graph-db)              ; the main suite
@@ -44,9 +44,10 @@ and its subdirectories, in thirteen test systems (`graph-db/test`,
 (asdf:test-system :graph-db/stress-test)
 ```
 
-**SBCL needs `--dynamic-space-size 16384`** to run a suite. The default 1 GiB heap dies
-with "Heap exhausted, game over" partway in — `make-graph`'s type index eagerly builds
-131,072 index-lists, and a suite creates many graphs in one image.
+**The runners pass `--dynamic-space-size 16384` (CI: 12288); the main suite no longer
+needs it.** It passes at 1024 and at 4096, with 0.12 GiB in use after a collection at most
+(measured 2026-12-03, `tests/README.md`; #530). The eager type index that once exhausted
+the default heap went in 4.0.0. The other suites have not been measured at a small heap.
 
 Three traps when running tests here:
 
@@ -225,7 +226,7 @@ and `edge-index.dat`; `schema.dat`, `views.dat` and the index sidecars;
 role; and the `.dirty` marker. The registries live outside it, in
 `*system-directory*`.
 
-**The `.dirty` file is the crash sentinel.** It is written on open and deleted on clean `close-graph`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals an error — recovery (`recover-transactions`, and possibly `snapshot`/`replay`) is required. Always `close-graph` to release mmaps and remove `.dirty`.
+**The `.dirty` file is the crash sentinel.** It is written on open and deleted on clean `close-graph`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals `store-not-closed-cleanly-error`, unless it was given `:if-not-closed :recover`, which proceeds and recovers (#518; the caller vouches that no live process holds the store). Otherwise recovery (`recover-transactions`, and possibly `snapshot`/`replay`) is by hand. Always `close-graph` to release mmaps and remove `.dirty`.
 
 ### Defining and using a graph (public API shape)
 

@@ -3,17 +3,21 @@
 Two things about this environment cost real time during the multi-slot
 index work (`#107`) and are recorded here so they don't cost it again.
 
-## The default heap is too small for a full run
+## The heap a full run needs
 
 ```
 sbcl --dynamic-space-size 12288 --non-interactive \
   --eval '(asdf:test-system :graph-db)'
 ```
 
-SBCL's default heap (1 GiB) is exhausted partway through a full run —
-`make-graph` eagerly builds 131,072 index-lists per graph, and the suite
-opens many graphs in one image. `--dynamic-space-size 12288` has been
-sufficient; the default has not.
+CI and the runner scripts pass 12288 or 16384. That is headroom, not a
+need: measured on 2026-12-03 (SBCL 2.6.6, Linux x86-64, d296c58), the
+main suite passes with `--dynamic-space-size 1024` and with 4096
+(17,663 checks), and the most in use after a collection was 0.12 GiB.
+The need was real before 4.0.0, when `make-graph` built 131,072
+index-lists per graph eagerly; the type index now starts at 4,096
+slots in a mapped file and fills lazily (#530). The other suites, the
+stress suites among them, have not been measured at a small heap.
 
 A full run also exceeds most shells' default command timeout (well past
 two minutes). Run it as a single backgroundable/long-timeout invocation

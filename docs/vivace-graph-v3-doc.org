@@ -1240,8 +1240,9 @@ runs several, and keeps the object. From any thread,
 been made under it (with or without a budget; the figure may lag by a
 few), and ~(request-query-stop control "why")~ asks them to end: each
 signals ~prolog-resource-error~ at its next inference, and
-~query-stopped-p~ tells that condition from a budget's. A control stays
-stopped, so use one per request. Like the budget, the stop is seen at
+~query-stopped-p~ tells that condition from a budget's.
+~(query-control-stop control)~ reads the reason given, or NIL while
+nothing has asked. A control stays stopped, so use one per request. Like the budget, the stop is seen at
 an inference: a functor already running in one atomic Lisp call ends
 only when it returns. With no control bound nothing changes (GH #519).
 
@@ -2412,9 +2413,9 @@ when it appears.
 
 What this does *not* do: membership asserted by a *claim* — "subject S
 is a member of class C", the shape the deployed spatial tenant encodes in
-its relation strings — is a different feature (4b), a real constraint
-family that needs a membership representation the substrate does not
-yet have. It is deferred, not folded in.
+its relation strings — is a different feature with its own
+declaration, ~def-disjoint-membership~ ("Membership disjointness",
+below).
 
 *** Validating before the side effect (~validate-writes~)
 

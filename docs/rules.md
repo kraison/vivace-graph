@@ -597,7 +597,11 @@ The `valid-from` and `valid-to` slots each name a body variable as text
 (such as `"?start"`) or are NIL, their default. Under `:stated`,
 `valid-from` is required and `valid-to` is optional; the two must name
 different body variables. Either slot under another policy is refused
-at commit (derived-claim validity design §6).
+at commit (derived-claim validity design §6). The record's readers are
+`rule-valid-from` and `rule-valid-to`; a `rule-spec` carries the same
+text in `rule-spec-valid-from` and `rule-spec-valid-to`, and a compiled
+rule holds the two variables themselves in
+`compiled-rule-valid-from-var` and `compiled-rule-valid-to-var`.
 
 A store that never evaluated it holds no rules, and says so rather than
 erring: `run-rules` on such a store reports nothing, and `run-rule` by
@@ -748,7 +752,8 @@ first element is a symbol, and a body is one goal or a list of goals:
 - a dotted tail as ` . `.
 
 It signals `rule-text-error`, a `type-error`, for anything but a string
-or a list, `nil` among them, and for anything the guard could not read.
+or a list, `nil` among them, and for anything the guard could not read;
+`rule-text-error-form` gives the form it could not write as text.
 That includes a keyword: the guard refuses colons, so write a namespace
 as a string. A record still holds text, so a stored rule is the same
 whichever way it was written, and the text is screened as before.
@@ -1499,8 +1504,10 @@ compiled rule; a member that does not compile refuses the whole call
 (above).
 
 `select` and the guarded query surface are unchanged: a recursive
-`<-` predicate there still runs top-down under the resource bounds
-(tabling for that is kraison/vivace-graph#122).
+`<-` predicate there still runs top-down under the resource bounds,
+unless it is tabled. `table-functor` declares a `<-` predicate tabled,
+and a tabled one terminates over a cycle (the manual, "Tabled
+predicates"; kraison/vivace-graph#122).
 
 ## `run-rules`
 
