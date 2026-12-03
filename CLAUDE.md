@@ -131,6 +131,11 @@ Scratch locations differ between the two generations of tests:
   :inherit-configuration))`. Register the main checkout with `:directory`,
   not `:tree`, or the nested worktrees' `.asd` files get picked up
   (`tests/README.md`).
+- **No host names in this public repo** (Kevin, 2026-12-03): not in docs,
+  the CHANGELOG, specs, perf reports or their file names, comments, issues
+  or commit messages. Say what the machine is, or use its alias once #523's
+  host-name unit lands (`docs/superpowers/specs/2026-12-03-website-design.md`,
+  "Host names"). Older text is being cleaned under #523.
 - **ECL is not release-gating.** Verify on SBCL, catch ECL up in dedicated
   sessions, and say when it was skipped. Support stays: don't remove
   `#+ecl` arms. ECL's default GC heap cap (4 GB) is below what the suites

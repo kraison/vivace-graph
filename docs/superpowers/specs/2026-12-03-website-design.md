@@ -1,8 +1,9 @@
 # The vivace-graph website: design
 
-Status: proposed, 2026-12-03. A line marked **(Kevin)** was decided
-by Kevin in the design conversation. Everything else is a proposal
-and stands until he corrects it.
+Status: approved by Kevin, 2026-12-03, with host names removed from
+the public repositories. A line marked **(Kevin)** was decided by him
+in the design conversation; a line marked (Claude's call) and the
+rest were proposed and approved with the whole.
 
 ## Intent
 
@@ -62,6 +63,9 @@ These would make it a failure even if it works.
   engine's design specs under `docs/superpowers/` and several older
   design docs name a private consumer; they are not user docs and stay
   off the site. The build checks for this (see Checks).
+- **A host name of Kevin's machines in a public repository.** They
+  are removed at source now rather than filtered by the site later
+  **(Kevin, 2026-12-03)**; see Host names.
 - **A site that phones home.** No third-party analytics, fonts, CDNs
   or search services; the web server's own logs are enough.
 
@@ -88,6 +92,13 @@ Measured on 2026-12-03.
   cl-mcp-server's (which ships blackboard tools and a how-to for them)
   do mention the blackboard and link to its private repository, and
   use host names such as a benchmark host's as examples.
+- **Host names in the public repositories:** about 80 files. In
+  vivace-graph, 32 design notes and plans, 24 benchmark reports (some
+  with a host in the file name), 6 user docs including the manual and
+  the CHANGELOG, and 3 code comments; in cl-llm, 14 files; in
+  vivace-cabinet, 4 design notes. The perf suite writes the machine's
+  name into every report and baseline file name (`perf-host` in
+  `tests/perf/suite.lisp`), so the names would come back.
 - **Releases.** Only vivace-graph has release tags: `v5.1.0` (on
   `master`, 2026-11-18) is the latest, and `experiment` is about 100
   commits ahead of it. cl-llm, cl-temporal-extent, vivace-cabinet,
@@ -282,14 +293,33 @@ the new card text is drafted for him.
 
 ### Checks
 
-- No page contains a private consumer's name (a word list kept outside
-  the public repository and passed to the build). The word
-  "blackboard" and host names used as examples are not on it: they
-  are already in shipped public docs (Claude's call).
+- No page contains a private consumer's name or a host name (a word
+  list kept outside the public repository and passed to the build).
+  The word "blackboard" is not on it **(Kevin)**.
 - No link to a private repository; one found is fixed at its source,
   as text without the link, before the tag (Claude's call).
 - No broken internal links.
 - The guide script passes on the pinned tags.
+
+### Host names
+
+Every host name of Kevin's machines leaves the public repositories
+(vivace-graph, cl-llm, cl-temporal-extent, vivace-cabinet, cl-mcp,
+cl-mcp-server): user docs, CHANGELOGs, design notes and plans,
+benchmark reports and their file names, and code comments **(Kevin)**.
+
+- Each machine gets a neutral alias that says what it is (for example
+  `x86-linux-1`, `m3-mac-1`); the alias-to-host table is kept in the
+  private infra repository, not here.
+- `perf-host` reports the alias, read from the environment or a file
+  outside the repository, and falls back to a neutral default, never
+  to `machine-instance`. Existing baselines are renamed to their
+  aliases so `check-perf` still finds them.
+- A check fails when a host name is added to a public repository.
+- Git history is left as it is.
+
+The private consumer's name stays where Kevin's 2026-08-20 ruling
+left it, in the older design docs, which the site does not publish.
 
 ### Before launch
 
@@ -321,7 +351,8 @@ Proposed: nothing below waits for the release except going live.
 - **Now:** the site's repository; the mockups and, once Kevin picks,
   the theme; the pages written for the site; the build, the manifest
   and the API reference generator; the guide script and its check;
-  the LICENSE fixes; the opsis fork; the Apache change, prepared. The
+  the LICENSE fixes; the opsis fork; the host names removed; the
+  Apache change, prepared. The
   build runs against `experiment` and is previewed locally; nothing is
   deployed.
 - **At the engine release:** tag cl-llm, cl-temporal-extent,
