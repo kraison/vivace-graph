@@ -479,9 +479,14 @@ rebuilt by scan, the reopened ones too."
                (file (merge-pathnames "count-indexes.dat"
                                       (pathname path))))
           (%cj-stopped-store path nil)
-          (let ((records (cl-store:restore file)))
+          ;; The last record names a backend there is none of: it
+          ;; reads as declared, and fails when its turn to reopen
+          ;; comes, after the other two.
+          (let* ((records (cl-store:restore file))
+                 (last-one (copy-list (car (last records)))))
             (is (= 3 (length records)) "sanity: three maps")
-            (cl-store:store (append (butlast records) (list :not-a-record))
+            (setf (fourth last-one) :no-such-backend)
+            (cl-store:store (append (butlast records) (list last-one))
                             file))
           (multiple-value-bind (dump truth builds) (%cj-recover path)
             (is (equal truth dump))
