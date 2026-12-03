@@ -596,6 +596,15 @@ rebuilt or reclaimed, a first write's index included, and a reclaimed
 record leaves the file before its pages are freed. So after an unclean
 close a file names the indexes that were live, and no other (#520).
 
+*What a replay costs beyond the log.* After replaying a transaction
+the open re-derives the spatial indexes from the nodes, since a
+replayed insert cannot repair an index's precision histogram, and
+rebuilds every count index by scan, since a count cannot be applied
+twice. Both walk every node. The spatial walk is skipped when the
+store can hold no geometry: it has no spatial index, and no class of
+its schema, nor ~vertex~ nor ~edge~, has a geometry slot or an
+application method on ~node-geometry~ or ~node-geometries~ (#521).
+
 *** An alternative: the in-memory backend
 
 Everything above describes the *on-disk* storage engine, VivaceGraph's default. For graphs that fit in RAM — and especially for mobile/ECL deployments where per-read deserialization is costly — VivaceGraph also ships an *in-memory* backend that holds the graph as live Lisp objects, constructed with ~make-memory-graph~ instead of ~make-graph~. It reuses the same journal for durability (plus a checkpoint image) but replaces the heap and linear-hash tables with in-RAM structures. See Chapter 15.

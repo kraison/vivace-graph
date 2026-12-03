@@ -141,6 +141,18 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A recovering open rebuilds the spatial indexes only where a node
+  can hold a geometry** (#521). After replaying a transaction the open
+  re-derived every spatial index by walking every node, whether or not
+  the store had one: 218 seconds on a store of about 940,000 claims
+  with no geometry. It now skips the walk when the store holds no
+  spatial index and no class of its schema, nor `vertex` nor `edge`,
+  has a geometry slot or an application method on `node-geometry` or
+  `node-geometries`. A store that can hold a geometry is rebuilt as
+  before. The count indexes are still rebuilt by scan after a replay;
+  that half of #521 is designed in
+  `docs/superpowers/specs/2026-12-03-count-replay-design.md`.
+
 - **A sequenced rule's `not` over a claim cuts the conclusion's
   period around the blocker** (#509). The conclusion no longer
   disappears whole when a blocker appears. It comes back whole when
