@@ -2173,10 +2173,6 @@ Use the formula to compute your own ceiling: the cliff sits where ~live × dimen
 
 A note on implementations: the hot vector-decode path has an SBCL-specific fast implementation, with a portable fallback used on CCL, ECL and LispWorks. The query layer was developed and tested on SBCL.
 
-* Part IV: Advanced Topics & API
-
-This final part of the manual covers advanced features that allow VivaceGraph to integrate with a broader ecosystem of tools and services. We will explore the built-in REST API, the replication system for high availability, and the procedures for backing up and restoring your database.
-
 *** Value constraints (~def-value-constraint~)
 
 A *value constraint* is a declarative rule about one slot's value,
@@ -2374,6 +2370,10 @@ a racing commit can invalidate it — the commit path remains the
 enforcement), and the ~:unique~ and subsystem families report only
 their first violation, which still covers everything ~%commit~ itself
 would have said, since ~%commit~ stops at its first refusal.
+
+* Part IV: Advanced Topics & API
+
+This final part of the manual covers advanced features that allow VivaceGraph to integrate with a broader ecosystem of tools and services. We will explore the built-in REST API, the replication system for high availability, and the procedures for backing up and restoring your database.
 
 ** Chapter 9: The REST API (~rest.lisp~)
 
