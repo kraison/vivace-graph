@@ -145,13 +145,19 @@ unrelated package disappearing in the same window."
                                   :end1 21)))
                   (mapcar #'package-name (list-all-packages))))
 
+(defun %package-count ()
+  "How many packages the image has, less the emptied scratch packages
+ECL keeps for reuse where the others delete them (GH #498)."
+  (- (length (list-all-packages))
+     (length (graph-db.query::%idle-scratch-packages))))
+
 (test the-scratch-package-is-gone-afterwards
   (with-query-graph (g)
     (seed g)
-    (let ((before (length (list-all-packages))))
+    (let ((before (%package-count)))
       (q g "(is-a ?i qt-item)")
       (ignore-errors (q g "(is-a ?i #.(quit))"))
-      (is (= before (length (list-all-packages))))
+      (is (= before (%package-count)))
       (is (null (%scratch-package-names))
           "a scratch package survived: ~S" (%scratch-package-names)))))
 
@@ -340,7 +346,7 @@ refuses an overlong text, not only the GUI endpoint (#366)."
       (is (eq t (graph-db.query:scan-query-text full))))))
 
 (test with-screened-forms-reads-into-a-scratch-package-that-leaves-with-it
-  (let ((packages (length (list-all-packages)))
+  (let ((packages (%package-count))
         (home nil))
     (graph-db.query:with-screened-forms (forms "(sr-probe-head ?x \"s\" 3)")
       (is (= 1 (length forms)))
@@ -357,19 +363,37 @@ refuses an overlong text, not only the GUI endpoint (#366)."
                                (find-package :keyword)
                                *package*))))))
     (is (null (find-package home)))
-    (is (= packages (length (list-all-packages))))
+    (is (= packages (%package-count)))
     (is (null (find-symbol "SR-PROBE-HEAD" :graph-db)))
     (is (null (find-symbol "SR-PROBE-HEAD" :graph-db.query)))))
 
 (test the-screened-reader-refuses-what-the-guard-refuses
   "Each refusal is the guard's own condition, and a refusal mid-read
 still deletes the scratch package."
-  (let ((packages (length (list-all-packages))))
+  (let ((packages (%package-count)))
     (dolist (text '("graph-db::vertex" "(a #.(+ 1 2))" "(a `b)" "(a"
                     "1e999999"))
       (signals graph-db.query:prolog-guard-error
         (graph-db.query:call-with-screened-forms text #'identity)))
-    (is (= packages (length (list-all-packages))))))
+    (is (= packages (%package-count)))))
+
+#+ecl
+(test a-scratch-package-is-reused-not-deleted-on-ecl
+  "GH #498: ECL's FIND-PACKAGE faults on a package another thread is
+deleting, and the buffer pool's thread looked one up for every buffer:
+the image died mid-suite.  There a scratch package is emptied, renamed
+and handed to the next request."
+  (let ((first nil)
+        (second nil))
+    (graph-db.query:with-screened-forms (forms "(sr-reuse-a ?x)")
+      (setf first (symbol-package (first (first forms)))))
+    (is (eq first (first (graph-db.query::%idle-scratch-packages))))
+    (is (null (find-symbol "SR-REUSE-A" first)))
+    (is (null (find-symbol "?X" first)))
+    (graph-db.query:with-screened-forms (forms "(sr-reuse-b ?x)")
+      (setf second (symbol-package (first (first forms))))
+      (is (not (member second (graph-db.query::%idle-scratch-packages)))))
+    (is (eq first second))))
 
 (test run-guarded-goals-runs-kept-goals-under-the-same-rails
   "A caller that kept guard-query-text's goals runs them with

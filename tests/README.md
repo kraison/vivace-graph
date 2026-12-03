@@ -90,6 +90,12 @@ sessions. Recorded 2026-10-07 from those runs (GH #403):
   deep recursion is a frame stack overflow that some handler left by a
   non-local exit: ECL does not survive that (#495; `select` guards its
   own queries).
+  `SEGMENTATION-VIOLATION` on a thread that was only looking a package
+  up means another thread was in `delete-package`: ECL's `find-package`
+  takes no lock (#498). A test that deletes a package can still meet
+  it. To get the native frame, run ECL as gdb's child and print a
+  backtrace at each `SIGSEGV`; ECL also raises that signal on purpose
+  to deliver interrupts, so read the first one.
 - **CCL (Linux only).** Run with `< /dev/null` and a hard `timeout`: on
   error CCL drops to a stdin listener, and an EOF'd listener exits 0, so
   a crash would read as success. Keep driver scripts out of `/tmp`

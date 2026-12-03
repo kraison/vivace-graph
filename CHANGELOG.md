@@ -328,6 +328,17 @@ between releases; cutting a release renames it to the new version and dates it.
   replay, and the reaper ends its walk at a version head it cannot
   free. An open with `:gc-heap-p nil` was not affected.
 
+- **On ECL a guarded query no longer takes the image down** (#498).
+  ECL's `find-package` reads the package list without its lock and
+  faults on a package another thread is deleting. A guarded query
+  deleted a scratch package per request and the buffer pool's thread
+  looked `GRAPH-DB` up for every buffer it made, so an ECL image that
+  ran guarded queries died with a segmentation violation: the rules
+  suite in 8 runs of 9. On ECL the scratch package is now emptied,
+  renamed and reused, and the buffer pool looks its package up once.
+  An ECL program that deletes packages of its own while other threads
+  run is still exposed: that defect is ECL's. Other implementations
+  are unchanged.
 - **A root sidecar names only indexes that are live** (#520). The
   ordered, unique and count sidecars were written at `close-graph`
   alone. An open that reclaimed a retired index (#147) left the file

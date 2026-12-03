@@ -45,6 +45,17 @@ snapshot, the inference/time/row bounds) -- all before deleting the
 scratch package in an `unwind-protect`, on every exit path including a
 refusal.
 
+**On ECL the scratch package is not deleted.** ECL's `find-package`
+reads the package list without its lock and faults on a package another
+thread is deleting, so a thread that merely looked a package up could
+take the image down while a guarded query finished (GH #498). There the
+package is emptied (every symbol uninterned), renamed out of the
+`GRAPH-DB.GUI.SCRATCH-` names and kept for the next request. What a
+caller sees is the same on every implementation: the symbols come back
+uninterned and no package answers to the scratch name. What differs is
+that an ECL image keeps as many empty packages as it has had guarded
+queries running at once.
+
 **Execution is interpreted, not compiled** (GH #373). `select` turns the
 goals into a Lisp lambda; `run-query-goals` evaluates that form under
 SBCL's interpreter (`sb-ext:*evaluator-mode* :interpret`) instead of the
