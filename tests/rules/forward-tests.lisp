@@ -624,6 +624,42 @@ touches the closed store afterwards."
                  (claims-by-producer g 'graph-db.rules:firing
                                      (format nil "production/~A" name))))
 
+;;; A run at exactly a flip instant (GH #535)
+
+(defun at-flip-body (comparison)
+  "A body comparing now with a premise's recording plus an hour by
+COMPARISON, a string."
+  (format nil "(claim ?p rt-claim \"host\" ?h \"runs\" \"app\" \"web\")
+   (claim-recorded-at ?p ?r) (instant-offset ?r \"PT1H\" ?d)
+   (now ?t) (~A ?t ?d)" comparison))
+
+(defun at-flip-run (comparison)
+  "A first run exactly at the flip instant of a production over
+AT-FLIP-BODY: => (matched-p timers).  A production, because a
+sequenced rule sets no loss timer."
+  (with-rules-graph (g)
+    (with-production ("at-flip" :version "1" :family rt-claim
+                                :body (at-flip-body comparison)
+                                :action (note-firing "at-flip"))
+      (commit-runs-web g "h1")
+      (let ((graph-db::*evaluation-instant*
+              (local-time:timestamp+
+               (claim-recorded-at (runs-web-premise g "h1")) 1 :hour)))
+        (graph-db.rules:enable-forward-rules g))
+      (list (and (firings g "at-flip") t)
+            (getf (graph-db.rules:forward-rules-status g) :timers)))))
+
+(test a-run-at-a-flip-instant-sets-the-timer-for-a-flip-still-ahead
+  "A flip strictly after its instant is still ahead at it: a strict
+gain has not matched, a loss that holds through it has (GH #535)."
+  (is (equal '(nil 1) (at-flip-run "instant>")))
+  (is (equal '(t 1) (at-flip-run "instant<="))))
+
+(test a-run-at-a-flip-instant-sets-no-timer-for-a-flip-behind-it
+  "A flip at its instant has happened by then (GH #535)."
+  (is (equal '(t 0) (at-flip-run "instant>=")))
+  (is (equal '(nil 0) (at-flip-run "instant<"))))
+
 (test a-production-fires-added-once-per-instantiation-and-lost-once
   (with-rules-graph (g)
     (let ((*fired* '()))

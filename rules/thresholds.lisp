@@ -60,6 +60,23 @@ match looks like before and after its flip instants."
                      (member g threshold-goals :test #'eq)))
                (compiled-rule-goals compiled))))
 
+(defun %flip-after-instant-p (threshold)
+  "True when THRESHOLD flips strictly after its instant, so a run at
+that instant still has the flip ahead: a strict gain (INSTANT>), or a
+loss that holds through its instant (INSTANT<=, the end
+CLAIM-VALID-NOW reads).  GH #535."
+  (let ((strict (member (symbol-name (first (first threshold)))
+                        '("INSTANT<" "INSTANT>") :test #'string=)))
+    (if (eq (second threshold) :gain)
+        (and strict t)
+        (not strict))))
+
+(defun %flip-ahead-p (threshold at now)
+  "True when THRESHOLD's flip at AT is still to come at NOW."
+  (or (local-time:timestamp> at now)
+      (and (local-time:timestamp= at now)
+           (%flip-after-instant-p threshold))))
+
 (defun %schedule-rule (graph state compiled delta)
   "Schedule the timers COMPILED's matches ask for: the threshold-less
 body's solutions -- those DELTA reaches when it is given, all of them
@@ -106,7 +123,7 @@ or a history pass (docs/rules.md)."
             (dolist (th thresholds)
               (let ((at (graph-db::%instant-arg
                          (%term-value (sixth th) row vars))))
-                (when (and at (local-time:timestamp> at now))
+                (when (and at (%flip-ahead-p th at now))
                   (schedule-threshold state at claims
                                       (second th)))))))))))
 
