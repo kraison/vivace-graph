@@ -6,7 +6,8 @@ is built: `%graph-may-hold-geometry-p`). **Amends:** ruling R8 of
 count index), #520 (index roots are reopened before the log is
 replayed), #518 (an open may recover on the caller's word).
 **Date:** 2026-12-03. **Status:** approved by Kevin 2026-12-03, with
-the boot check (C7) added on his word and C8 with it.
+the boot check (C7) added on his word and C8 with it; built the same
+day (section 8 says what the building changed).
 
 ## 0. Problem
 
@@ -149,3 +150,58 @@ what a clean open takes, and the counts it answers equal a scan's.
 - A store written by an older engine after this one has journalled
   it: the older engine does not keep the journal.
 - Snapshot-consistent counts (R1 of the count design).
+
+## 8. As built
+
+`count-journal.lisp`, with the two hooks in `apply-transaction` and
+the two in `open-graph`. What the building added to the rulings:
+
+- **C9, a half-spliced key.** The on-disk skip list links a node and
+  then marks it whole, or marks it removed and then unlinks it; a kill
+  between the two leaves a key that the next add or remove waits on
+  for ever (#527). Before the journal the count maps were built afresh
+  after any replay and could not be reached. A replay now looks at a
+  key before setting it again and scans when it finds one so.
+- **C10, skip lists only.** The journal is believed only where every
+  count map is a skip list, the backend whose half-finished splice can
+  be told. A B+ tree store records its plan and is rebuilt by scan
+  after a replay, as before.
+- **Local commits only.** A restore's and a slave's applies count as
+  they did; only a commit of the store's own, and the replay of its
+  log, use the journal.
+- **Any failure of the journal is a scan:** a header of another
+  format, a record that does not read back, a recorded pair that
+  cannot be set. Each records the owed scan first (C8).
+- **No zero-change filter.** The plan keeps a key whose net change is
+  zero: setting it to the pair it holds is harmless, and no test could
+  tell the filter from its absence.
+- **The journal is made at open** for every on-disk graph with a
+  count declaration, peers included (they use its owed-scan byte),
+  and at a commit's first use otherwise. The record is 1 MiB less the
+  header; a one-claim commit under three declarations writes about
+  330 bytes.
+- **The stale flag still means a scan.** A declaration with no map
+  marks the graph stale during a replay as during a commit, and the
+  open then rebuilds every map. It could build only the missing one.
+
+**What it costs, measured** (section 4; `bench-count-commits`, small
+scale, seven alternating runs of the engine before and after on one
+host, its load between 13.6 and 17.2 throughout; medians, operations
+a second):
+
+| | Before | After | |
+|---|---|---|---|
+| Claims, one to a transaction | 403 | 411 | +2.0% |
+| Retracts, one to a transaction | 306 | 308 | +0.7% |
+| Claims in transactions of 1,000 | 379 | 410 | +8.2% |
+
+The first two are inside the run-to-run spread (363 to 488, and 254
+to 324). The third is not: every run after is at or above the median
+before, a key touched by many writes of one transaction being read
+and written once.
+
+**Found on the way:** #524. An open that replayed a delete over a
+heap its writes had reached never returned: the heap was collected
+before the replay. Fixed on the same branch, since the tests here
+replay a delete.
+
