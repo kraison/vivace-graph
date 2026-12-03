@@ -162,7 +162,12 @@ once per entry you want the node to contribute (zero, one, or many times)."
 
 
 (defmethod restore-views ((graph graph))
+  "Reopen GRAPH's views from views.dat.  => the view table, and the
+(CLASS-NAME . VIEW-NAME) of each view whose index a killed process was
+writing: it is restored with no index, for the caller to regenerate
+(GH #528)."
   (let ((views-file (format nil "~A/views.dat" (location graph)))
+        (interrupted '())
         (view-table (make-hash-table
                      #+sbcl :synchronized #+sbcl t
                      #+ccl :shared #+ccl t
@@ -190,15 +195,26 @@ once per entry you want the node to contribute (zero, one, or many times)."
                 (if (view-pointer v)
                     ;; Reopen with the backend the index was written with (:backend
                     ;; absent on pre-B+-tree graphs -> defaults to :skip-list).
-                    (setf (view-skip-list v)
-                          (open-heap-index (or (cdr (assoc :backend view)) :skip-list)
-                                           :address (cdr (assoc :pointer view))
-                                           :heap (indexes graph)
-                                           :comparison (view-index-comparison v)))
+                    (handler-case
+                        (setf (view-skip-list v)
+                              (open-heap-index
+                               (or (cdr (assoc :backend view)) :skip-list)
+                               :address (cdr (assoc :pointer view))
+                               :heap (indexes graph)
+                               :comparison (view-index-comparison v)))
+                      (bplus-tree-interrupted-write (c)
+                        (log:warn "view ~S.~S: ~A" view-group-name
+                                  view-name c)
+                        ;; No pointer: the interrupted tree is never
+                        ;; walked, to be read or to be freed.
+                        (setf (view-pointer v) nil)
+                        (push (cons view-group-name view-name)
+                              interrupted)))
                     ;;(log:info "~A didn't have a pointer; cannot restore skip list!" v)
                     )
                 (setf (gethash view-name (view-group-table view-group)) v)))))))
-    (setf (views graph) view-table)))
+    (values (setf (views graph) view-table)
+            (nreverse interrupted))))
 
 (defmethod save-views ((graph graph))
   (with-recursive-lock-held ((views-lock graph))

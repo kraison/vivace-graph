@@ -5,7 +5,8 @@
 ;;;; its nodes.  Not a FiveAM test: a kill needs a process of its own.
 ;;;;
 ;;;; Environment: KJ_ROOT, a scratch directory; KJ_MODE, write or
-;;;; check.
+;;;; check; KJ_BACKEND, bplus-tree for a store on that backend (GH
+;;;; #528), else the skip list.
 
 (require :asdf)
 (unless (find-package :ql)
@@ -48,7 +49,12 @@ the open builds by scan in *KJ-BUILDS*."
            (if (probe-file (format nil "~Aheap.dat" path))
                (open-graph :kj-graph path :if-not-closed :recover)
                (progn (ensure-directories-exist path)
-                      (make-graph :kj-graph path))))
+                      (make-graph
+                       :kj-graph path
+                       :index-backend
+                       (if (equal (uiop:getenv "KJ_BACKEND") "bplus-tree")
+                           :bplus-tree
+                           :skip-list)))))
       (setf (fdefinition '%build-count-index-for-spec) orig))))
 
 (defun kj-dump (graph)

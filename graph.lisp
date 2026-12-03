@@ -163,16 +163,27 @@ see the comment at the OPEN below."
         ;; sweeps.  Returning NIL is what routes to that rebuild.
         (when (and complete
                    (member format (list +spatial-index-format+ 3 4 5)))
-          (dolist (r indexes)
-            (destructuring-bind (owner slot address precision backend max-cells
-                                 &optional counts)
-                r
-              (setf (gethash (cons owner slot) (spatial-indexes graph))
-                    (open-spatial-index (indexes graph) address
-                                        :precision precision :backend backend
-                                        :max-cells max-cells
-                                        :precision-counts counts))))
-          (eql format +spatial-index-format+))))))
+          ;; A tree a killed process was writing is not opened (GH
+          ;; #528): NIL routes to REBUILD-SPATIAL-INDEXES, which frees
+          ;; the indexes reopened so far and re-derives every one.
+          (handler-case
+              (progn
+                (dolist (r indexes)
+                  (destructuring-bind (owner slot address precision backend
+                                       max-cells &optional counts)
+                      r
+                    (setf (gethash (cons owner slot)
+                                   (spatial-indexes graph))
+                          (open-spatial-index
+                           (indexes graph) address
+                           :precision precision :backend backend
+                           :max-cells max-cells
+                           :precision-counts counts))))
+                (eql format +spatial-index-format+))
+            (bplus-tree-interrupted-write (c)
+              (warn "A spatial index was being written when its ~
+process died (~A); re-deriving the spatial indexes from the nodes." c)
+              nil)))))))
 
 (defun all-node-classes-with-vector-index-slots (graph)
   "The node classes of GRAPH that declare at least one :VECTOR-INDEX slot.  Note
@@ -1010,14 +1021,20 @@ policy.dat's ~S; the file wins."
         (when keep-revisions
           (setf (schema-keep-revisions (schema graph)) keep-revisions))
         (update-schema graph)
-        (restore-views graph)
-        ;; Reconcile the declarative view registry against the restored views
-        ;; (issue #49): keep unchanged persisted indexes O(1), rebuild changed ones.
-        ;; Runs after RESTORE-VIEWS (and UPDATE-SCHEMA) so the node types the views
-        ;; scan are already instantiated.  :REGENERATE-VIEWS forces a full rebuild.
-        (install-views graph)
-        (when regenerate-views
-          (regenerate-all-views graph))
+        (let ((interrupted (nth-value 1 (restore-views graph))))
+          ;; Reconcile the declarative view registry against the
+          ;; restored views (issue #49): keep unchanged persisted indexes
+          ;; O(1), rebuild changed ones.  Runs after RESTORE-VIEWS (and
+          ;; UPDATE-SCHEMA) so the node types the views scan are already
+          ;; instantiated.  :REGENERATE-VIEWS forces a full rebuild.
+          (install-views graph)
+          (if regenerate-views
+              (regenerate-all-views graph)
+              ;; A view whose B+ tree a killed process was writing
+              ;; came back with no index (GH #528).
+              (loop for (class-name . view-name) in interrupted
+                    when (lookup-view graph class-name view-name)
+                      do (regenerate-view graph class-name view-name))))
         (setf (graph-default-spatial-precision graph) (or spatial-precision 7))
         (setf (graph-default-spatial-max-cells graph) (or spatial-max-cells +spatial-insert-max-cells+))
         ;; Spatial indexes: reopen from the v5 sidecar by root address (no node
