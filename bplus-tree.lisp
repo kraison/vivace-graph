@@ -32,6 +32,12 @@
 ;;;;  * Keys are stored serialized (raw bytes, NOT cl-store -- ECL-safe) and
 ;;;;    compared by DESERIALIZING and calling the same comparison / key-equal
 ;;;;    predicates the skip list uses.  The node-id fold makes keys duplicate-free.
+;;;;  * A KILLED PROCESS (GH #528): pages change in place, a split or a
+;;;;    merge several of them, so a kill part-way leaves a tree that is
+;;;;    wrong and cannot be finished.  WITH-BPT-WRITE marks the header
+;;;;    for the length of each write; OPEN-BPLUS-TREE refuses a marked
+;;;;    tree and its caller rebuilds the index from the nodes.  A tree no
+;;;;    kill can leave wrong (copy-on-write pages) is GH #529.
 
 ;;; ---------------------------------------------------------------------------
 ;;; On-disk constants + page layout
