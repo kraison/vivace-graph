@@ -299,6 +299,17 @@ docs site: client-side search, a docs sidebar, code highlighting with
 a copy button, dark mode, and fonts and scripts served from the site
 itself.
 
+**Kevin chose mockup E on 2026-12-03** (vivace-graph-site
+`mockups/e-loop.html`, ce27489). It has:
+
+- a serif text face, with the Neuropol wordmark that chatsubolabs.com
+  uses;
+- a light default and a dark mode;
+- the headline "An expert system with a graph database inside";
+- as its opening picture, the five-step loop between a language model
+  and the engine: propose, check, a fact arrives, fire forward, say
+  why.
+
 ### Deploy
 
 The build output is copied over SSH into a directory on the web
