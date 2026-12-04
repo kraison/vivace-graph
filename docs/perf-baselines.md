@@ -377,3 +377,37 @@ GH #255.)
   measurement at the same time. Neither the pass nor the step grows
   with the history any more: 154 s to 0.29 s for the pass and 2.7 s
   to 7 ms for the step at N = 10,000.
+- **The 5.2.0 gate's check, 2026-12-03** (#533):
+  `results/gate-5.2-linux-xen-1-dc9f970.report`, `linux-xen-1`, SBCL
+  2.6.6, normal scale, against `baseline-linux-xen-1-g5.report`.
+  `check-perf` failed 12 rows: `commit-per-op-Ntxn` 1,516/s against
+  1,965, `commit-multigraph-n1` 665 us against 480 and `-n2` 770
+  against 531, `clock-commit-local` 672 us against 544 and `-clocked`
+  680 against 509, `watermark-raw-write-warm` 13,726/s against 16,597,
+  `memory-open-rebuild` 1.73 s against 1.00, `memory-checkpoint`
+  0.24 s against 0.18, `memory-open-image-restore` 0.51 s against
+  0.40, `compact-trust-tags` 1.31 s against 1.10, `vector-knn-k10`
+  140/s against 168 and `-20k` 33/s against 43. The machine was not
+  quiet: a test suite ran on it and wrote to the same disk. **None of
+  the 12 is 5.2's**: 5.1.0 (d466ba3) and the branch, run alternately
+  twice each on the same machine in the same hour, agree on every one
+  (`results/gate-5.2-ab-5.1.0-linux-xen-1-d466ba3.report` against
+  `results/gate-5.2-ab-5.2-linux-xen-1-dc9f970.report`; the 5.1.0 runs
+  1 and 2, then the branch's three): `commit-per-op-Ntxn` 1,431 and
+  1,078 against 1,457, 1,336 and 1,516; `commit-multigraph-n1` 738
+  and 803 against 676, 831 and 665; `memory-open-rebuild` 1.49 and
+  1.15 against 1.45, 1.33 and 1.73; `vector-knn-k10` 138 and 143
+  against 149, 133 and 140. `clause-assert` and `clock-commit-local`,
+  which differed in the whole runs, agree when run alone three times
+  an image, twice a side (494 to 609/s against 529 to 611; 676 to
+  716 us against 675 to 865). `reopen` is faster on the branch: 3.8
+  to 4.1 s against 5.8 and 6.0. Whether the distance to the baseline
+  is that day's load or a change that shipped before 5.1.0 is not
+  settled: it needs a run on a quiet machine, and then a fix or a
+  re-bless. The baseline also lacks 38 labels added since. The 5.1.0
+  tree needed the fix below to run at all.
+- **`rules-rerun` could not run from 2026-11-10 to 2026-12-03.** Its
+  rule's head and body were plain strings broken with a tilde, read
+  as an eighth argument, so the rule was refused and `run-perf`
+  stopped there with no report; no release ritual had run it whole
+  since. Fixed at dc9f970: 20 runs in 9.4 s.
