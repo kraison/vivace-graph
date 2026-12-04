@@ -83,8 +83,7 @@ no-op are not touched.
   it, neither in this unit: walk the roots on separate threads; make
   an instance cheaper to create (the profile shows the slot writes of
   instance creation going through the metaobject protocol's `:around`
-  method). The second helps every scan in the engine and gets its own
-  issue.
+  method). The second helps every scan in the engine: #539.
 - **`make-skip-node` writes a node one byte a call:** 42 microseconds
   a key in the write of F4. Its own change, for every skip-list
   insert.
