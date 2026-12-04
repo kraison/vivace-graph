@@ -432,6 +432,12 @@ GH #255.)
   - `memory-open-rebuild` (1.16 s at the baseline's commit, 1.42 on
     the branch) and `watermark-persist-warm` are not placed.
   Single runs: differences under about a tenth are noise.
+- **5.2.0 was cut without a passing check,** on Kevin's word,
+  2026-12-04 (#533). The eight commit rows were fixed on the release
+  branch ("#537" below) and measured against the released code, not
+  against the baseline: the machine was busy on the day. The six
+  rows the machine has drifted on, the two not placed and the 38
+  labels with no baseline go to a re-bless after the release (#540).
 - **#537, the transaction id written at the commit point.** The
   commit benches alone (`bench-commit-overhead`,
   `bench-multigraph-commit`, `bench-system-clock`), normal scale,

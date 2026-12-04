@@ -29,6 +29,34 @@ The architecture in six hand-placed figures, each citing the files it was drawn 
 
 This manual was written by [Gwang-Jin Kim (@gwangjinkim)](https://github.com/gwangjinkim) — the project's first thorough documentation, and a great piece of work. Many thanks to him. It has been adopted here and is maintained alongside the code; newer chapters (such as Chapter 12 on MVCC) are maintainer additions written in his style.
 
+### Announcement, 2026-12-04 — VivaceGraph 5.2.0 (stability and recovery)
+
+A minor release, 44 changes since 5.1.0, most of them about what
+happens when a process is killed. `open-graph` takes `:if-not-closed
+:recover`, so a program can come back by itself after a crash (#518).
+The recovery it then runs is sound and quick: a replayed transaction
+reaches every index (#520), a replayed delete no longer hangs the open
+(#524), a skip-list splice or a B+ tree write the kill interrupted is
+finished or rebuilt (#527, #528), and the counts of a replayed
+transaction are set again from a count journal instead of a scan of
+the store, 54 seconds where it took 25 minutes on a store of 940,000
+claims (#521). Where a scan is still needed it takes about five
+minutes there (#538). A transaction file now carries its id from the
+moment it commits, so recovery checks every file it replays against
+its name, and a commit is about a fifth faster than in 5.1.0 (#537).
+A clean open no longer walks the heap (#510). New: rule text as Lisp
+forms (#531), stopping a running query from another thread (#519),
+rules that state the validity of what they conclude and run over
+history (#509), `claim-valid-now/1`, the `claim-validity` index
+(#499), `point-distance/3` and `point-within/3` (#506). Fixed: a slave
+applied each transaction twice (#504); two query compiles that grew
+exponentially (#505, #507); on ECL a deep recursion or a guarded
+query could take the image down (#495, #498). No on-disk format or
+peer-protocol change: a 5.1 store opens as it is, and its first open
+builds the `claim-validity` index once, by a scan, if it holds claims.
+cl-temporal-extent 0.5.0 or later is required. See
+[`CHANGELOG.md`](CHANGELOG.md).
+
 ### Announcement, 2026-11-18 — VivaceGraph 5.1.0 (security fix, features and fixes)
 
 A minor release, 13 changes since 5.0.0, carrying one fix every operator
