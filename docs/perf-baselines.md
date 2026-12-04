@@ -422,7 +422,7 @@ GH #255.)
     against `results/commit-after-422-linux-xen-1-ef57973.report`,
     1,733/s to 1,520, 562 us to 700, 565 us to 678. The patch opens
     the file again through a stream: about 120 us a commit. 5.0.0 and
-    5.1.0 shipped with it.
+    5.1.0 shipped with it; "#537" below is the fix.
   - *Six rows are the machine:* the baseline's own commit misses them
     today too (`vector-knn-k10` 132/s against 168 and `-20k` 37
     against 43, `memory-checkpoint` 0.23 s against 0.18,
@@ -432,6 +432,47 @@ GH #255.)
   - `memory-open-rebuild` (1.16 s at the baseline's commit, 1.42 on
     the branch) and `watermark-persist-warm` are not placed.
   Single runs: differences under about a tenth are noise.
+- **#537, the transaction id written at the commit point.** The
+  commit benches alone (`bench-commit-overhead`,
+  `bench-multigraph-commit`, `bench-system-clock`), normal scale,
+  `linux-xen-1`, SBCL 2.6.6, 2026-12-04. The machine was busy (load 5
+  to 9), so three trees were run in turn in one window, six runs each,
+  and only the columns compare. Medians: the released code (fdb108c,
+  the id patched through a stream after the lock), no id written at
+  all (the floor), and the fix (a81e3fb):
+
+  | bench | stream patch | no id | id at the commit point |
+  |---|---|---|---|
+  | commit-per-op-Ntxn, ops/s | 1,360 | 1,554 | 1,644 |
+  | commit-multigraph-n1, us | 776 | 605 | 608 |
+  | commit-multigraph-n2, us | 773 | 705 | 626 |
+  | commit-multigraph-n4, us | 843 | 726 | 671 |
+  | commit-multigraph-n8, us | 882 | 759 | 686 |
+  | commit-multigraph-n8-rawwm, us | 834 | 787 | 703 |
+  | clock-commit-local, us | 756 | 650 | 604 |
+  | clock-commit-clocked, us | 774 | 669 | 628 |
+
+  The fix beats the floor because the prepare no longer opens a
+  stream either. It puts one more call under the commit lock, which
+  `docs/concurrency-scaling-investigation.md` found to be what a
+  commit convoy on CCL and ECL is made of, so commits on one graph
+  from 1, 16 and 64 threads were measured too: 6,400 commits a cell,
+  the two trees in turn, six cells a side, commits a second, medians:
+
+  | | threads | stream patch | id at the commit point |
+  |---|---|---|---|
+  | CCL 1.13 | 1 | 366 | 667 |
+  | | 16 | 386 | 402 |
+  | | 64 | 242 | 243 |
+  | ECL 26.5.5 | 1 | 325 | 365 |
+  | | 16 | 217 | 216 |
+  | | 64 | 188 | 195 |
+  | SBCL 2.6.6 | 1 | 1,622 | 2,012 |
+  | | 16 | 1,070 | 1,021 |
+  | | 64 | 957 | 1,070 |
+
+  No cell is slower beyond its spread (SBCL at 16 threads: 934 to
+  1,083 against 865 to 1,104), and no commit failed.
 - **#538, the count rebuild** (`bench-count-rebuild`, not in
   `run-perf`; `tests/perf/run-bench.sh bench-count-rebuild`). It
   times `rebuild-count-indexes` over a claim family of 20,000 binary

@@ -191,6 +191,35 @@ between releases; cutting a release renames it to the new version and dates it.
     during the scan is followed by one that scans.
   Design: `docs/superpowers/specs/2026-12-03-count-replay-design.md`.
 
+- **A transaction file carries its id from the moment it is committed,
+  and a commit is faster** (#537). Since 5.0.0 a commit wrote its id
+  into its `.txn` file's header after the commit lock, by opening the
+  file again through a stream (#422). That cost about 120
+  microseconds on a commit of about 550, and it left the header at 0
+  in the one file that matters: a process killed inside a commit died
+  before the write, so recovery trusted the file name after all. Now:
+  - the commit assembles the file's bytes in memory, writes them with
+    one `write(2)` before the lock and keeps the descriptor;
+  - under the lock, once the id is assigned, one `pwrite(2)` puts it
+    in the header just before the rename that commits;
+  - so every `<id>.txn` carries its id, a crashed commit's included,
+    and recovery's cross-check against the file name covers the files
+    it replays.
+
+  A failed write of the id fails the commit before it commits.
+  `transaction-file-patch-error` is therefore no longer signalled; it
+  stays exported so a handler that names it still loads. Recovery
+  still accepts a header of 0, which a file left by a crash under an
+  older release has. The temp file is created with mode 0640, as the
+  store's other files are.
+
+  Measured against the released code, interleaved on one machine:
+  `commit-multigraph-n1` 776 us to 608, `commit-per-op-Ntxn` 1,360/s
+  to 1,644, `clock-commit-local` 756 us to 604. With one extra call
+  under the lock, commits from 16 and 64 threads on one graph are
+  unchanged on CCL, ECL and SBCL (`docs/perf-baselines.md`). Design:
+  `docs/superpowers/specs/2026-12-04-txn-id-at-commit-design.md`.
+
 - **A count rebuild reads each node once** (#538). Where a recovery
   cannot believe the count journal it rebuilds the count maps by
   scan (the cases are in the entry above), and so does the first

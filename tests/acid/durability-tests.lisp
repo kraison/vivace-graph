@@ -122,16 +122,20 @@
                ;; Verify the hook self-cleared
                (is (null *after-apply-tx-writes-hook*)
                    "Hook must have self-cleared after firing")
-               ;; The crash fired inside the lock, after the rename and
-               ;; before the post-lock id patch: the window recovery
-               ;; must accept (#422).
+               ;; The crash fired inside the lock, after the rename: the
+               ;; file a killed process leaves carries its id (#537).
                (let ((files (directory (merge-pathnames "tx/*.txn" path))))
                  (is (= 1 (length files)) "one .txn file left behind")
                  (when files
-                   (is (= 0 (graph-db::transaction-id
-                             (graph-db::load-tx-file (first files))))
-                       "a crash inside the lock leaves the header at 0; ~
-recovery trusts the filename (#422)"))))
+                   (let ((header-id (graph-db::transaction-id
+                                     (graph-db::load-tx-file
+                                      (first files)))))
+                     (is (plusp header-id)
+                         "a crash inside the lock leaves a header id")
+                     (is (= header-id
+                            (parse-integer (pathname-name (first files))
+                                           :radix 16))
+                         "and it is the filename's id (#537)")))))
           ;; Close the graph cleanly: flushes on-disk structures, removes .dirty
           ;; The .txn file in tx/ is NOT affected by close-graph.
           (ignore-errors (close-graph g :snapshot-p nil))
@@ -211,8 +215,8 @@ bytes)."
           (collect-garbage))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; #422: a .txn file's header carries its id once the commit lock is
-;;; released; recovery cross-checks it against the filename.
+;;; #422, #537: a .txn file's header carries its id from the rename
+;;; that commits; recovery cross-checks it against the filename.
 ;;; ---------------------------------------------------------------------------
 
 (test recovery-refuses-a-renamed-transaction-file
@@ -253,8 +257,7 @@ replaying it under the filename's id (#422)."
 
 (test a-committed-transaction-file-carries-its-id
   "After commit the .txn file's header id equals its filename's id,
-written after the manager lock is released; the patch precedes the
-rename to .committed (#422)."
+written before the rename that commits (#422, #537)."
   (with-temp-directory (dir)
     (let ((graph-db::*delete-committed-transaction-files* nil)
           (path (namestring dir)))
@@ -322,64 +325,149 @@ file and without an error from the patch step (#422)."
           (setf (graph-db::wal-suppressed-p g) nil)
           (close-graph g :snapshot-p nil))))))
 
-(test a-patch-failure-after-the-commit-point-propagates
-  "The file is made read-only inside the lock, after the rename and
-before the patch.  The commit is durable, applied and :COMMITTED, the
-file is marked committed with header 0, and the caller gets
-TRANSACTION-FILE-PATCH-ERROR, which says so (#422)."
-  (if (string= "0" (string-trim '(#\Newline #\Space)
-                                 (uiop:run-program '("id" "-u")
-                                                   :output :string)))
-      (skip "root ignores a file's mode; the patch cannot be made to fail")
-      (with-temp-directory (dir)
-        (let ((graph-db::*delete-committed-transaction-files* nil)
-              (path (namestring dir))
-              (captured nil)
-              (txfile nil)
-              (vid nil))
-          (let ((g (make-graph *acid-graph-name* path
-                               :buffer-pool-size 1000)))
-            (unwind-protect
-                 (let ((*graph* g))
-                   (setf *after-apply-tx-writes-hook*
-                         (lambda ()
-                           (setf captured graph-db::*transaction*
-                                 txfile (graph-db::transaction-pathname
-                                         captured))
-                           (uiop:run-program
-                            (list "chmod" "0400" (namestring txfile)))))
-                   (handler-case
-                       (progn
-                         (with-transaction ()
-                           (setq vid (id (make-ac-item :value 4
-                                                       :label "ro"))))
-                         (fail "a patch failure must signal"))
-                     (graph-db:transaction-file-patch-error (c)
-                       (is (equal (namestring txfile)
-                                  (namestring (graph-db::patch-file c))))
-                       (is (search "is committed" (princ-to-string c))
-                           "the report says the transaction is committed")))
-                   (is (null *after-apply-tx-writes-hook*)
-                       "Hook must have self-cleared after firing")
-                   (is (eql :committed (graph-db::state captured))
-                       "the transaction ends :COMMITTED, so it stays in the ~
-manager's table for OCC until pruned")
-                   (is-true (lookup-vertex vid)
-                            "the transaction was applied before the patch")
-                   (let ((committed (directory
-                                     (merge-pathnames "tx/*.committed" path))))
-                     (is (= 1 (length committed))
-                         "cleanup marked the file committed")
-                     (is (null (directory (merge-pathnames "tx/*.txn" path)))
-                         "no .txn file is left for recovery")
-                     (when committed
-                       (is (= 0 (graph-db::transaction-id
-                                 (graph-db::load-tx-file (first committed))))
-                           "the unpatched file keeps header 0"))))
-              (setf *after-apply-tx-writes-hook* nil)
-              (dolist (f (directory (merge-pathnames "tx/*.*" path)))
-                (uiop:run-program (list "chmod" "0600" (namestring f))))
-              (ignore-errors (close-graph g :snapshot-p nil))))))))
+;;; #537: the file is written through its descriptor, the id under the
+;;; commit lock before the rename.  The three tests below stop a commit
+;;; at each of its two writes, and count descriptors.
+
+(defun %tx-files (path)
+  "Every file under PATH's tx/ directory, as file names."
+  (sort (mapcar #'file-namestring
+                (directory (merge-pathnames "tx/*.*" path)))
+        #'string<))
+
+(defun %lowest-free-descriptor (dir)
+  "The descriptor open(2) hands out next: the lowest one free."
+  (let ((fd (graph-db::%posix-open
+             (merge-pathnames "probe.bin" dir)
+             (logior graph-db::+o-creat+ graph-db::+o-rdwr+))))
+    (graph-db::%posix-close fd)
+    fd))
+
+(defmacro with-refusing ((name) &body body)
+  "Run BODY with the function NAME evaluates to signalling an error at
+every call."
+  (let ((orig (gensym)) (fn (gensym)))
+    `(let* ((,fn ,name)
+            (,orig (fdefinition ,fn)))
+       (unwind-protect
+            (progn
+              (setf (fdefinition ,fn)
+                    (lambda (&rest args)
+                      (declare (ignore args))
+                      (error "refused by the test")))
+              ,@body)
+         (setf (fdefinition ,fn) ,orig)))))
+
+(defun %commit-survives-a-refused-write (name what)
+  "Refuse the write NAME inside one commit: the commit signals, leaves
+no file, no node and no open descriptor, and the next commit is whole."
+  (with-temp-directory (dir)
+    (let ((graph-db::*delete-committed-transaction-files* nil)
+          (path (namestring dir))
+          (vid nil)
+          (tx nil))
+      (let ((g (make-graph *acid-graph-name* path :buffer-pool-size 1000)))
+        (unwind-protect
+             (let ((*graph* g))
+               ;; Two commits first: whatever a first commit opens for
+               ;; good is open before the descriptors are counted.
+               (dotimes (i 2)
+                 (with-transaction ()
+                   (make-ac-item :value i :label "warm")))
+               (let ((files (%tx-files path))
+                     (free (%lowest-free-descriptor dir)))
+                 (with-refusing (name)
+                   (signals error
+                     (with-transaction ()
+                       (setf tx graph-db::*transaction*)
+                       (setq vid (id (make-ac-item :value 9
+                                                   :label "refused"))))))
+                 (is (equal files (%tx-files path))
+                     "~A: no file is left, temp or renamed" what)
+                 (is (not (eql :committed (graph-db::state tx)))
+                     "~A: the transaction is not committed" what)
+                 (is (null (lookup-vertex vid))
+                     "~A: nothing of it was applied" what)
+                 (is (= free (%lowest-free-descriptor dir))
+                     "~A: its descriptor was closed" what)
+                 (with-transaction ()
+                   (setq vid (id (make-ac-item :value 10 :label "next"))))
+                 (is-true (lookup-vertex vid)
+                          "~A: the next commit goes through" what)
+                 (is (= (+ 1 (length files)) (length (%tx-files path)))
+                     "~A: and leaves its one file" what)))
+          (ignore-errors (close-graph g :snapshot-p nil)))))))
+
+(test a-refused-id-write-leaves-the-transaction-uncommitted
+  "The id is written under the lock before the rename that commits: a
+failure there is a failed commit, not a committed transaction with an
+unpatched file (#537; it replaces #422's patch-failure case)."
+  (%commit-survives-a-refused-write 'graph-db::%posix-pwrite-octets
+                                    "the id write"))
+
+(test a-refused-file-write-leaves-no-temp-file
+  "The prepare closes its descriptor and removes its temp file when the
+write of the transaction's bytes fails (#537)."
+  (%commit-survives-a-refused-write 'graph-db::%posix-write-octets
+                                    "the file write"))
+
+(test a-stale-temp-file-is-overwritten-whole
+  "Sequence numbers start again in each process, so a temp file a
+killed process left can have the name the next commit prepares.  The
+commit's file is its own bytes and nothing of the old file (#537)."
+  (with-temp-directory (dir)
+    (let ((graph-db::*delete-committed-transaction-files* nil)
+          (path (namestring dir))
+          (tx nil))
+      (let ((g (make-graph *acid-graph-name* path :buffer-pool-size 1000)))
+        (unwind-protect
+             (let ((*graph* g))
+               (with-transaction ()
+                 (setf tx graph-db::*transaction*)
+                 (make-ac-item :value 1 :label "fresh")
+                 (with-open-file (out (graph-db::transaction-prepare-pathname
+                                       tx)
+                                      :direction :output
+                                      :element-type '(unsigned-byte 8))
+                   (write-sequence
+                    (make-array 8192 :element-type '(unsigned-byte 8)
+                                     :initial-element 255)
+                    out)))
+               (let ((files (directory
+                             (merge-pathnames "tx/*.committed" path))))
+                 (is (= 1 (length files)) "one .committed file")
+                 (when files
+                   (is (= (length (graph-db::bytes tx))
+                          (with-open-file (in (first files)
+                                              :element-type
+                                              '(unsigned-byte 8))
+                            (file-length in)))
+                       "the file is as long as the transaction's bytes")
+                   (is (= (graph-db::transaction-id tx)
+                          (graph-db::transaction-id
+                           (graph-db::load-tx-file (first files))))
+                       "and it reads back as that transaction"))))
+          (ignore-errors (close-graph g :snapshot-p nil)))))))
+
+(test commits-leave-no-descriptor-open
+  "Each commit keeps its .txn file's descriptor from the prepare to the
+end of the commit and closes it there (#537).  open(2) hands out the
+lowest free descriptor, so the same number comes back after twenty
+commits only if each closed its own."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (let ((g (make-graph *acid-graph-name* path :buffer-pool-size 1000)))
+        (unwind-protect
+             (let ((*graph* g))
+               (dotimes (i 2)
+                 (with-transaction ()
+                   (make-ac-item :value i :label "warm")))
+               (let ((free (%lowest-free-descriptor dir)))
+                 (dotimes (i 20)
+                   (with-transaction ()
+                     (make-ac-item :value (+ 10 i) :label "counted")))
+                 (is (= free (%lowest-free-descriptor dir)))))
+          (ignore-errors (close-graph g :snapshot-p nil)))))))
 
 (test a-journal-entry-removed-before-the-patch-does-not-fail-the-commit
   "CHECKPOINT-MEMORY-GRAPH may clear the journal between the rename and
