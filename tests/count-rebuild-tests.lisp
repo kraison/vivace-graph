@@ -240,11 +240,52 @@ its own; a deleted node feeds none."
       (is (subsetp kept (%cr-maps g))
           "the three maps already built were left alone"))))
 
+(defun %cr-raw (g)
+  "The raw (key . value) pairs of G's four maps, skip lists all."
+  (mapcar (lambda (cix)
+            (graph-db::skip-list-to-list
+             (graph-db::count-index-skip-list cix)))
+          (%cr-maps g)))
+
+(test a-rebuilt-map-stores-what-a-commit-stores
+  "The pairs as stored, not as read back: a map with no current-p
+holds NIL for CURRENT from a rebuild as from a commit."
+  (with-cr-graph (g)
+    (%cr-populate)
+    (let ((maintained (%cr-raw g)))
+      (is (equal '(5) (cdr (assoc '(1 "at") (second maintained)
+                                  :test #'equal)))
+          "control: a commit stores (5) for a map with no current-p")
+      (graph-db::rebuild-count-indexes g)
+      (is (equal maintained (%cr-raw g))))))
+
+(test a-skip-list-rebuild-searches-no-map
+  "Design F3 and F4: nothing is added to, updated in or looked up in a
+map while a rebuild runs; every key reaches its map from the tally."
+  (with-cr-graph (g)
+    (%cr-populate)
+    (flet ((calls (name)
+             (%cr-calls name
+                        (lambda ()
+                          (graph-db::rebuild-count-indexes g)))))
+      (is (zerop (calls 'graph-db::add-to-skip-list)))
+      (is (zerop (calls 'graph-db::update-in-skip-list)))
+      (is (zerop (calls 'graph-db::find-in-skip-list)))
+      ;; Control: the probe sees a commit's work.
+      (is (plusp (%cr-calls
+                  'graph-db::find-in-skip-list
+                  (lambda ()
+                    (with-transaction ()
+                      (make-cr-item :ns "z" :key "z" :rel "z")))))))))
+
 (defun %cr-key (i)
   (list 1 (format nil "k~4,'0D" i)))
 
 (defun %cr-fresh-list-assertions (sl n what)
   (is (= n (graph-db::skip-list-count sl)) "~A: the length" what)
+  (is (every (lambda (node) (graph-db::%sn-fully-linked-p sl node))
+             (graph-db::skip-list-to-node-list sl))
+      "~A: every node is marked fully linked" what)
   (is (equal (loop for i below n collect (%cr-key i))
              (mapcar #'car (graph-db::skip-list-to-list sl)))
       "~A: the keys read back in order" what)
