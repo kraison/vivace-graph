@@ -620,6 +620,16 @@ Each used to cost a walk of every node after any replay (#521).
   every byte it stored, in order, in the kernel's page cache, and an
   operating system that dies does not. A scan that is owed is
   recorded in the header until it completes.
+- /What that scan costs./ A rebuild walks each root owner class
+  once: a class with a count declaration that is no subclass of
+  another such class. Each node feeds every declaration of its
+  class. The counts are tallied in memory, and each map is written
+  once from the tally, a skip list greatest key first with no
+  search. ~graph-db::*count-tally-limit*~ (2,000,000 keys, about 280
+  bytes each on SBCL) bounds the tally; past it the keys are written
+  to the maps and the walk goes on. On a store of about 940,000
+  claims with 24 declarations the rebuild takes 301 seconds, most of
+  it reading the nodes (#538, #539).
 
 The heap is collected, where ~:gc-heap-p~ asks, after the replay: the
 store is then whole, where before the replay a deleted node's

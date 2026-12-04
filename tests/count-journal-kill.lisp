@@ -46,13 +46,13 @@ both times: an index the open rebuilds is made on the backend the open
 names.  Count the maps the open builds by scan in *KJ-BUILDS*, and the
 B+ trees it finds marked by a killed writer in *KJ-MARKED*."
   (let ((path (format nil "~Astore/" root))
-        (build (fdefinition '%build-count-index-for-spec))
+        (build (fdefinition '%begin-count-build))
         (reopen (fdefinition 'open-bplus-tree)))
     (setf *kj-builds* 0
           *kj-marked* 0)
     (unwind-protect
          (progn
-           (setf (fdefinition '%build-count-index-for-spec)
+           (setf (fdefinition '%begin-count-build)
                  (lambda (graph spec)
                    (incf *kj-builds*)
                    (funcall build graph spec))
@@ -69,7 +69,7 @@ B+ trees it finds marked by a killed writer in *KJ-MARKED*."
                (progn (ensure-directories-exist path)
                       (make-graph :kj-graph path
                                   :index-backend (kj-backend)))))
-      (setf (fdefinition '%build-count-index-for-spec) build
+      (setf (fdefinition '%begin-count-build) build
             (fdefinition 'open-bplus-tree) reopen))))
 
 (defun kj-dump (graph)

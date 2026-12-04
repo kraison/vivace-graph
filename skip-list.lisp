@@ -842,6 +842,23 @@ when a search meets none."
                       (return-from add-to-skip-list node))))
              (%release-stripes locks)))))))
 
+(defun push-first-in-fresh-skip-list (skip-list key value)
+  "Link a node for KEY and VALUE directly after SKIP-LIST's head, with
+no search and no lock; returns the node.  The caller vouches for two
+things: no other thread can reach SKIP-LIST, and KEY sorts before
+every key in it.  For a list built whole before it is published
+(GH #538)."
+  (let* ((head (%sl-head skip-list))
+         (level (random-level (%sl-max-level skip-list)))
+         (pointers (loop for l below level
+                         collect (get-node-pointer skip-list head l)))
+         (node (make-skip-node skip-list key value level pointers)))
+    (dotimes (l level)
+      (set-node-pointer skip-list head l (%sn-addr node)))
+    (set-node-fully-linked skip-list node)
+    (incf-skip-list-count skip-list)
+    node))
+
 (defgeneric update-in-skip-list (skip-list key value &optional old-value))
 
 (defmethod update-in-skip-list ((skip-list skip-list) key value &optional old-value)

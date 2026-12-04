@@ -781,6 +781,7 @@ cl-temporal-extent."
                (:file "index-tests")
                (:file "count-index-tests")   ; GH #361
                (:file "count-journal-tests") ; GH #521
+               (:file "count-rebuild-tests") ; GH #538
                (:file "bplus-recovery-tests") ; GH #528
                (:file "replicated-apply-tests") ; GH #504
                (:file "read-your-own-writes-tests") ; GH #408

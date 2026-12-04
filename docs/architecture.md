@@ -142,7 +142,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;
-`index.lisp:707-727`; `count-index.lisp:469-493`;
+`index.lisp:707-727`; `count-index.lisp:615-639`;
 `unique-constraint.lisp:979-1009`; `spatial-registry.lisp:117-125`;
 `transactions.lisp:1193-1217, 1679-1686, 2561-2606, 2676-2743,
 3253-3271, 3707-3713, 3903-3941`; `txn-log.lisp:7-86, 170-189`;
