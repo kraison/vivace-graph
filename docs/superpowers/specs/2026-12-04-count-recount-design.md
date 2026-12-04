@@ -3,8 +3,9 @@
 **Issue:** kraison/vivace-graph#538. **Builds on:** #361 (the count
 index), #521 (the count journal; its rulings C4, C7 and C8 say when a
 recovery still rebuilds by scan). **Date:** 2026-12-04. **Status:**
-awaiting Kevin's approval. Approach chosen by Kevin, 2026-12-04:
-make the recount fast (section 2).
+approved by Kevin 2026-12-04, section 6's three calls as proposed.
+Approach chosen by Kevin the same day: make the recount fast
+(section 2).
 
 ## 0. Problem
 
