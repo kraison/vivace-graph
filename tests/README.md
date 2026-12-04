@@ -84,6 +84,12 @@ found a killed writer had left marked, and rebuilt.
 Neither is release-gating (CLAUDE.md); both are run in dedicated
 sessions. Recorded 2026-10-07 from those runs (GH #403):
 
+- **ECL built against the system libraries** (the usual Linux build)
+  needs the development headers of what it links, or every C compile
+  fails before the first FASL: `libgc-dev`, `libatomic-ops-dev` and,
+  for cffi, `libffi-dev` (Debian/Ubuntu names). The first symptom is
+  `fatal error: gc/gc.h: No such file or directory` while compiling
+  Quicklisp's own `package` file. (Found 2026-10-30.)
 - **ECL.** Warm the FASL cache once from a real TTY (`ssh -tt`, or
   `script`) before any redirected or `nohup` run: a cold build under
   redirect fails in `run-program` with ":OUTPUT argument ... does not
