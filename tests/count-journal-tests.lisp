@@ -313,7 +313,7 @@ has consumed the log file and before the scan completes.  The next
 open has no log file, scans all the same, and until an open completes
 the header keeps the boot identity it had."
   (let ((expected (with-cj-boot ("boot-a") (%cj-committed-dump)))
-        (orig (fdefinition 'graph-db::%build-count-index-for-spec)))
+        (orig (fdefinition 'graph-db::%begin-count-build)))
     (with-temp-directory (dir)
       (let ((path (namestring dir)))
         (with-cj-boot ("boot-a") (%cj-stopped-store path 1))
@@ -321,14 +321,14 @@ the header keeps the boot identity it had."
           (unwind-protect
                (progn
                  (setf (fdefinition
-                        'graph-db::%build-count-index-for-spec)
+                        'graph-db::%begin-count-build)
                        (lambda (g spec)
                          (declare (ignore g spec))
                          (throw 'cj-stop nil)))
                  (catch 'cj-stop
                    (close-graph (%cj-open path) :snapshot-p nil)
                    (fail "the scan was not reached")))
-            (setf (fdefinition 'graph-db::%build-count-index-for-spec)
+            (setf (fdefinition 'graph-db::%begin-count-build)
                   orig))
           (collect-garbage)
           (is (equal "boot-a" (%cj-header-boot-identity path))

@@ -502,18 +502,18 @@ transaction's read set is unchanged by the scan."
 ;;; --------------------------------------------------------------------
 
 (defun %count-builds (thunk)
-  "Run THUNK counting %BUILD-COUNT-INDEX-FOR-SPEC calls through an
+  "Run THUNK counting %BEGIN-COUNT-BUILD calls through an
 FDEFINITION swap removed afterwards; returns the count.  Callers prove
 the probe live with a control that must build."
   (let ((builds 0)
-        (orig (fdefinition 'graph-db::%build-count-index-for-spec)))
+        (orig (fdefinition 'graph-db::%begin-count-build)))
     (unwind-protect
          (progn
-           (setf (fdefinition 'graph-db::%build-count-index-for-spec)
+           (setf (fdefinition 'graph-db::%begin-count-build)
                  (lambda (g s) (incf builds) (funcall orig g s)))
            (funcall thunk)
            builds)
-      (setf (fdefinition 'graph-db::%build-count-index-for-spec) orig))))
+      (setf (fdefinition 'graph-db::%begin-count-build) orig))))
 
 (test count-index-survives-close-and-reopen
   "Spec §2.4: the sidecar round trip -- close, reopen, same counters and
