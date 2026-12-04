@@ -136,7 +136,10 @@ Scratch locations differ between the two generations of tests:
   the CHANGELOG, specs, perf reports or their file names, comments, issues
   or commit messages. Say what the machine is, or use its alias once #523's
   host-name unit lands (`docs/superpowers/specs/2026-12-03-website-design.md`,
-  "Host names"). Older text is being cleaned under #523.
+  "Host names"). Older text is being cleaned under #523. Before a push,
+  `git ls-files | xargs grep -l "$(hostname -s)"` prints nothing: a perf
+  report made at a commit older than #525 carries the name twice, in its
+  header and in its data form, and one went out with the second (5ca563f).
 - **ECL is not release-gating.** Verify on SBCL, catch ECL up in dedicated
   sessions, and say when it was skipped. Support stays: don't remove
   `#+ecl` arms. ECL's default GC heap cap (4 GB) is below what the suites
