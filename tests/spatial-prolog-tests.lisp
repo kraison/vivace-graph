@@ -177,6 +177,21 @@ them, unevenly; a coordinate is ASCII digits only (GH #506)."
         (is ?p (format nil "1.~c,2" (code-char #x664)))
         (point-distance ?p "0,0" ?d)))))
 
+(test float-coordinates-too-far-apart-signal
+  "A squared distance that overflows a float is the precondition error
+on every implementation: CCL returns an infinity where the others
+signal (GH #533)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (signals query-precondition-error
+      (select-flat (?d)
+        (is ?a (list 1d200)) (is ?b (list -1d200))
+        (point-distance ?a ?b ?d)))
+    (signals query-precondition-error
+      (select-flat (?x)
+        (is ?a (list 1d200)) (is ?b (list -1d200))
+        (point-within ?a ?b 1) (= ?x t)))))
+
 (test a-radius-too-large-to-square-signals
   "The radius is squared: a float too large for that signals the
 precondition error, not a raw arithmetic one (GH #506)."

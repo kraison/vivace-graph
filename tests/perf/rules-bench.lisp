@@ -192,10 +192,12 @@ the second run compiles it and the rest run compiled.  Runs per second."
                     (graph-db.rules:make-rule
                      :graph g :name "pf-rerun" :version "1"
                      :family "pf-claim"
-                     :head "(claim ?c pf-claim \"pf-things\" ?k ~
-\"derived\" nil nil)"
-                     :body "(claim ?p pf-claim \"pf-things\" ?k ~
-\"base\" nil nil)")))
+                     ;; FORMAT joins the lines: a bare ~ was read
+                     ;; as an eighth argument and the rule refused.
+                     :head (format nil "(claim ?c pf-claim ~
+\"pf-things\" ?k \"derived\" nil nil)")
+                     :body (format nil "(claim ?p pf-claim ~
+\"pf-things\" ?k \"base\" nil nil)"))))
             (graph-db.rules::*rules-max-solutions* (* 2 n))
             (graph-db::*query-default-max-inferences* (* 100 n))
             (graph-db::*query-default-timeout* 600))
@@ -892,6 +894,17 @@ of the count journal (the 2026-12-03 count-replay design, section 4)."
           (pv-retract-claims g ids))
         (timed-ops ("count-claims-per-second-in-1000s" bulk)
           (pv-insert-claims g bulk #'pv-open-key 1000))))))
+
+(defun bench-count-rebuild ()
+  "GH #538: REBUILD-COUNT-INDEXES over a claim family of (SCALE 100000
+20000) binary claims with distinct keys: three declarations on two
+owners, one a subclass of the other, as a recovery that scans finds
+them.  Not in RUN-PERF; docs/perf-baselines.md has the figures."
+  (let ((n (scale 100000 20000)))
+    (with-perf-validity-graph (g)
+      (pv-insert-claims g n #'pv-open-key 1000)
+      (timed-seconds ("count-rebuild-seconds")
+        (graph-db::rebuild-count-indexes g)))))
 
 ;;;; The first compile of a forward rule against its body's length
 ;;;; (#505): the cost of the drain that first compiles a stored rule,

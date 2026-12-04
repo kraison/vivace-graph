@@ -11,7 +11,11 @@ commit path and `count-journal` in the core's row 8; #524: the heap
 is swept after the replay), and against d296c58, 2026-12-03 (#504: a
 slave applies a transaction once; #528: an open rebuilds an index
 whose B+ tree a kill interrupted; #527, #495, #498, #518, #519, #520
-and #531 change no figure; every cited line is as of d296c58). Each
+and #531 change no figure; every cited line is as of d296c58), and
+against the #537 branch, 2026-12-04 (#537: a commit writes its id into
+the journal file's header under the lock, before the rename, and
+keeps the file's descriptor from the prepare to the end of the commit;
+#538 changes no figure; every cited line is as of that branch). Each
 figure names the files it rests on. The figures
 are SVG files drawn by `docs/architecture/figures.py`, with every box
 placed by hand, using the shared helpers in `svgfig.py` (vendored from
@@ -142,10 +146,10 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;
-`index.lisp:707-727`; `count-index.lisp:469-493`;
+`index.lisp:707-727`; `count-index.lisp:614-638`;
 `unique-constraint.lisp:979-1009`; `spatial-registry.lisp:117-125`;
-`transactions.lisp:1193-1217, 1679-1686, 2561-2606, 2676-2743,
-3253-3271, 3707-3713, 3903-3941`; `txn-log.lisp:7-86, 170-189`;
+`transactions.lisp:1193-1217, 1679-1686, 2570-2615, 2656-2723,
+3245-3263, 3699-3705, 3891-3929`; `txn-log.lisp:7-86, 170-189`;
 `backup.lisp:215-247, 331-365`; `memory-graph.lisp:204, 352-392,
 1047-1068, 1189-1203, 1328`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:134-137,
@@ -191,7 +195,7 @@ heads, not an entity of the model.
 514-573, 599-718, 728-827, 2247-2492`; `rules/facts.lisp:17-33, 65-73,
 1164-1187`; `rules/forward.lisp:15-50, 260-272`;
 `rules/productions.lisp:7-13`; `query/compiled-cache.lisp:115-132,
-187`; `docs/rules.md:1152-1179`.
+187`; `docs/rules.md:1157-1184`.
 
 ## Inside the process
 
@@ -221,18 +225,18 @@ differences in what is recursive (`utilities.lisp:513-523`,
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:219-235, 271-318, 367-470, 478-513`;
 `peer-streaming.lisp:955, 992, 1045-1062, 1326, 1420, 1482-1563,
-1691-1734, 1744-1782`; `rules/thresholds.lisp:200-295`;
+1691-1734, 1744-1782`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
-`transactions.lisp:899-940, 1020-1038, 1237, 2052-2088, 2766-2771,
-2902, 3184-3187, 3317-3319, 3433, 3481-3484, 3513, 3759-3823,
-3899-3901, 3950-3955, 3994-4008`; `graph-class.lisp:108, 217, 306-325,
+`transactions.lisp:899-940, 1020-1038, 1237, 2052-2088, 2746-2751,
+2894, 3176-3179, 3309-3311, 3425, 3473-3476, 3505, 3751-3815,
+3887-3889, 3938-3943, 3982-3996`; `graph-class.lisp:108, 220, 306-325,
 448-455, 521-528`; `graph.lisp:689, 1150-1151, 1243-1244`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
-98-132, 218, 252, 554-557, 626, 760, 777, 1160-1165`;
+98-132, 232, 266, 554-557, 626, 774, 777, 1160-1165`;
 `linear-hash.lisp:230-233, 313-316, 420-440`; `type-index.lisp:13-57,
 97-161`; `rw-lock.lisp:183-191, 252-259`; `utilities.lisp:513-523,
-556-640`; `mailbox.lisp:10-45`; `spatial-query.lisp:464, 523`;
+556-640`; `mailbox.lisp:10-45`; `spatial-query.lisp:464, 554`;
 `spacetime/link.lisp:285-298, 336`; `query/compiled-cache.lisp:193-221`;
 `globals.lisp:78-84`.
 
@@ -244,7 +248,8 @@ the lock, a transaction registers, runs its body against the versions
 visible at its start epoch, and serializes its writes to a temporary
 journal file. Under the transaction-manager lock it is validated
 against every transaction committed since it started, given its epoch,
-made durable by one rename, applied, and handed to the slave sessions.
+which is written into the journal file's header, made durable by one
+rename, applied, and handed to the slave sessions.
 After the lock come the bookkeeping and the after-commit hooks, which
 is where forward rules run.
 
@@ -265,9 +270,9 @@ field-stamp steps a peer adds to the journal write.
 
 *Drawn from:* `transactions.lisp:19-51, 151-155, 269-288, 338-415,
 443-480, 490-526, 601-611, 680-779, 881-940, 977-1038, 1087-1138,
-2050-2088, 2597-2634, 2836-2940, 2983-2989, 3120-3155, 3184-3187,
-3292-3337, 3367-3402, 3417-3435, 3496-3542, 3561-3703, 3707-3855,
-3899-3941`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
+2050-2088, 2518-2525, 2606-2615, 2816-2932, 2975-2981, 3112-3147, 3176-3179,
+3284-3329, 3359-3394, 3409-3427, 3488-3534, 3553-3695, 3699-3843,
+3887-3929`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
 424-426, 612-615`; `prologc.lisp:1789-1799`;
 `transaction-streaming.lisp:229-235`; `docs/time-travel.md:27-63`.

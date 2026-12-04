@@ -94,12 +94,15 @@ retraction stamped past the other store's rows sorts last."
     (let ((*cursor* (graph-db.spacetime::%st-now)))
       (seed a)
       (seed-b b)
+      ;; Stamped a second past the seeding, not past the cursor: a
+      ;; seeding that crossed a second tied with it on ECL (#533).
       (let* ((c (first (claims-touching a 'rt-claim :host "h1"
                                         :role :subject
                                         :relation "runs")))
              (retracted
-               (retract-claim c :at (local-time:timestamp+ *cursor*
-                                                          1 :sec))))
+               (retract-claim
+                c :at (local-time:timestamp+
+                       (graph-db.spacetime::%st-now) 1 :sec))))
         (let ((graph-db::*claim-scope* (list a b)))
           (let* ((rows (select () (?t ?k)
                           (lisp ?cur *cursor*)

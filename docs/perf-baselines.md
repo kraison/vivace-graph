@@ -377,3 +377,121 @@ GH #255.)
   measurement at the same time. Neither the pass nor the step grows
   with the history any more: 154 s to 0.29 s for the pass and 2.7 s
   to 7 ms for the step at N = 10,000.
+- **The 5.2.0 gate's check, 2026-12-03** (#533):
+  `results/gate-5.2-linux-xen-1-dc9f970.report`, `linux-xen-1`, SBCL
+  2.6.6, normal scale, against `baseline-linux-xen-1-g5.report`.
+  `check-perf` failed 12 rows: `commit-per-op-Ntxn` 1,516/s against
+  1,965, `commit-multigraph-n1` 665 us against 480 and `-n2` 770
+  against 531, `clock-commit-local` 672 us against 544 and `-clocked`
+  680 against 509, `watermark-raw-write-warm` 13,726/s against 16,597,
+  `memory-open-rebuild` 1.73 s against 1.00, `memory-checkpoint`
+  0.24 s against 0.18, `memory-open-image-restore` 0.51 s against
+  0.40, `compact-trust-tags` 1.31 s against 1.10, `vector-knn-k10`
+  140/s against 168 and `-20k` 33/s against 43. The machine was not
+  quiet: a test suite ran on it and wrote to the same disk. **None of
+  the 12 is 5.2's**: 5.1.0 (d466ba3) and the branch, run alternately
+  twice each on the same machine in the same hour, agree on every one
+  (`results/gate-5.2-ab-5.1.0-linux-xen-1-d466ba3.report` against
+  `results/gate-5.2-ab-5.2-linux-xen-1-dc9f970.report`; the 5.1.0 runs
+  1 and 2, then the branch's three): `commit-per-op-Ntxn` 1,431 and
+  1,078 against 1,457, 1,336 and 1,516; `commit-multigraph-n1` 738
+  and 803 against 676, 831 and 665; `memory-open-rebuild` 1.49 and
+  1.15 against 1.45, 1.33 and 1.73; `vector-knn-k10` 138 and 143
+  against 149, 133 and 140. `clause-assert` and `clock-commit-local`,
+  which differed in the whole runs, agree when run alone three times
+  an image, twice a side (494 to 609/s against 529 to 611; 676 to
+  716 us against 675 to 865). `reopen` is faster on the branch: 3.8
+  to 4.1 s against 5.8 and 6.0. The distance to the baseline is
+  placed by the next entry. The baseline also lacks 38 labels added
+  since. The 5.1.0 tree needed the fix below to run at all.
+- **The same check on a quiet machine, 2026-12-04** (#533, #537):
+  `results/gate-5.2-quiet-linux-xen-1-5ca563f.report`, load 0.85 at
+  the start. `check-perf` failed 16 rows, so the day before's failure
+  was not load. The same benches at the commit the g5 baseline was
+  blessed from, the same hour
+  (`results/baseline-commit-today-linux-xen-1-3970454.report`), sort
+  the rows:
+  - *The commit path, eight rows, is a change in the code* (#537).
+    The baseline's commit still meets the baseline; the branch does
+    not: `commit-per-op-Ntxn` 1,812/s at the baseline's commit and
+    1,561 on the branch, `commit-multigraph-n1` 529 us and 705,
+    `clock-commit-local` 530 us and 706. Runs at v4.0.0, v4.1.0 and
+    three commits of early November put the whole step at #422, the
+    transaction id written into the `.txn` file's header after the
+    commit lock: `results/commit-before-422-linux-xen-1-abb2704.report`
+    against `results/commit-after-422-linux-xen-1-ef57973.report`,
+    1,733/s to 1,520, 562 us to 700, 565 us to 678. The patch opens
+    the file again through a stream: about 120 us a commit. 5.0.0 and
+    5.1.0 shipped with it; "#537" below is the fix.
+  - *Six rows are the machine:* the baseline's own commit misses them
+    today too (`vector-knn-k10` 132/s against 168 and `-20k` 37
+    against 43, `memory-checkpoint` 0.23 s against 0.18,
+    `memory-open-image-restore` 0.50 s against 0.40,
+    `compact-trust-tags` 1.26 s against 1.10,
+    `clock-epoch-alloc-contended`). They want a re-bless.
+  - `memory-open-rebuild` (1.16 s at the baseline's commit, 1.42 on
+    the branch) and `watermark-persist-warm` are not placed.
+  Single runs: differences under about a tenth are noise.
+- **5.2.0 was cut without a passing check,** on Kevin's word,
+  2026-12-04 (#533). The eight commit rows were fixed on the release
+  branch ("#537" below) and measured against the released code, not
+  against the baseline: the machine was busy on the day. The six
+  rows the machine has drifted on, the two not placed and the 38
+  labels with no baseline go to a re-bless after the release (#540).
+- **#537, the transaction id written at the commit point.** The
+  commit benches alone (`bench-commit-overhead`,
+  `bench-multigraph-commit`, `bench-system-clock`), normal scale,
+  `linux-xen-1`, SBCL 2.6.6, 2026-12-04. The machine was busy (load 5
+  to 9), so three trees were run in turn in one window, six runs each,
+  and only the columns compare. Medians: the released code (fdb108c,
+  the id patched through a stream after the lock), no id written at
+  all (the floor), and the fix (a81e3fb):
+
+  | bench | stream patch | no id | id at the commit point |
+  |---|---|---|---|
+  | commit-per-op-Ntxn, ops/s | 1,360 | 1,554 | 1,644 |
+  | commit-multigraph-n1, us | 776 | 605 | 608 |
+  | commit-multigraph-n2, us | 773 | 705 | 626 |
+  | commit-multigraph-n4, us | 843 | 726 | 671 |
+  | commit-multigraph-n8, us | 882 | 759 | 686 |
+  | commit-multigraph-n8-rawwm, us | 834 | 787 | 703 |
+  | clock-commit-local, us | 756 | 650 | 604 |
+  | clock-commit-clocked, us | 774 | 669 | 628 |
+
+  The fix beats the floor because the prepare no longer opens a
+  stream either. It puts one more call under the commit lock, which
+  `docs/concurrency-scaling-investigation.md` found to be what a
+  commit convoy on CCL and ECL is made of, so commits on one graph
+  from 1, 16 and 64 threads were measured too: 6,400 commits a cell,
+  the two trees in turn, six cells a side, commits a second, medians:
+
+  | | threads | stream patch | id at the commit point |
+  |---|---|---|---|
+  | CCL 1.13 | 1 | 366 | 667 |
+  | | 16 | 386 | 402 |
+  | | 64 | 242 | 243 |
+  | ECL 26.5.5 | 1 | 325 | 365 |
+  | | 16 | 217 | 216 |
+  | | 64 | 188 | 195 |
+  | SBCL 2.6.6 | 1 | 1,622 | 2,012 |
+  | | 16 | 1,070 | 1,021 |
+  | | 64 | 957 | 1,070 |
+
+  No cell is slower beyond its spread (SBCL at 16 threads: 934 to
+  1,083 against 865 to 1,104), and no commit failed.
+- **#538, the count rebuild** (`bench-count-rebuild`, not in
+  `run-perf`; `tests/perf/run-bench.sh bench-count-rebuild`). It
+  times `rebuild-count-indexes` over a claim family of 20,000 binary
+  claims with distinct keys at small scale: three declarations on two
+  owners, one a subclass of the other. `linux-xen-1`, SBCL 2.6.6,
+  2026-12-04, three runs a side: 5.79, 5.71 and 5.81 s before
+  (07e4128), 1.95, 1.95 and 2.07 s after (66e8566). On a store of
+  about 940,000 claims, 24 declarations and 1,876,439 count entries:
+  1,208 s before (#521's measurement), 301 s after, every entry equal
+  to the one the store held. What remains is reading the nodes, about
+  100 us each (#539).
+- **`rules-rerun` could not run from 2026-11-10 to 2026-12-03.** Its
+  rule's head and body were plain strings broken with a tilde, read
+  as an eighth argument, so the rule was refused and `run-perf`
+  stopped there with no report; no release ritual had run it whole
+  since. Fixed at dc9f970: 20 runs in 9.4 s.

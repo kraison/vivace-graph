@@ -100,6 +100,15 @@ sessions. Recorded 2026-10-07 from those runs (GH #403):
   it. To get the native frame, run ECL as gdb's child and print a
   backtrace at each `SIGSEGV`; ECL also raises that signal on purpose
   to deliver interrupts, so read the first one.
+  On macOS, raise the descriptor limit first (`ulimit -n 4096`): the
+  main suite holds about 260 descriptors at its peak (measured on
+  Linux x86-64, 2026-12-03; they are released again), and a macOS
+  shell allows 256, so a test that opens a pipe at the peak fails with
+  "Too many open files" (#533).
+  The clock is a whole second: `%st-now` breaks ties by a nanosecond,
+  so the first stamp of a second is that second exactly, and a test
+  that stamps "the cursor plus a second" can tie with a later row
+  (#533, #535).
 - **CCL (Linux only).** Run with `< /dev/null` and a hard `timeout`: on
   error CCL drops to a stdin listener, and an EOF'd listener exits 0, so
   a crash would read as success. Keep driver scripts out of `/tmp`

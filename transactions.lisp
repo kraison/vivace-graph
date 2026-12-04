@@ -2135,8 +2135,9 @@ With no FILTER, returns WRITES unchanged."
 
 ;; The transaction-id's byte offset in the serialized header (and so in
 ;; the tx file): 8-byte size + 1 flag + 1 type code.  PREPARE writes 0
-;; here; PATCH-TX-FILE-HEADER-ID writes the id after the commit lock,
-;; and feed-journaling graphs patch it into the in-memory bytes (#422).
+;; here; FINALIZE-TX-PERSISTENCE writes the id under the commit lock,
+;; before the rename, and feed-journaling graphs patch it into the
+;; in-memory bytes (#422, #537).
 (defconstant +tx-header-id-offset+ 10)
 
 (defun serialize-tx-header (tx vector offset &optional (id (transaction-id tx)))
@@ -2514,6 +2515,14 @@ GH #206)"
     (setf (bytes-components tx) nil)
     (setf (bytes tx) bytes)))
 
+(defun assemble-tx-bytes (tx)
+  "Serialize TX into its BYTES slot with header id 0: the bytes of its
+.txn file as PREPARE-TX-PERSISTENCE writes it.  Returns them."
+  (save-bytes-component-vector (tx-header-vector tx 0) tx)
+  (dolist (write (writes tx))
+    (save-bytes-component-vector (tx-write-vector write) tx))
+  (initialize-bytes-from-components tx))
+
 (defgeneric persist-tx (transaction initial-file final-file)
   (:documentation
    "Persist TRANSACTION to INITIAL-FILE. After the transaction has
@@ -2603,35 +2612,6 @@ crash orphans one."
                  :type "txn-tmp"
                  :defaults (persistent-transaction-directory
                             (graph transaction))))
-
-(defun patch-tx-file-header-id (transaction)
-  "Write TRANSACTION's id over the header placeholder in its .txn file.
-Runs after the manager lock, with the transaction already :COMMITTED:
-the rename in FINALIZE-TX-PERSISTENCE is the commit point, this makes
-the file self-describing, and recovery cross-checks the two (#422).
-Returns the id; NIL when the graph is WAL-suppressed (no file) or the
-file is gone (a memory graph's checkpoint cleared the journal in the
-window, so nothing needs it).  Any other failure is re-signalled as
-TRANSACTION-FILE-PATCH-ERROR, whose report says the transaction is
-committed; the file keeps header 0, which recovery accepts."
-  (unless (wal-suppressed-p (graph transaction))
-    (let ((id (transaction-id transaction))
-          (file (transaction-pathname transaction))
-          (bytes (make-byte-vector 8)))
-      (serialize-uint64 bytes id 0)
-      (handler-case
-          (with-open-file (stream file
-                                  :direction :io
-                                  :if-exists :overwrite
-                                  :if-does-not-exist nil
-                                  :element-type '(unsigned-byte 8))
-            (when stream
-              (file-position stream +tx-header-id-offset+)
-              (write-sequence bytes stream)
-              id))
-        (error (e)
-          (error 'transaction-file-patch-error
-                 :file file :transaction-id id :cause e))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Peer replication (WP-0): the peer-meta packet.
@@ -2834,12 +2814,13 @@ op-class).  Asserts the packet's type byte."
             (aref vector (+ i 40)))))
 
 (defun prepare-tx-persistence (transaction)
-  "Serialize TRANSACTION to a temp file and populate its BYTES slot.  Runs BEFORE
-the transaction-manager lock, so the bulk serialization + disk write (and the
-flush at close) are off the serialized commit path.  The header id is written
-as 0: it is not assigned yet.  The rename in FINALIZE-TX-PERSISTENCE puts it in
-the FILENAME and PATCH-TX-FILE-HEADER-ID writes it into the header after the
-lock (#422).  Returns the temp pathname.
+  "Serialize TRANSACTION into its BYTES slot and write them to a temp file.
+Runs BEFORE the transaction-manager lock, so the bulk serialization + disk
+write are off the serialized commit path.  The header id is written as 0: it
+is not assigned yet.  FINALIZE-TX-PERSISTENCE writes it into the header and
+then renames the file to its id (#422, #537).  Returns the temp pathname and
+the file's open descriptor, which the caller closes; on a failure here the
+descriptor is closed and the temp file removed.
 
 WAL-suppressed (GH #170 Task 4): when (GRAPH TRANSACTION)'s WAL-SUPPRESSED-P
 is set, no temp file is written and BYTES is left unpopulated -- FINALIZE-TX-
@@ -2848,31 +2829,39 @@ replication-log write, so nothing here would ever be read.  Each written
 node's BYTES re-derive themselves from a mutated DATA on read (GH #136), so
 nothing is refreshed by hand before WRITE-TX-WRITES-TO-STREAM freezes them
 into the wire vector."
-  (let ((tmp (transaction-prepare-pathname transaction)))
+  (let ((tmp (transaction-prepare-pathname transaction))
+        (fd nil))
     (unless (wal-suppressed-p (graph transaction))
-      (with-open-file (stream tmp :direction :output
-                              :if-exists :supersede
-                              :if-does-not-exist :create
-                              :element-type '(unsigned-byte 8))
-        (write-tx-header-to-stream transaction stream 0)
-        (write-tx-writes-to-stream transaction stream))
-      (initialize-bytes-from-components transaction))
-    tmp))
+      (assemble-tx-bytes transaction)
+      ;; Descriptor calls, no stream: one write, and the descriptor is
+      ;; kept for the id (GH #537).
+      (setf fd (%posix-open tmp (logior +o-creat+ +o-wronly+ +o-trunc+)))
+      (let ((written nil))
+        (unwind-protect
+             (progn (%posix-write-octets fd (bytes transaction))
+                    (setf written t))
+          (unless written
+            (%posix-close fd)
+            (ignore-errors (delete-file tmp))))))
+    (values tmp fd)))
 
-;;; The .txn header id is written after the manager lock
-;;; (PATCH-TX-FILE-HEADER-ID) and cross-checked by recovery against the
-;;; filename (#422, docs/superpowers/specs/2026-11-04-txn-header-id-design.md).
-(defun finalize-tx-persistence (transaction tmp)
+;;; The .txn header id is written under the manager lock, before the
+;;; rename that commits, and cross-checked by recovery against the
+;;; filename (#422; #537, docs/superpowers/specs/
+;;; 2026-12-04-txn-id-at-commit-design.md).
+(defun finalize-tx-persistence (transaction tmp fd)
   "Under the transaction-manager lock, once TRANSACTION-ID is assigned: make the
-durable, recovery-visible record by renaming the prepared temp file to its final
-id-keyed name.  For a non-replicated graph this is a SINGLE rename — the only
-file I/O left in the commit critical section, which is what relieves the
-commit-lock convoy (the bulk write happened in PREPARE-TX-PERSISTENCE before the
-lock).  The filename is recovery's replay key; the header id follows after
-the lock (PATCH-TX-FILE-HEADER-ID, #422).  Master graphs additionally patch
-the real id into the in-memory bytes and append them to the replication log
-in commit order for downstream slaves (replication reads these patched
-bytes, never the .txn files).
+durable, recovery-visible record by writing the id into the prepared temp
+file's header through FD and renaming the file to its final id-keyed name.
+For a non-replicated graph that is one 8-byte pwrite and one rename — the only
+file I/O left in the commit critical section (the bulk write happened in
+PREPARE-TX-PERSISTENCE before the lock).  The filename is recovery's replay
+key and the header says the same from the moment the name exists: a file a
+killed process leaves carries its id (#422, #537).  A failed write of the id
+signals before the rename, so the transaction is not committed.  Master graphs
+additionally patch the real id into the in-memory bytes and append them to the
+replication log in commit order for downstream slaves (replication reads these
+patched bytes, never the .txn files).
 
 WAL-suppressed (GH #170 Task 4): when (GRAPH TRANSACTION)'s WAL-SUPPRESSED-P
 is set, this whole body is skipped -- no rename (PREPARE-TX-PERSISTENCE wrote
@@ -2885,6 +2874,9 @@ suppression onto any OTHER graph committing on the same thread."
     ;; target (intermittently crashed concurrent-stress), and ECL 26.5.5
     ;; does too (GH #313 — an earlier version of this comment claimed
     ;; ECL overwrites; it does not).
+    (let ((id-bytes (make-byte-vector 8)))
+      (serialize-uint64 id-bytes (transaction-id transaction) 0)
+      (%posix-pwrite-octets fd id-bytes +tx-header-id-offset+))
     (%posix-rename (namestring tmp)
                    (namestring (transaction-pathname transaction)))
     (let ((tm (transaction-manager transaction)))
@@ -3744,6 +3736,7 @@ concurrent commit, and no public path reaches it.  An id with no head yet
   (when (eql (state tx) :active)
     (let ((tm (transaction-manager tx))
           (tmp nil)
+          (fd nil)
           (renamed nil))
       (setf (state tx) :committing)
       (unwind-protect
@@ -3752,10 +3745,9 @@ concurrent commit, and no public path reaches it.  An id with no head yet
              ;; the manager lock, so the bulk serialization + disk write are off
              ;; the serialized commit path (this is the main relief for the
              ;; commit-lock convoy on CCL/ECL).  Under the lock,
-             ;; FINALIZE-TX-PERSISTENCE only renames it to its durable,
-             ;; recovery-visible, id-keyed name (a single rename for a
-             ;; non-replicated graph).
-             (setf tmp (prepare-tx-persistence tx))
+             ;; FINALIZE-TX-PERSISTENCE only writes its id and renames it
+             ;; to its durable, recovery-visible, id-keyed name.
+             (multiple-value-setq (tmp fd) (prepare-tx-persistence tx))
              (with-transaction-manager-lock (tm)
                ;; finish-tx-id is read under the manager lock so no commit of
                ;; THIS store can allocate an epoch between the read and VALIDATE
@@ -3811,7 +3803,7 @@ concurrent commit, and no public path reaches it.  An id with no head yet
                ;; (+ append replication log in commit order for masters).  Must
                ;; precede apply-transaction so the durable record exists before
                ;; the change is visible in memory.
-               (finalize-tx-persistence tx tmp)
+               (finalize-tx-persistence tx tmp fd)
                (setf renamed t)
                ;; apply-transaction must run inside the manager lock so that:
                ;; (a) applies happen in tx-id order (no concurrent-apply race
@@ -3821,14 +3813,10 @@ concurrent commit, and no public path reaches it.  An id with no head yet
                ;;     this tx-id) reads the committed value rather than a stale
                ;;     pre-apply snapshot.
                (apply-transaction tx (graph tx)))
-             ;; :COMMITTED first: the apply is complete, and the state
-             ;; keeps the transaction in the manager's table for OCC
-             ;; even if the patch below signals (#422).
-             (setf (state tx) :committed)
-             ;; Off the lock: the file's header id, cross-checked by
-             ;; recovery (#422).
-             (when renamed
-               (patch-tx-file-header-id tx)))
+             (setf (state tx) :committed))
+        ;; The .txn file's descriptor, on every way out.
+        (when fd
+          (%posix-close fd))
         ;; On validation conflict (retry) or any error before the rename, drop
         ;; the orphan temp file so prepared-but-not-committed attempts don't leak.
         (when (and tmp (not renamed))

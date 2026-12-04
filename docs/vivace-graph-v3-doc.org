@@ -579,7 +579,7 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 - *On Shutdown:* When you call ~close-graph~, all files are safely synced to disk, and only then is the ~.dirty~ file deleted.
 - *On Next Startup:* When you next call ~open-graph~, it first checks for the existence of the ~.dirty~ file.
   - If the file is *not* present, it means the last session was closed cleanly. The graph opens normally.
-  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. Each file's header carries its transaction-id (written after the commit lock; 0 if the process died in the instant between the rename and that write), and recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246).
+  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. Each file's header carries its transaction-id, written under the commit lock just before the rename that gives the file its name, so a file a killed process leaves carries it too (#537; before 5.2.0 it was written after the lock, and such a file had 0). Recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). A header of 0 is accepted: a file left by a crash under an older release has it. ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246).
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
 
@@ -620,6 +620,16 @@ Each used to cost a walk of every node after any replay (#521).
   every byte it stored, in order, in the kernel's page cache, and an
   operating system that dies does not. A scan that is owed is
   recorded in the header until it completes.
+- /What that scan costs./ A rebuild walks each root owner class
+  once: a class with a count declaration that is no subclass of
+  another such class. Each node feeds every declaration of its
+  class. The counts are tallied in memory, and each map is written
+  once from the tally, a skip list greatest key first with no
+  search. ~graph-db::*count-tally-limit*~ (2,000,000 keys, about 280
+  bytes each on SBCL) bounds the tally; past it the keys are written
+  to the maps and the walk goes on. On a store of about 940,000
+  claims with 24 declarations the rebuild takes 301 seconds, most of
+  it reading the nodes (#538, #539).
 
 The heap is collected, where ~:gc-heap-p~ asks, after the replay: the
 store is then whole, where before the replay a deleted node's
@@ -1261,6 +1271,14 @@ query, the stack's limit is put back, and ~select~ signals
 ~prolog-resource-error~. The limit is put back so that one deep query
 after another never reaches the C stack, whose overflow a thread other
 than the first survives once at most.
+
+On macOS this covers the first thread only. ECL sizes every thread's
+C stack from the process's limit, 8 MB, but macOS gives a thread other
+than the first 512 KB, so there the C stack is gone long before the
+frame stack fills and ECL raises no condition: the image dies. Measured
+on ECL 26.5.5, macOS arm64: a query 150 levels deep answers on a worker
+thread and one 200 deep kills the image; on the first thread 1,500
+answer and 3,000 end with the resource error (GH #534).
 
 A program that needs a deeper recursion on ECL raises both limits
 before the query, in the thread that runs it:
@@ -4243,7 +4261,7 @@ Because the graph model, `with-transaction`, OCC validation, and the Prolog engi
 
 *** Durability: journal + checkpoint image
 
-Having no heap, an in-memory graph's durable record is the same write-ahead transaction journal (the ~.txn~ files) the on-disk engine produces — here *retained* rather than folded into a heap. Each entry's header carries its own id, written once the commit lock is released, and recovery refuses an entry whose header id disagrees with its filename (~transaction-file-id-mismatch~, #422). On top of the journal it keeps a *checkpoint image*: a single file (~graph.img~) written at each clean ~close-graph~ that captures the whole graph — the node tables *and* the derived structures (indexes, spatial grid, views). Opening restores that image in one read, then replays any journal entries committed after it.
+Having no heap, an in-memory graph's durable record is the same write-ahead transaction journal (the ~.txn~ files) the on-disk engine produces — here *retained* rather than folded into a heap. Each entry's header carries its own id, written before the rename that commits it (#537), and recovery refuses an entry whose header id disagrees with its filename (~transaction-file-id-mismatch~, #422). On top of the journal it keeps a *checkpoint image*: a single file (~graph.img~) written at each clean ~close-graph~ that captures the whole graph — the node tables *and* the derived structures (indexes, spatial grid, views). Opening restores that image in one read, then replays any journal entries committed after it.
 
 - *Clean close* → the image is written and the journal cleared; the next open restores the image quickly.
 - *Crash* (no clean close) → the retained journal replays on the next open. An in-memory graph *opened* over a ~.dirty~ marker tolerates it: it always rebuilds from its durable journal + image, so an unclean shutdown is *recovered*, not an error (contrast Chapter 3). *Creating* one there is different: ~make-memory-graph~ refuses a location carrying ~.dirty~ with ~store-not-closed-cleanly-error~, exactly as ~make-graph~ does — creating over a live or crashed store would silently orphan its journal and image (vivace-graph#250). A consequence worth stating: because ~.dirty~ is superseded blindly, a memory graph deliberately provides *no cross-process exclusion* — nothing stops a second process from opening the same directory — so where that matters, exclusion is the application's responsibility (GH #246).

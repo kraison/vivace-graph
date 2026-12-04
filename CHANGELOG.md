@@ -11,6 +11,8 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+## [5.2.0] - 2026-12-04
+
 ### Added
 
 - **Rule text may be written as Lisp forms** (#531). A rule's head
@@ -191,6 +193,59 @@ between releases; cutting a release renames it to the new version and dates it.
     during the scan is followed by one that scans.
   Design: `docs/superpowers/specs/2026-12-03-count-replay-design.md`.
 
+- **A transaction file carries its id from the moment it is committed,
+  and a commit is faster** (#537). Since 5.0.0 a commit wrote its id
+  into its `.txn` file's header after the commit lock, by opening the
+  file again through a stream (#422). That cost about 120
+  microseconds on a commit of about 550, and it left the header at 0
+  in the one file that matters: a process killed inside a commit died
+  before the write, so recovery trusted the file name after all. Now:
+  - the commit assembles the file's bytes in memory, writes them with
+    one `write(2)` before the lock and keeps the descriptor;
+  - under the lock, once the id is assigned, one `pwrite(2)` puts it
+    in the header just before the rename that commits;
+  - so every `<id>.txn` carries its id, a crashed commit's included,
+    and recovery's cross-check against the file name covers the files
+    it replays.
+
+  A failed write of the id fails the commit before it commits.
+  `transaction-file-patch-error` is therefore no longer signalled; it
+  stays exported so a handler that names it still loads. Recovery
+  still accepts a header of 0, which a file left by a crash under an
+  older release has. The temp file is created with mode 0640, as the
+  store's other files are.
+
+  Measured against the released code, interleaved on one machine:
+  `commit-multigraph-n1` 776 us to 608, `commit-per-op-Ntxn` 1,360/s
+  to 1,644, `clock-commit-local` 756 us to 604. With one extra call
+  under the lock, commits from 16 and 64 threads on one graph are
+  unchanged on CCL, ECL and SBCL (`docs/perf-baselines.md`). Design:
+  `docs/superpowers/specs/2026-12-04-txn-id-at-commit-design.md`.
+
+- **A count rebuild reads each node once** (#538). Where a recovery
+  cannot believe the count journal it rebuilds the count maps by
+  scan (the cases are in the entry above), and so does the first
+  count read after a re-applied write. The rebuild walked an owner
+  class once for each declaration and searched the on-disk map twice
+  for each node and key prefix: 1,208 seconds on a store of about
+  940,000 claims. Now:
+  - each root owner class is walked once, and a node feeds every
+    declaration of its class, by the rule a commit counts by;
+  - the counts are tallied in memory and each map is written once, a
+    skip list greatest key first with no search
+    (`push-first-in-fresh-skip-list`);
+  - `graph-db::*count-tally-limit*`, 2,000,000 keys by default and
+    about 280 bytes a key on SBCL, bounds the tally: past it the keys
+    are written to the maps and the build goes on, slower and as
+    correct.
+
+  The same store rebuilds in 301 seconds with every one of its
+  1,876,439 entries unchanged, so a recovery that scans takes about
+  six minutes where it took 25. What remains is the cost of reading
+  a node (#539). Internal: `%build-count-index-for-spec` is replaced
+  by `%build-count-indexes`. Design:
+  `docs/superpowers/specs/2026-12-04-count-recount-design.md`.
+
 - **A sequenced rule's `not` over a claim cuts the conclusion's
   period around the blocker** (#509). The conclusion no longer
   disappears whole when a blocker appears. It comes back whole when
@@ -267,6 +322,25 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A rule run at exactly a claim's last instant hears its end**
+  (#535). A validity interval is closed, so at its last instant a
+  claim still holds; the scheduler set a timer only for an instant
+  strictly after the run's, so that run set none and a production
+  over `claim-valid-now` never heard `:lost`. The same held for a
+  loss by `instant<=` and for a gain by `instant>`. A run at the
+  instant now sets the timer. A nanosecond clock rarely lands there;
+  ECL's whole-second clock often does. Found by the 5.2.0 gate.
+- **On CCL an out-of-range radius or distance is refused** (#533).
+  CCL runs with float traps off, so a float overflow returns an
+  infinity instead of signalling; `point-within/3` with a radius too
+  large to square answered instead of signalling
+  `query-precondition-error`. `point-distance/3` and `point-within/3`
+  now refuse an infinite or NaN result as well as a signalled one.
+- **On CCL the open end of a claim's validity is one object** (#533).
+  `+validity-open+` was a constant list, and CCL gives compiled code
+  its own copy of one, so a caller that held the key by identity
+  missed. It is a variable now. No stored key changes, and SBCL and
+  ECL behave as before.
 - **A slave applies a transaction once** (#504). A master registers
   a slave's session before it replays its log to it, so that nothing
   is missed; a transaction committed during that catch-up was then

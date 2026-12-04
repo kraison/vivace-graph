@@ -133,7 +133,9 @@ second's rows."
 overflow; a query that reached one hung the image.  SELECT extends
 the stack, ends the query at its next inference and puts the limit
 back, so the query after it answers: three times over, and on a
-worker thread, where an overflow of the C stack kills the image."
+worker thread, where an overflow of the C stack kills the image.
+Not on a worker thread on macOS: its C stack is 512 KB, which ECL
+does not know, and it is gone before the frame stack fills (GH #534)."
   (with-test-graph (g)
     (declare (ignore g))
     (ci-with-functors ((ci-down 1))
@@ -141,6 +143,7 @@ worker thread, where an overflow of the C stack kills the image."
       (<- (ci-down ?n) (> ?n 0) (lisp ?m (1- ?n)) (ci-down ?m))
       (dotimes (i 3)
         (is (equal '(:too-deep t ((done))) (ci-deep-then-shallow))))
+      #-darwin
       (is (equal '(:too-deep t ((done)))
                  (bt:join-thread
                   (bt:make-thread #'ci-deep-then-shallow
