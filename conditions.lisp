@@ -31,9 +31,10 @@ belong to this store (#422)."
   ((file :initarg :file :reader patch-file)
    (transaction-id :initarg :transaction-id :reader patch-transaction-id)
    (cause :initarg :cause :reader patch-cause))
-  (:documentation "The transaction IS committed and applied; writing its
-id into its .txn file's header afterwards failed (#422).  CAUSE is the
-original condition.")
+  (:documentation "No longer signalled: the id is written into the .txn
+file's header before the commit point, so a failure there leaves the
+transaction uncommitted (#537).  In 5.0 and 5.1 it meant: committed and
+applied, but writing the id afterwards failed (#422).")
   (:report (lambda (error stream)
              (with-slots (file transaction-id cause) error
                (format stream "Transaction ~16,'0X is committed and ~

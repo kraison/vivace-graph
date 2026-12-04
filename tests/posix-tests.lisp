@@ -241,3 +241,60 @@ use here is -- there it is a failure, not a skip (#438)."
                      alloc)
                  (is (plusp alloc)))))
         (ignore-errors (delete-file path))))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #537.  A commit writes its .txn file through a descriptor: the
+;;; bytes with %POSIX-WRITE-OCTETS, the id in place with
+;;; %POSIX-PWRITE-OCTETS.
+;;; ---------------------------------------------------------------------------
+
+(defun %file-octets (path)
+  (with-open-file (in path :element-type '(unsigned-byte 8))
+    (let ((octets (make-array (file-length in)
+                              :element-type '(unsigned-byte 8))))
+      (read-sequence octets in)
+      octets)))
+
+(defun %octets (&rest values)
+  (make-array (length values) :element-type '(unsigned-byte 8)
+                              :initial-contents values))
+
+(test write-octets-writes-the-whole-vector
+  "Three mebibytes go out whole and in order, after what the
+descriptor's position had passed."
+  (with-temp-directory (dir)
+    (let* ((path (merge-pathnames "whole.bin" dir))
+           (count (* 3 1024 1024))
+           (octets (make-array count :element-type '(unsigned-byte 8)))
+           (fd (%open-rw path)))
+      (dotimes (i count)
+        (setf (aref octets i) (mod (* i 31) 251)))
+      (unwind-protect
+           (progn
+             (is (= 2 (graph-db::%posix-write-octets fd (%octets 1 2))))
+             (is (= count (graph-db::%posix-write-octets fd octets))))
+        (graph-db::%posix-close fd))
+      (let ((read (%file-octets path)))
+        (is (= (+ 2 count) (length read)))
+        (is (equalp (%octets 1 2) (subseq read 0 2)))
+        (is (equalp octets (subseq read 2)))))))
+
+(test pwrite-octets-writes-in-place
+  "The octets land at the offset; the other bytes, the length and the
+descriptor's position are as they were."
+  (with-temp-directory (dir)
+    (let* ((path (merge-pathnames "place.bin" dir))
+           (fd (%open-rw path)))
+      (unwind-protect
+           (progn
+             (graph-db::%posix-write-octets
+              fd (make-array 20 :element-type '(unsigned-byte 8)
+                                :initial-element 7))
+             (graph-db::%posix-lseek fd 2 graph-db::+seek-set+)
+             (is (= 8 (graph-db::%posix-pwrite-octets
+                       fd (%octets 1 2 3 4 5 6 7 8) 10)))
+             ;; The position is still 2: this lands there.
+             (graph-db::%posix-write-octets fd (%octets 9)))
+        (graph-db::%posix-close fd))
+      (is (equalp (%octets 7 7 9 7 7 7 7 7 7 7 1 2 3 4 5 6 7 8 7 7)
+                  (%file-octets path))))))
