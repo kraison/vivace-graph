@@ -5,7 +5,8 @@ index), #521 (the count journal; its rulings C4, C7 and C8 say when a
 recovery still rebuilds by scan). **Date:** 2026-12-04. **Status:**
 approved by Kevin 2026-12-04, section 6's three calls as proposed.
 Approach chosen by Kevin the same day: make the recount fast
-(section 2).
+(section 2); built the same day (section 8 says what the building
+changed).
 
 ## 0. Problem
 
@@ -133,3 +134,20 @@ no-op are not touched.
 On the store of section 1: about 310 seconds where it is 1,208, so a
 recovery that scans takes about six minutes where it takes 25, and
 the maps are the same entry for entry.
+
+## 8. As built
+
+- **Measured.** On the store of section 1 `rebuild-count-indexes`
+  takes 301 seconds, and each of the 1,876,439 entries equals the one
+  the store held. `bench-count-rebuild` at small scale: 5.7 to 5.8
+  seconds before, 1.95 to 2.07 after (`docs/perf-baselines.md`).
+- **The walk counts with the commit's own code.** While a build walks,
+  `*count-tally*` is bound and `%count-adjust` adds to the tally
+  instead of writing, as it adds to a plan while `*count-plan*` is
+  bound. So `%count-node` is called as before, and the test that
+  watches it during a rebuild is unchanged: three probes moved to
+  `%begin-count-build`, not four.
+- **F4's function** is `push-first-in-fresh-skip-list`.
+- **Tests:** `tests/count-rebuild-tests.lisp`, 108 checks. Two were
+  added to section 5's list: the stored pairs equal a commit's, and a
+  skip-list rebuild adds to, updates and looks up no map.

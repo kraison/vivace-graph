@@ -401,11 +401,48 @@ GH #255.)
   which differed in the whole runs, agree when run alone three times
   an image, twice a side (494 to 609/s against 529 to 611; 676 to
   716 us against 675 to 865). `reopen` is faster on the branch: 3.8
-  to 4.1 s against 5.8 and 6.0. Whether the distance to the baseline
-  is that day's load or a change that shipped before 5.1.0 is not
-  settled: it needs a run on a quiet machine, and then a fix or a
-  re-bless. The baseline also lacks 38 labels added since. The 5.1.0
-  tree needed the fix below to run at all.
+  to 4.1 s against 5.8 and 6.0. The distance to the baseline is
+  placed by the next entry. The baseline also lacks 38 labels added
+  since. The 5.1.0 tree needed the fix below to run at all.
+- **The same check on a quiet machine, 2026-12-04** (#533, #537):
+  `results/gate-5.2-quiet-linux-xen-1-5ca563f.report`, load 0.85 at
+  the start. `check-perf` failed 16 rows, so the day before's failure
+  was not load. The same benches at the commit the g5 baseline was
+  blessed from, the same hour
+  (`results/baseline-commit-today-linux-xen-1-3970454.report`), sort
+  the rows:
+  - *The commit path, eight rows, is a change in the code* (#537).
+    The baseline's commit still meets the baseline; the branch does
+    not: `commit-per-op-Ntxn` 1,812/s at the baseline's commit and
+    1,561 on the branch, `commit-multigraph-n1` 529 us and 705,
+    `clock-commit-local` 530 us and 706. Runs at v4.0.0, v4.1.0 and
+    three commits of early November put the whole step at #422, the
+    transaction id written into the `.txn` file's header after the
+    commit lock: `results/commit-before-422-linux-xen-1-abb2704.report`
+    against `results/commit-after-422-linux-xen-1-ef57973.report`,
+    1,733/s to 1,520, 562 us to 700, 565 us to 678. The patch opens
+    the file again through a stream: about 120 us a commit. 5.0.0 and
+    5.1.0 shipped with it.
+  - *Six rows are the machine:* the baseline's own commit misses them
+    today too (`vector-knn-k10` 132/s against 168 and `-20k` 37
+    against 43, `memory-checkpoint` 0.23 s against 0.18,
+    `memory-open-image-restore` 0.50 s against 0.40,
+    `compact-trust-tags` 1.26 s against 1.10,
+    `clock-epoch-alloc-contended`). They want a re-bless.
+  - `memory-open-rebuild` (1.16 s at the baseline's commit, 1.42 on
+    the branch) and `watermark-persist-warm` are not placed.
+  Single runs: differences under about a tenth are noise.
+- **#538, the count rebuild** (`bench-count-rebuild`, not in
+  `run-perf`; `tests/perf/run-bench.sh bench-count-rebuild`). It
+  times `rebuild-count-indexes` over a claim family of 20,000 binary
+  claims with distinct keys at small scale: three declarations on two
+  owners, one a subclass of the other. `linux-xen-1`, SBCL 2.6.6,
+  2026-12-04, three runs a side: 5.79, 5.71 and 5.81 s before
+  (07e4128), 1.95, 1.95 and 2.07 s after (66e8566). On a store of
+  about 940,000 claims, 24 declarations and 1,876,439 count entries:
+  1,208 s before (#521's measurement), 301 s after, every entry equal
+  to the one the store held. What remains is reading the nodes, about
+  100 us each (#539).
 - **`rules-rerun` could not run from 2026-11-10 to 2026-12-03.** Its
   rule's head and body were plain strings broken with a tilde, read
   as an eighth argument, so the rule was refused and `run-perf`

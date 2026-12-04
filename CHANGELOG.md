@@ -191,6 +191,30 @@ between releases; cutting a release renames it to the new version and dates it.
     during the scan is followed by one that scans.
   Design: `docs/superpowers/specs/2026-12-03-count-replay-design.md`.
 
+- **A count rebuild reads each node once** (#538). Where a recovery
+  cannot believe the count journal it rebuilds the count maps by
+  scan (the cases are in the entry above), and so does the first
+  count read after a re-applied write. The rebuild walked an owner
+  class once for each declaration and searched the on-disk map twice
+  for each node and key prefix: 1,208 seconds on a store of about
+  940,000 claims. Now:
+  - each root owner class is walked once, and a node feeds every
+    declaration of its class, by the rule a commit counts by;
+  - the counts are tallied in memory and each map is written once, a
+    skip list greatest key first with no search
+    (`push-first-in-fresh-skip-list`);
+  - `graph-db::*count-tally-limit*`, 2,000,000 keys by default and
+    about 280 bytes a key on SBCL, bounds the tally: past it the keys
+    are written to the maps and the build goes on, slower and as
+    correct.
+
+  The same store rebuilds in 301 seconds with every one of its
+  1,876,439 entries unchanged, so a recovery that scans takes about
+  six minutes where it took 25. What remains is the cost of reading
+  a node (#539). Internal: `%build-count-index-for-spec` is replaced
+  by `%build-count-indexes`. Design:
+  `docs/superpowers/specs/2026-12-04-count-recount-design.md`.
+
 - **A sequenced rule's `not` over a claim cuts the conclusion's
   period around the blocker** (#509). The conclusion no longer
   disappears whole when a blocker appears. It comes back whole when

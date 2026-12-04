@@ -99,7 +99,7 @@
 ;; recursive-ring-outcome                 OUTCOME COMPLETE  SOLUTIONS 200  
 
 (:PERF-REPORT :TAG "ab-510-1" :IMPL "SBCL 2.6.6" :SCALE :NORMAL :GENERATION 5
- :HOST "odm" :ENTRIES
+ :HOST "linux-xen-1" :ENTRIES
  (("insert-vertices" :OPS 20000 :SECONDS 3.012 :OPS/S 6640)
   ("lookup-by-id" :OPS 20000 :SECONDS 0.05 :OPS/S 399984)
   ("scan-vertices" :OPS 20000 :SECONDS 0.089 :OPS/S 224712)
