@@ -487,9 +487,9 @@ adjustment, as a commit makes (design F4, F6)."
   "Build SPECS, whose owners are ROOT or its subclasses, from one walk
 of ROOT's live nodes, and publish each map whole
 (%INSTALL-BUILT-COUNT-INDEX, which retires the one it replaces).  A
-node feeds the maps a commit would adjust for it; deleted nodes are
-skipped and one bad node is tolerated, as %BUILD-INDEX-FOR-SPEC does
-(design F1 to F6)."
+node feeds the maps a commit would adjust for it; the walk passes no
+deleted node, and one bad node is tolerated, as %BUILD-INDEX-FOR-SPEC
+does (design F1 to F6)."
   (let* ((build (%make-count-build))
          (entries (mapcar (lambda (spec)
                             (cons (%count-index-key spec)
@@ -513,13 +513,12 @@ skipped and one bad node is tolerated, as %BUILD-INDEX-FOR-SPEC does
                                             entries :test #'equal)
                                  when entry collect (cdr entry))))))
              (count-node (node)
-               (unless (deleted-p node)
-                 (dolist (cix (maps-for (class-of node)))
-                   (ignore-errors
-                    (%count-node cix node 1 (%current-p cix node))))
-                 (when (>= (count-build-keys build)
-                           *count-tally-limit*)
-                   (%flush-count-tally build)))))
+               (dolist (cix (maps-for (class-of node)))
+                 (ignore-errors
+                  (%count-node cix node 1 (%current-p cix node))))
+               (when (>= (count-build-keys build)
+                         *count-tally-limit*)
+                 (%flush-count-tally build))))
       (let ((*count-tally* build))
         (if (subtypep root 'edge)
             (map-edges #'count-node graph :edge-type root

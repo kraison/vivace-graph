@@ -238,7 +238,15 @@ its own; a deleted node feeds none."
                             (graph-db::install-count-indexes g)))))
       (is (equal '(2 1) (%cr-count g 'cr-link '(obj) "o1")))
       (is (subsetp kept (%cr-maps g))
-          "the three maps already built were left alone"))))
+          "the three maps already built were left alone")
+      ;; GH #520: the root file names a map when it is built.
+      (is (member (graph-db::view-index-address
+                   (graph-db::count-index-skip-list (gethash key reg)))
+                  (mapcar #'third
+                          (cl-store:restore
+                           (graph-db::count-index-root-file
+                            (graph-db::location g)))))
+          "the root file names the new map"))))
 
 (defun %cr-raw (g)
   "The raw (key . value) pairs of G's four maps, skip lists all."
@@ -283,6 +291,7 @@ map while a rebuild runs; every key reaches its map from the tally."
 
 (defun %cr-fresh-list-assertions (sl n what)
   (is (= n (graph-db::skip-list-count sl)) "~A: the length" what)
+  (is (= n (graph-db::%sl-length sl)) "~A: the stored length" what)
   (is (every (lambda (node) (graph-db::%sn-fully-linked-p sl node))
              (graph-db::skip-list-to-node-list sl))
       "~A: every node is marked fully linked" what)

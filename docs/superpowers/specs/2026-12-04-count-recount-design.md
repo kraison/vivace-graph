@@ -148,6 +148,6 @@ the maps are the same entry for entry.
   watches it during a rebuild is unchanged: three probes moved to
   `%begin-count-build`, not four.
 - **F4's function** is `push-first-in-fresh-skip-list`.
-- **Tests:** `tests/count-rebuild-tests.lisp`, 108 checks. Two were
+- **Tests:** `tests/count-rebuild-tests.lisp`, 111 checks. Two were
   added to section 5's list: the stored pairs equal a commit's, and a
   skip-list rebuild adds to, updates and looks up no map.
