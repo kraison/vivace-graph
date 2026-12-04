@@ -142,6 +142,38 @@ base tuple and the claims that would overlap.  Nothing survives."
         (is (= 2 (length (edv-conflicting-ids e))))))
     (is (= 3 (length (%tt-runs g "r2"))) "nothing of the refusal survived")))
 
+(test an-overlap-report-prints-for-either-arity
+  "GH #512: the report took the object endpoint as two FORMAT arguments
+behind ~@[, so a unary claim's NIL pair shifted the rest and printing
+signalled TYPE-ERROR."
+  (with-claim-graph (g)
+    (flet ((report (thunk)
+             (handler-case (progn (with-transaction () (funcall thunk))
+                                  nil)
+               (extent-disjointness-violation (c)
+                 (princ-to-string c)))))
+      (let ((unary
+              (report
+               (lambda ()
+                 (loop for (from to) in (list (list (ts 2022 1 1)
+                                                    (ts 2022 3 31))
+                                              (list (ts 2022 2 1)
+                                                    (ts 2022 6 30)))
+                       do (make-tt-claim-unary
+                           :subject-namespace :region :subject-key "r9"
+                           :relation "flagged" :producer "series"
+                           :standing :observed
+                           :extent (exact-interval from to))))))
+            (binary
+              (report
+               (lambda ()
+                 (%tt-run "r9" "a" (ts 2022 1 1) (ts 2022 3 31))
+                 (%tt-run "r9" "a" (ts 2022 2 1) (ts 2022 6 30))))))
+        (is-true (and unary (search "\"flagged\" would have 2" unary)))
+        (is-true (and binary
+                      (search "\"in-state\" (:STATE \"a\") would have 2"
+                              binary)))))))
+
 (test two-overlapping-runs-in-one-transaction-are-refused
   "Neither is in the store yet; only the transaction's own creates can
 show the overlap (the view's other edge, as membership)."

@@ -321,18 +321,22 @@ its parts the same way, so every path spells the identical symbol
 (defun make-= (x y) `(= ,x ,y))
 
 (defun compile-call (predicate arity args cont)
-  "Compile a call to a prolog predicate."
-  (let ((functor (make-functor-symbol predicate arity)))
+  "Compile a call to a prolog predicate.  CONT, the code for the rest
+of the body, is written once: twice, and every goal doubles the form
+(GH #505)."
+  (let* ((functor (make-functor-symbol predicate arity))
+         (k (if (atom cont) cont (gensym "K"))))
     `(let ((func (or (get-functor-fn ',functor)
                      (gethash ',functor *prolog-global-functors*))))
        (%tick)                          ; account one inference / enforce bounds
        (if (functionp func)
            ;; The ports (GH #124): one special read where the old
            ;; *PROLOG-TRACE* check sat; the untraced call is as before.
-           (let ((hook *prolog-port-hook*))
+           (let ((hook *prolog-port-hook*)
+                 ,@(unless (atom cont) `((,k ,cont))))
              (if hook
-                 (%ported-call hook ',functor func (list ,@args) ,cont)
-                 (funcall func ,@args ,cont)))
+                 (%ported-call hook ',functor func (list ,@args) ,k)
+                 (funcall func ,@args ,k)))
            ;; Unknown predicate: stay noisy (a mistyped goal surfaces) but carry
            ;; an existence_error ball so catch/3 can recover from it.
            (error 'prolog-error
@@ -565,12 +569,22 @@ out."
        (compile-unify-variable y1 x1 bindings))
       (t (values 't (extend-bindings x1 y1 bindings))))))  ; 8,9
 
+(defun self-bind (var bindings)
+  "BINDINGS with VAR bound to itself, unless bound already.  An alias
+is followed to the variable it stands for, which is the one the code
+holds: bound by name alone, a later = on that variable compiles to
+another alias and checks nothing (GH #508)."
+  (let ((b (get-binding var bindings)))
+    (cond ((null b) (extend-bindings var var bindings))
+          ((eq (car b) (cdr b)) bindings)
+          (t (dolist (v (variables-in (cdr b)) bindings)
+               (setf bindings (self-bind v bindings)))))))
+
 (defun bind-variables-in (exp bindings)
   "Bind all variables in exp to themselves, and add that to
-  bindings (except for variables already bound)."
+  bindings (except for variables already bound; SELF-BIND)."
   (dolist (var (variables-in exp))
-    (unless (get-binding var bindings)
-      (setf bindings (extend-bindings var var bindings))))
+    (setf bindings (self-bind var bindings)))
   bindings)
 
 (defun follow-binding (var bindings)
@@ -582,10 +596,9 @@ out."
             b))))
 
 (defun bind-new-variables (bindings goal)
-  "Extend bindings to include any unbound variables in goal."
-  (let ((variables (remove-if #'(lambda (v) (assoc v bindings))
-                              (variables-in goal))))
-    (nconc (mapcar #'self-cons variables) bindings)))
+  "Extend bindings to include any unbound variables in goal, and the
+variables its aliased ones stand for (SELF-BIND)."
+  (bind-variables-in goal bindings))
 
 (defun self-cons (x) (cons x x))
 
@@ -748,6 +761,50 @@ body (which sees G's bindings).  G is an opaque cut barrier."
                                      body)
                               cont bindings)))))))
 
+(defun compile-if-else (test then else body cont bindings)
+  "The code for (if TEST THEN ELSE) and BODY, the goals after it.  BODY
+is compiled once, into a local function both arms continue into: twice,
+and each such if doubles what follows it (GH #507).  The arms share it
+as OR's disjuncts share theirs, so the if's variables are bound first
+and a = in TEST or an arm unifies at run time, where BODY can see it."
+  (let* ((barrier (prolog-gensym "IF"))
+         (trail (prolog-gensym "TRAIL"))
+         (floor (prolog-gensym "FLOOR"))
+         (outer *functor*)
+         (outer-flag *clause-cut-flag*)
+         (tail (and body (prolog-gensym "F")))
+         (k (if tail `#',tail cont))
+         (bindings (if tail
+                       (bind-new-variables bindings (list test then else))
+                       bindings))
+         (code
+           `(let ((,trail (fill-pointer *trail*))
+                  (,floor *negation-floor*))
+              ;; BLOCK yields NIL when Test succeeded (return-from in
+              ;; %commit), or :TEST-FAILED when it fell through -- the
+              ;; latter is the only case in which Else runs.  With an
+              ;; else arm Test is read as closed (tabling design D4):
+              ;; the floor covers Test and %unfloor lifts it for Then
+              ;; and, through Then, for BODY.
+              (if (with-negation-floor ()
+                    (block ,barrier
+                      ,(let ((*functor* barrier) (*clause-cut-flag* nil))
+                         (compile-body
+                          (list test
+                                (list '%commit barrier outer outer-flag)
+                                (list '%unfloor floor)
+                                then)
+                          k bindings))
+                      :test-failed))
+                  (progn
+                    (undo-bindings ,trail)
+                    ,(compile-body (list else) k bindings))))))
+    (if tail
+        ;; BODY compiles here, under the clause's own cut scope.
+        `(flet ((,tail () ,(compile-body body cont bindings)))
+           ,code)
+        code)))
+
 (def-prolog-compiler-macro if (goal body cont bindings)
   "(if Test Then) and (if Test Then Else): ISO soft cut.  Commit to the first
 solution of Test; if Test has a solution run Then (seeing Test's bindings),
@@ -758,41 +815,21 @@ barrier; a cut in Then or Else cuts the enclosing clause."
     (if (or (not (<= 2 n 3)) (notevery #'static-goal-p args))
         :pass
         (destructuring-bind (test then &optional else) args
-          (let ((barrier (prolog-gensym "IF"))
-                (trail (prolog-gensym "TRAIL"))
-                (floor (prolog-gensym "FLOOR"))
-                (outer *functor*)
-                (outer-flag *clause-cut-flag*))
-            ;; The Test->commit->Then->tail path is one walk so Test's bindings
-            ;; thread into Then.  %commit returns from BARRIER after the first
-            ;; Test solution; if Test never succeeds the block falls through.
-            (if (= n 2)
+          (if (= n 3)
+              (compile-if-else test then else body cont bindings)
+              ;; The Test->commit->Then->tail path is one walk so Test's
+              ;; bindings thread into Then.  %commit returns from BARRIER
+              ;; after the first Test solution; if Test never succeeds
+              ;; the block falls through.
+              (let ((barrier (prolog-gensym "IF"))
+                    (outer *functor*)
+                    (outer-flag *clause-cut-flag*))
                 `(block ,barrier
                    ,(let ((*functor* barrier) (*clause-cut-flag* nil))
                       (compile-body
                        (list* test (list '%commit barrier outer outer-flag)
                               then body)
-                       cont bindings)))
-                `(let ((,trail (fill-pointer *trail*))
-                       (,floor *negation-floor*))
-                   ;; BLOCK yields NIL when Test succeeded (return-from in
-                   ;; %commit), or :TEST-FAILED when it fell through -- the
-                   ;; latter is the only case in which Else runs.  With an
-                   ;; else arm Test is read as closed (tabling design D4):
-                   ;; the floor covers Test and %unfloor lifts it for Then.
-                   (if (with-negation-floor ()
-                         (block ,barrier
-                           ,(let ((*functor* barrier) (*clause-cut-flag* nil))
-                              (compile-body
-                               (list* test
-                                      (list '%commit barrier outer outer-flag)
-                                      (list '%unfloor floor)
-                                      then body)
-                               cont bindings))
-                           :test-failed))
-                       (progn
-                         (undo-bindings ,trail)
-                         ,(compile-body (cons else body) cont bindings))))))))))
+                       cont bindings)))))))))
 
 ;;; aggregate-all/3 (GH #123, aggregation design D1).  The validator and
 ;;; the result function serve the compiler macro and the runtime functor.
@@ -1462,10 +1499,44 @@ DECLARE-FUNCTOR-COST-UNBOUNDED's static one does (GH #334).")
     (+ (get-internal-real-time)
        (round (* seconds internal-time-units-per-second)))))
 
+(defun %query-stopped (control)
+  "Signal the PROLOG-RESOURCE-ERROR of a stop requested through CONTROL
+(GH #519).  Out of line: %TICK is inlined into every clause."
+  (error 'prolog-resource-error
+         :reason (format nil "query stopped~@[: ~A~]"
+                         (let ((why (query-control-stop control)))
+                           (and (not (eq why t)) why)))
+         :ball (resource-error-ball :stopped)))
+
+(defun query-stopped-p (condition)
+  "True when CONDITION is the PROLOG-RESOURCE-ERROR of a requested stop
+(REQUEST-QUERY-STOP), not of a budget or a deadline (GH #519)."
+  (and (typep condition 'prolog-resource-error)
+       (equal (second (prolog-error-ball condition))
+              '(:resource-error :stopped))))
+
+#+ecl
+(defvar *stack-guard-p* nil
+  "True inside CALL-EXTENDING-STACKS (GH #495).")
+
+#+ecl
+(defvar *stack-outgrown* nil
+  "True once this query has outgrown the frame stack.  %TICK then
+throws to CALL-EXTENDING-STACKS, which ends the query (GH #495).")
+
 (declaim (inline %tick))
 (defun %tick ()
   "Account one inference and abort the query (PROLOG-RESOURCE-ERROR) if a
-resource bound is exceeded.  A no-op when no bound is in effect."
+resource bound is exceeded or its control's stop was requested.  With no
+bound and no control, a no-op."
+  #+ecl (when *stack-outgrown* (throw '%stack-outgrown nil))
+  (let ((control *query-control*))
+    (when control
+      (setf (query-control-inferences control)
+            (logand most-positive-fixnum
+                    (1+ (query-control-inferences control))))
+      (when (query-control-stop control)
+        (%query-stopped control))))
   (when *inference-budget*
     (when (> (incf *inference-count*) *inference-budget*)
       (error 'prolog-resource-error
@@ -1567,6 +1638,57 @@ always allowed and are not tagged.")
   (iterate:iter (iterate:for k iterate:in plist iterate::by 'cddr)
                 (iterate:for v iterate:in (cdr plist) iterate::by 'cddr)
                 (iterate:collect (cons k v))))
+
+#+ecl
+(defun %extend-stack (condition)
+  "Extend the frame stack CONDITION reports full, and mark the query."
+  (let ((extend (find-restart 'continue condition)))
+    (when (and extend
+               (eq (ext:stack-overflow-type condition) 'ext:frame-stack))
+      (setf *stack-outgrown* t)
+      (invoke-restart extend))))
+
+#+ecl
+(defun %guard-frame-stack (thunk limit)
+  "Call THUNK, extending the frame stack when it fills.  => THUNK's
+values in a list, or :OUTGROWN when %TICK ended the query.  The
+stack's limit goes back to LIMIT here, after the throw has landed: a
+resize moves the stack under an unwind in flight (GH #495)."
+  (let ((*stack-guard-p* t)
+        (*stack-outgrown* nil)
+        (values :outgrown))
+    (catch '%stack-outgrown
+      (setf values
+            (multiple-value-list
+             (handler-bind ((ext:stack-overflow #'%extend-stack))
+               (funcall thunk)))))
+    (when *stack-outgrown*
+      (ignore-errors (ext:set-limit 'ext:frame-stack limit)))
+    values))
+
+(defun call-extending-stacks (thunk)
+  "Call THUNK.  On ECL, a recursion that fills the frame stack ends
+with a PROLOG-RESOURCE-ERROR at its next inference, signalled from
+here, and the stack's limit is put back.  ECL takes a frame a level
+and does not survive a non-local exit from the overflow itself:
+manual Ch9, GH #495."
+  #-ecl (funcall thunk)
+  #+ecl
+  (if *stack-guard-p*
+      (funcall thunk)
+      (let* ((limit (ext:get-limit 'ext:frame-stack))
+             (values (%guard-frame-stack thunk limit)))
+        (when (eq values :outgrown)
+          (error 'prolog-resource-error
+                 :reason (format nil "the recursion outgrew ECL's frame ~
+stack (~D); raise it and EXT:C-STACK with EXT:SET-LIMIT" limit)
+                 :ball (resource-error-ball :stack)))
+        (values-list values))))
+
+(defun %run-select (function)
+  "Run FUNCTION, a SELECT's top-level functor, to its end."
+  (call-extending-stacks
+   (lambda () (funcall function #'prolog-ignore))))
 
 (defmacro select (options vars &rest goals)
   "Run the Prolog query GOALS and collect the bindings of the result VARS.
@@ -1673,7 +1795,7 @@ SELECT-FIRST for common shorthands."
                    (as-of
                     ;; GH #115: the query at a named epoch.
                     `(call-with-read-snapshot
-                      (lambda () (funcall func #'prolog-ignore)) *graph*
+                      (lambda () (%run-select func)) *graph*
                       :as-of ,as-of
                       :if-reaped ,(or (cdr (assoc :if-reaped options))
                                       :error)))
@@ -1684,8 +1806,8 @@ SELECT-FIRST for common shorthands."
                     ;; Inherits an enclosing transaction if one is
                     ;; already active.
                     `(call-with-read-snapshot
-                      (lambda () (funcall func #'prolog-ignore)) *graph*))
-                   (t `(funcall func #'prolog-ignore)))))
+                      (lambda () (%run-select func)) *graph*))
+                   (t `(%run-select func)))))
          (progn
            (delete-functor functor)
            (release-prolog-symbol top-level-query)))

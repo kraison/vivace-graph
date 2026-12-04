@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 VivaceGraph (`graph-db`) is an ACID-compliant object graph database written in pure Common Lisp, taking design inspiration from CouchDB, neo4j and AllegroGraph. It supports user-defined indexes, map-reduce views, master/slave replication, and a Prolog-like query language. The on-disk store is built from scratch on memory-mapped files — there is no external storage engine.
 
-Supported implementations: SBCL (>= 1.045), Clozure CL (CCL; Linux x86_64 only — see below), ECL (>= 21.2.1; full suite green on ECL 21.2.1 and 26.5.5, macOS arm64 + Linux), and LispWorks. CCL is usable on Linux but **not on Apple-Silicon macOS**: the Clozure ARM64 port has been stalled for ~5 years, and macOS support for Intel (x86_64) binaries is nearly gone, so there is no working CCL on an M-series Mac (development here is on an M3). On Apple Silicon, develop/test with SBCL or ECL; reach for CCL only on Linux. Code is heavily conditionalized with `#+sbcl` / `#+ccl` / `#+ecl` / `#+lispworks` reader macros — when editing low-level code (locks, MOP, mmap, hash tables) you usually must handle all four. ECL has its own gotchas worth knowing before touching that code: it has no custom hash-table tests (use `equalp`, never `:test`/`:hash-function`), cl-store can't serialize structs without the shim in `cl-store-ecl.lisp`, `defstruct` makes a setf *expander* but no `(setf accessor)` function, and any per-impl reader-conditional that wraps a value or a macro `,@body` must include an `#+ecl` branch or the form silently becomes empty. CCL's own: a file stream is private to the thread that opened it unless opened with `:sharing :lock`, so a stream another thread writes or flushes needs it (#315); its fixnum is 60 bits, ECL's 61, SBCL's 62 (#424); a second `join-thread` on a finished thread blocks forever, so guard a repeat join with `thread-alive-p` (#433).
+Supported implementations: SBCL (>= 1.045), Clozure CL (CCL; Linux x86_64 only — see below), ECL (>= 26.5.5, as the README says; the main, rules and query suites ran green on 26.5.5 on Linux x86-64 at d296c58, 2026-12-03, the first whole main-suite run there since #495 appeared; macOS arm64 was last run whole at the 5.1.0 gate, #497), and LispWorks. CCL is usable on Linux but **not on Apple-Silicon macOS**: the Clozure ARM64 port has been stalled for ~5 years, and macOS support for Intel (x86_64) binaries is nearly gone, so there is no working CCL on an M-series Mac (development here is on an M3). On Apple Silicon, develop/test with SBCL or ECL; reach for CCL only on Linux. Code is heavily conditionalized with `#+sbcl` / `#+ccl` / `#+ecl` / `#+lispworks` reader macros — when editing low-level code (locks, MOP, mmap, hash tables) you usually must handle all four. ECL has its own gotchas worth knowing before touching that code: it has no custom hash-table tests (use `equalp`, never `:test`/`:hash-function`), cl-store can't serialize structs without the shim in `cl-store-ecl.lisp`, `defstruct` makes a setf *expander* but no `(setf accessor)` function, and any per-impl reader-conditional that wraps a value or a macro `,@body` must include an `#+ecl` branch or the form silently becomes empty; its `find-package` faults while another thread is in `delete-package`, so nothing deletes a package at run time there (#498); and it does not survive a non-local exit from a frame stack overflow, which a recursion about 2,000 deep reaches (#495). CCL's own: a file stream is private to the thread that opened it unless opened with `:sharing :lock`, so a stream another thread writes or flushes needs it (#315); its fixnum is 60 bits, ECL's 61, SBCL's 62 (#424); a second `join-thread` on a finished thread blocks forever, so guard a repeat join with `thread-alive-p` (#433); it runs with float traps off, so an overflow returns an infinity instead of signalling: check the result, not only `arithmetic-error` (`%in-range`, #533).
 
 ## Loading, building, running
 
@@ -29,8 +29,13 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, ~50 files across `tests/` and its
-subdirectories, **5,154 checks** as of 2026-08-31. Run a suite through ASDF:
+**There IS an automated test framework** — FiveAM, 218 `.lisp` files across `tests/`
+and its subdirectories, in thirteen test systems (`graph-db/test`,
+`/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
+`/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
+`/acid-test`, `/stress-test`, `/concurrent-stress-test`, `/perf-test`;
+`tests/README.md`): **23,690 checks** in the nine suites CI runs, as of
+2026-12-03 (run 47153982556; `docs/ci.md`). Run a suite through ASDF:
 
 ```
 (asdf:test-system :graph-db)              ; the main suite
@@ -39,9 +44,10 @@ subdirectories, **5,154 checks** as of 2026-08-31. Run a suite through ASDF:
 (asdf:test-system :graph-db/stress-test)
 ```
 
-**SBCL needs `--dynamic-space-size 16384`** to run a suite. The default 1 GiB heap dies
-with "Heap exhausted, game over" partway in — `make-graph`'s type index eagerly builds
-131,072 index-lists, and a suite creates many graphs in one image.
+**The runners pass `--dynamic-space-size 16384` (CI: 12288); the main suite no longer
+needs it.** It passes at 1024 and at 4096, with 0.12 GiB in use after a collection at most
+(measured 2026-12-03, `tests/README.md`; #530). The eager type index that once exhausted
+the default heap went in 4.0.0. The other suites have not been measured at a small heap.
 
 Three traps when running tests here:
 
@@ -126,6 +132,11 @@ Scratch locations differ between the two generations of tests:
   :inherit-configuration))`. Register the main checkout with `:directory`,
   not `:tree`, or the nested worktrees' `.asd` files get picked up
   (`tests/README.md`).
+- **No host names in this public repo** (Kevin, 2026-12-03): not in docs,
+  the CHANGELOG, specs, perf reports or their file names, comments, issues
+  or commit messages. Say what the machine is, or use its alias once #523's
+  host-name unit lands (`docs/superpowers/specs/2026-12-03-website-design.md`,
+  "Host names"). Older text is being cleaned under #523.
 - **ECL is not release-gating.** Verify on SBCL, catch ECL up in dedicated
   sessions, and say when it was skipped. Support stays: don't remove
   `#+ecl` arms. ECL's default GC heap cap (4 GB) is below what the suites
@@ -155,24 +166,67 @@ Scratch locations differ between the two generations of tests:
     `*peer-protocol-version*` bump agreed with its consumers (manual Ch16,
     PR #217).
 
-## Architecture (bottom-up)
+## Architecture
 
-The system is layered. Lower layers know nothing of graph semantics; higher layers build on them.
+The figures are in `docs/architecture.md`: the systems and the core's
+layers in load order, the process and what it talks to, every file of a
+graph directory, the claim model, the threads and locks, and the commit
+path. Each cites the lines it was drawn from, and it is kept true at
+every `/wrap` (the `diagrams` skill). The short version:
 
-1. **Storage primitives** — `mmap.lisp` (CFFI memory-mapped files, with SEGV-retry `:around` methods on `set-byte`/`get-byte`), `posix.lisp` (hand-rolled CFFI bindings for the POSIX calls the embeddable core needs, replacing `osicat` there), `allocator.lisp` (binned heap allocator over an mmap'd region), `buffer-pool.lisp`, `serialize.lisp` (custom binary (de)serialization; type tag bytes are defined in `globals.lisp`), `pcons.lisp`/`pmem.lisp` (persistent cons cells).
-2. **On-disk collections** — `linear-hash.lisp` (linear hashing, the main key→offset table), `skip-list.lisp` + `skip-list-cursors.lisp`, `index-list.lisp`.
-3. **Graph indexes** — `ve-index.lisp` (vertex↔edge adjacency, in/out), `vev-index.lisp` (vertex-edge-vertex), `type-index.lisp` (nodes by type). A graph keeps separate `ve-index-in`, `ve-index-out`, and `vev-index` instances.
-4. **Graph model** — `graph-class.lisp`/`graph.lisp` (the `graph`/`master-graph`/`slave-graph` classes and `make-graph`/`open-graph`/`close-graph`), `schema.lisp` (node-type registry, per-class rw-locks), `node-class.lisp` + `primitive-node.lisp` + `vertex.lisp` + `edge.lisp` (the MOP-based persistent object model), `views.lisp` (map/map-reduce indexes), `gc.lisp`.
-5. **Transactions** — `transactions.lisp` (ACID with read-set/write-set validation and retry; `*maximum-transaction-attempts*` then exclusive lock), `transaction-restore.lisp`, `transaction-log-streaming.lisp`, `transaction-streaming.lisp`. Replication: `backup.lisp`, `replication.lisp`, `txn-log.lisp`.
-6. **Query** — a full embedded Prolog engine: `functor.lisp`, `prologc.lisp` (compiler), `prolog-functors.lisp` (built-in predicates). `select` / `select-flat` / `select-one` / `do-query` are the query entry points. `interface.lisp` + `traverse.lisp` provide the Lisp-method query API (`map-vertices`, `map-edges`, `traverse`, `outgoing-edges`, etc.).
-7. **REST** — `rest.lisp` exposes the graph over HTTP (hunchentoot/ningle/clack); `start-rest` / `stop-rest` / `def-rest-procedure`.
-8. **GUI** — optional `graph-db/gui` subsystem (`gui/`): the web cockpit backend (`start-gui`/`stop-gui`, roster/stats/explorer JSON API + static assets); separate from `rest.lisp`, tested by `graph-db/gui-test` over real HTTP (GH #269).
+- **A dozen systems, one engine.** `graph-db/core` is the embeddable
+  engine: 78 files in one `:serial` chain in `graph-db.asd`. In load
+  order: the storage primitives (`mmap.lisp`, `posix.lisp`,
+  `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
+  every graph of a system directory shares (`system-clock.lisp`,
+  `type-registry.lisp`, `store-registry.lisp`, `type-occupancy.lisp`),
+  the on-disk collections (`linear-hash.lisp`, `allocator.lisp`,
+  `segment.lisp`, `skip-list.lisp`, `mem-skip-list.lisp`,
+  `bplus-tree.lisp`, `spatial-index.lisp`, `index-list.lisp`), the graph
+  indexes (`ve-index.lisp`, `vev-index.lisp`, `type-index.lisp`), the
+  graph model (`graph-class.lisp`/`graph.lisp` with the `graph`,
+  `master-graph`, `slave-graph` and `peer-graph` classes, and
+  `memory-graph` in `memory-graph.lisp`; `schema.lisp`, the MOP node
+  files, `views.lisp`), transactions (`transactions.lisp`: OCC with
+  read-set/write-set validation and retry, `*maximum-transaction-attempts*`
+  then the exclusive lock), on-disk logging, backup and recovery
+  (`transaction-restore.lisp`, `transaction-log-streaming.lisp`,
+  `shadow-store.lisp`, `system-restore.lisp`, `backup.lisp`,
+  `replication.lisp`, `txn-log.lisp`; none of them opens a socket), the
+  Prolog engine (`functor.lisp`, `prologc.lisp`, `prolog-functors.lisp`;
+  `select` / `select-flat` / `select-one` / `do-query`), and the
+  constraint and index files (`unique-constraint.lisp`, `index.lisp`,
+  `count-index.lisp`, `count-journal.lisp`, `value-constraint.lisp`,
+  `cardinality.lisp`, `domain-range.lisp`, `disjointness.lisp`).
+- **Everything else is an add-on, loaded on request:**
+  `graph-db/replication` (the socket transport, `transaction-streaming.lisp`
+  and `peer-streaming.lisp`, with `peer-merge.lisp`), `/query` (the guarded
+  DSL and the compiled-query cache), `/spacetime` (claims), `/rules`
+  (forward rules over claims), `/algorithms`, `/geos`, `/gui`
+  (`start-gui`/`stop-gui`, GH #269), and `graph-db` itself: the core plus
+  replication, query and `rest.lisp` (`start-rest` / `stop-rest` /
+  `def-rest-procedure`). The add-ons write into the `graph-db` package and
+  plug into the core through its commit validators and after-commit hooks.
+- **The Lisp traversal API lives with the node files:** `map-vertices` in
+  `vertex.lisp`, `map-edges` and `outgoing-edges` in `edge.lisp`, the
+  walker in `traverse.lisp`. `interface.lisp` is the write API (`save`,
+  `mark-deleted`, `copy`).
+- **`mmap.lisp`'s SEGV-retry `:around` methods** are on `set-byte` and
+  `set-bytes`; `get-byte` is plain.
 
 ### On-disk layout
 
-Each graph is a directory. `make-graph`/`open-graph` create/expect: `heap.dat`, `indexes.dat`, `vertex/` and `edge/` (linear-hash tables), `ve-index-in/`, `ve-index-out/`, `vev-index/`, `vertex-index.dat`, `edge-index.dat`, `schema.dat`, and a `.dirty` marker file.
+Each graph is a directory; the table under "On disk" in
+`docs/architecture.md` lists every file, who writes it and what points
+where. In short: the two allocator regions `heap.dat` and `indexes.dat`;
+the linear-hash directories `vertex/`, `edge/`, `ve-index-in/`,
+`ve-index-out/` and `vev-index/`; the type-index files `vertex-index.dat`
+and `edge-index.dat`; `schema.dat`, `views.dat` and the index sidecars;
+`tx/`, `txn-log/` and `transaction-id.dat`; the peer sidecars for a peer
+role; and the `.dirty` marker. The registries live outside it, in
+`*system-directory*`.
 
-**The `.dirty` file is the crash sentinel.** It is written on open and deleted on clean `close-graph`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals an error — recovery (`recover-transactions`, and possibly `snapshot`/`replay`/`restore`) is required. Always `close-graph` to release mmaps and remove `.dirty`.
+**The `.dirty` file is the crash sentinel.** It is written on open and deleted on clean `close-graph`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals `store-not-closed-cleanly-error`, unless it was given `:if-not-closed :recover`, which proceeds and recovers (#518; the caller vouches that no live process holds the store). Otherwise recovery (`recover-transactions`, and possibly `snapshot`/`replay`) is by hand. Always `close-graph` to release mmaps and remove `.dirty`.
 
 ### Defining and using a graph (public API shape)
 
@@ -184,5 +238,5 @@ Each graph is a directory. `make-graph`/`open-graph` create/expect: `heap.dat`, 
 ## Conventions / gotchas
 
 - The compatibility note in `README.md` (2016-12-12) records a breaking change to the UUID/hash scheme: graphs created before commit `58f87d6` are incompatible and must be re-loaded via snapshot + `replay`.
-- Concurrency uses bordeaux-threads plus a custom `rw-lock.lisp` (SBCL/LispWorks/ECL; CCL wraps its native `make-read-write-lock` in a reader gate in `utilities.lisp`, #118); per-class and per-view rw-locks are managed via `with-write-locked-class` / `with-read-locked-class` / `with-*-locked-view-group`.
+- Concurrency uses bordeaux-threads plus a custom `rw-lock.lisp` (SBCL/LispWorks/ECL; CCL wraps its native `make-read-write-lock` in a reader gate in `utilities.lisp`, #118); per-view rw-locks are taken via `with-*-locked-view-group`. The per-class locks `schema.lisp` creates have macros (`with-write-locked-class` / `with-read-locked-class`) but no caller, and the transaction manager's lock is a recursive mutex, not an rw-lock (`transactions.lisp`; #503).
 - Logging is log4cl (`log:info`, `log:error`, …); `examples/example.lisp` shows configuring it to `graph.log` under its scratch root (`/var/tmp/` by default).

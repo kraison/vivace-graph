@@ -162,6 +162,10 @@ constructor; slice 2 adds `extent-intersection a b => extent or NIL`
 there (its own PR, kraison/cl-temporal-extent), with the closed-
 interval semantics the substrate uses (S1a: closed, inclusive, UTC).
 
+Extended 2026-12-01 by
+`2026-12-01-derived-claim-validity-design.md` §6: a `:stated` policy
+takes the extent from two body variables.
+
 ## 9. Provenance
 
 A claim family `derivation` declared by `graph-db/rules` in every store

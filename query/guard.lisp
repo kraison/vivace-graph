@@ -197,18 +197,65 @@ this only fires if that screen is ever wrong."
 
 (defvar *prolog-scratch-counter* 0)
 
+#+ecl
+(defvar *idle-scratch-packages* nil
+  "Scratch packages emptied, renamed and waiting for a request.  ECL
+only: its FIND-PACKAGE faults on a package another thread is deleting,
+so there a scratch package is never deleted (GH #498).")
+
+#+ecl
+(defvar *idle-scratch-lock* (mp:make-lock :name "idle scratch packages"))
+
+(defun %idle-scratch-packages ()
+  "The scratch packages kept for reuse: none, except on ECL."
+  #-ecl nil
+  #+ecl (mp:with-lock (*idle-scratch-lock*)
+          (copy-list *idle-scratch-packages*)))
+
+#+ecl
+(defun %reuse-or-make-scratch-package (name)
+  "An idle scratch package renamed NAME, or a new one."
+  (let ((idle (mp:with-lock (*idle-scratch-lock*)
+                (pop *idle-scratch-packages*))))
+    (if (null idle)
+        (make-package name :use '())
+        (handler-case (rename-package idle name)
+          (error (condition)
+            (mp:with-lock (*idle-scratch-lock*)
+              (push idle *idle-scratch-packages*))
+            (error condition))))))
+
 (defun %make-scratch-package ()
   "A fresh empty package for one request's read.  :USE '() -- so a bare
-name the client types can intern nowhere but here, and DELETE-PACKAGE
-takes every one of them with it.  Retries on the (benign) name race
-between concurrent requests."
+name the client types can intern nowhere but here, and
+%DROP-SCRATCH-PACKAGE takes every one of them with it.  Retries on the
+(benign) name race between concurrent requests."
   (loop repeat 64
         for name = (format nil "GRAPH-DB.GUI.SCRATCH-~D"
                            (incf *prolog-scratch-counter*))
         for pkg = (and (not (find-package name))
-                       (ignore-errors (make-package name :use '())))
+                       (ignore-errors
+                        #-ecl (make-package name :use '())
+                        #+ecl (%reuse-or-make-scratch-package name)))
         when pkg return pkg
           finally (error "Cannot create a GUI Prolog scratch package.")))
+
+(defun %drop-scratch-package (scratch)
+  "Give up SCRATCH: every symbol read into it is left uninterned, and
+no package answers to its name.  DELETE-PACKAGE, except on ECL, where
+the package is emptied, renamed and kept for the next request
+(*IDLE-SCRATCH-PACKAGES*)."
+  #-ecl (delete-package scratch)
+  #+ecl
+  (let ((symbols '()))
+    (do-symbols (symbol scratch)
+      (push symbol symbols))
+    (dolist (symbol symbols)
+      (unintern symbol scratch))
+    (rename-package scratch (format nil "GRAPH-DB.GUI.IDLE-~A"
+                                    (package-name scratch)))
+    (mp:with-lock (*idle-scratch-lock*)
+      (push scratch *idle-scratch-packages*))))
 
 (defun %absurd-exponent-p (token)
   "True when TOKEN spells a float whose exponent is past 400: beyond any
@@ -454,8 +501,10 @@ functor per running query, which is nobody's predicate."
   "NAME-STRING -> canonical symbol for the Prolog control constructs,
 enumerated from the image: every GRAPH-DB symbol carrying a
 PROLOG-COMPILER-MACRO property, plus the two cut spellings COMPILE-BODY
-compares by EQ.  Derived from the image, not hand-listed, minus
-*PROLOG-EXCLUDED-PREDICATES*."
+compares by EQ, and AND.  Derived from the image, not hand-listed,
+minus *PROLOG-EXCLUDED-PREDICATES*.  AND is named because its symbol
+is CL's and no runtime functor registers it, so neither walk finds it
+(#515)."
   (let ((table (make-hash-table :test 'equal))
         (pkg (find-package :graph-db)))
     (do-symbols (s pkg)
@@ -463,7 +512,7 @@ compares by EQ.  Derived from the image, not hand-listed, minus
                  (get s 'graph-db::prolog-compiler-macro)
                  (not (%excluded-predicate-p (symbol-name s))))
         (setf (gethash (symbol-name s) table) s)))
-    (dolist (name '("!" "CUT") table)
+    (dolist (name '("!" "CUT" "AND") table)
       (let ((s (find-symbol name pkg)))
         (when s (setf (gethash name table) s))))))
 
@@ -731,14 +780,14 @@ reads them (GH #366): the screen refuses package markers, every #
 macro, backquote and comma, unbalanced or over-deep parentheses, an
 unterminated string, an absurd exponent and a text longer than
 *PROLOG-MAX-QUERY-LENGTH*; the read interns into a scratch package
-that uses nothing and is deleted when FUNCTION returns or unwinds, so
+that uses nothing and is dropped when FUNCTION returns or unwinds, so
 nothing lands in a caller's package and a symbol is to be compared by
 SYMBOL-NAME.  Refusals signal PROLOG-GUARD-ERROR.  Returns FUNCTION's
 values."
   (let ((scratch (%make-scratch-package)))
     (unwind-protect
          (funcall function (%read-screened-forms text scratch))
-      (delete-package scratch))))
+      (%drop-scratch-package scratch))))
 
 (defmacro with-screened-forms ((forms text) &body body)
   "BODY with FORMS bound to TEXT's screened forms; see
@@ -902,21 +951,21 @@ the header for the rest of the condition contract (spec SS4, GH #322)."
            (run-guarded-goals vars goals graph :limit limit :offset offset
                               :max-inferences max-inferences
                               :timeout timeout :format format))
-      (delete-package scratch))))
+      (%drop-scratch-package scratch))))
 
 (defun guard-query-text (text graph)
   "TEXT screened, read and guarded against GRAPH exactly as
 RUN-GUARDED-PROLOG does before it runs: (VALUES VARS GOALS), VARS in
 first-appearance order.  For a caller that keeps the goals rather than
 running them once -- graph-db/rules compiles a rule's text through
-this (GH #331).  The scratch package the read interned into is deleted
+this (GH #331).  The scratch package the read interned into is dropped
 before returning, so every ?variable comes back UNINTERNED; they stay
 EQ across the goals, which is all the compiler asks of a variable.
 Refusals signal PROLOG-GUARD-ERROR, as for RUN-GUARDED-PROLOG."
   (let ((scratch (%make-scratch-package)))
     (unwind-protect
          (%read-guarded-forms text scratch (%guard-context graph scratch))
-      (delete-package scratch))))
+      (%drop-scratch-package scratch))))
 
 (defun explain-text (text graph &key stream)
   "TEXT screened, read and guarded as GUARD-QUERY-TEXT does, then

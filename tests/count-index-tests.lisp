@@ -502,18 +502,18 @@ transaction's read set is unchanged by the scan."
 ;;; --------------------------------------------------------------------
 
 (defun %count-builds (thunk)
-  "Run THUNK counting %BUILD-COUNT-INDEX-FOR-SPEC calls through an
+  "Run THUNK counting %BEGIN-COUNT-BUILD calls through an
 FDEFINITION swap removed afterwards; returns the count.  Callers prove
 the probe live with a control that must build."
   (let ((builds 0)
-        (orig (fdefinition 'graph-db::%build-count-index-for-spec)))
+        (orig (fdefinition 'graph-db::%begin-count-build)))
     (unwind-protect
          (progn
-           (setf (fdefinition 'graph-db::%build-count-index-for-spec)
+           (setf (fdefinition 'graph-db::%begin-count-build)
                  (lambda (g s) (incf builds) (funcall orig g s)))
            (funcall thunk)
            builds)
-      (setf (fdefinition 'graph-db::%build-count-index-for-spec) orig))))
+      (setf (fdefinition 'graph-db::%begin-count-build) orig))))
 
 (test count-index-survives-close-and-reopen
   "Spec §2.4: the sidecar round trip -- close, reopen, same counters and
@@ -605,6 +605,100 @@ slots would keep the record alive past the undef."
     (graph-db:unregister-count-index-spec 'ix-claim :graph-db-index-test
                                           :name 'ix-count-gone)))
 
+(defun %count-root-slots (file)
+  "The slot lists the count sidecar FILE names, as it is on disk now."
+  (mapcar #'second (cl-store:restore file)))
+
+(test a-reclaimed-count-record-leaves-the-sidecar-before-its-pages-go
+  "GH #520: the open that reclaims a withdrawn count map rewrites the
+sidecar without its record before it frees a page; a file that still
+named it would have it freed again after an unclean close.  The file is
+read through the DELETE-VIEW-INDEX seam, at the moment of the free."
+  (def-count-index ix-claim (ns rel) :graph-db-index-test
+    :name ix-count-gone)
+  (unwind-protect
+       (with-temp-directory (dir)
+         (let* ((path (namestring dir))
+                (file (graph-db::count-index-root-file path))
+                (at-free '())
+                (old (fdefinition 'graph-db::delete-view-index)))
+           (let ((g (make-graph *ix-graph-name* path
+                                :buffer-pool-size 1000)))
+             (unwind-protect
+                  (let ((*graph* g))
+                    (with-transaction ()
+                      (make-ix-claim :ns "ops" :key "e1" :rel "at")))
+               (close-graph g)))
+           (is (member '(ns rel) (%count-root-slots file) :test #'equal)
+               "control: the clean close recorded it")
+           (undef-count-index ix-claim :graph-db-index-test
+                              :name ix-count-gone)
+           (setf (fdefinition 'graph-db::delete-view-index)
+                 (lambda (ix)
+                   (push (%count-root-slots file) at-free)
+                   (funcall old ix)))
+           (unwind-protect
+                (let ((g (open-graph *ix-graph-name* path)))
+                  (close-graph g :snapshot-p nil)
+                  (collect-garbage))
+             (setf (fdefinition 'graph-db::delete-view-index) old))
+           (is-true at-free "control: the map was freed")
+           (is (notany (lambda (slots)
+                         (member '(ns rel) slots :test #'equal))
+                       at-free)
+               "the file still named the map while it was freed")))
+    (graph-db:unregister-count-index-spec 'ix-claim :graph-db-index-test
+                                          :name 'ix-count-gone)))
+
+(test a-rebuilt-count-map-is-in-the-sidecar-at-once
+  "GH #520: a rebuild swaps a fresh map in, and the sidecar names it
+then, not at the close.  A file left naming the map it replaced would,
+after an unclean close, reopen that one with its stale counters."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::count-index-root-file path))
+           (g (make-graph *ix-graph-name* path :buffer-pool-size 1000)))
+      (unwind-protect
+           (let ((*graph* g))
+             (with-transaction ()
+               (make-ix-claim :ns "ops" :key "e1" :rel "at"))
+             (graph-db::rebuild-count-indexes g)
+             (let ((live (graph-db::view-index-address
+                          (graph-db::count-index-skip-list
+                           (graph-db::%require-count-index
+                            g 'ix-claim '(ns key))))))
+               (is-true (probe-file file) "no root file before the close")
+               (when (probe-file file)
+                 (is (eql live
+                          (third (find '(ns key) (cl-store:restore file)
+                                       :key #'second :test #'equal)))
+                     "the file does not name the map now in use"))))
+        (ignore-errors (close-graph g :snapshot-p nil))
+        (collect-garbage)))))
+
+(test a-count-index-declared-on-an-open-graph-is-in-the-sidecar-at-once
+  "GH #520: DEF-COUNT-INDEX on an open graph builds the map and the
+sidecar names it then.  The slots are (ns rel), declared nowhere else."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::count-index-root-file path))
+           (g (make-graph *ix-graph-name* path :buffer-pool-size 1000)))
+      (unwind-protect
+           (let ((*graph* g))
+             (with-transaction ()
+               (make-ix-claim :ns "ops" :key "e1" :rel "at"))
+             (def-count-index ix-claim (ns rel) :graph-db-index-test
+               :name ix-count-late)
+             (is-true (probe-file file) "no root file before the close")
+             (when (probe-file file)
+               (is (member '(ns rel) (%count-root-slots file)
+                           :test #'equal)
+                   "the file does not name the map just built")))
+        (ignore-errors (close-graph g :snapshot-p nil))
+        (graph-db:unregister-count-index-spec
+         'ix-claim :graph-db-index-test :name 'ix-count-late)
+        (collect-garbage)))))
+
 (test a-rebuild-retires-the-old-map-and-close-frees-it
   "Spec §2.3, last paragraph: MAP-COUNT-INDEX readers hold no lock, so a
 rebuild must build a FRESH map and swap it in -- never free pages under
@@ -680,13 +774,15 @@ write")
           (collect-garbage))))))
 
 (test a-crash-recovery-open-rebuilds-the-counters
-  "Spec R8, facts D20/X7: RECOVER-TRANSACTIONS replays the WAL tail
-under *ADD-TO-INDEXES-UNLESS-PRESENT-P*, which counts nothing, and the
-replay precedes the sidecar restore -- so OPEN-GRAPH must rebuild by
-scan after restoring.  The crash shape is CRASH-RECOVERY-RESEEDS-THE-
-TX-ID-WATERMARK's (detach-tests): a .committed file renamed back to
-.txn.  The probe is the assertion; the count alone would be vacuous,
-the pre-crash sidecar holding the same value."
+  "Spec R8 as GH #521 amends it, facts D20/X7: where no count journal
+says what a replayed transaction had counted -- here the journal file
+is removed, a store an older engine wrote -- the replay counts nothing
+and OPEN-GRAPH rebuilds by scan.  With the journal the replay settles
+the counts itself: count-journal-tests.  The crash shape is
+CRASH-RECOVERY-RESEEDS-THE-TX-ID-WATERMARK's (detach-tests): a
+.committed file renamed back to .txn.  The probe is the assertion; the
+count alone would be vacuous, the pre-crash sidecar holding the same
+value."
   (with-temp-directory (dir)
     (let ((path (namestring dir)))
       (let ((g (make-graph *ix-graph-name* path :buffer-pool-size 1000)))
@@ -707,7 +803,9 @@ the pre-crash sidecar holding the same value."
               "sanity: exactly one committed file survived")
           (rename-file (first files)
                        (make-pathname :type "txn"
-                                      :defaults (first files)))))
+                                      :defaults (first files))))
+        (delete-file (merge-pathnames "count-journal.dat"
+                                      (pathname path))))
       (let (g)
         (is (plusp (%count-builds
                     (lambda ()

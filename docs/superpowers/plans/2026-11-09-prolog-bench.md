@@ -48,7 +48,7 @@ is the verify command.
 2. `run-prolog-bench` must bind a system directory and a null
    `*system-clock*` as `run-perf` does, or the stores fail to open in a
    user image: the verify runs it from a fresh image.
-3. `:small` scale must finish in under a minute on odm: the verify is
+3. `:small` scale must finish in under a minute on `linux-xen-1`: the verify is
    timed and the plan records the time in the PR.
 
 ---
@@ -189,14 +189,14 @@ git commit -m "perf: the Prolog bench, one before-and-after case per 5.0 unit (#
 
 ### Task 2: The "before" measurement (the session, not a worker)
 
-- [ ] On odm, from the merged `experiment`, run
+- [ ] On `linux-xen-1`, from the merged `experiment`, run
   `tests/perf/run-bench.sh run-prolog-bench` three times at `:normal`
   scale (edit the script's scale by an argument if needed, or call
   `run-prolog-bench` from a REPL with `:scale :normal`); record the
   third run's ten rows, host, SBCL version and commit, on #121, #376,
   #122, #392 and #123, each its own two rows, and the whole table on
   #45. Commit the third run's report file under `tests/perf/results/`
-  as `prolog-before-odm-<commit>.report`.
+  as `prolog-before-linux-xen-1-<commit>.report`.
 
 ### Landing
 

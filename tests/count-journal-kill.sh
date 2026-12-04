@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+#
+# Kill a process that is committing to a store with count, unique and
+# ordered indexes, and compare what the next open's indexes answer
+# with a scan of its nodes (GH #521, the count journal; GH #527, a
+# splice the kill interrupts).  The FiveAM tests stop a commit at
+# chosen points inside one image; this is the real thing, a SIGKILL at
+# a random moment.
+#
+# Usage:
+#   tests/count-journal-kill.sh [ROUNDS]        # default 20
+#
+# Each round starts a writer on the same store, kills it between 0.2
+# and 2.2 seconds after it begins to write, then opens the store and
+# prints a CHECK line.  It exits 0 only when every round's count maps
+# equal the scan's and its unique and ordered indexes agree with its
+# nodes.  A round whose open replayed a log file (files > 0) and built
+# nothing by scan (builds = 0) is one the journal settled.
+#
+# KJ_BACKEND=bplus-tree runs the store on the B+ tree backend, where
+# a kill inside a write leaves the tree marked and the open rebuilds
+# its index (GH #528): marked counts the trees an open found so.  On
+# that backend the count maps are rebuilt after every replay, so no
+# round is settled by the journal.
+# KJ_TREE names another checkout to load graph-db from; the scratch
+# store goes under ${TMPDIR:-/tmp}/graph-db-kill-journal-* and is
+# removed at the end, unless a round failed: then it is kept, with the
+# store as the kill left it in killed/.
+
+set -u
+
+ROUNDS="${1:-20}"
+HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
+TREE="${KJ_TREE:-$HERE}"
+export CL_SOURCE_REGISTRY="$TREE//:"
+
+bad=0
+ROOT="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-kill-journal-XXXXXX")/"
+trap '[ "$bad" = 0 ] && rm -rf "$ROOT"' EXIT
+export KJ_ROOT="$ROOT"
+
+# exec, so that a backgrounded run's $! is SBCL itself: killing a
+# subshell would leave the writer alive and writing under the checker.
+run () {
+  exec sbcl --dynamic-space-size 4096 --non-interactive \
+       --load "$HERE/tests/count-journal-kill.lisp"
+}
+
+# The first load may compile the system; it also makes the store.
+(KJ_MODE=check run) > "$ROOT/warm-up.log" 2>&1
+if ! grep -q '^CHECK' "$ROOT/warm-up.log"; then
+  echo "the store could not be made"
+  tail -20 "$ROOT/warm-up.log"
+  exit 1
+fi
+
+settled=0
+for round in $(seq 1 "$ROUNDS"); do
+  (KJ_MODE=write run) > "$ROOT/writer.log" 2>&1 &
+  writer=$!
+  for _ in $(seq 1 600); do
+    grep -q '^WRITING' "$ROOT/writer.log" 2>/dev/null && break
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  if ! grep -q '^WRITING' "$ROOT/writer.log" 2>/dev/null; then
+    echo "round $round: the writer did not start"
+    tail -5 "$ROOT/writer.log"
+    bad=1
+    break
+  fi
+  sleep "$(awk -v r="$RANDOM" 'BEGIN { printf "%.2f", 0.2 + (r % 200) / 100 }')"
+  if [ "$(ps -o comm= -p "$writer")" != sbcl ]; then
+    echo "round $round: process $writer is $(ps -o comm= -p "$writer"), not the writer's SBCL"
+    bad=1
+    break
+  fi
+  kill -9 "$writer" 2>/dev/null
+  wait "$writer" 2>/dev/null
+  rm -rf "$ROOT/killed"
+  cp -a "$ROOT/store" "$ROOT/killed"
+  line="$( (KJ_MODE=check run) 2>&1 \
+            | grep '^CHECK\|^MAPS\|^SCAN\|^UNIQUE\|^ORDERED')"
+  echo "round $round: $line"
+  case "$line" in
+    *"equal=T indexes=T"*) ;;
+    *) bad=1
+       echo "kept: $ROOT"
+       break ;;
+  esac
+  case "$line" in
+    "CHECK files=0 "*) ;;
+    *"builds=0 marked=0 stale=NIL equal=T indexes=T"*)
+      settled=$((settled + 1)) ;;
+  esac
+done
+
+echo "rounds settled by the journal: $settled of $ROUNDS"
+exit "$bad"

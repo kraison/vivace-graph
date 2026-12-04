@@ -45,6 +45,17 @@ snapshot, the inference/time/row bounds) -- all before deleting the
 scratch package in an `unwind-protect`, on every exit path including a
 refusal.
 
+**On ECL the scratch package is not deleted.** ECL's `find-package`
+reads the package list without its lock and faults on a package another
+thread is deleting, so a thread that merely looked a package up could
+take the image down while a guarded query finished (GH #498). There the
+package is emptied (every symbol uninterned), renamed out of the
+`GRAPH-DB.GUI.SCRATCH-` names and kept for the next request. What a
+caller sees is the same on every implementation: the symbols come back
+uninterned and no package answers to the scratch name. What differs is
+that an ECL image keeps as many empty packages as it has had guarded
+queries running at once.
+
 **Execution is interpreted, not compiled** (GH #373). `select` turns the
 goals into a Lisp lambda; `run-query-goals` evaluates that form under
 SBCL's interpreter (`sb-ext:*evaluator-mode* :interpret`) instead of the
@@ -138,6 +149,32 @@ What this is and is not:
   (GH #451; the condition and what is not fused are in `docs/rules.md`
   "Solution order"). A `>` separated from the goal still works, at the
   old price of the discarded keys' claims.
+- **A valid-at page doesn't pay for closed history.** The three-goal
+  text `(claim ?c f "ns" ?k ?r ?ons ?o) (claim-current ?c)
+  (claim-valid-at ?c T)`, with the filters right after the claim goal,
+  fuses to `claim-current-valid/10` (#499). The page reads the
+  relation's open claims in key order and merges in the few that closed
+  at or after `T`, so history that ended before `T` costs nothing. Its
+  inferences track its rows. Each page still reads every open index
+  entry of the relation, without resolving it, much as the unfused
+  route reads every key of the namespace. A free `T`, a
+  goal between the claim goal and its filters, an `:as-of` below the
+  latest epoch, a snapshot a commit has passed, a read-write
+  transaction, and a closed set over the cap keep today's cost -- the
+  vocabulary route with both filters -- and `profile-text` measures the
+  route, unless a commit lands between its snapshot and the route. The
+  conditions are in `docs/rules.md`, "The validity route".
+- **A claim can close mid-page, and the page leaves it out.** The route
+  reads the index's newest state, with or without a snapshot: a claim
+  can close after the closed set was collected and before the
+  open-bucket walk reaches it, so its open entry is gone and its new
+  entry is not in the collected set. The unfused route would return it.
+  The validity route never returns a wrong row, and a later read at a
+  later `T` is right. **Accepted** (#499, design §5): pages are already
+  not atomic across their run -- a claim written mid-read at a key
+  before the bound is missed by every later page -- and holding the
+  claim class's read lock for a page would make every writer wait on
+  readers.
 - **Not a snapshot cursor.** Each call runs under its own read
   snapshot; nothing is held between pages, so nothing expires and
   nothing needs a token. A resumable cursor -- a suspended run holding
@@ -294,6 +331,11 @@ from the live image, not hand-listed here -- see `query/guard.lisp`'s
 header and the block comments above `*prolog-excluded-predicates*`,
 `*prolog-goal-argument-control*`, and `*prolog-cost-unbounded-predicates*`
 for exactly what is admitted and why each exclusion exists.
+
+`and` is a conjunction of any number of written-out goals, wherever a
+goal may stand. Its use is under `not` and as `aggregate-all`'s goal,
+where one goal has to say several: `(not (and A B))` asks every
+solution of A, where `(not (if A B))` asks only the first (#515).
 
 **Defence in depth, not the front line.** The GUI Prolog handler still
 has a `cost-unbounded-goal` arm (`prolog-cost-unbounded-error`), but it

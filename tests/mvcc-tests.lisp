@@ -208,7 +208,12 @@ sidecars' keys stay valid and they are carried verbatim."
         (let ((*graph* g))
           (dotimes (i 3) (with-transaction () (make-g-person :name "m")))
           (graph-db::peer-observe-lamport g 40)
-          (graph-db::record-applied-op g op-id 40))
+          (graph-db::record-applied-op g op-id 40)
+          ;; The two Branch B scalars (GH #503): their own files, so a
+          ;; migrated device neither re-pulls the hub's whole feed nor
+          ;; re-streams every op it ever authored.
+          (graph-db::persist-peer-pull-cursor 7 g)
+          (graph-db::persist-peer-push-ack 5 g))
         (close-graph g :snapshot-p nil))
       (let ((g (graph-db::migrate-graph
                 *integration-graph-name* old-dir new-dir
@@ -216,8 +221,8 @@ sidecars' keys stay valid and they are carried verbatim."
                 :snapshot-file (namestring
                                 (merge-pathnames "peer.snapshot" root)))))
         (close-graph g :snapshot-p nil))
-      (dolist (f '("lamport.dat" "applied-ops/struct.dat"
-                   "applied-ops/table.dat"))
+      (dolist (f '("lamport.dat" "pull-cursor.dat" "push-ack.dat"
+                   "applied-ops/struct.dat" "applied-ops/table.dat"))
         (is (probe-file (merge-pathnames f new-dir)) "~A was carried" f))
       (let ((g (open-graph *integration-graph-name* new-dir
                            :peer-role :device :origin-id *migration-origin*
@@ -228,6 +233,10 @@ sidecars' keys stay valid and they are carried verbatim."
                    "the Lamport clock survives the migration")
                (is-true (graph-db::op-applied-p g op-id)
                         "the applied-op index survives the migration")
+               (is (= 7 (graph-db::load-peer-pull-cursor g))
+                   "the pull cursor survives the migration")
+               (is (= 5 (graph-db::load-peer-push-ack g))
+                   "the push ack survives the migration")
                (is (= 3 (length (map-vertices #'identity g :collect-p t
                                               :vertex-type 'g-person)))))
           (close-graph g :snapshot-p nil))))))
@@ -327,8 +336,9 @@ reaper collapses the chain back to the steady-state size."
       (is (= 5 (slot-value (lookup-vertex id) 'age))))))
 
 (test versioned-reopen-preserves-live-and-chain
-  "CLOSE-GRAPH + OPEN-GRAPH (which runs the version-aware GC-HEAP) preserves the
-live data of a repeatedly-updated node and does not corrupt its retained version
+  "CLOSE-GRAPH + OPEN-GRAPH with :GC-HEAP-P T (the version-aware GC-HEAP;
+no longer the default, GH #510) preserves the live data of a
+repeatedly-updated node and does not corrupt its retained version
 chain."
   (with-temp-directory (dir)
     (let (id)
@@ -338,9 +348,10 @@ chain."
           (with-transaction () (setq id (id (make-g-person :name "r" :age 0))))
           (dotimes (i 4) (bump-age id (1+ i))))
         (close-graph g))
-      ;; Reopen: default :gc-heap-p T sweeps the heap; the version-aware roots
-      ;; must keep the live head's data (and its retained version) alive.
-      (let ((g (open-graph *integration-graph-name* (namestring dir))))
+      ;; Reopen with the sweep asked for: the version-aware roots must
+      ;; keep the live head's data (and its retained version) alive.
+      (let ((g (open-graph *integration-graph-name* (namestring dir)
+                           :gc-heap-p t)))
         (unwind-protect
              (let ((*graph* g))
                (is (= 4 (slot-value (lookup-vertex id) 'age))

@@ -153,6 +153,10 @@ A −1 claim may make a derivation unsupported, and a ±1 claim under a
 | −1 claim cited by a derivation of a **recursive** stratum | Full re-run of that stratum through `run-rules`'s own path. A bound re-derivation could find support in another derived claim that is itself supported only through the lost one (an unfounded cycle); DRed and support counting are non-goals, so the stratum pays the recompute. |
 | ±1 claim in a rule's `negative-reads` | Full re-run of that rule. There is no delta form of a negated goal in either direction (a +1 under a `not` must retract; a −1 under it may derive), and provenance does not cite negated claims. |
 
+2026-12-02: A sequenced rule's blockers select tuples instead; see §9 of [the derived-validity design](2026-12-01-derived-claim-validity-design.md#9-u4-not-over-a-claim).
+
+**2026-12-01:** for a temporal head family the delta paths reconcile whole base tuples; see `2026-12-01-derived-claim-validity-design.md` §§4 and 7.
+
 **Currency is the body's business, in both modes.** `claim/7`
 generates retracted claims by design (`docs/rules.md`, "Retracted
 claims are generated"), and `claim-current/1` is how a body says "still
@@ -236,6 +240,10 @@ body has a gain threshold takes its validity start from the flip
 instant under the `:premises` extent policy; one whose body has a loss
 threshold is retracted at the flip instant, with that instant as its
 validity end.
+
+*2026-12-01:* for a sequenced rule in a temporal family a loss
+threshold now bounds the end and no longer retracts; see the
+derived-validity design §8.
 
 Timers: when a step or a `run-rules` evaluates a threshold goal for a
 match, it schedules a timer for that match at its flip instant if the

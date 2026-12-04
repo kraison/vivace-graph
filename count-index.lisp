@@ -222,12 +222,54 @@ count) -- the write-side mirror of %INDEX-TUPLE-KEY."
   (let ((p (count-index-current-p cix)))
     (if (and p (funcall p node)) 1 0)))
 
+(defvar *count-plan* nil
+  "While a commit's count plan is made, the table %COUNT-ADJUST adds
+its deltas to instead of writing them (GH #521, count-journal.lisp).")
+(declaim (ftype (function (t t t t) t) %count-plan-add))
+
+(defvar *count-tally* nil
+  "While a build walks its nodes, the COUNT-BUILD %COUNT-ADJUST adds
+its deltas to instead of writing them (GH #538).")
+
+(defvar *count-tally-limit* 2000000
+  "The keys a count build may hold in memory before it writes them to
+their maps and goes on; about 280 bytes a key on SBCL (GH #538, design
+F6).")
+
+;; One root owner's build: TABLES maps each fresh COUNT-INDEX to an
+;; EQUAL table of key -> (all . current), WRITTEN lists the maps that
+;; hold keys already, KEYS counts the keys now in TABLES.
+(defstruct (count-build (:constructor %make-count-build))
+  (tables (make-hash-table :test 'eq))
+  (written '())
+  (keys 0))
+
+(defun %count-tally-add (cix components d-all d-current)
+  "Add a delta to *COUNT-TALLY*: %COUNT-ADJUST's work while a build
+walks.  COMPONENTS is kept, as the key's tail."
+  (let* ((build *count-tally*)
+         (table (gethash cix (count-build-tables build)))
+         (key (cons (length components) components))
+         (pair (gethash key table)))
+    (if pair
+        (progn (incf (car pair) d-all)
+               (incf (cdr pair) d-current))
+        (progn (setf (gethash key table) (cons d-all d-current))
+               (incf (count-build-keys build))))))
+
 (defun %count-adjust (cix components d-all d-current)
   "Add D-ALL / D-CURRENT to the pair under COMPONENTS in CIX: create the
 key, remove it when ALL reaches 0 (R4).  Read then branch --
 UPDATE-IN-SKIP-LIST inserts on the on-disk backends and not on the
 memory one -- and pass the old value so the update stays in place
-(facts X2, B8).  No lock of its own (R9)."
+(facts X2, B8).  No lock of its own (R9).  While *COUNT-PLAN* is bound
+the delta is planned, not written; while *COUNT-TALLY* is, tallied."
+  (when *count-tally*
+    (return-from %count-adjust
+      (%count-tally-add cix components d-all d-current)))
+  (when *count-plan*
+    (return-from %count-adjust
+      (%count-plan-add cix components d-all d-current)))
   (let* ((sl (count-index-skip-list cix))
          (key (cons (length components) (copy-list components)))
          (node (find-in-skip-list sl key))
@@ -243,7 +285,8 @@ memory one -- and pass the old value so the update stays in place
 
 ;; Tests swap these with (SETF FDEFINITION); ECL needs NOTINLINE for the
 ;; swap to reach same-file callers (GH #428, as mmap.lisp).
-(declaim (notinline %count-node %build-count-index-for-spec))
+(declaim (notinline %count-node %begin-count-build
+                   %flush-count-tally))
 (defun %count-node (cix node d-all d-current)
   "Apply D-ALL / D-CURRENT for NODE at every leading prefix of its
 tuple; nothing for a tuple that is not countable."
@@ -368,50 +411,164 @@ half-scanned map (spec §2.3)."
     (when old (%retire-count-map graph old))
     cix))
 
-(defun %build-count-index-for-spec (graph spec)
-  "Scan the live nodes of SPEC's owner into a FRESH unregistered map,
-mark it BUILT-P and publish it in one store (%INSTALL-BUILT-COUNT-INDEX,
-which retires the map it replaces); returns the new COUNT-INDEX.  A
-typed scan (subclasses included, as MAP-VERTICES defaults), deleted
-nodes skipped, one bad node tolerated the way %BUILD-INDEX-FOR-SPEC
-does.  Trap: the scan is authority, not a read of the caller's view --
-it reads committed live state under no transaction and no snapshot (R1,
+;; A build (GH #538; docs/superpowers/specs/
+;; 2026-12-04-count-recount-design.md): one walk of each root owner,
+;; the counts tallied in memory, each map written once and published
+;; whole.
+
+(defun %begin-count-build (graph spec)
+  "A fresh, unregistered COUNT-INDEX for SPEC, about to be built by
+scan.  Called once for each map a build makes."
+  (%make-fresh-count-index graph spec))
+
+(defun %count-build-groups (specs)
+  "SPECS as a list of (ROOT . SPECS): ROOT an owner that is a subclass
+of no other owner among them, with the specs whose owners are ROOT or
+its subclasses, in their order (design F1)."
+  (let* ((owners (remove-duplicates
+                  (mapcar #'count-index-spec-owner-name specs)))
+         (groups (loop for owner in owners
+                       unless (some (lambda (other)
+                                      (and (not (eq owner other))
+                                           (subtypep owner other)))
+                                    owners)
+                         collect (list owner))))
+    (dolist (spec specs)
+      (let ((owner (count-index-spec-owner-name spec)))
+        (push spec (cdr (find-if (lambda (group)
+                                   (or (eq owner (car group))
+                                       (subtypep owner (car group))))
+                                 groups)))))
+    (dolist (group groups groups)
+      (setf (cdr group) (nreverse (cdr group))))))
+
+(defun %write-count-tally (cix table fresh-p)
+  "TABLE's pairs into CIX's map.  FRESH-P when the map holds no key: a
+skip list is then written greatest key first with no search, another
+backend by adds, least key first.  Otherwise each pair is an
+adjustment, as a commit makes (design F4, F6)."
+  (let ((sl (count-index-skip-list cix))
+        (current-p (count-index-current-p cix)))
+    (flet ((value (key)
+             (let ((pair (gethash key table)))
+               (cons (car pair) (and current-p (cdr pair)))))
+           (keys (lessp)
+             (sort (loop for key being the hash-keys of table
+                         collect key)
+                   lessp)))
+      (cond ((not fresh-p)
+             (maphash (lambda (key pair)
+                        (%count-adjust cix (rest key)
+                                       (car pair) (cdr pair)))
+                      table))
+            ((skip-list-p sl)
+             (dolist (key (keys (lambda (a b)
+                                  (%index-value-lessp b a))))
+               (push-first-in-fresh-skip-list sl key (value key))))
+            (t
+             (dolist (key (keys #'%index-value-lessp))
+               (add-to-skip-list sl key (value key))))))))
+
+(defun %flush-count-tally (build)
+  "Write BUILD's tallies to their maps and empty them."
+  ;; Unbound, or an adjustment below would be tallied again.
+  (let ((*count-tally* nil))
+    (maphash (lambda (cix table)
+               (when (plusp (hash-table-count table))
+                 (%write-count-tally
+                  cix table
+                  (not (member cix (count-build-written build))))
+                 (pushnew cix (count-build-written build))
+                 (clrhash table)))
+             (count-build-tables build)))
+  (setf (count-build-keys build) 0))
+
+(defun %build-count-group (graph root specs)
+  "Build SPECS, whose owners are ROOT or its subclasses, from one walk
+of ROOT's live nodes, and publish each map whole
+(%INSTALL-BUILT-COUNT-INDEX, which retires the one it replaces).  A
+node feeds the maps a commit would adjust for it; the walk passes no
+deleted node, and one bad node is tolerated, as %BUILD-INDEX-FOR-SPEC
+does (design F1 to F6)."
+  (let* ((build (%make-count-build))
+         (entries (mapcar (lambda (spec)
+                            (cons (%count-index-key spec)
+                                  (%begin-count-build graph spec)))
+                          specs))
+         (by-class (make-hash-table :test 'eq)))
+    (dolist (entry entries)
+      (setf (gethash (cdr entry) (count-build-tables build))
+            (make-hash-table :test 'equal)))
+    (labels ((maps-for (class)
+               (multiple-value-bind (maps known-p)
+                   (gethash class by-class)
+                 (if known-p
+                     maps
+                     (setf (gethash class by-class)
+                           (loop for spec
+                                   in (%applicable-count-index-specs
+                                       class graph)
+                                 for entry
+                                   = (assoc (%count-index-key spec)
+                                            entries :test #'equal)
+                                 when entry collect (cdr entry))))))
+             (count-node (node)
+               (dolist (cix (maps-for (class-of node)))
+                 (ignore-errors
+                  (%count-node cix node 1 (%current-p cix node))))
+               (when (>= (count-build-keys build)
+                         *count-tally-limit*)
+                 (%flush-count-tally build))))
+      (let ((*count-tally* build))
+        (if (subtypep root 'edge)
+            (map-edges #'count-node graph :edge-type root
+                                          :record-reads nil)
+            (map-vertices #'count-node graph :vertex-type root
+                                             :record-reads nil))))
+    (%flush-count-tally build)
+    (loop for spec in specs
+          for (nil . cix) in entries
+          do (setf (count-index-built-p cix) t)
+             (%install-built-count-index graph spec cix))))
+
+(defun %build-count-indexes (graph specs)
+  "Build a map for each of SPECS by scan and publish it; returns NIL.
+Trap: the scan is authority, not a read of the caller's view -- it
+reads committed live state under no transaction and no snapshot (R1,
 GH #92)."
-  (let ((cix (%make-fresh-count-index graph spec))
-        (owner (count-index-spec-owner-name spec))
-        ;; No ambient transaction, no as-of snapshot, no read-set
-        ;; pollution: a rebuild must count what is committed, whatever
-        ;; the caller was reading (R1, GH #92).
-        (*transaction* nil)
+  (let ((*transaction* nil)
         (*read-snapshots* nil))
-    (flet ((count-node (node)
-             (unless (deleted-p node)
-               (ignore-errors
-                (%count-node cix node 1 (%current-p cix node))))))
-      (if (subtypep owner 'edge)
-          (map-edges #'count-node graph :edge-type owner
-                                        :record-reads nil)
-          (map-vertices #'count-node graph :vertex-type owner
-                                           :record-reads nil)))
-    (setf (count-index-built-p cix) t)
-    (%install-built-count-index graph spec cix)))
+    (loop for (root . group) in (%count-build-groups specs)
+          do (%build-count-group graph root group))))
+
+(defun %count-index-built (graph spec)
+  "SPEC's COUNT-INDEX in GRAPH when it is BUILT-P, else NIL."
+  (let* ((reg (count-indexes graph))
+         (cix (and reg (gethash (%count-index-key spec) reg))))
+    (and cix (count-index-built-p cix) cix)))
 
 (defun %ensure-count-index-built (graph spec)
   "SPEC's COUNT-INDEX in GRAPH, scanned unless it is already BUILT-P.
 Trap: BUILT-P, not registry presence, is the test -- a map left
 unmarked by anything but a scan or a restore is rebuilt here."
-  (let* ((reg (count-indexes graph))
-         (cix (and reg (gethash (%count-index-key spec) reg))))
-    (if (and cix (count-index-built-p cix))
-        cix
-        (%build-count-index-for-spec graph spec))))
+  (or (%count-index-built graph spec)
+      (progn
+        (%build-count-indexes graph (list spec))
+        ;; The file names a map when it is built (GH #520).
+        (save-count-index-roots graph)
+        (%count-index-built graph spec))))
 
 (defun install-count-indexes (graph)
-  "Scan-build every count index declared for GRAPH that is not BUILT-P:
-one the sidecar did not cover, or one whose declaration is new since the
-last close.  A map already built (restored or scanned) is left alone."
-  (dolist (spec (%registered-count-index-specs graph))
-    (%ensure-count-index-built graph spec)))
+  "Scan-build every count index declared for GRAPH that is not BUILT-P,
+in one build: one the sidecar did not cover, or one whose declaration
+is new since the last close.  A map already built (restored or
+scanned) is left alone."
+  (let ((unbuilt (remove-if (lambda (spec)
+                              (%count-index-built graph spec))
+                            (%registered-count-index-specs graph))))
+    (when unbuilt
+      (%build-count-indexes graph unbuilt)
+      (save-count-index-roots graph))))
 
 (defun rebuild-count-indexes (graph)
   "Rebuild every count map GRAPH declares by scan, clearing the stale
@@ -443,8 +600,10 @@ see %COUNT-REFRESH."
   ;; manager lock, so a pull landing mid-scan must survive this rebuild
   ;; and be repaired by the next one (GH #361, R8).
   (setf (count-indexes-stale-p graph) nil)
-  (dolist (spec (%registered-count-index-specs graph))
-    (%build-count-index-for-spec graph spec))
+  (%build-count-indexes graph (%registered-count-index-specs graph))
+  ;; The file names the fresh maps now: left naming the ones they
+  ;; replaced, an unclean close reopens those, counters stale (GH #520).
+  (save-count-index-roots graph)
   graph)
 
 ;;; --------------------------------------------------------------------
@@ -478,6 +637,20 @@ every open would rescan and discard the sidecar."
                (count-indexes graph))
       (%atomic-cl-store roots (count-index-root-file (location graph))))))
 
+(defun %count-root-spec (graph record)
+  "The live declaration the sidecar RECORD's map reopens under, or NIL:
+withdrawn, re-shaped, or naming another CURRENT-P, which is a
+withdrawal for this record (GH #361)."
+  (destructuring-bind (owner stored-slots address
+                       &optional backend current-p) record
+    (declare (ignore address backend))
+    (let ((declared (%count-spec-for owner
+                                     (%normalize-slots stored-slots)
+                                     graph)))
+      (and declared
+           (eq current-p (count-index-spec-current-p declared))
+           declared))))
+
 (defun %restore-one-count-root (graph record)
   "Reopen one sidecar RECORD of GRAPH into the count registry, or -- its
 declaration withdrawn, re-shaped, or now naming a different CURRENT-P --
@@ -489,13 +662,9 @@ silently wrong CURRENT until something rebuilt; INSTALL-COUNT-INDEXES
 scan-builds the map instead (GH #361)."
   (destructuring-bind (owner stored-slots address
                        &optional (backend :skip-list) current-p) record
+    (declare (ignorable current-p))
     (let* ((slot-names (%normalize-slots stored-slots))
-           (declared (%count-spec-for owner slot-names graph))
-           ;; A changed CURRENT-P is a withdrawal for this record.
-           (spec (and declared
-                      (eq current-p
-                          (count-index-spec-current-p declared))
-                      declared)))
+           (spec (%count-root-spec graph record)))
       (if spec
           (let ((reg (%count-registry graph))
                 (key (cons owner slot-names)))
@@ -540,6 +709,10 @@ and INSTALL-COUNT-INDEXES builds the rest."
     (when (probe-file file)
       (handler-case
           (let ((records (cl-store:restore file)))
+            ;; The file drops a record before its pages go (GH #520).
+            (%drop-retired-roots
+             file records
+             (lambda (r) (not (%count-root-spec graph r))))
             (dolist (r records t)
               (%restore-one-count-root graph r)))
         (error (e)

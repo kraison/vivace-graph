@@ -24,8 +24,34 @@ case "$1" in
   bench-clause-assert | bench-clause-assert-10k \
   | bench-guarded-shape-repeat | bench-recursive-ring \
   | bench-change-feed-cursor | bench-graph-predicates \
-  | bench-traced-k-hop | bench-tabled-chain)
+  | bench-traced-k-hop | bench-tabled-chain | bench-if-else-tail \
+  | bench-inference-loop)
     CALL="(graph-db/perf-test::run-prolog-bench :scale :small :only 'graph-db/perf-test::$1)" ;;
+  bench-valid-at-page)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-valid-at-page :scale :small)" ;;
+  bench-valid-at-open)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-valid-at-open :scale :small)" ;;
+  bench-claim-writes)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-claim-writes :scale :small)" ;;
+  bench-count-commits)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-count-commits :scale :small)" ;;
+  bench-count-rebuild)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-count-rebuild :scale :small)" ;;
+  bench-rule-first-compile)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-rule-first-compile :scale :small)" ;;
+  bench-union-forward-step)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-union-forward-step :scale :small)" ;;
+  bench-sequenced-full-pass | bench-sequenced-forward-step \
+  | bench-blocked-full-pass | bench-blocked-forward-step)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::$1 :scale :small)" ;;
   *)
     echo "unknown FUNCTION: $1" >&2
     exit 2 ;;

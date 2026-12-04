@@ -1,6 +1,6 @@
 # Release-baseline comparison: v2.1.1 / v3.0.0 / experiment (GH #263)
 
-Date 2026-08-27. Host `odm`, SBCL 2.6.6, fresh image per run, three
+Date 2026-08-27. Host `linux-xen-1`, SBCL 2.6.6, fresh image per run, three
 `:normal` runs per tree, **round-robin interleaved** (v2.1.1 → v3.0.0 →
 experiment, ×3) so host-state drift spreads fairly. Each tree ran **its
 own** `tests/perf/` suite (the intersection method — see #263): trees
@@ -8,7 +8,7 @@ at `v2.1.1` (18 labels), `v3.0.0` (24), `experiment@85496c3` (58).
 Every intersecting bench implementation was verified **byte-identical**
 across the three tags before the runs (Phase-0 survey on #263), with
 one exception, `reopen`, noted below. Values are medians of three;
-raw reports: `release-*-odm-r{1,2,3}.report` alongside this file.
+raw reports: `release-*-linux-xen-1-r{1,2,3}.report` alongside this file.
 
 This is a dated judgment document over a verified intersection — NOT a
 `check-perf` gate. The never-compare-across-generations rule stands;

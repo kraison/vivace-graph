@@ -740,3 +740,759 @@ ABORTED-OPEN-GRAPH-STOPS-REPLICATION-BEFORE-OTHER-TEARDOWN."
                      (position :start-replication order))
                   "~A must attach BEFORE start-replication" name))))))
     (collect-garbage)))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #510: OPEN-GRAPH collects the heap after a recovery or on request
+;;; ---------------------------------------------------------------------------
+
+(defun %oh-block-free-p (graph address)
+  "(values FREE-P FOUND-P) of the heap block at ADDRESS."
+  (let ((free nil) (found nil))
+    (graph-db::map-memory (lambda (addr size free-p)
+                            (declare (ignore size))
+                            (when (= addr address)
+                              (setf free free-p found t)))
+                          (graph-db::heap graph) :include-free-p t)
+    (values free found)))
+
+(defun %oh-leaky-store (path &key crash)
+  "A closed store at PATH with one node and one heap block nothing
+refers to; => that block's address.  With CRASH, a committed
+transaction's file is left as a .txn for the next open to recover, the
+shape of A-CRASH-RECOVERY-OPEN-REBUILDS-THE-COUNTERS.  The block is
+larger than any node here, so a replay cannot be handed it."
+  (let ((g (make-graph :oh-graph path :buffer-pool-size 1000))
+        address)
+    (unwind-protect
+         (let ((*graph* g))
+           (with-transaction () (make-oh-thing :label "kept"))
+           (when crash
+             (let ((graph-db::*delete-committed-transaction-files* nil))
+               (with-transaction () (make-oh-thing :label "replayed"))))
+           (setf address (graph-db::allocate (graph-db::heap g) 5000)))
+      (close-graph g :snapshot-p nil))
+    (when crash
+      (let ((files (directory
+                    (merge-pathnames
+                     "*.committed"
+                     (graph-db::persistent-transaction-directory g)))))
+        (assert (= 1 (length files)))
+        (rename-file (first files)
+                     (make-pathname :type "txn" :defaults (first files)))))
+    address))
+
+(defun %oh-free-after-open (path address &rest open-args)
+  "Open the store at PATH with OPEN-ARGS; => whether the block at
+ADDRESS is free once it is open."
+  (let ((g (apply #'open-graph :oh-graph path open-args)))
+    (unwind-protect
+         (multiple-value-bind (free-p found-p) (%oh-block-free-p g address)
+           (is-true found-p "the block is in the heap")
+           free-p)
+      (close-graph g :snapshot-p nil)
+      (collect-garbage))))
+
+(test a-clean-open-leaves-the-heap-uncollected
+  "GH #510: by default OPEN-GRAPH collects the on-disk heap only when
+it recovers transactions.  A block nothing refers to survives a clean
+reopen, and goes at one that asks with :GC-HEAP-P T."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (address (%oh-leaky-store path)))
+      (is-false (%oh-free-after-open path address)
+                "a clean open collected nothing")
+      (is-false (%oh-free-after-open path address :gc-heap-p nil))
+      (is-true (%oh-free-after-open path address :gc-heap-p t)
+               "asked, it collects"))))
+
+(test an-open-that-recovers-collects-the-heap
+  "GH #510: an open that replays a crashed transaction's file collects
+the heap, where a leak can be; :GC-HEAP-P NIL still refuses."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (address (%oh-leaky-store path :crash t)))
+      (is-true (%oh-free-after-open path address)
+               "the recovering open collected")))
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (address (%oh-leaky-store path :crash t)))
+      (is-false (%oh-free-after-open path address :gc-heap-p nil)
+                "told not to, it did not"))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #518: an open that recovers on the caller's word
+;;; ---------------------------------------------------------------------------
+
+(defun %oh-leave-marker (path)
+  "Write the .dirty marker a killed process leaves under PATH."
+  (with-open-file (out (%oh-dirty-file path) :direction :output
+                       :if-does-not-exist :create
+                       :if-exists :supersede)
+    (format out "~S" (get-universal-time))))
+
+(defun %oh-labels (g)
+  "The sorted labels of G's OH-THING vertices."
+  (sort (map-vertices (lambda (v) (slot-value v 'label)) g
+                      :collect-p t :vertex-type 'oh-thing)
+        #'string<))
+
+(test an-unclean-store-opens-when-told-to-recover
+  "GH #518: with :IF-NOT-CLOSED :RECOVER the marker is cleared and the
+open proceeds; what was committed is there, and a clean close leaves
+no marker."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path)
+      (%oh-leave-marker path)
+      (let ((g (open-graph :oh-graph path :buffer-pool-size 1000
+                           :if-not-closed :recover)))
+        (unwind-protect
+             (is (equal '("kept") (%oh-labels g)))
+          (close-graph g :snapshot-p nil)))
+      (is-false (probe-file (%oh-dirty-file path))
+                "a clean close after a recovering open leaves no marker")
+      (collect-garbage))))
+
+(test an-unclean-store-still-refuses-by-default
+  "GH #518: the default and :IF-NOT-CLOSED :ERROR refuse as before,
+and leave the marker."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path)
+      (%oh-leave-marker path)
+      (dolist (args '(() (:if-not-closed :error)))
+        (signals store-not-closed-cleanly-error
+          (close-graph (apply #'open-graph :oh-graph path
+                              :buffer-pool-size 1000 args)
+                       :snapshot-p nil))
+        (is-true (probe-file (%oh-dirty-file path))
+                 "the refusal left the marker (~S)" args))
+      (collect-garbage))))
+
+(test a-recovering-open-replays-the-log-tail
+  "GH #518: a store left with its marker AND a committed transaction's
+file opens with :RECOVER and holds the replayed write."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path :crash t)
+      (%oh-leave-marker path)
+      (let ((g (open-graph :oh-graph path :buffer-pool-size 1000
+                           :if-not-closed :recover)))
+        (unwind-protect
+             (is (equal '("kept" "replayed") (%oh-labels g)))
+          (close-graph g :snapshot-p nil)))
+      (collect-garbage))))
+
+(test store-closed-cleanly-p-reads-the-marker
+  "GH #518: NIL while the marker is there, T after a clean close."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path)
+      (is-true (store-closed-cleanly-p path))
+      (%oh-leave-marker path)
+      (is-false (store-closed-cleanly-p path))
+      ;; A slashless location names the same store (GH #222).
+      (is-false (store-closed-cleanly-p (string-right-trim "/" path)))
+      (let ((g (open-graph :oh-graph path :buffer-pool-size 1000
+                           :if-not-closed :recover)))
+        (is-false (store-closed-cleanly-p path)
+                  "an open store is not closed")
+        (close-graph g :snapshot-p nil))
+      (is-true (store-closed-cleanly-p path))
+      (collect-garbage))))
+
+(test if-not-closed-refuses-another-word
+  "GH #518: a value that is neither :ERROR nor :RECOVER is a TYPE-ERROR
+before any side effect; the marker stays."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path)
+      (%oh-leave-marker path)
+      (signals type-error
+        (close-graph (open-graph :oh-graph path :buffer-pool-size 1000
+                                 :if-not-closed :maybe)
+                     :snapshot-p nil))
+      (is-true (probe-file (%oh-dirty-file path)))
+      (is-false (graph-db::lookup-graph :oh-graph)
+                "nothing was registered")
+      (collect-garbage))))
+
+(test an-aborted-recovering-open-keeps-the-marker
+  "GH #518: a recovering open that aborts before it mutates anything
+leaves the marker it found: the store is still not closed cleanly."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-leaky-store path)
+      (%oh-leave-marker path)
+      (%oh-with-injected-failure 'graph-db::%register-open-store
+        (signals error
+          (open-graph :oh-graph path :buffer-pool-size 1000
+                      :if-not-closed :recover)))
+      (is-true (probe-file (%oh-dirty-file path))
+               "the inherited marker survived the abort")
+      (is-false (store-closed-cleanly-p path))
+      (let ((g (open-graph :oh-graph path :buffer-pool-size 1000
+                           :if-not-closed :recover)))
+        (unwind-protect
+             (is (equal '("kept") (%oh-labels g)))
+          (close-graph g :snapshot-p nil)))
+      (collect-garbage))))
+
+;;; GH #511: the collection reads each node's stored head.
+;;; ---------------------------------------------------------------------------
+
+(def-edge oh-link () ((note :type string)) :oh-graph)
+
+(defun %oh-node-walk-addresses (graph)
+  "The heap addresses the collection marked before GH #511, sorted: for
+each node MAP-VERTICES and MAP-EDGES hand over, its data block, and the
+head and data block of each retained version behind it."
+  (let ((seen '())
+        (heap (graph-db::heap graph)))
+    (flet ((mark (node)
+             (let ((data (graph-db::data-pointer node)))
+               (unless (zerop data) (push data seen)))
+             (let ((p (graph-db::prev-pointer node)))
+               (loop until (zerop p)
+                     do (push p seen)
+                        (let ((data (nth-value
+                                     9 (graph-db::deserialize-node-head
+                                        heap p)))
+                              (prev (nth-value
+                                     11 (graph-db::deserialize-node-head
+                                         heap p))))
+                          (when (plusp data) (push data seen))
+                          (setf p prev))))))
+      (map-vertices #'mark graph)
+      (map-edges #'mark graph))
+    (sort (remove-duplicates seen) #'<)))
+
+(defun %oh-head-walk-addresses (graph)
+  "The heap addresses MAP-LIVE-NODE-ADDRESSES hands over, sorted."
+  (let ((seen '()))
+    (graph-db::map-live-node-addresses (lambda (address)
+                                         (push address seen))
+                                       graph)
+    (sort (remove-duplicates seen) #'<)))
+
+(defun %oh-relabel (id label)
+  (with-transaction ()
+    (let ((copy (copy (lookup-vertex id))))
+      (setf (slot-value copy 'label) label)
+      (save copy))))
+
+(defun %oh-renote (id note)
+  (with-transaction ()
+    (let ((copy (copy (lookup-edge id))))
+      (setf (slot-value copy 'note) note)
+      (save copy))))
+
+(defun %oh-linked-store (g)
+  "Fill G: ten things, nine links between neighbours, a thing and a link
+changed three times each behind a read pin so their versions are
+retained, and a thing with no link and a link deleted.  => the things'
+ids and the links' ids, in order."
+  (let ((*graph* g)
+        (tm (graph-db::transaction-manager g))
+        things links)
+    (with-transaction ()
+      (dotimes (i 10)
+        (push (make-oh-thing :label (format nil "thing ~D" i)) things)))
+    (setf things (nreverse things))
+    (with-transaction ()
+      (loop for (from to) on things
+            while to
+            do (push (make-oh-link :from from :to to :note "first")
+                     links)))
+    (setf things (mapcar #'id things)
+          links (mapcar #'id (nreverse links)))
+    (let ((token (graph-db::pin-read-epoch tm)))
+      (unwind-protect
+           (dotimes (i 3)
+             (%oh-relabel (first things) (format nil "relabelled ~D" i))
+             (%oh-renote (first links) (format nil "renoted ~D" i)))
+        (graph-db::unpin-read-epoch tm token)))
+    (with-transaction ()
+      (mark-deleted (make-oh-thing :label "gone")))
+    (with-transaction ()
+      (mark-deleted (lookup-edge (car (last links)))))
+    (values things links)))
+
+(test the-head-walk-marks-what-the-node-walk-marked
+  "GH #511: read from the stored heads, the live nodes' addresses are
+the ones the node-building walk found: data blocks and retained
+versions, deleted nodes left out."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir)
+                         :buffer-pool-size 1000)))
+      (unwind-protect
+           (let ((*graph* g))
+             (%oh-linked-store g)
+             (let ((nodes (%oh-node-walk-addresses g))
+                   (heads (%oh-head-walk-addresses g)))
+               ;; Ten things and eight links live: more addresses than
+               ;; that means the retained versions are among them.
+               (is (> (length nodes) 18)
+                   "the fixture has version chains: ~D addresses"
+                   (length nodes))
+               (is (equal nodes heads))))
+        (close-graph g :snapshot-p nil)))))
+
+(test the-head-walk-keeps-an-edge-whose-endpoint-is-deleted
+  "GH #511: the one difference.  An edge that is not deleted, with a
+deleted endpoint, still names its data block in its head; the
+node-building walk skipped it as inactive and the block was freed
+under it.  The head walk marks it."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir)
+                         :buffer-pool-size 1000)))
+      (unwind-protect
+           (let ((*graph* g))
+             (multiple-value-bind (things links) (%oh-linked-store g)
+               ;; The third thing ends the second link and starts the
+               ;; third.
+               (with-transaction ()
+                 (mark-deleted (lookup-vertex (third things))))
+               (let ((nodes (%oh-node-walk-addresses g))
+                     (heads (%oh-head-walk-addresses g))
+                     (orphans
+                       (sort (list (graph-db::data-pointer
+                                    (lookup-edge (second links)))
+                                   (graph-db::data-pointer
+                                    (lookup-edge (third links))))
+                             #'<)))
+                 (is (subsetp nodes heads))
+                 (is (equal orphans
+                            (sort (set-difference heads nodes) #'<))))))
+        (close-graph g :snapshot-p nil)))))
+
+(test a-collection-keeps-every-live-node-readable
+  "GH #511: after a reopen that collects, each thing's label and each
+link's note read as they were, and the leak is gone."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir))
+          things links leak)
+      (let ((g (make-graph :oh-graph path :buffer-pool-size 1000)))
+        (unwind-protect
+             (progn
+               (multiple-value-setq (things links) (%oh-linked-store g))
+               (setf leak (graph-db::allocate (graph-db::heap g) 5000)))
+          (close-graph g :snapshot-p nil)))
+      (let ((g (open-graph :oh-graph path :gc-heap-p t)))
+        (unwind-protect
+             (let ((*graph* g))
+               (is-true (%oh-block-free-p g leak) "the leak was freed")
+               (is (string= "relabelled 2"
+                            (slot-value (lookup-vertex (first things))
+                                        'label)))
+               (is (equal (loop for i from 1 to 9
+                                collect (format nil "thing ~D" i))
+                          (loop for id in (rest things)
+                                collect (slot-value (lookup-vertex id)
+                                                    'label))))
+               (is (string= "renoted 2"
+                            (slot-value (lookup-edge (first links))
+                                        'note)))
+               (is (equal (make-list 7 :initial-element "first")
+                          (loop for id in (butlast (rest links))
+                                collect (slot-value (lookup-edge id)
+                                                    'note)))))
+          (close-graph g :snapshot-p nil)
+          (collect-garbage))))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #521: a recovering open rebuilds the spatial indexes only where
+;;; the store can hold a geometry.
+;;; ---------------------------------------------------------------------------
+
+;; One graph for each way a class comes to hold a geometry, so :OH-GRAPH
+;; stays without any.
+(def-vertex oh-place () ((spot :type geometry :index t)) :oh-geo-graph)
+(def-vertex oh-computed () ((label :type string)) :oh-method-graph)
+(defmethod node-geometry ((node oh-computed))
+  (make-point 12.34d0 45.67d0))
+(def-vertex oh-plural () ((label :type string)) :oh-plural-graph)
+(defmethod node-geometries ((node oh-plural))
+  nil)
+;; Never finalized: its superclass is not defined.
+(defclass oh-unfinalized (oh-never-defined) ())
+
+(defun %oh-store-with-a-log-tail (name path write &key crash)
+  "A closed store of graph NAME at PATH after one transaction that
+calls WRITE.  With CRASH a second one is left as a .txn for the next
+open to replay, and the marker with it."
+  (let ((g (make-graph name path :buffer-pool-size 1000)))
+    (unwind-protect
+         (let ((*graph* g))
+           (with-transaction () (funcall write))
+           (when crash
+             (let ((graph-db::*delete-committed-transaction-files* nil))
+               (with-transaction () (funcall write)))))
+      (close-graph g :snapshot-p nil))
+    (when crash
+      (let ((files (directory
+                    (merge-pathnames
+                     "*.committed"
+                     (graph-db::persistent-transaction-directory g)))))
+        (assert (= 1 (length files)))
+        (rename-file (first files)
+                     (make-pathname :type "txn" :defaults (first files))))
+      (%oh-leave-marker path))))
+
+(defun %oh-spatial-rebuilds-at-open (name write &key crash)
+  "(values CALLS INDEXES): how often opening such a store calls
+REBUILD-SPATIAL-INDEXES, and how many spatial indexes it then holds."
+  (let ((orig (fdefinition 'rebuild-spatial-indexes))
+        (calls 0)
+        (indexes 0))
+    (with-temp-directory (dir)
+      (let ((path (namestring dir)))
+        (%oh-store-with-a-log-tail name path write :crash crash)
+        (unwind-protect
+             (progn
+               (setf (fdefinition 'rebuild-spatial-indexes)
+                     (lambda (graph)
+                       (incf calls)
+                       (funcall orig graph)))
+               (let ((g (open-graph name path :buffer-pool-size 1000
+                                    :if-not-closed :recover)))
+                 (unwind-protect
+                      (setf indexes (length (all-spatial-indexes g)))
+                   (close-graph g :snapshot-p nil))))
+          (setf (fdefinition 'rebuild-spatial-indexes) orig))
+        (collect-garbage)))
+    (values calls indexes)))
+
+(test a-recovering-open-of-a-store-without-geometry-rebuilds-nothing
+  "GH #521: replaying a transaction adds no spatial rebuild to the open
+of a store no class of which can hold a geometry."
+  (flet ((write-thing () (make-oh-thing :label "thing")))
+    (is (= (%oh-spatial-rebuilds-at-open :oh-graph #'write-thing)
+           (%oh-spatial-rebuilds-at-open :oh-graph #'write-thing
+                                         :crash t)))))
+
+(test a-recovering-open-of-a-store-with-geometry-still-rebuilds
+  "GH #521: where a class has a geometry slot the replay is followed by
+the rebuild, as before, and the index is there after it."
+  (flet ((write-place ()
+           (make-oh-place :spot (make-point 12.34d0 45.67d0))))
+    (let ((clean (%oh-spatial-rebuilds-at-open :oh-geo-graph
+                                               #'write-place)))
+      (multiple-value-bind (crashed indexes)
+          (%oh-spatial-rebuilds-at-open :oh-geo-graph #'write-place
+                                        :crash t)
+        (is (= (1+ clean) crashed))
+        (is (= 1 indexes))))))
+
+(defun %oh-may-hold-geometry-p (name)
+  "GRAPH-MAY-HOLD-GEOMETRY-P of a new, empty store of graph NAME."
+  (with-temp-directory (dir)
+    (let ((g (make-graph name (namestring dir) :buffer-pool-size 1000)))
+      (unwind-protect (graph-db::%graph-may-hold-geometry-p g)
+        (close-graph g :snapshot-p nil)
+        (collect-garbage)))))
+
+(test what-makes-a-store-one-that-may-hold-geometry
+  "GH #521: a geometry slot, an application method on NODE-GEOMETRY or
+on NODE-GEOMETRIES that applies to a class of the store, or a spatial
+index already there; and nothing else."
+  (is-false (%oh-may-hold-geometry-p :oh-graph))
+  (is-true (%oh-may-hold-geometry-p :oh-geo-graph) "a geometry slot")
+  (is-true (%oh-may-hold-geometry-p :oh-method-graph)
+           "a NODE-GEOMETRY method")
+  (is-true (%oh-may-hold-geometry-p :oh-plural-graph)
+           "a NODE-GEOMETRIES method")
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir)
+                         :buffer-pool-size 1000)))
+      (unwind-protect
+           (let ((indexes (graph-db::spatial-indexes g))
+                 (key (cons 'oh-thing 'gone)))
+             (setf (gethash key indexes) :an-index-left-behind)
+             (is-true (graph-db::%graph-may-hold-geometry-p g)
+                      "an index is there to be dropped")
+             (remhash key indexes))
+        (close-graph g :snapshot-p nil)
+        (collect-garbage)))))
+
+(test a-class-that-cannot-be-read-may-hold-geometry
+  "GH #521: a class that is missing or not finalized cannot be ruled
+out, so the rebuild runs."
+  (is-true (graph-db::%class-may-hold-geometry-p nil))
+  (is-true (graph-db::%class-may-hold-geometry-p
+            (find-class 'oh-unfinalized)))
+  (is-false (graph-db::%class-may-hold-geometry-p
+             (find-class 'oh-thing))))
+
+;; Generic functions of our own, to ask which methods count.
+(defgeneric oh-only-built-in (node)
+  (:method (node) (declare (ignore node)) nil)
+  (:method ((node graph-db::node)) nil))
+(defgeneric oh-on-a-class (node)
+  (:method (node) (declare (ignore node)) nil)
+  (:method ((node oh-vec)) nil))
+(defgeneric oh-on-an-object (node)
+  (:method (node) (declare (ignore node)) nil)
+  (:method ((node (eql :one))) nil))
+
+(test which-methods-make-a-class-one-that-may-hold-geometry
+  "GH #521: the methods on T and NODE are the engine's own; a method on
+a class counts for that class and below; an EQL method counts for all."
+  (let ((thing (find-class 'oh-thing))
+        (vec (find-class 'oh-vec)))
+    (flet ((applies-p (generic-function class)
+             (graph-db::%application-method-applies-p generic-function
+                                                      class)))
+      (is-false (applies-p #'oh-only-built-in thing))
+      (is-false (applies-p #'oh-on-a-class thing))
+      (is-true (applies-p #'oh-on-a-class vec))
+      (is-true (applies-p #'oh-on-an-object thing)))))
+
+(test a-method-on-vertex-or-edge-reaches-a-store-with-no-type
+  "GH #521: a node of no declared type is a VERTEX or an EDGE, so a
+method on either makes even a store with an empty schema one that may
+hold geometry."
+  (dolist (base '(graph-db::vertex graph-db::edge))
+    (is-false (%oh-may-hold-geometry-p :oh-bare-graph))
+    (let ((method (eval `(defmethod node-geometry ((node ,base)) nil))))
+      (unwind-protect
+           (is-true (%oh-may-hold-geometry-p :oh-bare-graph)
+                    "a method on ~S" base)
+        (remove-method #'node-geometry method)))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #524: the heap is collected after the replay, and the reaper
+;;; stops at a version head it cannot free.
+;;; ---------------------------------------------------------------------------
+
+#+sbcl
+(defmacro with-oh-timeout ((seconds) &body body)
+  "BODY, failing the test when it has not returned in SECONDS: the
+defect under test is an endless loop."
+  `(handler-case (sb-ext:with-timeout ,seconds ,@body)
+     (sb-ext:timeout ()
+       (fail "did not return within ~D s" ,seconds)
+       nil)))
+#-sbcl
+(defmacro with-oh-timeout ((seconds) &body body)
+  (declare (ignore seconds))
+  `(progn ,@body))
+
+(defun %oh-store-stopped-after-the-heap (path)
+  "A closed store at PATH: two things committed, then a transaction
+that relabels one and deletes the other, stopped after its writes
+reached the heap, its log file left for the next open."
+  (let ((g (make-graph :oh-graph path :buffer-pool-size 1000))
+        kept gone)
+    (unwind-protect
+         (let ((*graph* g))
+           (with-transaction ()
+             (setf kept (id (make-oh-thing :label "kept"))
+                   gone (id (make-oh-thing :label "gone"))))
+           (setf graph-db::*after-apply-tx-writes-hook*
+                 (lambda () (error "stopped after the heap apply")))
+           (handler-case
+               (with-transaction ()
+                 (let ((copy (copy (lookup-vertex kept))))
+                   (setf (slot-value copy 'label) "relabelled")
+                   (save copy))
+                 (mark-deleted (lookup-vertex gone)))
+             (error () nil)))
+      (setf graph-db::*after-apply-tx-writes-hook* nil)
+      (close-graph g :snapshot-p nil))))
+
+(test a-replayed-delete-recovers
+  "GH #524: a transaction that deletes a node is replayed over a heap
+its writes had already reached.  The open returns, by default and when
+told to collect, and the store holds what the transaction committed."
+  (dolist (args '(() (:gc-heap-p t)))
+    (with-temp-directory (dir)
+      (let ((path (namestring dir)))
+        (%oh-store-stopped-after-the-heap path)
+        (let ((g (with-oh-timeout (20)
+                   (apply #'open-graph :oh-graph path
+                          :buffer-pool-size 1000 args))))
+          (when g
+            (unwind-protect
+                 (is (equal '("relabelled") (%oh-labels g))
+                     "after an open with ~S" args)
+              (close-graph g :snapshot-p nil))))
+        (collect-garbage)))))
+
+(test a-recovering-open-collects-after-the-replay
+  "GH #524: the heap is collected over a store in which every logged
+transaction is whole, so after the replay, not before."
+  (let ((order '())
+        (gc (fdefinition 'graph-db::gc-heap))
+        (replay (fdefinition 'graph-db::recover-transactions)))
+    (with-temp-directory (dir)
+      (let ((path (namestring dir)))
+        (%oh-leaky-store path :crash t)
+        (unwind-protect
+             (progn
+               (setf (fdefinition 'graph-db::gc-heap)
+                     (lambda (graph)
+                       (push :collect order)
+                       (funcall gc graph))
+                     (fdefinition 'graph-db::recover-transactions)
+                     (lambda (graph)
+                       (push :replay order)
+                       (funcall replay graph)))
+               (close-graph (open-graph :oh-graph path
+                                        :buffer-pool-size 1000)
+                            :snapshot-p nil))
+          (setf (fdefinition 'graph-db::gc-heap) gc
+                (fdefinition 'graph-db::recover-transactions) replay))
+        (collect-garbage)))
+    (is (equal '(:replay :collect) (reverse order)))))
+
+(test the-reaper-stops-at-a-head-it-cannot-free
+  "GH #524: a version chain that runs into freed space, here a head
+that names itself as its predecessor.  The walk ends at the head it
+cannot free; it used to take that head as the next one, for ever."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir)
+                         :buffer-pool-size 1000)))
+      (unwind-protect
+           (let* ((*graph* g)
+                  (node (with-transaction ()
+                          (make-oh-thing :label "thing")))
+                  (address (graph-db::archive-node-version node g)))
+             ;; The archived copy owns no data block and precedes
+             ;; itself.  NODE is not read again.
+             (setf (graph-db::data-pointer node) 0
+                   (graph-db::prev-pointer node) address)
+             (graph-db::serialize-vertex-head (graph-db::heap g) node
+                                              address)
+             (is (eq :returned
+                     (with-oh-timeout (20)
+                       (graph-db::%free-version-chain address g)
+                       :returned))))
+        (close-graph g :snapshot-p nil)
+        (collect-garbage)))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #527: a recovering open over indexes whose skip lists hold a
+;;; splice the kill left half-done.
+;;; ---------------------------------------------------------------------------
+
+(def-vertex oh-entry ()
+  ((code :type string :unique t)
+   (kind :type string :index t))
+  :oh-index-graph)
+
+(defun %oh-flat (tree)
+  "The atoms of TREE, in order; a string or a vector is an atom."
+  (cond ((null tree) nil)
+        ((consp tree) (append (%oh-flat (car tree)) (%oh-flat (cdr tree))))
+        (t (list tree))))
+
+(defun %oh-index-lists (g)
+  "The skip lists of G's unique index on OH-ENTRY.CODE and its ordered
+index on OH-ENTRY.KIND, as two values."
+  (flet ((the-one (table accessor)
+           (let ((found '()))
+             (maphash (lambda (k index)
+                        (when (eq (car k) 'oh-entry)
+                          (push (funcall accessor index) found)))
+                      table)
+             (assert (= 1 (length found)))
+             (first found))))
+    (values (the-one (graph-db::unique-indexes g)
+                     #'graph-db::unique-index-skip-list)
+            (the-one (graph-db::secondary-indexes g)
+                     #'graph-db::slot-index-skip-list))))
+
+(defun %oh-index-node (sl &rest wanted)
+  "The one node of SL whose key holds every one of WANTED."
+  (let ((found (remove-if-not
+                (lambda (node)
+                  (let ((atoms (%oh-flat (graph-db::%sn-key node))))
+                    (every (lambda (w) (member w atoms :test #'equalp))
+                           wanted)))
+                (graph-db::skip-list-to-node-list sl))))
+    (assert (= 1 (length found)) () "~D nodes hold ~S" (length found)
+            wanted)
+    (first found)))
+
+(defun %oh-entries (g)
+  "What G's indexes answer: the codes found one by one through the
+unique index, and the codes under each kind through the ordered one."
+  (flet ((codes (nodes)
+           (sort (mapcar (lambda (n) (slot-value n 'code)) nodes)
+                 #'string<)))
+    (list (loop for code in '("a" "b" "c")
+                when (graph-db::unique-lookup g 'oh-entry 'code code)
+                  collect code)
+          (codes (graph-db::index-lookup g 'oh-entry 'kind "x"))
+          (codes (graph-db::index-lookup g 'oh-entry 'kind "y")))))
+
+(defun %oh-torn-index-store (path tear)
+  "A closed store at PATH: entries a and b of kind x committed, then a
+transaction that deletes a, moves b to kind y and creates c of kind y,
+stopped after its writes reached the heap and before any index, its
+log file left.  TEAR is then called with the graph, the two skip
+lists and the ids of a and b."
+  (let ((g (make-graph :oh-index-graph path :buffer-pool-size 1000))
+        a b)
+    (unwind-protect
+         (let ((*graph* g))
+           (with-transaction ()
+             (setf a (id (make-oh-entry :code "a" :kind "x"))
+                   b (id (make-oh-entry :code "b" :kind "x"))))
+           (setf graph-db::*after-apply-tx-writes-hook*
+                 (lambda () (error "stopped after the heap apply")))
+           (handler-case
+               (with-transaction ()
+                 (mark-deleted (lookup-vertex a))
+                 (let ((copy (copy (lookup-vertex b))))
+                   (setf (slot-value copy 'kind) "y")
+                   (save copy))
+                 (make-oh-entry :code "c" :kind "y"))
+             (error () nil))
+           (multiple-value-bind (unique ordered) (%oh-index-lists g)
+             (funcall tear g unique ordered a b)))
+      (setf graph-db::*after-apply-tx-writes-hook* nil)
+      (close-graph g :snapshot-p nil))))
+
+(test a-recovering-open-finishes-a-half-done-splice
+  "GH #527: the kill landed inside the splice of one of the
+transaction's own index keys -- a removal that marked the node and
+never unlinked it, or a node linked and never marked whole.  The
+replay touches that key; it used to wait on the dead writer for ever.
+The open returns and both indexes answer what the transaction
+committed."
+  (dolist (tear
+           (list
+            ;; The unique index: a's key, half-removed.
+            (lambda (g unique ordered a b)
+              (declare (ignore g ordered a b))
+              (graph-db::mark-node unique (%oh-index-node unique "a")))
+            ;; The ordered index: b's old entry, half-removed.
+            (lambda (g unique ordered a b)
+              (declare (ignore g unique a))
+              (graph-db::mark-node ordered
+                                   (%oh-index-node ordered "x" b)))
+            ;; The ordered index: a's entry, never marked whole.
+            (lambda (g unique ordered a b)
+              (declare (ignore g unique b))
+              (graph-db::unset-node-fully-linked
+               ordered (%oh-index-node ordered "x" a)))
+            ;; The unique index: b's key, never marked whole.  The
+            ;; replay re-adds b under the same code.
+            (lambda (g unique ordered a b)
+              (declare (ignore g ordered a b))
+              (graph-db::unset-node-fully-linked
+               unique (%oh-index-node unique "b")))))
+    (with-temp-directory (dir)
+      (let ((path (namestring dir)))
+        (%oh-torn-index-store path tear)
+        (let ((g (with-oh-timeout (30)
+                   (open-graph :oh-index-graph path
+                               :buffer-pool-size 1000))))
+          (when g
+            (unwind-protect
+                 (is (equal '(("b" "c") () ("b" "c"))
+                            (%oh-entries g)))
+              (close-graph g :snapshot-p nil))))
+        (collect-garbage)))))

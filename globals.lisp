@@ -98,9 +98,6 @@ transaction's start epoch (snapshot isolation).  Prototype toggle
 written its own: NIL (the default) keeps every one, as before; an integer
 N >= 1 deletes the complete snap- files beyond the N newest.  CLOSE-GRAPH
 passes it to the snapshot it takes.  GH #441.")
-(alexandria:define-constant +main-table-file+ "main.dat" :test 'equal)
-(alexandria:define-constant +meta-file+ "meta.dat" :test 'equal)
-(alexandria:define-constant +data-file+ "data.dat" :test 'equal)
 
 (defvar *schema-node-metadata* (make-hash-table :test 'equal))
 
@@ -584,6 +581,29 @@ not match established segment dimension ~D"
   "How an unnamed spatial query resolves on a class with several geometry
 slots: :ERROR (default) or :FIRST-DECLARED (first declared slot, one warning
 per class).  Transitional (#60).")
+
+;;; One running query's control (GH #519).  Here, not in prologc.lisp:
+;;; %TICK reads the special and is inlined into every compiled clause
+;;; (the GH #92 trap).
+(defstruct (query-control (:constructor make-query-control ()))
+  "A handle on the queries run while it is bound to *QUERY-CONTROL*.
+STOP is NIL, or the reason another thread gave to REQUEST-QUERY-STOP;
+INFERENCES counts the inferences made under it, budget or no budget.
+Trap: a control stays stopped, so use one per request."
+  (stop nil)
+  (inferences 0 :type fixnum))
+
+(defvar *query-control* nil
+  "NIL, or the QUERY-CONTROL the queries of this dynamic extent count
+into and are stopped through (GH #519).")
+
+(defun request-query-stop (control &optional (reason t))
+  "Ask every query running under CONTROL to end: each signals
+PROLOG-RESOURCE-ERROR at its next inference.  Safe from any thread.
+Returns CONTROL.  Trap: a query between inferences (blocked in a
+foreign call, say) ends only when it next makes one."
+  (setf (query-control-stop control) (or reason t))
+  control)
 
 (define-condition query-precondition-error (error)
   ((reason :initarg :reason :reader query-precondition-error-reason))

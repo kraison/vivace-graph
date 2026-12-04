@@ -9,6 +9,492 @@ format bumps), MINOR for backward-compatible features, PATCH for backward-compat
 fixes. The `## [Unreleased]` section accumulates changes on the `experiment` branch
 between releases; cutting a release renames it to the new version and dates it.
 
+## [5.2.0] - 2026-12-04
+
+### Added
+
+- **Rule text may be written as Lisp forms** (#531). A rule's head
+  and body, and a production's body, still accept text. Every place
+  that takes them now also takes a goal or a list of goals, and stores
+  the text `graph-db.rules:rule-text` prints for it:
+  - `make-rule-spec`;
+  - `def-rule`;
+  - `def-production`;
+  - the `rule` and `production` records' constructors and setters.
+
+  Symbols print without their package, so a rule can be written at a
+  Lisp prompt without building strings. A form the guard could not
+  read, such as a keyword, signals `rule-text-error`, a `type-error`,
+  as a non-string did before (`docs/rules.md`, "Compiling a rule").
+- **An open may recover a store that was not closed cleanly** (#518).
+  `open-graph` takes `:if-not-closed`: `:error`, the default, refuses
+  over the `.dirty` marker as before; `:recover` proceeds and runs the
+  recovery every open runs. The caller vouches that no live process
+  holds the store: the marker cannot tell a crash from a second
+  holder. `store-closed-cleanly-p` asks whether a store's last close
+  completed. `make-graph` and the memory graph are unchanged, and no
+  lock is put on a store (#193).
+- **One running query can be stopped from another thread** (#519).
+  A caller binds `*query-control*` to a `query-control`
+  (`make-query-control`) around a query, or around a request that
+  runs several. The per-inference check counts into it, budget or no
+  budget (`query-control-inferences`, readable from any thread), and
+  after `request-query-stop` the query ends at its next inference
+  with a `prolog-resource-error` that `query-stopped-p` tells from a
+  budget's. A rule run ended so reports a `:stopped` refusal beside
+  `:budget`. With no control bound nothing changes.
+- **A rule's text can be compiled before it is stored** (#516).
+  `make-rule-spec` builds the `rule-spec` that `compile-rule` takes
+  without storing a record or registering a `def-rule`, and such a
+  spec may carry a stored rule's name: it stands for the replacement.
+  `rules-in-scope` is exported, so a caller can check a set of
+  unwritten rules against each other and the store through
+  `compile-rule`'s `:others`. `find-rule` answers a stored rule by
+  name, beside `find-production`. All three existed internally;
+  nothing changes meaning.
+
+- **`claim-valid-now/1`, the reader's "holds now"** (#509): true when
+  the evaluation instant is inside a claim's validity, by
+  `claim-valid-at/2`'s own test. Unlike `now/1` it is open to free
+  text, since it exposes no instant as a fact; a claim with no extent,
+  or an unbound claim argument, fails it. In a rule body the compiler
+  records it as a gain on the claim's start and a loss on its end, so
+  a production over a derived relation hears `:added` when a run
+  starts and `:lost` when it ends. It does not take the validity
+  route: a reader that needs the index writes `claim-valid-at/2` with
+  the instant.
+
+- **`:history` on `run-rule`, `run-rules` and
+  `enable-forward-rules`** (#509): a full pass evaluates the body over
+  all time and reconciles every tuple of a sequenced rule, closed runs
+  included. It applies a new rule to a store that has a past, rebuilds
+  history after a version change, and is the repair of last resort;
+  without it a plain pass reads the present only.
+
+- **`compiled-rule-sequenced-p` and `compiled-rule-unsequenced-reason`**
+  (#509): exported. A rule is sequenced when its head family is
+  temporal, its extent policy is `:premises`, it is not recursive and
+  not in a recursive stratum, and its body holds only claim goals,
+  `claim-absent/7`, tests, thresholds and `not` over tests. The second
+  answers NIL for a sequenced rule, else the first reason in the
+  compiler's order, naming the goal it applies to.
+
+- **A rule can state the validity of its conclusion** (#509). A third
+  extent policy for rules, `:stated`, beside the default `:premises`
+  and `:none`. The `rule` record gains `valid-from` and `valid-to`,
+  two slots each naming a body variable as text (`"?start"`), and a
+  solution's validity interval runs from `valid-from`'s value to
+  `valid-to`'s, with premises and thresholds contributing nothing to
+  it. It is for a rule over a relation's earlier value, whose premises
+  never hold at once, so intersecting them would derive nothing even
+  though the rule is true of the history. A bad pairing --
+  `:stated` without a `valid-from`, the two slots naming the same
+  body variable, either slot under another policy -- is refused at
+  commit; a `valid-from` that is not an instant, or a `valid-to`
+  before it, is a `rule-run-refusal` naming the rule at run time.
+  Two stated periods of one base tuple that overlap merge into a run
+  as any temporal derivation's do.
+
+- **Several derivations of one head merge into runs** (#509). A rule
+  whose head family is temporal, whose extent policy is `:premises` or
+  `:stated`, and which is not in a recursive stratum now unions the
+  solutions of one base tuple into runs that neither overlap nor abut,
+  where two overlapping derivations were refused at commit. A run's
+  identity carries its start, so a new derivation that extends it
+  backwards, or bridges two runs, retracts one claim and constructs or
+  extends another; one extended forwards keeps its claim. Forward mode
+  reconciles a whole base tuple from every derivation the producer
+  holds for it, on the forward and lost-premise paths alike, at a cost
+  that grows with the tuple's derivations rather than the store; a
+  changed extent is noted so a later stratum follows in the same step.
+  Ruling T4-R3 still applies to a non-temporal family, to
+  `:extent-policy :none`, and in a recursive stratum. Needs
+  cl-temporal-extent 0.4.0 (`extent-union`).
+
+- **`point-distance/3` and `point-within/3`** (#506): Cartesian tests
+  over bound values. A point is a list of reals or a string of decimal
+  numbers separated by commas, so a claim key can carry one.
+  `point-distance` unifies the Euclidean distance, exact when it is
+  rational; `point-within` succeeds when it is at most a radius,
+  comparing squares, so integers and decimal strings compare exactly
+  and a point on the boundary is inside. They read no store and are
+  class `:test` in `*standing-query-functor-classes*`, so a forward
+  rule can derive a membership from a reading and a centre, and
+  retracting the centre and writing another withdraws and derives the
+  memberships. An unbound argument fails; a malformed one signals
+  `query-precondition-error`.
+
+- `docs/architecture.md`: six hand-placed SVG architecture figures drawn from the code (the layers, the process and what it talks to, the graph directory on disk, the claim model, the threads and locks, the commit path), each with the source lines it rests on; `docs/architecture/figures.py` regenerates them (#502).
+
+- **The `claim-validity` index** (#499): every claim family now declares
+  a composite index on `(subject-namespace relation
+  transaction-extent-sexp extent-sexp subject-key)`, canonically keyed
+  by whether the transaction period is open (current or retracted) and
+  where the validity extent ends, with an open validity sorting before
+  every closed end. A page of claims valid at an instant can then read
+  the open claims in key order and skip the history that ended before
+  it.
+- **`claim-current-valid/10` and the validity rewrite** (#499): the
+  fused form of a claim store's commonest page -- `(claim ...)
+  (claim-current ?c) (claim-valid-at ?c T)` -- `claim-after/9`'s rows
+  filtered to the current claims whose validity possibly contains `T`,
+  in `claim-after/9`'s order. The compiler fuses the three goals when
+  the filters sit right after the claim goal, `?c` is a fresh named
+  variable and `T` is a string literal or a variable the claim goal
+  does not bind; both filters stay in the body, so a route that skips a
+  claim skips one they reject. The validity route reads the new index's
+  open claims in key order and merges in the ones that closed at or
+  after `T`. A free `T`, a goal in between, an `:as-of` below the
+  latest epoch, a snapshot a commit has passed, a read-write
+  transaction, a store without the index, or a closed set over
+  `*validity-closed-cap*` (10,000) fall back to `claim-after/9`'s route
+  with both filters. `compile-rule` refuses the functor in a rule body
+  and the rewrite fuses the three goals there; `explain-goals` names
+  the run-time choice for a hand-written goal.
+
+### Changed
+
+- **Perf reports name the machine by an alias, from `VG_PERF_HOST` or
+  `~/.config/vivace-graph/perf-host`, never by its host name; existing
+  reports and baselines are renamed to the aliases** (#525).
+
+- **The licence is stated where tools and readers look** (#526).
+  `graph-db` and `graph-db/core` carry `:license`, the README has a
+  License section, and `LICENSE` opens with a standard copyright line.
+  The terms are unchanged: MIT with an X11-style advertising clause.
+
+- **A recovering open no longer rescans the store after a replayed
+  transaction** (#521). After replaying one transaction the open
+  re-derived every spatial index and rebuilt every count index by
+  walking every node: 218 and 1,208 seconds on a store of about
+  940,000 claims.
+  - *Spatial:* the walk is skipped when the store holds no spatial
+    index and no class of its schema, nor `vertex` nor `edge`, has a
+    geometry slot or an application method on `node-geometry` or
+    `node-geometries`. A store that can hold a geometry is rebuilt as
+    before.
+  - *Counts:* a commit now plans the pair each count key will hold
+    and records the plan in the graph's **count journal**
+    (`count-journal.dat`) before a write reaches the heap, then sets
+    those pairs. A replay sets the recorded pairs again for the one
+    transaction that can be in doubt, counts nothing for older log
+    files, and runs a transaction that never reached the store as a
+    commit would. This amends ruling R8 of the count index design.
+  - *Where the scan stays:* a store with no journal (written by an
+    older engine), a plan too large for the record (1 MiB), a graph
+    with a peer role, a store on the B+ tree backend, and a machine
+    that has booted since the journal was written. The journal's header holds the machine's boot
+    identity (Linux's `boot_id`, macOS's boot session); it is trusted
+    only within one boot, since a killed process leaves its writes in
+    order and a dead operating system does not (#522). A scan that is
+    owed is recorded until it completes, so an open interrupted
+    during the scan is followed by one that scans.
+  Design: `docs/superpowers/specs/2026-12-03-count-replay-design.md`.
+
+- **A transaction file carries its id from the moment it is committed,
+  and a commit is faster** (#537). Since 5.0.0 a commit wrote its id
+  into its `.txn` file's header after the commit lock, by opening the
+  file again through a stream (#422). That cost about 120
+  microseconds on a commit of about 550, and it left the header at 0
+  in the one file that matters: a process killed inside a commit died
+  before the write, so recovery trusted the file name after all. Now:
+  - the commit assembles the file's bytes in memory, writes them with
+    one `write(2)` before the lock and keeps the descriptor;
+  - under the lock, once the id is assigned, one `pwrite(2)` puts it
+    in the header just before the rename that commits;
+  - so every `<id>.txn` carries its id, a crashed commit's included,
+    and recovery's cross-check against the file name covers the files
+    it replays.
+
+  A failed write of the id fails the commit before it commits.
+  `transaction-file-patch-error` is therefore no longer signalled; it
+  stays exported so a handler that names it still loads. Recovery
+  still accepts a header of 0, which a file left by a crash under an
+  older release has. The temp file is created with mode 0640, as the
+  store's other files are.
+
+  Measured against the released code, interleaved on one machine:
+  `commit-multigraph-n1` 776 us to 608, `commit-per-op-Ntxn` 1,360/s
+  to 1,644, `clock-commit-local` 756 us to 604. With one extra call
+  under the lock, commits from 16 and 64 threads on one graph are
+  unchanged on CCL, ECL and SBCL (`docs/perf-baselines.md`). Design:
+  `docs/superpowers/specs/2026-12-04-txn-id-at-commit-design.md`.
+
+- **A count rebuild reads each node once** (#538). Where a recovery
+  cannot believe the count journal it rebuilds the count maps by
+  scan (the cases are in the entry above), and so does the first
+  count read after a re-applied write. The rebuild walked an owner
+  class once for each declaration and searched the on-disk map twice
+  for each node and key prefix: 1,208 seconds on a store of about
+  940,000 claims. Now:
+  - each root owner class is walked once, and a node feeds every
+    declaration of its class, by the rule a commit counts by;
+  - the counts are tallied in memory and each map is written once, a
+    skip list greatest key first with no search
+    (`push-first-in-fresh-skip-list`);
+  - `graph-db::*count-tally-limit*`, 2,000,000 keys by default and
+    about 280 bytes a key on SBCL, bounds the tally: past it the keys
+    are written to the maps and the build goes on, slower and as
+    correct.
+
+  The same store rebuilds in 301 seconds with every one of its
+  1,876,439 entries unchanged, so a recovery that scans takes about
+  six minutes where it took 25. What remains is the cost of reading
+  a node (#539). Internal: `%build-count-index-for-spec` is replaced
+  by `%build-count-indexes`. Design:
+  `docs/superpowers/specs/2026-12-04-count-recount-design.md`.
+
+- **A sequenced rule's `not` over a claim cuts the conclusion's
+  period around the blocker** (#509). The conclusion no longer
+  disappears whole when a blocker appears. It comes back whole when
+  the blocker is retracted if the body tests `claim-current` inside
+  the `not`. Unsupported claim-reading negations stay unsequenced
+  with the reason `"<goal> is a not over more than one claim goal and
+  its tests"`. Cutting uses `extent-difference` and requires
+  cl-temporal-extent 0.5.0 or later.
+
+- **A derived claim of a temporal family is no longer retracted when
+  its period ends** (#509). A loss threshold now bounds the claim's
+  validity end instead of retracting it at the flip instant: the run
+  stays current, with a closed end, and `claim-current/1` on it means
+  the rule still concludes that period. A plain full pass no longer
+  re-derives closed history; it reads the present and reconciles only
+  the base tuples whose "holds now" changed, while `:history t` reads
+  all time. A reader that used `claim-current` to mean "holds now"
+  says `claim-valid-now` instead; this is the one change an existing
+  consumer must act on.
+
+- **`open-graph` no longer collects the on-disk heap at every open**
+  (#510). `gc-heap` walks every vertex and edge of a store, twice, and
+  `:gc-heap-p` defaulted to true: a store of 940,000 claims took 463
+  seconds to open, 428 of them in the collection, and 19 without it.
+  The default is now `:recovery`: the heap is collected only on an
+  open that recovers transactions, where a crashed commit can have
+  leaked space. `:gc-heap-p t` collects at every open as before, and
+  `nil` never does. Space leaked by a crash that left no transaction
+  file is not reclaimed until an open or a `gc-heap` call asks.
+
+- **The heap collection reads each node's stored head** (#511).
+  `gc-heap` found the addresses the nodes hold by walking every vertex
+  and edge twice and building each as an object of its class. It now
+  reads the data pointer and the previous-version pointer from the
+  stored heads in one pass of the vertex and edge tables
+  (`map-live-node-addresses`, over the new `map-lhash-value-offsets`).
+  On a store of about 940,000 claims that part of a collection went
+  from 427 seconds to 5, for the same 3,023,500 addresses; the index
+  lists (9 seconds) and the allocation table (1 second) are as they
+  were. One difference: an edge that is not deleted but has a deleted
+  endpoint keeps its data block. The old walk skipped such an edge as
+  inactive, and its block was freed while its head still named it.
+
+- **A page of claims valid at an instant no longer pays for closed
+  history** (#499). The three-goal text `(claim ...) (claim-current ?c)
+  (claim-valid-at ?c T)` no longer walks the relation's closed history:
+  fused to `claim-current-valid/10`, it reads the claims still open in
+  key order and merges in those closed at or after `T`. Its inferences
+  track the rows it returns. Each page still reads every open index
+  entry of the relation, without resolving it, much as today's route
+  reads every key of the namespace. The same rows answer
+  in the same order, and
+  `:offset` paging is unchanged; an `:as-of` below the latest epoch, a
+  snapshot a commit has passed, a free `T` and a `T` far enough back
+  that the closed set is over the cap keep today's cost. A claim that
+  closes during the page may be left out of it (accepted,
+  `docs/guarded-query.md` "Paging"). `profile-text` measures the route,
+  unless a commit lands between its snapshot and the route.
+- **The first open after upgrading builds `claim-validity`** (#499). A
+  store that holds claims builds the new index once, at its first open
+  on this engine, by a scan. A 2.1 GB store took about 173 s more than
+  a plain open and grew by about 129 MB; later opens cost what they did
+  before. Claim writes and validity closes measured within the bench
+  host's noise of their cost without the index (587 and 520 a second,
+  against 545 and 471).
+- Docs brought back to the code (#503): CLAUDE.md's architecture section
+  points at `docs/architecture.md` instead of restating eight layers; the
+  manual's graph directory tree, lock passage and reaper sentence; the
+  transaction-time design's status; `docs/rules.md`'s sweep wording;
+  `docs/codebase-notes.md`'s query names, now package-prefixed so the
+  test checks them; stale comments in `graph-db.asd`,
+  `transaction-streaming.lisp`, `graph-class.lisp` and the replication
+  tests. The slave double-delivery found on the way is #504.
+
+### Fixed
+
+- **A rule run at exactly a claim's last instant hears its end**
+  (#535). A validity interval is closed, so at its last instant a
+  claim still holds; the scheduler set a timer only for an instant
+  strictly after the run's, so that run set none and a production
+  over `claim-valid-now` never heard `:lost`. The same held for a
+  loss by `instant<=` and for a gain by `instant>`. A run at the
+  instant now sets the timer. A nanosecond clock rarely lands there;
+  ECL's whole-second clock often does. Found by the 5.2.0 gate.
+- **On CCL an out-of-range radius or distance is refused** (#533).
+  CCL runs with float traps off, so a float overflow returns an
+  infinity instead of signalling; `point-within/3` with a radius too
+  large to square answered instead of signalling
+  `query-precondition-error`. `point-distance/3` and `point-within/3`
+  now refuse an infinite or NaN result as well as a signalled one.
+- **On CCL the open end of a claim's validity is one object** (#533).
+  `+validity-open+` was a constant list, and CCL gives compiled code
+  its own copy of one, so a caller that held the key by identity
+  missed. It is a variable now. No stored key changes, and SBCL and
+  ECL behave as before.
+- **A slave applies a transaction once** (#504). A master registers
+  a slave's session before it replays its log to it, so that nothing
+  is missed; a transaction committed during that catch-up was then
+  sent twice, from the log and from the session's mailbox, and the
+  slave applied both. A create applied twice left two entries in the
+  type index and was counted twice. The slave now applies a
+  transaction only when its id is above the highest it has applied.
+  The master sends in id order, so this drops exactly the second
+  copies. A slave whose own highest id is above its master's, which a
+  master rebuilt from an older state would cause, now drops what it
+  used to apply; the handshake does not detect that case.
+- **A B+ tree a killed process was writing is rebuilt, not read**
+  (#528). The B+ tree backend changes pages in place: a split writes
+  two pages and then their parent, a merge a page and then its parent.
+  A process killed in between left a tree that was wrong on disk with
+  nothing to tell: after a split whose parent was never written, a
+  lookup missed every key of the new page, a scan over it never ended,
+  and a replayed add put a second copy in. Each insert and remove now
+  sets a byte in the tree's header before it changes anything and
+  clears it when the change is written; a killed process leaves it
+  set. `open-bplus-tree` refuses such a tree
+  (`bplus-tree-interrupted-write`), and the index it backs is rebuilt
+  from the nodes before the log is replayed: one scan, after an
+  unlucky kill, for a unique, ordered, view, spatial or count index.
+  The interrupted tree's pages are not reclaimed. A tree left by a
+  killed process of an older release carries no mark and cannot be
+  told: regenerate such a store's indexes. Making the tree itself
+  safe against a kill, with copy-on-write pages, is #529.
+- **A recovering open finishes a skip-list splice the kill left
+  half-done** (#527). An add links a node level by level and then
+  marks it whole; a remove marks it and then unlinks it. A process
+  killed in between left, on disk, a node that the next add of its
+  key waited on for ever and that a remove could not remove; a
+  recovering open whose replay touched that key never returned. The
+  replay is the only writer a skip list can have, so under it a node
+  met in either state is unlinked as a dead writer's and the
+  operation goes on; among live threads nothing changes. A forward
+  pointer is now written with one 64-bit store (`set-word`), where a
+  kill between its eight byte stores could leave a pointer that was
+  neither the old one nor the new. This covers the unique, ordered,
+  view, spatial and count indexes on the skip-list backend; the B+
+  tree backend's answer is #528.
+- **On ECL a recursion past the frame stack ends the query, not the
+  image** (#495). ECL takes a frame for every level of a recursive
+  clause and holds 2,048 by default; a non-local exit from the overflow
+  kills a plain ECL image silently and hangs one with other threads,
+  which is what two tests of the main suite did. `select` now extends
+  the stack at the overflow, ends the query at its next inference with
+  `prolog-resource-error` and puts the limit back. To recurse deeper on
+  ECL, raise `ext:frame-stack` and `ext:c-stack` in the thread that
+  runs the query (manual, "How deep a recursion may go, and ECL").
+  Other implementations are unchanged.
+- **A recovering open that replays a delete returns** (#524). The
+  open collected the heap before it replayed the log. Over a store
+  part-way through a transaction that frees a deleted node's archived
+  version; the replay of the delete then chained to the freed block,
+  the version chain named itself, and the reaper walked it without
+  end, logging the same error. The heap is now collected after the
+  replay, and the reaper ends its walk at a version head it cannot
+  free. An open with `:gc-heap-p nil` was not affected.
+
+- **On ECL a guarded query no longer takes the image down** (#498).
+  ECL's `find-package` reads the package list without its lock and
+  faults on a package another thread is deleting. A guarded query
+  deleted a scratch package per request and the buffer pool's thread
+  looked `GRAPH-DB` up for every buffer it made, so an ECL image that
+  ran guarded queries died with a segmentation violation: the rules
+  suite in 8 runs of 9. On ECL the scratch package is now emptied,
+  renamed and reused, and the buffer pool looks its package up once.
+  An ECL program that deletes packages of its own while other threads
+  run is still exposed: that defect is ECL's. Other implementations
+  are unchanged.
+- **A root sidecar names only indexes that are live** (#520). The
+  ordered, unique and count sidecars were written at `close-graph`
+  alone. An open that reclaimed a retired index (#147) left the file
+  naming the freed address, so after an unclean close the next open
+  freed that address again, under whatever held the blocks by then:
+  another index's nodes were freed while in use and later overwritten.
+  A store whose declarations arrive after `open-graph` (`ensure-index`,
+  `ensure-unique`, `register-source`) reclaims at every open, and met
+  this at its second unclean close. Now the open rewrites the file
+  without a record before it frees that record's pages, and the file is
+  written when an index is built after open, when the count maps are
+  rebuilt, when an open rebuilds for want of a file, and when a first
+  write creates a slot's `:index` or `:unique` index. Before, such an
+  index's root was lost at an unclean close, and a rebuilt count map's
+  file kept naming the map it replaced, stale counters included.
+
+- **A transaction replayed from the log reaches the indexes** (#520).
+  `open-graph` replayed the log before it reopened the unique and
+  ordered indexes from their root files. The replay applies a write to
+  the indexes in the graph's registry, which was still empty, so the
+  write went into fresh indexes that the restore then replaced. After
+  a clean close and a crash, a transaction that was in the log and not
+  yet in the index was in the store and in no ordered index, and its
+  unique key was free to be claimed again. The roots are now reopened,
+  rebuilt or built before the replay, whose adds are idempotent.
+
+- **`and` is admitted in guarded text, and is the conjunction to write
+  under `not`** (#515). The guard listed `and` among the control
+  constructs and then refused it as an unregistered functor, because
+  its symbol is CL's and nothing registers a functor for it. So the
+  documented "no current claim" negation was `(not (if C
+  (claim-current ?c)))`, and `if` commits to C's first solution: where
+  a tuple holds several claims, a retracted one ahead of a current one
+  made the `not` succeed. `(not (and C (claim-current ?c)))` asks
+  every claim. `and` takes any number of written-out goals, in rule
+  bodies, free text and `aggregate-all`'s goal; a sequenced rule reads
+  `(not (and C T ...))` as a blocker, and `standing-query-problems`
+  admits it. `if` keeps its meaning; `docs/rules.md` ("Two negations")
+  now says to write `and`.
+
+- **`extent-disjointness-violation` prints for a unary claim** (#512).
+  Its report passed the object endpoint as two `FORMAT` arguments
+  behind `~@[`, so a unary claim's NIL pair shifted every later
+  argument and printing the condition signalled `TYPE-ERROR`: a rule
+  whose unary head overlapped an existing run failed in `run-rule`
+  where it should have answered `:refused`.
+
+- `migrate-graph` carries a device's `pull-cursor.dat` and `push-ack.dat`
+  with the other peer sidecars; a migrated device no longer re-pulls the
+  hub's whole feed and re-streams every op it authored (#503).
+- `retract-claim`'s docstring and the manual said a later assertion of
+  a retracted fact re-opens it. Through a family's constructor it does
+  not: the constructor signals `unique-constraint-violation`, and
+  `reopen-claim` is the way back. Both now say so, and a test pins the
+  refusal (#481).
+- **A query's first native compile is linear in its goals** (#505).
+  `compile-call` wrote the continuation, the code for the rest of the
+  body, into each call twice, so the form the Lisp compiler read doubled
+  with every goal: the drain that first compiled a forward rule of six
+  goals took about 11 s and consed 1.6 GB, and one of eight exhausted a
+  4 GB heap. It is now bound once: 0.4 s and 41 MB for six goals, 49 MB
+  for eight (`tests/perf/run-bench.sh bench-rule-first-compile`, `linux-xen-1`).
+- **The goals after an `if` with an else arm compile once** (#507). The
+  `if` compiler macro compiled them into both arms, so each
+  `(if Test Then Else)` in a body doubled the rest of it: eight in a row
+  took 22 s and 2.7 GB to compile. They now compile into one local
+  function both arms continue into, as `or`'s disjuncts do: 0.1 s and
+  14 MB (`tests/perf/run-bench.sh bench-if-else-tail`, `linux-xen-1`). A `=` on a
+  fresh variable in the test or an arm of such an `if` is now a run-time
+  unification, not a compile-time alias; answers are unchanged, and the
+  compiled 6-arm bench select runs at 118,200/s where it ran at
+  50,376/s.
+- **A goal that binds an aliased variable binds what it stands for**
+  (#508). After `(= ?a ?b)` on two fresh variables `?a` is compiled as
+  `?b`; a functor call, an `or`, an aggregate or a `=` against a
+  compound term that could bind `?a` marked only `?a` as bound, so a
+  later `=` on `?b` compiled to one more alias and checked nothing:
+  `(= ?a ?b) (is ?a (+ 1 2)) (= ?b 5)` answered 5. The binding helpers
+  now follow an alias to the variable the code holds.
+
+### Removed
+
+- The unused `txn-log` and `txn-file` graph slots, the
+
 ## [5.1.0] - 2026-11-18
 
 ### Added
@@ -2493,7 +2979,7 @@ policy back to `:error`):
   missing labels fail, new labels are reported unbaselined). Comparing
   across host, generation, or scale is refused. Measurement-only
   remains the default (`:error-p t` opts into signalling). Ritual in
-  `docs/perf-baselines.md`; first blessed baseline (host `odm`, g4)
+  `docs/perf-baselines.md`; first blessed baseline (host `linux-xen-1`, g4)
   committed.
 
 - **`store-not-closed-cleanly-error`** (#246). The `.dirty` refusal is

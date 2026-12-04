@@ -15,12 +15,12 @@
 The spec ordered Parts 2 → 3 → 4 by ambition. Part 3 (adjacent re-reservation) requires
 `MAP_FIXED_NOREPLACE`, which is Linux-only, so it was deferred as untestable on macOS.
 
-**odm cannot exercise Part 3**: it runs kernel **4.15.0-213**, and `MAP_FIXED_NOREPLACE` needs
+**`linux-xen-1` cannot exercise Part 3**: it runs kernel **4.15.0-213**, and `MAP_FIXED_NOREPLACE` needs
 **4.17+**, so the flag is ignored there.
 
 ⚠ **Correction (2026-07-22, measured).** An earlier revision of this paragraph said the ignored
 flag "degrades to plain `MAP_FIXED` and *replaces* whatever occupies the target address" — a
-clobber hazard. **That was wrong, and it was asserted rather than tested.** A C probe on odm
+clobber hazard. **That was wrong, and it was asserted rather than tested.** A C probe on `linux-xen-1`
 shows the ignored flag falls back to *advisory hint* placement: the mapping landed at a
 different address and the sentinel in the occupied page was **intact**. An unknown mmap flag is
 ignored, which leaves the address as a hint; it does not imply `MAP_FIXED`.
@@ -34,7 +34,7 @@ only ever an optimisation that avoids the relocation cost. It stays deferred unt
 
 ## Global Constraints
 
-- **This is the engine.** mine-action (macOS dev hub, odm/Linux) depends on it. Branch `experiment`; do not create branches, push, or merge.
+- **This is the engine.** mine-action (macOS dev hub, `linux-xen-1`/Linux) depends on it. Branch `experiment`; do not create branches, push, or merge.
 - **Suite baseline: 2559 checks, 100% pass.** Run with:
   ```
   cd /Users/kraison/work/vivace-graph-v3
@@ -199,16 +199,16 @@ Run the concurrency suite (`graph-db/concurrency-test`) as well as the main one;
 memory mapping under a lock.
 
 **Run on both hosts.** A change that moves `m-pointer` deserves two platforms. An isolated
-sandbox exists on odm (Linux, SBCL 2.1.11 — vs the dev hub's macOS, SBCL 2.5.5):
+sandbox exists on `linux-xen-1` (Linux, SBCL 2.1.11 — vs the dev hub's macOS, SBCL 2.5.5):
 
-- `~/part4-test/vivace-graph-v3` on `raison@odm.chatsubo.net`, branch `part4`
+- `~/part4-test/vivace-graph-v3` on `linux-xen-1`, branch `part4`
 - run with `~/part4-test/run-suite.sh`, which fences `CL_SOURCE_REGISTRY`,
   `ql:*local-project-directories*`, `ASDF_OUTPUT_TRANSLATIONS` and `TMPDIR`, and **asserts the
   loaded `graph-db` is the sandbox copy**, exiting 9 otherwise
 - move code there by `git bundle` — **never push to origin**, never touch
   `~/work/vivace-graph-v3`, `~/quicklisp/local-projects/`, `/var/tmp/mine-action`, or `systemctl`
 
-Record the sandbox's own baseline before changing anything: odm's older SBCL could have a
+Record the sandbox's own baseline before changing anything: `linux-xen-1`'s older SBCL could have a
 pre-existing failure that would otherwise be mistaken for this change's.
 
 - [ ] **Step 5: Full suite + concurrency suite, then commit**

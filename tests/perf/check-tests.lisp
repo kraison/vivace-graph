@@ -256,3 +256,43 @@
       (is (equal (format nil "baseline-test-host-9-g~D" *pc-gen*)
                  (pathname-name target)))
       (is-true (probe-file target)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Perf host alias (GH #525)
+;;; ---------------------------------------------------------------------------
+
+(test perf-host-prefers-the-environment
+  (is (equal "linux-xen-1"
+             (graph-db/perf-test::perf-host :env "Linux_Xen.1"
+                                            :file #p"/nonexistent"))))
+
+(test perf-host-reads-the-file
+  (with-temp-directory (d)
+    (let ((file (merge-pathnames "perf-host" d)))
+      (with-open-file (s file :direction :output :if-exists :supersede)
+        (format s "mac-m3max-1~%"))
+      (is (equal "mac-m3max-1"
+                 (graph-db/perf-test::perf-host :env nil :file file))))))
+
+(test perf-host-falls-back-to-unnamed
+  (is (equal "unnamed-host"
+             (graph-db/perf-test::perf-host :env nil
+                                            :file #p"/nonexistent")))
+  (is (equal "unnamed-host"
+             (graph-db/perf-test::perf-host :env ""
+                                            :file #p"/nonexistent"))))
+
+(test perf-host-trims-whitespace
+  (is (equal "mac-m3max-1"
+             (graph-db/perf-test::perf-host
+              :env (format nil " mac-m3max-1~C" #\Return)
+              :file #p"/nonexistent")))
+  (is (equal "unnamed-host"
+             (graph-db/perf-test::perf-host :env "   "
+                                            :file #p"/nonexistent"))))
+
+(test perf-baseline-is-found-under-its-alias
+  (is-true
+   (graph-db/perf-test::check-perf
+    (merge-pathnames "baseline-linux-xen-1-g5.report"
+                     (graph-db/perf-test::results-directory)))))

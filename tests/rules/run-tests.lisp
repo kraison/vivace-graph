@@ -264,7 +264,8 @@ May run against version 1."
   (with-rules-graph (g)
     (seed g)
     (seed-temporal g)
-    (let ((report (graph-db.rules:run-rule g (write-host-version g))))
+    (let ((report (graph-db.rules:run-rule g (write-host-version g)
+                                          :history t)))
       (is (eq :derived (graph-db.rules:rule-report-outcome report)))
       (is (= 4 (graph-db.rules:rule-report-derived report)))
       (is (= 2 (graph-db.rules:rule-report-disjoint-premises report)))
@@ -372,14 +373,15 @@ extent."
     (seed g)
     (seed-temporal g)
     (let ((r (write-host-version g)))
-      (graph-db.rules:run-rule g r)
+      (graph-db.rules:run-rule g r :history t)
       (let ((before (mapcar #'claim-identity-key
                             (derived g 'rtt-claim "host-version"))))
         (is (= 4 (length before)))
         ;; A second producer's version 2 run overlapping scan-a's makes
-        ;; (h1, 2) derivable twice with overlapping validity: one base
-        ;; tuple, two live runs, EXTENT-DISJOINTNESS-VIOLATION at
-        ;; commit.
+        ;; (h1, 2) derivable twice with overlapping validity.  With
+        ;; merging suspended, as in a recursive stratum (derived
+        ;; validity §7), that is one base tuple with two live runs:
+        ;; EXTENT-DISJOINTNESS-VIOLATION at commit.
         (with-transaction ((graph-db::transaction-manager g))
           (make-rtt-claim-binary :graph g :subject-namespace :app
                                  :subject-key "web" :relation "version"
@@ -387,7 +389,8 @@ extent."
                                  :producer "scan-c" :standing :observed
                                  :extent (interval (ts 2026 3 1)
                                                    (ts 2026 4 30))))
-        (let ((report (graph-db.rules:run-rule g r)))
+        (let ((report (let ((graph-db.rules::*merging-suspended* t))
+                        (graph-db.rules:run-rule g r))))
           (is (eq :refused (graph-db.rules:rule-report-outcome report)))
           (is (= 0 (graph-db.rules:rule-report-swept report)))
           (is (eq 'rtt-claim (refusal-tag report)))
@@ -678,11 +681,11 @@ rerun keeps all four and constructs nothing."
     (seed g)
     (seed-temporal g)
     (let ((r (write-host-version g)))
-      (graph-db.rules:run-rule g r)
+      (graph-db.rules:run-rule g r :history t)
       (let ((before (sort (mapcar #'claim-identity-key
                                   (derived g 'rtt-claim "host-version"))
                           #'string<))
-            (report (graph-db.rules:run-rule g r)))
+            (report (graph-db.rules:run-rule g r :history t)))
         (is (= 4 (length before)))
         (is (= 4 (graph-db.rules:rule-report-kept report)))
         (is (= 0 (graph-db.rules:rule-report-derived report)))
@@ -795,7 +798,7 @@ must move with it."
     (seed g)
     (seed-temporal g)
     (let ((r (write-host-version g)))
-      (graph-db.rules:run-rule g r)
+      (graph-db.rules:run-rule g r :history t)
       (let ((before (graph-db:id (host-version-of g "h2" "2")))
             (premise (find "h2"
                            (claims-touching g 'rtt-claim :app "web"
@@ -807,7 +810,7 @@ must move with it."
             (setf (claim-extent c)
                   (interval (ts 2026 5 1) (ts 2026 5 15)))
             (save c)))
-        (let ((report (graph-db.rules:run-rule g r)))
+        (let ((report (graph-db.rules:run-rule g r :history t)))
           (is (= 4 (graph-db.rules:rule-report-kept report)))
           (is (= 0 (graph-db.rules:rule-report-derived report)))
           (is (= 0 (graph-db.rules:rule-report-swept report))))
@@ -1016,3 +1019,26 @@ shares one with nobody."
       (is (equal '("web-hosts")
                  (graph-db.rules:rule-report-stratum report)))
       (is (= 1 (graph-db.rules:rule-report-rounds report))))))
+
+(test a-stopped-run-is-refused-as-stopped
+  "GH #519: a run under a control whose stop is requested reports
+:REFUSED with a :STOPPED refusal, where an exhausted budget reports
+:BUDGET; without the control the rule derives."
+  (with-rules-graph (g)
+    (seed g)
+    (write-rule g :name "routed" :version "1" :family "rt-claim"
+                  :head *walker-head* :body *routed-body*)
+    (let ((control (graph-db:make-query-control)))
+      (graph-db:request-query-stop control "test")
+      (let* ((graph-db:*query-control* control)
+             (report (graph-db.rules:run-rule g "routed")))
+        (is (eq :refused (graph-db.rules:rule-report-outcome report)))
+        (is (eq :stopped (refusal-tag report)))
+        (is-true (graph-db:query-stopped-p
+                  (graph-db.rules:rule-report-condition report)))))
+    (let ((graph-db.rules:*rules-max-inferences* 1))
+      (is (eq :budget
+              (refusal-tag (graph-db.rules:run-rule g "routed")))))
+    (is (eq :derived
+            (graph-db.rules:rule-report-outcome
+             (graph-db.rules:run-rule g "routed"))))))

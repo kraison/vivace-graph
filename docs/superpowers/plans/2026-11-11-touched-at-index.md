@@ -386,7 +386,7 @@ git commit -m "rules: the feed's text fuses into claim-touched-after/4 (#392)"
 - Modify: `docs/codebase-notes.md` (the claim-reading bullet)
 - Modify: `CHANGELOG.md` (Unreleased, beside the #376 entry)
 - Modify: `docs/perf-baselines.md` (the unit 7 after entry)
-- Create: `tests/perf/results/perf-after-u7-odm-<head>.report`
+- Create: `tests/perf/results/perf-after-u7-linux-xen-1-<head>.report`
 
 - [ ] **Step 1: docs/rules.md**
 
@@ -398,7 +398,7 @@ Add `(claim-touched-after ?c ?t after family)` to the functor block and a table 
 
 - [ ] **Step 3: The after rows**
 
-On odm, main checkout at the branch's head (or the worktree with `CL_SOURCE_REGISTRY` pinned), three runs:
+On `linux-xen-1`, main checkout at the branch's head (or the worktree with `CL_SOURCE_REGISTRY` pinned), three runs:
 
 ```bash
 for i in 1 2 3; do sbcl --dynamic-space-size 16384 --non-interactive \
@@ -406,12 +406,12 @@ for i in 1 2 3; do sbcl --dynamic-space-size 16384 --non-interactive \
   --eval "(graph-db/perf-test::run-perf-only (function graph-db/perf-test::bench-change-feed-cursor) :tag \"after-u7-$i\")"; done
 ```
 
-Expected: `change-feed-cursor-rows ROWS 1000` on every run and a `change-feed-cursor` time well under the before's 5.98 s. Copy the third report to `tests/perf/results/perf-after-u7-odm-<head7>.report`; add the perf-baselines entry beside the before's with all three times; post the after table on #392 under the before table.
+Expected: `change-feed-cursor-rows ROWS 1000` on every run and a `change-feed-cursor` time well under the before's 5.98 s. Copy the third report to `tests/perf/results/perf-after-u7-linux-xen-1-<head7>.report`; add the perf-baselines entry beside the before's with all three times; post the after table on #392 under the before table.
 
 - [ ] **Step 4: Commit**
 
 ```bash
 git add docs/rules.md docs/general-index-design.md docs/codebase-notes.md \
-        CHANGELOG.md docs/perf-baselines.md tests/perf/results/perf-after-u7-odm-*.report
+        CHANGELOG.md docs/perf-baselines.md tests/perf/results/perf-after-u7-linux-xen-1-*.report
 git commit -m "docs: touched-at index measured; rules.md, index design, changelog (#392)"
 ```

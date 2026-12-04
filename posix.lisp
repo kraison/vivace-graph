@@ -31,8 +31,11 @@
     (pushnew :graph-db-posix-linux *features*)))
 
 (defconstant +o-rdonly+ 0)
+(defconstant +o-wronly+ 1)
 (defconstant +o-rdwr+   2)
 (defconstant +o-creat+  #+graph-db-posix-linux #o100 #-graph-db-posix-linux #x0200)
+(defconstant +o-trunc+
+  #+graph-db-posix-linux #o1000 #-graph-db-posix-linux #x0400)
 
 (defconstant +seek-set+ 0)
 (defconstant +seek-end+ 2)
@@ -174,6 +177,48 @@ Returns the number of bytes written, or signals an error on failure."
       (error "posix write failed for fd ~D (count ~D)" fd count))
     r))
 
+(defun %posix-pwrite (fd ptr count offset)
+  "pwrite(2): COUNT bytes from the foreign pointer PTR at OFFSET of FD,
+whose file position is left alone.  Returns the bytes written, or
+signals."
+  (let ((r (cffi:foreign-funcall "pwrite"
+                                 :int fd
+                                 :pointer ptr
+                                 :unsigned-long count
+                                 :long offset
+                                 :long)))
+    (when (minusp r)
+      (error "posix pwrite failed for fd ~D (count ~D, offset ~D)"
+             fd count offset))
+    r))
+
+;; A commit writes its .txn file through these (GH #537); tests swap
+;; them, so NOTINLINE as in mmap.lisp.
+(declaim (notinline %posix-write %posix-write-octets
+                   %posix-pwrite-octets))
+
+(defun %posix-write-octets (fd octets)
+  "Write the whole of the simple octet vector OCTETS to FD at its file
+position, in as many write(2) calls as it takes.  Returns its length."
+  (let ((count (length octets))
+        (done 0))
+    (cffi:with-pointer-to-vector-data (ptr octets)
+      (loop while (< done count)
+            do (incf done (%posix-write fd (cffi:inc-pointer ptr done)
+                                        (- count done)))))
+    count))
+
+(defun %posix-pwrite-octets (fd octets offset)
+  "Write the simple octet vector OCTETS at OFFSET of FD with one
+pwrite(2).  Returns its length; signals on a failure or a short write."
+  (let ((count (length octets)))
+    (cffi:with-pointer-to-vector-data (ptr octets)
+      (let ((written (%posix-pwrite fd ptr count offset)))
+        (unless (= written count)
+          (error "posix pwrite to fd ~D wrote ~D of ~D bytes"
+                 fd written count))))
+    count))
+
 (defun %posix-extend-file-backing (fd new-length)
   "Extends the file backed by FD to NEW-LENGTH bytes by seeking to (1- NEW-LENGTH) and writing a zero byte.
 Signals an error if lseek or write fails (e.g. ENOSPC)."
@@ -304,3 +349,37 @@ for MiB of data (GH #274)."
     (values (cffi:mem-ref tv :int64 0)
             #-graph-db-posix-linux (cffi:mem-ref tv :int32 8)  ; Darwin suseconds_t = 32-bit
             #+graph-db-posix-linux (cffi:mem-ref tv :int64 8)))) ; LP64 Linux = 64-bit
+
+;;; ---------------------------------------------------------------------------
+;;; The boot identity (GH #521, the count journal's design C7).
+;;; ---------------------------------------------------------------------------
+
+(defun %boot-session-uuid ()
+  "macOS's kern.bootsessionuuid, or NIL: elsewhere, or when the call
+fails."
+  #+darwin
+  (cffi:with-foreign-objects ((buffer :char 128)
+                              (length :unsigned-long))
+    (setf (cffi:mem-ref length :unsigned-long) 128)
+    (when (zerop (cffi:foreign-funcall
+                  "sysctlbyname"
+                  :string "kern.bootsessionuuid"
+                  :pointer buffer :pointer length
+                  :pointer (cffi:null-pointer) :unsigned-long 0
+                  :int))
+      (cffi:foreign-string-to-lisp buffer)))
+  #-darwin
+  nil)
+
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline boot-identity))
+(defun boot-identity ()
+  "A string naming this boot of the machine, or NIL when none can be
+read: Linux's boot_id file, else macOS's boot session.  Never signals;
+a caller treats NIL as matching nothing."
+  (let ((id (or (ignore-errors
+                 (with-open-file (in "/proc/sys/kernel/random/boot_id"
+                                     :if-does-not-exist nil)
+                   (and in (read-line in nil nil))))
+                (ignore-errors (%boot-session-uuid)))))
+    (and (stringp id) (plusp (length id)) id)))

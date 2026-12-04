@@ -264,7 +264,7 @@ disjoint: (h1 Feb-Jun, v3), (h1 Aug-Sep, v1), (h2 May, v1),
                                  :family "rtt-claim"
                                  :head *host-version-head*
                                  :body *host-version-body*)
-                   :scope (list a b))))
+                   :scope (list a b) :history t)))
       (is (= 5 (graph-db.rules:rule-report-derived report)))
       (is (= 4 (graph-db.rules:rule-report-disjoint-premises report)))
       (let ((v3 (find "3" (derived a 'rtt-claim "host-version")

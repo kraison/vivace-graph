@@ -432,6 +432,67 @@ will wrap).  Starts and pairs are looked up before the timers start."
                 (let ((*pbp-start* (car p)) (*pbp-goal* (cdr p)))
                   (funcall run))))))))))
 
+;;;; An if with an else arm and the goals after it (GH #507): what a
+;;;; select costs to compile per else arm, and a compiled one to run.
+
+(defun pbp-if-else-form (arms)
+  "A select of ARMS if-with-else goals in a row, each binding a fresh
+variable in either arm, then two goals reading the last one."
+  (let* ((vars (loop for i below arms
+                     collect (intern (format nil "?Y~D" i)
+                                     '#:graph-db/perf-test)))
+         (last (car (last vars))))
+    `(graph-db:select-flat (,last)
+       (= ?x 1)
+       ,@(loop for v in vars
+               collect `(if (== ?x 1) (= ,v :then) (= ,v :else)))
+       (== ,last :then)
+       (atom ,last))))
+
+(defun bench-if-else-tail ()
+  "GH #507: IF-ELSE-COMPILE-<N> is the seconds and megabytes the native
+compile of a select with N else arms in a row takes; IF-ELSE-TAIL-RUN
+is the compiled 6-arm select run K times."
+  (dolist (arms '(4 6 8))
+    (let ((form (pbp-if-else-form arms))
+          (start (get-internal-real-time))
+          (bytes #+sbcl (sb-ext:get-bytes-consed) #-sbcl 0))
+      (let ((*error-output* (make-broadcast-stream)))
+        (pbp-compile-select form))
+      (record (format nil "if-else-compile-~D" arms)
+              :seconds (float-3 (/ (- (get-internal-real-time) start)
+                                   (float internal-time-units-per-second)))
+              :mb (round (- #+sbcl (sb-ext:get-bytes-consed) #-sbcl 0
+                            bytes)
+                         1048576))))
+  (let ((k (scale 200000)))
+    (with-perf-graph (g)
+      (let ((run (let ((*error-output* (make-broadcast-stream)))
+                   (pbp-compile-select (pbp-if-else-form 6)))))
+        ;; A run that answers something else measured something else.
+        (unless (equal '(:then) (funcall run))
+          (error "if-else-tail-run on ~A answered ~S" g (funcall run)))
+        (timed-ops ("if-else-tail-run" k)
+          (dotimes (i k) (funcall run)))))))
+
+(defun bench-inference-loop ()
+  "GH #519: the per-inference check alone.  A (repeat) (fail) loop
+runs until its budget ends it, so the row is N inferences that do
+nothing else.  Run alone (run-bench.sh): it is not one of the five."
+  (let ((n (scale 500000000 100000000)))
+    (with-perf-graph (g)
+      (timed-ops ("inference-loop" n)
+        (handler-case
+            (graph-db:select (:max-inferences n) () (repeat) (fail))
+          (graph-db:prolog-resource-error () nil)))
+      ;; The same loop with a control bound: it counts into the
+      ;; control as well.
+      (let ((graph-db:*query-control* (graph-db:make-query-control)))
+        (timed-ops ("inference-loop-controlled" n)
+          (handler-case
+              (graph-db:select (:max-inferences n) () (repeat) (fail))
+            (graph-db:prolog-resource-error () nil)))))))
+
 (defun run-prolog-bench (&key (scale *perf-scale*) (tag "prolog")
                               (output (report-pathname tag))
                               (only nil))

@@ -7,7 +7,8 @@ memory backends, `:local` + degenerate `:origin`. **Durable on both backends.** 
 (dumped at checkpoint, restored on open, no scan, lazy-safe — it does not materialize
 nodes). On-disk: each unique index is a persistent heap skip-list (view-style composite
 `(key id)` key), maintained incrementally in `apply` (mmap-durable, journal-replayable);
-its root address is saved to a sidecar (`unique-indexes.dat`) at close and reopened at
+its root address is saved to a sidecar (`unique-indexes.dat`) at close (and, since #520,
+whenever a root is built or reclaimed) and reopened at
 open — no scan.  (A cl-store of the index *contents* on close would be wrong: stale
 after a crash, since nodes committed since the last close are in the heap but not the
 sidecar — so only the address is persisted; the contents live in the mmap skip-list.)

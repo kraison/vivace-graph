@@ -134,6 +134,7 @@
            ;; .dirty refusal (GH #246)
            #:store-not-closed-cleanly-error
            #:store-not-closed-location
+           #:store-closed-cleanly-p
            #:dirty-marker-already-gone-warning
            #:dirty-marker-already-gone-location
            ;; edge store-occupancy sidecar (GH #167)
@@ -205,7 +206,6 @@
            #:snapshot
            #:*snapshot-keep*                                ; GH #441
            #:replay
-           #:restore
            ;; Vector segments (dense-vector index + cosine kNN query layer).
            #:vector-search
            #:rebuild-vector-segment-batched
@@ -558,6 +558,10 @@
            #:prolog-error-ball
            #:prolog-throw
            #:prolog-resource-error
+           ;; one running query's control (GH #519)
+           #:query-control #:make-query-control
+           #:query-control-stop #:query-control-inferences
+           #:*query-control* #:request-query-stop #:query-stopped-p
            #:prolog-unstratified-error
            ;; cost-boundedness classification (GH #285)
            #:declare-functor-cost-unbounded #:functor-cost-unbounded-p
@@ -708,6 +712,9 @@
            #:geo-distance/5
            #:geo-near/5
            #:geo-within/3
+           ;; Cartesian tests over bound values (#506)
+           #:point-distance/3
+           #:point-within/3
            ;; graph algorithms (optional graph-db/algorithms add-on)
            ;; -- shared
            #:with-algorithm-snapshot

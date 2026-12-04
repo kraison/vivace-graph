@@ -8,13 +8,14 @@
 ;; replication transport, so it drops :hunchentoot :ningle :clack :usocket.
 ;; This is the target for the offline Android field app (cross-compiled under
 ;; ECL); the app calls in-process, not over HTTP.  The full :graph-db system
-;; below is core + the two network leaves and stays behaviour-identical for
-;; existing consumers.
+;; below is core + graph-db/replication + graph-db/query + rest.lisp, and
+;; stays behaviour-identical for existing consumers.
 (defsystem graph-db/core
   :name "VivaceGraph (embeddable core)"
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.1.0"
+  :license "MIT with an X11-style advertising clause; see LICENSE"
+  :version "5.2.0"
   :depends-on (:bordeaux-threads
                :alexandria
                :iterate
@@ -149,6 +150,7 @@
                ;; Counting index (GH #361): its own registry and graph
                ;; slot, parallel to DEF-INDEX's.
                (:file "count-index" :depends-on ("index"))
+               (:file "count-journal" :depends-on ("count-index"))
                ;; Declarative value constraints (GH #149).  After INDEX for
                ;; %SPEC-IDENTITY; no index of its own to build.
                (:file "value-constraint" :depends-on ("index"))
@@ -184,7 +186,7 @@
   :name "VivaceGraph (replication transport)"
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.1.0"
+  :version "5.2.0"
   :depends-on (:graph-db/core
                :usocket)
   :serial t
@@ -205,7 +207,7 @@
 web-free.  docs/guarded-query.md; GH #322."
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.1.0"
+  :version "5.2.0"
   :depends-on (:graph-db/core
                :cl-json)
   :pathname "query/"
@@ -222,7 +224,7 @@ web-free.  docs/guarded-query.md; GH #322."
 directly, web-free (GH #322)."
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.1.0"
+  :version "5.2.0"
   :depends-on (:graph-db/query :graph-db/test-scratch :fiveam)
   :pathname "tests/query/"
   :serial t
@@ -240,14 +242,15 @@ directly, web-free (GH #322)."
 docs/rules.md; GH #304."
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.1.0"
+  :version "5.2.0"
   :depends-on (:graph-db/spacetime :graph-db/query)
   :pathname "rules/"
   :serial t
   :components ((:file "package") (:file "facts") (:file "schema")
                (:file "compile") (:file "run") (:file "delta")
                (:file "forward") (:file "thresholds")
-               (:file "productions") (:file "standing"))
+               (:file "productions") (:file "standing")
+               (:file "sequenced"))
   :in-order-to ((test-op (test-op :graph-db/rules-test))))
 
 (defsystem graph-db/rules-test
@@ -260,7 +263,14 @@ docs/rules.md; GH #304."
                (:file "schema-tests") (:file "compile-tests")
                (:file "run-tests") (:file "fixpoint-tests")
                (:file "scope-tests") (:file "forward-tests")
-               (:file "explain-tests") (:file "touched-tests"))
+               (:file "explain-tests") (:file "touched-tests")
+               (:file "validity-tests") ; GH #499
+               (:file "stated-period-tests")
+               (:file "union-tests")
+               (:file "valid-now-tests")
+               (:file "sequenced-tests")
+               (:file "blocker-tests")
+               (:file "text-tests"))     ; GH #531
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)
@@ -275,7 +285,8 @@ docs/rules.md; GH #304."
   :name "VivaceGraph"
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.1.0"
+  :license "MIT with an X11-style advertising clause; see LICENSE"
+  :version "5.2.0"
   :depends-on (:graph-db/replication
                :graph-db/query
                :cl-json
@@ -308,7 +319,7 @@ docs/rules.md; GH #304."
 and read-only neighborhood exploration."
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.1.0"
+  :version "5.2.0"
   ;; :flexi-streams is not new to the image (rest.lisp uses it, and
   ;; hunchentoot pulls it in) -- declared because api.lisp now decodes
   ;; a POST body's octets itself for the query endpoint (GH #278).
@@ -590,7 +601,7 @@ and read-only neighborhood exploration."
   :description "The claim record and source-onboarding contract over
 cl-temporal-extent."
   :depends-on (:graph-db/core :local-time
-               (:version :cl-temporal-extent "0.3.0"))
+               (:version :cl-temporal-extent "0.5.0"))
   :pathname "spacetime/"
   :serial t
   :components ((:file "package")
@@ -653,7 +664,8 @@ cl-temporal-extent."
                (:file "vocabulary-tests")              ; GH #350
                (:file "endpoint-edge-tests")             ; GH #369
                (:file "link-sweep-tests")               ; GH #372
-               (:file "touched-tests"))                 ; GH #392
+               (:file "touched-tests")                  ; GH #392
+               (:file "validity-index-tests"))          ; GH #499
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/spacetime-test
                                               :run-spacetime-tests)
@@ -768,6 +780,10 @@ cl-temporal-extent."
                (:file "unique-constraint-tests")
                (:file "index-tests")
                (:file "count-index-tests")   ; GH #361
+               (:file "count-journal-tests") ; GH #521
+               (:file "count-rebuild-tests") ; GH #538
+               (:file "bplus-recovery-tests") ; GH #528
+               (:file "replicated-apply-tests") ; GH #504
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140
                (:file "index-prolog-tests")        ; GH #102

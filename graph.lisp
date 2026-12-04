@@ -9,7 +9,13 @@
                 restore-secondary-index-roots install-secondary-indexes
                 ;; spatial-query.lisp / spatial-registry.lisp (both load later)
                 rebuild-spatial-indexes report-degraded-spatial-indexes
+                %graph-may-hold-geometry-p
+                ;; count-journal.lisp (GH #521)
+                close-count-journal
                 install-spatial-indexes))
+;; count-journal.lisp (GH #521).
+(declaim (ftype (function (t t) t)
+                prepare-count-recovery finish-count-recovery))
 ;; transactions.lisp and tx-overlay.lisp load later too; VECTOR-SEARCH's
 ;; overlay half (GH #410) calls these.
 (declaim (ftype function current-overlay overlay-effective-write
@@ -32,6 +38,11 @@
 ;;; was exhausted.  Reopening by address is what closes that.
 ;;; ---------------------------------------------------------------------------
 
+(defvar *sidecar-write-lock* (make-recursive-lock "sidecar write")
+  "Held for one sidecar's write: a root file is written from the commit
+path and from a build on another thread (GH #520), and both would use
+the one .tmp name.")
+
 (defun %atomic-cl-store (object path)
   "CL-STORE OBJECT to PATH torn-write-safe (GH #63): write to PATH.tmp in the
 same directory, then rename(2) (%POSIX-RENAME) into place.  A crash mid-write
@@ -40,8 +51,19 @@ complete sidecar or the new one, never a partial write.  Shared by the
 spatial/unique/secondary index sidecar writers -- the only three that
 CL-STORE:STORE a live index sidecar in place."
   (let ((tmp (format nil "~A.tmp" (namestring path))))
-    (cl-store:store object tmp)
-    (%posix-rename tmp path)))
+    (with-recursive-lock-held (*sidecar-write-lock*)
+      (cl-store:store object tmp)
+      (%posix-rename tmp path))))
+
+(defun %drop-retired-roots (file records retired-p)
+  "Rewrite the root sidecar FILE without those of RECORDS that RETIRED-P
+is true of; returns them.  Call it before their pages are freed: a file
+that still names a freed address has it freed again, under whatever
+holds the blocks by then, at the open after an unclean close (GH #520)."
+  (let ((retired (remove-if-not retired-p records)))
+    (when retired
+      (%atomic-cl-store (remove-if retired-p records) file))
+    retired))
 
 (defun spatial-indexes-root-file (location)
   (format nil "~A/spatial-indexes.dat" location))
@@ -141,16 +163,27 @@ see the comment at the OPEN below."
         ;; sweeps.  Returning NIL is what routes to that rebuild.
         (when (and complete
                    (member format (list +spatial-index-format+ 3 4 5)))
-          (dolist (r indexes)
-            (destructuring-bind (owner slot address precision backend max-cells
-                                 &optional counts)
-                r
-              (setf (gethash (cons owner slot) (spatial-indexes graph))
-                    (open-spatial-index (indexes graph) address
-                                        :precision precision :backend backend
-                                        :max-cells max-cells
-                                        :precision-counts counts))))
-          (eql format +spatial-index-format+))))))
+          ;; A tree a killed process was writing is not opened (GH
+          ;; #528): NIL routes to REBUILD-SPATIAL-INDEXES, which frees
+          ;; the indexes reopened so far and re-derives every one.
+          (handler-case
+              (progn
+                (dolist (r indexes)
+                  (destructuring-bind (owner slot address precision backend
+                                       max-cells &optional counts)
+                      r
+                    (setf (gethash (cons owner slot)
+                                   (spatial-indexes graph))
+                          (open-spatial-index
+                           (indexes graph) address
+                           :precision precision :backend backend
+                           :max-cells max-cells
+                           :precision-counts counts))))
+                (eql format +spatial-index-format+))
+            (bplus-tree-interrupted-write (c)
+              (warn "A spatial index was being written when its ~
+process died (~A); re-deriving the spatial indexes from the nodes." c)
+              nil)))))))
 
 (defun all-node-classes-with-vector-index-slots (graph)
   "The node classes of GRAPH that declare at least one :VECTOR-INDEX slot.  Note
@@ -377,8 +410,10 @@ GRAPH itself existed; GRAPH is the constructed instance once
 MAKE-INSTANCE succeeds (RAW is cleared then -- GRAPH's own slots take
 over).  MUTATED is set just before the first step that can write real
 data against an EXISTING store's heap (recovery/rebuild on OPEN-GRAPH,
-WAL replay on MAKE-GRAPH) -- see %ABORT-GRAPH-OPEN, GH #224 review C1."
-  raw graph mutated)
+WAL replay on MAKE-GRAPH) -- see %ABORT-GRAPH-OPEN, GH #224 review C1.
+INHERITED-MARKER is set when a recovering open found a .dirty marker
+already there (GH #518): an abort must leave that one."
+  raw graph mutated inherited-marker)
 
 (defun %close-open-resource (r)
   "Best-effort close of one fd-bearing resource R of unknown runtime
@@ -435,13 +470,16 @@ store now genuinely requires recovery.  When nothing mutating ran,
 whatever is durable is exactly what a fresh MAKE-GRAPH/an unmodified
 reopen wrote, and .dirty existing at all here means (by each function's
 own upfront invariant) THIS open is the one that wrote it, so deleting
-it is safe (GH #224 review C1).
+it is safe (GH #224 review C1).  The one exception is a recovering
+open (GH #518), which found the marker there: %GOS-INHERITED-MARKER
+keeps it.
 
 Never signals -- the caller's UNWIND-PROTECT re-raises the original
 condition unchanged."
   (let ((raw (%gos-raw state))
         (graph (%gos-graph state))
-        (mutated (%gos-mutated state)))
+        (mutated (or (%gos-mutated state)
+                     (%gos-inherited-marker state))))
     (dolist (r raw) (%close-open-resource r))
     (when graph
       (ignore-errors (stop-replication graph))
@@ -450,6 +488,8 @@ condition unchanged."
                    (declare (ignore k))
                    (ignore-errors (close-vector-segment seg)))
                  (vector-segments graph)))
+      ;; The count journal is a mapping and an fd too (GH #521).
+      (ignore-errors (close-count-journal graph))
       (ignore-errors
         (when (eq graph (gethash (graph-name graph) *graphs*))
           (remhash (graph-name graph) *graphs*)))
@@ -858,7 +898,8 @@ policy.dat's ~S; the file wins."
                               peer-schema-version index-backend
                               spatial-index-backend spatial-precision
                               spatial-max-cells system-clock shadow-p
-                              recovery-policy initial-accepting-state)
+                              recovery-policy initial-accepting-state
+                              if-not-closed)
   ;; Private body of OPEN-GRAPH (GH #224): everything that opens an fd
   ;; or registers the graph lives here, wrapped by OPEN-GRAPH's
   ;; UNWIND-PROTECT.  STATE is a (RAW . GRAPH) cons this function
@@ -871,7 +912,13 @@ policy.dat's ~S; the file wins."
     (unless (probe-file path)
       (error "Unable to open graph location ~A" path))
     (when (probe-file dirty-file)
-      (error 'store-not-closed-cleanly-error :location location))
+      (unless (eq if-not-closed :recover)
+        (error 'store-not-closed-cleanly-error :location location))
+      ;; GH #518: the caller vouches that no live process holds the
+      ;; store.  The marker stays until this open writes its own.
+      (log:warn "~A was not closed cleanly; opening it to recover."
+                location)
+      (setf (%gos-inherited-marker state) t))
     (log:info "Opening graph.")
     (when buffer-pool-p
       (log:info "Initializing buffer pool.")
@@ -974,14 +1021,23 @@ policy.dat's ~S; the file wins."
         (when keep-revisions
           (setf (schema-keep-revisions (schema graph)) keep-revisions))
         (update-schema graph)
-        (restore-views graph)
-        ;; Reconcile the declarative view registry against the restored views
-        ;; (issue #49): keep unchanged persisted indexes O(1), rebuild changed ones.
-        ;; Runs after RESTORE-VIEWS (and UPDATE-SCHEMA) so the node types the views
-        ;; scan are already instantiated.  :REGENERATE-VIEWS forces a full rebuild.
-        (install-views graph)
-        (when regenerate-views
-          (regenerate-all-views graph))
+        (let ((interrupted (nth-value 1 (restore-views graph))))
+          ;; Reconcile the declarative view registry against the
+          ;; restored views (issue #49): keep unchanged persisted indexes
+          ;; O(1), rebuild changed ones.  Runs after RESTORE-VIEWS (and
+          ;; UPDATE-SCHEMA) so the node types the views scan are already
+          ;; instantiated.  :REGENERATE-VIEWS forces a full rebuild.
+          (install-views graph)
+          (if regenerate-views
+              (regenerate-all-views graph)
+              ;; A view whose B+ tree a killed process was writing
+              ;; came back with no index (GH #528).  INSTALL-VIEWS has
+              ;; regenerated it if it is declared in this image; one
+              ;; that only views.dat knows still has none.
+              (loop for (class-name . view-name) in interrupted
+                    for view = (lookup-view graph class-name view-name)
+                    when (and view (null (view-skip-list view)))
+                      do (regenerate-view graph class-name view-name))))
         (setf (graph-default-spatial-precision graph) (or spatial-precision 7))
         (setf (graph-default-spatial-max-cells graph) (or spatial-max-cells +spatial-insert-max-cells+))
         ;; Spatial indexes: reopen from the v5 sidecar by root address (no node
@@ -1016,7 +1072,9 @@ policy.dat's ~S; the file wins."
         ;; the spatial index.  Runs after UPDATE-SCHEMA so node classes are
         ;; instantiated/finalized, and before the graph starts taking writes.
         (restore-vector-segments graph)
-        (with-open-file (out dirty-file :direction :output)
+        ;; :SUPERSEDE for a recovering open's inherited marker (GH #518).
+        (with-open-file (out dirty-file :direction :output
+                                        :if-exists :supersede)
           (format out "~S" (get-universal-time)))
         ;; The TM must exist BEFORE this graph is published to *GRAPHS*/
         ;; the open-store vector below (GH #170, I4) -- but it starts at
@@ -1051,13 +1109,46 @@ policy.dat's ~S; the file wins."
         ;; real data against this (possibly pre-existing) store's heap;
         ;; %ABORT-GRAPH-OPEN must not delete .dirty past this point.
         (setf (%gos-mutated state) t)
-        (when gc-heap-p
-          (gc-heap graph))
+        ;; The unique and ordered indexes are reopened BEFORE the replay
+        ;; below: a replayed write is applied to the registry's indexes,
+        ;; and with the registry still empty it went into fresh ones that
+        ;; the restore then replaced (GH #520).  The replay's adds are
+        ;; idempotent, so a rebuild or a build by scan may precede it too.
+        ;;
+        ;; Unique constraints (issue #6): reopen the persistent unique
+        ;; skip-lists from the sidecar (durable, no scan); rebuild from
+        ;; nodes only if there is no sidecar, and write the roots then.
+        (unless (restore-unique-index-roots graph)
+          (rebuild-unique-indexes graph)
+          (save-unique-index-roots graph))
+        ;; General ordered indexes: same reopen-or-rebuild story as unique.
+        (unless (restore-secondary-index-roots graph)
+          (rebuild-secondary-indexes graph)
+          (save-secondary-index-roots graph))
+        ;; Build any def-index'd index not covered by the sidecar (declared before
+        ;; this graph existed, or added since the last close); no-op otherwise.
+        (install-secondary-indexes graph)
+        ;; Same for a def-unique'd multi-slot constraint (GH #107).
+        (install-unique-tuple-constraints graph)
         ;; A non-empty WAL tail means this open is a CRASH RECOVERY: the .txn files
         ;; RECOVER-TRANSACTIONS is about to replay were durable but never cleanly
         ;; applied.  Capture that BEFORE the replay marks/consumes them.
-        (let ((crash-recovery-p (and (recovery-transaction-files graph) t)))
+        (let ((crash-recovery-p (and (recovery-transaction-files graph) t))
+              (count-scan-p nil))
+          ;; The count roots are reopened before the replay too, and
+          ;; the count journal says whether the replay may settle the
+          ;; counts or a scan must (GH #521).
+          (setf count-scan-p
+                (prepare-count-recovery graph crash-recovery-p))
           (recover-transactions graph)
+          ;; The heap is collected where a leak can be: on a recovering
+          ;; open, or when the caller asks.  GC-HEAP walks every node,
+          ;; so a clean open leaves it out (GH #510).  After the
+          ;; replay: before it the store is part-way through a
+          ;; transaction, and a deleted node's versions, freed here,
+          ;; are what the replay then chains to (GH #524).
+          (when (if (eq gc-heap-p :recovery) crash-recovery-p gc-heap-p)
+            (gc-heap graph))
           ;; RE-SEED: the TM was constructed (GH #170, I4) BEFORE this
           ;; replay ran, so its TX-ID-COUNTER was seeded from the
           ;; PRE-recovery highest-transaction-id.  Each replayed write
@@ -1106,35 +1197,14 @@ policy.dat's ~S; the file wins."
           ;; index creation: crash-correctness comes from this rebuild, not from
           ;; CL-STORE I/O under the transaction-manager lock.)
           (when crash-recovery-p
-            (rebuild-spatial-indexes graph)
-            ;; Counting indexes (GH #361, R8): the replay above ran under
-            ;; *ADD-TO-INDEXES-UNLESS-PRESENT-P*, which counts nothing, and
-            ;; the restore below reopens the PRE-crash maps -- missing the
-            ;; replayed tail.  This LET closes before that restore, so the
-            ;; flag is what carries the decision to rebuild past it.
-            (setf (count-indexes-stale-p graph) t)))
-        ;; Unique constraints (issue #6): reopen the persistent unique skip-lists from
-        ;; the sidecar (durable, no scan); only rebuild from nodes if there is no
-        ;; sidecar -- a fresh graph, or a crash before CLOSE-GRAPH saved the roots.
-        (unless (restore-unique-index-roots graph)
-          (rebuild-unique-indexes graph))
-        ;; General ordered indexes: same reopen-or-rebuild story as unique.
-        (unless (restore-secondary-index-roots graph)
-          (rebuild-secondary-indexes graph))
-        ;; Build any def-index'd index not covered by the sidecar (declared before
-        ;; this graph existed, or added since the last close); no-op otherwise.
-        (install-secondary-indexes graph)
-        ;; Same for a def-unique'd multi-slot constraint (GH #107).
-        (install-unique-tuple-constraints graph)
-        ;; Counting indexes (GH #361): reopen-or-rebuild like the others,
-        ;; then build any declaration the sidecar did not cover.
-        (unless (restore-count-index-roots graph)
-          (rebuild-count-indexes graph))
-        (install-count-indexes graph)
-        ;; A crash-recovery replay left the counters stale (R8, above):
-        ;; only a scan can put back what the replay did not count.
-        (when (count-indexes-stale-p graph)
-          (rebuild-count-indexes graph)))
+            ;; Nothing to re-derive where no node can hold a geometry:
+            ;; the rebuild would walk every node for nothing (GH #521).
+            (when (%graph-may-hold-geometry-p graph)
+              (rebuild-spatial-indexes graph)))
+          ;; Counting indexes (GH #361, #521): rebuilt by scan where the
+          ;; replay could not settle them, then any declaration the
+          ;; sidecar did not cover is built.
+          (finish-count-recovery graph count-scan-p)))
       (when slave-p
         (setf (master-host graph) master-host))
       (when peer-role
@@ -1180,8 +1250,18 @@ policy.dat's ~S; the file wins."
       (%set-accepting-p (transaction-manager graph) initial-accepting-state)
       graph)))
 
+(defun store-closed-cleanly-p (location)
+  "True when the store under directory LOCATION holds no .dirty marker:
+its last close completed, or it was never opened.  NIL while a process
+has it open and after one died with it open; the marker cannot tell
+those apart (GH #518)."
+  (not (probe-file
+        (merge-pathnames ".dirty"
+                         (uiop:ensure-directory-pathname location)))))
+
 (defun open-graph (name location &key master-p slave-p master-host replication-port
-                   replication-key package (buffer-pool-p t) (gc-heap-p t)
+                   replication-key package (buffer-pool-p t)
+                   (gc-heap-p :recovery)
                    (buffer-pool-size 100000)
                    (accept-versions (list +storage-version+))
                    keep-revisions regenerate-views
@@ -1199,7 +1279,8 @@ policy.dat's ~S; the file wins."
                    (spatial-max-cells +spatial-insert-max-cells+)
                    (system-clock *system-clock*)
                    shadow-p recovery-policy
-                   (initial-accepting-state t))
+                   (initial-accepting-state t)
+                   (if-not-closed :error))
   "Open the existing graph named NAME whose files live under directory
 LOCATION, register it, and return it.  Use this to reopen a graph created
 earlier with MAKE-GRAPH; the keyword arguments mirror MAKE-GRAPH's, including
@@ -1209,9 +1290,17 @@ highest id (the spec §6 watermark).
 Signals STORE-NOT-CLOSED-CLEANLY-ERROR if LOCATION holds a .dirty marker,
 which means the graph was not closed cleanly and must be recovered first:
 delete the marker and reopen -- OPEN-GRAPH then runs recovery itself (see
-RECOVER-TRANSACTIONS and the backup/recovery chapter).  By default the heap
-is garbage-collected
-(:GC-HEAP-P) and outstanding transactions are recovered on open.  Views are
+RECOVER-TRANSACTIONS and the backup/recovery chapter).  With
+:IF-NOT-CLOSED :RECOVER (the default is :ERROR) the open proceeds over
+the marker instead and recovers; STORE-CLOSED-CLEANLY-P asks beforehand.
+Trap: the caller then vouches that no live process holds the store --
+the marker cannot tell a crash from a second holder, and two holders
+corrupt it (GH #518).  Outstanding
+transactions are recovered on open.  :GC-HEAP-P says when the on-disk
+heap is collected (GC-HEAP, a walk of every node): :RECOVERY, the
+default, only on an open that recovers transactions; T on every open;
+NIL never (GH #510).  Trap: space leaked by a crash that left no
+transaction file stays until an open or a call asks for it.  Views are
 reconciled against their declarative definitions and kept as-is unless changed
 (see DEF-VIEW); pass :REGENERATE-VIEWS T to force-rebuild every view on open.
 Always CLOSE-GRAPH when finished.
@@ -1262,6 +1351,7 @@ accepting, as before)."
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (uiop:ensure-directory-pathname location)))
+  (check-type if-not-closed (member :error :recover))
   ;; GH #224: STATE (%GRAPH-OPEN-STATE) is what %OPEN-GRAPH-1 updates
   ;; as it goes; DONE distinguishes a clean return from a non-local
   ;; exit.  The original condition always propagates unchanged.
@@ -1295,7 +1385,8 @@ accepting, as before)."
                           :system-clock system-clock
                           :shadow-p shadow-p
                           :recovery-policy recovery-policy
-                          :initial-accepting-state initial-accepting-state)
+                          :initial-accepting-state initial-accepting-state
+                          :if-not-closed if-not-closed)
           (setf done t))
       (unless done (%abort-graph-open state)))))
 
@@ -1412,6 +1503,7 @@ a snapshot failure does NOT abort the close (GH #120)."
       (maphash (lambda (k seg) (declare (ignore k)) (close-vector-segment seg))
                (vector-segments graph))
       (clrhash (vector-segments graph))
+      (close-count-journal graph)
       (when (memory-p (indexes graph))
         (log:info "Closing ~A" (indexes graph))
         (close-memory (indexes graph)))

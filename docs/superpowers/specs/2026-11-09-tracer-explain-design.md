@@ -308,7 +308,7 @@ In a new `tests/tracer-explain-tests.lisp` of the main suite:
 
 ## Measurement
 
-The unit 1b bench before and after, third run on odm: `k-hop-3-select`
+The unit 1b bench before and after, third run on `linux-xen-1`: `k-hop-3-select`
 and `clause-bound-first-arg` (the untraced call path), expected
 unchanged; `guarded-shape-repeat` unchanged. One traced measurement for
 the record: the same k-hop query under `trace-prolog` to a null stream,

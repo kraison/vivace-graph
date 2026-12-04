@@ -105,8 +105,6 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    (schema-frozen-p :accessor schema-frozen-p :initarg :schema-frozen-p
                     :initform nil)
    (location :accessor location :initarg :location)
-   (txn-log :accessor txn-log :initarg :txn-log)
-   (txn-file :accessor txn-file :initarg :txn-file)
    (txn-lock :accessor txn-lock :initarg :txn-lock :initform (make-recursive-lock))
    (transaction-manager :accessor transaction-manager :initarg :transaction-manager)
    (replication-key :accessor replication-key :initarg :replication-key)
@@ -210,6 +208,11 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    ;; Count maps a rebuild swapped out: freed by CLOSE-GRAPH, never
    ;; mid-session -- a MAP-COUNT-INDEX reader holds no lock (spec §2.3).
    (retired-count-maps :accessor retired-count-maps :initform nil)
+   ;; The count journal's mapping, and whether this open's replay may
+   ;; trust it (GH #521, count-journal.lisp).
+   (count-journal :accessor count-journal :initform nil)
+   (count-journal-trusted-p :accessor count-journal-trusted-p
+                            :initform nil)
    (views-lock :accessor views-lock :initarg :views-lock
                :initform (make-recursive-lock))
    (views :accessor views :initarg :views)
@@ -444,10 +447,12 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                         compares majors.")
    (peer-writer-mailbox :accessor peer-writer-mailbox :initarg :peer-writer-mailbox
                         :initform nil
-                        :documentation "Device role: the single-writer funnel (WP-8).
-                        The socket receive thread ENQUEUES decoded peer ops here; one
-                        writer thread drains and applies them, so all device mutations
-                        go through a single writer and never contend on OCC (PT-5).")
+                        :documentation "Device role: the single-writer funnel
+                        (WP-8).  PEER-SYNC, on the thread that calls it,
+                        ENQUEUES decoded peer ops here; the one writer thread
+                        (<name>-peer-writer) drains and applies them, so all
+                        device mutations go through a single writer and never
+                        contend on OCC (PT-5).")
    (peer-writer-thread :accessor peer-writer-thread :initarg :peer-writer-thread
                        :initform nil)
    (peer-writer-progress :accessor peer-writer-progress :initform 0

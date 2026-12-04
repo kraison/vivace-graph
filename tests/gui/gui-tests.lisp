@@ -1245,6 +1245,12 @@ graph each answer the GUI's own {error, message}."
     (do-symbols (s package) (declare (ignore s)) (incf n))
     n))
 
+(defun gui-package-count ()
+  "How many packages the image has, less the emptied scratch packages
+ECL keeps for reuse where the others delete them (GH #498)."
+  (- (length (list-all-packages))
+     (length (graph-db.query::%idle-scratch-packages))))
+
 (defun scratch-packages ()
   (remove-if-not (lambda (p)
                    (eql 0 (search "GRAPH-DB.GUI.SCRATCH-"
@@ -1266,7 +1272,7 @@ interned in a package that dies with the request (GH #279)."
       (run-prolog "(graph-db::zzz-warm ?x)")
       (is (null (scratch-packages))
           "a scratch package survived its request")
-      (let ((packages (length (list-all-packages)))
+      (let ((packages (gui-package-count))
             (gdb (package-symbol-count :graph-db))
             (kw (package-symbol-count :keyword)))
         (dotimes (i 50)
@@ -1288,9 +1294,9 @@ interned in a package that dies with the request (GH #279)."
         (is (null (scratch-packages))
             "~D scratch package(s) survived"
             (length (scratch-packages)))
-        (is (= packages (length (list-all-packages)))
+        (is (= packages (gui-package-count))
             "the image gained ~D package(s)"
-            (- (length (list-all-packages)) packages))
+            (- (gui-package-count) packages))
         (is (= gdb (package-symbol-count :graph-db))
             "GRAPH-DB gained ~D symbol(s)"
             (- (package-symbol-count :graph-db) gdb))
@@ -1421,6 +1427,8 @@ thing under test."
     "outgoing-edges/3"
     "outgoing-edges/4"
     "param/2"
+    "point-distance/3"
+    "point-within/3"
     "read/1"
     "regex-match/2"
     "repeat/0"

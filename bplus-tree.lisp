@@ -32,6 +32,12 @@
 ;;;;  * Keys are stored serialized (raw bytes, NOT cl-store -- ECL-safe) and
 ;;;;    compared by DESERIALIZING and calling the same comparison / key-equal
 ;;;;    predicates the skip list uses.  The node-id fold makes keys duplicate-free.
+;;;;  * A KILLED PROCESS (GH #528): pages change in place, a split or a
+;;;;    merge several of them, so a kill part-way leaves a tree that is
+;;;;    wrong and cannot be finished.  WITH-BPT-WRITE marks the header
+;;;;    for the length of each write; OPEN-BPLUS-TREE refuses a marked
+;;;;    tree and its caller rebuilds the index from the nodes.  A tree no
+;;;;    kill can leave wrong (copy-on-write pages) is GH #529.
 
 ;;; ---------------------------------------------------------------------------
 ;;; On-disk constants + page layout
@@ -57,6 +63,19 @@ matches a typical OS page so a page fault pulls in exactly one node.")
 (alexandria:define-constant +bpt-h-count-offset+ 10)     ; u64
 (alexandria:define-constant +bpt-h-height-offset+ 18)    ; u64
 (alexandria:define-constant +bpt-h-pagesize-offset+ 26)  ; u64
+;; 1 while a write is changing the tree; a killed process leaves it
+;; (GH #528).  A header older than the mark holds 0 here.
+(alexandria:define-constant +bpt-h-writing-offset+ 34)   ; u8
+
+(define-condition bplus-tree-interrupted-write (error)
+  ((address :initarg :address
+            :reader bplus-tree-interrupted-write-address))
+  (:report
+   (lambda (c s)
+     (format s "The B+ tree at ~S was being written when its process ~
+died: its pages cannot be trusted, and the index it backs is rebuilt ~
+from the nodes (GH #528)."
+             (bplus-tree-interrupted-write-address c)))))
 
 ;; Page header (fixed, 16 bytes), then the u16 slot directory, then cells filling
 ;; downward from the end of the page.
@@ -127,6 +146,19 @@ matches a typical OS page so a page fault pulls in exactly one node.")
 
 (defmacro with-bpt-read-lock ((tree) &body body)
   `(with-read-lock ((%bpt-lock ,tree)) ,@body))
+(defmacro with-bpt-write ((tree) &body body)
+  "BODY, a change to TREE's pages and header, between the header's
+writing mark set and cleared.  Each is one byte store, and a killed
+process leaves its stores in order: a tree it was changing stays
+marked, and OPEN-BPLUS-TREE refuses it (GH #528).  Trap: a non-local
+exit from BODY leaves the mark too, until a later write completes."
+  (let ((heap (gensym "HEAP")) (at (gensym "AT")))
+    `(let ((,heap (%bpt-heap ,tree))
+           (,at (+ (%bpt-address ,tree) +bpt-h-writing-offset+)))
+       (set-byte ,heap ,at 1)
+       (multiple-value-prog1 (progn ,@body)
+         (set-byte ,heap ,at 0)))))
+
 (defmacro with-bpt-write-lock ((tree) &body body)
   `(with-write-lock ((%bpt-lock ,tree)) ,@body))
 
@@ -177,6 +209,8 @@ are dead the moment the next page is chosen."
       (cffi:foreign-funcall "memcpy" :pointer dst :pointer src :size ps :pointer))
     buf))
 
+;; A test swaps it with (SETF FDEFINITION).
+(declaim (notinline %bpt-write-page))
 (defun %bpt-write-page (tree addr buf)
   (%bpt-check-addr tree addr)
   (let* ((ps (%bpt-page-size tree))
@@ -324,16 +358,22 @@ leaf root."
             (%bpt-height tree) 1
             (%bpt-count tree) 0))
     (%bpt-write-header tree)
+    ;; A reused header block may hold anything where the mark lives.
+    (set-byte heap (+ address +bpt-h-writing-offset+) 0)
     tree))
 
 (defun open-bplus-tree (&key address heap key-comparison key-equal
                           (value-equal 'equal)
                           (key-serializer 'serialize) (key-deserializer 'deserialize)
                           (value-serializer 'identity) (value-deserializer 'identity))
-  "Reopen a B+ tree whose header block is at ADDRESS in HEAP."
+  "Reopen a B+ tree whose header block is at ADDRESS in HEAP.  Signals
+BPLUS-TREE-INTERRUPTED-WRITE for a tree a killed process was changing:
+the caller rebuilds its index from the nodes (GH #528)."
   (let ((magic (get-byte heap address)))
     (unless (= magic +bplus-tree-magic+)
       (error "Not a B+ tree at address ~S (magic ~X)" address magic)))
+  (when (= 1 (get-byte heap (+ address +bpt-h-writing-offset+)))
+    (error 'bplus-tree-interrupted-write :address address))
   (let* ((version (get-byte heap (+ address 1)))
          (root (deserialize-uint64 heap (+ address +bpt-h-root-offset+)))
          (count (deserialize-uint64 heap (+ address +bpt-h-count-offset+)))
@@ -707,23 +747,25 @@ Returns (SEP-DKEY SEP-SKEY RIGHT-ADDR)."
   "Insert DKEY -> value.  DKEY is the deserialized key; SKEY / SVAL the serialized
 key / value bytes.  Duplicate keys are a no-op (returns NIL); returns T on insert."
   (with-bpt-write-lock (tree)
-    (let ((res (%bpt-insert tree (%bpt-root tree) dkey skey sval)))
-      (cond ((eq res :dup) nil)
-            (t
-             (when (consp res)
-               ;; Root split: grow a new internal root.
-               (destructuring-bind (sep-dkey sep-skey right-addr) res
-                 (let ((new-root (%bpt-alloc-page tree))
-                       (old-root (%bpt-root tree)))
-                   (%bpt-write-page
-                    tree new-root
-                    (%bpt-encode-page tree nil old-root
-                                      (list (list sep-dkey sep-skey right-addr))))
-                   (setf (%bpt-root tree) new-root)
-                   (incf (%bpt-height tree)))))
-             (incf (%bpt-count tree))
-             (%bpt-sync-root tree)
-             t)))))
+    (with-bpt-write (tree)
+      (let ((res (%bpt-insert tree (%bpt-root tree) dkey skey sval)))
+        (cond ((eq res :dup) nil)
+              (t
+               (when (consp res)
+                 ;; Root split: grow a new internal root.
+                 (destructuring-bind (sep-dkey sep-skey right-addr) res
+                   (let ((new-root (%bpt-alloc-page tree))
+                         (old-root (%bpt-root tree)))
+                     (%bpt-write-page
+                      tree new-root
+                      (%bpt-encode-page
+                       tree nil old-root
+                       (list (list sep-dkey sep-skey right-addr))))
+                     (setf (%bpt-root tree) new-root)
+                     (incf (%bpt-height tree)))))
+               (incf (%bpt-count tree))
+               (%bpt-sync-root tree)
+               t))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Remove (with merge-on-delete rebalancing)
@@ -842,16 +884,17 @@ root and drop a level."
 also matches (via VALUE-EQUAL or the tree's).  Returns T if a key was removed.
 Merges underfull pages on the way up and collapses a degenerate root."
   (with-bpt-write-lock (tree)
-    (let ((veq (or value-equal (%bpt-value-equal tree))))
-      (multiple-value-bind (status)
-          (%bpt-delete tree (%bpt-root tree) dkey sval sval-p veq t)
-        (if (eq status :removed)
-            (progn
-              (%bpt-maybe-collapse-root tree)
-              (decf (%bpt-count tree))
-              (%bpt-sync-root tree)
-              t)
-            nil)))))
+    (with-bpt-write (tree)
+      (let ((veq (or value-equal (%bpt-value-equal tree))))
+        (multiple-value-bind (status)
+            (%bpt-delete tree (%bpt-root tree) dkey sval sval-p veq t)
+          (if (eq status :removed)
+              (progn
+                (%bpt-maybe-collapse-root tree)
+                (decf (%bpt-count tree))
+                (%bpt-sync-root tree)
+                t)
+              nil))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Cursors -- leaf-linked forward scan (the range-scan locality payoff)

@@ -16,7 +16,7 @@ retry the access, and hope the remap has finished. There is a **commented-out
 `remap-lock` slot** in the `mapped-file` struct (`mmap.lisp:14`) — the proper
 fix, abandoned in favour of the cheaper retry.
 
-### Evidence (2026-06-03, odm.chatsubo.net, 64 threads, all storm caps raised)
+### Evidence (2026-06-03, `linux-xen-1`, 64 threads, all storm caps raised)
 
 | Lisp | Result | Notes |
 | --- | --- | --- |

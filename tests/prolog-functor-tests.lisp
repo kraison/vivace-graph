@@ -479,3 +479,126 @@ under the binding, not written inline."
         (is (equal '(42) (eval '(select-flat (?x) (rw-marker ?x)))))))
     ;; Without it the marker is an unknown functor.
     (signals error (eval '(select-flat (?x) (rw-marker ?x))))))
+
+;;; A goal's continuation is generated once (GH #505)
+
+(defun tree-conses (x)
+  "The conses of X read as a tree: a shared subtree counts once per
+path to it, as a compiler walking the form meets it."
+  (if (consp x)
+      (+ 1 (tree-conses (car x)) (tree-conses (cdr x)))
+      0))
+
+(test a-goal-chain-expands-linearly
+  "GH #505: the code COMPILE-CALL generates holds the rest of the body
+once, so a chain of calls grows by the same amount per goal.  Held
+twice, each goal doubles what the Lisp compiler reads."
+  (flet ((size (n)
+           (tree-conses
+            (graph-db::compile-body (loop repeat n collect '(== ?x ?y))
+                                    'cont '()))))
+    (is (= (- (size 12) (size 8)) (- (size 8) (size 4))))
+    (is (< (size 12) (* 4 (size 4))))))
+
+;;; A goal that binds an aliased variable binds what it stands for
+;;; (GH #508)
+
+(test a-goal-binding-an-aliased-variable-binds-its-alias
+  "GH #508: after (= ?a ?b) on two fresh variables, ?a is compiled as
+?b.  A goal that can bind ?a at run time leaves ?b bound to the
+compiler; were only ?a marked, a later = on ?b would be one more alias
+and check nothing."
+  (with-test-graph (g)
+    (declare (ignore g))
+    ;; a functor call
+    (is (null (select-flat (?a) (= ?a ?b) (is ?a (+ 1 2)) (= ?b 5))))
+    (is (equal '(3)
+               (select-flat (?a) (= ?a ?b) (is ?a (+ 1 2)) (= ?b 3))))
+    (is (equal '(3)
+               (select-flat (?c) (= ?a ?b) (is ?a (+ 1 2)) (= ?b ?c)
+                 (numberp ?c))))
+    ;; a chain of aliases
+    (is (null (select-flat (?a) (= ?a ?b) (= ?b ?c) (is ?a (+ 1 2))
+                (= ?c 5))))
+    ;; an or, whose disjuncts share the goals after it
+    (is (equal '(7 8)
+               (select-flat (?a) (= ?a ?b) (or (= ?a 7) (= ?a 8))
+                 (numberp ?a))))
+    ;; a = against a compound term
+    (is (null (select-flat (?x) (= ?a ?b) (= ?x (f ?a)) (= ?x (f 1))
+                (= ?b 2))))
+    ;; an aggregate's result
+    (is (null (select-flat (?n) (= ?n ?m)
+                (aggregate-all count (or (true) (true)) ?n)
+                (= ?m 99))))
+    ;; a goal met through call, once and a two-argument if
+    (is (null (select-flat (?a) (= ?a ?b) (= ?g (is ?a (+ 1 2)))
+                (call ?g) (= ?b 5))))
+    (is (null (select-flat (?a) (= ?a ?b) (once (is ?a (+ 1 2)))
+                (= ?b 5))))
+    (is (null (select-flat (?a) (= ?a ?b) (if (is ?a (+ 1 2)) (true))
+                (= ?b 5))))))
+
+;;; The goals after an if with an else arm are generated once (GH #507)
+
+(test an-if-else-chain-expands-linearly
+  "GH #507: the goals after an if with an else arm are generated once,
+so a chain of them grows by the same amount per goal.  Generated into
+both arms, each one doubles what follows it."
+  (flet ((size (n)
+           (tree-conses
+            (graph-db::compile-body
+             (loop repeat n
+                   collect '(if (== ?x ?y) (== ?y ?x) (== ?x ?x)))
+             'cont '()))))
+    (is (= (- (size 12) (size 8)) (- (size 8) (size 4))))
+    (is (< (size 12) (* 4 (size 4))))))
+
+(test the-goals-after-an-if-else-see-either-arm
+  "GH #507: one copy of the goals after an if with an else arm serves
+both arms, so what the test or an arm binds reaches them at run time: a
+= on a fresh variable there is not an alias the copy could read."
+  (with-test-graph (g)
+    (declare (ignore g))
+    ;; bound in Then, in Else, in the test
+    (is (equal '(:yes)
+               (select-flat (?r) (if (< 1 2) (= ?r :yes) (= ?r :no))
+                 (== ?r :yes))))
+    (is (equal '(:no)
+               (select-flat (?r) (if (< 2 1) (= ?r :yes) (= ?r :no))
+                 (== ?r :no))))
+    (is (equal '(5)
+               (select-flat (?x) (if (= ?x 5) (true) (= ?x 6))
+                 (== ?x 5))))
+    ;; aliased before the if, bound in an arm
+    (is (equal '(7)
+               (select-flat (?a) (= ?a ?b) (if (< 1 2) (= ?b 7) (= ?b 8))
+                 (numberp ?a))))
+    ;; first met after the if, aliasing what an arm bound
+    (is (equal '(:yes)
+               (select-flat (?z) (if (< 1 2) (= ?r :yes) (= ?r :no))
+                 (= ?z ?r) (atom ?z))))
+    ;; once per solution of Then, in order
+    (is (equal '(10 20)
+               (select-flat (?z)
+                 (if (true) (or (= ?y 1) (= ?y 2)) (= ?y 3))
+                 (is ?z (* ?y 10)))))
+    ;; two in a row, and one in another's test
+    (is (equal '(3)
+               (select-flat (?s) (if (< 1 2) (= ?a 1) (= ?a 2))
+                 (if (< 2 1) (= ?b 1) (= ?b 2))
+                 (is ?s (+ ?a ?b)))))
+    (is (equal '(:inner)
+               (select-flat (?r)
+                 (if (if (< 1 2) (= ?v :inner) (= ?v :no))
+                     (= ?r ?v)
+                     (= ?r :outer-else))
+                 (atom ?r))))
+    ;; under a not and a once, which compile their goal apart
+    (is (equal '(1)
+               (select-flat (?k) (= ?k 1)
+                 (not (and (if (< 1 2) (= ?w 1) (= ?w 2)) (== ?w 2))))))
+    (is (equal '(:a)
+               (select-flat (?r)
+                 (once (and (if (< 2 1) (= ?r :x) (or (= ?r :a) (= ?r :b)))
+                            (atom ?r))))))))

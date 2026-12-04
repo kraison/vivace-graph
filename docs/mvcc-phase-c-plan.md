@@ -6,7 +6,7 @@ DESIGN DRAFT for review. Builds on the completed MVCC work (P1–P5 + P4 "Option
 lookup/typed-scan snapshot isolation, all on `experiment`). Supersedes the
 "Option C (versioned indexes)" line item that P4 deferred. Do the work on a new
 branch `mvcc-phase-c` off `experiment`; full SBCL suite per phase, then the
-cross-impl matrix (SBCL/CCL/ECL on odm) + the two-process replication harness,
+cross-impl matrix (SBCL/CCL/ECL on `linux-xen-1`) + the two-process replication harness,
 exactly as MVCC P1–P5 were validated.
 
 2026-09-07: C-3 shipped ahead of C-0–C-2 on the existing chains and
@@ -160,8 +160,9 @@ C-1 and C-2 do **not** depend on this; C-3 ships node-local.
 
 - **Untyped (all-types) `map-vertices` / `map-edges` stay LIVE.** They are not
   `index-list`-backed (they walk the `linear-hash` id→head table), and their only
-  callers are admin/maintenance paths (backup, `check-data-integrity`, GC
-  `map-all-nodes`, `rebuild-spatial-index`, `compact-*`) that want live state and
+  callers are admin/maintenance paths (backup, `check-data-integrity`,
+  `rebuild-spatial-index`, `compact-*`; the heap GC reads the stored heads
+  itself since #511) that want live state and
   should not pay a read-set/memory cost. No user use case for an untyped SI scan
   has been identified, so the boundary is locked: **true SI scans cover typed
   scans + adjacency** (the actual query surface).
@@ -254,7 +255,7 @@ spike result.
    unlink + free reclaimable suffixes/cells, repairing `cdr` pointers in place
    (mirror `reap-node-chain`'s pointer repair).
 2. **`gc.lisp` awareness**: ensure `open-graph`'s heap GC roots live AND
-   reader-retained index cells (mirror `map-version-chain-addresses` for the
+   reader-retained index cells (mirror `map-live-node-addresses` for the
    node chains) so retained-but-dead cells aren't reclaimed as garbage on reopen.
 3. **Make `compact-*` real and safe**: rewrite `compact-vertices` / `compact-edges`
    (currently fixed-but-dead, `vertex.lisp` / `edge.lisp`) to stamp `dead-epoch`
@@ -289,7 +290,7 @@ Shipped; see `docs/time-travel.md`.
 ## Validation each phase
 
 unit + acid + concurrency + stress + concurrent-stress on SBCL, then the
-cross-impl matrix (SBCL/CCL/ECL on odm) + the two-process replication harness
+cross-impl matrix (SBCL/CCL/ECL on `linux-xen-1`) + the two-process replication harness
 (`tests/replication/`). full-system-storm must stay clean. Show the full diff
 (fenced ```diff block) before each commit. Document migration in README
 (precedent: the head v2 + 2016 UUID notes).

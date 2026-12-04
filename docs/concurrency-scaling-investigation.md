@@ -12,7 +12,7 @@ ECL ≥ 26.5.5 at high `*stress-thread-count*` (16/32/64). SBCL is unaffected.
 
 ## Update 2026-06-04 — validated on real hardware; fix #1 landed
 
-The convoy is **confirmed on the target hardware** (odm, 32-core, CCL 1.13 /
+The convoy is **confirmed on the target hardware** (`linux-xen-1`, 32-core, CCL 1.13 /
 ECL 26.5.5); the original 4-core + SBCL-microbench analysis was correct.
 
 Real-HW baseline @64 threads, `concurrent-stress`, instantaneous CPU sampled on
@@ -42,11 +42,18 @@ Real-HW lesson: the in-lock **syscall count**, not data volume, drives it:
 
 Only **rename-only** relieves it (the kept-open header-patch variant also *errored*
 under load). So fix #1 writes the `.txn` file *before* the lock and only renames
-under it; the header `transaction-id` is written after the lock
+under it; the header `transaction-id` was written after the lock
 (`patch-tx-file-header-id`, #422) and recovery cross-checks it against the
-**filename**, its replay key; a header of 0 is the crash window between the two
+**filename**, its replay key; a header of 0 was the crash window between the two
 and is accepted. Replication is unaffected (it reads the replication-log, where
 masters patch the real id into the in-memory bytes).
+
+**Since 5.2.0 (#537)** the id is written under the lock after all: one
+`pwrite(2)` on a descriptor kept open from the prepare, just before the rename.
+That is one more in-lock call, and no stream: the kept-open stream of the table
+above cost several calls and was slow on CCL. Commits from 16 and 64 threads on
+one graph measure the same as with the rename alone, on CCL, ECL and SBCL
+(`docs/perf-baselines.md`, "#537").
 
 Result @64: CCL `concurrent-stress` **3/15 → 11/18**. Gate at shipped config
 (`*stress-thread-count*` 16): SBCL + ECL all green; CCL test/acid/
@@ -269,7 +276,7 @@ green and users have a clear expectation.
     a benchmark gate** (and wouldn't help ECL, which has no atomics). Option (b)
     — native rwlocks — is moot for the custom-lock impls (SBCL/ECL lack a drop-in
     recursive+downgradeable rwlock; CCL already native).
-  - **Validation (odm 32-core):** SBCL (2.1.11) + ECL (26.5.5) concurrency +
+  - **Validation (`linux-xen-1` 32-core):** SBCL (2.1.11) + ECL (26.5.5) concurrency +
     acid + concurrent-stress all green; rw-lock-suite 20/20. CCL is a no-op for
     this change (rw-lock.lisp excluded from its build) and keeps a **separate,
     pre-existing intermittent** concurrent-stress flake (varying test each run) —

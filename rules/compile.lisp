@@ -11,9 +11,11 @@
 
 (defstruct (rule-spec (:constructor %make-rule-spec))
   "One rule as text: the slots of a RULE record, whichever way it came
-in.  FAMILY is the parent class's name, lowercase; SOURCE is :STORED or
-:DEF-RULE."
+in.  FAMILY is the parent class's name, lowercase; SOURCE is :STORED,
+:DEF-RULE, or :TEXT for MAKE-RULE-SPEC's, which is neither."
   name version family head body (extent-policy :premises) (enabled t)
+  (valid-from nil :type (or string null))
+  (valid-to nil :type (or string null))
   source)
 
 (defstruct (production-spec (:include rule-spec)
@@ -43,13 +45,83 @@ by the store's families (ruling P8).")
   "Bumped by every DEF-RULE and UNDEF-RULE; a forward state's compiled
 rules are current while their stamp matches (rules/forward.lisp).")
 
+;;; Rule text from Lisp forms (#531)
+
+(define-condition rule-text-error (type-error)
+  ((reason :initarg :reason :reader rule-text-error-reason))
+  (:report (lambda (c s)
+             (format s "~S cannot be written as rule text: ~A"
+                     (type-error-datum c) (rule-text-error-reason c))))
+  (:documentation "A TYPE-ERROR, so what was refused as not being text
+before #531 is still refused as one."))
+
+(defun rule-text-error-form (condition)
+  "The form CONDITION, a RULE-TEXT-ERROR, could not write as text."
+  (type-error-datum condition))
+
+(defun %write-rule-term (term out)
+  "Write TERM to OUT as guarded Prolog text: see RULE-TEXT."
+  (flet ((refuse (reason)
+           (error 'rule-text-error :datum term :reason reason
+                                   :expected-type '(or symbol string
+                                                    number cons))))
+    (typecase term
+      (null (write-string "nil" out))
+      (keyword (refuse "the guard refuses a colon; write it as a string"))
+      (symbol
+       (let ((name (string-downcase (symbol-name term))))
+         (when (or (zerop (length name))
+                   (find-if (lambda (c)
+                              (or (find c "()\"';`,#|\\:")
+                                  (member c '(#\Space #\Tab #\Newline
+                                              #\Return #\Page))))
+                            name))
+           (refuse "its name would not read back as one symbol"))
+         (write-string name out)))
+      (string (let ((*print-escape* t)) (prin1 term out)))
+      (number (let ((*print-base* 10) (*print-radix* nil)
+                    (*print-readably* nil))
+                (prin1 term out)))
+      (cons
+       (write-char #\( out)
+       (loop for tail on term
+             do (%write-rule-term (car tail) out)
+                (cond ((consp (cdr tail)) (write-char #\Space out))
+                      ((cdr tail)
+                       (write-string " . " out)
+                       (%write-rule-term (cdr tail) out))))
+       (write-char #\) out))
+      (t (refuse "the guard reads only symbols, strings, numbers, lists")))))
+
+(defun rule-text (x)
+  "X as the Prolog text a rule's head or body, or a production's body,
+is stored and screened as.  A string is returned as it is.  A goal -- a
+list whose first element is a symbol -- or a list of goals is printed:
+symbols by their bare lower-case names, never with a package (the guard
+reads the text in a package of its own), strings and numbers readably.
+Signals RULE-TEXT-ERROR, a TYPE-ERROR, for anything but a string or a
+list, NIL among them, and for what the guard could not read, a keyword
+above all."
+  (cond ((stringp x) x)
+        ((not (consp x))
+         (error 'rule-text-error :datum x :expected-type '(or string cons)
+                                 :reason "it is neither text nor a goal"))
+        ((and (consp x) (consp (car x)))
+         (with-output-to-string (out)
+           (loop for (goal . more) on x
+                 do (%write-rule-term goal out)
+                    (when more (write-char #\Space out)))))
+        (t (with-output-to-string (out) (%write-rule-term x out)))))
+
 (defun %family-string (family)
   "FAMILY -- a symbol or a string -- as the lowercase name a RULE stores."
   (string-downcase (string family)))
 
 (defun %register-def-rule (name &key version family head body
                                      (extent-policy :premises)
-                                     (enabled t))
+                                     valid-from valid-to (enabled t))
+  (setf head (rule-text head)
+        body (rule-text body))
   (check-type name string)
   (check-type version string)
   (check-type head string)
@@ -60,11 +132,35 @@ rules are current while their stamp matches (rules/forward.lisp).")
                          :family (%family-string family)
                          :head head :body body
                          :extent-policy extent-policy :enabled enabled
+                         :valid-from valid-from :valid-to valid-to
                          :source :def-rule))
   name)
 
+(defun make-rule-spec (&key name version family head body
+                            (extent-policy :premises)
+                            valid-from valid-to (enabled t))
+  "A RULE-SPEC of a rule's text, for COMPILE-RULE: nothing is stored
+or registered (#516).  FAMILY is the parent class's name, a symbol or
+a string; HEAD and BODY are text or Lisp forms (RULE-TEXT, #531).  A
+spec may carry a stored rule's name: compiled, it stands for the text
+that would replace it.  To check a set of unwritten rules against each
+other, pass them all in COMPILE-RULE's :OTHERS with RULES-IN-SCOPE."
+  (setf head (rule-text head)
+        body (rule-text body))
+  (check-type name string)
+  (check-type version string)
+  (check-type head string)
+  (check-type body string)
+  (%make-rule-spec :name name :version version
+                   :family (%family-string family)
+                   :head head :body body
+                   :extent-policy extent-policy :enabled enabled
+                   :valid-from valid-from :valid-to valid-to
+                   :source :text))
+
 (defmacro def-rule (name &key version family head body
-                              (extent-policy :premises) (enabled t))
+                              (extent-policy :premises)
+                              valid-from valid-to (enabled t))
   "Register a rule in the image, not in a store (spec §5): the same
 producer rule/NAME, the same compile and RUN-RULE as a stored rule,
 without a record.  FAMILY is the parent class symbol, unevaluated.
@@ -72,7 +168,8 @@ Compiled per store when run, not here -- the cycle check needs the
 store's other rules.  Returns NAME."
   `(%register-def-rule ,name :version ,version :family ',family
                        :head ,head :body ,body
-                       :extent-policy ,extent-policy :enabled ,enabled))
+                       :extent-policy ,extent-policy :enabled ,enabled
+                       :valid-from ,valid-from :valid-to ,valid-to))
 
 (defun undef-rule (name)
   "Forget the DEF-RULE NAME; T when there was one."
@@ -81,6 +178,7 @@ store's other rules.  Returns NAME."
 
 (defun %register-def-production (name &key version family body
                                            (salience 0) writes action)
+  (setf body (rule-text body))
   (check-type name string)
   (check-type version string)
   (check-type body string)
@@ -144,6 +242,8 @@ with only the name a prior COMPILE-RULE stored can re-compile it
                            :family (%family-string (rule-family thing))
                            :head (rule-head thing) :body (rule-body thing)
                            :extent-policy (rule-extent-policy thing)
+                           :valid-from (rule-valid-from thing)
+                           :valid-to (rule-valid-to thing)
                            :enabled (rule-enabled thing)
                            :source :stored))
     (string
@@ -196,11 +296,17 @@ run.lisp, GH #333).  THRESHOLDS is one entry per comparison of NOW/1's
 instant: (GOAL DIRECTION CLAIM-VAR SOURCE OFFSET BOUND-VAR), DIRECTION
 :GAIN or :LOSS, SOURCE the claim-instant functor's name, OFFSET its
 ISO duration or NIL, BOUND-VAR the variable the comparison reads
-(forward-rules design §5.2; %THRESHOLDS)."
+(forward-rules design §5.2; %THRESHOLDS).  UNSEQUENCED-REASON says why
+this rule is not sequenced, or NIL when it is (derived validity §8.6;
+%SEQUENCED-PROBLEM, sequenced.lisp).  BLOCKERS is one entry per
+top-level NOT over one claim goal: (NOT-GOAL CLAIM-GOAL COLLECTOR VAR)
+(derived validity §9; %BLOCKERS, sequenced.lisp)."
   spec family relation
   head-c head-sns head-skey head-ons head-okey unary-p
+  valid-from-var valid-to-var
   vars body-vars premise-vars goals reads (family-reads '())
-  negative-reads stratum stratum-relations (thresholds '()))
+  negative-reads stratum stratum-relations (thresholds '())
+  (unsequenced-reason nil) (blockers '()))
 
 ;;; Reading the text
 
@@ -465,6 +571,14 @@ CLAIM-TOUCHED-AT and the comparison (#392)."
        (or (%engine-goal-p goals "CLAIM-TOUCHED-AFTER" 4)
            (some #'%mentions-touched-after-p goals))))
 
+(defun %mentions-claim-current-valid-p (goals)
+  "A CLAIM-CURRENT-VALID/10 goal anywhere in GOALS, at any nesting: the
+reads and strata analyses recognise CLAIM/7 and its filters by name, so
+a rule writes those three (#499)."
+  (and (consp goals)
+       (or (%engine-goal-p goals "CLAIM-CURRENT-VALID" 10)
+           (some #'%mentions-claim-current-valid-p goals))))
+
 (defun %touched-at-without-premise-p (goals)
   "Some TOP-LEVEL CLAIM-TOUCHED-AT/2 goal of GOALS names a variable no
 top-level CLAIM/7 or CLAIM-ABSENT/7 goal BEFORE it binds: a dead filter
@@ -511,6 +625,53 @@ each, in first-appearance order."
                   (%variable-p (second goal)))
           collect (second goal) into vars
         finally (return (remove-duplicates vars :from-end t))))
+
+;;; CLAIM-VALID-NOW/1 (derived validity §8.4)
+
+(defun %claim-valid-now-goal-p (goal)
+  "GOAL is a CLAIM-VALID-NOW/1 call."
+  (%engine-goal-p goal "CLAIM-VALID-NOW" 1))
+
+(defun %expand-claim-valid-now (spec body premise-vars)
+  "BODY with each top-level (claim-valid-now ?c) followed directly by
+(claim-valid-from ?c ?from) and (claim-valid-to ?c ?to), on fresh
+uninterned variables, and the gain and loss threshold entries those
+goals read.  => (VALUES BODY ENTRIES).  ?C must be a premise's claim
+variable, and the goal may stand nowhere but the body's top level;
+both are refused here (derived validity §8.4)."
+  (flet ((refuse-goal (goal why)
+           (%refuse spec "~A: ~A (derived validity §8.4)"
+                    (string-downcase (princ-to-string goal)) why)))
+    ;; A nested occurrence would hide the present-reading from the
+    ;; thresholds, so it is refused rather than compiled.
+    (labels ((nested (form)
+               (when (consp form)
+                 (when (%claim-valid-now-goal-p form)
+                   (refuse-goal form "claim-valid-now is only a ~
+top-level body goal"))
+                 (dolist (sub form) (nested sub)))))
+      (dolist (goal body)
+        (when (consp goal)
+          (dolist (sub (rest goal)) (nested sub)))))
+    (let ((out '())
+          (entries '()))
+      (dolist (goal body)
+        (if (not (%claim-valid-now-goal-p goal))
+            (push goal out)
+            (let ((?c (second goal)))
+              (unless (and (%variable-p ?c) (member ?c premise-vars))
+                (refuse-goal goal "claim-valid-now reads a premise's ~
+claim, so bind ?c with claim/7 first"))
+              (let ((?from (make-symbol "?%FROM"))
+                    (?to (make-symbol "?%TO")))
+                (push goal out)
+                (push (list 'graph-db::claim-valid-from ?c ?from) out)
+                (push (list 'graph-db::claim-valid-to ?c ?to) out)
+                (push (list goal :gain ?c "CLAIM-VALID-FROM" nil ?from)
+                      entries)
+                (push (list goal :loss ?c "CLAIM-VALID-TO" nil ?to)
+                      entries)))))
+      (values (nreverse out) (nreverse entries)))))
 
 ;;; Thresholds (forward-rules design §5.2)
 
@@ -929,17 +1090,50 @@ claim/7 and the comparison, the compiler fuses them (#451)"))
       (when (%mentions-touched-after-p goals)
         (%refuse spec "claim-touched-after/4 is not a rule premise: write ~
 claim-touched-at and the comparison, the compiler fuses them (#392)"))
+      (when (%mentions-claim-current-valid-p goals)
+        (%refuse spec "claim-current-valid/10 is not a rule premise: ~
+write claim/7, claim-current and claim-valid-at, the compiler fuses ~
+them (#499)"))
       (when (%touched-at-without-premise-p goals)
         (%refuse spec "claim-touched-at reads a premise's claim: bind ?c ~
 with claim/7 first (#392)"))
       (let* ((head (first goals))
              (body (%order-body (rest goals)))
-             (body-vars (%body-variables spec body)))
+             (body-vars (%body-variables spec body))
+             (stated-from (rule-spec-valid-from spec))
+             (stated-to (rule-spec-valid-to spec))
+             (stated-from-var
+               (and stated-from
+                    (find stated-from body-vars
+                          :key #'%term-label :test #'string-equal)))
+             (stated-to-var
+               (and stated-to
+                    (find stated-to body-vars
+                          :key #'%term-label :test #'string-equal))))
+        ;; Derived-claim validity §6: names resolve in the guarded body.
+        (when (and (eq :stated (rule-spec-extent-policy spec))
+                   (null stated-from))
+          (%refuse spec ":stated needs valid-from"))
+        (when (and (or stated-from stated-to)
+                   (not (eq :stated (rule-spec-extent-policy spec))))
+          (%refuse spec "valid-from and valid-to are only under :stated"))
+        (when (and stated-from (null stated-from-var))
+          (%refuse spec "~S is not a body variable" stated-from))
+        (when (and stated-to (null stated-to-var))
+          (%refuse spec "~S is not a body variable" stated-to))
+        (when (and stated-from-var (eq stated-from-var stated-to-var))
+          (%refuse spec "valid-from and valid-to name the same variable"))
         (%check-no-bare-var spec head)
         (when (null body)
           (%refuse spec "the body is empty"))
         (let* ((premise-vars (%premise-vars body))
-               (thresholds (%thresholds spec body premise-vars))
+               (expanded (multiple-value-list
+                          (%expand-claim-valid-now
+                           spec body premise-vars)))
+               (body (first expanded))
+               (thresholds (append
+                            (%thresholds spec body premise-vars)
+                            (second expanded)))
                (parsed (%parse-head spec head body-vars premise-vars))
                ;; The guard's order is first appearance; the head's
                ;; own variables and the synthesised ones drop out.
@@ -994,20 +1188,32 @@ relation unbound: bind the relation"))
                   (setf relations (%production-relations
                                    spec reads families negative relations
                                    graph others)))
-                (apply #'%make-compiled-rule
-                       :spec spec
-                       :vars (remove-duplicates
-                              (append head-vars premise-vars
-                                      (mapcar #'sixth thresholds)))
-                       :body-vars ordered-body-vars
-                       :premise-vars premise-vars
-                       :thresholds thresholds
-                       :goals body :reads reads :family-reads families
-                       :negative-reads negative
-                       :stratum (sort (cons name (copy-list stratum))
-                                      #'string<)
-                       :stratum-relations relations
-                       parsed)))))))))
+                (let ((compiled
+                        (apply #'%make-compiled-rule
+                               :spec spec
+                               :vars (remove-duplicates
+                                      (append head-vars premise-vars
+                                              (mapcar #'sixth thresholds)
+                                              (remove nil
+                                                      (list stated-from-var
+                                                            stated-to-var))))
+                               :valid-from-var stated-from-var
+                               :valid-to-var stated-to-var
+                               :body-vars ordered-body-vars
+                               :premise-vars premise-vars
+                               :thresholds thresholds
+                               :goals body :reads reads
+                               :family-reads families
+                               :negative-reads negative
+                               :stratum (sort (cons name (copy-list stratum))
+                                              #'string<)
+                               :stratum-relations relations
+                               parsed)))
+                  (setf (compiled-rule-blockers compiled)
+                        (%blockers body)
+                        (compiled-rule-unsequenced-reason compiled)
+                        (%sequenced-problem compiled))
+                  compiled)))))))))
 
 ;;; The write validator (ruling P3)
 

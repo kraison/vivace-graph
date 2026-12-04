@@ -765,8 +765,9 @@ ids other tests mint."
                     (id (make-ti-sparse-link :from va :to vc))))))
         (close-graph g :snapshot-p nil))
       ;; Reopen fresh (lazy, unpopulated type-index cache -- the #166
-      ;; shape; :GC-HEAP-P T is the default) and then GC again explicitly.
-      (let ((g (open-graph :ti-gc-sparse-test (namestring dir))))
+      ;; shape) with the sweep asked for, and then GC again explicitly.
+      (let ((g (open-graph :ti-gc-sparse-test (namestring dir)
+                           :gc-heap-p t)))
         (unwind-protect
              (let ((*graph* g))
                (graph-db::gc-heap g)

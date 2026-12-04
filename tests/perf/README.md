@@ -30,9 +30,15 @@ release wiring are in `docs/perf-baselines.md` (GH #253).
 - `spacetime-bench.lisp` — edges-under-claims write/sweep/read measurement
   (GH #372).
 - `rules-bench.lisp` — paging a claim namespace by key through the guarded
-  runner, first page against last (GH #451).
+  runner, first page against last (GH #451); and the validity route's before
+  case: a page valid at an instant against the closed history ahead of it,
+  the same page against the open claims with no history, and what a claim
+  write and a validity close cost (GH #499); and what the drain that
+  first compiles a forward rule costs per goal of its body (GH #505,
+  `tests/perf/run-bench.sh bench-rule-first-compile`).
 - `prolog-bench.lisp` — the Prolog Engine 5.0 before-and-after cases (GH
-  #45), one per performance unit of the 5.0 scope.
+  #45), one per performance unit of the 5.0 scope; and `bench-if-else-tail`
+  (GH #507), run alone with `tests/perf/run-bench.sh bench-if-else-tail`.
 - `run-bench.sh` — one bench function alone at small scale in a fresh
   SBCL, e.g. `tests/perf/run-bench.sh run-prolog-bench` (GH #45).
 - `variance.py` — run-to-run variance analysis over report files.
@@ -40,16 +46,19 @@ release wiring are in `docs/perf-baselines.md` (GH #253).
 
 ## Generations, and the one comparison rule
 
-Every report is stamped with host, impl, scale and **suite generation**
-(`*perf-suite-generation*` in `suite.lisp`, bumped whenever a change alters
-an existing bench's work or labels). **Never compare reports across suite
-generations or hosts** — `check-perf` refuses to; such a diff is a setup
-mistake, not a perf result.
+Every report is stamped with the host's alias, impl, scale and **suite
+generation** (`*perf-suite-generation*` in `suite.lisp`, bumped whenever a
+change alters an existing bench's work or labels). The alias is set with
+`VG_PERF_HOST`, or the first line of `~/.config/vivace-graph/perf-host`; a
+machine with neither stamps `unnamed-host`. **Never compare reports across
+suite generations or hosts** — `check-perf` refuses to; such a diff is a
+setup mistake, not a perf result.
 
 ## results/
 
 - `baseline-<host>-g<gen>.report` — the blessed baselines `check-perf` gates
-  against; committed via reviewed diff only (`docs/perf-baselines.md`).
+  against; `<host>` is the host's alias (see above), and each is committed
+  via reviewed diff only (`docs/perf-baselines.md`).
 - `release-<tag>-<host>-r<N>.report` + `release-comparison-<date>.md` — the
   release-measurement records: each tag runs its *own* suite and only
   verified-identical benches are compared (the intersection method — the

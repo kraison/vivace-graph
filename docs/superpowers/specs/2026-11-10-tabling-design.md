@@ -17,7 +17,7 @@ A recursive rule over a cyclic graph does not terminate today. The
 unit 1b bench's 200-node ring with `(<- (pbp-path ?a ?c) (p-knows ?a
 ?b) (pbp-path ?b ?c))` exhausts SBCL's control stack in 0.09 s before
 it reaches a 200,000-inference budget, and returns nothing
-(`tests/perf/results/prolog-before-odm-55240fd.report`). The rules
+(`tests/perf/results/prolog-before-linux-xen-1-55240fd.report`). The rules
 layer answers recursion bottom-up (#333), but an ad-hoc `select`, a
 guarded query from the web surface and unit 5's `reachable/3` all run
 top-down through the compiler, and for them #122 asks for tabling: a
@@ -509,11 +509,11 @@ records `:stack-exhausted`, 0 solutions, 0.09 s at the before commit
   recursion terminates), timed untabled and tabled in one run. That
   is the tabling tax on a query that did not need it, the number a
   reader wants when deciding whether to declare a table.
-- Third run on odm at scale `:normal`, posted on #122 beside the before
+- Third run on `linux-xen-1` at scale `:normal`, posted on #122 beside the before
   row; `docs/perf-baselines.md` gets the entry.
 - The spine measurement #122 and the scope ask for: a containment
-  closure over the spine's claims on a copy of ma-dev's store opened in
-  the bench image on odm (ma-dev is on odm), third run, as a report on
+  closure over the spine's claims on a copy of the dev instance's store opened in
+  the bench image on `linux-xen-1` (the dev instance is on `linux-xen-1`), third run, as a report on
   #122. If the copy cannot be taken inside the unit's budget, the row is
   deferred to unit 5, whose `reachable/3` is the predicate that would
   run over it, and the deferral is said on #122.
@@ -526,7 +526,7 @@ records `:stack-exhausted`, 0 solutions, 0.09 s at the before commit
   `tb-negation-is-stratified-or-refused`,
   `tb-if-else-and-findall-read-as-closed`.
 - Measured against a real corpus on a named host, third run: the ring
-  on odm; the spine row or its stated deferral.
+  on `linux-xen-1`; the spine row or its stated deferral.
 - Full SBCL suite green on the post-merge run; the cross-impl matrix in
   its dedicated session.
 

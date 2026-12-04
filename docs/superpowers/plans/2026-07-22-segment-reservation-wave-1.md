@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **This is the engine.** mine-action (a macOS dev hub and odm/Linux) depends on it. Do not change public behaviour beyond what the spec describes.
+- **This is the engine.** mine-action (a macOS dev hub and `linux-xen-1`/Linux) depends on it. Do not change public behaviour beyond what the spec describes.
 - **Branch is `experiment`.** Do not create branches, do not push, do not merge.
 - **Baseline: 2544 checks, 100% pass, 0 fail.** Any drop is a regression, not noise.
 - Run the suite with:

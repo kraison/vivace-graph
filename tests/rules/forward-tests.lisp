@@ -495,7 +495,9 @@ true value, or NIL."
 (defun fresh-hosts (g)
   (mapcar #'claim-subject-key (derived g 'rtt-claim "fresh")))
 
-(test a-loss-threshold-retracts-at-its-flip-instant
+(test a-loss-threshold-ends-its-claim-and-keeps-it-current
+  "Derived validity §8.1: past its flip instant the claim is still
+believed, its end the flip instant, and it no longer holds."
   (with-rules-graph (g)
     (write-rule g :name "fresh" :version "1" :family "rtt-claim"
                   :head *fresh-head* :body *fresh-body*)
@@ -507,10 +509,23 @@ true value, or NIL."
            (c (first (derived g 'rtt-claim "fresh"))))
       (is (local-time:timestamp= flip
                                  (bound-latest (extent-end (claim-extent c)))))
-      (is-true (wait-until (lambda () (null (fresh-hosts g))) 3))
-      (let ((again (first (derived g 'rtt-claim "fresh" :current nil))))
-        (is (equalp (graph-db:id c) (graph-db:id again)))
-        (is-false (claim-current-p again))))
+      (is-true (wait-until
+                (lambda () (local-time:timestamp> (local-time:now) flip))
+                3))
+      ;; Long enough for a timer at the flip instant to have run.
+      (sleep 0.5)
+      (let ((again (first (derived g 'rtt-claim "fresh"))))
+        (is-true again)
+        (when again
+          (is (equalp (graph-db:id c) (graph-db:id again)))
+          (is (local-time:timestamp=
+               flip (bound-latest (extent-end (claim-extent again)))))))
+      (is (= 1 (length (select-flat (?c)
+                         (claim ?c rtt-claim "host" "h1" "fresh" ?ons ?o)
+                         (claim-current ?c)))))
+      (is (null (select-flat (?c)
+                  (claim ?c rtt-claim "host" "h1" "fresh" ?ons ?o)
+                  (claim-valid-now ?c)))))
     (is-true (run-rules-is-quiet g))))
 
 (defparameter *settled-slow-body*
@@ -608,6 +623,42 @@ touches the closed store afterwards."
   (remove-if-not #'claim-current-p
                  (claims-by-producer g 'graph-db.rules:firing
                                      (format nil "production/~A" name))))
+
+;;; A run at exactly a flip instant (GH #535)
+
+(defun at-flip-body (comparison)
+  "A body comparing now with a premise's recording plus an hour by
+COMPARISON, a string."
+  (format nil "(claim ?p rt-claim \"host\" ?h \"runs\" \"app\" \"web\")
+   (claim-recorded-at ?p ?r) (instant-offset ?r \"PT1H\" ?d)
+   (now ?t) (~A ?t ?d)" comparison))
+
+(defun at-flip-run (comparison)
+  "A first run exactly at the flip instant of a production over
+AT-FLIP-BODY: => (matched-p timers).  A production, because a
+sequenced rule sets no loss timer."
+  (with-rules-graph (g)
+    (with-production ("at-flip" :version "1" :family rt-claim
+                                :body (at-flip-body comparison)
+                                :action (note-firing "at-flip"))
+      (commit-runs-web g "h1")
+      (let ((graph-db::*evaluation-instant*
+              (local-time:timestamp+
+               (claim-recorded-at (runs-web-premise g "h1")) 1 :hour)))
+        (graph-db.rules:enable-forward-rules g))
+      (list (and (firings g "at-flip") t)
+            (getf (graph-db.rules:forward-rules-status g) :timers)))))
+
+(test a-run-at-a-flip-instant-sets-the-timer-for-a-flip-still-ahead
+  "A flip strictly after its instant is still ahead at it: a strict
+gain has not matched, a loss that holds through it has (GH #535)."
+  (is (equal '(nil 1) (at-flip-run "instant>")))
+  (is (equal '(t 1) (at-flip-run "instant<="))))
+
+(test a-run-at-a-flip-instant-sets-no-timer-for-a-flip-behind-it
+  "A flip at its instant has happened by then (GH #535)."
+  (is (equal '(t 0) (at-flip-run "instant>=")))
+  (is (equal '(nil 0) (at-flip-run "instant<"))))
 
 (test a-production-fires-added-once-per-instantiation-and-lost-once
   (with-rules-graph (g)
@@ -2418,7 +2469,7 @@ start, so two derived claims of one endpoint pair resolve apart."
     (seed g)
     (seed-temporal g)
     (let* ((r (write-host-version g))
-           (compiled (progn (graph-db.rules:run-rule g r)
+           (compiled (progn (graph-db.rules:run-rule g r :history t)
                             (graph-db.rules:compile-rule g r)))
            (family (graph-db.rules::compiled-rule-family compiled))
            (h1-v2 (remove-if-not
@@ -3124,6 +3175,64 @@ each commit, so nothing else reports the difference."
   (with-rules-graph (g)
     (not-over-a-lost-derivation g :drain :caller)))
 
+;;; The current-only form written with AND (#515)
+
+(defparameter *nb-clean-and-head*
+  "(claim ?c rt-claim \"host\" ?h \"nb-clean-and\" nil nil)")
+(defparameter *nb-clean-and-body*
+  "(claim ?p rt-claim \"host\" ?h \"runs\" \"app\" \"web\") (claim-current ?p)
+   (not (and (claim ?r rt-claim \"host\" ?h \"nb-flagged\" nil nil)
+             (claim-current ?r)))")
+
+(defun and-under-not-over-a-lost-derivation (g &rest enable-args)
+  "#515: NB-CLEAN-AND says the current-only negation with AND.  It is
+blocked for h1 while NB-FLAGGED is derived and fires once the
+derivation is lost, and RUN-RULES agrees after each commit."
+  (write-rule g :name "nb-flagged" :version "1" :family "rt-claim"
+                :head *nb-flagged-head* :body *nb-flagged-body*)
+  (write-rule g :name "nb-clean-and" :version "1" :family "rt-claim"
+                :head *nb-clean-and-head* :body *nb-clean-and-body*)
+  (apply #'graph-db.rules:enable-forward-rules g enable-args)
+  (flet ((settle ()
+           (when (eq (getf enable-args :drain) :caller)
+             (graph-db.rules:forward-step g))))
+    (seed g)
+    (settle)
+    (is (equal '("h2") (nb-hosts g "nb-clean-and")))
+    (is-true (run-rules-is-quiet g))
+    (retract-claim (find "db" (claims-touching g 'rt-claim :host "h1"
+                                               :role :subject
+                                               :relation "runs")
+                         :key #'claim-object-key :test #'string=))
+    (settle)
+    (is (null (nb-hosts g "nb-flagged")) "the derivation is lost")
+    (is (equal '("h1" "h2") (nb-hosts g "nb-clean-and"))
+        "the AND form fires for h1")
+    (is-true (run-rules-is-quiet g))))
+
+(test and-under-not-fires-when-the-derivation-is-lost
+  (with-rules-graph (g)
+    (and-under-not-over-a-lost-derivation g)))
+
+(test and-under-not-fires-under-drain-caller
+  (with-rules-graph (g)
+    (and-under-not-over-a-lost-derivation g :drain :caller)))
+
+(test standing-query-problems-admits-and-under-not
+  "#515: the AND form is admitted without a reason, as the IF form
+is; a claim read under an AND that no NOT covers is a reason."
+  (with-rules-graph (g)
+    (is (null (graph-db.rules:standing-query-problems *nb-clean-and-body*
+                                                      g)))
+    (let ((problems
+            (graph-db.rules:standing-query-problems
+             "(claim ?p rt-claim \"host\" ?h \"up\" nil nil)
+              (and (claim ?q rt-claim \"host\" ?h \"a\" nil nil)
+                   (claim-current ?q))"
+             g)))
+      (is (and problems (search "nested under and" (first problems)))
+          "~S" problems))))
+
 (test standing-query-problems-on-both-negation-forms
   "GH #479: the call recorded in docs/rules.md, Two negations: plain NOT
 over a derived relation is admitted without a reason, and so is the
@@ -3132,3 +3241,70 @@ current-only IF form."
     (is (null (graph-db.rules:standing-query-problems *nb-clean-body* g)))
     (is (null (graph-db.rules:standing-query-problems *nb-clean-now-body*
                                                       g)))))
+
+;;; A geometric test in a forward body (GH #506): a membership follows
+;;; the centre it was derived from.
+
+(defparameter *pw-member-head*
+  "(claim ?c rt-claim \"item\" ?i \"in\" \"region\" ?g)")
+(defparameter *pw-member-body*
+  "(claim ?r rt-claim \"item\" ?i \"reads\" \"point\" ?x)
+   (claim ?p rt-claim \"region\" ?g \"centre\" \"point\" ?q)
+   (claim-current ?p)
+   (point-within ?x ?q 30)")
+
+(defun pw-claim (g subject-ns subject relation point)
+  "One binary rt-claim whose object is POINT, in its own transaction."
+  (with-transaction ((graph-db::transaction-manager g))
+    (make-rt-claim-binary :graph g :subject-namespace subject-ns
+                          :subject-key subject :relation relation
+                          :object-namespace :point :object-key point
+                          :producer "scan-z" :standing :observed)))
+
+(defun pw-members (g)
+  "The items the member rule currently holds in a region, sorted."
+  (sort (mapcar #'claim-subject-key (derived g 'rt-claim "member"))
+        #'string<))
+
+(defun pw-seed (g centre)
+  "Three readings and a region centred on CENTRE.  Returns the centre."
+  (pw-claim g :item "i1" "reads" "80,50")
+  (pw-claim g :item "i2" "reads" "20,50")
+  (pw-claim g :item "i3" "reads" "90,50")
+  (pw-claim g :region "g1" "centre" centre))
+
+(test a-rule-reading-point-within-follows-its-centre
+  "The centre retracted and another written is a delta on a premise:
+the memberships that no longer hold are withdrawn and those that now
+hold are derived, and RUN-RULES finds nothing left to do."
+  (with-rules-graph (g)
+    (write-rule g :name "member" :version "1" :family "rt-claim"
+                  :head *pw-member-head* :body *pw-member-body*)
+    (graph-db.rules:enable-forward-rules g)
+    (let ((centre (pw-seed g "50,50")))
+      (is (equal '("i1" "i2") (pw-members g)))
+      (retract-claim centre)
+      (is (null (pw-members g)))
+      (pw-claim g :region "g1" "centre" "60,50")
+      (is (equal '("i1" "i3") (pw-members g)))
+      (is-true (run-rules-is-quiet g)))))
+
+(test run-rules-reads-point-within-as-the-forward-step-does
+  "The same store with no forward mode: one RUN-RULES gives the same
+memberships."
+  (with-rules-graph (g)
+    (write-rule g :name "member" :version "1" :family "rt-claim"
+                  :head *pw-member-head* :body *pw-member-body*)
+    (let ((centre (pw-seed g "50,50")))
+      (retract-claim centre)
+      (pw-claim g :region "g1" "centre" "60,50")
+      (graph-db.rules:run-rules g)
+      (is (equal '("i1" "i3") (pw-members g))))))
+
+(test a-standing-query-may-read-point-within
+  (with-rules-graph (g)
+    (is (null (graph-db.rules:standing-query-problems *pw-member-body* g)))
+    (is (null (graph-db.rules:standing-query-problems
+               "(claim ?r rt-claim \"item\" ?i \"reads\" \"point\" ?x)
+                (point-distance ?x \"50,50\" ?d) (< ?d 30)"
+               g)))))

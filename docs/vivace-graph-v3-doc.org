@@ -363,26 +363,48 @@ With the basics of creating and querying a graph covered, we will now dive deepe
 
 ** Chapter 3: The Storage Engine
 
+The pictures for this part are in =docs/architecture.md=: the layers as the system definition loads them, every file of a graph directory and what points where, the threads and locks, and the commit path. Each figure cites the source lines it was drawn from; where this manual's prose and those figures differ, the figures are newer.
+
 VivaceGraph is not a monolithic black box. It is a collection of carefully designed components that work together to provide a persistent, high-performance database. At the lowest level is the storage engine, which is responsible for how data is physically laid out on disk.
 
 The root of a VivaceGraph database is a directory you specify. Inside this directory, you will find several files and subdirectories, each with a specific purpose. For example, a graph created at ~"/var/tmp/my-app/"~ might look like this:
 
 #+BEGIN_EXAMPLE
 /var/tmp/my-app/
-├── .dirty
-├── config.dat
-├── heap.dat
-├── indexes.dat
-├── schema.dat
-├── edge/
+├── .dirty                  the open marker; close-graph removes it
+├── heap.dat                node data, archived versions, adjacency cells
+├── indexes.dat             every ordered map: views, unique, secondary,
+│                           count and spatial indexes
+├── schema.dat              the cl-store'd schema
+├── views.dat               per view: code, root, backend
+├── spatial-indexes.dat     per spatial index: owner, slot, root, precision
+├── unique-indexes.dat      root addresses, written when a root is built,
+│                           rebuilt or reclaimed, and at close-graph
+├── secondary-indexes.dat
+├── count-indexes.dat
+├── vertex-index.dat        index-list heads by type id
+├── edge-index.dat
+├── transaction-id.dat      the highest committed id
+├── vertex/                 linear hash: id to node head
+│   ├── struct.dat
 │   ├── config.dat
 │   ├── table.dat
 │   └── overflow.dat
-└── vertex/
-    ├── config.dat
-    ├── table.dat
-    └── overflow.dat
+├── edge/                   the same four files
+├── ve-index-in/            linear hash: adjacency heads
+├── ve-index-out/
+├── vev-index/
+├── tx/                     prep-*.txn-tmp, <id>.txn, replication-*.log
+└── txn-log/                snap-<time>-<uuid>, under in-progress/ until complete
 #+END_EXAMPLE
+
+A ~:vector-index~ slot adds a ~vseg-<owner>-<slot>.dat~ segment; a peer
+role adds its sidecars (~lamport.dat~, ~pull-cursor.dat~, ~push-ack.dat~,
+~field-stamps.dat~, ~node-origins.dat~, ~conflicts.dat~, ~rejections.dat~
+and the ~applied-ops/~ table); ~policy.dat~ appears only with
+~:recovery-policy~. The registries every graph of a system shares live
+outside the graph directory, in ~*system-directory*~ (Chapter 17).
+=docs/architecture.md= draws the same directory with what points where.
 
 This chapter will explain the roles of these key files.
 
@@ -557,9 +579,86 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 - *On Shutdown:* When you call ~close-graph~, all files are safely synced to disk, and only then is the ~.dirty~ file deleted.
 - *On Next Startup:* When you next call ~open-graph~, it first checks for the existence of the ~.dirty~ file.
   - If the file is *not* present, it means the last session was closed cleanly. The graph opens normally.
-  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. Each file's header carries its transaction-id (written after the commit lock; 0 if the process died in the instant between the rename and that write), and recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246).
+  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. Each file's header carries its transaction-id, written under the commit lock just before the rename that gives the file its name, so a file a killed process leaves carries it too (#537; before 5.2.0 it was written after the lock, and such a file had 0). Recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). A header of 0 is accepted: a file left by a crash under an older release has it. ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246).
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
+
+A program that must come back by itself after a crash can skip the manual step: ~(open-graph name location :if-not-closed :recover)~ proceeds over the marker and recovers, and ~(store-closed-cleanly-p location)~ says beforehand whether it will have to. The default, ~:error~, is the refusal above. *The caller vouches for exclusion:* the marker cannot tell a crashed process from a live one, and two processes holding one store corrupt it. A program can know: for instance, it holds the system clock's directory lock for the directory the store lives beside, and opens its stores only after the clock. An open that aborts before it has changed anything leaves the marker it found (GH #518).
+
+*What an open does with the log and the index roots.* An open reopens
+the unique and ordered indexes from their root files
+(~unique-indexes.dat~, ~secondary-indexes.dat~), or rebuilds them by
+scan when there is no file, and only then replays ~tx/*.txn~. A
+replayed write is applied to those indexes, and its adds are
+idempotent, so a write that was in the log and not yet in an index is
+put there. The root files are written whenever a root is built,
+rebuilt or reclaimed, a first write's index included, and a reclaimed
+record leaves the file before its pages are freed. So after an unclean
+close a file names the indexes that were live, and no other (#520).
+
+*What a replay costs beyond the log.* Two kinds of index cannot simply
+take a replayed write: a spatial index's precision histogram is not
+repaired by a replayed insert, and a count cannot be applied twice.
+Each used to cost a walk of every node after any replay (#521).
+
+- /Spatial./ The indexes are re-derived from the nodes, unless the
+  store can hold no geometry: it has no spatial index, and no class
+  of its schema, nor ~vertex~ nor ~edge~, has a geometry slot or an
+  application method on ~node-geometry~ or ~node-geometries~.
+- /Counts./ A commit records, in the graph's count journal
+  (~count-journal.dat~), the pair each count key will hold, before a
+  write reaches the heap; its count pass then sets those pairs. Only
+  the newest log file can be in doubt, since commits apply one at a
+  time: the replay sets its recorded pairs again, counts nothing for
+  older files, and runs a transaction the journal does not name as a
+  commit would, because nothing of it reached the store.
+- /Where the counts are still rebuilt by scan./ A store with no
+  journal, a plan too large for the journal's record, a graph with a
+  peer role, a store on the B+ tree backend, and a machine that has
+  booted since the journal was written. The journal's header holds the machine's boot identity
+  and is believed only within one boot: a killed process leaves
+  every byte it stored, in order, in the kernel's page cache, and an
+  operating system that dies does not. A scan that is owed is
+  recorded in the header until it completes.
+- /What that scan costs./ A rebuild walks each root owner class
+  once: a class with a count declaration that is no subclass of
+  another such class. Each node feeds every declaration of its
+  class. The counts are tallied in memory, and each map is written
+  once from the tally, a skip list greatest key first with no
+  search. ~graph-db::*count-tally-limit*~ (2,000,000 keys, about 280
+  bytes each on SBCL) bounds the tally; past it the keys are written
+  to the maps and the walk goes on. On a store of about 940,000
+  claims with 24 declarations the rebuild takes 301 seconds, most of
+  it reading the nodes (#538, #539).
+
+The heap is collected, where ~:gc-heap-p~ asks, after the replay: the
+store is then whole, where before the replay a deleted node's
+archived version could be freed and chained to again (#524).
+
+*A splice the kill interrupted.* The on-disk skip list links a new
+node level by level and then marks it whole, and marks a node removed
+before it unlinks it. Among live threads either state tells the
+others to wait. A killed process leaves it on disk with nobody to
+wait for. The node can only be a key of the transaction that was
+being applied, and the replay of that transaction is the list's sole
+writer, so the replay unlinks such a node where it meets one and
+goes on (#527). Each forward pointer is written with one store, so a
+kill leaves the old pointer or the new.
+
+*A B+ tree the kill interrupted.* The B+ tree backend changes pages in
+place, a split or a merge several of them, so a kill part-way leaves
+a tree that is wrong and cannot be finished: after a split whose
+parent was never written a lookup misses the new page's keys and a
+scan over it does not end. So the tree is marked instead. An insert
+or a remove sets a byte in the tree's header before it changes
+anything and clears it once the change is written, and a killed
+process leaves it set. An open does not use a marked tree: it
+rebuilds the index that tree backs from the nodes, before the log is
+replayed (#528). That is a scan of one index after an unlucky kill,
+where the skip list finishes its splice in place. Count maps on this
+backend are rebuilt by scan after any replay. A tree a killed process
+of an older release left has no mark; regenerate that store's
+indexes. A tree that no kill can leave wrong is #529.
 
 *** An alternative: the in-memory backend
 
@@ -860,12 +959,12 @@ A read-write lock enforces a simple but powerful rule:
 - Any number of "readers" can hold the lock simultaneously.
 - Only one "writer" can hold the lock exclusively. If a writer holds the lock, no readers can enter.
 
-VivaceGraph uses these locks to protect critical, shared data structures:
-- *The Transaction Manager:* A lock ensures that assigning new transaction IDs is a serialized, thread-safe process.
-- *Hash Table Buckets:* The buckets of the on-disk linear hash tables are locked during writes to prevent data corruption.
-- *View Groups:* When a view is being updated, its parent group is locked to prevent other threads from reading inconsistent index data.
+VivaceGraph uses locks to protect critical, shared data structures:
+- *The Transaction Manager:* a recursive mutex (the manager's ~lock~ slot in ~transactions.lisp~), not a read-write lock, serializes transaction-id assignment and the commit itself; commit is the only critical section, so nothing reads under it.
+- *Hash Table Buckets:* each on-disk linear hash table keeps a vector of per-bucket mutexes for writes, and read-write locks on its count, split and overflow state (~linear-hash.lisp~).
+- *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index.
 
-The public API for these locks are the ~with-read-lock~ and ~with-write-lock~ macros. As an application developer, you will rarely, if ever, need to use these locks directly. The transaction system and the view manager handle the necessary locking for you. However, their existence is key to understanding how VivaceGraph guarantees thread safety at the lowest levels of the storage engine.
+The per-class read-write locks that ~schema.lisp~ creates for each node type have macros (~with-write-locked-class~ / ~with-read-locked-class~) but no caller; nothing takes them (GH #503). The public API for the locks themselves is the ~with-read-lock~ and ~with-write-lock~ macros. As an application developer, you will rarely, if ever, need them directly: the transaction system and the view manager handle the necessary locking for you. Their existence is key to understanding how VivaceGraph guarantees thread safety at the lowest levels of the storage engine; =docs/architecture.md= draws every thread and lock of a running process.
 
 
 * Part III: Querying and Indexing
@@ -1139,6 +1238,55 @@ image started. A clause of another arity than the functor's signals
 never raise that, only a direct ~add-functor-clause~ or
 ~make-functor :clauses~ can.
 
+*** Stopping a running query from outside: ~query-control~
+
+A query's own bounds, the inference budget and the deadline, are fixed
+when it starts. A program that serves several queries at once sometimes
+needs to end one for a reason that arises later: memory is short, the
+client has gone, an operator asked. It binds ~*query-control*~ to a
+~(make-query-control)~ around the query, or around a whole request that
+runs several, and keeps the object. From any thread,
+~(query-control-inferences control)~ reads how many inferences have
+been made under it (with or without a budget; the figure may lag by a
+few), and ~(request-query-stop control "why")~ asks them to end: each
+signals ~prolog-resource-error~ at its next inference, and
+~query-stopped-p~ tells that condition from a budget's.
+~(query-control-stop control)~ reads the reason given, or NIL while
+nothing has asked. A control stays stopped, so use one per request. Like the budget, the stop is seen at
+an inference: a functor already running in one atomic Lisp call ends
+only when it returns. With no control bound nothing changes (GH #519).
+
+*** How deep a recursion may go, and ECL
+
+A clause whose last goal calls itself runs as a tail call on SBCL and
+CCL: the depth is bounded by the inference budget, not by a stack. ECL
+makes no tail call and takes one entry of its frame stack for every
+level, and that stack holds 2,048 entries by default, in every thread.
+ECL signals the overflow properly, but an image does not survive a
+non-local exit from a handler of it: a plain image exits silently, and
+one with other threads stops with every thread waiting. So ~select~
+handles the overflow itself on ECL. It takes ECL's restart, which
+extends the stack, and marks the query; the next inference ends the
+query, the stack's limit is put back, and ~select~ signals
+~prolog-resource-error~. The limit is put back so that one deep query
+after another never reaches the C stack, whose overflow a thread other
+than the first survives once at most.
+
+On macOS this covers the first thread only. ECL sizes every thread's
+C stack from the process's limit, 8 MB, but macOS gives a thread other
+than the first 512 KB, so there the C stack is gone long before the
+frame stack fills and ECL raises no condition: the image dies. Measured
+on ECL 26.5.5, macOS arm64: a query 150 levels deep answers on a worker
+thread and one 200 deep kills the image; on the first thread 1,500
+answer and 3,000 end with the resource error (GH #534).
+
+A program that needs a deeper recursion on ECL raises both limits
+before the query, in the thread that runs it:
+~(ext:set-limit 'ext:frame-stack n)~ and
+~(ext:set-limit 'ext:c-stack bytes)~. Measured on ECL 26.5.5, Linux
+x86-64: 3,000 levels fit the default 8 MB C stack and 3,500 did not,
+and 200,000 levels needed a C stack of 1 GB (GH #495).
+
 *** Tabled predicates: ~table-functor~
 
 A recursive rule over a graph that may hold a cycle never finishes
@@ -1217,8 +1365,8 @@ tables above): two left-recursive clauses over ~outgoing-edges/4~,
 one table per start, which is the shape to copy for a closure of your
 own.
 
-Measured on odm (SBCL 2.6.6, third of three runs,
-~tests/perf/results/prolog-after-u4-odm-d5eaa6e.report~): the 200-node
+Measured on ~linux-xen-1~ (SBCL 2.6.6, third of three runs,
+~tests/perf/results/prolog-after-u4-linux-xen-1-d5eaa6e.report~): the 200-node
 ring went from control stack exhausted in 0.09 s with no solution to
 200 solutions in 0.44 s; down a 200-node chain, where the untabled
 recursion finishes, the tabled closure takes 0.11 s against 0.08 s
@@ -1338,7 +1486,9 @@ form first and keeps a per-image cache of compiled shapes:
 - *the cache*: a shape runs interpreted the first time it is seen and
   is compiled on its second lookup (~*compile-query-after*~, 2), then
   runs compiled; ~*compiled-query-cache-size*~ (256) entries, the least
-  recently used evicted; one lock, the compile outside it;
+  recently used evicted; one lock, the compile outside it. The compile
+  is linear in the body's goals (GH #505), an ~if~ with an else arm
+  included (GH #507);
 - *what moves it*: the key carries ~graph-db::*functor-generation*~,
   which moves when a user functor's content changes, an assert with
   ~<-~, ~reset-functor~, ~table-functor~, ~untable-functor~, the
@@ -1358,7 +1508,7 @@ A size of zero turns the cache off. A workload that asserts with ~<-~
 between its queries keeps every shape cold, since each assert is a new
 generation and no shape reaches its second hit; assert first, then
 query.
-On the unit 6 bench (odm, GH #376) the repeated guarded shape, the
+On the unit 6 bench (~linux-xen-1~, GH #376) the repeated guarded shape, the
 consumer's two-hop read and a rule run twenty times are measured
 before and after; the rows are in ~docs/perf-baselines.md~.
 
@@ -2119,10 +2269,6 @@ Use the formula to compute your own ceiling: the cliff sits where ~live × dimen
 
 A note on implementations: the hot vector-decode path has an SBCL-specific fast implementation, with a portable fallback used on CCL, ECL and LispWorks. The query layer was developed and tested on SBCL.
 
-* Part IV: Advanced Topics & API
-
-This final part of the manual covers advanced features that allow VivaceGraph to integrate with a broader ecosystem of tools and services. We will explore the built-in REST API, the replication system for high availability, and the procedures for backing up and restoring your database.
-
 *** Value constraints (~def-value-constraint~)
 
 A *value constraint* is a declarative rule about one slot's value,
@@ -2285,9 +2431,9 @@ when it appears.
 
 What this does *not* do: membership asserted by a *claim* — "subject S
 is a member of class C", the shape the deployed spatial tenant encodes in
-its relation strings — is a different feature (4b), a real constraint
-family that needs a membership representation the substrate does not
-yet have. It is deferred, not folded in.
+its relation strings — is a different feature with its own
+declaration, ~def-disjoint-membership~ ("Membership disjointness",
+below).
 
 *** Validating before the side effect (~validate-writes~)
 
@@ -2320,6 +2466,10 @@ a racing commit can invalidate it — the commit path remains the
 enforcement), and the ~:unique~ and subsystem families report only
 their first violation, which still covers everything ~%commit~ itself
 would have said, since ~%commit~ stops at its first refusal.
+
+* Part IV: Advanced Topics & API
+
+This final part of the manual covers advanced features that allow VivaceGraph to integrate with a broader ecosystem of tools and services. We will explore the built-in REST API, the replication system for high availability, and the procedures for backing up and restoring your database.
 
 ** Chapter 9: The REST API (~rest.lisp~)
 
@@ -2789,7 +2939,10 @@ reaches the Prolog compiler. In order (~gui/prolog.lisp~):
    so every symbol a hostile query interned leaves with the request
    that made it. The suite proves this: fifty hostile queries with
    distinct names add no symbol to ~GRAPH-DB~ or ~KEYWORD~ and no
-   package to the image.
+   package to the image. On ECL the package is emptied, renamed and
+   kept for the next request instead: ECL's ~find-package~ faults on
+   a package another thread is deleting (#498,
+   ~docs/guarded-query.md~).
 
 The pipeline is also exported in pieces (~docs/guarded-query.md~):
 ~guard-query-text~ is steps 2 to 4, returning the guarded goals for a
@@ -3130,6 +3283,8 @@ The communication protocol between master and slave is designed for efficiency a
     - It then streams all subsequent log files in their entirety.
     - Each transaction is sent as a self-contained binary packet over the socket.
 
+    - A transaction the master commits /while/ the slave catches up is in the log it is streaming and in the session's mailbox as well, so the slave is sent it twice. The slave applies a transaction only when its id is above the highest it has applied (~apply-replicated-transaction~), which drops the second copy: an apply is not idempotent, and a create applied twice was counted twice (#504).
+
 3.  *Real-Time Replication:* Once the slave is fully caught up with the historical logs, the master keeps the connection open. Whenever a new transaction is committed on the master, the `replicate-transaction` method is called, which immediately broadcasts the serialized transaction packet to all connected slaves.
 
 4.  *Reconnection:* The connection between master and slave can be interrupted at any time (e.g., due to a network partition). The slave is designed to handle this gracefully. Upon detecting a disconnection, it will automatically enter a retry loop, attempting to reconnect to the master with an exponential backoff. Once reconnected, the handshake process starts over, and the slave will request all transactions it missed while it was disconnected, ensuring it eventually regains full consistency with the master.
@@ -3346,7 +3501,7 @@ destination's registry.
 
 ** Chapter 12: MVCC — Immutable Versioned Nodes
 
-VivaceGraph took early design inspiration from CouchDB, including its idea of keeping previous revisions of a document around rather than overwriting them in place. The MVCC release makes good on that idea: every update or delete now writes a *new* version of a node and *retains* the old one, chained together, until a background reaper decides it is safe to reclaim. This chapter explains how that works and the knobs you have for controlling it.
+VivaceGraph took early design inspiration from CouchDB, including its idea of keeping previous revisions of a document around rather than overwriting them in place. The MVCC release makes good on that idea: every update or delete now writes a *new* version of a node and *retains* the old one, chained together, until the reaper, which runs inside each later commit (there is no reaper thread; see "The reaper: lazy and epoch-gated" below), decides it is safe to reclaim. This chapter explains how that works and the knobs you have for controlling it.
 
 The benefits are threefold:
 
@@ -3367,7 +3522,7 @@ When you update or delete a node, the engine:
 2. *Archives the prior version's head* into its own small heap block (its ~data-pointer~ still references the now-retained old data block).
 3. Sets the new live head's ~prev-pointer~ to that archived block and stamps its ~commit-epoch~ with the committing transaction id.
 
-The result is a singly-linked chain, newest-first: the live head (in the primary lhash table) points back through ~prev-pointer~ to each older version in the heap. The garbage collector (~gc-heap~) is version-aware — it roots these chains — so reopening a graph never reclaims a retained version out from under you.
+The result is a singly-linked chain, newest-first: the live head (in the primary lhash table) points back through ~prev-pointer~ to each older version in the heap. The garbage collector (~gc-heap~) is version-aware — it roots these chains — so a collection never reclaims a retained version out from under you. ~open-graph~ runs it only on an open that recovers transactions, or when asked with ~:gc-heap-p t~ (GH #510). It finds what the nodes hold by reading each stored head in the vertex and edge tables, without building a node (GH #511): a node that is written and not deleted keeps its data block and its chain. An edge counts by its own deleted flag, so an edge whose endpoint was deleted keeps its block until the edge itself is deleted.
 
 A crucial property for replication: ~prev-pointer~ is a *local heap address*. It is therefore **never** sent on the replication wire. The shared apply path re-derives it (and ~commit-epoch~) from the slave's own current node, so master and slave each build their own correct local chains. (See Chapter 10.)
 
@@ -3725,6 +3880,29 @@ band, never the whole globe. The candidates are then refined with
 
 ~find-near/5~ takes ~?node scope lat lon radius-metres~; ~find-nearest/5~ takes ~?node scope lat lon k~; ~find-within/3~ and ~find-intersects/3~ take ~?node scope area~. The slot-naming arities put the slot right after the scope: ~find-near/6~ and ~find-nearest/6~ take ~?node scope slot lat lon …~, ~find-within/4~ and ~find-intersects/4~ take ~?node scope slot area~; the old arities remain and resolve the slot as an unnamed Lisp query does (#60). The scope is written as a bare class-name atom (or ~:all~); it already restricts the answer by type, so the ~is-a~ goal these examples once needed is no longer required.
 
+*** Cartesian points in a query (no index)
+Two predicates work on points of a small Cartesian space rather than on
+the globe, and read no index and no store (GH #506). A point is a list
+of reals or a string of decimal numbers separated by commas, such as
+~"73,33"~, so a claim key can carry one.
+
+| Predicate                    | Description                                                                     |
+|------------------------------+---------------------------------------------------------------------------------|
+| ~(point-distance ?a ?b ?d)~  | Unifies ~?d~ with the Euclidean distance: exact when rational, else a double.   |
+| ~(point-within ?a ?b ?r)~    | Succeeds when the distance is at most ~?r~; a point on the boundary is inside. |
+
+#+BEGIN_SRC lisp
+  (select-flat (?d) (point-distance "3,4" "0,0" ?d))          ; => (5)
+  (select-flat (?x) (point-within "80,50" "50,50" 30) (= ?x t)) ; => (T)
+#+END_SRC
+
+~point-within~ compares squares, so with integers or decimal strings it
+is exact. An unbound argument fails; a malformed point or radius, a
+negative radius, points of different dimension, or more than 16
+coordinates signals ~query-precondition-error~. Because they are pure
+tests over bound values, a forward rule may read them: see
+~docs/rules.md~, "Points".
+
 *** Under the hood, and a few caveats
 
 - *Scope resolution is image-wide.* A scope's subclasses come from the class hierarchy (MOP), not from one graph's schema, so a multi-slot subclass defined for another graph in the same image makes an unnamed parent scope signal under ~:error~ in this graph too. Name the slot (#60).
@@ -4033,7 +4211,7 @@ different predicates: ~reachable/2~ is a yes/no Dijkstra check between
 two bound vertices over every edge type; ~reachable/3~ enumerates the
 closure from a bound start over one edge type through a per-query
 table, composes with other goals, and is admitted in guarded text.
-On the unit 5 bench (GH #123, odm) ~shortest-path/4~ answers 100
+On the unit 5 bench (GH #123, ~linux-xen-1~) ~shortest-path/4~ answers 100
 pairs at 961/s where a hand-written Lisp breadth-first search ran at
 224 to 1,064/s.
 
@@ -4083,7 +4261,7 @@ Because the graph model, `with-transaction`, OCC validation, and the Prolog engi
 
 *** Durability: journal + checkpoint image
 
-Having no heap, an in-memory graph's durable record is the same write-ahead transaction journal (the ~.txn~ files) the on-disk engine produces — here *retained* rather than folded into a heap. Each entry's header carries its own id, written once the commit lock is released, and recovery refuses an entry whose header id disagrees with its filename (~transaction-file-id-mismatch~, #422). On top of the journal it keeps a *checkpoint image*: a single file (~graph.img~) written at each clean ~close-graph~ that captures the whole graph — the node tables *and* the derived structures (indexes, spatial grid, views). Opening restores that image in one read, then replays any journal entries committed after it.
+Having no heap, an in-memory graph's durable record is the same write-ahead transaction journal (the ~.txn~ files) the on-disk engine produces — here *retained* rather than folded into a heap. Each entry's header carries its own id, written before the rename that commits it (#537), and recovery refuses an entry whose header id disagrees with its filename (~transaction-file-id-mismatch~, #422). On top of the journal it keeps a *checkpoint image*: a single file (~graph.img~) written at each clean ~close-graph~ that captures the whole graph — the node tables *and* the derived structures (indexes, spatial grid, views). Opening restores that image in one read, then replays any journal entries committed after it.
 
 - *Clean close* → the image is written and the journal cleared; the next open restores the image quickly.
 - *Crash* (no clean close) → the retained journal replays on the next open. An in-memory graph *opened* over a ~.dirty~ marker tolerates it: it always rebuilds from its durable journal + image, so an unclean shutdown is *recovered*, not an error (contrast Chapter 3). *Creating* one there is different: ~make-memory-graph~ refuses a location carrying ~.dirty~ with ~store-not-closed-cleanly-error~, exactly as ~make-graph~ does — creating over a live or crashed store would silently orphan its journal and image (vivace-graph#250). A consequence worth stating: because ~.dirty~ is superseded blindly, a memory graph deliberately provides *no cross-process exclusion* — nothing stops a second process from opening the same directory — so where that matters, exclusion is the application's responsibility (GH #246).
@@ -6373,6 +6551,12 @@ both arities, retracted claims included, with the same ~:as-of~ /
 cost a walk of every endpoint; a service polling the newest stamp among
 240 such claims paid for 9,423 at each call.
 
+A family also declares ~claim-validity~, a composite index on
+~(subject-namespace relation transaction-extent-sexp extent-sexp
+subject-key)~ canonically keyed by whether the claim is current and where
+its validity ends, so a page of claims valid at an instant can skip the
+history that ended before it (vivace-graph#499).
+
 ~claim-touched-at~ (a claim) is the instant its transaction record last
 changed: the retraction when retracted, else the recording; ~NIL~ for a
 claim predating the axis, a ~reaped-claim~, or an extent with no
@@ -7038,9 +7222,12 @@ bitemporal seam the transaction-time design (#148) left open, and the
 one sanctioned change to that audit field after creation. The claim
 stays in the graph and still occupies its identity tuple; ~claim-current-p~
 is ~nil~ for it, and ~claims-touching~ returns it unless called with
-~:current t~. A claim predating the axis closes as ~[unknown, at)~ — the
-start is not fabricated. Retracting twice is a no-op: a daily sweep must
-not walk the end forward.
+~:current t~. So the family's constructor refuses the same fact with
+~unique-constraint-violation~ after the retraction as it did before:
+asserting it again goes through ~reopen-claim~, below
+(vivace-graph#481). A claim predating the axis closes as
+~[unknown, at)~ — the start is not fabricated. Retracting twice is a
+no-op: a daily sweep must not walk the end forward.
 
 ~reopen-claim~ is its inverse (vivace-graph#396): the same fact asserted
 again later gets a fresh open period ~[at, open)~, the closed one
@@ -7081,9 +7268,32 @@ the approximation; build that step only if a backend ever needs it.
 
 *** Rules, forward evaluation and productions (~graph-db/rules~)
 
-The optional ~graph-db/rules~ system reads claims as Prolog facts and lets a store hold *rules*: versioned producers whose body is a guarded Prolog query over claims and whose head is one claim pattern. ~run-rules~ derives every rule to its fixpoint, strata in dependency order, and reconciles each rule's previous derivation: a claim derived again is kept, one no longer derived is *retracted* (never deleted) and re-opened when derived again, and a ~derived-from~ record names each derived claim's premises. ~retire-rule~ withdraws a stored rule's or production's conclusions: the record leaves scope and its claims and provenance are retracted, never deleted, in one transaction (#477). The full reference is ~docs/rules.md~.
+The optional ~graph-db/rules~ system reads claims as Prolog facts and lets a store hold *rules*: versioned producers whose body is a guarded Prolog query over claims and whose head is one claim pattern. ~run-rules~ derives every rule to its fixpoint, strata in dependency order, and reconciles each rule's previous derivation: a claim derived again is kept, one no longer derived is *retracted* (never deleted) and re-opened when derived again, and a ~derived-from~ record names each derived claim's premises. ~retire-rule~ withdraws a stored rule's or production's conclusions: the record leaves scope and its claims and provenance are retracted, never deleted, in one transaction (#477). A rule's head and body are stored as guarded Prolog text, and may be written either as that text or as Lisp forms, which ~rule-text~ prints to it (#531). The full reference is ~docs/rules.md~.
 
-Since #456 a store can also opt in to *forward evaluation*: after ~(graph-db.rules:enable-forward-rules graph)~, every commit's claim writes become a weighted delta and the rules that read what changed run from it, in the committing thread, after the commit returns (the ~*after-commit-hooks*~ seam of Chapter 5) -- or, with ~:drain :caller~, on a thread the application chooses and wakes through ~:on-queue~ (#467). A positive delta derives through the fixpoint machinery seeded with the new claims; a retraction or deletion finds the derivations it supported through provenance and re-derives them with their heads bound; a recursive stratum that lost a premise re-runs in full. Concurrent commits queue their deltas on one per-graph queue that the running step drains, so a commit never waits on another's derivation. ~now/1~ and ~instant-offset/3~ let a body state a threshold against the evaluation instant, and an enabled store schedules its own re-evaluation at the flip instant. *Productions* (~def-production~, or a stored ~production~ record) add an action to a body: a match derives a durable ~firing~ claim keyed by the premises' identities and the action runs from a salience-ordered agenda with ~:added~ and ~:lost~ events. ~forward-rules-status~ reports the queue, the timers, any failure and the last step's elapsed time; a step reads in proportion to what it touches, never the touched rule's whole derivation (#457); ~run-rules~ remains the repair and must report nothing to do after any step.
+A derived claim's validity extent is decided by the rule's extent policy. Under ~:premises~ (the default) it is the intersection of the premises' extents, and an empty intersection means the premises never held at once: no claim is derived and the rule run counts the solution under ~disjoint-premises~. Under ~:none~ the derived claims carry no extent, for a non-temporal family. Since #509 a third policy, ~:stated~, takes the extent from the rule itself: the ~rule~ record gains the slots ~VALID-FROM~ and ~VALID-TO~, each naming a body variable as text, and each solution's interval runs from the first variable's value to the second's, with premises and thresholds contributing nothing to the extent. This is for a rule over a relation's earlier value, whose premises never hold at once, so intersecting them would derive nothing even though the rule is true of the history. The rule that gives each change a 24-hour period, though the two values' validity intervals are disjoint:
+
+#+BEGIN_SRC lisp
+  (def-rule "changed" :version "1" :family f
+    :extent-policy :stated :valid-from "?start" :valid-to "?until"
+    :head "(claim ?c f \"ns\" ?k \"changed\" nil nil)"
+    :body "(claim ?new f \"ns\" ?k \"rel\" ?ons ?d2)
+           (claim-current ?new) (claim-valid-from ?new ?start)
+           (claim ?old f \"ns\" ?k \"rel\" ?ons1 ?d1) (/= ?d1 ?d2)
+           (claim-valid-to ?old ?end) (instant< ?end ?start)
+           (instant-offset ?start \"PT24H\" ?until)")
+#+END_SRC
+
+~VALID-FROM~ is required under ~:stated~ and must be bound to an instant in every solution; ~VALID-TO~ may be absent or ~NIL~, which is an unknown end. The pairing is checked at commit: ~:stated~ without ~VALID-FROM~, the two slots naming the same body variable, or either slot under another policy, is refused. A non-instant ~VALID-FROM~, or a ~VALID-TO~ before it, is a ~rule-run-refusal~ naming the rule. Two stated periods of one base tuple that overlap merge into a run as any merging rule's solutions do; in a recursive stratum they are still refused.
+
+A rule whose head family is temporal, whose extent policy is ~:premises~ or ~:stated~, and which is not in a recursive stratum is a *merging rule*: the solutions of one *base tuple* (the identity less the extent start) are merged into *runs*, sorted by start and joined where they overlap or abut -- two periods abut when at most one nanosecond lies between them -- with an unknown end absorbing every later solution. A run is the union, so it does not depend on the order the solutions arrived, where two overlapping derivations were formerly refused at commit. Ruling T4-R3 (the first solution's extent is the one kept) still applies to a non-temporal family, to ~:extent-policy :none~, and in a recursive stratum; for a merging rule the run replaces it.
+
+Since #509 a derived claim of a temporal family separates *believed* from *holds now*: a run whose period has ended stays current with a closed end, and ~claim-current/1~ on it means the rule still concludes that period, while ~claim-valid-now/1~ is true only inside its validity. A *sequenced* rule -- temporal head, ~:premises~ policy, not recursive, and a body of claim goals, tests, thresholds and ~not~ over tests or single-claim blockers -- is compiled as such (~compiled-rule-sequenced-p~ says which; ~compiled-rule-unsequenced-reason~ gives the first reason a rule is not), and its body then has three readings: as written, over all time (a loss threshold only bounds the end), and as of an instant. The forward step and the tuple reconcile read over all time; a plain ~run-rule~ or ~run-rules~ reads the present and reconciles only the base tuples whose "holds now" changed, while ~:history t~ on either, or on ~enable-forward-rules~, evaluates over all time and reconciles everything -- for a new rule on a store with a past, a new version, or a repair. A plain pass does not notice a change confined to the past, nor a present run's end moved into the future, until that end passes.
+
+A top-level ~(not C)~, ~(not (and C T ...))~ or ~(not (if C T))~, with C one ~claim/7~ or ~claim-absent/7~ goal naming its claim variable and each T a test or a nested ~and~ or ~if~ of tests, is a *blocker* and keeps an otherwise sequenced rule sequenced (#509). Other claim-reading negations leave it unsequenced with the reason "<goal> is a not over more than one claim goal and its tests"; ~compiled-rule-blockers~ holds one entry per blocker. The tuple reconcile cuts every matching blocker's validity out of the premises' intersection and threshold bounds, using ~extent-difference~, and merges the remaining pieces into runs. A retracted ~claim/7~ blocker still blocks unless the body tests ~claim-current~ inside the ~not~ (#479), written ~(not (and C (claim-current ?c)))~: outside a sequenced rule ~if~ in that place tests only C's first solution (#515); ~claim-absent/7~ already excludes retracted claims. In forward mode, ~%blocker-variants~ and ~%blocker-delta~ select the base tuples a written, retracted or edited blocker can block and reconcile each, so a blocker for a past period splits a closed run at once. A touched ~not~ in an unsequenced rule still sends every rule of its stratum through the full path.
+
+In a sequenced rule a loss threshold no longer retracts: the claim stays current, its end is the flip instant, and its timer is not scheduled, while a gain timer still derives at its instant. Timers fire strictly after their instant, and ~claim-valid-now/1~ is recorded as a gain on the start and a loss on the end, so a production over a derived relation hears ~:added~ when a run starts and ~:lost~ when it ends with no write. A ~:stated~ rule is evaluated as written in every pass and its plain pass spares its ended runs; a ~now~ comparison left in such a body stays a test, so state the period instead. ~docs/rules.md~ ("Validity of a derived claim") has the details, including the open-only filter trap.
+
+Since #456 a store can also opt in to *forward evaluation*: after ~(graph-db.rules:enable-forward-rules graph)~, every commit's claim writes become a weighted delta and the rules that read what changed run from it, in the committing thread, after the commit returns (the ~*after-commit-hooks*~ seam of Chapter 5) -- or, with ~:drain :caller~, on a thread the application chooses and wakes through ~:on-queue~ (#467). A positive delta derives through the fixpoint machinery seeded with the new claims; a retraction or deletion finds the derivations it supported through provenance and re-derives them with their heads bound; a recursive stratum that lost a premise re-runs in full. For a merging rule a step does not reconcile the delta's own solutions: it collects the base tuples they name, and the tuples whose lost claims cite a changed premise, and re-derives each with its head bound -- the *tuple reconcile* -- keeping, constructing or retracting every claim the producer holds for it, at a cost that grows with the tuple's derivations rather than the store. A run's identity carries its start, so one extended forwards keeps its claim while one extended backwards, or two runs merged, retract one claim and construct or extend another; a kept claim whose extent the reconcile changes is noted as a change, so a rule in a later stratum that reads it follows in the same step. Concurrent commits queue their deltas on one per-graph queue that the running step drains, so a commit never waits on another's derivation. ~now/1~ and ~instant-offset/3~ let a body state a threshold against the evaluation instant, and an enabled store schedules its own re-evaluation at the flip instant. *Productions* (~def-production~, or a stored ~production~ record) add an action to a body: a match derives a durable ~firing~ claim keyed by the premises' identities and the action runs from a salience-ordered agenda with ~:added~ and ~:lost~ events. ~forward-rules-status~ reports the queue, the timers, any failure and the last step's elapsed time; a step reads in proportion to what it touches, never the touched rule's whole derivation (#457); ~run-rules~ remains the repair and must report nothing to do after any step.
 
 ** Chapter 19: Measuring Performance
 
@@ -7189,7 +7399,7 @@ This chapter provides a categorized reference for the most important exported sy
   Creates a new, empty graph database at the specified ~location~. The ~name~ must be a keyword and should match the graph name used in your schema definitions. A ~location~ already carrying a ~.dirty~ marker is refused upfront with ~store-not-closed-cleanly-error~, before anything is created (GH #246). ~:index-backend~ (~:skip-list~, the default, or ~:bplus-tree~) selects the ordered-index engine for this graph's views/unique/spatial indexes; it defaults to the global ~*index-backend*~. Returns a `graph` object. See Chapter 3, "Ordered indexes and pluggable backends."
 
 - ~open-graph (name location &key index-backend initial-accepting-state ... )~ ::
-  Opens an existing graph database from ~location~. Fails with ~store-not-closed-cleanly-error~ if the database was not closed cleanly (i.e., if the ~.dirty~ file exists); delete the marker and reopen — ~open-graph~ then runs recovery itself (GH #246), which fails with ~transaction-file-id-mismatch~ on a ~tx/*.txn~ file whose header id disagrees with its filename (#422). ~:index-backend~ governs only *new* indexes created after open; each existing index reopens on the backend it was written with (its persisted tag). ~:initial-accepting-state~ (default ~t~, GH #170) is the state the graph is left in once this call returns — used by ~shadow-store~'s reopen to come back ~:read-only~. The transaction manager itself always starts at ~:opening~ (review round 3), before the graph is registered anywhere, for the duration of ~open-graph~'s own internal rebuild/recovery steps; it flips to ~:initial-accepting-state~ only at the very end, once the graph is fully open. Returns a `graph` object.
+  Opens an existing graph database from ~location~. Fails with ~store-not-closed-cleanly-error~ if the database was not closed cleanly (i.e., if the ~.dirty~ file exists); delete the marker and reopen — ~open-graph~ then runs recovery itself (GH #246), which fails with ~transaction-file-id-mismatch~ on a ~tx/*.txn~ file whose header id disagrees with its filename (#422). ~:index-backend~ governs only *new* indexes created after open; each existing index reopens on the backend it was written with (its persisted tag). ~:initial-accepting-state~ (default ~t~, GH #170) is the state the graph is left in once this call returns — used by ~shadow-store~'s reopen to come back ~:read-only~. The transaction manager itself always starts at ~:opening~ (review round 3), before the graph is registered anywhere, for the duration of ~open-graph~'s own internal rebuild/recovery steps; it flips to ~:initial-accepting-state~ only at the very end, once the graph is fully open. Returns a `graph` object. ~:gc-heap-p~ says when the on-disk heap is collected, a walk of every node: ~:recovery~ (the default) only on an open that recovers transactions, ~t~ on every open, ~nil~ never (GH #510); it runs after the log is replayed (GH #524).
 
 - ~make-memory-graph (name location &key lazy peer-role origin-id peer-host ... )~ ::
   Like ~make-graph~, but constructs an *in-memory* graph (Chapter 15): the graph lives as live Lisp objects in RAM, with the same schema/transaction/query API. ~location~ still holds the durable journal, checkpoint image, schema and peer state. Pass ~:lazy t~ for fault-on-access materialization (near-instant open); accepts the same peer arguments as ~make-graph~ for an in-memory peer device, and ~:system-clock~ (default ~*system-clock*~) to join the image-level epoch clock (GH #176).

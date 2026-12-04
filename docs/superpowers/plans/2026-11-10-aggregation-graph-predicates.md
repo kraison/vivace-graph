@@ -5,7 +5,7 @@
 **Goal:** `aggregate-all/3` (count, sum, min, max, bag, set, witness
 forms) admissible in guarded text in its static form; a tabled
 `reachable/3` over one edge type and a level-BFS `k-hop/4`; the
-existing `shortest-path/4` measured, not rebuilt; before/after on odm.
+existing `shortest-path/4` measured, not rebuilt; before/after on `linux-xen-1`.
 
 **Architecture:** A compiler macro expands a static `aggregate-all`
 inline with an internal `%aggregate-step` goal threaded through the
@@ -103,10 +103,10 @@ Run: `tests/perf/run-bench.sh bench-graph-predicates`
 Expected: the four existing rows plus `reachable-closure-handwritten`
 and `aggregate-count-findall`; no `*-predicate` rows.
 
-- [ ] **Step 3: Third run on odm at normal scale, post the before**
+- [ ] **Step 3: Third run on `linux-xen-1` at normal scale, post the before**
 
 Three runs, tag `before-u5`, `:only 'bench-graph-predicates`; the
-third report to `tests/perf/results/prolog-before-u5-odm-<sha>.report`
+third report to `tests/perf/results/prolog-before-u5-linux-xen-1-<sha>.report`
 (sha: the engine commit, 4d2fd2c); the six rows on #123 beside the
 unit 1b rows; a `docs/perf-baselines.md` entry.
 
@@ -350,11 +350,11 @@ git commit -m "prolog: reachable/3 tabled and k-hop/4 (#123)"
   `lisp`)
 - Modify: `CHANGELOG.md` (`## [Unreleased]`, Added)
 - Modify: `docs/perf-baselines.md`
-- Add: `tests/perf/results/prolog-after-u5-odm-<sha>.report`
+- Add: `tests/perf/results/prolog-after-u5-linux-xen-1-<sha>.report`
 
 - [ ] **Step 1: Write the docs**
 
-- [ ] **Step 2: Third run on odm, record, post**
+- [ ] **Step 2: Third run on `linux-xen-1`, record, post**
 
 Three runs at `:scale :normal`, `:only 'bench-graph-predicates`, after
 `(ql:quickload "graph-db/algorithms")` in the same image, tag
@@ -363,7 +363,7 @@ all ten rows; the baselines entry.
 
 - [ ] **Step 3: The spine row**
 
-In the application's own image on odm (ma-dev; the remote-lisp skill,
+In the application's own image on `linux-xen-1` (a downstream application's dev instance; the remote-lisp skill,
 read-only evaluation): a `select` with `(reachable ?s ?x TYPE)` from
 the spine's root over its containment edge type, three runs, the third
 on #123 as edge type, node count, row count and seconds, nothing

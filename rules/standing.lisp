@@ -31,6 +31,8 @@
     ("regex-match/2" . :test) ("fail/0" . :test)
     ("instant</2" . :test) ("instant<=/2" . :test) ("instant>/2" . :test)
     ("instant>=/2" . :test) ("instant=/2" . :test) ("instant-offset/3" . :test)
+    ;; Cartesian tests over points a premise bound (#506)
+    ("point-distance/3" . :test) ("point-within/3" . :test)
     ;; negation as failure: over a premise form or a test
     ("not/1" . :not)
     ;; a row per true branch, unless once or not collapses them
@@ -55,10 +57,11 @@
     ("repeat/0" . :effect) ("lisp/2" . :effect) ("lispp/1" . :effect)
     ("param/2" . :effect)
     ;; the clock
-    ("now/1" . :clock)
+    ("now/1" . :clock) ("claim-valid-now/1" . :clock)
     ;; the engine's own, withheld from text
     ("rule-delta/2" . :withheld) ("claim-after/9" . :withheld)
     ("claim-touched-after/4" . :withheld)
+    ("claim-current-valid/10" . :withheld)   ; GH #499
     ("instantiation-key/3" . :withheld) ("instantiation-key/4" . :withheld)
     ("instantiation-key/5" . :withheld) ("instantiation-key/6" . :withheld)
     ("instantiation-key/7" . :withheld) ("instantiation-key/8" . :withheld)
@@ -100,11 +103,19 @@ across solutions; :EFFECT; :CLOCK; :WITHHELD; :STORE-READ.")
        (format nil "~(~A~)/~D" (symbol-name (first goal))
                (1- (length goal)))))
 
+(defun %and-goal-p (goal)
+  "(and G ...): the text's conjunction, at any arity (#515)."
+  (and (consp goal) (symbolp (first goal))
+       (string= (symbol-name (first goal)) "AND")))
+
 (defun %functor-class (goal)
+  "GOAL's class.  AND has no functor to list: it is :CONTROL at any
+arity."
   (let ((key (%functor-key goal)))
-    (or (and key (cdr (assoc key *standing-query-functor-classes*
-                             :test #'string=)))
-        :store-read)))
+    (cond ((%and-goal-p goal) :control)
+          ((and key (cdr (assoc key *standing-query-functor-classes*
+                                :test #'string=))))
+          (t :store-read))))
 
 (defun %goal-label (goal)
   "GOAL as the author wrote it: symbols bare and lowercased, strings

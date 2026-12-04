@@ -16,7 +16,10 @@ sbcl --dynamic-space-size 16384
 ```
 
 `run-perf` writes a report file (path printed at the end) stamped with
-tag, impl, scale, **suite generation** and **host**.
+tag, impl, scale, **suite generation** and the **host's alias**. The
+alias is set with `VG_PERF_HOST`, or the first line of
+`~/.config/vivace-graph/perf-host`; a machine with neither stamps
+`unnamed-host`.
 
 On a fresh host, make sure ASDF resolves `graph-db` to the intended
 checkout (Quicklisp `local-projects` symlink, or push the repo dir onto
@@ -46,6 +49,8 @@ per-generation files:
 ```
 tests/perf/results/baseline-<host>-g<generation>.report
 ```
+
+`<host>` here is the host's alias, not its host name (see above).
 
 `check-perf` refuses to compare reports whose generation, host, or
 scale differ — that is a setup mistake, not a perf result.
@@ -121,7 +126,7 @@ GH #255.)
 - **`scan-in-tx` against `scan-committed`** (`bench-tx-scan`, GH #408).
   The same 200 adjacency scans, first inside the transaction that wrote
   1,000 edges, then after it commits. The gap is the own-write overlay:
-  O(pending writes) per scan in this unit. First measurement, odm, SBCL
+  O(pending writes) per scan in this unit. First measurement, `linux-xen-1`, SBCL
   2.6.6, generation 5, 2026-10-29: 1,695 ops/s in the transaction
   against 5,263 committed (3.1×). If that ratio grows with the write set
   in a real workload, the fix is maintained per-transaction buckets
@@ -129,8 +134,8 @@ GH #255.)
   scan.
 
 - **The Prolog Engine 5.0 "before"** (`run-prolog-bench`, GH #45).
-  `results/prolog-before-odm-55240fd.report` is the third of three
-  normal-scale runs on odm, SBCL 2.6.6, generation 5, 2026-11-09, taken
+  `results/prolog-before-linux-xen-1-55240fd.report` is the third of three
+  normal-scale runs on `linux-xen-1`, SBCL 2.6.6, generation 5, 2026-11-09, taken
   before any unit's code changed: 500 clause asserts at 16/s and 5,000
   bound-first-argument lookups at 50,000/s (#121); 500 repeated guarded
   shapes at 1,208/s (#376); a change-feed cursor over 20,000 claims in
@@ -139,7 +144,7 @@ GH #255.)
   stack in 0.09 s with no solution (#122). Each unit reruns the same
   bench when it lands and posts both rows on its issue.
 - **Unit 2, clause indexing, after** (#121):
-  `results/prolog-after-u2-odm-6e416f7.report`, same host, SBCL and
+  `results/prolog-after-u2-linux-xen-1-6e416f7.report`, same host, SBCL and
   generation, 2026-11-09, third of three runs. 500 asserts at 430/s
   (was 16/s; runs 1 and 2: 488/s, 289/s), 5,000 bound lookups at
   263,144/s (was 49,998/s); the new `clause-assert-10k` case asserts
@@ -157,7 +162,7 @@ GH #255.)
   0.065 s against 0.09 s before, a smaller frame per level, not a
   change of outcome. The other rows are unchanged within noise.
 - **Unit 3, tracer and explain, after** (#124):
-  `results/prolog-after-u3-odm-d1b81b7.report`, same host, SBCL and
+  `results/prolog-after-u3-linux-xen-1-d1b81b7.report`, same host, SBCL and
   generation, 2026-11-09, third of three runs. The untraced call path
   is unchanged within noise against the unit 2 report: `k-hop-3-select`
   2,273/s (was 2,041/s; runs 1 and 2: 2,041, 2,128), bound lookups
@@ -167,7 +172,7 @@ GH #255.)
   1,408), so tracing roughly halves this query's throughput when it is
   on and costs nothing when it is off.
 - **Unit 4, tabling, the chain case's before** (#122):
-  `results/prolog-before-u4-chain-odm-1798080.report`, same host, SBCL
+  `results/prolog-before-u4-chain-linux-xen-1-1798080.report`, same host, SBCL
   and generation, 2026-11-10, third of three runs, taken before any
   tabling code. The new `bench-tabled-chain` case runs the ring's
   recursive `pbp-path/2` down a 200-node chain, which has no cycle, so
@@ -177,7 +182,7 @@ GH #255.)
   ring row stays the termination check, this one is the per-call cost
   of a table against a plain recursion.
 - **Unit 4, tabling, after** (#122):
-  `results/prolog-after-u4-odm-d5eaa6e.report`, same host, SBCL and
+  `results/prolog-after-u4-linux-xen-1-d5eaa6e.report`, same host, SBCL and
   generation, 2026-11-10, third of three runs, `pbp-path/2` tabled by
   the bench. `recursive-ring-closure` completes: 200 solutions in
   0.444 s (runs 1 and 2: 0.487, 0.545) where the before exhausted the
@@ -189,7 +194,7 @@ GH #255.)
   (#122: a bare bench image cannot open the application's store
   without its schema classes).
 - **Unit 5, aggregation and graph predicates, the before** (#123):
-  `results/prolog-before-u5-odm-4d2fd2c.report`, same host, SBCL and
+  `results/prolog-before-u5-linux-xen-1-4d2fd2c.report`, same host, SBCL and
   generation, 2026-11-10, third of three runs, engine at the unit 4
   merge. `bench-graph-predicates` gains two hand-written rows:
   `reachable-closure-handwritten`, a left-recursive tabled `pbp-lpath/2`
@@ -204,7 +209,7 @@ GH #255.)
   `aggregate-count-predicate` and `shortest-path-predicate` when the
   predicates exist in the image.
 - **Unit 5, aggregation and graph predicates, after** (#123):
-  `results/prolog-after-u5-odm-faacd94.report`, same host, SBCL and
+  `results/prolog-after-u5-linux-xen-1-faacd94.report`, same host, SBCL and
   generation, 2026-11-10, third of three runs, `graph-db/algorithms`
   loaded. `k-hop-3-predicate` 33,333/s (runs 1 and 2: 20,000, 25,000)
   against `k-hop-3-select` 1,064/s: distinct nodes at distance 3
@@ -218,7 +223,7 @@ GH #255.)
   neighbourhood either way. The spine row stays deferred (#123: the
   predicate reaches the application's image with the release).
 - **Unit 6, the compiled query cache, the before** (#376):
-  `results/perf-before-u6-odm-0729954.report`, same host, SBCL and
+  `results/perf-before-u6-linux-xen-1-0729954.report`, same host, SBCL and
   generation, 2026-11-10, third of three runs, engine at the unit 5
   merge, the three cases in one image through the new `run-perf-only`.
   `guarded-shape-repeat` 2,008/s (runs 1 and 2: 1,520, 1,634);
@@ -228,7 +233,7 @@ GH #255.)
   the 20 runs, 0.60 s per run (12.2, 12.6). Each run of a rule
   interprets its body's `select` afresh today.
 - **Unit 6, the compiled query cache, after** (#376):
-  `results/perf-after-u6-odm-20f933b.report`, same host, SBCL and
+  `results/perf-after-u6-linux-xen-1-20f933b.report`, same host, SBCL and
   generation, 2026-11-10, third of three runs. Where the cache applies
   it is 1.5×: the new `guarded-goals-repeat` pair (goals guarded once,
   500 runs) 11,904/s compiled (runs 1 and 2: 12,499, 13,513) against
@@ -241,21 +246,21 @@ GH #255.)
   840; `rules-rerun` 11.4 s for 20 runs (11.4, 11.3) against 12.1,
   the rest of a run being its sweep and writes.
 - **Unit 7, the touched-at index, the before** (#392):
-  `results/perf-before-u7-odm-bc44486.report`, same host, SBCL and
+  `results/perf-before-u7-linux-xen-1-bc44486.report`, same host, SBCL and
   generation, 2026-11-11, third of three runs, engine at the unit 6
   merge, `bench-change-feed-cursor` alone through `run-perf-only`:
   the claim-first feed text over 20,000 claims with the cursor past
   95 % of them, 5.98 s (runs 1 and 2: 7.02, 6.16) for its 1,000 rows.
   The goal enumerates the namespace key by key and filters by instant.
 - **#373, the near endpoint checked once per adjacency read, the
-  before**: `results/perf-before-373-odm-7f8149b.report`, same host,
+  before**: `results/perf-before-373-linux-xen-1-7f8149b.report`, same host,
   SBCL and generation, 2026-11-17, third of three runs,
   `bench-claim-linking` alone through `run-perf-only`:
   `two-hop-node-claims` 5128/s (4545, 5128), `two-hop-claim-endpoint`
   7142/s (4545, 7142), `two-hop-claims-touching` 3571/s (3390, 3448),
   `two-hop-related` 905/s (803, 930), `claim-sweep-backfill` 24.2 s
   (24.5, 23.4). Every emitted edge paid two endpoint lookups.
-- **#373, after**: `results/perf-after-373-odm-f4b0c1b.report`, same
+- **#373, after**: `results/perf-after-373-linux-xen-1-f4b0c1b.report`, same
   host, 2026-11-17, third of three runs: `two-hop-node-claims` 5000/s
   (5128, 4878), `two-hop-claim-endpoint` 6666/s (6451, 6896),
   `two-hop-claims-touching` 2500/s (3571, 3390), `two-hop-related`
@@ -267,9 +272,226 @@ GH #255.)
   `tests/graph-tests.lisp`, not as a speed-up; what remains of the
   edge path's cost on this bench is not the endpoint validation.
 - **Unit 7, the touched-at index, after** (#392):
-  `results/perf-after-u7-odm-b7de121.report`, same host, SBCL and
+  `results/perf-after-u7-linux-xen-1-b7de121.report`, same host, SBCL and
   generation, 2026-11-12, third of three runs, the same bench and
   text: 0.047 s (runs 1 and 2: 0.058, 0.046) for the same 1,000 rows,
   about 125× the before. The pair fuses into `claim-touched-after/4`,
   which reads the touched-at index from the cursor; the `claim/7` goal
   filters each row by its bound-claim route.
+- **#505, a goal's continuation written once**:
+  `bench-rule-first-compile` (`tests/perf/run-bench.sh`), `linux-xen-1`, SBCL
+  2.6.6, 2026-12-01, third of three runs each side: the drain that
+  first compiles a forward rule took 0.5 s and 36 MB for 2 goals, 2.4 s
+  and 259 MB for 4 and 10.8 s and 1,575 MB for 6 before (cd33177), and
+  0.47 s and 18 MB, 0.31 s and 34 MB and 0.40 s and 41 MB after
+  (6a8a17a); 8 goals, which exhausted a 4 GB heap, take 0.41 s and
+  49 MB. The call path at run time is unchanged within noise:
+  `results/prolog-before-505-linux-xen-1-cd33177.report` against
+  `results/prolog-after-505-linux-xen-1-6a8a17a.report`, normal scale, each
+  from a fresh worktree: `k-hop-3-select` 1,587/s before (runs 1 and
+  2: 1,099, 1,639) and 1,316/s after (1,389, 1,667),
+  `guarded-goals-repeat-compiled` 5,154/s (4,425, 4,902) and 5,000/s
+  (5,000, 5,747), `traced-k-hop-3-select` 1,163/s (1,124, 1,235) and
+  1,042/s (893, 1,163).
+- **#507, the goals after an if with an else arm compiled once**:
+  `bench-if-else-tail` (`tests/perf/run-bench.sh`), `linux-xen-1`, SBCL 2.6.6,
+  normal scale, 2026-12-01, third of three runs each side, the after
+  from a fresh worktree. The native compile of a select with N such
+  goals in a row: 4 arms 0.54 s and 60 MB, 6 arms 2.6 s and 379 MB,
+  8 arms 22.4 s and 2,735 MB before (49de6cf); 0.09 s and 8 MB, 0.11 s
+  and 10 MB, 0.10 s and 14 MB after (ea1aa8c). `if-else-tail-run`, the
+  compiled 6-arm select run 200,000 times: 50,376/s before (runs 1 and
+  2: 50,605, 48,970), 118,200/s after (180,826, 134,405); the function
+  it runs is a 64th the size. The rest of the Prolog bench is unchanged
+  within noise with #507 and #508 both in:
+  `results/prolog-after-505-linux-xen-1-6a8a17a.report` against
+  `results/prolog-after-507-linux-xen-1-ea1aa8c.report`, `k-hop-3-select`
+  1,316/s (1,389, 1,667) and 1,471/s (1,724, 1,724),
+  `guarded-goals-repeat-compiled` 5,000/s (5,000, 5,747) and 6,173/s
+  (4,808, 5,102).
+- **#509, the tuple reconcile**:
+  `bench-union-forward-step` (`tests/perf/run-bench.sh`), `linux-xen-1`, SBCL
+  2.6.6, 2026-12-01, third of three runs. A forward step for a rule
+  whose head drops the object, so one base tuple owns N derivations,
+  into a temporal family that merges them into a run or a non-temporal
+  one that does not: `union-step-flat-1` 5.0 ms,
+  `union-step-merging-1` 5.001 ms, `union-step-flat-10` 6.001 ms,
+  `union-step-merging-10` 6.0 ms, `union-step-flat-100` 10.0 ms and
+  `union-step-merging-100` 16.001 ms (runs 1 and 2, flat and merging
+  at N = 1, 10 and 100: 5.0/7.0/10.0 against 5.0/6.001/16.0, and
+  5.0/7.0/10.0 against 6.0/6.0/14.001). The clock reads whole
+  milliseconds. Both steps grow with the tuple's derivations;
+  re-deriving the whole tuple adds about 6 ms at N = 100 and nothing
+  measurable at 1 and 10.
+- **#509, unit 3, against closed history, the before**:
+  `bench-sequenced-full-pass` and `bench-sequenced-forward-step`
+  (`tests/perf/run-bench.sh`), `linux-xen-1`, SBCL 2.6.6, 2026-12-01, at
+  564a72b with unit 3's passes not in yet: a full pass evaluates the
+  body as written, so it reads and derives every ended deployment.
+  The store holds 100 apps with one open deployment each from
+  2020-01-01, plus N other apps whose one deployment ended in 2021.
+  One `run-rule` from scratch and the same call again, each the
+  median of five fresh stores: `seq-full-0` 380 ms and `seq-again-0`
+  35 ms, `seq-full-1000` 6,413 ms and `seq-again-1000` 241 ms,
+  `seq-full-10000` 160,571 ms and `seq-again-10000` 1,517 ms. With
+  forward mode on, one commit closing an open deployment at
+  2021-06-30 and its step, the median of five on one store:
+  `seq-step-0` 6.0 ms, `seq-step-1000` 9.0 ms and `seq-step-10000`
+  7.0 ms. The host ran other suites at the same time. A pass grows
+  with the history; a step does not.
+- **#509, unit 3, against closed history, the after**: the same two
+  benches, same host and SBCL, 2026-12-01, at 0126ab1 with the unit
+  in: a plain pass reads the present, so it derives the 100 open
+  apps' claims and no ended one. `seq-full-0` 423 ms and
+  `seq-again-0` 35 ms, `seq-full-1000` 448 ms and `seq-again-1000`
+  30 ms, `seq-full-10000` 280 ms and `seq-again-10000` 16 ms;
+  `seq-step-0` 6.0 ms, `seq-step-1000` 8.0 ms and `seq-step-10000`
+  6.0 ms. A plain pass no longer grows with the history (161 s to
+  0.28 s at N = 10,000); a step is unchanged.
+- **#509, unit 4, a rule with `not` over a claim, the before**:
+  `bench-blocked-full-pass` and `bench-blocked-forward-step`
+  (`tests/perf/run-bench.sh`), `linux-xen-1`, SBCL 2.6.6, 2026-12-02, at
+  3f1d95d with unit 4's code not in yet: the rule is unit 3's with
+  `(not (claim ?m pu-claim "app" ?a "paused" nil nil))` added, which
+  keeps it out of the sequenced set, so a full pass evaluates the
+  body as written and a change under the `not` runs the rule in
+  full. The store is unit 3's: 100 apps with one open deployment
+  each, plus N other apps whose one deployment ended in 2021. One
+  `run-rule` from scratch and the same call again, each the median
+  of five fresh stores: `not-full-0` 338 ms and `not-again-0` 24 ms,
+  `not-full-1000` 5,945 ms and `not-again-1000` 259 ms,
+  `not-full-10000` 154,194 ms and `not-again-10000` 2,193 ms. With
+  forward mode on, one commit that writes a `paused` claim for one
+  open app over March 2020 and its step, the median of five on one
+  store: `not-step-0` 18.0 ms, `not-step-1000` 292 ms and
+  `not-step-10000` 2,668 ms. The host ran a test suite at the same
+  time. Both the pass and the step grow with the history.
+- **#509, unit 4, a rule with `not` over a claim, the after**: the
+  same two benches, same host and SBCL, 2026-12-02, at 3f2900a with
+  the unit in: the rule is sequenced, so a plain pass reads the
+  present and the `paused` claim selects the one tuple it can block.
+  `not-full-0` 385 ms and `not-again-0` 45 ms, `not-full-1000`
+  422 ms and `not-again-1000` 30 ms, `not-full-10000` 287 ms and
+  `not-again-10000` 19 ms; `not-step-0` 7.0 ms, `not-step-1000`
+  9.0 ms and `not-step-10000` 7.0 ms. The host ran another
+  measurement at the same time. Neither the pass nor the step grows
+  with the history any more: 154 s to 0.29 s for the pass and 2.7 s
+  to 7 ms for the step at N = 10,000.
+- **The 5.2.0 gate's check, 2026-12-03** (#533):
+  `results/gate-5.2-linux-xen-1-dc9f970.report`, `linux-xen-1`, SBCL
+  2.6.6, normal scale, against `baseline-linux-xen-1-g5.report`.
+  `check-perf` failed 12 rows: `commit-per-op-Ntxn` 1,516/s against
+  1,965, `commit-multigraph-n1` 665 us against 480 and `-n2` 770
+  against 531, `clock-commit-local` 672 us against 544 and `-clocked`
+  680 against 509, `watermark-raw-write-warm` 13,726/s against 16,597,
+  `memory-open-rebuild` 1.73 s against 1.00, `memory-checkpoint`
+  0.24 s against 0.18, `memory-open-image-restore` 0.51 s against
+  0.40, `compact-trust-tags` 1.31 s against 1.10, `vector-knn-k10`
+  140/s against 168 and `-20k` 33/s against 43. The machine was not
+  quiet: a test suite ran on it and wrote to the same disk. **None of
+  the 12 is 5.2's**: 5.1.0 (d466ba3) and the branch, run alternately
+  twice each on the same machine in the same hour, agree on every one
+  (`results/gate-5.2-ab-5.1.0-linux-xen-1-d466ba3.report` against
+  `results/gate-5.2-ab-5.2-linux-xen-1-dc9f970.report`; the 5.1.0 runs
+  1 and 2, then the branch's three): `commit-per-op-Ntxn` 1,431 and
+  1,078 against 1,457, 1,336 and 1,516; `commit-multigraph-n1` 738
+  and 803 against 676, 831 and 665; `memory-open-rebuild` 1.49 and
+  1.15 against 1.45, 1.33 and 1.73; `vector-knn-k10` 138 and 143
+  against 149, 133 and 140. `clause-assert` and `clock-commit-local`,
+  which differed in the whole runs, agree when run alone three times
+  an image, twice a side (494 to 609/s against 529 to 611; 676 to
+  716 us against 675 to 865). `reopen` is faster on the branch: 3.8
+  to 4.1 s against 5.8 and 6.0. The distance to the baseline is
+  placed by the next entry. The baseline also lacks 38 labels added
+  since. The 5.1.0 tree needed the fix below to run at all.
+- **The same check on a quiet machine, 2026-12-04** (#533, #537):
+  `results/gate-5.2-quiet-linux-xen-1-5ca563f.report`, load 0.85 at
+  the start. `check-perf` failed 16 rows, so the day before's failure
+  was not load. The same benches at the commit the g5 baseline was
+  blessed from, the same hour
+  (`results/baseline-commit-today-linux-xen-1-3970454.report`), sort
+  the rows:
+  - *The commit path, eight rows, is a change in the code* (#537).
+    The baseline's commit still meets the baseline; the branch does
+    not: `commit-per-op-Ntxn` 1,812/s at the baseline's commit and
+    1,561 on the branch, `commit-multigraph-n1` 529 us and 705,
+    `clock-commit-local` 530 us and 706. Runs at v4.0.0, v4.1.0 and
+    three commits of early November put the whole step at #422, the
+    transaction id written into the `.txn` file's header after the
+    commit lock: `results/commit-before-422-linux-xen-1-abb2704.report`
+    against `results/commit-after-422-linux-xen-1-ef57973.report`,
+    1,733/s to 1,520, 562 us to 700, 565 us to 678. The patch opens
+    the file again through a stream: about 120 us a commit. 5.0.0 and
+    5.1.0 shipped with it; "#537" below is the fix.
+  - *Six rows are the machine:* the baseline's own commit misses them
+    today too (`vector-knn-k10` 132/s against 168 and `-20k` 37
+    against 43, `memory-checkpoint` 0.23 s against 0.18,
+    `memory-open-image-restore` 0.50 s against 0.40,
+    `compact-trust-tags` 1.26 s against 1.10,
+    `clock-epoch-alloc-contended`). They want a re-bless.
+  - `memory-open-rebuild` (1.16 s at the baseline's commit, 1.42 on
+    the branch) and `watermark-persist-warm` are not placed.
+  Single runs: differences under about a tenth are noise.
+- **5.2.0 was cut without a passing check,** on Kevin's word,
+  2026-12-04 (#533). The eight commit rows were fixed on the release
+  branch ("#537" below) and measured against the released code, not
+  against the baseline: the machine was busy on the day. The six
+  rows the machine has drifted on, the two not placed and the 38
+  labels with no baseline go to a re-bless after the release (#540).
+- **#537, the transaction id written at the commit point.** The
+  commit benches alone (`bench-commit-overhead`,
+  `bench-multigraph-commit`, `bench-system-clock`), normal scale,
+  `linux-xen-1`, SBCL 2.6.6, 2026-12-04. The machine was busy (load 5
+  to 9), so three trees were run in turn in one window, six runs each,
+  and only the columns compare. Medians: the released code (fdb108c,
+  the id patched through a stream after the lock), no id written at
+  all (the floor), and the fix (a81e3fb):
+
+  | bench | stream patch | no id | id at the commit point |
+  |---|---|---|---|
+  | commit-per-op-Ntxn, ops/s | 1,360 | 1,554 | 1,644 |
+  | commit-multigraph-n1, us | 776 | 605 | 608 |
+  | commit-multigraph-n2, us | 773 | 705 | 626 |
+  | commit-multigraph-n4, us | 843 | 726 | 671 |
+  | commit-multigraph-n8, us | 882 | 759 | 686 |
+  | commit-multigraph-n8-rawwm, us | 834 | 787 | 703 |
+  | clock-commit-local, us | 756 | 650 | 604 |
+  | clock-commit-clocked, us | 774 | 669 | 628 |
+
+  The fix beats the floor because the prepare no longer opens a
+  stream either. It puts one more call under the commit lock, which
+  `docs/concurrency-scaling-investigation.md` found to be what a
+  commit convoy on CCL and ECL is made of, so commits on one graph
+  from 1, 16 and 64 threads were measured too: 6,400 commits a cell,
+  the two trees in turn, six cells a side, commits a second, medians:
+
+  | | threads | stream patch | id at the commit point |
+  |---|---|---|---|
+  | CCL 1.13 | 1 | 366 | 667 |
+  | | 16 | 386 | 402 |
+  | | 64 | 242 | 243 |
+  | ECL 26.5.5 | 1 | 325 | 365 |
+  | | 16 | 217 | 216 |
+  | | 64 | 188 | 195 |
+  | SBCL 2.6.6 | 1 | 1,622 | 2,012 |
+  | | 16 | 1,070 | 1,021 |
+  | | 64 | 957 | 1,070 |
+
+  No cell is slower beyond its spread (SBCL at 16 threads: 934 to
+  1,083 against 865 to 1,104), and no commit failed.
+- **#538, the count rebuild** (`bench-count-rebuild`, not in
+  `run-perf`; `tests/perf/run-bench.sh bench-count-rebuild`). It
+  times `rebuild-count-indexes` over a claim family of 20,000 binary
+  claims with distinct keys at small scale: three declarations on two
+  owners, one a subclass of the other. `linux-xen-1`, SBCL 2.6.6,
+  2026-12-04, three runs a side: 5.79, 5.71 and 5.81 s before
+  (07e4128), 1.95, 1.95 and 2.07 s after (66e8566). On a store of
+  about 940,000 claims, 24 declarations and 1,876,439 count entries:
+  1,208 s before (#521's measurement), 301 s after, every entry equal
+  to the one the store held. What remains is reading the nodes, about
+  100 us each (#539).
+- **`rules-rerun` could not run from 2026-11-10 to 2026-12-03.** Its
+  rule's head and body were plain strings broken with a tilde, read
+  as an eighth argument, so the rule was refused and `run-perf`
+  stopped there with no report; no release ritual had run it whole
+  since. Fixed at dc9f970: 20 runs in 9.4 s.

@@ -38,7 +38,7 @@ the API).
   check by check.
 - Ablate every guard (nearest wrong implementations are named per test).
 - ECL demoted: verify on SBCL only, say so.
-- Host safety: live `ma-dev-server` on this host — NEVER
+- Host safety: the downstream application's dev server is live on this host — NEVER
   `pkill`/`killall`/`pgrep` on sbcl or paths; kill only a PID you started;
   one SBCL at a time; never touch `/data0`. Never end a turn to "wait" on
   a background run — bounded foreground stretches

@@ -607,7 +607,17 @@ the ordered map on the graph's backend."
                       :canonicalizers canonicalizers)))
             (setf (slot-index-skip-list six)
                   (make-secondary-skip-list graph (length slot-names)))
-            (setf (gethash key reg) six))))))
+            (values (setf (gethash key reg) six) t))))))
+
+(defun %slot-index-for-write (graph descriptor)
+  "%SLOT-INDEX-FOR on the commit path.  An index a first write creates
+is whole from its first entry, so the root sidecar names it at once:
+named only at the close, it is missing from the file an unclean close
+leaves (GH #520).  Trap: a build by scan uses %SLOT-INDEX-FOR and
+writes the file when it is done, never before."
+  (multiple-value-bind (six created-p) (%slot-index-for graph descriptor)
+    (when created-p (save-secondary-index-roots graph))
+    six))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Maintenance (APPLY, post-durability, journal-replayable -- no enforcement)
@@ -622,7 +632,7 @@ the ordered map on the graph's backend."
       ;; it).  A null component does NOT gate here -- %INDEX-TUPLE-KEY still
       ;; indexes the row, under +NULL-COMPONENT+ (GH #107).
       (when (%tuple-indexable-p node slot-names)
-        (let* ((six (%slot-index-for graph d))
+        (let* ((six (%slot-index-for-write graph d))
                (key (%index-tuple-key six node)))
           (when key (ix-put six key (id node))))))))
 
@@ -631,7 +641,7 @@ the ordered map on the graph's backend."
   (dolist (d (class-secondary-index-descriptors (class-of node) graph))
     (let ((slot-names (first d)))
       (when (%tuple-indexable-p node slot-names)
-        (let* ((six (%slot-index-for graph d))
+        (let* ((six (%slot-index-for-write graph d))
                (key (%index-tuple-key six node)))
           (when key (ix-remove six key (id node))))))))
 
@@ -782,6 +792,14 @@ must degrade to rebuild like any other unreadable sidecar, not fail OPEN-GRAPH."
                                           #+ccl :shared #+ccl t
                                           #+graph-db-ecl-sync-hash :synchronized
                                           #+graph-db-ecl-sync-hash t)))))
+                      ;; The file drops a record before the loop
+                      ;; below frees its pages (GH #520).
+                      (%drop-retired-roots
+                       file records
+                       (lambda (r)
+                         (not (%index-spec-declared-p
+                               (first r) (%normalize-slots (second r))
+                               graph))))
                       (dolist (r records t)
                         (destructuring-bind (owner stored-slot address
                                              &optional (backend :skip-list)) r
@@ -897,10 +915,13 @@ live commit-apply path in %IX-CLAIM does not need this)."
     six))
 
 (defun %ensure-index-built (graph spec)
-  "Build SPEC's index unless it already exists in GRAPH's registry (idempotent)."
+  "Build SPEC's index unless it already exists in GRAPH's registry
+(idempotent).  A build writes the root sidecar then, not at the close:
+after an unclean close the index's root is still known (GH #520)."
   (let ((key (cons (index-spec-owner-name spec) (index-spec-slot-names spec))))
     (unless (and (secondary-indexes graph) (gethash key (secondary-indexes graph)))
-      (%build-index-for-spec graph spec))))
+      (prog1 (%build-index-for-spec graph spec)
+        (save-secondary-index-roots graph)))))
 
 (defun install-secondary-indexes (graph)
   "Phase 2 (mirror INSTALL-VIEWS): build any DEF-INDEX registered for GRAPH that is

@@ -3,17 +3,21 @@
 Two things about this environment cost real time during the multi-slot
 index work (`#107`) and are recorded here so they don't cost it again.
 
-## The default heap is too small for a full run
+## The heap a full run needs
 
 ```
 sbcl --dynamic-space-size 12288 --non-interactive \
   --eval '(asdf:test-system :graph-db)'
 ```
 
-SBCL's default heap (1 GiB) is exhausted partway through a full run —
-`make-graph` eagerly builds 131,072 index-lists per graph, and the suite
-opens many graphs in one image. `--dynamic-space-size 12288` has been
-sufficient; the default has not.
+CI and the runner scripts pass 12288 or 16384. That is headroom, not a
+need: measured on 2026-12-03 (SBCL 2.6.6, Linux x86-64, d296c58), the
+main suite passes with `--dynamic-space-size 1024` and with 4096
+(17,663 checks), and the most in use after a collection was 0.12 GiB.
+The need was real before 4.0.0, when `make-graph` built 131,072
+index-lists per graph eagerly; the type index now starts at 4,096
+slots in a mapped file and fills lazily (#530). The other suites, the
+stress suites among them, have not been measured at a small heap.
 
 A full run also exceeds most shells' default command timeout (well past
 two minutes). Run it as a single backgroundable/long-timeout invocation
@@ -60,6 +64,21 @@ CL_SOURCE_REGISTRY='(:source-registry (:tree "/path/to/your/checkout/") :inherit
   tests/replication/run-replication-test.sh
 ```
 
+## The kill check is outside the FiveAM matrix too
+
+`tests/count-journal-kill.sh [ROUNDS]` kills, with `SIGKILL` at a
+random moment, a process that is committing creates, updates and
+deletes to a store with count, unique and ordered indexes, then opens
+the store and compares what those indexes answer with a scan of its
+nodes (#521, #527). The FiveAM suites stop a commit at chosen points
+inside one image; this is the same question asked of a real kill. It
+loads this checkout (or `KJ_TREE`), takes about 25 seconds a round,
+and exits 0 only when every round's indexes agree with the scan. Run
+it after a change to the commit path, the replay, the skip list or
+`count-journal.lisp`. `KJ_BACKEND=bplus-tree` runs it on the B+ tree
+backend (#528): there the `marked` figure counts the trees an open
+found a killed writer had left marked, and rebuilt.
+
 ## Running on ECL and CCL
 
 Neither is release-gating (CLAUDE.md); both are run in dedicated
@@ -71,6 +90,25 @@ sessions. Recorded 2026-10-07 from those runs (GH #403):
   have a file handle". Run under a pty. ECL buffers output, so a frozen
   log does not show the current test; attach `gdb` to find it. Raise the
   GC heap cap first: `(ext:set-limit 'ext:heap-size 0)`.
+  A silent exit with status 0, or every thread in `futex_wait`, after a
+  deep recursion is a frame stack overflow that some handler left by a
+  non-local exit: ECL does not survive that (#495; `select` guards its
+  own queries).
+  `SEGMENTATION-VIOLATION` on a thread that was only looking a package
+  up means another thread was in `delete-package`: ECL's `find-package`
+  takes no lock (#498). A test that deletes a package can still meet
+  it. To get the native frame, run ECL as gdb's child and print a
+  backtrace at each `SIGSEGV`; ECL also raises that signal on purpose
+  to deliver interrupts, so read the first one.
+  On macOS, raise the descriptor limit first (`ulimit -n 4096`): the
+  main suite holds about 260 descriptors at its peak (measured on
+  Linux x86-64, 2026-12-03; they are released again), and a macOS
+  shell allows 256, so a test that opens a pipe at the peak fails with
+  "Too many open files" (#533).
+  The clock is a whole second: `%st-now` breaks ties by a nanosecond,
+  so the first stamp of a second is that second exactly, and a test
+  that stamps "the cursor plus a second" can tie with a later row
+  (#533, #535).
 - **CCL (Linux only).** Run with `< /dev/null` and a hard `timeout`: on
   error CCL drops to a stdin listener, and an EOF'd listener exits 0, so
   a crash would read as success. Keep driver scripts out of `/tmp`
