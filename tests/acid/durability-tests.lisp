@@ -411,6 +411,44 @@ write of the transaction's bytes fails (#537)."
   (%commit-survives-a-refused-write 'graph-db::%posix-write-octets
                                     "the file write"))
 
+(test a-stale-temp-file-is-overwritten-whole
+  "Sequence numbers start again in each process, so a temp file a
+killed process left can have the name the next commit prepares.  The
+commit's file is its own bytes and nothing of the old file (#537)."
+  (with-temp-directory (dir)
+    (let ((graph-db::*delete-committed-transaction-files* nil)
+          (path (namestring dir))
+          (tx nil))
+      (let ((g (make-graph *acid-graph-name* path :buffer-pool-size 1000)))
+        (unwind-protect
+             (let ((*graph* g))
+               (with-transaction ()
+                 (setf tx graph-db::*transaction*)
+                 (make-ac-item :value 1 :label "fresh")
+                 (with-open-file (out (graph-db::transaction-prepare-pathname
+                                       tx)
+                                      :direction :output
+                                      :element-type '(unsigned-byte 8))
+                   (write-sequence
+                    (make-array 8192 :element-type '(unsigned-byte 8)
+                                     :initial-element 255)
+                    out)))
+               (let ((files (directory
+                             (merge-pathnames "tx/*.committed" path))))
+                 (is (= 1 (length files)) "one .committed file")
+                 (when files
+                   (is (= (length (graph-db::bytes tx))
+                          (with-open-file (in (first files)
+                                              :element-type
+                                              '(unsigned-byte 8))
+                            (file-length in)))
+                       "the file is as long as the transaction's bytes")
+                   (is (= (graph-db::transaction-id tx)
+                          (graph-db::transaction-id
+                           (graph-db::load-tx-file (first files))))
+                       "and it reads back as that transaction"))))
+          (ignore-errors (close-graph g :snapshot-p nil)))))))
+
 (test commits-leave-no-descriptor-open
   "Each commit keeps its .txn file's descriptor from the prepare to the
 end of the commit and closes it there (#537).  open(2) hands out the

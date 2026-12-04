@@ -42,11 +42,18 @@ Real-HW lesson: the in-lock **syscall count**, not data volume, drives it:
 
 Only **rename-only** relieves it (the kept-open header-patch variant also *errored*
 under load). So fix #1 writes the `.txn` file *before* the lock and only renames
-under it; the header `transaction-id` is written after the lock
+under it; the header `transaction-id` was written after the lock
 (`patch-tx-file-header-id`, #422) and recovery cross-checks it against the
-**filename**, its replay key; a header of 0 is the crash window between the two
+**filename**, its replay key; a header of 0 was the crash window between the two
 and is accepted. Replication is unaffected (it reads the replication-log, where
 masters patch the real id into the in-memory bytes).
+
+**Since 5.2.0 (#537)** the id is written under the lock after all: one
+`pwrite(2)` on a descriptor kept open from the prepare, just before the rename.
+That is one more in-lock call, and no stream: the kept-open stream of the table
+above cost several calls and was slow on CCL. Commits from 16 and 64 threads on
+one graph measure the same as with the rename alone, on CCL, ECL and SBCL
+(`docs/perf-baselines.md`, "#537").
 
 Result @64: CCL `concurrent-stress` **3/15 → 11/18**. Gate at shipped config
 (`*stress-thread-count*` 16): SBCL + ECL all green; CCL test/acid/

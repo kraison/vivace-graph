@@ -192,9 +192,10 @@ signals."
              fd count offset))
     r))
 
-;; A commit writes its .txn file through these two (GH #537); tests
-;; swap them, so NOTINLINE as in mmap.lisp.
-(declaim (notinline %posix-write-octets %posix-pwrite-octets))
+;; A commit writes its .txn file through these (GH #537); tests swap
+;; them, so NOTINLINE as in mmap.lisp.
+(declaim (notinline %posix-write %posix-write-octets
+                   %posix-pwrite-octets))
 
 (defun %posix-write-octets (fd octets)
   "Write the whole of the simple octet vector OCTETS to FD at its file

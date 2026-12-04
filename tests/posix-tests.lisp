@@ -279,6 +279,28 @@ descriptor's position had passed."
         (is (equalp (%octets 1 2) (subseq read 0 2)))
         (is (equalp octets (subseq read 2)))))))
 
+(test write-octets-goes-on-after-a-short-write
+  "write(2) may take fewer bytes than it was given; the rest follows."
+  (with-temp-directory (dir)
+    (let* ((path (merge-pathnames "short.bin" dir))
+           (octets (make-array 5000 :element-type '(unsigned-byte 8)))
+           (fd (%open-rw path))
+           (calls 0)
+           (orig (fdefinition 'graph-db::%posix-write)))
+      (dotimes (i 5000)
+        (setf (aref octets i) (mod i 199)))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'graph-db::%posix-write)
+                   (lambda (fd ptr count)
+                     (incf calls)
+                     (funcall orig fd ptr (min count 1000))))
+             (is (= 5000 (graph-db::%posix-write-octets fd octets))))
+        (setf (fdefinition 'graph-db::%posix-write) orig)
+        (graph-db::%posix-close fd))
+      (is (= 5 calls) "five writes of a thousand bytes")
+      (is (equalp octets (%file-octets path))))))
+
 (test pwrite-octets-writes-in-place
   "The octets land at the offset; the other bytes, the length and the
 descriptor's position are as they were."

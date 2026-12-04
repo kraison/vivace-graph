@@ -77,3 +77,21 @@ the umask.
   5.1.0 or earlier has it, and an upgrade must replay it. Refusing a
   zero header from a newer engine needs a mark in the file, and is
   not in this unit.
+
+## 5. As built
+
+- **The final code measures as the spike did** (`docs/perf-baselines.md`,
+  "#537"): `commit-multigraph-n1` 776 us to 608 against the released
+  code, with 605 for writing no id at all.
+- **One more call under the lock does not bring the convoy back.**
+  `docs/concurrency-scaling-investigation.md` had found a header patch
+  under the lock through a kept-open stream to be several calls and a
+  CCL convoy. One `pwrite(2)` on a kept descriptor is not: commits on
+  one graph from 16 and 64 threads are the same as before on CCL, ECL
+  and SBCL.
+- **Two tests beyond the approved list.** A temp file a killed
+  process left under the name the next commit prepares is overwritten
+  whole (sequence numbers start again in each process, so the name
+  can recur: hence `O_TRUNC`); and a short `write(2)` is continued.
+- **`tx-write-vector` is called once a write,** where the stream path
+  serialized every write twice.
