@@ -895,6 +895,17 @@ of the count journal (the 2026-12-03 count-replay design, section 4)."
         (timed-ops ("count-claims-per-second-in-1000s" bulk)
           (pv-insert-claims g bulk #'pv-open-key 1000))))))
 
+(defun bench-count-rebuild ()
+  "GH #538: REBUILD-COUNT-INDEXES over a claim family of (SCALE 100000
+20000) binary claims with distinct keys: three declarations on two
+owners, one a subclass of the other, as a recovery that scans finds
+them.  Not in RUN-PERF; docs/perf-baselines.md has the figures."
+  (let ((n (scale 100000 20000)))
+    (with-perf-validity-graph (g)
+      (pv-insert-claims g n #'pv-open-key 1000)
+      (timed-seconds ("count-rebuild-seconds")
+        (graph-db::rebuild-count-indexes g)))))
+
 ;;;; The first compile of a forward rule against its body's length
 ;;;; (#505): the cost of the drain that first compiles a stored rule,
 ;;;; per number of goals.  The forward bench's graph and schema; not in
