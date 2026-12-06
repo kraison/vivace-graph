@@ -11,6 +11,15 @@
 (alexandria:define-constant +lhash-bucket-size-offset+ 49)
 (alexandria:define-constant +lhash-bucket-bytes-offset+ 57)
 (alexandria:define-constant +lhash-null-key-offset+ 65)
+;; The bucket journal, in config.dat (GH #543; the manual, "A kill
+;; during a split").  A state byte, a block count, then the blocks.
+(alexandria:define-constant +lhash-journal-offset+ 4096)
+(alexandria:define-constant +lhash-journal-header-bytes+ 9)
+(alexandria:define-constant +lhash-journal-block-header-bytes+ 17)
+(alexandria:define-constant +lhash-journal-extent+ (* 64 1024))
+
+;; Tests swap these to stop a split between its stores (GH #543).
+(declaim (notinline set-lhash-next-split set-lhash-level))
 
 (defgeneric uuid-array-equal (x y &optional offset1 offset2))
 
@@ -54,6 +63,19 @@
   ;; slot is retained (unused, always NIL) so cl-store can still restore lhash
   ;; struct.dat files written before the finalizer was removed.
   (value-finalizer nil))
+
+;; A running table's journal room: config.dat's length when last
+;; asked, so that a split or a removal makes no system call for it
+;; (GH #543).  Kept in VALUE-FINALIZER, the retired slot above: a new
+;; slot would change struct.dat, which an older release could then
+;; not read.  struct.dat is written once, at make, so the room is
+;; never stored.
+(declaim (inline %lhash-journal-room (setf %lhash-journal-room)))
+(defun %lhash-journal-room (lhash)
+  (let ((room (%lhash-value-finalizer lhash)))
+    (if (integerp room) room 0)))
+(defun (setf %lhash-journal-room) (room lhash)
+  (setf (%lhash-value-finalizer lhash) room))
 
 ;; ECL does not expose SIMPLE-VECTOR as a class usable as a method
 ;; specializer; the ((x array) (y array)) method below (using AREF) handles
@@ -283,7 +305,8 @@
           (%lhash-overflow-lock lhash) (make-rw-lock)
           (%lhash-config lhash)
           (mmap-file (merge-pathnames "config.dat" location)
-                     :size (+ (* 8 8) key-bytes))
+                     :size (+ +lhash-journal-offset+
+                              +lhash-journal-extent+))
           (%lhash-table lhash)
           (mmap-file (merge-pathnames "table.dat" location)
                      :size (if (> (1+ (* bucket-bytes buckets))
@@ -298,6 +321,7 @@
     (set-byte (%lhash-table lhash) 0 +lhash-magic-byte+)
     (set-byte (%lhash-config lhash) 0 +config-magic-byte+)
     (set-byte (%lhash-overflow lhash) 0 +overflow-magic-byte+)
+    (%journal-learn-room lhash)
     ;; Serialize our config
     (set-lhash-count lhash 0)
     (set-lhash-next-overflow-pointer lhash 1)
@@ -342,6 +366,11 @@ not where it now lives -- and DELETE-LHASH trusts it for a write (GH #143)."
             (error "Cannot open lhash with wrong magic byte in config.dat"))
           (unless (= +overflow-magic-byte+ (get-byte (%lhash-overflow lhash) 0))
             (error "Cannot open lhash with wrong magic byte in overflow.dat"))
+          ;; First of all: what a killed split or removal left
+          ;; half done is put back (GH #543).  An open that finds
+          ;; nothing to put back writes nothing.
+          (%journal-learn-room lhash)
+          (%journal-undo lhash)
           ;; Deserialize our config
           (setf (%lhash-count lhash)
                 (deserialize-uint64 (%lhash-config lhash) +lhash-count-offset+)
@@ -626,23 +655,150 @@ from -- never the one recorded at creation (GH #143)."
       (when (/= overflow-pointer 0)
         (clear-bucket lhash (%lhash-overflow lhash) overflow-pointer)))))
 
+;;; The bucket journal (GH #543).  A split and a removal rewrite a
+;;; bucket in place.  The bytes they are about to change are copied
+;;; into config.dat first, and whoever finds the copy armed, an open
+;;; after a kill or the unwinding of a failure, puts them back.
+
+(defvar *lhash-journal-lock* (make-lock "lhash journal")
+  "Held by a removal while it uses a table's journal.  A split needs
+none: it holds its table's split lock for writing.")
+
+(defun %journal-file (lhash code)
+  (ecase code
+    (0 (%lhash-table lhash))
+    (1 (%lhash-overflow lhash))
+    (2 (%lhash-config lhash))))
+
+(defun %journal-copy (from from-offset to to-offset length)
+  "Copy LENGTH bytes of the mapped file FROM at FROM-OFFSET to TO at
+TO-OFFSET in one memcpy, as bplus-tree.lisp moves a page.  Trap: no
+bound is checked here; the caller knows both ranges are mapped."
+  (cffi:foreign-funcall
+   "memcpy"
+   :pointer (cffi:inc-pointer (m-pointer to) to-offset)
+   :pointer (cffi:inc-pointer (m-pointer from) from-offset)
+   :size length :pointer))
+
+(defun %chain-blocks (lhash offset)
+  "The journal blocks, each (FILE-CODE OFFSET LENGTH), of the table's
+bucket at OFFSET and of every overflow bucket chained to it."
+  (let* ((bytes (%lhash-bucket-bytes lhash))
+         (blocks (list (list 0 offset bytes)))
+         (next (read-overflow-offset lhash (%lhash-table lhash) offset)))
+    (loop until (zerop next)
+          do (push (list 1 next bytes) blocks)
+             (setf next (read-overflow-offset
+                         lhash (%lhash-overflow lhash) next)))
+    (nreverse blocks)))
+
+(defun %split-blocks (lhash bucket)
+  "What a split of BUCKET may change: its chain, its image's, and the
+split pointer and the level, which are adjacent in config.dat."
+  (let ((image (+ bucket (* (%lhash-base-buckets lhash)
+                            (expt 2 (%lhash-level lhash))))))
+    (append (%chain-blocks lhash (bucket-offset lhash bucket))
+            (%chain-blocks lhash (bucket-offset lhash image))
+            (list (list 2 +lhash-next-split-offset+ 16)))))
+
+(defun %journal-learn-room (lhash)
+  "Ask LHASH's config.dat its length, once, when a table is made or
+opened.  It writes nothing: a table made before the journal existed
+has a short config.dat, and keeps it until it first journals."
+  (setf (%lhash-journal-room lhash)
+        (mapped-file-length (%lhash-config lhash))))
+
+(defun %journal-begin (lhash blocks)
+  "Copy BLOCKS into LHASH's journal, then arm it.  A kill before the
+arming leaves a journal nobody reads and a table nobody changed."
+  (let* ((config (%lhash-config lhash))
+         (need (+ +lhash-journal-offset+ +lhash-journal-header-bytes+
+                  (loop for block in blocks
+                        sum (+ +lhash-journal-block-header-bytes+
+                               (third block)))))
+         (have (%lhash-journal-room lhash))
+         (at (+ +lhash-journal-offset+ +lhash-journal-header-bytes+)))
+    ;; An older table's first journal, or a chain too long for the
+    ;; room: rare, so the file is asked.
+    (when (< have need)
+      (extend-mapped-file config (max +lhash-journal-extent+
+                                      (- need have)))
+      (%journal-learn-room lhash))
+    (serialize-uint64 config (length blocks) (1+ +lhash-journal-offset+))
+    (loop for (code offset length) in blocks
+          do (set-byte config at code)
+             (serialize-uint64 config offset (+ at 1))
+             (serialize-uint64 config length (+ at 9))
+             (%journal-copy (%journal-file lhash code) offset config
+                            (+ at +lhash-journal-block-header-bytes+)
+                            length)
+             (incf at (+ +lhash-journal-block-header-bytes+ length)))
+    (set-byte config +lhash-journal-offset+ 1)))
+
+(defun %journal-undo (lhash)
+  "Put back what LHASH's journal holds, if it is armed, and disarm
+it; true when it was.  Safe to repeat: a kill part way through leaves
+it armed.  Overflow buckets the undone work acquired stay acquired
+and unused."
+  (let ((config (%lhash-config lhash)))
+    (when (and (> (%lhash-journal-room lhash) +lhash-journal-offset+)
+               (= 1 (get-byte config +lhash-journal-offset+)))
+      (let ((at (+ +lhash-journal-offset+ +lhash-journal-header-bytes+)))
+        (dotimes (i (deserialize-uint64 config
+                                        (1+ +lhash-journal-offset+)))
+          (let* ((file (%journal-file lhash (get-byte config at)))
+                 (offset (deserialize-uint64 config (+ at 1)))
+                 (length (deserialize-uint64 config (+ at 9))))
+            ;; A journal is trusted no further than the files' ends.
+            (unless (<= (+ offset length) (mapped-file-length file))
+              (error "The journal of ~A names bytes ~D to ~D of a ~
+file ~D long." lhash offset (+ offset length)
+                     (mapped-file-length file)))
+            (%journal-copy config
+                           (+ at +lhash-journal-block-header-bytes+)
+                           file offset length)
+            (incf at (+ +lhash-journal-block-header-bytes+ length)))))
+      (set-byte config +lhash-journal-offset+ 0)
+      ;; The structure follows the file.
+      (setf (%lhash-next-split lhash)
+            (deserialize-uint64 config +lhash-next-split-offset+)
+            (%lhash-level lhash)
+            (deserialize-uint64 config +lhash-level-offset+))
+      t)))
+
+(defun call-with-bucket-journal (lhash blocks thunk)
+  "Call THUNK, which may rewrite BLOCKS of LHASH, so that a kill or a
+non-local exit part way leaves them as they were (GH #543)."
+  (%journal-begin lhash blocks)
+  (let ((done nil))
+    (unwind-protect
+         (multiple-value-prog1 (funcall thunk)
+           (setf done t))
+      (if done
+          (set-byte (%lhash-config lhash) +lhash-journal-offset+ 0)
+          (%journal-undo lhash)))))
+
 (defun remove-from-bucket (lhash file offset key)
   ;; FIXME: this is really expensive, but it at least makes inserts fast and
   ;; requires no bookkeeping bytes.  Use read-bucket-as-bytes for reorg?
-  (let ((pairs (read-bucket lhash file offset)))
-    (clear-bucket lhash file offset)
-    ;; The survivors are re-added, not newly inserted, so bind
-    ;; *rehashing-bucket* to keep add-to-bucket from inflating the count.
-    ;; Only the matched key's decf should affect it.
-    (let ((*rehashing-bucket* t))
-      (dolist (pair pairs)
-        (if (funcall (%lhash-test lhash) (car pair) key)
-            (decf-lhash-count lhash)
-            (add-to-bucket lhash
-                           (%lhash-table lhash)
-                           offset
-                           (car pair)
-                           (cdr pair)))))))
+  (let ((pairs (read-bucket lhash file offset))
+        (test (%lhash-test lhash)))
+    (when (find-if (lambda (pair) (funcall test (car pair) key)) pairs)
+      (with-lock-held (*lhash-journal-lock*)
+        (call-with-bucket-journal
+         lhash (%chain-blocks lhash offset)
+         (lambda ()
+           (clear-bucket lhash file offset)
+           ;; The survivors are re-added, not newly inserted, so
+           ;; bind *rehashing-bucket* to keep add-to-bucket from
+           ;; inflating the count.
+           (let ((*rehashing-bucket* t))
+             (dolist (pair pairs)
+               (unless (funcall test (car pair) key)
+                 (add-to-bucket lhash (%lhash-table lhash) offset
+                                (car pair) (cdr pair))))))))
+      ;; After the journal: an undone removal leaves the count alone.
+      (decf-lhash-count lhash))))
 
 (defun rehash-bucket (lhash bucket)
   ;;(log:info "REHASHING BUCKET ~A" bucket)
@@ -681,16 +837,18 @@ from -- never the one recorded at creation (GH #143)."
                 (extend-mapped-file (%lhash-table lhash)
                                     ;;(%lhash-bucket-bytes lhash))))
                                     +data-extent-size+)))
-        (rehash-bucket lhash bucket)
-        ;;(log:debug "DONE REHASHING ~A" bucket)
-        (incf-lhash-next-split lhash)
-        ;;(log:debug "DONE with incf-lhash-next-split ~A" lhash)
-        (when (= (%lhash-next-split lhash) ;; (read-lhash-next-split lhash)
-                 (* (%lhash-base-buckets lhash)
-                    ;;(expt 2 (read-lhash-level lhash))))
-                    (expt 2 (%lhash-level lhash))))
-          (set-lhash-next-split lhash 0)
-          (incf-lhash-level lhash)))))
+        ;; Every store from here to the level's is undone together
+        ;; by a kill or a failure (GH #543).
+        (call-with-bucket-journal
+         lhash (%split-blocks lhash bucket)
+         (lambda ()
+           (rehash-bucket lhash bucket)
+           (incf-lhash-next-split lhash)
+           (when (= (%lhash-next-split lhash)
+                    (* (%lhash-base-buckets lhash)
+                       (expt 2 (%lhash-level lhash))))
+             (set-lhash-next-split lhash 0)
+             (incf-lhash-level lhash)))))))
   ;;(log:info "DONE SPLITTING ~A!" lhash)
   lhash)
 

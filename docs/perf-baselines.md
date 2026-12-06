@@ -438,6 +438,13 @@ GH #255.)
   against the baseline: the machine was busy on the day. The six
   rows the machine has drifted on, the two not placed and the 38
   labels with no baseline go to a re-bless after the release (#540).
+- **5.2.1 was cut before its check,** on Kevin's word, 2026-12-06
+  (#544): one fix, to the linear hash's split and removal (#543),
+  out as soon as it could be. Measured instead, by turns against
+  5.2.0's code, 200,000 inserts, 200,000 reads and 20,000 removals
+  of one table: inserts and reads inside the runs' spread, a removal
+  about 6% slower. The check follows the release and is reported on
+  #544.
 - **#537, the transaction id written at the commit point.** The
   commit benches alone (`bench-commit-overhead`,
   `bench-multigraph-commit`, `bench-system-clock`), normal scale,
