@@ -80,6 +80,16 @@ it after a change to the commit path, the replay, the skip list or
 backend (#528): there the `marked` figure counts the trees an open
 found a killed writer had left marked, and rebuilt.
 
+`tests/lhash-split-kill.sh [FIRST [LAST]]` kills a process inside a
+linear hash's split, at one chosen store after another, and looks in
+a new process for every entry it had put (#543). Where the script
+above kills at a random moment and seldom lands in a split, this one
+stops the writer inside the split first, so every round is a kill
+there. A round takes a few seconds; the default is the first 40
+stores. `LK_TREE` names another checkout to load: on a release
+before 5.2.1 every round loses entries. Run it after a change to
+`linear-hash.lisp`.
+
 ## Running on ECL and CCL
 
 Neither is release-gating (CLAUDE.md); both are run in dedicated
