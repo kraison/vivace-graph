@@ -72,11 +72,13 @@ for round in $(seq 1 "$ROUNDS"); do
     break
   fi
   sleep "$(awk -v r="$RANDOM" 'BEGIN { printf "%.2f", 0.2 + (r % 200) / 100 }')"
-  if [ "$(ps -o comm= -p "$writer")" != sbcl ]; then
-    echo "round $round: process $writer is $(ps -o comm= -p "$writer"), not the writer's SBCL"
-    bad=1
-    break
-  fi
+  # macOS prints the program's whole path, Linux its name.
+  case "$(ps -o comm= -p "$writer")" in
+    sbcl|*/sbcl) ;;
+    *) echo "round $round: process $writer is $(ps -o comm= -p "$writer"), not the writer's SBCL"
+       bad=1
+       break ;;
+  esac
   kill -9 "$writer" 2>/dev/null
   wait "$writer" 2>/dev/null
   rm -rf "$ROOT/killed"

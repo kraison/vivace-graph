@@ -11,6 +11,8 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+## [5.2.1] - 2026-12-06
+
 ### Fixed
 
 - **A kill during a linear-hash split or removal loses nothing**
