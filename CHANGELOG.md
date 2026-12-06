@@ -9,6 +9,22 @@ format bumps), MINOR for backward-compatible features, PATCH for backward-compat
 fixes. The `## [Unreleased]` section accumulates changes on the `experiment` branch
 between releases; cutting a release renames it to the new version and dates it.
 
+## [Unreleased]
+
+### Fixed
+
+- **A kill during a linear-hash split or removal loses nothing**
+  (#543). A split emptied its bucket in the mapped file and added the
+  entries back one at a time; a removal did the same. A process
+  killed in between lost entries that were committed long before:
+  nodes missing from the vertex table, which no replay restores and
+  which a scan cannot see are missing. Both now journal the bytes
+  they change in the table's `config.dat`, and the next open puts
+  them back. Opening a store writes nothing more than before: one
+  made by an older release gains the journal's room at its first
+  split or removal. An older release opens a store that has a
+  journal, and ignores it (the manual, "A kill during a split").
+
 ## [5.2.0] - 2026-12-04
 
 ### Added

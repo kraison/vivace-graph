@@ -3,7 +3,9 @@
 # Kill a process that is committing to a store with count, unique and
 # ordered indexes, and compare what the next open's indexes answer
 # with a scan of its nodes (GH #521, the count journal; GH #527, a
-# splice the kill interrupts).  The FiveAM tests stop a commit at
+# splice the kill interrupts), and look for every claim the writer
+# committed (GH #543: a node lost from the vertex table is missing
+# from the scan too).  The FiveAM tests stop a commit at
 # chosen points inside one image; this is the real thing, a SIGKILL at
 # a random moment.
 #
@@ -13,8 +15,8 @@
 # Each round starts a writer on the same store, kills it between 0.2
 # and 2.2 seconds after it begins to write, then opens the store and
 # prints a CHECK line.  It exits 0 only when every round's count maps
-# equal the scan's and its unique and ordered indexes agree with its
-# nodes.  A round whose open replayed a log file (files > 0) and built
+# equal the scan's, its unique and ordered indexes agree with its
+# nodes, and no committed claim is lost.  A round whose open replayed a log file (files > 0) and built
 # nothing by scan (builds = 0) is one the journal settled.
 #
 # KJ_BACKEND=bplus-tree runs the store on the B+ tree backend, where
@@ -80,10 +82,10 @@ for round in $(seq 1 "$ROUNDS"); do
   rm -rf "$ROOT/killed"
   cp -a "$ROOT/store" "$ROOT/killed"
   line="$( (KJ_MODE=check run) 2>&1 \
-            | grep '^CHECK\|^MAPS\|^SCAN\|^UNIQUE\|^ORDERED')"
+            | grep '^CHECK\|^MAPS\|^SCAN\|^UNIQUE\|^ORDERED\|^LOST')"
   echo "round $round: $line"
   case "$line" in
-    *"equal=T indexes=T"*) ;;
+    *"equal=T indexes=T"*" lost=0"*) ;;
     *) bad=1
        echo "kept: $ROOT"
        break ;;
