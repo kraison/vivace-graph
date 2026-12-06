@@ -424,9 +424,9 @@ the most survivors to write back."
           while stopped)
     (is (> stops 2))))
 
-(test a-table-made-before-the-journal-gains-it-at-open
+(test a-table-made-before-the-journal-gains-it-when-it-journals
   ;; GH #543: config.dat was 80 bytes long then, and the journal
-  ;; lies past its first page.
+  ;; lies past its first page.  An open alone changes no file.
   (with-temp-directory (dir)
     (let* ((h (make-lhash :location dir :buckets 2 :bucket-size 4))
            (old (ticked-entries h 10))
@@ -438,6 +438,7 @@ the most survivors to write back."
       (with-open-file (out path :direction :output :if-exists :supersede
                                 :element-type '(unsigned-byte 8))
         (write-sequence head out))
+      (close-lhash (open-lhash dir))
       (is (= 80 (with-open-file (in path :element-type '(unsigned-byte 8))
                   (file-length in))))
       (let ((h2 (open-lhash dir)))

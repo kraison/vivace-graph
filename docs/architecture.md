@@ -142,7 +142,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
 *Drawn from:* `graph.lisp:535-704, 931-1207, 1393-1532`;
-`allocator.lisp:3-8, 229-240`; `linear-hash.lisp:63-66, 269-306, 646-772`;
+`allocator.lisp:3-8, 229-240`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;
@@ -220,7 +220,7 @@ taken by nothing. Not drawn: CCL's short-lived "Timed Process" threads
 under every `receive-message` poll, log4cl's watcher thread (started
 only by an application's appender), and the per-implementation
 differences in what is recursive (`utilities.lisp:513-523`,
-`rw-lock.lisp:252-259`, `linear-hash.lisp:326-329`).
+`rw-lock.lisp:252-259`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:219-235, 271-318, 367-470, 478-513`;
@@ -234,7 +234,7 @@ differences in what is recursive (`utilities.lisp:513-523`,
 448-455, 521-528`; `graph.lisp:689, 1150-1151, 1243-1244`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-132, 232, 266, 554-557, 626, 774, 777, 1160-1165`;
-`linear-hash.lisp:241-244, 326-329, 437-457`; `type-index.lisp:13-57,
+`linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,
 97-161`; `rw-lock.lisp:183-191, 252-259`; `utilities.lisp:513-523,
 556-640`; `mailbox.lisp:10-45`; `spatial-query.lisp:464, 554`;
 `spacetime/link.lisp:285-298, 336`; `query/compiled-cache.lisp:193-221`;

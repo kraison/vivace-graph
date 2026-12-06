@@ -12,11 +12,9 @@
 (alexandria:define-constant +lhash-bucket-bytes-offset+ 57)
 (alexandria:define-constant +lhash-null-key-offset+ 65)
 ;; The bucket journal, in config.dat (GH #543; the manual, "A kill
-;; during a split").  A state byte, a block count, the file's length
-;; when last asked, then the blocks.
+;; during a split").  A state byte, a block count, then the blocks.
 (alexandria:define-constant +lhash-journal-offset+ 4096)
-(alexandria:define-constant +lhash-journal-room-offset+ 4105)
-(alexandria:define-constant +lhash-journal-header-bytes+ 17)
+(alexandria:define-constant +lhash-journal-header-bytes+ 9)
 (alexandria:define-constant +lhash-journal-block-header-bytes+ 17)
 (alexandria:define-constant +lhash-journal-extent+ (* 64 1024))
 
@@ -65,6 +63,19 @@
   ;; slot is retained (unused, always NIL) so cl-store can still restore lhash
   ;; struct.dat files written before the finalizer was removed.
   (value-finalizer nil))
+
+;; A running table's journal room: config.dat's length when last
+;; asked, so that a split or a removal makes no system call for it
+;; (GH #543).  Kept in VALUE-FINALIZER, the retired slot above: a new
+;; slot would change struct.dat, which an older release could then
+;; not read.  struct.dat is written once, at make, so the room is
+;; never stored.
+(declaim (inline %lhash-journal-room (setf %lhash-journal-room)))
+(defun %lhash-journal-room (lhash)
+  (let ((room (%lhash-value-finalizer lhash)))
+    (if (integerp room) room 0)))
+(defun (setf %lhash-journal-room) (room lhash)
+  (setf (%lhash-value-finalizer lhash) room))
 
 ;; ECL does not expose SIMPLE-VECTOR as a class usable as a method
 ;; specializer; the ((x array) (y array)) method below (using AREF) handles
@@ -310,7 +321,7 @@
     (set-byte (%lhash-table lhash) 0 +lhash-magic-byte+)
     (set-byte (%lhash-config lhash) 0 +config-magic-byte+)
     (set-byte (%lhash-overflow lhash) 0 +overflow-magic-byte+)
-    (%journal-room lhash)
+    (%journal-learn-room lhash)
     ;; Serialize our config
     (set-lhash-count lhash 0)
     (set-lhash-next-overflow-pointer lhash 1)
@@ -356,8 +367,9 @@ not where it now lives -- and DELETE-LHASH trusts it for a write (GH #143)."
           (unless (= +overflow-magic-byte+ (get-byte (%lhash-overflow lhash) 0))
             (error "Cannot open lhash with wrong magic byte in overflow.dat"))
           ;; First of all: what a killed split or removal left
-          ;; half done is put back (GH #543).
-          (%journal-room lhash)
+          ;; half done is put back (GH #543).  An open that finds
+          ;; nothing to put back writes nothing.
+          (%journal-learn-room lhash)
           (%journal-undo lhash)
           ;; Deserialize our config
           (setf (%lhash-count lhash)
@@ -689,18 +701,12 @@ split pointer and the level, which are adjacent in config.dat."
             (%chain-blocks lhash (bucket-offset lhash image))
             (list (list 2 +lhash-next-split-offset+ 16)))))
 
-(defun %journal-room (lhash)
-  "Make LHASH's config.dat long enough to hold a journal and record
-its length in it, for %JOURNAL-BEGIN to read: asking the file costs a
-system call.  A store made before the journal existed has a short
-config.dat.  Called once, when a table is made or opened."
-  (let* ((config (%lhash-config lhash))
-         (have (mapped-file-length config))
-         (want (+ +lhash-journal-offset+ +lhash-journal-extent+)))
-    (when (< have want)
-      (extend-mapped-file config (- want have)))
-    (serialize-uint64 config (max have want)
-                      +lhash-journal-room-offset+)))
+(defun %journal-learn-room (lhash)
+  "Ask LHASH's config.dat its length, once, when a table is made or
+opened.  It writes nothing: a table made before the journal existed
+has a short config.dat, and keeps it until it first journals."
+  (setf (%lhash-journal-room lhash)
+        (mapped-file-length (%lhash-config lhash))))
 
 (defun %journal-begin (lhash blocks)
   "Copy BLOCKS into LHASH's journal, then arm it.  A kill before the
@@ -710,14 +716,14 @@ arming leaves a journal nobody reads and a table nobody changed."
                   (loop for block in blocks
                         sum (+ +lhash-journal-block-header-bytes+
                                (third block)))))
-         (have (deserialize-uint64 config +lhash-journal-room-offset+))
+         (have (%lhash-journal-room lhash))
          (at (+ +lhash-journal-offset+ +lhash-journal-header-bytes+)))
-    ;; A chain too long for the room: rare, so the file is asked.
+    ;; An older table's first journal, or a chain too long for the
+    ;; room: rare, so the file is asked.
     (when (< have need)
       (extend-mapped-file config (max +lhash-journal-extent+
                                       (- need have)))
-      (serialize-uint64 config (mapped-file-length config)
-                        +lhash-journal-room-offset+))
+      (%journal-learn-room lhash))
     (serialize-uint64 config (length blocks) (1+ +lhash-journal-offset+))
     (loop for (code offset length) in blocks
           do (set-byte config at code)
@@ -735,7 +741,8 @@ it; true when it was.  Safe to repeat: a kill part way through leaves
 it armed.  Overflow buckets the undone work acquired stay acquired
 and unused."
   (let ((config (%lhash-config lhash)))
-    (when (= 1 (get-byte config +lhash-journal-offset+))
+    (when (and (> (%lhash-journal-room lhash) +lhash-journal-offset+)
+               (= 1 (get-byte config +lhash-journal-offset+)))
       (let ((at (+ +lhash-journal-offset+ +lhash-journal-header-bytes+)))
         (dotimes (i (deserialize-uint64 config
                                         (1+ +lhash-journal-offset+)))
