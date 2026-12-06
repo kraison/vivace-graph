@@ -443,8 +443,34 @@ GH #255.)
   out as soon as it could be. Measured instead, by turns against
   5.2.0's code, 200,000 inserts, 200,000 reads and 20,000 removals
   of one table: inserts and reads inside the runs' spread, a removal
-  about 6% slower. The check follows the release and is reported on
-  #544.
+  about 6% slower.
+  - **The check, after the release:** the whole suite at normal
+    scale, 5.2.0 (90e4b27) and 5.2.1 (8e4d143) by turns, four rounds
+    on `linux-xeon-1`, SBCL 2.6.6, 2026-12-06, each 5.2.1 report
+    checked against the 5.2.0 report of its round. Not against the
+    blessed baseline: that is `linux-xen-1`'s, which was busy all
+    day, and #540 is open on it.
+  - Three rounds were quiet (load 1 to 3 but for one run's first
+    minute) and one was not (another
+    program took 8 to 14 cores during both of its runs; 30 rows
+    failed, across every area). Over the quiet three, taking each
+    release's best: of 78 rows timed above five milliseconds, the
+    median moved 0.8% in 5.2.1's favour, the worst 14.3% against
+    it, and none passed the 15% tolerance. No row failed in all
+    three. `insert-vertices`, `insert-edges` and `delete-vertices`
+    are within 2%.
+  - Seven rows are timed at one to four milliseconds, and the
+    clock steps by one. Six of them failed or doubled in one round
+    or another: `scan-committed`, `clock-attach`, `k-hop-3-select`,
+    `k-hop-3-predicate`, `aggregate-count-predicate` and
+    `aggregate-count-findall`. `aggregate-count-predicate` read 2 ms for
+    5.2.1 in all three quiet rounds and 1 ms for 5.2.0 in two; its
+    case run alone six times a side read 1 or 2 ms on both, four
+    and two for 5.2.0, three and three for 5.2.1. The clock, not
+    the code.
+  - The quietest round is kept:
+    `results/gate-5.2.1-ab-5.2.0-linux-xeon-1-90e4b27.report` and
+    `results/gate-5.2.1-ab-5.2.1-linux-xeon-1-8e4d143.report`.
 - **#537, the transaction id written at the commit point.** The
   commit benches alone (`bench-commit-overhead`,
   `bench-multigraph-commit`, `bench-system-clock`), normal scale,
