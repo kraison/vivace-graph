@@ -140,6 +140,12 @@ Scratch locations differ between the two generations of tests:
   `git ls-files | xargs grep -l "$(hostname -s)"` prints nothing: a perf
   report made at a commit older than #525 carries the name twice, in its
   header and in its data form, and one went out with the second (5ca563f).
+- **A change to `linear-hash.lisp` gets extra care** (Kevin,
+  2026-12-06): it has been stable and fast for a long time. Before
+  calling one ready, hand him the diff of that file alone, inserts,
+  reads and removals timed before and after by turns, and the main
+  suite's verdict on the final commit. An open must leave a store's
+  files as they were: `migrate-graph`'s test fingerprints them (#543).
 - **ECL is not release-gating.** Verify on SBCL, catch ECL up in dedicated
   sessions, and say when it was skipped. Support stays: don't remove
   `#+ecl` arms. ECL's default GC heap cap (4 GB) is below what the suites
