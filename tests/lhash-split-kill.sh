@@ -62,11 +62,13 @@ for round in $(seq "$FIRST" "$LAST"); do
     break
   fi
   entries="$(sed -n 's/^STOPPED //p' "$log")"
-  if [ "$(ps -o comm= -p "$writer")" != sbcl ]; then
-    echo "round $round: process $writer is not the writer's SBCL"
-    bad=1
-    break
-  fi
+  # macOS prints the program's whole path, Linux its name.
+  case "$(ps -o comm= -p "$writer")" in
+    sbcl|*/sbcl) ;;
+    *) echo "round $round: process $writer is not the writer's SBCL"
+       bad=1
+       break ;;
+  esac
   kill -9 "$writer" 2>/dev/null
   wait "$writer" 2>/dev/null
   line="$( (LK_MODE=check LK_ENTRIES="$entries" run) 2>&1 | grep '^CHECK')"
