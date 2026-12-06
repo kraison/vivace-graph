@@ -58,6 +58,14 @@ storage formats (#60).
 
 ### Fixed
 
+- **A kill during a linear-hash split or removal loses nothing**
+  (#543, backported from 5.2.1 onto 3bd60cb for a consumer pinned
+  there). `linear-hash.lisp` and its tests are 5.2.1's change line for
+  line. Left out: 5.2.1's doc edits, and its count-journal kill-script
+  changes, a feature this commit lacks. The design is 5.2.1's
+  CHANGELOG entry and its manual's "A kill during a split".
+  `tests/lhash-split-kill.sh` lost entries here in 35 of 40 rounds
+  before the change, and none in 40 after.
 - **Spatial queries in an image that also loads `graph-db/rules`**
   (#451, found by CI). Since #60 landed, spatial-registry.lisp and
   rules/facts.lisp each defined a `%scope-keys` in the `graph-db`
