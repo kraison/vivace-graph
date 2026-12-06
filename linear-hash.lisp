@@ -12,9 +12,11 @@
 (alexandria:define-constant +lhash-bucket-bytes-offset+ 57)
 (alexandria:define-constant +lhash-null-key-offset+ 65)
 ;; The bucket journal, in config.dat (GH #543; the manual, "A kill
-;; during a split").  A state byte, a block count, then the blocks.
+;; during a split").  A state byte, a block count, the file's length
+;; when last asked, then the blocks.
 (alexandria:define-constant +lhash-journal-offset+ 4096)
-(alexandria:define-constant +lhash-journal-header-bytes+ 9)
+(alexandria:define-constant +lhash-journal-room-offset+ 4105)
+(alexandria:define-constant +lhash-journal-header-bytes+ 17)
 (alexandria:define-constant +lhash-journal-block-header-bytes+ 17)
 (alexandria:define-constant +lhash-journal-extent+ (* 64 1024))
 
@@ -308,6 +310,7 @@
     (set-byte (%lhash-table lhash) 0 +lhash-magic-byte+)
     (set-byte (%lhash-config lhash) 0 +config-magic-byte+)
     (set-byte (%lhash-overflow lhash) 0 +overflow-magic-byte+)
+    (%journal-room lhash)
     ;; Serialize our config
     (set-lhash-count lhash 0)
     (set-lhash-next-overflow-pointer lhash 1)
@@ -354,6 +357,7 @@ not where it now lives -- and DELETE-LHASH trusts it for a write (GH #143)."
             (error "Cannot open lhash with wrong magic byte in overflow.dat"))
           ;; First of all: what a killed split or removal left
           ;; half done is put back (GH #543).
+          (%journal-room lhash)
           (%journal-undo lhash)
           ;; Deserialize our config
           (setf (%lhash-count lhash)
@@ -654,6 +658,16 @@ none: it holds its table's split lock for writing.")
     (1 (%lhash-overflow lhash))
     (2 (%lhash-config lhash))))
 
+(defun %journal-copy (from from-offset to to-offset length)
+  "Copy LENGTH bytes of the mapped file FROM at FROM-OFFSET to TO at
+TO-OFFSET in one memcpy, as bplus-tree.lisp moves a page.  Trap: no
+bound is checked here; the caller knows both ranges are mapped."
+  (cffi:foreign-funcall
+   "memcpy"
+   :pointer (cffi:inc-pointer (m-pointer to) to-offset)
+   :pointer (cffi:inc-pointer (m-pointer from) from-offset)
+   :size length :pointer))
+
 (defun %chain-blocks (lhash offset)
   "The journal blocks, each (FILE-CODE OFFSET LENGTH), of the table's
 bucket at OFFSET and of every overflow bucket chained to it."
@@ -675,6 +689,19 @@ split pointer and the level, which are adjacent in config.dat."
             (%chain-blocks lhash (bucket-offset lhash image))
             (list (list 2 +lhash-next-split-offset+ 16)))))
 
+(defun %journal-room (lhash)
+  "Make LHASH's config.dat long enough to hold a journal and record
+its length in it, for %JOURNAL-BEGIN to read: asking the file costs a
+system call.  A store made before the journal existed has a short
+config.dat.  Called once, when a table is made or opened."
+  (let* ((config (%lhash-config lhash))
+         (have (mapped-file-length config))
+         (want (+ +lhash-journal-offset+ +lhash-journal-extent+)))
+    (when (< have want)
+      (extend-mapped-file config (- want have)))
+    (serialize-uint64 config (max have want)
+                      +lhash-journal-room-offset+)))
+
 (defun %journal-begin (lhash blocks)
   "Copy BLOCKS into LHASH's journal, then arm it.  A kill before the
 arming leaves a journal nobody reads and a table nobody changed."
@@ -683,20 +710,22 @@ arming leaves a journal nobody reads and a table nobody changed."
                   (loop for block in blocks
                         sum (+ +lhash-journal-block-header-bytes+
                                (third block)))))
-         (have (mapped-file-length config))
+         (have (deserialize-uint64 config +lhash-journal-room-offset+))
          (at (+ +lhash-journal-offset+ +lhash-journal-header-bytes+)))
-    ;; A store made before the journal existed has a short config.dat.
+    ;; A chain too long for the room: rare, so the file is asked.
     (when (< have need)
       (extend-mapped-file config (max +lhash-journal-extent+
-                                      (- need have))))
+                                      (- need have)))
+      (serialize-uint64 config (mapped-file-length config)
+                        +lhash-journal-room-offset+))
     (serialize-uint64 config (length blocks) (1+ +lhash-journal-offset+))
     (loop for (code offset length) in blocks
           do (set-byte config at code)
              (serialize-uint64 config offset (+ at 1))
              (serialize-uint64 config length (+ at 9))
-             (set-bytes config
-                        (get-bytes (%journal-file lhash code) offset length)
-                        (+ at +lhash-journal-block-header-bytes+) length)
+             (%journal-copy (%journal-file lhash code) offset config
+                            (+ at +lhash-journal-block-header-bytes+)
+                            length)
              (incf at (+ +lhash-journal-block-header-bytes+ length)))
     (set-byte config +lhash-journal-offset+ 1)))
 
@@ -706,19 +735,21 @@ it; true when it was.  Safe to repeat: a kill part way through leaves
 it armed.  Overflow buckets the undone work acquired stay acquired
 and unused."
   (let ((config (%lhash-config lhash)))
-    (when (and (> (mapped-file-length config) +lhash-journal-offset+)
-               (= 1 (get-byte config +lhash-journal-offset+)))
+    (when (= 1 (get-byte config +lhash-journal-offset+))
       (let ((at (+ +lhash-journal-offset+ +lhash-journal-header-bytes+)))
         (dotimes (i (deserialize-uint64 config
                                         (1+ +lhash-journal-offset+)))
-          (let ((code (get-byte config at))
-                (offset (deserialize-uint64 config (+ at 1)))
-                (length (deserialize-uint64 config (+ at 9))))
-            (set-bytes (%journal-file lhash code)
-                       (get-bytes config
-                                  (+ at +lhash-journal-block-header-bytes+)
-                                  length)
-                       offset length)
+          (let* ((file (%journal-file lhash (get-byte config at)))
+                 (offset (deserialize-uint64 config (+ at 1)))
+                 (length (deserialize-uint64 config (+ at 9))))
+            ;; A journal is trusted no further than the files' ends.
+            (unless (<= (+ offset length) (mapped-file-length file))
+              (error "The journal of ~A names bytes ~D to ~D of a ~
+file ~D long." lhash offset (+ offset length)
+                     (mapped-file-length file)))
+            (%journal-copy config
+                           (+ at +lhash-journal-block-header-bytes+)
+                           file offset length)
             (incf at (+ +lhash-journal-block-header-bytes+ length)))))
       (set-byte config +lhash-journal-offset+ 0)
       ;; The structure follows the file.

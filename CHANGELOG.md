@@ -20,9 +20,9 @@ between releases; cutting a release renames it to the new version and dates it.
   nodes missing from the vertex table, which no replay restores and
   which a scan cannot see are missing. Both now journal the bytes
   they change in the table's `config.dat`, and the next open puts
-  them back. A store made by an older release gains the journal at
-  its first split or removal; an older release opens a store that
-  has one, and ignores it (the manual, "A kill during a split").
+  them back. A store made by an older release gains the journal's
+  room at its next open; an older release opens a store that has
+  one, and ignores it (the manual, "A kill during a split").
 
 ## [5.2.0] - 2026-12-04
 
