@@ -9,7 +9,7 @@ format bumps), MINOR for backward-compatible features, PATCH for backward-compat
 fixes. The `## [Unreleased]` section accumulates changes on the `experiment` branch
 between releases; cutting a release renames it to the new version and dates it.
 
-## [Unreleased]
+## [5.2.1] - 2026-12-06
 
 ### Fixed
 

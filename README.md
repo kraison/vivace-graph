@@ -29,6 +29,22 @@ The architecture in six hand-placed figures, each citing the files it was drawn 
 
 This manual was written by [Gwang-Jin Kim (@gwangjinkim)](https://github.com/gwangjinkim) — the project's first thorough documentation, and a great piece of work. Many thanks to him. It has been adopted here and is maintained alongside the code; newer chapters (such as Chapter 12 on MVCC) are maintainer additions written in his style.
 
+### Announcement, 2026-12-06 — VivaceGraph 5.2.1 (a kill during a split lost committed nodes)
+
+A patch release with one fix, and every store should have it. A
+process killed while a linear hash was splitting a bucket, or
+removing an entry from one, lost entries that had been committed
+long before: nodes gone from the vertex table, with their
+transaction files already deleted, so no replay brought them back,
+and a scan could not see that they were missing (#543). It needed a
+kill to land inside a split, and the split has worked this way since
+the first import, in 2014. A split and a removal now journal the
+bytes they change, and the next open puts them back. Inserts and reads cost what they did. No on-disk
+format or peer-protocol change: a 5.2.0 store opens as it is, and
+5.2.0 opens a store 5.2.1 has written. The release stops further
+loss; it does not restore what an earlier kill lost. See
+[`CHANGELOG.md`](CHANGELOG.md).
+
 ### Announcement, 2026-12-04 — VivaceGraph 5.2.0 (stability and recovery)
 
 A minor release, 44 changes since 5.1.0, most of them about what
