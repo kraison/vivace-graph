@@ -15,8 +15,11 @@ and #531 change no figure; every cited line is as of d296c58), and
 against the #537 branch, 2026-12-04 (#537: a commit writes its id into
 the journal file's header under the lock, before the rename, and
 keeps the file's descriptor from the prepare to the end of the commit;
-#538 changes no figure; every cited line is as of that branch). Each
-figure names the files it rests on. The figures
+#538 changes no figure; every cited line is as of that branch), and
+against 5.2.1 (8e4d143), 2026-12-06 (#543: a table's `config.dat`
+holds the journal of the split or removal under way, in the disk
+table; no figure changed; the lines cited in `linear-hash.lisp` are
+as of that tag). Each figure names the files it rests on. The figures
 are SVG files drawn by `docs/architecture/figures.py`, with every box
 placed by hand, using the shared helpers in `svgfig.py` (vendored from
 the diagrams skill). When a change alters what a figure shows, edit that
