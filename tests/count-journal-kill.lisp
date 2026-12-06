@@ -2,7 +2,10 @@
 ;;;; tests/count-journal-kill.sh (GH #521, #527): a process committing
 ;;;; to a store with count, unique and ordered indexes is killed, and
 ;;;; what the next open's indexes answer is compared with a scan of
-;;;; its nodes.  Not a FiveAM test: a kill needs a process of its own.
+;;;; its nodes.  The writer also notes each claim it committed in
+;;;; acked.log, and the checker looks for every one: a node lost from
+;;;; the vertex table is missing from a scan too (GH #543).  Not a
+;;;; FiveAM test: a kill needs a process of its own.
 ;;;;
 ;;;; Environment: KJ_ROOT, a scratch directory; KJ_MODE, write or
 ;;;; check; KJ_BACKEND, bplus-tree for a store on that backend (GH
@@ -82,10 +85,44 @@ B+ trees it finds marked by a killed writer in *KJ-MARKED*."
                                 graph 'kj-claim slots :depth depth)
                                (list slots depth (nreverse out))))))
 
+(defun kj-note (mark keys)
+  "Append a line, MARK, a key and a full stop, to acked.log for each
+of KEYS.  Each begins with a newline, so a line a kill cut short is
+not joined to the next writer's first."
+  (when keys
+    (with-open-file (out (format nil "~Aacked.log"
+                                 (uiop:getenv "KJ_ROOT"))
+                         :direction :output :if-exists :append
+                         :if-does-not-exist :create)
+      (dolist (key keys)
+        (format out "~%~A ~A ." mark key)))))
+
+(defun kj-lost (graph)
+  "How many claims acked.log says were committed, and never set out
+to delete, GRAPH cannot find; a LOST line for each."
+  (let ((made '())
+        (doomed (make-hash-table :test 'equal))
+        (path (format nil "~Aacked.log" (uiop:getenv "KJ_ROOT"))))
+    (when (probe-file path)
+      (dolist (line (uiop:read-file-lines path))
+        ;; A line the kill cut short has no full stop: no key.
+        (let ((key (and (> (length line) 4)
+                        (string= " ." line :start2 (- (length line) 2))
+                        (subseq line 2 (- (length line) 2)))))
+          (cond ((null key))
+                ((char= (char line 0) #\+) (push key made))
+                (t (setf (gethash key doomed) t))))))
+    (loop for key in made
+          count (and (not (gethash key doomed))
+                     (null (unique-lookup graph 'kj-claim 'key key))
+                     (progn (format t "LOST ~A~%" key) t)))))
+
 (defun kj-write (graph)
   "Commit small random transactions for ever: creates, updates that
 move a claim between (rel) keys and flip CURRENT-P, and deletes.  A
-transaction touches a committed claim at most once."
+transaction touches a committed claim at most once.  Each key
+created is noted once its commit returns; a key about to be deleted
+is noted before, whether or not the delete commits."
   (let* ((*graph* graph)
          (*random-state* (make-random-state t))
          (ids (coerce (map-vertices #'id graph :collect-p t
@@ -96,20 +133,21 @@ transaction touches a committed claim at most once."
     (format t "WRITING ~D~%" (length ids))
     (finish-output)
     (loop
-      (let ((created '()) (touched '()) (deleted '()))
+      (let ((created '()) (touched '()) (deleted '()) (keys '()))
         (with-transaction ()
           ;; A retried transaction starts again from nothing.
-          (setf created '() touched '() deleted '())
+          (setf created '() touched '() deleted '() keys '())
           (dotimes (i (1+ (random 5)))
             (let* ((choice (random 10))
                    (id (and ids (nth (random (length ids)) ids)))
                    (free (and id (not (member id touched
                                               :test #'equalp)))))
               (cond ((or (< choice 6) (not free))
+                     (push (format nil "k~D-~D" stamp (incf serial))
+                           keys)
                      (push (id (make-kj-claim
                                 :ns (format nil "ns~D" (random 5))
-                                :key (format nil "k~D-~D" stamp
-                                             (incf serial))
+                                :key (first keys)
                                 :rel (nth (random 3)
                                           '("at" "near" "dead"))))
                            created))
@@ -122,7 +160,10 @@ transaction touches a committed claim at most once."
                     (t
                      (push id touched)
                      (push id deleted)
-                     (mark-deleted (lookup-vertex id)))))))
+                     (let ((doomed (lookup-vertex id)))
+                       (kj-note "-" (list (slot-value doomed 'key)))
+                       (mark-deleted doomed)))))))
+        (kj-note "+" keys)
         (setf ids (append created
                           (set-difference ids deleted
                                           :test #'equalp)))))))
@@ -165,7 +206,8 @@ and each (ns rel) holding the claims a scan puts there and no other."
   "Open the killed store and print one line: how many log files the
 open replayed, how many maps it built by scan, whether its count maps
 equal a scan's, whether its unique and ordered indexes agree with its
-nodes, and how many claims it holds."
+nodes, how many claims it holds, and how many the writer committed
+that it cannot find."
   (let* ((files (length (directory (format nil "~Astore/tx/*.txn"
                                            root))))
          (graph (kj-open root))
@@ -178,12 +220,13 @@ nodes, and how many claims it holds."
                 (truth (progn (rebuild-count-indexes graph)
                               (kj-dump graph))))
            (format t "CHECK files=~D builds=~D marked=~D stale=~A ~
-equal=~A indexes=~A claims=~D~%"
+equal=~A indexes=~A claims=~D lost=~D~%"
                    files builds marked (and stale t)
                    (and (equal dump truth) t)
                    (kj-indexes-agree-p graph)
                    (length (map-vertices #'id graph :collect-p t
-                                         :vertex-type 'kj-claim)))
+                                         :vertex-type 'kj-claim))
+                   (kj-lost graph))
            (unless (equal dump truth)
              (loop for (slots depth held) in dump
                    for (nil nil scanned) in truth

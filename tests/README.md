@@ -70,7 +70,8 @@ CL_SOURCE_REGISTRY='(:source-registry (:tree "/path/to/your/checkout/") :inherit
 random moment, a process that is committing creates, updates and
 deletes to a store with count, unique and ordered indexes, then opens
 the store and compares what those indexes answer with a scan of its
-nodes (#521, #527). The FiveAM suites stop a commit at chosen points
+nodes (#521, #527), and looks for every claim the writer noted as
+committed (#543). The FiveAM suites stop a commit at chosen points
 inside one image; this is the same question asked of a real kill. It
 loads this checkout (or `KJ_TREE`), takes about 25 seconds a round,
 and exits 0 only when every round's indexes agree with the scan. Run
@@ -78,6 +79,16 @@ it after a change to the commit path, the replay, the skip list or
 `count-journal.lisp`. `KJ_BACKEND=bplus-tree` runs it on the B+ tree
 backend (#528): there the `marked` figure counts the trees an open
 found a killed writer had left marked, and rebuilt.
+
+`tests/lhash-split-kill.sh [FIRST [LAST]]` kills a process inside a
+linear hash's split, at one chosen store after another, and looks in
+a new process for every entry it had put (#543). Where the script
+above kills at a random moment and seldom lands in a split, this one
+stops the writer inside the split first, so every round is a kill
+there. A round takes a few seconds; the default is the first 40
+stores. `LK_TREE` names another checkout to load: on a release
+before 5.2.1 every round loses entries. Run it after a change to
+`linear-hash.lisp`.
 
 ## Running on ECL and CCL
 
