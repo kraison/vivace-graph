@@ -70,7 +70,8 @@ CL_SOURCE_REGISTRY='(:source-registry (:tree "/path/to/your/checkout/") :inherit
 random moment, a process that is committing creates, updates and
 deletes to a store with count, unique and ordered indexes, then opens
 the store and compares what those indexes answer with a scan of its
-nodes (#521, #527). The FiveAM suites stop a commit at chosen points
+nodes (#521, #527), and looks for every claim the writer noted as
+committed (#543). The FiveAM suites stop a commit at chosen points
 inside one image; this is the same question asked of a real kill. It
 loads this checkout (or `KJ_TREE`), takes about 25 seconds a round,
 and exits 0 only when every round's indexes agree with the scan. Run
