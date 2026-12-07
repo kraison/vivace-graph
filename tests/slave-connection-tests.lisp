@@ -459,29 +459,27 @@ first is sent and nothing of the second, until it is all there."
         (is (null wrong) "~D of ~D cuts" (length wrong)
             (1+ (- (length all) (length first))))))))
 
-(defclass %sv-pausing-stream
-    (trivial-gray-streams:fundamental-binary-output-stream)
-  ((inner :initarg :inner :reader %sv-inner)
-   (cut :initarg :cut :reader %sv-cut)
-   (reached :initform (bordeaux-threads:make-semaphore)
-            :reader %sv-reached)
-   (go-on :initform (bordeaux-threads:make-semaphore) :reader %sv-go-on))
-  (:documentation "A replication log that writes the first CUT octets of
-an append, signals REACHED, and writes the rest after GO-ON."))
+(defun %sv-call-with-append (g append fun)
+  "Call FUN with APPEND, a function of a descriptor, octets and an
+offset, in place of what writes to G's replication log."
+  (let ((write #'graph-db::%posix-pwrite-octets)
+        (log (graph-db::replication-log (graph-db::transaction-manager g))))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db::%posix-pwrite-octets)
+                 (lambda (fd octets offset)
+                   (funcall (if (eql fd log) append write)
+                            fd octets offset)))
+           (funcall fun))
+      (setf (fdefinition 'graph-db::%posix-pwrite-octets) write))))
 
-(defmethod trivial-gray-streams:stream-write-sequence
-    ((s %sv-pausing-stream) seq start end &key)
-  (let ((end (or end (length seq))) (inner (%sv-inner s)))
-    (write-sequence seq inner :start start :end (%sv-cut s))
-    (finish-output inner)
-    (bordeaux-threads:signal-semaphore (%sv-reached s))
-    (bordeaux-threads:wait-on-semaphore (%sv-go-on s))
-    (write-sequence seq inner :start (%sv-cut s) :end end)
-    seq))
-
-(defmethod trivial-gray-streams:stream-finish-output
-    ((s %sv-pausing-stream))
-  (finish-output (%sv-inner s)))
+(defun %sv-write-part (fd octets offset end)
+  "Write OCTETS to END, or all but -END of them, at OFFSET of FD."
+  (let* ((size (length octets))
+         (end (if (minusp end) (+ size end) (min end size)))
+         (part (graph-db::make-byte-vector end)))
+    (cffi:with-pointer-to-vector-data (ptr (replace part octets))
+      (graph-db::%posix-pwrite fd ptr end offset))))
 
 (defun %sv-read-packet (socket)
   "READ-PACKET, or an error when nothing comes in ten seconds."
@@ -502,52 +500,60 @@ header of the transaction ID."
 appended CUT octets of a second, of two claims; then commit a third.
 => the kinds of the packets that arrive, as a string, to the third's
 header, and the error that stopped them, if one did."
-  (let* ((tm (graph-db::transaction-manager g))
-         (inner (graph-db::replication-log tm))
-         (pausing (make-instance '%sv-pausing-stream :inner inner
-                                                     :cut cut))
-         (system-directory graph-db::*system-directory*)
-         (type-registry graph-db::*type-registry*)
-         (first-id (graph-db::load-highest-transaction-id g)))
-    (setf (graph-db::replication-log tm) pausing)
-    (%sv-with-socket-pair (client server)
-      (let ((commit (bordeaux-threads:make-thread
-                     (lambda ()
-                       (let ((graph-db::*system-directory* system-directory)
-                             (graph-db::*type-registry* type-registry)
-                             (*graph* g))
-                         (%sv-commit "during" 2)))))
-            (session nil))
-        (flet ((finish-append ()
-                 (setf (graph-db::replication-log tm) inner)
-                 (bordeaux-threads:signal-semaphore (%sv-go-on pausing))
-                 (when (bordeaux-threads:thread-alive-p commit)
-                   (bordeaux-threads:join-thread commit))))
-          (unwind-protect
-               (with-output-to-string (kinds)
-                 (bordeaux-threads:wait-on-semaphore (%sv-reached pausing))
-                 (graph-db::write-plist-packet
-                  (list :replication-key "k" :highest-transaction-id 0)
-                  client)
-                 (setf session
-                       (bordeaux-threads:make-thread
-                        (graph-db::make-slave-session-handler g server)))
-                 (handler-case
-                     (progn
-                       (%sv-read-packet client) ; the handshake
-                       (%sv-kinds-until first-id client kinds)
-                       (sleep 1/2)      ; the session reaches the tail
-                       (finish-append)
-                       (%sv-commit "after")
-                       (%sv-kinds-until
-                        (graph-db::load-highest-transaction-id g)
-                        client kinds))
-                   (error (c) (format kinds " ~A" (type-of c)))))
-            (finish-append)
-            (graph-db::broadcast-to-slaves :shutdown g)
-            (when (and session
-                       (bordeaux-threads:thread-alive-p session))
-              (bordeaux-threads:join-thread session))))))))
+  (let ((reached (bordeaux-threads:make-semaphore))
+        (go-on (bordeaux-threads:make-semaphore))
+        (finished nil)
+        (system-directory graph-db::*system-directory*)
+        (type-registry graph-db::*type-registry*)
+        (first-id (graph-db::load-highest-transaction-id g)))
+    (%sv-call-with-append
+     g
+     (lambda (fd octets offset)
+       (unless finished
+         (%sv-write-part fd octets offset cut)
+         (bordeaux-threads:signal-semaphore reached)
+         (bordeaux-threads:wait-on-semaphore go-on))
+       (%sv-write-part fd octets offset (length octets)))
+     (lambda ()
+       (%sv-with-socket-pair (client server)
+         (let ((commit (bordeaux-threads:make-thread
+                        (lambda ()
+                          (let ((graph-db::*system-directory*
+                                  system-directory)
+                                (graph-db::*type-registry* type-registry)
+                                (*graph* g))
+                            (%sv-commit "during" 2)))))
+               (session nil))
+           (flet ((finish-append ()
+                    (setf finished t)
+                    (bordeaux-threads:signal-semaphore go-on)
+                    (when (bordeaux-threads:thread-alive-p commit)
+                      (bordeaux-threads:join-thread commit))))
+             (unwind-protect
+                  (with-output-to-string (kinds)
+                    (bordeaux-threads:wait-on-semaphore reached)
+                    (graph-db::write-plist-packet
+                     (list :replication-key "k" :highest-transaction-id 0)
+                     client)
+                    (setf session
+                          (bordeaux-threads:make-thread
+                           (graph-db::make-slave-session-handler g server)))
+                    (handler-case
+                        (progn
+                          (%sv-read-packet client) ; the handshake
+                          (%sv-kinds-until first-id client kinds)
+                          (sleep 1/2)   ; the session reaches the tail
+                          (finish-append)
+                          (%sv-commit "after")
+                          (%sv-kinds-until
+                           (graph-db::load-highest-transaction-id g)
+                           client kinds))
+                      (error (c) (format kinds " ~A" (type-of c)))))
+               (finish-append)
+               (graph-db::broadcast-to-slaves :shutdown g)
+               (when (and session
+                          (bordeaux-threads:thread-alive-p session))
+                 (bordeaux-threads:join-thread session))))))))))
 
 (test a-slave-that-connects-during-an-append-is-sent-it-once-and-whole
   "The append paused before its first octet, inside its header, between

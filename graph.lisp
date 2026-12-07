@@ -1112,6 +1112,39 @@ policy.dat's ~S; the file wins."
         ;; real data against this (possibly pre-existing) store's heap;
         ;; %ABORT-GRAPH-OPEN must not delete .dirty past this point.
         (setf (%gos-mutated state) t)
+        ;; A peer's state, before the replay: that puts an op the feed
+        ;; lacks in the feed, records it as applied, and gives a node it
+        ;; creates to its author (GH #555).
+        (when peer-role
+          (setf (peer-role graph) peer-role
+                (origin-id graph) origin-id
+                (peer-host graph) peer-host
+                (export-predicate graph) export-predicate
+                (merge-policy graph) merge-policy
+                (device-registry graph) device-registry
+                (reference-classes graph) reference-classes
+                (peer-schema-version graph) peer-schema-version
+                ;; B1/PT-8: recover the durable Lamport clock (monotonic
+                ;; across restarts -- a reset would lose LWW races on
+                ;; post-restart writes).
+                (lamport-counter graph) (load-lamport-counter graph)
+                ;; B2b: recover per-field Lamport stamps (v1 in-memory snapshot).
+                (field-stamps graph) (load-field-stamps graph)
+                ;; #6: recover the :ORIGIN-scope per-node origin partitions.
+                (node-origins graph) (load-node-origins graph)
+                ;; B3: recover the durable conflict records for the review
+                ;; surface.
+                (peer-conflicts graph) (load-peer-conflicts graph)
+                ;; GH #151: refused pushes, durable on both roles.
+                (peer-rejections graph) (load-peer-rejections graph)
+                ;; WP-3: open the applied-op-id index (create it if this
+                ;; peer-graph predates the index, so reopening an older graph
+                ;; upgrades cleanly).
+                (applied-op-ids graph)
+                (let ((loc (format nil "~A/applied-ops/" path)))
+                  (if (probe-file (format nil "~Astruct.dat" loc))
+                      (open-lhash loc)
+                      (make-lhash :location loc :buckets 8)))))
         ;; The unique and ordered indexes are reopened BEFORE the replay
         ;; below: a replayed write is applied to the registry's indexes,
         ;; and with the registry still empty it went into fresh ones that
@@ -1182,11 +1215,7 @@ policy.dat's ~S; the file wins."
                                  (load-peer-pull-cursor graph)
                                  0))))
               (setf (replication-log-file tm)
-                    (make-pathname :name (format nil "replication-~16,'0X"
-                                                 (tx-id-counter tm))
-                                   :type "log"
-                                   :defaults
-                                   (persistent-transaction-directory graph)))))
+                    (replication-log-pathname graph (tx-id-counter tm)))))
           ;; The spatial index restored above came from a sidecar written at the
           ;; last CLEAN close -- it predates the writes just replayed, and its
           ;; histogram cannot be repaired by replay, because replay's idempotent
@@ -1210,33 +1239,6 @@ policy.dat's ~S; the file wins."
           (finish-count-recovery graph count-scan-p)))
       (when slave-p
         (setf (master-host graph) master-host))
-      (when peer-role
-        (setf (peer-role graph) peer-role
-              (origin-id graph) origin-id
-              (peer-host graph) peer-host
-              (export-predicate graph) export-predicate
-              (merge-policy graph) merge-policy
-              (device-registry graph) device-registry
-              (reference-classes graph) reference-classes
-              (peer-schema-version graph) peer-schema-version
-              ;; B1/PT-8: recover the durable Lamport clock (monotonic across
-              ;; restarts -- a reset would lose LWW races on post-restart writes).
-              (lamport-counter graph) (load-lamport-counter graph)
-              ;; B2b: recover per-field Lamport stamps (v1 in-memory snapshot).
-              (field-stamps graph) (load-field-stamps graph)
-              ;; #6: recover the :ORIGIN-scope per-node origin partitions.
-              (node-origins graph) (load-node-origins graph)
-              ;; B3: recover the durable conflict records for the review surface.
-              (peer-conflicts graph) (load-peer-conflicts graph)
-              ;; GH #151: refused pushes, durable on both roles.
-              (peer-rejections graph) (load-peer-rejections graph)
-              ;; WP-3: open the applied-op-id index (create it if this peer-graph
-              ;; predates the index, so reopening an older graph upgrades cleanly).
-              (applied-op-ids graph)
-              (let ((loc (format nil "~A/applied-ops/" path)))
-                (if (probe-file (format nil "~Astruct.dat" loc))
-                    (open-lhash loc)
-                    (make-lhash :location loc :buckets 8)))))
       ;; TRANSACTION-MANAGER is already installed -- see above, before the
       ;; *GRAPHS* registration (GH #170, I4).
       (when system-clock

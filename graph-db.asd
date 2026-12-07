@@ -25,7 +25,6 @@
                :split-sequence
                #+sbcl :sb-concurrency
                #+(or ccl lispworks) :closer-mop
-               #+(or ccl lispworks) :trivial-timeout
                :cl-store
                ;; No :cl-fad: directory listing and walking is UIOP's, which
                ;; ships with ASDF (GH #461).
@@ -677,7 +676,7 @@ cl-temporal-extent."
   ;; :graph-db/perf-test is load-only here: perf/check-tests exercises the
   ;; pure check-perf comparison logic (GH #253); no benchmark ever runs.
   :depends-on (:graph-db :graph-db/test-scratch :graph-db/perf-test
-               :fiveam :drakma :trivial-gray-streams)
+               :fiveam :drakma)
   :pathname "tests/"
   :serial t
   :components ((:file "package")
@@ -785,7 +784,8 @@ cl-temporal-extent."
                (:file "bplus-recovery-tests") ; GH #528
                (:file "replicated-apply-tests") ; GH #504
                (:file "slave-connection-tests") ; GH #547, #549
-               (:file "recovered-log-tests") ; GH #551
+               (:file "recovered-log-tests") ; GH #551, #556
+               (:file "mailbox-tests") ; GH #557
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140
                (:file "index-prolog-tests")        ; GH #102
@@ -795,6 +795,7 @@ cl-temporal-extent."
                (:file "evaluator-tests")            ; GH #301
                (:file "disjointness-tests")         ; GH #157
                (:file "peer-unique-tests")
+               (:file "peer-recovery-tests") ; GH #555
                (:file "peer-rejection-tests")           ; GH #151
                (:file "peer-index-tests")
                (:file "open-hygiene-tests")    ; GH #222, #224

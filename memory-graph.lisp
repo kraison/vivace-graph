@@ -276,6 +276,7 @@ applied-op-id dedup lhash (opened when MODE is :OPEN and it already exists)."
         (field-stamps graph) (load-field-stamps graph)
         (node-origins graph) (load-node-origins graph)   ; #6 :ORIGIN partitions
         (peer-conflicts graph) (load-peer-conflicts graph)
+        (peer-rejections graph) (load-peer-rejections graph)
         (applied-op-ids graph)
         (let ((loc (format nil "~A/applied-ops/" path)))
           (if (and (eq mode :open) (probe-file (format nil "~Astruct.dat" loc)))
@@ -1087,6 +1088,11 @@ caller's abort guard.  Returns GRAPH."
     (%write-dirty-marker path)
     (setf (gethash name *graphs*) graph)
     (%register-open-store graph)
+    ;; A peer's state, before the replay, as in OPEN-GRAPH (GH #555).
+    (when peer-role
+      (%init-memory-peer-slots graph :open path peer-role origin-id peer-host
+                               export-predicate device-registry merge-policy
+                               reference-classes peer-schema-version))
     ;; Restore the checkpoint, then replay the journal tail committed after it.
     ;; Recovery runs BEFORE the transaction-manager is installed (the reaper
     ;; tolerates the unbound slot); the retain hook keeps the journal.
@@ -1163,10 +1169,6 @@ caller's abort guard.  Returns GRAPH."
       (install-secondary-indexes graph)
       (rebuild-count-indexes graph)
       (install-count-indexes graph)))
-  (when peer-role
-    (%init-memory-peer-slots graph :open path peer-role origin-id peer-host
-                             export-predicate device-registry merge-policy
-                             reference-classes peer-schema-version))
   (setf (transaction-manager graph)
         (make-instance 'transaction-manager :graph graph))
   (ensure-directories-exist (persistent-transaction-directory graph))

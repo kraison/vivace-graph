@@ -60,6 +60,32 @@ between releases; cutting a release renames it to the new version and dates it.
   master recovered before this release is still missing from its
   slaves, and nothing in the log shows it: to be sure of a slave, make
   it again.
+- **An op a killed peer recovers is in its feed** (#555). A device or a
+  hub killed between making a commit durable and putting it in its feed
+  recovered the commit when it was next opened and never offered it: a
+  device's edit stayed on that device. The op's identity is now in its
+  `.txn` file before the commit, and the next open puts the op in the
+  feed under it, once. An op lost this way before this release stays
+  lost. With it: a hub killed while it took in a device's op no longer
+  takes it in again under a second sequence number, and a node such an
+  op created is still its author's to a `:scope :origin` constraint.
+- **An in-memory peer keeps its refused pushes** (#555). Its open did
+  not load them, and its next close wrote an empty list over them.
+- **A commit that cannot be logged is refused** (#556). When a master
+  or a peer could not append a commit to its replication log, because
+  the disk filled up for instance, the caller got the error, but the
+  transaction was already durable: the next open applied it, after
+  newer ones, and the log could not be read past the part that was
+  written. Such a commit now leaves nothing behind, in the store or in
+  the log, and can be tried again. A log that an older release left in
+  that state no longer makes a master allocate what a damaged size asks
+  for: it says that the log ends part way through a transaction.
+- **CCL: a commit no longer waits for a connected slave** (#557). On
+  CCL the thread that served a slave held a lock while it waited, and
+  the master needed that lock to hand it a commit: with one idle slave
+  connected, a commit took from a second to a minute. Closing a peer
+  device could take minutes, and each such thread used a whole core.
+  graph-db no longer depends on trivial-timeout.
 - **A slave connects faster to a master with a long log** (#549). The
   master seeked past each transaction the slave already had, 32
   seconds for a million of them. It now reads past them, in about one.

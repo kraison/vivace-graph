@@ -68,7 +68,7 @@ core through hooks: commit validators (`spacetime/membership.lisp:206`,
 `spacetime/temporal.lisp:118`) and after-commit hooks
 (`rules/forward.lisp:322`).
 
-*Drawn from:* `graph-db.asd:13-175` (core), `:185-199`, `:204-218`,
+*Drawn from:* `graph-db.asd:13-174` (core), `:185-199`, `:204-218`,
 `:239-253`, `:284-306`, `:316-337`, `:504-532`, `:563-572`,
 `:599-626`; `geos/geos-ffi.lisp:50-95`; the manual, Part II.
 
@@ -136,7 +136,7 @@ migration signal.
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
-| `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit; masters and peers log, and a killed master's next open completes its last log |
+| `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit; masters and peers log, and a killed one's next open completes its last log |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
 | `transaction-id.dat` | the highest committed id | commits |
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` |
@@ -148,17 +148,17 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `graph.lisp:535-707, 934-1210, 1396-1535`;
+*Drawn from:* `graph.lisp:535-707, 934-1239, 1398-1537`;
 `allocator.lisp:3-8, 229-240`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;
 `index.lisp:707-727`; `count-index.lisp:614-638`;
 `unique-constraint.lisp:979-1009`; `spatial-registry.lisp:117-125`;
-`transactions.lisp:1193-1217, 1679-1686, 2570-2615, 2656-2723,
-3245-3263, 3699-3705, 3894-3934`; `txn-log.lisp:7-86, 170-189`;
-`backup.lisp:215-247, 331-365`; `memory-graph.lisp:204, 352-392,
-1047-1068, 1189-1203, 1328`; `shadow-store.lisp:85-120, 305-307,
+`transactions.lisp:1193-1217, 1679-1686, 2585-2624, 2666-2733,
+3280-3322, 3785-3791, 3985-4031`; `txn-log.lisp:7-86, 170-189`;
+`backup.lisp:215-247, 331-365`; `memory-graph.lisp:204, 353-393,
+1048-1069, 1191-1205, 1330`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:134-137,
 204-207, 400-403`; `peer-streaming.lisp:1836-1838`;
 `globals.lisp:95-113, 143-150, 308-330, 340-371, 385-418`;
@@ -235,15 +235,15 @@ differences in what is recursive (`utilities.lisp:513-523`,
 1691-1734, 1744-1782`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
-`transactions.lisp:899-940, 1020-1038, 1237, 2052-2088, 2746-2751,
-2894, 3176-3179, 3309-3311, 3425, 3473-3476, 3505, 3751-3815,
-3890-3892, 3943-3948, 3987-4001`; `graph-class.lisp:108, 220, 306-325,
-448-455, 521-528`; `graph.lisp:705, 1153-1154, 1246-1247`;
+`transactions.lisp:899-940, 1020-1038, 1237, 2052-2088, 2756-2761,
+3215-3218, 3331, 3395-3397, 3511, 3559-3562, 3591, 3837-3901,
+3981-3983, 4040-4045, 4084-4098`; `graph-class.lisp:108, 220, 306-325,
+448-455, 521-528`; `graph.lisp:705, 1186-1187, 1248-1249`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-132, 232, 266, 554-557, 626, 774, 777, 1160-1165`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,
 97-161`; `rw-lock.lisp:183-191, 252-259`; `utilities.lisp:513-523,
-556-640`; `mailbox.lisp:10-45`; `spatial-query.lisp:464, 554`;
+556-640`; `mailbox.lisp:13-44`; `spatial-query.lisp:464, 554`;
 `spacetime/link.lisp:285-298, 336`; `query/compiled-cache.lisp:193-221`;
 `globals.lisp:78-84`.
 
@@ -256,7 +256,9 @@ visible at its start epoch, and serializes its writes to a temporary
 journal file. Under the transaction-manager lock it is validated
 against every transaction committed since it started, given its epoch,
 which is written into the journal file's header, made durable by one
-rename, applied, and handed to the slave sessions.
+rename, applied, and handed to the slave sessions. A master or a peer
+logs it after the rename; if it cannot, it undoes the rename, and the
+commit fails.
 After the lock come the bookkeeping and the after-commit hooks, which
 is where forward rules run.
 
@@ -277,9 +279,9 @@ field-stamp steps a peer adds to the journal write.
 
 *Drawn from:* `transactions.lisp:19-51, 151-155, 269-288, 338-415,
 443-480, 490-526, 601-611, 680-779, 881-940, 977-1038, 1087-1138,
-2050-2088, 2518-2525, 2606-2615, 2816-2932, 2975-2981, 3112-3147, 3176-3179,
-3284-3329, 3359-3394, 3409-3427, 3488-3534, 3553-3695, 3699-3843,
-3890-3934`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
+2050-2088, 2532-2539, 2615-2624, 2874-2971, 3014-3020, 3151-3186, 3215-3218,
+3370-3415, 3445-3480, 3495-3513, 3574-3620, 3639-3781, 3785-3929,
+3981-4031`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
 424-426, 612-615`; `prologc.lisp:1789-1799`;
 `transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.

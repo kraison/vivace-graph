@@ -93,7 +93,9 @@ NIL when part of another follows (GH #547)."
                  (size (write-size tx-header)))
             (if (< (transaction-id tx-header) minimum-transaction-id)
                 (skip-octets stream size buffer)
-                (let ((writes (make-byte-vector size)))
+                (let ((writes (if (past-end-p stream size)
+                                  (return nil)
+                                  (make-byte-vector size))))
                   (when (< (read-sequence writes stream) size)
                     (return nil))
                   (write-packet header socket)
@@ -115,9 +117,26 @@ NIL when part of another follows (GH #547)."
             unless (or whole-p (null later))
               do (error "~A ends part way through a transaction" log)))))
 
-;;; A killed master's log.  A commit renames its .txn file, then appends
-;;; the same octets here, so a kill can leave that file with none of them
-;;; logged, or some (GH #551; the order is docs/tla/SlaveCatchup.tla's).
+;;; A killed master's log, or a killed peer's feed.  A commit renames its
+;;; .txn file, then appends the same octets here, so a kill can leave that
+;;; file with none of them logged, or some (GH #551, #555; the order is
+;;; docs/tla/SlaveCatchup.tla's).
+
+(defun read-entry-header (stream header buffer)
+  "Read into HEADER the header of the next transaction of STREAM, a
+replication log, past the op's identity in a peer's.  => how many octets
+that took, or NIL when they are not all there."
+  (flet ((next-header-p ()
+           (= (read-sequence header stream) +tx-header-size+)))
+    (cond ((not (next-header-p))
+           nil)
+          ((/= (aref header 9) +peer-meta-type-code+)
+           +tx-header-size+)
+          ((and (skip-octets stream
+                             (- +peer-meta-packet-size+ +tx-header-size+)
+                             buffer)
+                (next-header-p))
+           (+ +peer-meta-packet-size+ +tx-header-size+)))))
 
 (defun replication-log-end (stream)
   "Where the last whole transaction of STREAM, a replication log, ends,
@@ -127,25 +146,49 @@ and its id: 0 and NIL when there is none."
         (end 0)
         (id nil))
     (loop
-      (unless (= (read-sequence header stream) +tx-header-size+)
-        (return (values end id)))
-      (let* ((tx-header (deserialize-tx-header-vector header))
+      (let* ((head-size (read-entry-header stream header buffer))
+             (tx-header (deserialize-tx-header-vector header))
              (size (write-size tx-header)))
-        (unless (skip-octets stream size buffer)
+        (unless (and head-size (skip-octets stream size buffer))
           (return (values end id)))
-        (incf end (+ +tx-header-size+ size))
+        (incf end (+ head-size size))
         (setf id (transaction-id tx-header))))))
 
-(defun transaction-file-octets (file)
-  "The octets a master logs for the transaction in FILE, a .txn file.
-Signals what the replay would when FILE is damaged."
-  (let ((id (transaction-id (load-recovery-transaction file))))
+(defun add-op-identity (file size graph)
+  "Give the op in FILE, the .txn file of a release before GH #555, an
+identity as one the peer GRAPH authored, after its SIZE octets.  => the
+identity."
+  (let ((op (mint-op-identity graph)))
+    (with-open-file (stream file :direction :output :if-exists :overwrite
+                                 :element-type '(unsigned-byte 8))
+      (file-position stream size)
+      (write-sequence (op-identity-packet op) stream))
+    op))
+
+(defun transaction-file-octets (file graph)
+  "The octets GRAPH logs for the transaction in FILE, a .txn file: for a
+peer, the op's identity comes first.  Signals what the replay would when
+FILE is damaged."
+  (let ((transaction (load-recovery-transaction file)))
     (with-open-file (stream file :element-type '(unsigned-byte 8))
-      (let ((octets (make-byte-vector (file-length stream))))
-        (read-sequence octets stream)
+      (let ((header (make-tx-header-vector)))
+        (read-sequence header stream)
         ;; 0 in a file from before GH #537.
-        (serialize-uint64 octets id +tx-header-id-offset+)
-        octets))))
+        (serialize-uint64 header (transaction-id transaction)
+                          +tx-header-id-offset+)
+        (let ((writes (make-byte-vector
+                       (write-size (deserialize-tx-header-vector
+                                    header)))))
+          (read-sequence writes stream)
+          (if (peer-graph-p graph)
+              (join-octets (op-identity-packet
+                            (or (tx-op transaction)
+                                (add-op-identity
+                                 file
+                                 (+ +tx-header-size+ (length writes))
+                                 graph)))
+                           header writes)
+              (join-octets header writes)))))))
 
 (defun replication-log-tail-p (stream end octets)
   "True when what follows END in STREAM is the beginning of OCTETS."
@@ -156,8 +199,8 @@ Signals what the replay would when FILE is damaged."
         (read-sequence tail stream)
         (not (mismatch tail octets :end2 size))))))
 
-(defun complete-replication-log (log files)
-  "Append to LOG, the last replication log, each transaction of FILES,
+(defun complete-replication-log (log files &optional (graph *graph*))
+  "Append to LOG, GRAPH's last replication log, each transaction of FILES,
 .txn files in id order, that it lacks.  A part of the first of them at
 LOG's end is written over with the whole.  => NIL, with LOG as it was,
 when its end is anything else."
@@ -172,10 +215,12 @@ when its end is anything else."
                                  files)))
         (cond ((null missing) t)
               ((replication-log-tail-p
-                stream end (transaction-file-octets (first missing)))
+                stream end
+                (transaction-file-octets (first missing) graph))
                (file-position stream end)
                (dolist (file missing t)
-                 (write-sequence (transaction-file-octets file) stream)))
+                 (write-sequence (transaction-file-octets file graph)
+                                 stream)))
               (t
                (log:error "~A ends in what is not part of transaction ~D; ~
 no slave will be sent that transaction"
@@ -183,9 +228,11 @@ no slave will be sent that transaction"
                nil))))))
 
 (defun log-recovered-transactions (graph files)
-  "Bring the master GRAPH's last replication log up to FILES, the .txn
-files its open is about to replay.  Before the replay, which removes
-them: a master killed here again still has the one or the other."
+  "Bring the last replication log of GRAPH, a master or a peer, up to
+FILES, the .txn files its open is about to replay.  Before the replay,
+which removes them: killed here again, GRAPH still has the one or the
+other."
   (complete-replication-log (or (first (last (all-replication-logs graph)))
-                                (replication-log-file graph))
-                            files))
+                                (replication-log-pathname
+                                 graph (transaction-file-id (first files))))
+                            files graph))
