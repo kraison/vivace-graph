@@ -1,7 +1,9 @@
 <!DOCTYPE html>
 <!-- VivaceGraph GUI cockpit: roster + stats frame (GH #270),
      explorer canvas + inspector dock (GH #271), query workbench
-     (GH #278) -- the main region is tabbed, Explorer | Query. -->
+     (GH #278) -- the main region is tabbed, Explorer | Workbench
+     (GH #554: a page that embeds this one may have a Query of its
+     own). -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -46,7 +48,7 @@
                 aria-controls="explorer-view">Explorer</button>
         <button id="tab-query" class="tab" type="button" role="tab"
                 aria-selected="false"
-                aria-controls="workbench-view">Query</button>
+                aria-controls="workbench-view">Workbench</button>
       </nav>
       <div id="explorer-view" class="main-canvas" role="tabpanel"
            aria-label="Explorer">

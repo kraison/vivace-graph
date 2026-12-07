@@ -199,6 +199,11 @@ const roster = createRosterPane({
   errorDismiss: document.getElementById("error-strip-dismiss"),
   onSelect: selectGraph,
   onRosterChange: (graphs) => {
+    // A single open graph needs no pick (GH #554).
+    if (!state.selected && graphs.length === 1 && graphs[0].open) {
+      selectGraph(graphs[0].name);
+      return;
+    }
     // Selection survives a refresh while its graph is still listed;
     // the stats pane re-renders either way (open state may have
     // changed under it).

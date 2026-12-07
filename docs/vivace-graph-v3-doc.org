@@ -2684,7 +2684,8 @@ the store is compacted, and the pane says so under its counts
 (GH #546). The page asks for a graph's stats
 once at a pick, and the stats pane and the builder share the answer.
 
-The main region is tabbed (GH #278): *Explorer* and *Query*.
+The main region is tabbed (GH #278): *Explorer* and *Workbench* (the
+second was labelled Query until GH #554).
 
 The Explorer tab (GH #271) is the read-only neighborhood explorer.
 Clicking a vertex-type row in the stats pane fetches that type's
@@ -2706,7 +2707,7 @@ notice naming the limit — the canvas never silently pretends to be
 complete. Switching or closing the selected graph clears canvas and
 inspector.
 
-The Query tab (GH #278) is the query workbench: a builder for the
+The Workbench tab (GH #278) is the query workbench: a builder for the
 structured ~match~ / ~where~ / ~select~ DSL, a results table, and a
 handoff back to the canvas. It is *schema-driven* — vertex and edge
 types and their slot names come from the selected graph's own
@@ -2867,7 +2868,7 @@ of it.
 **** Free-text Prolog (opt-in, GH #279)
 
 The builder above reads no user text at all. A second surface inside
-the Query tab — a *Prolog* sub-tab beside *Builder* — does, and it is
+the Workbench tab — a *Prolog* sub-tab beside *Builder* — does, and it is
 therefore off unless asked for:
 
 #+BEGIN_SRC lisp
