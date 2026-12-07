@@ -1,8 +1,10 @@
 /* VivaceGraph GUI frame styling (GH #270).
-   Operator cockpit: dark, quiet, legible at laptop widths.
+   Operator cockpit: quiet, legible at laptop widths; dark, or light
+   where the system's setting is (GH #554).
    No framework, no external fonts. */
 
 :root {
+  color-scheme: dark;
   --bg: #14181d;
   --bg-pane: #1b2129;
   --bg-raised: #232b35;
@@ -17,6 +19,27 @@
   --err-text: #f0b9c0;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
+
+/* The same names in light.  The canvas reads three of them
+   (explorer.js): cytoscape takes no CSS. */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f3f5f8;
+    --bg-pane: #ffffff;
+    --bg-raised: #e9edf2;
+    --border: #cfd6de;
+    --text: #1c2229;
+    --text-dim: #5a6572;
+    --accent: #1b79ad;
+    --ok: #1f7a4d;
+    --warn: #9a6400;
+    --err-bg: #fbe9eb;
+    --err-border: #d99ca5;
+    --err-text: #8a2633;
+  }
+}
+
 
 * { box-sizing: border-box; }
 

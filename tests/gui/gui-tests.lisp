@@ -2434,6 +2434,34 @@ before anyone mounts the app."
                             (%static-file file))))
         (is (null hits) "~A names site-root paths: ~S" file hits)))))
 
+(test frontend-sits-in-a-frame
+  "GH #554, read out of the sources: the second tab is the Workbench's;
+every colour the dark theme names has its light one; the canvas names
+a colour only as a fallback of the theme's; a roster of one open graph
+is picked without a click."
+  (let* ((index (%static-file "index.html"))
+         (css (%static-file "css/gui.css"))
+         (explorer (%static-file "js/explorer.js"))
+         (main (%static-file "js/main.js"))
+         (light (search "prefers-color-scheme: light" css)))
+    (is (search ">Workbench</button>" index))
+    (is (null (search ">Query</button>" index)))
+    (is (not (null light)) "gui.css has no light theme")
+    (when light
+      (let ((dark-names (%matches "--[a-z-]+(?=: #)" (subseq css 0 light)))
+            (light-names (%matches "--[a-z-]+(?=: #)"
+                                   (subseq css light))))
+        (is (>= (length dark-names) 12))
+        (dolist (name dark-names)
+          (is (member name light-names :test #'string=)
+              "~A has no light colour" name))))
+    ;; A colour in the canvas's code is the second argument of
+    ;; themeColor, or none.
+    (is (null (%matches "(?<!\", )\"#[0-9a-fA-F]{6}\"" explorer)))
+    (is (search "matchMedia(\"(prefers-color-scheme: light)\")"
+                explorer))
+    (is (search "graphs.length === 1 && graphs[0].open" main))))
+
 (test read-only-refuses-the-management-verbs
   "READ-ONLY: close and open answer 403 read-only from the ENDPOINT
 before touching the graph -- it stays open -- reads still answer, and

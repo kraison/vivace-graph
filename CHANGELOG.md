@@ -11,6 +11,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+### Changed
+
+- **The GUI in another page's frame** (#554). The second tab reads
+  "Workbench", where it read "Query": a page that embeds the GUI may
+  have a query page of its own. The page is light where the system's
+  setting is light, the canvas included; it was always dark. A roster
+  of one open graph opens on it, with no pick.
+
 ### Fixed
 
 - **The GUI's stats answer on a large store** (#546). The per-type

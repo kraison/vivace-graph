@@ -28,24 +28,33 @@ export function typeHue(type) {
 const nodeColor = (type) => `hsl(${typeHue(type)}, 55%, 50%)`;
 const edgeColor = (type) => `hsl(${typeHue(type)}, 45%, 55%)`;
 
-const CY_STYLE = [
+// The canvas's three fixed colours are the page's theme's (GH #554):
+// cytoscape takes no CSS, so they are read when the style is made,
+// and made again when the system's setting changes.
+function themeColor(name, fallback) {
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+const cyStyle = () => [
   { selector: "node",
     style: {
       "background-color": "data(color)",
       "label": "data(type)",
-      "color": "#8b96a3",
+      "color": themeColor("--text-dim", "#8b96a3"),
       "font-size": "9px",
       "text-valign": "bottom",
       "text-margin-y": 4,
       "width": 26,
       "height": 26,
       "border-width": 1,
-      "border-color": "#303a46",
+      "border-color": themeColor("--border", "#303a46"),
     } },
   { selector: "node:selected",
     style: {
       "border-width": 3,
-      "border-color": "#4fa3d1",
+      "border-color": themeColor("--accent", "#4fa3d1"),
     } },
   { selector: "edge",
     style: {
@@ -87,9 +96,11 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
 
   const cy = window.cytoscape({
     container: hostEl,
-    style: CY_STYLE,
+    style: cyStyle(),
     wheelSensitivity: 0.3,
   });
+  window.matchMedia("(prefers-color-scheme: light)")
+    .addEventListener("change", () => cy.style(cyStyle()));
 
   function refreshStatus() {
     const n = cy.nodes().length;
