@@ -21,7 +21,8 @@ between releases; cutting a release renames it to the new version and dates it.
   The counts now come from the type index, with no node read, and
   the page asks once a pick. **Changed with it:** a per-type count is
   of stored nodes, so a deleted node is counted until the store is
-  compacted, as the totals beside it always were.
+  compacted, as the totals beside it always were; the pane says so
+  under "Counts by type".
 
 ## [5.2.1] - 2026-12-06
 

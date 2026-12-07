@@ -233,6 +233,12 @@ button:disabled { opacity: 0.5; cursor: default; }
   color: var(--text-dim);
 }
 
+.stats-note {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
 .type-table {
   width: 100%;
   border-collapse: collapse;

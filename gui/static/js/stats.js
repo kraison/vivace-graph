@@ -125,6 +125,10 @@ export function createStatsPane({ bodyEl, onTypeSelect }) {
     bodyEl.appendChild(totals);
 
     bodyEl.appendChild(heading("Counts by type"));
+    // The counts are of stored nodes (GH #546).
+    bodyEl.appendChild(el("p", "stats-note",
+      "Counts and totals include deleted nodes until the store " +
+      "is compacted."));
     const table = typeTable(stats.vertexCountsByType,
                             stats.edgeCountsByType);
     // Delegated seam for the explorer (GH #271): the pane reports the
