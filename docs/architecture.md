@@ -19,12 +19,16 @@ keeps the file's descriptor from the prepare to the end of the commit;
 against 5.2.1 (8e4d143), 2026-12-06 (#543: a table's `config.dat`
 holds the journal of the split or removal under way, in the disk
 table; no figure changed; the lines cited in `linear-hash.lisp` are
-as of that tag). Each figure names the files it rests on. The figures
-are SVG files drawn by `docs/architecture/figures.py`, with every box
-placed by hand, using the shared helpers in `svgfig.py` (vendored from
-the diagrams skill). When a change alters what a figure shows, edit that
-figure's function, run `python3 docs/architecture/figures.py`, look at
-the result, and update this page's date and commit.
+as of that tag), and against the #549 branch, 2026-12-07 (#549: a slave
+that loses its master connects again, in the thread figure; #547 and
+#550 change no figure; the lines cited in `transaction-streaming.lisp`
+and `graph.lisp` are as of that branch). Each figure names the files it
+rests on. The figures are SVG files drawn by
+`docs/architecture/figures.py`, with every box placed by hand, using the
+shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
+change alters what a figure shows, edit that figure's function, run
+`python3 docs/architecture/figures.py`, look at the result, and update
+this page's date and commit.
 
 VivaceGraph is a graph database in Common Lisp: an object model over
 memory-mapped files, ACID transactions with multi-version storage, a
@@ -92,7 +96,7 @@ application's own listener, and the shared libraries loaded in-process
 
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
 `gui/server.lisp:10, 272-337`; `gui/static/js/api.js:22`;
-`transaction-streaming.lisp:15-19, 97-131, 299-318, 387-415, 478-513`;
+`transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-564`;
 `peer-streaming.lisp:18-44, 1045-1062, 1687-1735, 1744-1782`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
@@ -144,7 +148,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `graph.lisp:535-704, 931-1207, 1393-1532`;
+*Drawn from:* `graph.lisp:535-706, 933-1209, 1395-1534`;
 `allocator.lisp:3-8, 229-240`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
@@ -226,7 +230,7 @@ differences in what is recursive (`utilities.lisp:513-523`,
 `rw-lock.lisp:252-259`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
-`transaction-streaming.lisp:219-235, 271-318, 367-470, 478-513`;
+`transaction-streaming.lisp:220-236, 265-323, 358-382, 424-564`;
 `peer-streaming.lisp:955, 992, 1045-1062, 1326, 1420, 1482-1563,
 1691-1734, 1744-1782`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
@@ -234,7 +238,7 @@ differences in what is recursive (`utilities.lisp:513-523`,
 `transactions.lisp:899-940, 1020-1038, 1237, 2052-2088, 2746-2751,
 2894, 3176-3179, 3309-3311, 3425, 3473-3476, 3505, 3751-3815,
 3887-3889, 3938-3943, 3982-3996`; `graph-class.lisp:108, 220, 306-325,
-448-455, 521-528`; `graph.lisp:689, 1150-1151, 1243-1244`;
+448-455, 521-528`; `graph.lisp:705, 1152-1153, 1245-1246`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-132, 232, 266, 554-557, 626, 774, 777, 1160-1165`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,
@@ -278,7 +282,7 @@ field-stamp steps a peer adds to the journal write.
 3887-3929`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
 424-426, 612-615`; `prologc.lisp:1789-1799`;
-`transaction-streaming.lisp:229-235`; `docs/time-travel.md:27-63`.
+`transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.
 
 Where the other docs disagreed with the code these figures were drawn
 from: #503, fixed at fc37a4e.

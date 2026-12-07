@@ -578,9 +578,9 @@ THREADS = [
         "mailbox message (:timeout 1) to the socket",
         "exits on :shutdown, the flag or a broken pipe; not joined"]),
     ("<name>-repl-slave-thread", "SLAVE", "live", [
-        "connects (10 tries, doubling backoff); reads a tx into",
-        "tx/*.txn and applies it once: no TM lock, no OCC",
-        "reconnects on EOF; stop: flag + join"]),
+        "connects; reads a tx into tx/*.txn and applies it once:",
+        "no TM lock, no OCC; when the connection ends, connects",
+        "again (1 s, doubling to 60); stop: flag + join"]),
     ("<name>-peer-hub · peer hub session", "HUB", "live", [
         "accept; per device: handshake, auth, a pull phase under",
         "with-read-snapshot, a push phase through with-transaction"]),
