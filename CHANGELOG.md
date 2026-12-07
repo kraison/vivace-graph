@@ -52,6 +52,9 @@ between releases; cutting a release renames it to the new version and dates it.
   master recovered before this release is still missing from its
   slaves, and nothing in the log shows it: to be sure of a slave, make
   it again.
+- **A slave connects faster to a master with a long log** (#549). The
+  master seeked past each transaction the slave already had, 32
+  seconds for a million of them. It now reads past them, in about one.
 
 ## [5.2.1] - 2026-12-06
 
