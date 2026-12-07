@@ -8,6 +8,9 @@
 ;;;;        connects, so the slave must CATCH UP from the log.
 ;;;;   TX2  update a vertex's slot          -- committed AFTER the slave
 ;;;;   TX3  delete the other vertex            connects, so these stream LIVE.
+;;;;   TX4  insert a vertex while the graph, closed and opened again, is not
+;;;;        listening; TX5, another once it is.  The slave must RECONNECT
+;;;;        (GH #549).
 ;;;;
 ;;;; Coordination with the slave is via flag files under REPL_WORK.
 
@@ -150,6 +153,21 @@
           (mark-deleted (by-name "Bob"))    ; mark-deleted self-wraps a txn
           (format t "~&MASTER: TX3 committed (deleted Bob)~%") (finish-output))
         (write-flag "phase2done"))
+      (unless (wait-flag "phase2checked")
+        (format t "~&MASTER: timed out waiting for the live checks~%")
+        (mexit 1))
+      (close-graph g :snapshot-p nil)
+      (setf g (open-graph :repl-test-app dir :master-p t
+                          :replication-port port
+                          :replication-key "test-secret"
+                          :buffer-pool-size 1000))
+      (let ((*graph* g))
+        (stop-replication g)
+        (with-transaction () (make-r-person :name "Carol" :age 40))
+        (start-replication g)
+        (with-transaction () (make-r-person :name "Dave" :age 41)))
+      (format t "~&MASTER: reopened; TX4 and TX5 committed~%")
+      (finish-output)
       ;; stay alive until the slave is done (or 60s), then close cleanly
       (wait-flag "slave-done")
       (close-graph g :snapshot-p nil)

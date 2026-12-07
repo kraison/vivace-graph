@@ -66,47 +66,39 @@
 (defun read-stream-packet (stream)
   (read-uint64-sized-vector stream))
 
-(defun stream-all-packets (stream socket)
-  (loop
-     (let ((packet (read-stream-packet stream)))
-       (unless packet
-         (return))
-       (write-packet packet socket))))
-
 (defun stream-replication-log (socket replication-log minimum-transaction-id)
-  "Stream the transactions of REPLICATION-LOG having a transaction-id
-  equal to or higher than MINIMUM-TRANSACTION-ID to SOCKET."
-  ;; Transactions in a replication log are in monotonically increasing
-  ;; transaction id order, so as soon as a valid transaction id is
-  ;; seen, the remainder of the file can be streamed without
-  ;; inspection.
+  "Send SOCKET the transactions of REPLICATION-LOG having a
+transaction-id equal to or higher than MINIMUM-TRANSACTION-ID, each only
+when all of it is there.  => true when the log ends with a whole one,
+NIL when part of another follows (GH #547)."
   (with-open-file (stream replication-log :element-type '(unsigned-byte 8))
     (loop
-       (let ((packet (read-stream-packet stream)))
-         (unless packet
-           (return))
-         (let* ((tx-header (deserialize-tx-header-vector packet))
-                (position (file-position stream)))
-           (when (<= minimum-transaction-id (transaction-id tx-header))
-             (write-packet packet socket)
-             (return))
-           (file-position stream (+ position (write-size tx-header))))))
-    (stream-all-packets stream socket)))
-
-(defun stream-entire-replication-log (socket replication-log)
-  "Like STREAM-REPLICATION-LOG, but does not filter transaction id."
-  (with-open-file (stream replication-log :element-type '(unsigned-byte 8))
-    (stream-all-packets stream socket)))
+      (let* ((header (make-tx-header-vector))
+             (end (read-sequence header stream)))
+        (when (< end +tx-header-size+)
+          (return (zerop end)))
+        (let* ((tx-header (deserialize-tx-header-vector header))
+               (size (write-size tx-header)))
+          (if (< (transaction-id tx-header) minimum-transaction-id)
+              (file-position stream (+ (file-position stream) size))
+              (let ((writes (make-byte-vector size)))
+                (when (< (read-sequence writes stream) size)
+                  (return nil))
+                (write-packet header socket)
+                (write-packet writes socket))))))))
 
 (defgeneric stream-logged-transactions (graph session)
   (:method (graph session)
     (let* ((minimum-transaction-id (1+ (highest-transaction-id session)))
            (logs (applicable-replication-logs minimum-transaction-id
-                                              graph))
-           (socket (socket session)))
+                                              graph)))
       (log:debug "Streaming ~A to ~A" logs session)
-      (when logs
-        (stream-replication-log socket (first logs) minimum-transaction-id))
-      (map nil
-           (lambda (log) (stream-entire-replication-log socket log))
-           (rest logs)))))
+      (loop for (log . later) on logs
+            for whole-p = (stream-replication-log (socket session) log
+                                                  minimum-transaction-id)
+            ;; Part of a transaction at the end of the last log is being
+            ;; appended, and SESSION's mailbox will bring it.  In an
+            ;; older log a killed master left it, and going on would
+            ;; drop that transaction (GH #547, #551).
+            unless (or whole-p (null later))
+              do (error "~A ends part way through a transaction" log)))))

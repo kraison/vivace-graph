@@ -686,7 +686,6 @@ condition unchanged."
         (attach-to-system-clock graph system-clock))
       (ensure-directories-exist (persistent-transaction-directory graph))
       (init-replication-log graph)
-      (start-replication graph :package package)
       (setf (graph-open-p graph) t)
       ;; Build the DEF-UNIQUE constraints registered for this graph, as
       ;; OPEN-GRAPH does.  A fresh graph has no nodes, so this registers empty
@@ -701,6 +700,9 @@ condition unchanged."
         ;; counts into it instead of marking the maps stale and the first
         ;; count query pays no scan.
         (install-count-indexes graph))
+      ;; Last: what a slave is sent during the builds above would be
+      ;; counted by their scan and by its own apply (GH #550).
+      (start-replication graph :package package)
       graph)))
 
 (defun make-graph (name location &key master-p slave-p master-host

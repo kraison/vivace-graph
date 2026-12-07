@@ -19,19 +19,21 @@
                type-code))))
 
 (define-condition replication-network-error (error) ())
-(define-condition short-socket-read-error (replication-network-error) ())
-(define-condition eof-socket-error (replication-network-error) ())
+(define-condition short-socket-read-error (replication-network-error) ()
+  (:report "The connection ended part way through a read"))
+(define-condition eof-socket-error (replication-network-error) ()
+  (:report "The connection was closed"))
 
 (alexandria:define-constant +replication-buffer-size+ 4096)
 
-(defun simple-socket-read (socket buffer length &key (eof-error-p t))
+(defun simple-socket-read (socket buffer length)
   "Read LENGTH octets from SOCKET into BUFFER[0,LENGTH).  READ-SEQUENCE is
   permitted to return short of LENGTH without having reached end-of-file, and
   some implementations do -- notably ECL on Bionic (Android) returns whatever a
   single recv() delivered rather than blocking to fill -- so LOOP until the
   buffer is filled or a genuine EOF is hit.  If the very first read returns zero
-  octets, signals EOF-SOCKET-ERROR when EOF-ERROR-P is true, else returns NIL.
-  EOF after a partial fill signals SHORT-SOCKET-READ-ERROR.  Returns LENGTH."
+  octets, signals EOF-SOCKET-ERROR.  EOF after a partial fill signals
+  SHORT-SOCKET-READ-ERROR.  Returns LENGTH."
   (let ((stream (usocket:socket-stream socket))
         (pos 0))
     (loop
@@ -39,18 +41,16 @@
          (cond ((>= n length)
                 (return length))
                ((= n pos)               ; no progress -> end of file
-                (if (zerop pos)
-                    (if eof-error-p
-                        (error 'eof-socket-error)
-                        (return nil))
-                    (error 'short-socket-read-error)))
+                (error (if (zerop pos)
+                           'eof-socket-error
+                           'short-socket-read-error)))
                (t
                 (setf pos n)))))))
 
-(defun read-packet (socket &key (eof-error-p t))
+(defun read-packet (socket)
   ;; TODO: Accept a buffer argument to avoid consing?
   (let* ((buffer (make-byte-vector +replication-buffer-size+)))
-    (simple-socket-read socket buffer 8 :eof-error-p eof-error-p)
+    (simple-socket-read socket buffer 8)
     ;; TODO: Sanity check packet size?
     (let* ((packet-size (deserialize-uint64 buffer 0))
            (packet (make-byte-vector packet-size))
@@ -134,9 +134,8 @@
   (check-packet-type packet +plist-packet-type-code+)
   (deserialize-packet-plist packet :offset 10))
 
-(defun read-plist-packet (socket &key (eof-error-p t))
-  (let ((packet (read-packet socket :eof-error-p eof-error-p)))
-    (deserialize-plist-packet packet)))
+(defun read-plist-packet (socket)
+  (deserialize-plist-packet (read-packet socket)))
 
 (defun write-plist-packet (plist socket)
   (write-packet (serialize-plist-packet plist) socket))
@@ -166,7 +165,8 @@
 ;;;
 ;;; The master and slave may disconnect from each other without
 ;;; communication at any time. Each communication loop only continues
-;;; as long as STOP-REPLICATION-P is false.
+;;; as long as STOP-REPLICATION-P is false. A slave that loses its
+;;; master connects again (SLAVE-LOOP).
 ;;;
 ;;; The master accept loop, each slave session's streaming loop and the
 ;;; slave's receiving loop each run in a thread of their own; the last
@@ -182,7 +182,8 @@
           :protocol-version
           *replication-protocol-version*)))
 
-(define-condition invalid-auth-data-error (error) ())
+(define-condition invalid-auth-data-error (error) ()
+  (:report "The slave's replication key is not the master's"))
 
 (define-condition invalid-handshake-data-error (error)
   ((field
@@ -263,21 +264,23 @@
 
 (defun make-slave-session-handler (graph socket)
   "Returns a function that can be called to handle a new slave session
-on SOCKET."
+on SOCKET.  It logs an error rather than signal it, the handshake's
+included: whatever connects to the port decides those (GH #549)."
   (lambda ()
     (log:info "Starting slave session")
-    (let* ((session (initiate-slave-session graph socket))
-           (mailbox (mailbox session)))
-      (log:info "Slave session ~A initiated" session)
-      (add-slave-session session graph)
+    (let ((session nil))
       (handler-case
           (unwind-protect
                (progn
+                 (setf session (initiate-slave-session graph socket))
+                 (log:info "Slave session ~A initiated" session)
+                 (add-slave-session session graph)
                  (stream-logged-transactions graph session)
                  (loop
                     (when (stop-replication-p graph)
                       (return))
-                    (let ((tx (receive-message mailbox :timeout 1)))
+                    (let ((tx (receive-message (mailbox session)
+                                               :timeout 1)))
                       (case tx
                         ((nil)
                          ;; Hit timeout, do nothing
@@ -291,10 +294,12 @@ on SOCKET."
                            (broken-pipe-error ()
                              (return))))))))
             (log:info "Cleaning up slave session ~A" session)
-            (remove-slave-session session graph)
-            (ignore-errors (usocket:socket-close (socket session))))
+            (when session
+              (remove-slave-session session graph))
+            (ignore-errors (usocket:socket-close socket)))
         (error (c)
-          (log:error "~A erred: ~A" session c))))))
+          (log:error "~:[A slave's handshake~;~:*~A~] erred: ~A"
+                     session c))))))
 
 (defun server-accept-loop (graph)
   (let ((port (replication-port graph))
@@ -361,9 +366,11 @@ on SOCKET."
              (temporary-name (make-pathname :type "txn-replica-tmp"
                                             :defaults permanent-name)))
         (log:debug "Saving ~A to ~A" tx-header permanent-name)
+        ;; One that exists was left by a slave killed while it received
+        ;; this transaction (GH #549).
         (with-open-file (stream temporary-name
                                 :direction :output
-                                :if-exists :error
+                                :if-exists :supersede
                                 :element-type '(unsigned-byte 8))
           (write-sequence tx-header-vector stream)
           (dotimes (i (write-count tx-header))
@@ -430,44 +437,88 @@ below the highest applied" id)
            (apply-transaction transaction graph)
            t))))
 
+(defparameter *slave-reconnect-delay* 1
+  "Seconds a slave waits before it connects to its master again.  The
+wait doubles, up to *SLAVE-RECONNECT-MAX-DELAY*, each time a connection
+brings no transaction.  Set it globally: the slave has its own thread.")
+
+(defparameter *slave-reconnect-max-delay* 60
+  "The longest a slave waits, in seconds, before it connects again.")
+
+(defun wait-for-master (socket graph)
+  "Wait until there is something to read from SOCKET, its end included.
+=> true then, NIL when GRAPH's replication is stopped first."
+  (loop until (stop-replication-p graph)
+        thereis (usocket:wait-for-input socket :timeout 1 :ready-only t)))
+
+(defun receive-transaction (socket graph)
+  "Read a transaction from SOCKET and save it to GRAPH's disk.  => the
+transaction."
+  (let ((packet (read-packet socket)))
+    (check-packet-type packet +tx-header-type-code+)
+    (stream-transaction-to-disk packet socket graph)))
+
+(defun follow-master (graph)
+  "Connect the slave GRAPH to its master and apply what it sends, until
+the connection ends or replication is stopped.  => how many transactions
+arrived.  An error in connecting, reading or decoding ends the
+connection.  One that connecting again would only repeat is signalled:
+a handshake that does not match, or a failed apply (GH #549)."
+  (let ((socket nil) (received 0))
+    (flet ((from-master (function)
+             (handler-case (funcall function)
+               ((and error (not invalid-handshake-data-error)) (c)
+                 (log:warn "Lost the master ~A:~A: ~A" (master-host graph)
+                           (replication-port graph) c)
+                 (return-from follow-master received)))))
+      (unwind-protect
+           (progn
+             (from-master
+              (lambda ()
+                (setf socket (usocket:socket-connect
+                              (master-host graph) (replication-port graph)
+                              :element-type '(unsigned-byte 8)))
+                (when (wait-for-master socket graph)
+                  (initiate-master-session graph socket)
+                  (log:info "Master session initiated"))))
+             (loop while (from-master
+                          (lambda () (wait-for-master socket graph)))
+                   do (let ((transaction
+                              (from-master
+                               (lambda ()
+                                 (receive-transaction socket graph)))))
+                        (incf received)
+                        (apply-replicated-transaction transaction graph)
+                        (mark-as-committed
+                         (transaction-pathname transaction))))
+             received)
+        (when socket
+          (ignore-errors (usocket:socket-close socket)))))))
+
 (defgeneric slave-loop (graph)
   (:documentation
    "This function is called in a slave to connect to a master and
-   receive transaction packets.")
+   receive transaction packets.  It connects again whenever the
+   connection ends, from the highest transaction id applied, until
+   replication is stopped.")
   (:method (graph)
     ;; Bind *graph* for this slave thread: the transaction deserializers
     ;; (deserialize-edge-head etc.) default their :graph arg to *graph* when
     ;; resolving node type-ids against the schema, and a fresh thread has it
     ;; unbound.
     (let ((*graph* graph)
-          (host (master-host graph))
-          (port (replication-port graph))
-          socket)
-      (flet ((connect ()
-               (setf socket (connect-slave-to-master host port))
-               (initiate-master-session graph socket)
-               (log:info "Master session initiated")))
-        (connect)
-        (loop
-           (when (stop-replication-p graph)
-             (ignore-errors (usocket:socket-close socket))
-             (log:info "Replication stopping")
-             (return))
-           (tagbody
-            retry
-              (when (usocket:wait-for-input socket :timeout 1 :ready-only t)
-                (let ((packet (read-packet socket :eof-error-p nil)))
-                  (when (null packet)
-                    ;; On EOF, try to reconnect socket
-                    (connect)
-                    (go retry))
-                  (check-packet-type packet +tx-header-type-code+)
-                  (let ((transaction (stream-transaction-to-disk packet
-                                                                 socket
-                                                                 graph)))
-                    (apply-replicated-transaction transaction graph)
-                    (mark-as-committed
-                     (transaction-pathname transaction)))))))))))
+          (delay *slave-reconnect-delay*))
+      (loop
+        (when (plusp (follow-master graph))
+          (setf delay *slave-reconnect-delay*))
+        ;; In short sleeps: STOP-REPLICATION waits for this thread.
+        (loop for left = delay then (- left 1/4)
+              until (or (<= left 0) (stop-replication-p graph))
+              do (sleep (min left 1/4)))
+        (when (stop-replication-p graph)
+          (log:info "Replication stopping")
+          (return))
+        (setf delay (min (* 2 delay) *slave-reconnect-max-delay*))))))
 
 
 ;;; Starting/stopping replication

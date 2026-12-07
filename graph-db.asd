@@ -677,7 +677,7 @@ cl-temporal-extent."
   ;; :graph-db/perf-test is load-only here: perf/check-tests exercises the
   ;; pure check-perf comparison logic (GH #253); no benchmark ever runs.
   :depends-on (:graph-db :graph-db/test-scratch :graph-db/perf-test
-               :fiveam :drakma)
+               :fiveam :drakma :trivial-gray-streams)
   :pathname "tests/"
   :serial t
   :components ((:file "package")
@@ -784,6 +784,7 @@ cl-temporal-extent."
                (:file "count-rebuild-tests") ; GH #538
                (:file "bplus-recovery-tests") ; GH #528
                (:file "replicated-apply-tests") ; GH #504
+               (:file "slave-connection-tests") ; GH #547, #549
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140
                (:file "index-prolog-tests")        ; GH #102

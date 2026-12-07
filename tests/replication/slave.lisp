@@ -1,14 +1,17 @@
 ;;;; Replication test -- SLAVE process.
 ;;;;
 ;;;; Driven by run-replication-test.sh.  Reads REPL_SLAVE_DIR, REPL_PORT and
-;;;; REPL_WORK from the environment, connects to the master, and verifies two
-;;;; phases:
+;;;; REPL_WORK from the environment, connects to the master, and verifies
+;;;; three phases:
 ;;;;
 ;;;;   CATCH-UP: the pre-connect TX1 (2 vertices + 1 edge) replays in full,
 ;;;;             with EXACTLY 2 vertices and 1 edge (no double-apply).
 ;;;;   LIVE:     the post-connect update + delete stream through, leaving
 ;;;;             exactly 1 live vertex named "Alice2" and 0 edges (deleting
 ;;;;             Bob removes the incident edge).
+;;;;   RECONNECT: the master closes its graph and opens it again; what it
+;;;;             committed meanwhile and after arrives, with no restart of
+;;;;             the slave (GH #549).
 ;;;;
 ;;;; Exits 0 on success, 1 on any failed check or timeout.
 
@@ -191,7 +194,16 @@
             ;; Exercise version-aware GC over the replicated chains; must not error.
             (check (handler-case (progn (graph-db::gc-heap g) t)
                      (error (c) (format t "~&  gc-heap error: ~A~%" c) nil))
-                   "live: gc-heap walks replicated version chains cleanly")))
+                   "live: gc-heap walks replicated version chains cleanly")
+            ;; --- Phase 3: the master goes away and comes back ---
+            (write-flag "phase2checked")
+            (flet ((names ()
+                     (sort (mapcar (lambda (v) (slot-value v 'name)) (live))
+                           #'string<)))
+              (wait-until (lambda () (= 3 (length (live)))))
+              (check (equal '("Alice2" "Carol" "Dave") (names))
+                     "reconnect: what the master committed arrives (~S)"
+                     (names)))))
         (close-graph g :snapshot-p nil))
       (write-flag "slave-done")
       (if (zerop *fails*)

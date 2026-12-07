@@ -23,6 +23,28 @@ between releases; cutting a release renames it to the new version and dates it.
   of stored nodes, so a deleted node is counted until the store is
   compacted, as the totals beside it always were; the pane says so
   under "Counts by type".
+- **A slave reconnects to its master** (#549). When the connection
+  ended, between two transactions or inside one, the slave's receiving
+  thread died and replication stopped until the slave was restarted;
+  a Lisp run with its debugger disabled exited. The manual promised
+  otherwise. It now connects again and resumes from the last
+  transaction it applied, after a wait of a second that doubles up to
+  a minute while nothing arrives. **Changed with it:** a slave whose
+  master is down no longer gives up after about eight and a half
+  minutes, and closing one no longer waits for that. A handshake that
+  does not match and a transaction that cannot be applied still end
+  the thread with an error.
+- **A slave killed while it received a transaction** can receive it
+  again (#549). The file it left made every later attempt fail.
+- **A master survives a failed handshake** (#549). A connection to its
+  replication port that closed early, or had the wrong key, was an
+  unhandled error, which ended a master run with its debugger disabled.
+- **A slave that connects during a commit is sent whole transactions**
+  (#547). It could be sent the part of one that the master had appended
+  to its log so far, and then all of it again.
+- **A new slave counts each transaction once** (#550). `make-graph`
+  started to receive before it built the count indexes, so what arrived
+  in between could be counted twice.
 
 ## [5.2.1] - 2026-12-06
 
