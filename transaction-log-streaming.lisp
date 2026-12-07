@@ -154,12 +154,14 @@ and its id: 0 and NIL when there is none."
         (incf end (+ head-size size))
         (setf id (transaction-id tx-header))))))
 
-(defun add-op-identity (file graph)
+(defun add-op-identity (file size graph)
   "Give the op in FILE, the .txn file of a release before GH #555, an
-identity as one the peer GRAPH authored.  => the identity."
+identity as one the peer GRAPH authored, after its SIZE octets.  => the
+identity."
   (let ((op (mint-op-identity graph)))
-    (with-open-file (stream file :direction :output :if-exists :append
+    (with-open-file (stream file :direction :output :if-exists :overwrite
                                  :element-type '(unsigned-byte 8))
+      (file-position stream size)
       (write-sequence (op-identity-packet op) stream))
     op))
 
@@ -181,7 +183,10 @@ FILE is damaged."
           (if (peer-graph-p graph)
               (join-octets (op-identity-packet
                             (or (tx-op transaction)
-                                (add-op-identity file graph)))
+                                (add-op-identity
+                                 file
+                                 (+ +tx-header-size+ (length writes))
+                                 graph)))
                            header writes)
               (join-octets header writes)))))))
 

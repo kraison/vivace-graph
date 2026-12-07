@@ -2579,11 +2579,7 @@ left in the stream."
                                      (write-count tx-header)
                                      i)
                collect node))
-      (let ((packet (read-uint64-sized-vector stream)))
-        (when packet
-          (multiple-value-bind (origin op-id lamport)
-              (deserialize-peer-meta packet)
-            (setf (tx-op tx-header) (list op-id origin lamport)))))
+      (setf (tx-op tx-header) (read-op-identity stream))
       tx-header)))
 
 (defgeneric persistent-transaction-directory (graph)
@@ -2614,8 +2610,7 @@ no-op as FINALIZE-TX-PERSISTENCE (GH #170 Task 4).")
       (persist-tx transaction
                   (transaction-temporary-pathname transaction)
                   (transaction-pathname transaction))
-      (append-to-replication-log (transaction-manager transaction)
-                                 (bytes transaction)))))
+      (log-transaction transaction (bytes transaction)))))
 
 (defun transaction-prepare-pathname (transaction)
   "A unique per-attempt temp pathname, keyed by SEQUENCE-NUMBER (the
@@ -2758,7 +2753,7 @@ Bound too while a peer's recovery replays a .txn file, to the op in it.")
 
 (defun peer-next-lamport (graph)
   "Advance and return GRAPH's Lamport clock, persisting the new value (PT-8).
-Called under the replication-log lock while journaling an authored op; the
+Called under the manager lock, before an authored op's .txn is renamed; the
 lamport-lock (innermost) makes the read-modify-write atomic against a concurrent
 PEER-OBSERVE-LAMPORT on another thread."
   (with-recursive-lock-held ((lamport-lock graph))
@@ -2853,6 +2848,15 @@ bounce-back; a new one otherwise.  GRAPH's clock is past its stamp."
   (destructuring-bind (op-id origin lamport) op
     (serialize-peer-meta origin op-id lamport +peer-op-authored+)))
 
+(defun read-op-identity (stream)
+  "The identity at STREAM, after the writes of a .txn file, or NIL when
+there is none, or a part: ADD-OP-IDENTITY was killed."
+  (let ((packet (make-byte-vector +peer-meta-packet-size+)))
+    (when (= (read-sequence packet stream) +peer-meta-packet-size+)
+      (multiple-value-bind (origin op-id lamport)
+          (deserialize-peer-meta packet)
+        (list op-id origin lamport)))))
+
 (defun record-committed-op (transaction graph op)
   "Note that the peer GRAPH has applied OP, TRANSACTION's, so that a
 re-homed bounce-back is deduped (design §6).  An op authored here stamps
@@ -2868,9 +2872,7 @@ applies the merge's stamps."
                                 lamport origin))))))
 
 (defun withdraw-transaction-file (transaction)
-  "Undo the rename that committed TRANSACTION, which could not be logged.
-The manager lock is still held and nothing is applied, so nobody has
-seen it (GH #556)."
+  "Undo the rename that committed TRANSACTION, which could not be logged."
   (let ((file (transaction-pathname transaction)))
     (handler-case (delete-file file)
       (error (c)
@@ -2961,15 +2963,10 @@ suppression onto any OTHER graph committing on the same thread."
         (serialize-uint64 (bytes transaction)
                           (transaction-id transaction)
                           +tx-header-id-offset+)
-        (let ((logged-p nil))
-          (unwind-protect
-               (progn (append-to-replication-log
-                       tm (if op
-                              (join-octets packet (bytes transaction))
-                              (bytes transaction)))
-                      (setf logged-p t))
-            (unless logged-p
-              (withdraw-transaction-file transaction))))
+        (log-transaction transaction
+                         (if op
+                             (join-octets packet (bytes transaction))
+                             (bytes transaction)))
         (when op
           (record-committed-op transaction gr op))))))
 
@@ -3324,28 +3321,40 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
   (%posix-ftruncate (replication-log tm) (replication-log-size tm))
   (setf (replication-log-torn-p tm) nil))
 
-(defun append-to-replication-log (tm octets)
-  "Append OCTETS, a whole transaction, to TM's replication log.  If that
-fails the log is as it was, or is made so before the next append."
-  (with-recursive-lock-held ((replication-log-lock tm))
-    (when (replication-log-torn-p tm)
-      (mend-replication-log tm))
-    (setf (replication-log-torn-p tm) t)
-    (unwind-protect
-         (progn (%posix-pwrite-octets (replication-log tm) octets
-                                      (replication-log-size tm))
-                (incf (replication-log-size tm) (length octets))
-                (setf (replication-log-torn-p tm) nil))
-      (when (replication-log-torn-p tm)
-        (handler-case (mend-replication-log tm)
-          (error (c)
-            (log:error "~A has part of a transaction at its end: ~A"
-                       (replication-log-file tm) c)))))))
+(defun log-transaction (transaction octets)
+  "Append OCTETS, the log entry of TRANSACTION, whose .txn file has its
+name, to the replication log.  When that fails, or is left, undo both:
+the log is cut back, then the file is removed.  The manager lock is held
+and nothing is applied, so TRANSACTION is not committed (GH #556).  A log
+that cannot be cut back takes no entry until it can."
+  (let ((tm (transaction-manager transaction)))
+    (with-recursive-lock-held ((replication-log-lock tm))
+      (let ((size (replication-log-size tm))
+            (logged-p nil))
+        (unwind-protect
+             (progn
+               (when (replication-log-torn-p tm)
+                 (mend-replication-log tm))
+               (setf (replication-log-torn-p tm) t)
+               (%posix-pwrite-octets (replication-log tm) octets size)
+               (setf (replication-log-size tm) (+ size (length octets))
+                     (replication-log-torn-p tm) nil
+                     logged-p t))
+          (unless logged-p
+            (setf (replication-log-size tm) size
+                  (replication-log-torn-p tm) t)
+            (handler-case (mend-replication-log tm)
+              (error (c)
+                (log:error "~A has part of a transaction at its end: ~A"
+                           (replication-log-file tm) c)))
+            (withdraw-transaction-file transaction)))))))
 
 (defgeneric close-replication-log (graph)
   (:method (graph)
     (let ((tm (transaction-manager graph)))
       (when (replication-log tm)
+        (when (replication-log-torn-p tm)
+          (ignore-errors (mend-replication-log tm)))
         (%posix-close (replication-log tm))
         (setf (replication-log tm) nil)))))
 

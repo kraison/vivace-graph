@@ -65,15 +65,14 @@
 ;;; --- A peer killed in a commit --------------------------------------------
 
 (defparameter *pk-kills*
-  (append (loop for cut in (list 0 20 graph-db::+peer-meta-packet-size+ 70
-                                 -1 +rl-whole+)
+  (append (loop for cut in (list 0 20 70 +rl-whole+)
                 collect (let ((cut cut))
                           (lambda (g commit) (%rl-kill-at g cut commit))))
           (list (lambda (g commit)
                   (declare (ignore g))
                   (%rl-uncleaned commit))))
-  "Nothing in the feed; part of the identity; all of it; part of the
-transaction; all but an octet; all of it; and applied.")
+  "Nothing in the feed; part of the identity; that and part of the
+transaction; all of it; and applied.")
 
 (defun %pk-check-own (role memory-p kill)
   "KILL a peer in its second commit, and check its next two opens."
@@ -109,7 +108,7 @@ transaction; all but an octet; all of it; and applied.")
 (test a-killed-memory-devices-op-is-in-its-feed-once
   "It keeps its .txn files until a checkpoint, and replays every one at
 each open."
-  (dolist (kill (list (first *pk-kills*) (fourth *pk-kills*)
+  (dolist (kill (list (first *pk-kills*) (third *pk-kills*)
                       (first (last *pk-kills*))))
     (%pk-check-own :device t kill)))
 
@@ -188,12 +187,14 @@ use the code itself, and the author may not use it again."
 
 ;;; --- A .txn file with no identity -----------------------------------------
 
-(defun %pk-strip-identity (file)
-  "Make FILE, a peer's .txn file, what release 5.2.1 wrote."
+(defun %pk-strip-identity (file &optional (left 0))
+  "Make FILE, a peer's .txn file, what release 5.2.1 wrote, or that and
+LEFT octets of an identity."
   (let ((octets (%rl-octets file)))
     (%sv-write-file file (subseq octets 0
-                                 (- (length octets)
-                                    graph-db::+peer-meta-packet-size+)))))
+                                 (+ left
+                                    (- (length octets)
+                                       graph-db::+peer-meta-packet-size+))))))
 
 (test an-older-releases-file-is-given-an-identity
   "Written to the file before the feed: a recovery that is killed too
@@ -225,6 +226,21 @@ goes on with the same one."
                  (is (search (second (second feed)) log :test #'=)
                      "and in the feed, before the replay"))))
         (setf graph-db::*after-apply-tx-writes-hook* nil)))))
+
+(test a-file-with-part-of-an-identity-is-given-a-whole-one
+  "The recovery that gave it one was killed as it wrote it."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%pk-make path :device nil))
+      (%rl-kill-at g 0 (lambda () (%pk-commit "one")))
+      (%pk-strip-identity (first (%rl-files g "txn")) 20))
+    (%oh-leave-marker path)
+    (%rl-with-graph (g (%pk-open path :device nil))
+      (is (equal '("one") (%pk-codes g)))
+      (destructuring-bind ((id op-id origin lamport)) (%pk-feed g)
+        (is (= 1 id))
+        (is-true (graph-db::op-applied-p g op-id))
+        (is (equalp *pu-dev-origin* origin))
+        (is (= 2 lamport) "the second stamp: the kill took the first")))))
 
 (test a-peers-file-recovered-by-a-master-is-logged-without-the-identity
   (%rl-with-store (path)

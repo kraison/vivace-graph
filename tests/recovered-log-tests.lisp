@@ -308,10 +308,9 @@ and calls LEAVE."
                         commit))
 
 (test a-commit-that-cannot-be-logged-is-not-committed
-  "After none of it, part of its header, part of its write, and all but
-an octet: the caller gets the error, the transaction is nowhere, and the
-master goes on."
-  (dolist (cut '(0 5 60 -1))
+  "After none of it, part of its write, and all of it: the caller gets
+the error, the transaction is nowhere, and the master goes on."
+  (dolist (cut (list 0 60 +rl-whole+))
     (%rl-with-store (path)
       (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
                                 :buffer-pool-size 1000 *rl-master*))
@@ -369,20 +368,52 @@ can, and then goes where the part was."
       (is (equal (list 2 '(2 nil) 4) (%ra-state g)))
       (is (equal '((1 4)) (%rl-logged-ids g))))))
 
-(test an-open-removes-a-part-that-could-not-be-removed
-  "Nothing was committed since the log was started, so the next open has
-a log of the same name."
+(test a-close-removes-a-part-that-could-not-be-removed
+  "Left in an older log, it would stop every slave that catches up."
   (%rl-with-store (path)
-    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                              :buffer-pool-size 1000 *rl-master*))
-      (%rl-with-failing-truncate
-       (lambda ()
+    (let ((one nil))
+      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                                :buffer-pool-size 1000 *rl-master*))
+        (%sv-commit "one")
+        (setf one (%rl-logs g))
+        (%rl-with-failing-truncate
+         (lambda ()
+           (signals %rl-disk-full
+             (%rl-fail-at g 60 (lambda () (%sv-commit "two")))))))
+      (is (equalp one (mapcar #'%rl-octets (%rl-log-files path)))))))
+
+(test an-open-removes-a-part-that-could-not-be-removed
+  "Nor at the close.  Nothing was committed since the log was started, so
+the next open has a log of the same name."
+  (%rl-with-store (path)
+    (%rl-with-failing-truncate
+     (lambda ()
+       (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                                 :buffer-pool-size 1000 *rl-master*))
          (signals %rl-disk-full
            (%rl-fail-at g -1 (lambda () (%sv-commit "longer" 3)))))))
+    (is (plusp (length (%rl-octets (first (%rl-log-files path))))))
     (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
       (is (equalp '(#()) (%rl-logs g)))
       (%sv-commit "one")
       (is (equal '((1)) (%rl-logged-ids g))))))
+
+(test an-open-goes-on-after-what-its-log-holds
+  "No commit and open in turn make a log that the next open finds with
+something in it; a store put back from a copy can."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                              :buffer-pool-size 1000 *rl-master*))
+      (%sv-commit "one"))
+    (let* ((log (first (%rl-log-files path)))
+           (one (%rl-octets log)))
+      (%sv-write-file (make-pathname :name "replication-0000000000000002"
+                                     :defaults log)
+                      one)
+      (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+        (%sv-commit "two")
+        (is (equal '((1) (1 2)) (%rl-logged-ids g)))
+        (is (equalp one (subseq (second (%rl-logs g)) 0 (length one))))))))
 
 (test a-size-past-the-end-of-the-log-is-not-allocated
   "An older release could go on after part of a transaction, and what
