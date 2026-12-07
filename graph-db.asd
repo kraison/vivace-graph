@@ -785,6 +785,7 @@ cl-temporal-extent."
                (:file "bplus-recovery-tests") ; GH #528
                (:file "replicated-apply-tests") ; GH #504
                (:file "slave-connection-tests") ; GH #547, #549
+               (:file "recovered-log-tests") ; GH #551
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140
                (:file "index-prolog-tests")        ; GH #102

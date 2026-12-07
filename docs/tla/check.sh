@@ -12,7 +12,8 @@ trap 'rm -rf "$work"' EXIT
 failed=0
 
 # label, expected, MaxDrops, AppendInOneStep, DropSecondCopy,
-# SendWholeOnly, ReconnectAtEnd, ReconnectOnError
+# SendWholeOnly, ReconnectAtEnd, ReconnectOnError; then MaxKills and
+# LogRecovered, which are 0 and "no" when left out
 check() {
   cat > "$work/case.cfg" <<CFG
 SPECIFICATION Spec
@@ -24,7 +25,9 @@ CONSTANTS
   SendWholeOnly = $6
   ReconnectAtEnd = $7
   ReconnectOnError = $8
-INVARIANTS OnceInOrder SlaveAlive
+  MaxKills = ${9:-0}
+  LogRecovered = "${10:-no}"
+INVARIANTS OnceInOrder NotAhead SlaveAlive
 PROPERTY CaughtUp
 CFG
   cp "$here/SlaveCatchup.tla" "$work/"
@@ -60,4 +63,8 @@ check 'with #547, half of #549, one drop' SlaveAlive 1 FALSE TRUE TRUE TRUE FALS
 check 'with #547 and #549, two drops'    passes     2 FALSE TRUE TRUE TRUE TRUE
 check 'with #549 alone, two drops' passes     2 FALSE TRUE FALSE TRUE TRUE
 check 'with #547 and #549, without #504 (control)' OnceInOrder 2 FALSE FALSE TRUE TRUE TRUE
+check 'with #547 and #549, a killed master' OnceInOrder 0 FALSE TRUE TRUE TRUE TRUE 1 no
+check 'logged after its file is gone, one kill' passes 0 FALSE TRUE TRUE TRUE TRUE 1 last
+check 'logged after its file is gone, two kills' OnceInOrder 0 FALSE TRUE TRUE TRUE TRUE 2 last
+check 'with #551, two kills' passes 0 FALSE TRUE TRUE TRUE TRUE 2 first
 exit "$failed"

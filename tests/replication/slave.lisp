@@ -2,7 +2,7 @@
 ;;;;
 ;;;; Driven by run-replication-test.sh.  Reads REPL_SLAVE_DIR, REPL_PORT and
 ;;;; REPL_WORK from the environment, connects to the master, and verifies
-;;;; three phases:
+;;;; four phases:
 ;;;;
 ;;;;   CATCH-UP: the pre-connect TX1 (2 vertices + 1 edge) replays in full,
 ;;;;             with EXACTLY 2 vertices and 1 edge (no double-apply).
@@ -12,6 +12,8 @@
 ;;;;   RECONNECT: the master closes its graph and opens it again; what it
 ;;;;             committed meanwhile and after arrives, with no restart of
 ;;;;             the slave (GH #549).
+;;;;   KILLED:   the master is killed half way through logging a commit; it
+;;;;             recovers, and that commit and the next arrive (GH #551).
 ;;;;
 ;;;; Exits 0 on success, 1 on any failed check or timeout.
 
@@ -203,6 +205,14 @@
               (wait-until (lambda () (= 3 (length (live)))))
               (check (equal '("Alice2" "Carol" "Dave") (names))
                      "reconnect: what the master committed arrives (~S)"
+                     (names))
+              ;; --- Phase 4: the master is killed, and recovers ---
+              (write-flag "phase3checked")
+              ;; The waits between attempts double while it is down.
+              (wait-until (lambda () (= 5 (length (live)))) 120)
+              (check (equal '("Alice2" "Carol" "Dave" "Erin" "Frank")
+                            (names))
+                     "killed: the commit it was killed in arrives (~S)"
                      (names)))))
         (close-graph g :snapshot-p nil))
       (write-flag "slave-done")

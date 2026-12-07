@@ -136,7 +136,7 @@ migration signal.
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
-| `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit; masters and peers log |
+| `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit; masters and peers log, and a killed master's next open completes its last log |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
 | `transaction-id.dat` | the highest committed id | commits |
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` |
@@ -156,7 +156,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `index.lisp:707-727`; `count-index.lisp:614-638`;
 `unique-constraint.lisp:979-1009`; `spatial-registry.lisp:117-125`;
 `transactions.lisp:1193-1217, 1679-1686, 2570-2615, 2656-2723,
-3245-3263, 3699-3705, 3891-3929`; `txn-log.lisp:7-86, 170-189`;
+3245-3263, 3699-3705, 3894-3934`; `txn-log.lisp:7-86, 170-189`;
 `backup.lisp:215-247, 331-365`; `memory-graph.lisp:204, 352-392,
 1047-1068, 1189-1203, 1328`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:134-137,
@@ -237,7 +237,7 @@ differences in what is recursive (`utilities.lisp:513-523`,
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
 `transactions.lisp:899-940, 1020-1038, 1237, 2052-2088, 2746-2751,
 2894, 3176-3179, 3309-3311, 3425, 3473-3476, 3505, 3751-3815,
-3887-3889, 3938-3943, 3982-3996`; `graph-class.lisp:108, 220, 306-325,
+3890-3892, 3943-3948, 3987-4001`; `graph-class.lisp:108, 220, 306-325,
 448-455, 521-528`; `graph.lisp:705, 1153-1154, 1246-1247`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-132, 232, 266, 554-557, 626, 774, 777, 1160-1165`;
@@ -279,7 +279,7 @@ field-stamp steps a peer adds to the journal write.
 443-480, 490-526, 601-611, 680-779, 881-940, 977-1038, 1087-1138,
 2050-2088, 2518-2525, 2606-2615, 2816-2932, 2975-2981, 3112-3147, 3176-3179,
 3284-3329, 3359-3394, 3409-3427, 3488-3534, 3553-3695, 3699-3843,
-3887-3929`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
+3890-3934`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
 424-426, 612-615`; `prologc.lisp:1789-1799`;
 `transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.

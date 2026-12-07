@@ -3293,8 +3293,9 @@ The communication protocol between master and slave is designed for efficiency a
     - It begins with the first relevant log file and streams only the necessary transactions (those with a higher ID).
     - It then streams all subsequent log files in their entirety.
     - Each transaction is sent as a header packet followed by one packet for each write, and only once all of it is in the log. One the master is still appending reaches the slave through the session's mailbox instead (#547).
-    - A log that ends part way through a transaction, with a later log after it, was left by a master killed during the append. The master sends nothing past it, so as not to drop that transaction, and logs an error each time a slave asks; that slave has to be made again (#551).
-
+    - A master killed in a commit, after the transaction is durable and before all of it is in the log, recovers the transaction when it is next opened. That open first writes to the log what is missing there, so every slave is sent the transaction, once (#551).
+    - Open a killed master with ~:master-p t~. Any other open recovers the transaction without logging it, as it logs nothing else it commits, and no slave is sent it.
+    - A log that ends part way through a transaction, with a later log after it, was left by a master recovered under release 5.2.1 or older, or without ~:master-p~. The master sends nothing past it, so as not to drop that transaction, and logs an error each time a slave asks; that slave has to be made again.
     - A transaction the master commits /while/ the slave catches up is in the log it is streaming and in the session's mailbox as well, so the slave is sent it twice. The slave applies a transaction only when its id is above the highest it has applied (~apply-replicated-transaction~), which drops the second copy: an apply is not idempotent, and a create applied twice was counted twice (#504).
 
 3.  *Real-Time Replication:* Once the slave is fully caught up with the historical logs, the master keeps the connection open. Whenever a new transaction is committed on the master, the `replicate-transaction` method is called, which immediately broadcasts the serialized transaction packet to all connected slaves.

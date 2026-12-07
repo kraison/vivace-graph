@@ -37,6 +37,10 @@ REPL_LISP_CMD="ccl --load" tests/replication/run-replication-test.sh
   one vertex while it is not listening and one once it is; both reach the
   slave, which is not restarted. The cases one process can pause or cut are
   in `tests/slave-connection-tests.lisp`.
+- **Killed** (#551): the master ends with half of a commit in its replication
+  log, and a second process recovers the store; that commit and the next reach
+  the slave. The other points of a kill are in
+  `tests/recovered-log-tests.lisp`.
 
 ## Files
 

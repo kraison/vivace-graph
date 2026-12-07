@@ -11,6 +11,9 @@
 ;;;;   TX4  insert a vertex while the graph, closed and opened again, is not
 ;;;;        listening; TX5, another once it is.  The slave must RECONNECT
 ;;;;        (GH #549).
+;;;;   TX6  insert a vertex, killed with half of it in the replication log.
+;;;;        The runner starts this file again with REPL_MASTER_RECOVER set:
+;;;;        it recovers TX6, and commits TX7 (GH #551).
 ;;;;
 ;;;; Coordination with the slave is via flag files under REPL_WORK.
 
@@ -65,6 +68,40 @@
                     #-(or sbcl ccl ecl) (uiop:quit code))
 
 (load (merge-pathnames "schema.lisp" *load-pathname*))
+
+(defclass killing-log (trivial-gray-streams:fundamental-binary-output-stream)
+  ((inner :initarg :inner :reader inner))
+  (:documentation "A replication log that ends the process, with no
+unwinding and no exit hooks, half way through an append."))
+
+(defmethod trivial-gray-streams:stream-write-sequence
+    ((s killing-log) seq start end &key)
+  (declare (ignore end))
+  (write-sequence seq (inner s) :start start :end (floor (length seq) 2))
+  (finish-output (inner s))
+  (format t "~&MASTER: killed in TX6~%") (finish-output)
+  (cffi:foreign-funcall "_exit" :int 9 :void))
+
+(defun recover-and-finish ()
+  (let* ((g (open-graph :repl-test-app (uiop:getenv "REPL_MASTER_DIR")
+                        :master-p t :if-not-closed :recover
+                        :replication-port (parse-integer
+                                           (uiop:getenv "REPL_PORT"))
+                        :replication-key "test-secret"
+                        :buffer-pool-size 1000))
+         (*graph* g))
+    (with-transaction () (make-r-person :name "Frank" :age 43))
+    (format t "~&MASTER: recovered; TX7 committed~%") (finish-output)
+    (wait-flag "slave-done" 150)
+    (close-graph g :snapshot-p nil)
+    (format t "~&MASTER: closed~%") (finish-output)
+    (mexit 0)))
+
+(when (uiop:getenv "REPL_MASTER_RECOVER")
+  (handler-case (recover-and-finish)
+    (error (c)
+      (format t "~&MASTER ERROR: ~A~%" c) (finish-output)
+      (mexit 1))))
 
 (handler-case
     (let* ((dir  (uiop:getenv "REPL_MASTER_DIR"))
@@ -168,11 +205,15 @@
         (with-transaction () (make-r-person :name "Dave" :age 41)))
       (format t "~&MASTER: reopened; TX4 and TX5 committed~%")
       (finish-output)
-      ;; stay alive until the slave is done (or 60s), then close cleanly
-      (wait-flag "slave-done")
-      (close-graph g :snapshot-p nil)
-      (format t "~&MASTER: closed~%") (finish-output)
-      (mexit 0))
+      (unless (wait-flag "phase3checked")
+        (format t "~&MASTER: timed out waiting for the reconnect checks~%")
+        (mexit 1))
+      (let ((*graph* g) (tm (transaction-manager g)))
+        (setf (replication-log tm)
+              (make-instance 'killing-log :inner (replication-log tm)))
+        (with-transaction () (make-r-person :name "Erin" :age 42)))
+      (format t "~&MASTER: survived TX6~%") (finish-output)
+      (mexit 1))
   (error (c)
     (format t "~&MASTER ERROR: ~A~%" c) (finish-output)
     (mexit 1)))

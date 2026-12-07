@@ -12,8 +12,8 @@ releases (1.7.4 was used), and Java (17 was used). Nothing here is
 part of the build or of CI.
 
 ```
-TLA2TOOLS=/path/to/tla2tools.jar docs/tla/check.sh      # 1 minute
-TLA2TOOLS=/path/to/tla2tools.jar docs/tla/check.sh 5    # 5 minutes
+TLA2TOOLS=/path/to/tla2tools.jar docs/tla/check.sh 2    # 2 minutes
+TLA2TOOLS=/path/to/tla2tools.jar docs/tla/check.sh      # 3: 6 minutes
 TRACE='with #547, one drop' TLA2TOOLS=... docs/tla/check.sh
 ```
 
@@ -25,10 +25,10 @@ algorithm in a spec's comment, translate it again:
 
 ## SlaveCatchup: a slave catching up with its master
 
-Three rules: every transaction is applied once and in order
-(`OnceInOrder`), the slave's receiving thread never ends
-(`SlaveAlive`), and every commit reaches the slave in the end
-(`CaughtUp`).
+Four rules: every transaction is applied once and in order
+(`OnceInOrder`), the slave holds nothing its master has not committed
+(`NotAhead`), the slave's receiving thread never ends (`SlaveAlive`),
+and every commit reaches the slave in the end (`CaughtUp`).
 
 | Version of the design | TLC, 3 transactions |
 |---|---|
@@ -40,17 +40,28 @@ Three rules: every transaction is applied once and in order
 | and reconnecting only at an end between transactions | the slave dies |
 | and reconnecting at any end, two drops | passes |
 | #549's fix without #547's, two drops | passes |
+| both fixes, a master killed once | a transaction is never sent (#551) |
+| and a recovery that logs it once its file is gone, one kill | passes |
+| the same, killed again in that recovery | a transaction is never sent |
+| and a recovery that logs it first, two kills: **the code now** | passes |
 
 The second row passes and the code was still wrong: an append is not
 one step to a reader of the file. What counts as one step is the part
 of a spec to review first.
 
+The last row was also run with a dropped connection as well as the two
+kills: it passes, in 2,693,134 states and about ten minutes.
+
 | Step | Code |
 |---|---|
-| `Append1` to `Append3`, `Broadcast` | `%commit`: `finalize-tx-persistence`, then `apply-transaction :after`, under the manager lock |
+| `Commit`, `Append1` to `Append3` | `%commit`, under the manager lock: `finalize-tx-persistence`, the rename and the append |
+| `Apply`, `Broadcast`, `Cleanup` | `apply-transaction` and its `:after`; then `cleanup-transaction` |
+| `Recover` to `RecoverCleanup` | `recover-transactions`: `log-recovered-transactions`, then the replay |
+| `Open` | `init-replication-log`: each open starts a log |
 | `Accept`, `Register`, `ReadLog`, `Mailbox`, `Close` | `make-slave-session-handler`, `stream-logged-transactions` |
-| `Connect`, `Header`, `Write`, `Failed`, `Die` | `slave-loop`, `stream-transaction-to-disk`, `apply-replicated-transaction` |
+| `Connect`, `Header`, `Write`, `Failed`, `Die` | `slave-loop`, `follow-master`, `receive-transaction`, `apply-replicated-transaction` |
 | `Drop` | the network: any suffix of what was in flight is lost |
+| `Kill` | the master's process ends; its files stay |
 
-Not modelled: a killed master or slave process, more than one slave,
-the peer feed, the slave's own transaction files.
+Not modelled: a killed slave process, more than one slave, commits that
+overlap, the peer feed, the slave's own transaction files.
