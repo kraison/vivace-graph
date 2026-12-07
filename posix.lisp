@@ -192,10 +192,16 @@ signals."
              fd count offset))
     r))
 
-;; A commit writes its .txn file through these (GH #537); tests swap
-;; them, so NOTINLINE as in mmap.lisp.
+;; A commit writes its .txn file and its log entry through these (GH
+;; #537, #556); tests swap them, so NOTINLINE as in mmap.lisp.
 (declaim (notinline %posix-write %posix-write-octets
-                   %posix-pwrite-octets))
+                   %posix-pwrite-octets %posix-ftruncate))
+
+(defun %posix-ftruncate (fd length)
+  "ftruncate(2): make the file of FD LENGTH bytes long, or signal."
+  (unless (zerop (cffi:foreign-funcall "ftruncate" :int fd :long length
+                                       :int))
+    (error "posix ftruncate failed for fd ~D (length ~D)" fd length)))
 
 (defun %posix-write-octets (fd octets)
   "Write the whole of the simple octet vector OCTETS to FD at its file

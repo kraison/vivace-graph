@@ -170,6 +170,22 @@ use the code itself, and the author may not use it again."
           (is (null wrong) "~D of ~D cuts" (length wrong)
               (1+ (length all))))))))
 
+(test an-op-a-hub-cannot-log-is-taken-in-when-it-is-pushed-again
+  "GH #556: the failed commit leaves nothing that makes it look applied."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%pk-make path :hub nil))
+      (let ((op (%pk-rehomed g "one")))
+        (signals %rl-disk-full
+          (%rl-fail-at g 70 (lambda ()
+                              (graph-db::rehome-authored-op g op))))
+        (is (null (%pk-codes g)))
+        (is (null (%pk-feed g)))
+        (is-true (graph-db::rehome-authored-op g op))
+        (is (equal '("one") (%pk-codes g)))
+        (is (equalp (list (list 2 (graph-db::peer-op-op-id op)
+                                *pk-author* 40))
+                    (%pk-feed g)))))))
+
 ;;; --- A .txn file with no identity -----------------------------------------
 
 (defun %pk-strip-identity (file)

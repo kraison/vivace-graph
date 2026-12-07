@@ -1,36 +1,19 @@
 ;;;; tests/recovered-log-tests.lisp -- what a killed master's next open
-;;;; does with its replication log (GH #551).  The order of its steps is
+;;;; does with its replication log (GH #551), and what a commit does when
+;;;; it cannot write to it (GH #556).  The order of a recovery's steps is
 ;;;; checked by docs/tla/SlaveCatchup.tla; a master that is really killed
 ;;;; is tests/replication/'s.
 
 (in-package #:graph-db/test)
 
 (def-suite recovered-log-suite
-  :description "The replication log of a master that was killed."
+  :description "A replication log after a kill or a failed append."
   :in graph-db-suite)
 
 (in-suite recovered-log-suite)
 
 ;;; The schema is count-index-tests', the helpers named %SV-
 ;;; slave-connection-tests'.
-
-(defclass %rl-cutting-stream
-    (trivial-gray-streams:fundamental-binary-output-stream)
-  ((inner :initarg :inner :reader %rl-inner)
-   (cut :initarg :cut :reader %rl-cut))
-  (:documentation "A replication log that writes the first CUT octets of
-an append, or all but -CUT, and leaves by a throw to %RL-KILLED."))
-
-(defmethod trivial-gray-streams:stream-write-sequence
-    ((s %rl-cutting-stream) seq start end &key)
-  (declare (ignore end))
-  (let* ((size (length seq))
-         (cut (%rl-cut s)))
-    (write-sequence seq (%rl-inner s)
-                    :start start
-                    :end (if (minusp cut) (+ size cut) (min cut size)))
-    (finish-output (%rl-inner s))
-    (throw '%rl-killed nil)))
 
 (defconstant +rl-whole+ most-positive-fixnum
   "As a cut: killed after the append, before the apply.")
@@ -73,13 +56,22 @@ an append, or all but -CUT, and leaves by a throw to %RL-KILLED."))
   (directory (merge-pathnames "tx/*.log" path)))
 
 (defun %rl-kill-at (g cut commit)
-  "Call COMMIT, which commits to G, killed with CUT octets logged."
-  (let* ((tm (graph-db::transaction-manager g))
-         (inner (graph-db::replication-log tm)))
-    (setf (graph-db::replication-log tm)
-          (make-instance '%rl-cutting-stream :inner inner :cut cut))
-    (unwind-protect (catch '%rl-killed (funcall commit))
-      (setf (graph-db::replication-log tm) inner))))
+  "Call COMMIT, which commits to G, killed with CUT octets logged, or all
+but -CUT.  A kill is a throw here, and leaving a commit that way undoes
+it, so the files are put back as the kill would have left them."
+  (let ((log (graph-db::replication-log-file g))
+        (files nil))
+    (catch '%rl-killed
+      (%sv-call-with-append
+       g
+       (lambda (fd octets offset)
+         (%sv-write-part fd octets offset cut)
+         (setf files (loop for file in (cons log (%rl-files g "txn"))
+                           collect (cons file (%rl-octets file))))
+         (throw '%rl-killed nil))
+       commit))
+    (loop for (file . octets) in files
+          do (%sv-write-file file octets))))
 
 (defun %rl-commit-cut (g cut)
   "Commit a claim to the master G, killed with CUT octets of it logged."
@@ -300,3 +292,115 @@ it or longer: nothing is written over it."
           (graph-db::complete-replication-log
            log (list (%rl-write-txn dir 2 (subseq two 0 60)))))
         (is (equalp one (%rl-octets log)))))))
+
+;;; --- An append that fails --------------------------------------------------
+
+(define-condition %rl-disk-full (error) ())
+
+(defun %rl-fail-at (g cut commit &key (leave (lambda ()
+                                               (error '%rl-disk-full))))
+  "Call COMMIT, which commits to G, with an append that writes CUT octets
+and calls LEAVE."
+  (%sv-call-with-append g
+                        (lambda (fd octets offset)
+                          (%sv-write-part fd octets offset cut)
+                          (funcall leave))
+                        commit))
+
+(test a-commit-that-cannot-be-logged-is-not-committed
+  "After none of it, part of its header, part of its write, and all but
+an octet: the caller gets the error, the transaction is nowhere, and the
+master goes on."
+  (dolist (cut '(0 5 60 -1))
+    (%rl-with-store (path)
+      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                                :buffer-pool-size 1000 *rl-master*))
+        (%sv-commit "one")
+        (let ((one (%rl-logs g)))
+          (signals %rl-disk-full
+            (%rl-fail-at g cut (lambda () (%sv-commit "two"))))
+          (is (equalp one (%rl-logs g)) "~D: the log is as it was" cut)
+          (is (null (%rl-files g "txn")))
+          (is (equal (list 1 '(1 nil) 1) (%ra-state g))))
+        (%sv-commit "three")
+        (is (equal '((1 3)) (%rl-logged-ids g)))
+        (is (equalp (%sv-octets (%rl-logs g)) (%rl-sent g 0))))
+      (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+        (is (equal (list 2 '(2 nil) 3) (%ra-state g))
+            "the next open does not bring it back")))))
+
+(test a-commit-left-during-its-append-is-not-committed
+  "By a throw, as a timeout leaves it, not an error."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                              :buffer-pool-size 1000 *rl-master*))
+      (catch '%rl-left
+        (%rl-fail-at g 60 (lambda () (%sv-commit "one"))
+                     :leave (lambda () (throw '%rl-left nil))))
+      (is (null (%rl-files g "txn")))
+      (is (equalp '(#()) (%rl-logs g)))
+      (%sv-commit "two")
+      (is (equal '((2)) (%rl-logged-ids g))))))
+
+(defun %rl-with-failing-truncate (fun)
+  (let ((truncate #'graph-db::%posix-ftruncate))
+    (unwind-protect
+         (progn (setf (fdefinition 'graph-db::%posix-ftruncate)
+                      (lambda (fd length)
+                        (declare (ignore fd length))
+                        (error '%rl-disk-full)))
+                (funcall fun))
+      (setf (fdefinition 'graph-db::%posix-ftruncate) truncate))))
+
+(test nothing-is-logged-after-a-part-that-cannot-be-removed
+  "The log could not be cut back either.  A commit is refused until it
+can, and then goes where the part was."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                              :buffer-pool-size 1000 *rl-master*))
+      (%sv-commit "one")
+      (%rl-with-failing-truncate
+       (lambda ()
+         (signals %rl-disk-full
+           (%rl-fail-at g -1 (lambda () (%sv-commit "a-longer-claim" 3))))
+         (signals %rl-disk-full (%sv-commit "refused"))
+         (is (null (%rl-files g "txn")))))
+      (%sv-commit "two")
+      (is (equal (list 2 '(2 nil) 4) (%ra-state g)))
+      (is (equal '((1 4)) (%rl-logged-ids g))))))
+
+(test an-open-removes-a-part-that-could-not-be-removed
+  "Nothing was committed since the log was started, so the next open has
+a log of the same name."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                              :buffer-pool-size 1000 *rl-master*))
+      (%rl-with-failing-truncate
+       (lambda ()
+         (signals %rl-disk-full
+           (%rl-fail-at g -1 (lambda () (%sv-commit "longer" 3)))))))
+    (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+      (is (equalp '(#()) (%rl-logs g)))
+      (%sv-commit "one")
+      (is (equal '((1)) (%rl-logged-ids g))))))
+
+(test a-size-past-the-end-of-the-log-is-not-allocated
+  "An older release could go on after part of a transaction, and what
+follows was then read as its size."
+  (%rl-with-transactions (dir txs '(1 1))
+    (destructuring-bind (one two)
+        (mapcar (lambda (tx) (%sv-octets (rest tx))) txs)
+      (let ((log (merge-pathnames "replication-0000000000000001.log" dir))
+            (bad (copy-seq two)))
+        (graph-db::serialize-uint64 bad (expt 2 45) 26) ; the write size
+        (%sv-write-file log (%sv-octets (list one bad)))
+        (%sv-with-socket-pair (client server)
+          (is-false (graph-db::stream-replication-log server log 1))
+          (is (equalp one (%sv-arrived client server))))
+        ;; The same in a write's own size, which a peer reads.
+        (let ((bad (copy-seq two)))
+          (graph-db::serialize-uint64 bad (expt 2 45) 34)
+          (%sv-write-file log bad)
+          (with-open-file (in log :element-type '(unsigned-byte 8))
+            (graph-db::read-stream-packet in)
+            (signals error (graph-db::read-stream-packet in))))))))

@@ -71,6 +71,15 @@ between releases; cutting a release renames it to the new version and dates it.
   op created is still its author's to a `:scope :origin` constraint.
 - **An in-memory peer keeps its refused pushes** (#555). Its open did
   not load them, and its next close wrote an empty list over them.
+- **A commit that cannot be logged is refused** (#556). When a master
+  or a peer could not append a commit to its replication log, because
+  the disk filled up for instance, the caller got the error, but the
+  transaction was already durable: the next open applied it, after
+  newer ones, and the log could not be read past the part that was
+  written. Such a commit now leaves nothing behind, in the store or in
+  the log, and can be tried again. A log that an older release left in
+  that state no longer makes a master allocate what a damaged size asks
+  for: it says that the log ends part way through a transaction.
 - **A slave connects faster to a master with a long log** (#549). The
   master seeked past each transaction the slave already had, 32
   seconds for a million of them. It now reads past them, in about one.

@@ -69,18 +69,20 @@
 
 (load (merge-pathnames "schema.lisp" *load-pathname*))
 
-(defclass killing-log (trivial-gray-streams:fundamental-binary-output-stream)
-  ((inner :initarg :inner :reader inner))
-  (:documentation "A replication log that ends the process, with no
-unwinding and no exit hooks, half way through an append."))
-
-(defmethod trivial-gray-streams:stream-write-sequence
-    ((s killing-log) seq start end &key)
-  (declare (ignore end))
-  (write-sequence seq (inner s) :start start :end (floor (length seq) 2))
-  (finish-output (inner s))
-  (format t "~&MASTER: killed in TX6~%") (finish-output)
-  (cffi:foreign-funcall "_exit" :int 9 :void))
+(defun die-in-the-next-append (g)
+  "End the process, with no unwinding and no exit hooks, half way through
+the next append to G's replication log."
+  (let ((write #'%posix-pwrite-octets)
+        (log (replication-log (transaction-manager g))))
+    (setf (fdefinition '%posix-pwrite-octets)
+          (lambda (fd octets offset)
+            (cond ((eql fd log)
+                   (funcall write fd (subseq octets 0 (floor (length octets)
+                                                             2))
+                            offset)
+                   (format t "~&MASTER: killed in TX6~%") (finish-output)
+                   (cffi:foreign-funcall "_exit" :int 9 :void))
+                  (t (funcall write fd octets offset)))))))
 
 (defun recover-and-finish ()
   (let* ((g (open-graph :repl-test-app (uiop:getenv "REPL_MASTER_DIR")
@@ -208,9 +210,8 @@ unwinding and no exit hooks, half way through an append."))
       (unless (wait-flag "phase3checked")
         (format t "~&MASTER: timed out waiting for the reconnect checks~%")
         (mexit 1))
-      (let ((*graph* g) (tm (transaction-manager g)))
-        (setf (replication-log tm)
-              (make-instance 'killing-log :inner (replication-log tm)))
+      (let ((*graph* g))
+        (die-in-the-next-append g)
         (with-transaction () (make-r-person :name "Erin" :age 42)))
       (format t "~&MASTER: survived TX6~%") (finish-output)
       (mexit 1))
