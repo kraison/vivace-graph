@@ -205,6 +205,22 @@ second."
       (is (equal (list 1 '(1 nil) 1) (%ra-state g)))
       (is (every #'null (%rl-logged-ids g))))))
 
+(test a-peer-does-not-log-what-it-recovers
+  "GH #555: an entry of a peer's feed starts with the op's identity,
+which the .txn file does not hold, so one copied from it would make
+the feed unreadable."
+  (%rl-with-store (path)
+    (let ((role (list :peer-role :hub :origin-id (graph-db::gen-op-id)
+                      :replication-port 0 :replication-key "k")))
+      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                                :buffer-pool-size 1000 role))
+        (%rl-commit-cut g 0))
+      (%oh-leave-marker path)
+      (%rl-with-graph (g (apply #'%rl-open path role))
+        (is (equal (list 1 '(1 nil) 1) (%ra-state g)))
+        (is (every (lambda (octets) (zerop (length octets)))
+                   (%rl-logs g)))))))
+
 ;;; --- The log file alone ---------------------------------------------------
 
 (defun %rl-write-txn (dir id octets)
@@ -226,23 +242,21 @@ directory, and *GRAPH* a graph of their schema."
              ,@body))))))
 
 (test a-log-cut-anywhere-is-completed
-  "A log of three transactions cut at every octet after the first, with
-the files of the other two."
+  "A log of three transactions cut at every octet, none included, with
+the files of all three."
   (%rl-with-transactions (dir txs '(1 2 1))
-    (destructuring-bind (one two three)
-        (mapcar (lambda (tx) (%sv-octets (rest tx))) txs)
-      (let ((log (merge-pathnames "replication-0000000000000001.log" dir))
-            (files (list (%rl-write-txn dir 2 two)
-                         (%rl-write-txn dir 3 three)))
-            (all (%sv-octets (list one two three)))
-            (wrong '()))
-        (loop for cut from (length one) to (length all)
-              do (%sv-write-file log (subseq all 0 cut))
-                 (graph-db::complete-replication-log log files)
-                 (unless (equalp all (%rl-octets log))
-                   (push cut wrong)))
-        (is (null wrong) "~D of ~D cuts" (length wrong)
-            (1+ (- (length all) (length one))))))))
+    (let* ((log (merge-pathnames "replication-0000000000000001.log" dir))
+           (files (loop for (id . tx) in txs
+                        collect (%rl-write-txn dir id (%sv-octets tx))))
+           (all (%sv-octets (mapcan #'copy-list (mapcar #'rest txs))))
+           (wrong '()))
+      (loop for cut from 0 to (length all)
+            do (%sv-write-file log (subseq all 0 cut))
+               (graph-db::complete-replication-log log files)
+               (unless (equalp all (%rl-octets log))
+                 (push cut wrong)))
+      (is (null wrong) "~D of ~D cuts" (length wrong)
+          (1+ (length all))))))
 
 (test a-transaction-of-an-earlier-log-is-not-logged-again
   "An empty log takes no id below the one it is named for."
