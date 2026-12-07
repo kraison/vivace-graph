@@ -344,6 +344,70 @@ schema summary for the known fixture."
                     :key (lambda (v) (jref v :name))
                     :test #'string=)))))))
 
+(defun stats-type-counts ()
+  "The fixture graph's per-type counts as two alists, vertices first."
+  (graph-db.gui::%per-type-counts (lookup-graph *gui-graph-name*)))
+
+(test stats-count-is-of-stored-nodes
+  "The per-type counts are the type index's entries: a node is counted
+from its commit, a deleted one until the store is compacted, and the
+types add up to the totals beside them (GH #546)."
+  (with-gui-fixture ()
+    (flet ((n (name alist) (or (cdr (assoc name alist :test #'string=)) 0))
+           (sum (alist) (reduce #'+ alist :key #'cdr)))
+      (let* ((graph (lookup-graph *gui-graph-name*))
+             (*graph* graph)
+             carol trip)
+        (with-transaction ()
+          (setq carol (make-gui-person :name "Carol"))
+          (setq trip (make-gui-visited :from carol
+                                       :to (getf *fixture* :paris)
+                                       :year 2024)))
+        (multiple-value-bind (v e) (stats-type-counts)
+          (is (= 3 (n "gui-person" v)))
+          (is (= 2 (n "gui-city" v)))
+          (is (= 4 (n "gui-visited" e)))
+          ;; A declared type with no node has no row.
+          (is (null (assoc "gui-zone3" v :test #'string=))))
+        (with-transaction ()
+          (mark-deleted (lookup-edge (id trip)))
+          (mark-deleted (lookup-vertex (id carol))))
+        (multiple-value-bind (v e) (stats-type-counts)
+          (is (= 3 (n "gui-person" v)))
+          (is (= 4 (n "gui-visited" e)))
+          (is (= (sum v) (graph-db::read-lhash-count
+                          (graph-db::vertex-table graph))))
+          (is (= (sum e) (graph-db::read-lhash-count
+                          (graph-db::edge-table graph)))))
+        (graph-db::compact-edges graph)
+        (graph-db::compact-vertices graph)
+        (multiple-value-bind (v e) (stats-type-counts)
+          (is (= 2 (n "gui-person" v)))
+          (is (= 3 (n "gui-visited" e))))))))
+
+(test stats-count-reads-no-node
+  "The per-type counts come from the type index: a pass over the
+vertices or the edges would take minutes on a large store (GH #546)."
+  (with-gui-fixture ()
+    (let ((vertices (fdefinition 'graph-db:map-vertices))
+          (edges (fdefinition 'graph-db:map-edges))
+          (passes 0))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'graph-db:map-vertices)
+                   (lambda (&rest args)
+                     (incf passes) (apply vertices args))
+                   (fdefinition 'graph-db:map-edges)
+                   (lambda (&rest args)
+                     (incf passes) (apply edges args)))
+             (multiple-value-bind (v e) (stats-type-counts)
+               (is (= 2 (cdr (assoc "gui-person" v :test #'string=))))
+               (is (= 3 (cdr (assoc "gui-visited" e
+                                    :test #'string=))))))
+        (setf (fdefinition 'graph-db:map-vertices) vertices
+              (fdefinition 'graph-db:map-edges) edges))
+      (is (zerop passes)))))
+
 (test on-disk-size-counts-files-in-nested-directories
   "The on-disk size walks the graph's whole tree: a file two directories
 down adds exactly its length to the apparent bytes (GH #461, UIOP's

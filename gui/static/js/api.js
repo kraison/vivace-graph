@@ -42,6 +42,24 @@ async function request(path, options = {}) {
 const graphPath = (name, tail) =>
   `api/graphs/${encodeURIComponent(name)}/${tail}`;
 
+// One stats request per graph at a time (GH #546): the stats pane and
+// the builder both ask at a pick, and a second pick asks again.  They
+// share the answer that is on its way; a later ask reads afresh.
+const statsPending = new Map();
+
+function statsOnce(name) {
+  let pending = statsPending.get(name);
+  if (!pending) {
+    const forget = () => {
+      if (statsPending.get(name) === pending) statsPending.delete(name);
+    };
+    pending = request(graphPath(name, "stats"));
+    statsPending.set(name, pending);
+    pending.then(forget, forget);
+  }
+  return pending;
+}
+
 export const api = {
   // What this server offers (GH #279): server-level, fetched once at
   // boot, before any graph exists to ask about.
@@ -51,7 +69,7 @@ export const api = {
     request(graphPath(name, "open"), { method: "POST" }),
   closeGraph: (name) =>
     request(graphPath(name, "close"), { method: "POST" }),
-  stats: (name) => request(graphPath(name, "stats")),
+  stats: (name) => statsOnce(name),
   types: (name) => request(graphPath(name, "types")),
   // Query workbench (GH #278): the structured DSL rides as a JSON
   // document, so this is the one POST with a body.

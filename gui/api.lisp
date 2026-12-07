@@ -294,24 +294,37 @@ close cannot unmap the store mid-read (GH #269)."
 query author types them as the engine spells them (GH #277)."
   (string-downcase (symbol-name symbol)))
 
+(defun %type-index-counts (graph parent index)
+  "Alist of (wire-type-name . count) for PARENT's (:vertex or :edge)
+types in GRAPH: the entries of each type's list in INDEX.  No node is
+read (GH #546).  A type with no entry is left out; type 0 is the
+generic node.  Trap: a deleted node keeps its entry until the store
+is compacted, as it keeps its place in the table's count."
+  (let ((acc '()))
+    (flet ((tally (type-id name)
+             (let ((list (graph-db::get-type-index-list index type-id))
+                   (n 0))
+               (when list
+                 (graph-db::map-index-list
+                  (lambda (id) (declare (ignore id)) (incf n)) list))
+               (when (plusp n)
+                 ;; String keys: cl-json emits them verbatim (GH #277).
+                 (push (cons (%wire-symbol name) n) acc)))))
+      (tally 0 (if (eq parent :vertex) 'graph-db:vertex 'graph-db:edge))
+      (maphash (lambda (key meta)
+                 (when (and (integerp key) (plusp key))
+                   (tally key (graph-db::node-type-name meta))))
+               (gethash parent (graph-db::schema-type-table
+                                (graph-db::schema graph)))))
+    (sort acc #'string< :key #'car)))
+
 (defun %per-type-counts (graph)
-  "(values vertex-alist edge-alist) of (wire-type-name . count), one
-sweep of each table."
-  (let ((v (make-hash-table :test 'eq))
-        (e (make-hash-table :test 'eq)))
-    (graph-db:map-vertices
-     (lambda (x) (incf (gethash (class-name (class-of x)) v 0))) graph)
-    (graph-db:map-edges
-     (lambda (x) (incf (gethash (class-name (class-of x)) e 0))) graph)
-    (flet ((as-alist (table)
-             ;; Keys here are type names, not protocol -- string keys
-             ;; so cl-json emits them verbatim (GH #277).
-             (let ((acc '()))
-               (maphash (lambda (k n)
-                          (push (cons (%wire-symbol k) n) acc))
-                        table)
-               (sort acc #'string< :key #'car))))
-      (values (as-alist v) (as-alist e)))))
+  "(values vertex-alist edge-alist) of (wire-type-name . count), from
+the type indexes: stored nodes, as %TYPE-INDEX-COUNTS says."
+  (values (%type-index-counts graph :vertex
+                              (graph-db::vertex-index graph))
+          (%type-index-counts graph :edge
+                              (graph-db::edge-index graph))))
 
 (defun %on-disk-size (graph)
   "Total bytes of the files under GRAPH's directory, at any depth;

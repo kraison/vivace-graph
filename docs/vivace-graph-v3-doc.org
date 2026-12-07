@@ -2677,7 +2677,11 @@ per-graph Open/Close buttons and a manual Refresh — engine errors,
 including the dirty-store 409 report, surface verbatim in a
 dismissible error strip — and a stats pane for the selected graph
 (totals, per-type counts, views, indexes, on-disk size, schema).
-Nothing polls; the panes re-render from each server response.
+Nothing polls; the panes re-render from each server response. The
+counts are of stored nodes, read from the type index with no node
+read: a deleted node is counted, in its type and in the total, until
+the store is compacted (GH #546). The page asks for a graph's stats
+once at a pick, and the stats pane and the builder share the answer.
 
 The main region is tabbed (GH #278): *Explorer* and *Query*.
 

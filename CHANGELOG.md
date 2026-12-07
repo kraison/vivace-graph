@@ -11,6 +11,18 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The GUI's stats answer on a large store** (#546). The per-type
+  counts read every node of the graph to learn its class: on a store
+  of about a million vertices the stats pane got no answer in 100
+  seconds, the builder had no schema, and the page asked twice at
+  each pick, so a few picks used up the browser's six connections.
+  The counts now come from the type index, with no node read, and
+  the page asks once a pick. **Changed with it:** a per-type count is
+  of stored nodes, so a deleted node is counted until the store is
+  compacted, as the totals beside it always were.
+
 ## [5.2.1] - 2026-12-06
 
 ### Fixed
