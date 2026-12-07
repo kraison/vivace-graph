@@ -311,11 +311,13 @@ is compacted, as it keeps its place in the table's count."
                  ;; String keys: cl-json emits them verbatim (GH #277).
                  (push (cons (%wire-symbol name) n) acc)))))
       (tally 0 (if (eq parent :vertex) 'graph-db:vertex 'graph-db:edge))
-      (maphash (lambda (key meta)
-                 (when (and (integerp key) (plusp key))
-                   (tally key (graph-db::node-type-name meta))))
-               (gethash parent (graph-db::schema-type-table
-                                (graph-db::schema graph)))))
+      (let ((types (gethash parent (graph-db::schema-type-table
+                                    (graph-db::schema graph)))))
+        (when types
+          (maphash (lambda (key meta)
+                     (when (and (integerp key) (plusp key))
+                       (tally key (graph-db::node-type-name meta))))
+                   types))))
     (sort acc #'string< :key #'car)))
 
 (defun %per-type-counts (graph)
