@@ -96,7 +96,7 @@ application's own listener, and the shared libraries loaded in-process
 
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
 `gui/server.lisp:10, 272-337`; `gui/static/js/api.js:22`;
-`transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-564`;
+`transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-565`;
 `peer-streaming.lisp:18-44, 1045-1062, 1687-1735, 1744-1782`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
@@ -148,7 +148,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `graph.lisp:535-706, 933-1209, 1395-1534`;
+*Drawn from:* `graph.lisp:535-707, 934-1210, 1396-1535`;
 `allocator.lisp:3-8, 229-240`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
@@ -230,7 +230,7 @@ differences in what is recursive (`utilities.lisp:513-523`,
 `rw-lock.lisp:252-259`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
-`transaction-streaming.lisp:220-236, 265-323, 358-382, 424-564`;
+`transaction-streaming.lisp:220-236, 265-323, 358-382, 424-565`;
 `peer-streaming.lisp:955, 992, 1045-1062, 1326, 1420, 1482-1563,
 1691-1734, 1744-1782`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
@@ -238,7 +238,7 @@ differences in what is recursive (`utilities.lisp:513-523`,
 `transactions.lisp:899-940, 1020-1038, 1237, 2052-2088, 2746-2751,
 2894, 3176-3179, 3309-3311, 3425, 3473-3476, 3505, 3751-3815,
 3887-3889, 3938-3943, 3982-3996`; `graph-class.lisp:108, 220, 306-325,
-448-455, 521-528`; `graph.lisp:705, 1152-1153, 1245-1246`;
+448-455, 521-528`; `graph.lisp:705, 1153-1154, 1246-1247`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-132, 232, 266, 554-557, 626, 774, 777, 1160-1165`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,

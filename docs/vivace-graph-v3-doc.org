@@ -3301,7 +3301,7 @@ The communication protocol between master and slave is designed for efficiency a
 
 4.  *Reconnection:* The connection between master and slave can end at any time, between two transactions or inside one. The slave then connects again and asks for everything after the last transaction it applied; one that arrived in part is not applied, and is sent again whole (#549).
     - It waits a second before it connects again (~*slave-reconnect-delay*~), and twice as long each time a connection brings no transaction, up to a minute (~*slave-reconnect-max-delay*~). It does not give up, so a slave may be started before its master. Closing the slave's graph ends the wait; an attempt to connect that is under way is finished first.
-    - A connection it cannot open, a read that fails and a packet it cannot decode are all treated this way, each with a warning in the log.
+    - A connection it cannot open, a read that fails, a packet it cannot decode and a transaction it cannot save (a full disk) are all treated this way, each with a warning in the log.
     - Two errors are not retried, because connecting again would only repeat them: a handshake that does not match (graph name, schema or protocol version) and a transaction that cannot be applied. Either is signalled in the slave's receiving thread and ends it. Reopen the slave once the cause is mended.
     - A master does not say why it refused a replication key: it logs the error and closes the connection, and the slave keeps trying.
     - A slave notices a connection that is closed or reset. It does not notice a master that vanishes without either, such as a host that loses power (#552).

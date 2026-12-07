@@ -461,15 +461,16 @@ transaction."
 (defun follow-master (graph)
   "Connect the slave GRAPH to its master and apply what it sends, until
 the connection ends or replication is stopped.  => how many transactions
-arrived.  An error in connecting, reading or decoding ends the
-connection.  One that connecting again would only repeat is signalled:
-a handshake that does not match, or a failed apply (GH #549)."
+arrived.  An error in connecting, or in reading, decoding or saving what
+it sends, ends the connection.  One that connecting again would only
+repeat is signalled: a handshake that does not match, or a failed apply
+\(GH #549)."
   (let ((socket nil) (received 0))
     (flet ((from-master (function)
              (handler-case (funcall function)
                ((and error (not invalid-handshake-data-error)) (c)
-                 (log:warn "Lost the master ~A:~A: ~A" (master-host graph)
-                           (replication-port graph) c)
+                 (log:warn "The session with the master ~A:~A ended: ~A"
+                           (master-host graph) (replication-port graph) c)
                  (return-from follow-master received)))))
       (unwind-protect
            (progn
