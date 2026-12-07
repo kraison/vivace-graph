@@ -2860,8 +2860,8 @@ key and the header says the same from the moment the name exists: a file a
 killed process leaves carries its id (#422, #537).  A failed write of the id
 signals before the rename, so the transaction is not committed.  Master graphs
 additionally patch the real id into the in-memory bytes and append them to the
-replication log in commit order for downstream slaves (replication reads these
-patched bytes, never the .txn files).
+replication log in commit order for downstream slaves.  The file and the log
+entry hold the same octets: see LOG-RECOVERED-TRANSACTIONS (GH #551).
 
 WAL-suppressed (GH #170 Task 4): when (GRAPH TRANSACTION)'s WAL-SUPPRESSED-P
 is set, this whole body is skipped -- no rename (PREPARE-TX-PERSISTENCE wrote
@@ -3869,6 +3869,9 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
     :initarg :writes
     :accessor writes)))
 
+(defun transaction-file-id (file)
+  (parse-integer (pathname-name file) :radix 16))
+
 (defun load-recovery-transaction (file)
   ;; The filename (~16,'0X hex, set by the rename in
   ;; FINALIZE-TX-PERSISTENCE) is the replay key; the header id is written
@@ -3876,7 +3879,7 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
   ;; between the two (#422, the 2026-11-04 txn-header-id spec).
   (let* ((tx-header (load-tx-file file))
          (header-id (transaction-id tx-header))
-         (filename-id (parse-integer (pathname-name file) :radix 16)))
+         (filename-id (transaction-file-id file)))
     (unless (or (zerop header-id) (= header-id filename-id))
       (error 'transaction-file-id-mismatch
              :file file :header-id header-id :filename-id filename-id))
@@ -3924,6 +3927,8 @@ the newest file's count work can be in doubt (GH #521, design C3)."
   (:method (graph)
     (let* ((files (recovery-transaction-files graph))
            (newest (car (last files))))
+      (when (and files (master-graph-p graph))
+        (log-recovered-transactions graph files))
       (dolist (transaction-file files)
         (%recover-transaction-file graph transaction-file
                                    (eq transaction-file newest))))))

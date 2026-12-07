@@ -53,6 +53,16 @@ between releases; cutting a release renames it to the new version and dates it.
 - **A new slave counts each transaction once** (#550). `make-graph`
   started to receive before it built the count indexes, so what arrived
   in between could be counted twice.
+- **A transaction a killed master recovers reaches its slaves** (#551).
+  A master killed between making a commit durable and logging it for
+  its slaves recovered the commit when it was next opened, and never
+  sent it. The open now writes it to the log first. One that such a
+  master recovered before this release is still missing from its
+  slaves, and nothing in the log shows it: to be sure of a slave, make
+  it again.
+- **A slave connects faster to a master with a long log** (#549). The
+  master seeked past each transaction the slave already had, 32
+  seconds for a million of them. It now reads past them, in about one.
 
 ## [5.2.1] - 2026-12-06
 
