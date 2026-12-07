@@ -60,6 +60,17 @@ between releases; cutting a release renames it to the new version and dates it.
   master recovered before this release is still missing from its
   slaves, and nothing in the log shows it: to be sure of a slave, make
   it again.
+- **An op a killed peer recovers is in its feed** (#555). A device or a
+  hub killed between making a commit durable and putting it in its feed
+  recovered the commit when it was next opened and never offered it: a
+  device's edit stayed on that device. The op's identity is now in its
+  `.txn` file before the commit, and the next open puts the op in the
+  feed under it, once. An op lost this way before this release stays
+  lost. With it: a hub killed while it took in a device's op no longer
+  takes it in again under a second sequence number, and a node such an
+  op created is still its author's to a `:scope :origin` constraint.
+- **An in-memory peer keeps its refused pushes** (#555). Its open did
+  not load them, and its next close wrote an empty list over them.
 - **A slave connects faster to a master with a long log** (#549). The
   master seeked past each transaction the slave already had, 32
   seconds for a million of them. It now reads past them, in about one.

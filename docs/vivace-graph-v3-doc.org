@@ -4436,6 +4436,12 @@ carried by ~migrate-graph~ with the other peer sidecars) and idempotent by
 op-id, so a device that re-streams before it has read the ack records the
 op once.
 
+*** A peer that is killed
+
+A peer's commit is durable once its ~.txn~ file has its name, and the op goes into the peer's feed after that. The file holds the op's identity (its id, origin and Lamport stamp) as well as its writes, so a peer killed in between can finish the job: its next open puts the op in the feed under that identity, records it as applied, and then replays it (#555). A device pushes such an op at its next ~peer-sync~. A hub offers it to its devices, and recognizes it when the device that authored it, having had no answer, pushes it again.
+
+The per-field stamps and the origins of nodes are written when a peer is closed, so a kill loses those made since it was opened. A field without a stamp loses to the next edit that has one.
+
 *** Setting up a hub and a device
 
 The hub authors data normally (Chapters 4–5) and additionally exposes an *export predicate* — the app-owned ~disclosable-p~ function that decides, per vertex and per requesting device, what may be shared. (The device registry mapping a device to a person/team and a clearance scope is likewise app-owned; the engine consumes only the resulting origin-id + predicate + cursors.)

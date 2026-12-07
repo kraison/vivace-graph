@@ -72,21 +72,29 @@ an append, or all but -CUT, and leaves by a throw to %RL-KILLED."))
 (defun %rl-log-files (path)
   (directory (merge-pathnames "tx/*.log" path)))
 
-(defun %rl-commit-cut (g cut)
-  "Commit a claim to the master G, killed with CUT octets of it logged."
+(defun %rl-kill-at (g cut commit)
+  "Call COMMIT, which commits to G, killed with CUT octets logged."
   (let* ((tm (graph-db::transaction-manager g))
          (inner (graph-db::replication-log tm)))
     (setf (graph-db::replication-log tm)
           (make-instance '%rl-cutting-stream :inner inner :cut cut))
-    (unwind-protect (catch '%rl-killed (%sv-commit "killed"))
+    (unwind-protect (catch '%rl-killed (funcall commit))
       (setf (graph-db::replication-log tm) inner))))
 
-(defun %rl-commit-uncleaned (key)
-  "Commit a claim, killed before its .txn file is removed."
+(defun %rl-commit-cut (g cut)
+  "Commit a claim to the master G, killed with CUT octets of it logged."
+  (%rl-kill-at g cut (lambda () (%sv-commit "killed"))))
+
+(defun %rl-uncleaned (commit)
+  "Call COMMIT, which commits to *GRAPH*, killed before the .txn file is
+removed."
   (let ((graph-db::*delete-committed-transaction-files* nil))
-    (%sv-commit key))
+    (funcall commit))
   (dolist (file (%rl-files *graph* "committed"))
     (rename-file file (make-pathname :type "txn" :defaults file))))
+
+(defun %rl-commit-uncleaned (key)
+  (%rl-uncleaned (lambda () (%sv-commit key))))
 
 (defun %rl-killed-master (path kill)
   "Leave at PATH the store of a master that committed claims one and two,
@@ -204,22 +212,6 @@ second."
     (%rl-with-graph (g (%rl-open path))
       (is (equal (list 1 '(1 nil) 1) (%ra-state g)))
       (is (every #'null (%rl-logged-ids g))))))
-
-(test a-peer-does-not-log-what-it-recovers
-  "GH #555: an entry of a peer's feed starts with the op's identity,
-which the .txn file does not hold, so one copied from it would make
-the feed unreadable."
-  (%rl-with-store (path)
-    (let ((role (list :peer-role :hub :origin-id (graph-db::gen-op-id)
-                      :replication-port 0 :replication-key "k")))
-      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                                :buffer-pool-size 1000 role))
-        (%rl-commit-cut g 0))
-      (%oh-leave-marker path)
-      (%rl-with-graph (g (apply #'%rl-open path role))
-        (is (equal (list 1 '(1 nil) 1) (%ra-state g)))
-        (is (every (lambda (octets) (zerop (length octets)))
-                   (%rl-logs g)))))))
 
 ;;; --- The log file alone ---------------------------------------------------
 
