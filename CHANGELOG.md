@@ -80,6 +80,12 @@ between releases; cutting a release renames it to the new version and dates it.
   the log, and can be tried again. A log that an older release left in
   that state no longer makes a master allocate what a damaged size asks
   for: it says that the log ends part way through a transaction.
+- **CCL: a commit no longer waits for a connected slave** (#557). On
+  CCL the thread that served a slave held a lock while it waited, and
+  the master needed that lock to hand it a commit: with one idle slave
+  connected, a commit took from a second to a minute. Closing a peer
+  device could take minutes, and each such thread used a whole core.
+  graph-db no longer depends on trivial-timeout.
 - **A slave connects faster to a master with a long log** (#549). The
   master seeked past each transaction the slave already had, 32
   seconds for a million of them. It now reads past them, in about one.

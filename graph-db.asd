@@ -25,7 +25,6 @@
                :split-sequence
                #+sbcl :sb-concurrency
                #+(or ccl lispworks) :closer-mop
-               #+(or ccl lispworks) :trivial-timeout
                :cl-store
                ;; No :cl-fad: directory listing and walking is UIOP's, which
                ;; ships with ASDF (GH #461).
@@ -786,6 +785,7 @@ cl-temporal-extent."
                (:file "replicated-apply-tests") ; GH #504
                (:file "slave-connection-tests") ; GH #547, #549
                (:file "recovered-log-tests") ; GH #551, #556
+               (:file "mailbox-tests") ; GH #557
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140
                (:file "index-prolog-tests")        ; GH #102
