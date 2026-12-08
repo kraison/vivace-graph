@@ -583,6 +583,11 @@ inside the transaction, mutate the copy, then SAVE it."
     :documentation "A transaction-id is assigned from the transaction
     manager tx-id-counter only after a transaction has been
     validated.")
+   (tx-conflicts
+    :initform '()
+    :accessor tx-conflicts
+    :documentation "The PEER-CONFLICTs a hub's merge surfaced in this
+    transaction, recorded just before it is committed (GH #558).")
    (bytes-components
     :initarg :bytes-components
     :initform '()
@@ -2930,8 +2935,10 @@ additionally patch the real id into the in-memory bytes and append them to the
 replication log in commit order for downstream slaves.  The file and the log
 entry hold the same octets: see LOG-RECOVERED-TRANSACTIONS (GH #551).  A peer's
 entry starts with the op's identity, which its file has after the writes, from
-before the rename (GH #555).  When the append fails, or is left, the rename is
-undone: the transaction is not committed (GH #556).
+before the rename (GH #555).  The conflicts of a re-homed op are on disk before
+the rename: once it is committed, its merge does not run again (GH #558).  When
+the append fails, or is left, the rename is undone: the transaction is not
+committed (GH #556).
 
 WAL-suppressed (GH #170 Task 4): when (GRAPH TRANSACTION)'s WAL-SUPPRESSED-P
 is set, this whole body is skipped -- no rename (PREPARE-TX-PERSISTENCE wrote
@@ -2947,7 +2954,8 @@ suppression onto any OTHER graph committing on the same thread."
       (serialize-uint64 id-bytes (transaction-id transaction) 0)
       (%posix-pwrite-octets fd id-bytes +tx-header-id-offset+)
       (when op
-        (%posix-pwrite-octets fd packet (length (bytes transaction))))
+        (%posix-pwrite-octets fd packet (length (bytes transaction)))
+        (record-peer-conflicts gr (tx-conflicts transaction)))
       ;; Use POSIX rename(2) (atomic; replaces an existing target) rather
       ;; than cl:rename-file: CCL's signals "File exists" on an existing
       ;; target (intermittently crashed concurrent-stress), and ECL 26.5.5
@@ -3368,11 +3376,12 @@ that cannot be cut back takes no entry until it can."
                                        ,transaction-manager))
 
 (defmethod call-with-transaction (fun transaction-manager)
-  (let ((completed nil)
-        (committed-tx nil)
+  (let ((committed-tx nil)
         (attempt-count 0))
     (flet ((call-transaction-fun ()
-             (let ((*transaction* (create-transaction transaction-manager)))
+             (let ((*transaction* (create-transaction transaction-manager))
+                   ;; This attempt's: one before it may have ended (GH #563).
+                   (completed nil))
                (unwind-protect
                     (prog1
                         (funcall fun)

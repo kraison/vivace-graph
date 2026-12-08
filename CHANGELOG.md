@@ -21,6 +21,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A retried transaction whose body fails commits nothing** (#563). A
+  transaction that loses a conflict with another thread's commit is run
+  again. When its body then left early, by an error, a `return-from` or
+  a `throw`, what it had written up to there was committed, though the
+  caller got the error. A body that checks something another thread
+  changes, and signals when it does not hold, is the likely case. The
+  fault is as old as transactions here (2014), and is in 4.0.0 and
+  5.2.1.
 - **A peer's merge keeps the fields of a node it has not read** (#560).
   A hub or a device opened with a `:merge-policy` erased every field
   that an edit from another peer did not change, unless the node had
@@ -31,6 +39,23 @@ between releases; cutting a release renames it to the new version and dates it.
   tried and have this. **Check a store that has run such a peer for
   nodes with missing fields.** The values are in a snapshot or a backup
   from before the edit.
+- **A killed hub keeps the conflicts of the op it was applying** (#558).
+  A hub committed a device's op first and recorded the conflicts of its
+  merge afterwards. Killed in between, it never recorded them: the
+  device pushed the op again and the hub dropped it as applied, so the
+  change the merge had set aside was neither applied nor shown to
+  anyone. The conflicts are now on disk before the op is committed, and
+  an op whose conflicts cannot be written is not committed. A device
+  lost them too, when its policy took the incoming value and surfaced
+  the one it replaced; it now records them before it applies the op.
+  **Changed with it:** the hub's other commits wait while the conflicts
+  are written, about 10 ms with 1,000 of them held, so clear the
+  resolved ones (`graph-db::clear-resolved-peer-conflicts`).
+- **A peer killed while it writes its conflicts, rejections, stamps or
+  node origins** keeps the file it had (#558). Each was written in
+  place, and a kill left a part of it, which the next open could not
+  read. A conflict or a rejection whose write failed was also held in
+  memory only, and so was never written by a later attempt.
 - **The GUI's stats answer on a large store** (#546). The per-type
   counts read every node of the graph to learn its class: on a store
   of about a million vertices the stats pane got no answer in 100

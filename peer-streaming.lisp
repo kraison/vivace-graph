@@ -52,7 +52,7 @@ package-qualified type-table names + store-scoped table +
 
 (defun peer-id->hex (id)
   "A 16-byte node/origin id as a 32-char lowercase hex string (plist-safe)."
-  (string-id id))
+  (peer-bytes->hex id))
 
 (defun peer-hex->id (hex)
   "Inverse of PEER-ID->HEX: a 32-char hex string back to a 16-byte id vector."
@@ -1151,8 +1151,9 @@ is the shipped node's origin, recorded for any :ORIGIN-scoped unique partition (
     (peer-observe-epoch graph tx-id)))
 
 (defun apply-peer-authored-op (graph op)
-  "Apply an AUTHORED op on the device: dedup by op-id (PT-1), apply, advance the
-pull cursor, then record the op-id.  Returns T if applied, NIL if a duplicate.
+  "Apply an AUTHORED op on the device: dedup by op-id (PT-1), record the
+conflicts of its merge, apply, advance the pull cursor, then record the op-id.
+Returns T if applied, NIL if a duplicate.
 
 NB (PT-3): full crash-atomicity of the op-id-index update with the apply lands
 with the durable authored-op .txn path in the cursor-resumed-stream increment;
@@ -1177,6 +1178,11 @@ ops."
             (setf stamp-updates (nconc stamp-updates stamps))
             (setf conflicts (nconc conflicts confs))))
         (setf final-writes (nreverse final-writes))
+        ;; Before the writes: once a value the merge took is applied, a
+        ;; merge of the op again has nothing to surface (GH #558).
+        (dolist (c conflicts)
+          (setf (peer-conflict-op-id c) (peer-op-op-id op)))
+        (record-peer-conflicts graph conflicts)
         (apply-tx-writes final-writes graph)
         (apply-tx-writes-to-views final-writes graph)
         (apply-tx-writes-to-spatial-index final-writes graph)
@@ -1184,14 +1190,10 @@ ops."
         (apply-tx-writes-to-secondary-indexes final-writes graph) ; general ordered index
         (apply-tx-writes-to-count-indexes final-writes graph)     ; GH #361
         (reap-old-versions final-writes graph)
-        ;; Persist the per-field stamps of the fields that took a new value, and
-        ;; retain any surfaced conflicts.
+        ;; Stamp the fields that took a new value.
         (dolist (s stamp-updates)
           (destructuring-bind (nid slot lam org) s
             (set-node-field-stamp graph nid slot lam org)))
-        (dolist (c conflicts)
-          (setf (peer-conflict-op-id c) (peer-op-op-id op))
-          (record-peer-conflict graph c))
         (persist-peer-pull-cursor (peer-op-tx-id op) graph)
         (peer-observe-epoch graph (peer-op-tx-id op))
         (record-applied-op graph (peer-op-op-id op) lamport)
@@ -1317,7 +1319,8 @@ of (node-id slot lamport origin)."
 JOURNALING transaction (so every other device pulls the result), MERGING each held-
 node update field-by-field inside the transaction body, and preserving the original
 op-id/origin/lamport on the re-journaled feed entry (via *PEER-REHOME-OP*, design
-§5).  The merge's per-field stamps + surfaced conflicts are applied AFTER the commit
+§5).  The conflicts the merge surfaces go with the transaction, which records
+them as it commits (GH #558); its per-field stamps are applied AFTER the commit
 (once, not per OCC attempt).  Returns T if applied, NIL if a duplicate."
   (if (op-applied-p graph (peer-op-op-id op))
       nil
@@ -1325,25 +1328,24 @@ op-id/origin/lamport on the re-journaled feed entry (via *PEER-REHOME-OP*, desig
             (lamport (peer-op-lamport op))
             (origin (peer-op-origin op))
             (op-id (peer-op-op-id op))
-            (stamp-updates '())
-            (conflicts '()))
+            (stamp-updates '()))
         (let ((*peer-rehome-op* (list op-id origin lamport))
               (*graph* graph))
           (with-transaction ((transaction-manager graph))
             ;; Reset per OCC attempt -- only the committed attempt's values survive.
-            (setf stamp-updates '() conflicts '())
+            (setf stamp-updates '())
             (dolist (w (peer-op-writes op))
-              (multiple-value-bind (stamps confs)
+              (multiple-value-bind (stamps conflicts)
                   (rehome-one-write graph policy w lamport origin)
-                (setf stamp-updates (nconc stamp-updates stamps)
-                      conflicts (nconc conflicts confs))))))
-        ;; Committed: apply the merge's per-field stamps + retain conflicts once.
+                (setf stamp-updates (nconc stamp-updates stamps))
+                (dolist (c conflicts)
+                  (setf (peer-conflict-op-id c) op-id))
+                (setf (tx-conflicts *transaction*)
+                      (append (tx-conflicts *transaction*) conflicts))))))
+        ;; Committed: apply the merge's per-field stamps once.
         (dolist (s stamp-updates)
           (destructuring-bind (nid slot lam org) s
             (set-node-field-stamp graph nid slot lam org)))
-        (dolist (c conflicts)
-          (setf (peer-conflict-op-id c) op-id)
-          (record-peer-conflict graph c))
         ;; Advance the hub clock past the op it just re-homed (its next authored op
         ;; is causally after it), matching the device pull-apply.
         (peer-observe-lamport graph lamport)
@@ -1843,14 +1845,14 @@ read it with *READ-EVAL* off, exactly as the plist channel reads itself."
   (:method (graph)
     (make-pathname :name "rejections" :type "dat" :defaults (location graph))))
 
-(defun persist-peer-rejections (graph)
+(defun persist-peer-rejections (graph &optional (rejections nil given-p))
+  "Write REJECTIONS, or those GRAPH holds, which are read under the lock."
   (with-recursive-lock-held ((peer-rejections-lock graph))
-    (with-open-file (s (peer-rejections-file graph) :direction :output
-                       :if-exists :supersede :if-does-not-exist :create)
-      (with-standard-io-syntax
-        (let ((*package* (find-package :graph-db)))
-          (write (mapcar #'peer-rejection->plist (peer-rejections graph))
-                 :stream s)))))
+    (replace-peer-file (peer-rejections-file graph)
+                       (mapcar #'peer-rejection->plist
+                               (if given-p
+                                   rejections
+                                   (peer-rejections graph)))))
   graph)
 
 (defun load-peer-rejections (graph)
@@ -1864,14 +1866,14 @@ read it with *READ-EVAL* off, exactly as the plist channel reads itself."
 
 (defun record-peer-rejection (graph rejection)
   "Retain REJECTION -- idempotently by op-id, so a device that re-streams an
-op before it has read the ack records it once -- and durably.  Returns the
-retained record."
+op before it has read the ack records it once -- and durably: in memory only
+once it is on disk, as RECORD-PEER-CONFLICTS.  Returns the retained record."
   (with-recursive-lock-held ((peer-rejections-lock graph))
     (or (find (peer-rejection-op-id rejection) (peer-rejections graph)
               :key #'peer-rejection-op-id :test #'equalp)
-        (progn
-          (push rejection (peer-rejections graph))
-          (persist-peer-rejections graph)
+        (let ((all (cons rejection (peer-rejections graph))))
+          (persist-peer-rejections graph all)
+          (setf (peer-rejections graph) all)
           rejection))))
 
 (defun get-peer-rejections (graph &key origin)

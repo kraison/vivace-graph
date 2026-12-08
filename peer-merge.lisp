@@ -131,6 +131,18 @@ NIL origin sorts lowest (an unstamped local field always loses a real op)."
 ;;; Persistence (v1: a printed snapshot on open/close; ids/origins as hex so the
 ;;; form is portable + human-legible).
 
+(defun replace-peer-file (file form)
+  "Make FORM, printed, the contents of FILE.  A peer killed here has the
+old contents or the new: a part cannot be read (GH #558).  The caller
+holds the lock of what FILE keeps."
+  (let ((tmp (format nil "~A.tmp" (namestring file))))
+    (with-open-file (s tmp :direction :output
+                           :if-exists :supersede :if-does-not-exist :create)
+      (with-standard-io-syntax
+        (let ((*package* (find-package :graph-db)))
+          (write form :stream s))))
+    (%posix-rename tmp file)))
+
 (defgeneric field-stamps-file (graph)
   (:method (graph)
     (make-pathname :name "field-stamps" :type "dat" :defaults (location graph))))
@@ -138,17 +150,16 @@ NIL origin sorts lowest (an unstamped local field always loses a real op)."
 (defun persist-field-stamps (graph)
   (when (field-stamps graph)
     (with-recursive-lock-held ((field-stamps-lock graph))
-      (with-open-file (s (field-stamps-file graph) :direction :output
-                         :if-exists :supersede :if-does-not-exist :create)
-        (with-standard-io-syntax
-          (let ((*package* (find-package :graph-db)))
-            (write
-             (loop for id being the hash-keys of (field-stamps graph) using (hash-value alist)
-                   collect (cons (peer-id->hex id)
-                                 (loop for (slot . stamp) in alist
-                                       collect (list slot (car stamp)
-                                                     (and (cdr stamp) (peer-id->hex (cdr stamp)))))))
-             :stream s))))))
+      (replace-peer-file
+       (field-stamps-file graph)
+       (loop for id being the hash-keys of (field-stamps graph)
+               using (hash-value alist)
+             collect (cons (peer-id->hex id)
+                           (loop for (slot lamport . origin) in alist
+                                 collect (list slot lamport
+                                               (and origin
+                                                    (peer-id->hex
+                                                     origin)))))))))
   graph)
 
 (defun load-field-stamps (graph)
@@ -208,14 +219,12 @@ partition is fixed at create).  No-op when ORIGIN is NIL."
 (defun persist-node-origins (graph)
   (when (node-origins graph)
     (with-recursive-lock-held ((node-origins-lock graph))
-      (with-open-file (s (node-origins-file graph) :direction :output
-                         :if-exists :supersede :if-does-not-exist :create)
-        (with-standard-io-syntax
-          (let ((*package* (find-package :graph-db)))
-            (write
-             (loop for id being the hash-keys of (node-origins graph) using (hash-value origin)
-                   collect (cons (peer-id->hex id) (and origin (peer-id->hex origin))))
-             :stream s))))))
+      (replace-peer-file
+       (node-origins-file graph)
+       (loop for id being the hash-keys of (node-origins graph)
+               using (hash-value origin)
+             collect (cons (peer-id->hex id)
+                           (and origin (peer-id->hex origin)))))))
   graph)
 
 (defun load-node-origins (graph)
@@ -330,9 +339,15 @@ Returns (values MERGED-DATA STAMP-UPDATES CONFLICTS):
 ;;; ===========================================================================
 
 (defun peer-bytes->hex (bytes)
-  "A byte vector as a lowercase hex string."
-  (with-output-to-string (s)
-    (loop for b across bytes do (format s "~2,'0x" b))))
+  "A byte vector as a lowercase hex string.  Without FORMAT, for a hub's
+commit waits while its conflicts are written."
+  (let ((digits "0123456789abcdef")
+        (hex (make-string (* 2 (length bytes)))))
+    (loop for b across bytes
+          for i from 0 by 2
+          do (setf (char hex i) (char digits (ash b -4))
+                   (char hex (1+ i)) (char digits (logand b 15))))
+    hex))
 
 (defun peer-hex->bytes (hex)
   "Inverse of PEER-BYTES->HEX."
@@ -356,14 +371,24 @@ value type, incl. geometry structs, via the engine serializer)."
        (eql (peer-conflict-slot a) (peer-conflict-slot b))
        (equalp (peer-conflict-op-id a) (peer-conflict-op-id b))))
 
+(defun record-peer-conflicts (graph conflicts)
+  "Retain CONFLICTS for the app's review surface: durably, and once each,
+so an op applied again adds none (the key is node, slot and op-id).  They
+are in memory only once they are on disk: a failed write signals, and the
+next call writes them (GH #558)."
+  (when conflicts
+    (with-recursive-lock-held ((peer-conflicts-lock graph))
+      (let* ((held (peer-conflicts graph))
+             (all held))
+        (dolist (c conflicts)
+          (pushnew c all :test #'peer-conflict-same-p))
+        (unless (eq all held)
+          (persist-peer-conflicts graph all)
+          (setf (peer-conflicts graph) all))))))
+
 (defun record-peer-conflict (graph conflict)
-  "Retain CONFLICT for the app review surface -- idempotently (a re-applied op that
-surfaces the same (node, slot, op-id) does not duplicate it) and durably (persisted
-so the surface survives restart).  Returns CONFLICT."
-  (with-recursive-lock-held ((peer-conflicts-lock graph))
-    (unless (find-if (lambda (c) (peer-conflict-same-p c conflict)) (peer-conflicts graph))
-      (push conflict (peer-conflicts graph))
-      (persist-peer-conflicts graph)))
+  "RECORD-PEER-CONFLICTS of one CONFLICT, which it returns."
+  (record-peer-conflicts graph (list conflict))
   conflict)
 
 (defun get-peer-conflicts (graph &key node-id slot (include-resolved t))
@@ -428,13 +453,14 @@ one NODE-ID and/or SLOT, and -- with INCLUDE-RESOLVED nil -- to the open ones on
    :op-id (and (getf pl :op-id) (peer-hex->id (getf pl :op-id)))
    :resolved-p (getf pl :resolved)))
 
-(defun persist-peer-conflicts (graph)
+(defun persist-peer-conflicts (graph &optional (conflicts nil given-p))
+  "Write CONFLICTS, or those GRAPH holds, which are read under the lock."
   (with-recursive-lock-held ((peer-conflicts-lock graph))
-    (with-open-file (s (peer-conflicts-file graph) :direction :output
-                       :if-exists :supersede :if-does-not-exist :create)
-      (with-standard-io-syntax
-        (let ((*package* (find-package :graph-db)))
-          (write (mapcar #'peer-conflict->printable (peer-conflicts graph)) :stream s)))))
+    (replace-peer-file (peer-conflicts-file graph)
+                       (mapcar #'peer-conflict->printable
+                               (if given-p
+                                   conflicts
+                                   (peer-conflicts graph)))))
   graph)
 
 (defun load-peer-conflicts (graph)
