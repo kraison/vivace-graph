@@ -97,7 +97,7 @@ application's own listener, and the shared libraries loaded in-process
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
 `gui/server.lisp:10, 272-337`; `gui/static/js/api.js:22`;
 `transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-565`;
-`peer-streaming.lisp:18-44, 1045-1062, 1693-1741, 1750-1788`;
+`peer-streaming.lisp:18-44, 1045-1062, 1695-1743, 1752-1790`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
 311-325`; the manual, Chapters 8 (REST) and 9 (replication).
@@ -155,12 +155,12 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;
 `index.lisp:707-727`; `count-index.lisp:614-638`;
 `unique-constraint.lisp:979-1009`; `spatial-registry.lisp:117-125`;
-`transactions.lisp:1193-1217, 1679-1686, 2585-2624, 2666-2733,
-3280-3322, 3786-3792, 3986-4032`; `txn-log.lisp:7-86, 170-189`;
+`transactions.lisp:1198-1222, 1684-1691, 2590-2629, 2671-2738,
+3288-3330, 3794-3800, 3994-4040`; `txn-log.lisp:7-86, 170-189`;
 `backup.lisp:215-247, 331-365`; `memory-graph.lisp:204, 353-393,
 1048-1069, 1191-1205, 1330`; `shadow-store.lisp:85-120, 305-307,
-514`; `system-restore.lisp:606-609`; `peer-merge.lisp:134-137,
-204-207, 400-403`; `peer-streaming.lisp:1842-1844`;
+514`; `system-restore.lisp:606-609`; `peer-merge.lisp:146-149,
+215-218, 425-428`; `peer-streaming.lisp:1844-1846`;
 `globals.lisp:95-113, 143-150, 308-330, 340-371, 385-418`;
 `type-occupancy.lisp:30-36`; `runtime-schema.lisp:21-27`.
 
@@ -231,13 +231,13 @@ differences in what is recursive (`utilities.lisp:513-523`,
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:220-236, 265-323, 358-382, 424-565`;
-`peer-streaming.lisp:955, 992, 1045-1062, 1332, 1426, 1488-1569,
-1697-1740, 1750-1788`; `rules/thresholds.lisp:217-312`;
+`peer-streaming.lisp:955, 992, 1045-1062, 1334, 1428, 1490-1571,
+1699-1742, 1752-1790`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
-`transactions.lisp:899-940, 1020-1038, 1237, 2052-2088, 2756-2761,
-3215-3218, 3331, 3396-3398, 3512, 3560-3563, 3592, 3838-3902,
-3982-3984, 4041-4046, 4085-4099`; `graph-class.lisp:108, 220, 306-325,
+`transactions.lisp:904-945, 1025-1043, 1242, 2057-2093, 2761-2766,
+3223-3226, 3339, 3404-3406, 3520, 3568-3571, 3600, 3846-3910,
+3990-3992, 4049-4054, 4093-4107`; `graph-class.lisp:108, 220, 306-325,
 448-455, 521-528`; `graph.lisp:705, 1186-1187, 1248-1249`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-132, 232, 266, 554-557, 626, 774, 777, 1160-1165`;
@@ -274,14 +274,14 @@ machinery: it registers a transaction one epoch above the one asked
 for, pins the reaper floor, and resolves each read along the archived
 heads; `docs/time-travel.md` gives the semantics and the refusals. Not
 drawn: `tx-overlay`, the `:committing` count that keeps the lagging
-version a concurrent committer may still need, and the Lamport and
-field-stamp steps a peer adds to the journal write.
+version a concurrent committer may still need, and the Lamport,
+conflict and field-stamp steps a peer adds to the journal write.
 
 *Drawn from:* `transactions.lisp:19-51, 151-155, 269-288, 338-415,
-443-480, 490-526, 601-611, 680-779, 881-940, 977-1038, 1087-1138,
-2050-2088, 2532-2539, 2615-2624, 2874-2971, 3014-3020, 3151-3186, 3215-3218,
-3370-3416, 3446-3481, 3496-3514, 3575-3621, 3640-3782, 3786-3930,
-3982-4032`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
+443-480, 490-526, 606-616, 685-784, 886-945, 982-1043, 1092-1143,
+2055-2093, 2537-2544, 2620-2629, 2879-2979, 3022-3028, 3159-3194, 3223-3226,
+3378-3424, 3454-3489, 3504-3522, 3583-3629, 3648-3790, 3794-3938,
+3990-4040`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
 424-426, 612-615`; `prologc.lisp:1789-1799`;
 `transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.

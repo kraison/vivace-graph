@@ -4441,6 +4441,10 @@ op once.
 
 A peer's commit is durable once its ~.txn~ file has its name, and the op goes into the peer's feed after that. The file holds the op's identity (its id, origin and Lamport stamp) as well as its writes, so a peer killed in between can finish the job: its next open puts the op in the feed under that identity, records it as applied, and then replays it (#555). A device pushes such an op at its next ~peer-sync~. A hub offers it to its devices, and recognizes it when the device that authored it, having had no answer, pushes it again.
 
+A hub writes the conflicts of an op to ~conflicts.dat~ just before it commits the op, so a hub killed at any point has them once it has the op (#558). Killed between the two, or refused the commit by a full disk, it has the conflicts and not the op; the device pushes the op again, and that adds no second record of them. If the hub then refuses the op, the conflicts stay beside the rejection. A device records the conflicts of an op it pulls before it applies the op, for the same reason. The whole file is written each time, while the hub's other commits wait: about 10 ms with 1,000 conflicts held. ~graph-db::clear-resolved-peer-conflicts~ drops the resolved ones.
+
+~conflicts.dat~, ~rejections.dat~, ~field-stamps.dat~ and ~node-origins.dat~ are each written beside the old file, as ~<name>.dat.tmp~, and renamed over it, so a kill leaves the old file or the new one.
+
 The per-field stamps and the origins of nodes are written when a peer is closed, so a kill loses those made since it was opened. A field without a stamp loses to the next edit that has one.
 
 *** Setting up a hub and a device
