@@ -30,8 +30,39 @@ between releases; cutting a release renames it to the new version and dates it.
   setting is light, the canvas included; it was always dark. A roster
   of one open graph opens on it, with no pick.
 
+- **A walk of a view reads its entries before it calls the function**
+  (#568), for `map-view` and `map-reduced-view`. The function runs with
+  no lock held, so what it does no longer keeps commits waiting. A walk
+  that is left early, by a `return-from` for example, has read the whole
+  range by then: give `:count` to stop early. `:write-p` is accepted and
+  ignored.
+- **`regenerate-view` and a `def-view` that builds its index wait for a
+  commit that is under way,** and commits and new snapshots wait for
+  them (#568). Before, only commits of the view's type did, and then
+  everything behind them.
+
 ### Fixed
 
+- **A view walk whose function opens a snapshot or a transaction no
+  longer hangs** (#568). `map-view` and `map-reduced-view` called it
+  with the view locked. When another thread committed a node of that
+  type at the same time, each waited for the other, and from then on no
+  commit to the graph got through. A snapshot is opened by
+  `with-read-snapshot` and by a `select` with `:snapshot t` or `:as-of`.
+  The function can now also save the nodes it is called with, which hung
+  the thread unless `:write-p` was given (#12). `def-view` on an open
+  graph, with a `:map` function that opens a snapshot, hung in the same
+  way.
+- **A view that is rebuilt while a commit is under way counts its nodes
+  once** (#568). The rebuild could count a node that the commit then
+  counted again, and the total of a map-reduce view stayed wrong.
+  **Regenerate a map-reduce view that was defined or regenerated while
+  other threads were committing.**
+- **`map-view` with `:include-deleted-p t` returns the entries** (#568).
+  It returned none at all, since the first version.
+- **An edit on a device while a pull writes the same node leaves no old
+  entry** (#568) in the device's views and indexes, and is stamped past
+  the value it replaces.
 - **A retried transaction whose body fails commits nothing** (#563). A
   transaction that loses a conflict with another thread's commit is run
   again. When its body then left early, by an error, a `return-from` or

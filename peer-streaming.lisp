@@ -1190,6 +1190,14 @@ below theirs, and REAP-OLD-VERSIONS goes by epochs (GH #564)."
   (unless (reap-safe-floor (transaction-manager graph))
     (reap-old-versions writes graph)))
 
+(defun apply-pulled-writes-to-indexes (writes graph)
+  "Bring GRAPH's views and indexes up to WRITES, which are on the heap."
+  (apply-tx-writes-to-views writes graph)
+  (apply-tx-writes-to-spatial-index writes graph)
+  (apply-tx-writes-to-unique-indexes writes graph)    ; #6
+  (apply-tx-writes-to-secondary-indexes writes graph)
+  (apply-tx-writes-to-count-indexes writes graph))    ; GH #361
+
 (defun apply-peer-create-writes (graph tx-id writes
                                  &optional origin
                                    (unpushed-p (constantly nil)))
@@ -1210,8 +1218,9 @@ not here is applied even then: it hides nothing, and an edge may need it
         (*peer-apply-origin* origin)
         (again '())
         (final '()))
-    ;; No commit between the question and the write: it would be lost.  The
-    ;; views stay outside: a walk of one may wait for this lock (GH #568).
+    ;; No commit between the question and the write: it would be lost.  Nor
+    ;; between the write and the indexes, which would keep an entry of the
+    ;; shipped value (GH #564, #568).
     (with-transaction-manager-lock ((transaction-manager graph))
       (dolist (w writes)
         (let ((edited-p (funcall unpushed-p (id w))))
@@ -1227,13 +1236,8 @@ not here is applied even then: it hides nothing, and an edge may need it
         (dolist (w final)
           (remove-node-field-stamps graph (id w)))
         ;; For a restart: the cursor moves only at the end of the pull.
-        (persist-highest-transaction-id tx-id graph)))
-    (when final
-      (apply-tx-writes-to-views final graph)
-      (apply-tx-writes-to-spatial-index final graph)
-      (apply-tx-writes-to-unique-indexes final graph)   ; #6
-      (apply-tx-writes-to-secondary-indexes final graph)
-      (apply-tx-writes-to-count-indexes final graph))   ; GH #361
+        (persist-highest-transaction-id tx-id graph)
+        (apply-pulled-writes-to-indexes final graph)))
     again))
 
 (defun apply-peer-authored-op (graph op)
@@ -1256,8 +1260,9 @@ ops."
             (final-writes '())
             (stamp-updates '())
             (conflicts '()))
-        ;; No commit between the merge and the write, as in
-        ;; APPLY-PEER-CREATE-WRITES (GH #564).
+        ;; No commit until all of it is done, as in APPLY-PEER-CREATE-WRITES.
+        ;; One before the stamps and the clock would be stamped below the
+        ;; value it replaces (GH #564, #568).
         (with-transaction-manager-lock ((transaction-manager graph))
           ;; B2d: resolve each write through the merge policy (a no-op
           ;; overwrite when no policy is set or the node isn't held / not a
@@ -1274,20 +1279,16 @@ ops."
           (dolist (c conflicts)
             (setf (peer-conflict-op-id c) (peer-op-op-id op)))
           (record-peer-conflicts graph conflicts)
-          (apply-pulled-writes final-writes graph (peer-op-tx-id op)))
-        (apply-tx-writes-to-views final-writes graph)
-        (apply-tx-writes-to-spatial-index final-writes graph)
-        (apply-tx-writes-to-unique-indexes final-writes graph)   ; #6: index pulled nodes
-        (apply-tx-writes-to-secondary-indexes final-writes graph) ; general ordered index
-        (apply-tx-writes-to-count-indexes final-writes graph)     ; GH #361
-        ;; Stamp the fields that took a new value.
-        (dolist (s stamp-updates)
-          (destructuring-bind (nid slot lam org) s
-            (set-node-field-stamp graph nid slot lam org)))
-        (persist-peer-pull-cursor (peer-op-tx-id op) graph)
-        (record-applied-op graph (peer-op-op-id op) lamport)
-        ;; B1/PT-8: advance our Lamport clock past the stamp we just applied.
-        (peer-observe-lamport graph lamport)
+          (apply-pulled-writes final-writes graph (peer-op-tx-id op))
+          (apply-pulled-writes-to-indexes final-writes graph)
+          ;; Stamp the fields that took a new value.
+          (dolist (s stamp-updates)
+            (destructuring-bind (nid slot lam org) s
+              (set-node-field-stamp graph nid slot lam org)))
+          (persist-peer-pull-cursor (peer-op-tx-id op) graph)
+          (record-applied-op graph (peer-op-op-id op) lamport)
+          ;; B1/PT-8: advance our Lamport clock past the stamp we just applied.
+          (peer-observe-lamport graph lamport))
         t)))
 
 ;;; ---------------------------------------------------------------------------

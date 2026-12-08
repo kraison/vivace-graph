@@ -97,7 +97,7 @@ application's own listener, and the shared libraries loaded in-process
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
 `gui/server.lisp:10, 272-337`; `gui/static/js/api.js:22`;
 `transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-565`;
-`peer-streaming.lisp:18-44, 1076-1093, 1866-1958, 1967-2005`;
+`peer-streaming.lisp:18-44, 1076-1093, 1867-1959, 1968-2006`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
 311-325`; the manual, Chapters 8 (REST) and 9 (replication).
@@ -160,7 +160,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 353-393,
 1048-1069, 1191-1205, 1330`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:146-149,
-215-218, 439-442`; `peer-streaming.lisp:2059-2061`;
+215-218, 439-442`; `peer-streaming.lisp:2060-2062`;
 `peer-disclosure.lisp:3-63`;
 `globals.lisp:95-113, 143-150, 308-330, 340-371, 385-418`;
 `type-occupancy.lisp:30-36`; `runtime-schema.lisp:21-27`.
@@ -223,17 +223,20 @@ when, and the lock domains](architecture/threads.svg)
 Teal: a thread of this process. The lock column is the order the
 commit path takes them, outermost first: the transaction-manager lock
 is a recursive mutex, one per store, and the retry fallback holds it
-for a whole body. The per-class read-write locks the schema creates are
-taken by nothing. Not drawn: CCL's short-lived "Timed Process" threads
-under every `receive-message` poll, log4cl's watcher thread (started
-only by an application's appender), and the per-implementation
-differences in what is recursive (`utilities.lisp:513-523`,
+for a whole body. Nothing may wait for the manager's lock with a view's
+held: a view walk lets go of it before it calls its function, and a
+rebuild of a view takes the manager's first (#568). The per-class
+read-write locks the schema creates are taken by nothing. Not drawn:
+CCL's short-lived "Timed Process" threads under every
+`receive-message` poll, log4cl's watcher thread (started only by an
+application's appender), and the per-implementation differences in what
+is recursive (`utilities.lisp:513-523`,
 `rw-lock.lisp:252-259`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:220-236, 265-323, 358-382, 424-565`;
-`peer-streaming.lisp:980, 1021, 1076-1093, 1422, 1516, 1644-1755,
-1866-1957, 1967-2005`; `rules/thresholds.lisp:217-312`;
+`peer-streaming.lisp:980, 1021, 1076-1093, 1423, 1517, 1645-1756,
+1867-1958, 1968-2006`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
 `transactions.lisp:911-952, 1032-1050, 1249, 2064-2100, 2769-2774,
@@ -241,7 +244,7 @@ differences in what is recursive (`utilities.lisp:513-523`,
 4005-4007, 4064-4069, 4108-4122`; `graph-class.lisp:108, 220, 306-325,
 456-463, 531-538`; `graph.lisp:705, 1186-1187, 1248-1249`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
-98-132, 232, 266, 554-557, 626, 774, 777, 1160-1165`;
+98-132, 232, 266, 554-557, 624-639, 695-737`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,
 97-161`; `rw-lock.lisp:183-191, 252-259`; `utilities.lisp:513-523,
 556-640`; `mailbox.lisp:13-44`; `spatial-query.lisp:464, 554`;

@@ -621,9 +621,27 @@ in-RAM mem-skip-list.")
     (make-heap-index (graph-index-backend graph) (indexes graph)
                      (view-index-comparison view))))
 
-(defmethod regenerate-view ((graph graph) (class-name symbol) (view-name symbol))
-  "Regenerate this view's index"
-  (with-write-locked-view-group (class-name graph)
+(defmacro with-view-group-rebuild ((name graph) &body body)
+  "BODY with no commit of GRAPH under way and NAME's view group write-locked.
+A commit writes its nodes before it updates the views, so a rebuild that came
+in between would have them twice.  The locks are taken in a commit's order,
+for a :MAP function that opens a snapshot (GH #568)."
+  (let ((g (gensym "GRAPH")) (tm (gensym "TM")) (fn (gensym "REBUILD")))
+    `(let* ((,g ,graph)
+            (,tm (and (slot-boundp ,g 'transaction-manager)
+                      (transaction-manager ,g))))
+       (flet ((,fn ()
+                (with-write-locked-view-group (,name ,g) ,@body)))
+         ;; The function: its macro is in transactions.lisp, compiled later.
+         (if ,tm
+             (call-with-transaction-manager-lock #',fn ,tm)
+             (,fn))))))
+
+(defmethod regenerate-view ((graph graph) (class-name symbol)
+                            (view-name symbol))
+  "Regenerate this view's index.  Commits to GRAPH, and the opening of
+snapshots, wait until it is done."
+  (with-view-group-rebuild (class-name graph)
     (let ((view (lookup-view graph class-name view-name)))
       (unless view
         (error 'invalid-view-error
@@ -660,20 +678,67 @@ in-RAM mem-skip-list.")
            (regenerate-view graph class-name view-name)))
        (all-views graph)))
 
-(defun %view-node-reader (view)
-  "The id -> node reader for VIEW's entries: LOOKUP-EDGE for an edge
-class, LOOKUP-VERTEX otherwise, filtered to the view's class.  Not the
-recorded LOOKUP-<class> symbol, which an application function of the
-same name replaces (GH #399).  A deleted node is returned; the caller
-decides with :INCLUDE-DELETED-P."
-  (let* ((class-name (view-class-name view))
-         (class (find-class class-name nil))
+(defun %view-node-reader (class-name)
+  "The id -> node reader for the entries of a view on CLASS-NAME:
+LOOKUP-EDGE for an edge class, LOOKUP-VERTEX otherwise, filtered to the
+class.  Not the recorded LOOKUP-<class> symbol, which an application
+function of the same name replaces (GH #399).  A deleted node is
+returned; the caller decides with :INCLUDE-DELETED-P."
+  (let* ((class (find-class class-name nil))
          (reader (if (and class (subtypep class 'edge))
                      #'lookup-edge
                      #'lookup-vertex)))
     (lambda (id)
       (let ((node (funcall reader id)))
         (and (typep node class-name) node)))))
+
+;; FN of a walk is called with no lock of the view held.  A commit updates
+;; the views under the transaction manager's lock, which FN needs to open a
+;; snapshot or a transaction: under the view's lock the two would wait for
+;; each other (GH #568), and a save of a node of the walked type for itself
+;; (GH #12).  So a walk reads its entries first.
+
+(defun %view-cursor (view key start-key end-key)
+  "A cursor over VIEW's entries at KEY, or from START-KEY to END-KEY."
+  ;; Entries of one key are ordered by node id, in the view's own direction.
+  ;; So for :GREATERP the sentinels that bracket a key, and those of an open
+  ;; end, are the other way round (issue #18).
+  (let* ((skip-list (view-skip-list view))
+         (greaterp-p (eql :greaterp (view-sort-order view)))
+         (start-id (if greaterp-p +max-key+ +null-key+))
+         (end-id (if greaterp-p +null-key+ +max-key+))
+         (first-key (if greaterp-p +max-sentinel+ +min-sentinel+))
+         (last-key (if greaterp-p +min-sentinel+ +max-sentinel+)))
+    (if (or key start-key end-key)
+        (make-range-cursor skip-list
+                           (list (or key start-key first-key) start-id)
+                           (list (or key end-key last-key) end-id))
+        (make-cursor skip-list))))
+
+(defun %read-view-entries (graph class-name view-name cursor-fn keep-p
+                           &optional limit)
+  "The entries of a view that KEEP-P accepts, LIMIT of them at most, in order
+and all of one state of the view.  Each is ((KEY ID) . VALUE).  CURSOR-FN
+makes the cursor from the view; KEEP-P gets (KEY ID) and runs under the
+view's lock."
+  (if (lookup-view-group class-name graph)
+      (with-read-locked-view-group (class-name graph)
+        (let ((view (lookup-view graph class-name view-name)))
+          (unless view
+            (error 'invalid-view-error
+                   :class-name class-name
+                   :view-name view-name))
+          (loop with cursor = (funcall cursor-fn view)
+                with found = 0
+                for node = (and (or (null limit) (< found limit))
+                                (cursor-next cursor))
+                while node
+                when (funcall keep-p (%sn-key node))
+                  do (incf found)
+                  and collect (cons (%sn-key node) (%sn-value node)))))
+      (error 'invalid-view-error
+             :class-name class-name
+             :view-name view-name)))
 
 (defmethod map-view (fn (class-name symbol) (view-name symbol)
                      &key (graph *graph*) key start-key end-key count skip
@@ -683,85 +748,46 @@ FN receives (key id value).  Restrict to a single :KEY, or to a :START-KEY /
 :END-KEY range, and page with :SKIP / :COUNT.  With :COLLECT-P, collect and
 return FN's values.  This walks the raw (unreduced) view entries; see
 MAP-REDUCED-VIEW for aggregated results and INVOKE-GRAPH-VIEW for the common
-high-level lookup."
-  (if (lookup-view-group class-name graph)
-      (let ((thunk
-             (lambda ()
-               ;; Resolve nodes (the view's LOOKUP-FN -> LOOKUP-<type> -> LOOKUP-VERTEX)
-               ;; from the GRAPH being queried, not the ambient *GRAPH*.  Otherwise
-               ;; MAP-VIEW/INVOKE-GRAPH-VIEW with an explicit :GRAPH reads the index
-               ;; from that graph but resolves node ids against *GRAPH* -- so querying
-               ;; any graph that is not the current *GRAPH* (e.g. right after a reopen,
-               ;; or a second graph) looks the node up in the wrong (or a closed) graph
-               ;; and hits (VERTEX-TABLE NIL) -> no-applicable-method on LOOKUP-NODE.
-               (let ((*graph* graph))
-                 (let ((view (lookup-view graph class-name view-name)))
-                 (unless view
-                   (error 'invalid-view-error
-                          :class-name class-name
-                          :view-name view-name))
-                 (let* ((lookup-fn (%view-node-reader view))
-                        (skip-list (view-skip-list view))
-                        ;; The view skip list is sorted per the view's order, and
-                        ;; same-key entries are tiebroken by node id in that SAME
-                        ;; direction (see reduce-comp-lessp / reduce-comp-greaterp).
-                        ;; So the bounds that bracket a key must follow the order:
-                        ;; for :greaterp the id sentinels and the open-ended key
-                        ;; sentinels are reversed.  Otherwise a :key / :start-key /
-                        ;; :end-key lookup on a :greaterp view brackets an empty
-                        ;; range and returns nothing (issue #18).
-                        (greaterp-p (eql :greaterp (view-sort-order view)))
-                        (start-id (if greaterp-p +max-key+ +null-key+))
-                        (end-id   (if greaterp-p +null-key+ +max-key+))
-                        (start-sentinel (if greaterp-p +max-sentinel+ +min-sentinel+))
-                        (end-sentinel   (if greaterp-p +min-sentinel+ +max-sentinel+))
-                        (cursor (if (and (null start-key) (null key) (null end-key))
-                                    (make-cursor skip-list)
-                                    (make-range-cursor skip-list
-                                                       (list (cond (key key)
-                                                                   (start-key start-key)
-                                                                   (t start-sentinel))
-                                                             start-id)
-                                                       (list (cond (key key)
-                                                                   (end-key end-key)
-                                                                   (t end-sentinel))
-                                                             end-id))))
-                        (result nil) (found-count 0) (cursor-count 0))
-                   (loop
-                      for node = (cursor-next cursor)
-                      until (or (null node) (and count (= found-count count)))
-                      do
-                      ;;(log:debug "~S" node)
-                        ;; Count VISIBLE (non-deleted) entries for paging, then SKIP the
-                        ;; first SKIP of them.  cursor-count must advance per visible
-                        ;; entry -- previously it was incremented only inside the skip
-                        ;; guard, so (> 0 skip) was never true and :skip dropped every
-                        ;; result.
-                        (let ((pnode (funcall lookup-fn (second (%sn-key node)))))
-                          (unless (or include-deleted-p (null pnode) (deleted-p pnode))
-                            (incf cursor-count)
-                            (when (or (null skip) (> cursor-count skip))
-                              (incf found-count)
-                              (if collect-p
-                                  (push (funcall fn
-                                                 (first (%sn-key node))
-                                                 (second (%sn-key node))
-                                                 (%sn-value node))
-                                        result)
-                                  (funcall fn
-                                           (first (%sn-key node))
-                                           (second (%sn-key node))
-                                           (%sn-value node)))))))
-                   (when collect-p
-                     (values (nreverse result) found-count))))))))
-        (if write-p
-            (with-write-locked-view-group (class-name graph)
-              (funcall thunk))
-            (with-read-locked-view-group (class-name graph)
-              (funcall thunk))))
-      (error 'invalid-view-error
-             :class-name class-name
-             :view-name view-name)))
+high-level lookup.
+
+The entries are read before FN is first called, and FN is called with no lock
+held.  So it may query, and save any node, also one of the walked type: the
+walk goes on over the entries as they were.  A node deleted by the time its
+turn comes is left out, unless :INCLUDE-DELETED-P.  To stop early, give
+:COUNT: leaving FN saves the calls but not the reading.  :WRITE-P did the
+locking that a save in FN needed (GH #12), and is ignored."
+  (declare (ignore write-p))
+  (let* (;; Ids resolve in the graph that is walked, not in the ambient one.
+         (*graph* graph)
+         (reader (%view-node-reader class-name))
+         (skip (or skip 0))
+         (limit (and count (+ skip count)))
+         (seen 0)
+         (called 0)
+         (result '()))
+    (flet ((visible-p (entry-key)
+             (let ((node (funcall reader (second entry-key))))
+               (and node (or include-deleted-p (not (deleted-p node)))))))
+      ;; The page is of visible entries, so a limit has to look at the nodes
+      ;; as it reads.  Without one that waits for the call: it is most of the
+      ;; time of a walk, and the lock is held for the reading.
+      (loop for (entry-key . value)
+              in (%read-view-entries graph class-name view-name
+                                     (lambda (view)
+                                       (%view-cursor view key
+                                                     start-key end-key))
+                                     (if limit #'visible-p (constantly t))
+                                     limit)
+            when (or limit (visible-p entry-key))
+              do (incf seen)
+                 (when (> seen skip)
+                   (incf called)
+                   (let ((v (funcall fn (first entry-key) (second entry-key)
+                                     value)))
+                     (when collect-p
+                       (push v result))))))
+    (when collect-p
+      (values (nreverse result) called))))
 
 (defun default-map-fn (key id val)
   (list (cons :key key) (cons :id id) (cons :value val)))
@@ -772,46 +798,28 @@ high-level lookup."
   "Call FN on the aggregated entries of the map-reduce view VIEW-NAME (defined
 on CLASS-NAME) in GRAPH.  FN receives (key id reduced-value), one call per
 distinct key, where REDUCED-VALUE is the output of the view's :REDUCE function.
-Supports :START-KEY/:END-KEY range, :SKIP/:COUNT paging, and :COLLECT-P."
-  (if (lookup-view-group class-name graph)
-      (with-read-locked-view-group (class-name graph)
-        (let ((view (lookup-view graph class-name view-name)))
-          (unless view
-            (error 'invalid-view-error
-                   :class-name class-name
-                   :view-name view-name))
-          (let* ((skip-list (view-skip-list view))
-                 (cursor (make-cursor skip-list))
-                 (result nil) (found-count 0) (total-count 0)
-                 (comparator (if (eql :greaterp (view-sort-order view))
-                                 'greater-than
-                                 'less-than)))
-            (loop
-               for node = (cursor-next cursor)
-               while (and node
-                          (or (null end-key)
-                              (equal (first (%sn-key node)) end-key)
-                              (funcall comparator (first (%sn-key node)) end-key)))
-               do
-                 (when (and (equalp +null-key+ (second (%sn-key node)))
-                            (or (null start-key)
-                                (or (equal (first (%sn-key node)) start-key)
-                                    (funcall comparator start-key (first (%sn-key node))))))
-                   (incf total-count)
-                   (when (or (null skip) (> total-count skip))
-                     (if collect-p
-                         (push
-                          (funcall fn (first (%sn-key node)) nil (%sn-value node))
-                          result)
-                         (funcall fn (first (%sn-key node)) nil (%sn-value node)))
-                     (incf found-count)))
-                 (when (and count (= count found-count))
-                   (return)))
-            (when collect-p
-              (values (nreverse result) found-count)))))
-      (error 'invalid-view-error
-             :class-name class-name
-             :view-name view-name)))
+Supports :START-KEY/:END-KEY range, :SKIP/:COUNT paging, and :COLLECT-P.
+
+As with MAP-VIEW, the entries are read first and FN is called with no lock
+held: it may query and commit, and :COUNT is the way to stop early."
+  (let* ((skip (or skip 0))
+         (entries (nthcdr skip
+                          (%read-view-entries
+                           graph class-name view-name
+                           (lambda (view)
+                             (%view-cursor view nil start-key end-key))
+                           ;; A group's aggregate is its entry of no node.
+                           (lambda (entry-key)
+                             (equalp +null-key+ (second entry-key)))
+                           (and count (+ skip count))))))
+    (flet ((call (entry)
+             (destructuring-bind ((key id) . value) entry
+               (declare (ignore id))
+               (funcall fn key nil value))))
+      (cond (collect-p
+             (values (mapcar #'call entries) (length entries)))
+            (t (mapc #'call entries)
+               nil)))))
 
 (defmethod invoke-graph-view ((class-name symbol) (view-name symbol)
                               &key (graph *graph*) key start-key end-key count
@@ -957,9 +965,9 @@ skip-list via MAKE-VIEW-SKIP-LIST, so this is backend-agnostic.  Returns the vie
         (view-name (view-spec-name spec))
         (graph-name (view-spec-graph-name spec)))
     ;; Ensure the view-group exists (creates it on this class's first view), so
-    ;; WITH-WRITE-LOCKED-VIEW-GROUP has a group to lock.
+    ;; WITH-VIEW-GROUP-REBUILD has a group to lock.
     (get-view-table-for-class graph class-name)
-    (with-write-locked-view-group (class-name graph)
+    (with-view-group-rebuild (class-name graph)
       (let* ((table (view-group-table (lookup-view-group class-name graph)))
              (existing (gethash view-name table)))
         (cond

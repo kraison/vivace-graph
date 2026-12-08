@@ -968,7 +968,7 @@ A read-write lock enforces a simple but powerful rule:
 VivaceGraph uses locks to protect critical, shared data structures:
 - *The Transaction Manager:* a recursive mutex (the manager's ~lock~ slot in ~transactions.lisp~), not a read-write lock, serializes transaction-id assignment and the commit itself; commit is the only critical section, so nothing reads under it.
 - *Hash Table Buckets:* each on-disk linear hash table keeps a vector of per-bucket mutexes for writes, and read-write locks on its count, split and overflow state (~linear-hash.lisp~).
-- *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index.
+- *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index. It comes after the transaction manager's: a commit updates the views with the manager's lock held, so code that holds a view's lock must not open a snapshot or a transaction. ~map-view~ and ~map-reduced-view~ therefore let go of it before they call their function (#568).
 
 The per-class read-write locks that ~schema.lisp~ creates for each node type have macros (~with-write-locked-class~ / ~with-read-locked-class~) but no caller; nothing takes them (GH #503). The public API for the locks themselves is the ~with-read-lock~ and ~with-write-lock~ macros. As an application developer, you will rarely, if ever, need them directly: the transaction system and the view manager handle the necessary locking for you. Their existence is key to understanding how VivaceGraph guarantees thread safety at the lowest levels of the storage engine; =docs/architecture.md= draws every thread and lock of a running process.
 
@@ -1893,6 +1893,23 @@ You can also use ~invoke-graph-view~ on a reduce view by passing the `:group-p t
   (invoke-graph-view 'follows 'follower-count :key "<bob's-id>" :group-p t)
   ;;=> ((:KEY . "<bob's-id>") (:ID) (:VALUE . 2))
 #+END_SRC
+
+**** What the Function of a Walk May Do
+
+~map-view~ and ~map-reduced-view~ read the entries of the range first, and then call your function on each with no lock held (#568). So it may query, open a snapshot or a transaction, and save or delete nodes, also of the type it walks:
+
+#+BEGIN_SRC lisp
+  (map-view (lambda (username id _)
+              (with-transaction ()
+                (let ((user (copy (lookup-vertex id))))
+                  (setf (slot-value user 'username) (string-downcase username))
+                  (save user))))
+            'user 'user-by-username)
+#+END_SRC
+
+- The walk goes over the entries as they were when it began. What is committed meanwhile, by the function or by another thread, neither adds an entry nor moves one. A node that is deleted before its turn is left out.
+- To stop early, give ~:count~. A function that leaves the walk saves the calls that were to come, but the range has been read by then. Reading 50,000 entries took 0.04 to 0.2 seconds; the calls look up each node, and took over 2 seconds (SBCL, Linux x86-64).
+- ~:write-p~, which a function that saved nodes of the walked type used to need (#12), is ignored.
 
 Views are the cornerstone of building high-performance VivaceGraph applications. They provide a flexible and powerful mechanism for both secondary indexing and real-time data aggregation.
 
@@ -7583,13 +7600,13 @@ This chapter provides a categorized reference for the most important exported sy
   The primary function for querying a view. Use the `:key` argument for point lookups or `:start-key` and `:end-key` for range scans. Use `:group-p t` to query the aggregated results of a reduce view.
 
 - ~map-view (function class-name view-name &key ... )~ ::
-  A lower-level function to iterate over the results of a map-only view and apply a function to each result.
+  A lower-level function to iterate over the results of a map-only view and apply a function to each result.  The entries are read first, and the function may query and commit (Chapter 8, "What the Function of a Walk May Do").  ~:count~ and ~:skip~ page, and ~:include-deleted-p t~ keeps the entries of deleted nodes.
 
 - ~map-reduced-view (function class-name view-name &key ... )~ ::
-  Iterates over the aggregated results of a map-reduce view.
+  Iterates over the aggregated results of a map-reduce view.  The function may query and commit, as with ~map-view~.
 
 - ~regenerate-view (graph class-name view-name)~ ::
-  Force-rebuilds one view's index from scratch (delete + full rescan).  Rarely needed by hand — ~def-view~ rebuilds automatically when its definition changes — but available as the single-view force hammer.
+  Force-rebuilds one view's index from scratch (delete + full rescan).  Rarely needed by hand — ~def-view~ rebuilds automatically when its definition changes — but available as the single-view force hammer.  It waits for a commit that is under way, and commits and new snapshots wait for it.
 
 - ~regenerate-all-views (graph)~ ::
   Force-rebuilds every view in the graph.  ~open-graph~ (and ~open-memory-graph~) accept ~:regenerate-views t~ to run this at open time.  Also the views half of an index-backend migration: after reopening with a new ~:index-backend~, this rebuilds every view on the current backend (see Chapter 3).

@@ -745,6 +745,7 @@ cl-temporal-extent."
                (:file "peer-wire-v2-tests")
                (:file "peer-scope-tests")
                (:file "view-tests")
+               (:file "view-walk-tests")       ; GH #568
                (:file "query-tests")
                (:file "prolog-mutation-tests")
                (:file "prolog-functor-tests")
