@@ -21,6 +21,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A peer's merge keeps the fields of a node it has not read** (#560).
+  A hub or a device opened with a `:merge-policy` erased every field
+  that an edit from another peer did not change, unless the node had
+  been read since it was last loaded: after a restart, or once a garbage
+  collection had taken it out of the cache. A safety field was erased
+  too, and an edit to one was compared with nothing instead of with its
+  value. The code is as old as merge policies; 4.0.0 and 5.2.1 were
+  tried and have this. **Check a store that has run such a peer for
+  nodes with missing fields.** The values are in a snapshot or a backup
+  from before the edit.
 - **The GUI's stats answer on a large store** (#546). The per-type
   counts read every node of the graph to learn its class: on a store
   of about a million vertices the stats pane got no answer in 100
