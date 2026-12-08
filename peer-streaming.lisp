@@ -1089,8 +1089,14 @@ on the listener so accepted sockets are binary on CCL)."
 ;;; ---------------------------------------------------------------------------
 
 (defun peer-local-node (id graph)
-  "The replica's live local vertex or edge with ID, or NIL."
-  (or (lookup-vertex id :graph graph) (lookup-edge id :graph graph)))
+  "The replica's live local vertex or edge with ID, its DATA loaded, or NIL.
+DATA does not load itself, and a merge into a node nobody had read kept
+none of its fields (GH #560)."
+  (let ((node (or (lookup-vertex id :graph graph)
+                  (lookup-edge id :graph graph))))
+    (when node
+      (maybe-init-node-data node :graph graph))
+    node))
 
 ;;; RECORD-PEER-CONFLICT / GET-PEER-CONFLICTS + the enumeration/resolution API now
 ;;; live in peer-merge.lisp (the durable, idempotent B3 conflict store).
