@@ -332,14 +332,16 @@ failure mode this function exists to prevent.  See GH #100."
   '("lamport.dat" "field-stamps.dat" "node-origins.dat" "conflicts.dat"
     "rejections.dat" "pull-cursor.dat" "push-ack.dat")
   "The single-file peer-replication sidecars a store keeps beside its graph;
-APPLIED-OPS/ (an lhash directory) is the eighth.  Written by the peer-graph
+APPLIED-OPS/ (an lhash directory) is the eighth, and DISCLOSED/ (a file for
+each device of a hub, GH #569) the ninth.  Written by the peer-graph
 open/close paths in graph.lisp, transactions.lisp, peer-merge.lisp and
 peer-streaming.lisp (rejections, GH #151; the device's pull-cursor and
 push-ack, GH #503).")
 
 (defun %carry-peer-sidecars (old-location new-location)
   "Copy the peer-replication sidecars present under OLD-LOCATION to
-NEW-LOCATION verbatim: +PEER-SIDECAR-FILES+ and every file of APPLIED-OPS/.
+NEW-LOCATION verbatim: +PEER-SIDECAR-FILES+ and every file of APPLIED-OPS/ and
+DISCLOSED/.
 A logical replay carries nodes only, and OPEN-GRAPH recreates a missing
 sidecar EMPTY -- a reset Lamport clock, an empty applied-op index -- which
 shows up only at the next sync (GH #289).  Their keys are node ids, which
@@ -357,11 +359,11 @@ recorded location is stale after the copy and OPEN-LHASH resets it
                    (uiop:copy-file src dst)
                    (push rel carried))))))
       (dolist (f +peer-sidecar-files+) (carry f))
-      (let ((ops (merge-pathnames "applied-ops/" old)))
-        (when (probe-file ops)
-          (dolist (f (uiop:directory-files ops))
-            (carry (concatenate 'string "applied-ops/"
-                                (file-namestring f)))))))
+      (dolist (name '("applied-ops/" "disclosed/"))
+        (let ((directory (merge-pathnames name old)))
+          (when (probe-file directory)
+            (dolist (f (uiop:directory-files directory))
+              (carry (concatenate 'string name (file-namestring f))))))))
     (nreverse carried)))
 
 (defun migrate-graph (name old-location new-location

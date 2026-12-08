@@ -391,6 +391,20 @@ next call writes them (GH #558)."
   (record-peer-conflicts graph (list conflict))
   conflict)
 
+(defun forget-peer-conflicts (graph node-ids)
+  "Drop the conflicts of NODE-IDS, which are purged: they have the values."
+  (with-recursive-lock-held ((peer-conflicts-lock graph))
+    (when (peer-conflicts graph)
+      (let ((gone (make-id-table)))
+        (dolist (id node-ids)
+          (setf (gethash id gone) t))
+        (let ((kept (remove-if (lambda (c)
+                                 (gethash (peer-conflict-node-id c) gone))
+                               (peer-conflicts graph))))
+          (when (< (length kept) (length (peer-conflicts graph)))
+            (persist-peer-conflicts graph kept)
+            (setf (peer-conflicts graph) kept)))))))
+
 (defun get-peer-conflicts (graph &key node-id slot (include-resolved t))
   "A snapshot list of the retained conflicts (newest first), optionally filtered to
 one NODE-ID and/or SLOT, and -- with INCLUDE-RESOLVED nil -- to the open ones only."

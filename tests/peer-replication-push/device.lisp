@@ -2,14 +2,14 @@
 ;;;;
 ;;;; Opens an empty device graph, pulls the record, edits it LOCALLY --
 ;;;; releases the alert (DANGER -> SAFE) and rewrites the note in a second
-;;;; commit (so its note stamp has a higher lamport than the hub's) -- then
-;;;; PEER-SYNCs again, which pulls
+;;;; commit -- then PEER-SYNCs again, which pulls
 ;;;; (a no-op here) and then PUSHES the two authored ops to the hub.  The device keeps
 ;;;; its own SAFE value (a loser doesn't converge via pull until B3); the hub verifies
 ;;;; that its re-home rejected the release.  Exits 0 iff its local checks pass.
 ;;;;
 ;;;; Last it edits a record of its own before three syncs that ship that record:
-;;;; each must leave the edit (GH #564).
+;;;; each must leave the edit (GH #564).  The hub withdraws a record before the
+;;;; last of them (GH #569).
 
 (require :asdf)
 
@@ -143,19 +143,17 @@
           ;; Let the hub verify its re-homed state before we tear down the socket.
           (wait-flag "hub-verified")
           ;; --- what a hook on the hub edits after our op comes back (#562) ---
-          (flet ((the-name ()
-                   (slot-value (first (map-vertices #'identity g :collect-p t
-                                                    :vertex-type 'pf-record))
-                               'name)))
+          (let ((seeded (id (first (map-vertices #'identity g :collect-p t
+                                                 :vertex-type 'pf-record)))))
             (with-transaction ()
-              (let ((v (copy (first (map-vertices #'identity g :collect-p t
-                                                  :vertex-type 'pf-record)))))
+              (let ((v (copy (lookup-vertex seeded))))
                 (setf (slot-value v 'name) "by-device")
                 (save v)))
             (peer-sync g)                 ; pushes the rename
             (peer-sync g)                 ; pulls what the hook made of it
-            (check (equal "by-hook" (the-name))
-                   "the hook's edit reached the author (got ~S)" (the-name)))
+            (let ((name (slot-value (lookup-vertex seeded) 'name)))
+              (check (equal "by-hook" name)
+                     "the hook's edit reached the author (got ~S)" name)))
           ;; --- a pull that ships a record leaves its unpushed edit (#564) ---
           (let ((made (id (with-transaction ()
                             (make-pf-record :name "made-by-device" :note "new"
@@ -172,10 +170,19 @@
                               "the edit outlives ~A (got ~S)" what now))))
               (edit-and-sync "first" "the first pull of a record made here")
               (edit-and-sync "second" "a full resync" :full-resync t)
-              (write-flag "forget-device")
-              (unless (wait-flag "device-forgotten")
-                (check nil "the hub never registered the device again"))
-              (edit-and-sync "third" "the pull after a hub restart")))
+              (flet ((withdrawn ()
+                       (find "withdrawn"
+                             (map-vertices #'identity g :collect-p t
+                                           :vertex-type 'pf-record)
+                             :key (lambda (v) (slot-value v 'name))
+                             :test #'equal)))
+                (check (withdrawn) "a record of the hub's is here")
+                (write-flag "forget-device")
+                (unless (wait-flag "device-forgotten")
+                  (check nil "the hub never registered the device again"))
+                (edit-and-sync "third" "the pull after a hub restart")
+                (check (null (withdrawn))
+                       "the record withdrawn before the restart is gone"))))
           ;; An edit that takes its own record out of the device's scope: the
           ;; hub has not been told that the device holds it.
           (let ((closed (id (with-transaction ()

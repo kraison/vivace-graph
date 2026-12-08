@@ -364,6 +364,14 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                     :documentation "Hub role: app-owned registry keyed by device
                     ORIGIN-ID, holding clearance scope + per-device cursors/manifest.
                     The engine only reads it.")
+   (disclosures :accessor disclosures
+                :initform (make-hash-table :test 'equalp)
+                :documentation "Hub role: device ORIGIN-ID -> DISCLOSURE, the
+                nodes the device was sent and has not said it purged.  On disk,
+                unlike the manifest, and not tied to a registration
+                (peer-disclosure.lisp, GH #569).")
+   (disclosures-lock :accessor disclosures-lock
+                     :initform (make-recursive-lock "disclosures"))
    (lamport-counter :accessor lamport-counter :initarg :lamport-counter :initform 0
                     :documentation "Durable, monotonic logical clock for conflict
                     ordering (Branch B).  Advanced on every authored op and to
@@ -468,6 +476,8 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
 ;; The fallback lives here, in core, not with the rest of the peer code: it is in
 ;; GRAPH-DB/REPLICATION, which a core-only consumer (GRAPH-DB/ALGORITHMS) never loads.
 (defmethod node-origins ((graph graph)) nil)
+;; PEER-PURGE-NODE takes any graph, and drops the node's stamps (GH #569).
+(defmethod field-stamps ((graph graph)) nil)
 
 (defgeneric graph-p (thing)
   (:method ((graph graph)) graph)

@@ -213,7 +213,9 @@ sidecars' keys stay valid and they are carried verbatim."
           ;; migrated device neither re-pulls the hub's whole feed nor
           ;; re-streams every op it ever authored.
           (graph-db::persist-peer-pull-cursor 7 g)
-          (graph-db::persist-peer-push-ack 5 g))
+          (graph-db::persist-peer-push-ack 5 g)
+          ;; A hub's, one file for each of its devices (GH #569).
+          (graph-db::disclose-nodes g *migration-origin* (list op-id)))
         (close-graph g :snapshot-p nil))
       (let ((g (graph-db::migrate-graph
                 *integration-graph-name* old-dir new-dir
@@ -237,6 +239,10 @@ sidecars' keys stay valid and they are carried verbatim."
                    "the pull cursor survives the migration")
                (is (= 5 (graph-db::load-peer-push-ack g))
                    "the push ack survives the migration")
+               (is (equalp (list op-id)
+                           (graph-db::disclosed-outside
+                            g *migration-origin* (graph-db::make-id-table)))
+                   "what a device was sent survives the migration")
                (is (= 3 (length (map-vertices #'identity g :collect-p t
                                               :vertex-type 'g-person)))))
           (close-graph g :snapshot-p nil))))))
