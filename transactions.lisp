@@ -2802,8 +2802,9 @@ PEER-ENQUEUE-WRITE, peer-streaming.lisp) -- so it can never interleave with
 a local CREATE-TRANSACTION on this store.  Without a clock it falls back to
 the manager's own counter under its lock.  Idempotent + monotonic; a
 NIL/zero EPOCH is a no-op.  The durable side is the pull-cursor, which the
-barrier advances to the pull frontier T (>= every applied epoch) and which
-TX-ID-COUNTER is re-seeded from on open."
+barrier advances to the pull frontier T (>= every applied epoch), and until
+then the watermark of PERSIST-HIGHEST-TRANSACTION-ID, which each shipped node
+moves (GH #564): TX-ID-COUNTER is re-seeded from both on open."
   (when (and epoch (> epoch 0) (typep graph 'peer-graph))
     (let* ((tm (transaction-manager graph))
            (clock (tm-clock tm)))

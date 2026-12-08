@@ -50,6 +50,31 @@ between releases; cutting a release renames it to the new version and dates it.
   tried and have this. **Check a store that has run such a peer for
   nodes with missing fields.** The values are in a snapshot or a backup
   from before the edit.
+- **A sync does not hide a device's unpushed edits** (#564). A sync
+  pulls before it pushes, and a node the hub shipped whole was written
+  over the device's copy with the edits in it. The hub then got the
+  edits, but the device went on showing the older values. It took no
+  more than to make a node on a device, sync, edit it and sync; the
+  first sync after a hub restart and a full resync did it too. Without
+  a merge policy the device's next edit of the node carried the older
+  values back, and the hub lost the edit as well. The device now keeps
+  its copy, pushes, and pulls once more in the same `peer-sync`, which
+  ends with what the hub made of the two. **Changed with it:** such a
+  sync makes two connections, and five at most; the result has a third
+  list, `:deferred`, of nodes edited during each of them. The wire is
+  unchanged, and **a device in another language has to do the same**
+  (the manual, "A node shipped over the device's own edits").
+- **A node shipped again replaces the device's copy in its views and
+  indexes** (#564). It was added beside the entries of the copy: a view
+  could list it under an old key, a map-reduce view counted it twice
+  even when nothing had changed, and its old unique value stayed taken.
+  Every node is shipped again after a hub restart. **Regenerate the
+  views and indexes of each device once** (the same section).
+- **A commit on a device while a sync runs is not lost** (#564), when it
+  is made on another thread just as the pull writes the same node.
+- **The nodes of a pull that was cut can be edited after a restart**
+  (#564). A transaction on the device did not see them until the next
+  sync.
 - **What a hook or a forward rule edits on a hub reaches the devices**
   (#562). An after-commit hook that ran after a device's op committed
   under that op's id. A device that had applied the op, its author
@@ -60,9 +85,8 @@ between releases; cutting a release renames it to the new version and dates it.
   or an older one, and a node the hook created counted as the device's
   under a unique constraint with `:scope :origin`. All three are now
   the hub's own. **Edits already missed are not sent again:** on each
-  device run `(peer-sync graph)` and then
-  `(peer-sync graph :full-resync t)`, in that order (the manual,
-  "Hooks and forward rules on a hub").
+  device run `(peer-sync graph :full-resync t)` (the manual, "Hooks and
+  forward rules on a hub").
 - **A delete that a hub refuses leaves the node's stamps** (#562). The
   hub dropped them while it tried the op. The node stayed without them,
   and its fields lost to the next edit from a device, however old.

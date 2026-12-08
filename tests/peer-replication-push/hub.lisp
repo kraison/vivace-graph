@@ -11,6 +11,11 @@
 ;;;; The hub then verifies its own merged state (it is the process that re-homes; the
 ;;;; device can't read the hub graph, and the loser's own copy stays SAFE until B3).
 ;;;;
+;;;; Later the device makes a record of its own and edits it before three
+;;;; syncs that ship it (GH #564).  Before one of them the hub registers the
+;;;; device again, as it does when it is restarted: it then knows of nothing
+;;;; that the device holds.
+;;;;
 ;;;; Two OS processes over a loopback socket (peer replication can't share one image).
 
 (require :asdf)
@@ -93,6 +98,7 @@
                           :replication-port port
                           :replication-key "peer-secret"
                           :export-predicate #'push-disclosable
+                          :reference-classes '(pf-record)
                           :merge-policy (push-merge-policy)
                           :buffer-pool-size 1000)))
       (let ((*graph* g) rec)
@@ -140,7 +146,21 @@
               *after-commit-hooks*)
         (write-flag "hub-verified")
 
+        (unless (wait-flag "forget-device")
+          (check nil "the device never came to its third edit"))
+        (register-peer-device g :origin-id *device-origin*
+                                :roots (list (id rec)) :scope :main)
+        (write-flag "device-forgotten")
+
         (wait-flag "device-done")
+        (let ((made (find "made-by-device"
+                          (map-vertices #'identity g :collect-p t
+                                                     :vertex-type 'pf-record)
+                          :key (lambda (v) (slot-value v 'name))
+                          :test #'equal)))
+          (check (and made (equal "third" (slot-value made 'note)))
+                 "the device's edits of its own record are here (got ~S)"
+                 (and made (slot-value made 'note))))
         (let ((name (slot-value (lookup-vertex (id rec) :graph g) 'name)))
           (check (equal "by-hook" name)
                  "the hook ran after the device's rename (got ~S)" name))
