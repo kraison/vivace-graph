@@ -816,7 +816,7 @@ When ~with-transaction~ reaches its end and is ready to commit, it performs a cr
 Specifically, the transaction manager checks if the current transaction's *write-set* intersects with the *read-set* or *write-set* of any other transaction that has committed since the current one began.
 
 - *Success:* If there are no intersections, the transaction is valid. It is assigned a new transaction ID, and its changes are written permanently to disk.
-- *Failure:* If there is an intersection (e.g., another process changed Alice's username right after we read it but before we committed our change), a `validation-conflict` error is signaled. The ~with-transaction~ macro catches this error, rolls back all changes, and *automatically retries the entire block of code from the beginning*.
+- *Failure:* If there is an intersection (e.g., another process changed Alice's username right after we read it but before we committed our change), a `validation-conflict` error is signaled. The ~with-transaction~ macro catches this error, rolls back all changes, and *automatically retries the entire block of code from the beginning*. A body that leaves early, by an error, a ~return-from~ or a ~throw~, commits nothing, whichever attempt it is on (#563).
 
 This optimistic approach avoids taking heavyweight locks during the transaction's execution, allowing for very high read performance. In the rare case of a conflict, the work is simply and safely retried.
 

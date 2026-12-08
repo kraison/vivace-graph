@@ -21,6 +21,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A retried transaction whose body fails commits nothing** (#563). A
+  transaction that loses a conflict with another thread's commit is run
+  again. When its body then left early, by an error, a `return-from` or
+  a `throw`, what it had written up to there was committed, though the
+  caller got the error. A body that checks something another thread
+  changes, and signals when it does not hold, is the likely case. The
+  fault is as old as transactions here (2014), and is in 4.0.0 and
+  5.2.1.
 - **A peer's merge keeps the fields of a node it has not read** (#560).
   A hub or a device opened with a `:merge-policy` erased every field
   that an edit from another peer did not change, unless the node had

@@ -3368,11 +3368,12 @@ that cannot be cut back takes no entry until it can."
                                        ,transaction-manager))
 
 (defmethod call-with-transaction (fun transaction-manager)
-  (let ((completed nil)
-        (committed-tx nil)
+  (let ((committed-tx nil)
         (attempt-count 0))
     (flet ((call-transaction-fun ()
-             (let ((*transaction* (create-transaction transaction-manager)))
+             (let ((*transaction* (create-transaction transaction-manager))
+                   ;; This attempt's: one before it may have ended (GH #563).
+                   (completed nil))
                (unwind-protect
                     (prog1
                         (funcall fun)
