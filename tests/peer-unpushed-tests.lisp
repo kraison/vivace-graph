@@ -24,6 +24,7 @@
   (epoch 1000)
   (refused '())                         ; slots it keeps its own value of
   (hidden '())                          ; ids out of the device's scope
+  (sent '())                            ; ids the device may hold
   (before-pull nil)                     ; called with the session's number
   (sessions '()))                       ; plists, newest first
 
@@ -89,6 +90,8 @@
                                    (not (id-in id (toy-hub-manifest hub))))
                                (not (id-in id (toy-hub-hidden hub))))
                        collect node)))
+    (setf (toy-hub-sent hub) (union (mapcar #'id nodes) (toy-hub-sent hub)
+                                    :test #'equalp))
     (dolist (node (stable-sort nodes (lambda (a b)
                                        (and (typep a 'graph-db::vertex)
                                             (typep b 'graph-db::edge))))
@@ -96,6 +99,15 @@
       (graph-db::write-node-as-create
        socket (toy-hub-graph hub)
        (toy-node node (incf (toy-hub-epoch hub)))))))
+
+(defun toy-purge (hub socket)
+  "Purge what the device was sent and is not in its scope."
+  (let ((ids (remove-if (lambda (id)
+                          (and (gethash id (toy-hub-nodes hub))
+                               (not (id-in id (toy-hub-hidden hub)))))
+                        (toy-hub-sent hub))))
+    (when ids
+      (graph-db::write-purge-op socket (toy-hub-graph hub) ids))))
 
 (defun toy-session (hub socket)
   (let* ((graph (toy-hub-graph hub))
@@ -109,6 +121,7 @@
         (funcall (toy-hub-before-pull hub)
                  (1+ (length (toy-hub-sessions hub)))))
       (let ((shipped (toy-ship hub socket full-p)))
+        (toy-purge hub socket)
         (graph-db::peer-write-plist
          (list :peer-control :pull-end :cursor (toy-hub-epoch hub)) socket)
         (let* ((ack (graph-db::read-plist-packet socket))
@@ -117,7 +130,9 @@
           (setf (toy-hub-manifest hub)
                 (set-difference
                  (union created (toy-hub-manifest hub) :test #'equalp)
-                 purged :test #'equalp))
+                 purged :test #'equalp)
+                (toy-hub-sent hub)
+                (set-difference (toy-hub-sent hub) purged :test #'equalp))
           (multiple-value-bind (pushed high) (toy-receive-push hub socket)
             (push (list :full (and full-p t)
                         :asked-from (getf auth :pull-cursor)
@@ -423,7 +438,7 @@ it replaces, and so says nothing of who still reads that."
         (is (not (ship-then-older-p)) "with no reader they are all freed")))))
 
 (test a-node-whose-edit-takes-it-out-of-scope-is-purged
-  "The hub does not count it as held, so it cannot send the purge."
+  "The device did not acknowledge it, but the hub knows that it was sent."
   (with-toy-hub (g hub)
     (let ((p (toy-person "p"))
           (q (toy-person "q")))

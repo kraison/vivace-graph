@@ -176,7 +176,8 @@
 ;; REPLICATION: core + the usocket network transport, but NO HTTP server.  This is
 ;; the master/slave + hub/peer replication layer -- transaction-streaming (usocket
 ;; framing + master/slave packet primitives), peer-merge (the pure per-field Branch B
-;; conflict resolver), and peer-streaming (hub/device pull+push transport).  It drops
+;; conflict resolver), peer-disclosure (what a hub sent each device), and
+;; peer-streaming (hub/device pull+push transport).  It drops
 ;; :hunchentoot :ningle :clack, so it is loadable under ECL and is the target for the
 ;; offline Android field device (which must replicate but cannot run the HTTP stack).
 ;; graph-db/core has already compiled+loaded all engine files, so these need no
@@ -193,6 +194,8 @@
                ;; peer replication Branch B: the pure per-field conflict resolver
                ;; (loaded before the transport that will call it).
                (:file "peer-merge")
+               ;; what a hub has sent each device, and has to purge (GH #569).
+               (:file "peer-disclosure")
                ;; peer replication transport (hub/device pull); needs usocket and
                ;; the master/slave packet primitives in transaction-streaming.
                (:file "peer-streaming")))
@@ -799,6 +802,7 @@ cl-temporal-extent."
                (:file "peer-rejection-tests")           ; GH #151
                (:file "peer-unpushed-tests")   ; GH #564
                (:file "peer-clock-tests")      ; GH #565
+               (:file "peer-disclosure-tests") ; GH #569
                (:file "peer-index-tests")
                (:file "open-hygiene-tests")    ; GH #222, #224
                (:file "scratch-cleanup-tests")  ; GH #214

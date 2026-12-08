@@ -14,7 +14,8 @@
 ;;;; Later the device makes a record of its own and edits it before three
 ;;;; syncs that ship it (GH #564).  Before one of them the hub registers the
 ;;;; device again, as it does when it is restarted: it then knows of nothing
-;;;; that the device holds.
+;;;; that the device holds.  A record it has just withdrawn must go all the
+;;;; same (GH #569).
 ;;;;
 ;;;; Two OS processes over a loopback socket (peer replication can't share one image).
 
@@ -151,10 +152,21 @@
                         (setf (slot-value v 'name) "by-hook")
                         (save v))))))
               *after-commit-hooks*)
+        (with-transaction ()
+          (make-pf-record :name "withdrawn" :note "n" :alert "SAFE"
+                          :disclosable 1))
         (write-flag "hub-verified")
 
         (unless (wait-flag "forget-device")
           (check nil "the device never came to its third edit"))
+        (with-transaction ()
+          (let ((v (copy (find "withdrawn"
+                               (map-vertices #'identity g :collect-p t
+                                             :vertex-type 'pf-record)
+                               :key (lambda (v) (slot-value v 'name))
+                               :test #'equal))))
+            (setf (slot-value v 'disclosable) 0)
+            (save v)))
         (register-peer-device g :origin-id *device-origin*
                                 :roots (list (id rec)) :scope :main)
         (write-flag "device-forgotten")

@@ -389,11 +389,12 @@ def fig_disk():
           ["system-clock.lock  one owner (LOCK_EX)",
            "system-clock.dat  the 8-byte ceiling",
            "system-journal.log · restore-*.manifest"], "store")
-    f.box(C3, 330, W3, 112, "peer role only",
+    f.box(C3, 330, W3, 126, "peer role only",
           ["lamport.dat · pull-cursor.dat",
            "push-ack.dat · field-stamps.dat",
            "node-origins.dat · conflicts.dat",
-           "rejections.dat · applied-ops/ (lhash)"], "note")
+           "rejections.dat · applied-ops/ (lhash)",
+           "disclosed/  what a hub sent each device"], "note")
     f.box(C3, 474, W3, 70, "shadow generations",
           ["lease.dat inside the shadow copy; retired",
            "copies beside it: <live>-retired-<epoch>"], "note")

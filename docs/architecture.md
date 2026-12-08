@@ -97,7 +97,7 @@ application's own listener, and the shared libraries loaded in-process
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
 `gui/server.lisp:10, 272-337`; `gui/static/js/api.js:22`;
 `transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-565`;
-`peer-streaming.lisp:18-44, 1052-1069, 1837-1921, 1930-1968`;
+`peer-streaming.lisp:18-44, 1076-1093, 1866-1958, 1967-2005`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
 311-325`; the manual, Chapters 8 (REST) and 9 (replication).
@@ -141,7 +141,7 @@ migration signal.
 | `transaction-id.dat` | the highest committed id | commits |
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` |
 | `policy.dat` | the recovery policy | only with `:recovery-policy` |
-| peer sidecars, `applied-ops/` | Lamport counters, stamps, conflicts, rejections | the peer roles |
+| peer sidecars, `applied-ops/`, `disclosed/` | Lamport counters, stamps, conflicts, rejections; on a hub, what each device was sent (#569) | the peer roles |
 
 Outside the directory, `*system-directory*` holds `type-registry.log`,
 `store-registry.log` and its `.lock`, `edge-occupancy.dat` and
@@ -157,10 +157,11 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `unique-constraint.lisp:979-1009`; `spatial-registry.lisp:117-125`;
 `transactions.lisp:1205-1229, 1691-1698, 2597-2636, 2679-2746,
 3301-3343, 3809-3815, 4009-4055`; `txn-log.lisp:7-86, 170-189`;
-`backup.lisp:215-247, 331-365`; `memory-graph.lisp:204, 353-393,
+`backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 353-393,
 1048-1069, 1191-1205, 1330`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:146-149,
-215-218, 425-428`; `peer-streaming.lisp:2022-2024`;
+215-218, 439-442`; `peer-streaming.lisp:2059-2061`;
+`peer-disclosure.lisp:3-63`;
 `globals.lisp:95-113, 143-150, 308-330, 340-371, 385-418`;
 `type-occupancy.lisp:30-36`; `runtime-schema.lisp:21-27`.
 
@@ -231,14 +232,14 @@ differences in what is recursive (`utilities.lisp:513-523`,
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:220-236, 265-323, 358-382, 424-565`;
-`peer-streaming.lisp:962, 999, 1052-1069, 1397, 1491, 1603-1726,
-1837-1920, 1930-1968`; `rules/thresholds.lisp:217-312`;
+`peer-streaming.lisp:980, 1021, 1076-1093, 1422, 1516, 1644-1755,
+1866-1957, 1967-2005`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
 `transactions.lisp:911-952, 1032-1050, 1249, 2064-2100, 2769-2774,
 3236-3239, 3352, 3417-3419, 3535, 3583-3586, 3615, 3861-3925,
 4005-4007, 4064-4069, 4108-4122`; `graph-class.lisp:108, 220, 306-325,
-448-455, 521-528`; `graph.lisp:705, 1186-1187, 1248-1249`;
+456-463, 531-538`; `graph.lisp:705, 1186-1187, 1248-1249`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-132, 232, 266, 554-557, 626, 774, 777, 1160-1165`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,
@@ -281,7 +282,7 @@ conflict and field-stamp steps a peer adds to the journal write.
 443-480, 490-526, 613-623, 692-791, 893-952, 989-1050, 1099-1150,
 2062-2100, 2544-2551, 2627-2636, 2892-2992, 3035-3041, 3172-3207, 3236-3239,
 3391-3439, 3469-3504, 3519-3537, 3598-3644, 3663-3805, 3809-3953,
-4005-4055`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
+4005-4055`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:498-508`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
 424-426, 612-615`; `prologc.lisp:1789-1799`;
 `transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.

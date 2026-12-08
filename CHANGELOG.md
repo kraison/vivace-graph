@@ -50,6 +50,20 @@ between releases; cutting a release renames it to the new version and dates it.
   tried and have this. **Check a store that has run such a peer for
   nodes with missing fields.** The values are in a snapshot or a backup
   from before the edit.
+- **A node that leaves a device's scope goes from the device, also after
+  a hub restart** (#569). A hub purged what it knew the device to hold,
+  from a list that was in memory and started empty each time the device
+  was registered. A node that left the scope before a restart and the
+  next sync stayed on the device for good. So did what a narrower scope
+  left out, when the device was registered again to set it, and a node
+  whose acknowledgement was lost. The hub now keeps what it has sent to
+  each device on disk, in `disclosed/`, and purges by that. **Upgrade a
+  hub before its devices:** with #564's fix a device leaves some nodes
+  unacknowledged, and an older hub does not purge those. **A device can
+  still have such nodes from before:** run
+  `(peer-sync graph :purge-unshipped t)` once on each (the manual, "What
+  a hub takes back"). A purge also takes the node's stamps and its
+  conflict records.
 - **A device's edit of a node it was shipped wins over the hub's older
   value** (#565). Last-writer-wins compares Lamport stamps, and a device
   did not move its clock when it was shipped a node. Its edit could then
