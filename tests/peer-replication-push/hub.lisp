@@ -103,8 +103,15 @@
                           :buffer-pool-size 1000)))
       (let ((*graph* g) rec)
         (with-transaction ()
-          (setq rec (make-pf-record :name "Rec-1" :note "hub-note"
+          (setq rec (make-pf-record :name "Rec-1" :note "draft"
                                    :alert "DANGER" :disclosable 1)))
+        ;; The note's stamp is then far past a new device's clock, which has
+        ;; to take it up with the node: its edit comes after these (GH #565).
+        (dolist (note '("1" "2" "3" "4" "5" "6" "7" "8" "9" "hub-note"))
+          (with-transaction ()
+            (let ((v (copy (lookup-vertex (id rec)))))
+              (setf (slot-value v 'note) note)
+              (save v))))
         (format t "~&HUB: committed Rec-1 (alert DANGER, note hub-note)~%")
         (finish-output)
         (register-peer-device g :origin-id *device-origin*

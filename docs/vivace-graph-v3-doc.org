@@ -4385,7 +4385,7 @@ Peer replication is careful to keep four distinct identities apart — conflatin
 1. *Node UUID* — the identity of the thing (vertex or edge). The idempotency key for state-sync.
 2. *Original-op id* — the identity of an authored change *event*; minted by the authoring replica and stable across re-homing. It is the dedup key, so an op a device authored, which later bounces back to it through the hub feed, is recognized and not re-applied.
 3. *Per-origin feed sequence* — a position in a directed feed (the existing per-graph ~tx-id~). It drives the resumable pull cursor. Re-homing re-assigns it.
-4. *Lamport stamp* — the conflict order for per-field last-writer-wins. It travels with the field value and *survives* re-homing.
+4. *Lamport stamp* — the conflict order for per-field last-writer-wins. It travels with the field value and *survives* re-homing. A peer's clock is past the stamp of every value it has: it takes up the stamp of each op it applies, and the hub's clock with each node it is shipped.
 
 Identity 2 answers "have I already applied this event?"; identity 4 answers "which of two conflicting values wins?" — different jobs, never the same field.
 
@@ -4399,6 +4399,8 @@ The feed carries two kinds of traffic, with different rules:
 *** Conflict resolution
 
 When two replicas edit the same node, the hub re-homes the device's authored op and resolves it per field by Lamport-ordered last-writer-wins, with an app-supplied *merge policy* for safety-bearing fields. A rejected change is not silently dropped — it surfaces as a *conflict record* the application can inspect. Safety-critical fields resolve by *semantics, not clock*: for example, a hazard *release* loses to a hazard *assertion* regardless of which carries the later timestamp.
+
+Up to release 5.2.1 a device did not take up the hub's clock with a node it was shipped, so its edit of such a node could be stamped below the value it replaced (#565). The hub then kept its own value and recorded nothing, while the device showed the edit. Such an edit is only on the device that made it, and only until the hub ships the node again, which it does after a restart. A device in another language has to take up the Lamport field of a shipped node's peer-meta packet, as it does that of an authored op.
 
 The merge above is *per field of the same node* (keyed by UUID). Unique-slot constraints (Chapter 8) are a different axis — two *different* nodes claiming one value — and are handled by *scope*. A ~:scope :origin~ constraint partitions by authoring device, so it never collides across devices and each device enforces it locally against everything it holds; this is the recommended choice under peer replication. A value that must be unique across the *whole* fleet (~:scope :local~/~:hub~) needs the hub to arbitrate colliding claims — that arbiter is not yet built (issue #51).
 

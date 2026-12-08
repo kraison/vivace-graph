@@ -762,8 +762,13 @@ pull.  Targeted -- leaves every other device's manifest/cursors intact.  Returns
 (defun write-node-as-create (socket graph node)
   "Ship NODE to a device as a state-sync membership-create: a peer-meta packet
 (op-class=state-create, op-id=node-UUID since state-sync is UUID-keyed, lamport
-slot carries the node's commit epoch) followed by a single-write create tx.  The
-node's data is materialized + serialized so the wire copy is self-contained."
+the hub's clock) followed by a single-write create tx.  The node's data is
+materialized + serialized so the wire copy is self-contained.
+
+The clock is past every stamp of the node, also those a killed hub has lost.  A
+device moves its own there, so that its edit of a value it was shipped is past
+the value.  Up to 5.2.1 the slot had the node's commit epoch, which no device
+read (GH #565)."
   (maybe-init-node-data node :graph graph)
   (setf (bytes node) (serialize (data node)))
   (let* ((origin (or (origin-id graph) +peer-null-origin+))
@@ -771,7 +776,9 @@ node's data is materialized + serialized so the wire copy is self-contained."
          (write (make-instance 'tx-create :node node))
          (txh (make-instance 'tx-header :transaction-id epoch
                                         :writes (list write) :graph graph)))
-    (write-packet (serialize-peer-meta origin (id node) epoch +peer-op-state-create+)
+    (write-packet (serialize-peer-meta origin (id node)
+                                       (lamport-counter graph)
+                                       +peer-op-state-create+)
                   socket)
     (write-packet (tx-header-vector txh epoch) socket)
     (write-packet (tx-write-vector write) socket)))
@@ -1190,6 +1197,10 @@ not here is applied even then: it hides nothing, and an edge may need it
       (setf final (nreverse final))
       (when final
         (apply-pulled-writes final graph tx-id)
+        ;; The stamps here are of values that are gone.  One could be past
+        ;; the hub's next edit of its field (GH #565).
+        (dolist (w final)
+          (remove-node-field-stamps graph (id w)))
         ;; For a restart: the cursor moves only at the end of the pull.
         (persist-highest-transaction-id tx-id graph)))
     (when final
@@ -1425,6 +1436,9 @@ below the op so the device re-streams it (GH #151).  Returns
                         :condition (%condition-name-string c)
                         :message (peer-portable-string (princ-to-string c)))))
         (record-peer-rejection graph rejection)
+        ;; The device keeps its value, and the stamp.  The hub's next edit of
+        ;; the field has to be past that, or the device refuses it (GH #565).
+        (peer-observe-lamport graph (peer-op-lamport op))
         (log:warn "peer push: refused op ~A (device-seq ~A) from ~A: ~A"
                   (peer-id->hex (peer-op-op-id op)) device-seq
                   (peer-id->hex (peer-op-origin op))
@@ -1571,18 +1585,18 @@ next call."
 
 (defun make-unpushed-test (graph)
   "A function of a node id: true when the device GRAPH has an op on that node
-to push.  It reads the feed when GRAPH has authored one since it last did,
-which the Lamport clock tells; called without an id, it forgets what it read.
-A commit moves the clock and then writes the feed under the manager lock, so
-the caller holds that."
-  (let ((clock nil)
+to push.  It reads the feed when that has grown since it last did; called
+without an id, it forgets what it read.  A commit writes the feed under the
+manager lock, which the caller holds."
+  (let ((tm (transaction-manager graph))
+        (size nil)
         (ids nil))
     (lambda (&optional id)
       (cond ((null id)
-             (setf clock nil))
+             (setf size nil))
             (t
-             (unless (eql clock (lamport-counter graph))
-               (setf clock (lamport-counter graph)
+             (unless (eql size (replication-log-size tm))
+               (setf size (replication-log-size tm)
                      ids (unpushed-node-ids graph)))
              (gethash id ids))))))
 
@@ -1619,7 +1633,9 @@ is not, for it does not count it as held: so the writer does."
             (:state-create
              ;; A membership-create: a node ENTERING the device's scope.  Its id
              ;; joins the manifest (reported at the barrier), unless it is
-             ;; deferred.
+             ;; deferred.  The clock first: an edit of what is shipped has to
+             ;; be past it (GH #565).
+             (peer-observe-lamport graph (peer-op-lamport op))
              (let ((again (apply-peer-create-writes
                            graph (peer-op-tx-id op) (peer-op-writes op)
                            (peer-op-origin op) unpushed-p)))

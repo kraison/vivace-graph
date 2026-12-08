@@ -50,6 +50,22 @@ between releases; cutting a release renames it to the new version and dates it.
   tried and have this. **Check a store that has run such a peer for
   nodes with missing fields.** The values are in a snapshot or a backup
   from before the edit.
+- **A device's edit of a node it was shipped wins over the hub's older
+  value** (#565). Last-writer-wins compares Lamport stamps, and a device
+  did not move its clock when it was shipped a node. Its edit could then
+  be stamped below the value it replaced: the hub kept its own, and
+  recorded neither a conflict nor a rejection, while the device showed
+  the edit. A new device was open to this until it had pulled enough
+  edits, and any device for a node that had just entered its scope. The
+  hub now sends its clock with each node, in the packet's Lamport field,
+  which had the node's epoch and which no device read. **An edit already
+  lost is only on the device that made it,** and only until the hub next
+  ships the node, which it does after a restart. **A device in another
+  language has to take up that field.**
+- **A device takes the hub's edit of a field it had a refused edit of**
+  (#565). When a hub rejected a device's op, its clock did not pass the
+  op's stamp, and the device could refuse the hub's next edits of the
+  field as older than its own.
 - **A sync does not hide a device's unpushed edits** (#564). A sync
   pulls before it pushes, and a node the hub shipped whole was written
   over the device's copy with the edits in it. The hub then got the
