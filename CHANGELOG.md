@@ -11,6 +11,17 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+### Added
+
+- **`enable-forward-rules graph :on-step fn`** (#561): an application
+  hears each forward step's reports as it happens. `fn`, a function of
+  the graph and the run's `rule-report`s -- one per rule that ran,
+  derived and refused alike -- is called after each queued delta's
+  rules, outside the step's transactions, on the thread that ran the
+  step, and once for the opt-in's own `run-rules`. A signal from it is
+  logged and the step goes on, so the commit is unaffected; enabling
+  again replaces it, and NIL removes it.
+
 ### Changed
 
 - **The GUI in another page's frame** (#554). The second tab reads

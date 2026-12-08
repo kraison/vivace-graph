@@ -20,7 +20,9 @@ step and one more than the running delta's for an action's commit
 when only FORWARD-STEP does, ON-QUEUE a function of the graph called
 outside every lock whenever a delta is queued, or NIL (#467),
 ON-FAILURE a function of (name tag text condition) called for every
-failure recorded, or NIL (#468), RUNNING-P while a step drains it
+failure recorded, or NIL (#468), ON-STEP a function of (graph reports)
+called after each delta's rules with that run's reports, or NIL
+(#561), RUNNING-P while a step drains it
 (D5), FAILURES as (name . text) newest first, COMPILED the rule set
 cached while CACHE-STAMP matches *DEF-RULES-STAMP* (NIL invalidates),
 TIMERS a TIMER-HEAP of
@@ -33,6 +35,7 @@ FORWARD-STEP drain, NIL before one (#457)."
   (drain :commit)
   (on-queue nil)
   (on-failure nil)
+  (on-step nil)
   (last-reports '())
   (last-step-elapsed nil)
   (lock (bordeaux-threads:make-lock "forward rules"))
@@ -146,19 +149,31 @@ ON-FAILURE."
                      :tag (car (first (rule-report-refusals r)))
                      :condition (rule-report-condition r)))))
 
+(defun %note-step (state reports)
+  "Tell ON-STEP -- (GRAPH REPORTS), outside every lock and
+transaction -- when one is set and REPORTS is not empty; a signal from
+it is logged and the step goes on, nothing recorded (#561)."
+  (let ((fn (forward-state-on-step state)))
+    (when (and fn reports)
+      (handler-case (funcall fn (forward-state-graph state) reports)
+        (error (c)
+          (log:error "on-step on ~S: ~A"
+                     (graph-db:graph-name (forward-state-graph state)) c))))))
+
 (defun %run-delta (graph state entry)
   "One queue ENTRY, (delta . generation), through RUN-FORWARD-STRATA
 with *DELTA-GENERATION* bound for the actions' commits: a refused
 report and a signal out of the step both land on FAILURES (spec §4.4)
-and the step goes on; the commit that queued the delta is durable
-either way."
+and the step goes on; ON-STEP hears the run's reports (#561); the
+commit that queued the delta is durable either way."
   (handler-case
       (let* ((graph-db::*evaluation-instant* (graph-db.spacetime::%st-now))
              (*delta-generation* (cdr entry))
              (reports (run-forward-strata
                        graph (%forward-compiled graph state) (car entry))))
         (setf (forward-state-last-reports state) reports)
-        (%note-refused-reports state reports))
+        (%note-refused-reports state reports)
+        (%note-step state reports))
     (error (c)
       (log:error "forward step on ~S: ~A" (graph-db:graph-name graph) c)
       (%note-failure state :step (princ-to-string c)
@@ -302,7 +317,7 @@ that family only (#469)."
                                 :tag :writes)))))
 
 (defun enable-forward-rules (graph &key (drain :commit) on-queue
-                                        on-failure history)
+                                        on-failure on-step history)
   "Derive at commit on GRAPH from now on (spec §5.3): installs the
 post-commit hook once per image, registers GRAPH, and runs RUN-RULES
 once so the store starts at its fixpoint -- a premise committed
@@ -313,9 +328,13 @@ told by ON-QUEUE, a function of the graph called outside every lock
 whenever a delta is queued (#467; docs/rules.md, \"The queue\").
 ON-FAILURE, a function of (NAME TAG TEXT CONDITION), is called for
 everything that lands on the status's failures, outside the step's
-transactions (#468; docs/rules.md, \"Failure\").  HISTORY is
-RUN-RULES': without it that first run reads the present only (derived
-validity §8.3).  Returns GRAPH's FORWARD-STATE."
+transactions (#468; docs/rules.md, \"Failure\").  ON-STEP, a function
+of (GRAPH REPORTS), hears each run's RULE-REPORTs after the delta's
+rules have run, in the opt-in's own run too, outside the step's
+transactions; a signal from it is logged and the step goes on (#561;
+docs/rules.md, \"The step's reports\").  HISTORY is RUN-RULES': without
+it that first run reads the present only (derived validity §8.3).
+Returns GRAPH's FORWARD-STATE."
   (check-type drain (member :commit :caller))
   (let* ((first-p nil)
          (state (bordeaux-threads:with-lock-held (*forward-states-lock*)
@@ -330,11 +349,13 @@ validity §8.3).  Returns GRAPH's FORWARD-STATE."
     (bordeaux-threads:with-lock-held ((forward-state-lock state))
       (setf (forward-state-drain state) drain
             (forward-state-on-queue state) on-queue
-            (forward-state-on-failure state) on-failure))
+            (forward-state-on-failure state) on-failure
+            (forward-state-on-step state) on-step))
     (unwind-protect
          (let ((*forward-hook-suppressed* t))
-           (%note-refused-reports state
-                                  (run-rules graph :history history)))
+           (let ((reports (run-rules graph :history history)))
+             (%note-refused-reports state reports)
+             (%note-step state reports)))
       (when first-p
         (let ((queued (bordeaux-threads:with-lock-held
                           ((forward-state-lock state))
