@@ -797,6 +797,7 @@ cl-temporal-extent."
                (:file "peer-unique-tests")
                (:file "peer-recovery-tests") ; GH #555
                (:file "peer-rejection-tests")           ; GH #151
+               (:file "peer-unpushed-tests")   ; GH #564
                (:file "peer-index-tests")
                (:file "open-hygiene-tests")    ; GH #222, #224
                (:file "scratch-cleanup-tests")  ; GH #214

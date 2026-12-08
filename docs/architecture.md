@@ -97,7 +97,7 @@ application's own listener, and the shared libraries loaded in-process
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
 `gui/server.lisp:10, 272-337`; `gui/static/js/api.js:22`;
 `transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-565`;
-`peer-streaming.lisp:18-44, 1045-1062, 1691-1739, 1748-1786`;
+`peer-streaming.lisp:18-44, 1045-1062, 1821-1905, 1914-1952`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
 311-325`; the manual, Chapters 8 (REST) and 9 (replication).
@@ -156,11 +156,11 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `index.lisp:707-727`; `count-index.lisp:614-638`;
 `unique-constraint.lisp:979-1009`; `spatial-registry.lisp:117-125`;
 `transactions.lisp:1205-1229, 1691-1698, 2597-2636, 2679-2746,
-3300-3342, 3808-3814, 4008-4054`; `txn-log.lisp:7-86, 170-189`;
+3301-3343, 3809-3815, 4009-4055`; `txn-log.lisp:7-86, 170-189`;
 `backup.lisp:215-247, 331-365`; `memory-graph.lisp:204, 353-393,
 1048-1069, 1191-1205, 1330`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:146-149,
-215-218, 425-428`; `peer-streaming.lisp:1840-1842`;
+215-218, 425-428`; `peer-streaming.lisp:2006-2008`;
 `globals.lisp:95-113, 143-150, 308-330, 340-371, 385-418`;
 `type-occupancy.lisp:30-36`; `runtime-schema.lisp:21-27`.
 
@@ -231,13 +231,13 @@ differences in what is recursive (`utilities.lisp:513-523`,
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:220-236, 265-323, 358-382, 424-565`;
-`peer-streaming.lisp:955, 992, 1045-1062, 1333, 1424, 1486-1567,
-1695-1738, 1748-1786`; `rules/thresholds.lisp:217-312`;
+`peer-streaming.lisp:955, 992, 1045-1062, 1386, 1477, 1589-1710,
+1821-1904, 1914-1952`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
 `transactions.lisp:911-952, 1032-1050, 1249, 2064-2100, 2769-2774,
-3235-3238, 3351, 3416-3418, 3534, 3582-3585, 3614, 3860-3924,
-4004-4006, 4063-4068, 4107-4121`; `graph-class.lisp:108, 220, 306-325,
+3236-3239, 3352, 3417-3419, 3535, 3583-3586, 3615, 3861-3925,
+4005-4007, 4064-4069, 4108-4122`; `graph-class.lisp:108, 220, 306-325,
 448-455, 521-528`; `graph.lisp:705, 1186-1187, 1248-1249`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-132, 232, 266, 554-557, 626, 774, 777, 1160-1165`;
@@ -279,9 +279,9 @@ conflict and field-stamp steps a peer adds to the journal write.
 
 *Drawn from:* `transactions.lisp:19-51, 151-155, 269-288, 338-415,
 443-480, 490-526, 613-623, 692-791, 893-952, 989-1050, 1099-1150,
-2062-2100, 2544-2551, 2627-2636, 2891-2991, 3034-3040, 3171-3206, 3235-3238,
-3390-3438, 3468-3503, 3518-3536, 3597-3643, 3662-3804, 3808-3952,
-4004-4054`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
+2062-2100, 2544-2551, 2627-2636, 2892-2992, 3035-3041, 3172-3207, 3236-3239,
+3391-3439, 3469-3504, 3519-3537, 3598-3644, 3663-3805, 3809-3953,
+4005-4055`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
 424-426, 612-615`; `prologc.lisp:1789-1799`;
 `transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.

@@ -85,6 +85,64 @@ index (findable by INDEX-LOOKUP)."
        g 7777 (list (make-instance 'graph-db::tx-create :node n)) *pi-remote-origin*))
     (is (equal '("gadget") (mapcar #'pi-name (index-lookup g 'pi-item 'sku "S-9"))))))
 
+(defun pi-ship (graph id data)
+  "Apply DATA as the pi-item ID that a hub ships."
+  (let ((n (graph-db::%make-vertex
+            :class 'pi-item :id id :revision 0
+            :type-id (graph-db::node-type-id
+                      (graph-db::lookup-node-type-by-name
+                       'pi-item :vertex :graph graph)))))
+    (setf (graph-db::data n) data)
+    (graph-db::apply-peer-create-writes
+     graph 7777 (list (make-instance 'graph-db::tx-create :node n))
+     *pi-remote-origin*)))
+
+(test a-node-shipped-again-leaves-no-old-entry
+  "A hub ships a node again in a full resync, after a restart, and when the
+device had an edit of it to push (GH #564).  It takes the place of the one
+that is here, in the index, the views and their totals."
+  (with-pi-device (g)
+    (def-view pi-by-name :lessp (pi-item :graph-db-peer-index-test)
+      (:map (lambda (n) (yield (slot-value n 'name) 1)))
+      (:reduce (lambda (keys values &optional r)
+                 (declare (ignore keys r))
+                 (reduce #'+ values))))
+    (let ((nid (gen-id)))
+      (flet ((entries ()
+               (map-view (lambda (k id v) (declare (ignore id v)) k)
+                         'pi-item 'pi-by-name :graph g :collect-p t))
+             (totals ()
+               (map-reduced-view (lambda (k id v)
+                                   (declare (ignore id))
+                                   (cons k v))
+                                 'pi-item 'pi-by-name :graph g :collect-p t)))
+        (pi-ship g nid '((:sku . "A") (:name . "old")))
+        (is (equal '("old") (entries)))
+        (pi-ship g nid '((:sku . "B") (:name . "new")))
+        (is (equal '("new") (entries)) "the view has ~S" (entries))
+        (is (equal '(("new" . 1)) (totals)) "its totals are ~S" (totals))
+        (is (null (index-lookup g 'pi-item 'sku "A")))
+        (is (= 1 (length (index-lookup g 'pi-item 'sku "B"))))
+        (is (equal '("new")
+                   (map-vertices #'pi-name g :collect-p t
+                                             :vertex-type 'pi-item)))
+        ;; As it was: no second entry.
+        (pi-ship g nid '((:sku . "B") (:name . "new")))
+        (is (equal '(("new" . 1)) (totals)) "its totals are ~S" (totals))))))
+
+(test a-node-shipped-again-mends-a-half-indexed-copy
+  "A device killed as it applied a node can have it in its table and not in
+the type index.  Its pull was not acknowledged, so the node comes again."
+  (with-pi-device (g)
+    (let ((nid (gen-id)))
+      (flet ((listed ()
+               (map-vertices #'pi-name g :collect-p t :vertex-type 'pi-item)))
+        (pi-ship g nid '((:sku . "A") (:name . "half")))
+        (graph-db::remove-from-type-index (lookup-vertex nid) g)
+        (is (null (listed)))
+        (pi-ship g nid '((:sku . "A") (:name . "half")))
+        (is (equal '("half") (listed)) "got ~S" (listed))))))
+
 (test purge-releases-index-entry
   "PEER-PURGE-NODE releases a purged node's index entries."
   (with-pi-device (g)

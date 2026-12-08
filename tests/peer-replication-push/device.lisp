@@ -7,6 +7,9 @@
 ;;;; (a no-op here) and then PUSHES the two authored ops to the hub.  The device keeps
 ;;;; its own SAFE value (a loser doesn't converge via pull until B3); the hub verifies
 ;;;; that its re-home rejected the release.  Exits 0 iff its local checks pass.
+;;;;
+;;;; Last it edits a record of its own before three syncs that ship that record:
+;;;; each must leave the edit (GH #564).
 
 (require :asdf)
 
@@ -153,6 +156,54 @@
             (peer-sync g)                 ; pulls what the hook made of it
             (check (equal "by-hook" (the-name))
                    "the hook's edit reached the author (got ~S)" (the-name)))
+          ;; --- a pull that ships a record leaves its unpushed edit (#564) ---
+          (let ((made (id (with-transaction ()
+                            (make-pf-record :name "made-by-device" :note "new"
+                                            :alert "SAFE" :disclosable 1)))))
+            (peer-sync g)
+            (flet ((edit-and-sync (note what &rest options)
+                     (with-transaction ()
+                       (let ((v (copy (lookup-vertex made))))
+                         (setf (slot-value v 'note) note)
+                         (save v)))
+                     (apply #'peer-sync g options)
+                     (let ((now (slot-value (lookup-vertex made) 'note)))
+                       (check (equal note now)
+                              "the edit outlives ~A (got ~S)" what now))))
+              (edit-and-sync "first" "the first pull of a record made here")
+              (edit-and-sync "second" "a full resync" :full-resync t)
+              (write-flag "forget-device")
+              (unless (wait-flag "device-forgotten")
+                (check nil "the hub never registered the device again"))
+              (edit-and-sync "third" "the pull after a hub restart")))
+          ;; An edit that takes its own record out of the device's scope: the
+          ;; hub has not been told that the device holds it.
+          (let ((closed (id (with-transaction ()
+                              (make-pf-record :name "closed-by-device"
+                                              :note "new" :alert "SAFE"
+                                              :disclosable 1)))))
+            (peer-sync g)
+            (with-transaction ()
+              (let ((v (copy (lookup-vertex closed))))
+                (setf (slot-value v 'disclosable) 0)
+                (save v)))
+            (peer-sync g)
+            (check (null (lookup-vertex closed))
+                   "a record that left the scope by its own edit is purged"))
+          ;; The full resync brought the alert the hub had kept.  Release it
+          ;; again: the reopen below looks for an authored SAFE.
+          (flet ((the-seeded ()
+                   (find "by-hook" (map-vertices #'identity g :collect-p t
+                                                 :vertex-type 'pf-record)
+                         :key (lambda (v) (slot-value v 'name))
+                         :test #'equal)))
+            (check (equal "DANGER" (slot-value (the-seeded) 'alert))
+                   "a full resync brings the hub's alert (got ~S)"
+                   (slot-value (the-seeded) 'alert))
+            (with-transaction ()
+              (let ((v (copy (the-seeded))))
+                (setf (slot-value v 'alert) "SAFE")
+                (save v))))
           ;; --- LAZY: fault-on-access reopen of the authored subgraph ---
           (if (uiop:getenv "REPL_DEVICE_LAZY")
               (progn
@@ -164,9 +215,11 @@
                                  (mem-table-data (vertex-table g2))
                                  always (lznode-p v))
                            "lazy: reopen built no live node (fault-on-access)")
-                    (let ((f (first (map-vertices #'identity g2 :collect-p t
-                                                          :vertex-type
-                                                              'pf-record))))
+                    (let ((f (find "by-hook"
+                                   (map-vertices #'identity g2 :collect-p t
+                                                 :vertex-type 'pf-record)
+                                   :key (lambda (v) (slot-value v 'name))
+                                   :test #'equal)))
                       (check (and f (equal "SAFE" (slot-value f 'alert)))
                      "lazy: authored alert SAFE survives reopen + materializes")
                       (check (and f (equal "device-note" (slot-value f 'note)))

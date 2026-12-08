@@ -102,6 +102,26 @@ duplicate is rejected."
     (signals graph-db:unique-constraint-violation
       (with-transaction () (make-pu-user :code "s2" :email "sync@x.com")))))
 
+(test a-node-shipped-again-frees-its-old-unique-value
+  "The value it had here is free for another node (GH #564)."
+  (with-pu-device (g)
+    (let ((nid (gen-id)))
+      (dolist (email '("old@x.com" "new@x.com"))
+        (let ((n (graph-db::%make-vertex
+                  :class 'pu-user :id nid :revision 0
+                  :type-id (graph-db::node-type-id
+                            (graph-db::lookup-node-type-by-name
+                             'pu-user :vertex :graph g)))))
+          (setf (graph-db::data n) (list (cons :code "s1")
+                                         (cons :email email)))
+          (graph-db::apply-peer-create-writes
+           g 7777 (list (make-instance 'graph-db::tx-create :node n))
+           *pu-hub-origin*))))
+    (finishes (with-transaction ()
+                (make-pu-user :code "s2" :email "old@x.com")))
+    (signals graph-db:unique-constraint-violation
+      (with-transaction () (make-pu-user :code "s3" :email "new@x.com")))))
+
 (test purge-releases-unique-keys
   "PEER-PURGE-NODE releases a purged node's unique keys, so its value frees up -- the
 index must not keep a stale holder that would falsely reject a reuse."
