@@ -2284,6 +2284,173 @@ way FN does."
                       :head *web-hosts-head* :body *web-hosts-body*))))
       (is (null (graph-db.rules:rule-report-condition r))))))
 
+;;; :on-step, a step's reports as they happen (#561)
+
+(defvar *step-heard* '()
+  "What an :ON-STEP function heard, newest first: (graph reports).")
+
+(defun hear-step (graph reports)
+  (push (list graph reports) *step-heard*))
+
+(defun step-calls ()
+  "The (graph reports) an :ON-STEP function heard, oldest first."
+  (reverse *step-heard*))
+
+(defun report-of (rule-name reports)
+  "REPORTS' report for RULE-NAME, or NIL."
+  (find rule-name reports
+        :key #'graph-db.rules:rule-report-rule-name :test #'string=))
+
+(test on-step-hears-a-steps-reports
+  "#561: one commit of a premise a rule reads calls ON-STEP once,
+outside the step's transaction, with the graph and the rule's
+:DERIVED report."
+  (with-rules-graph (g)
+    (let ((*step-heard* '()))
+      (write-rule g :name "web-hosts" :version "1" :family "rt-claim"
+                    :head *web-hosts-head* :body *web-hosts-body*)
+      (graph-db.rules:enable-forward-rules g :on-step #'hear-step)
+      (setf *step-heard* '())
+      (commit-runs-web g "h1")
+      (let ((calls (step-calls)))
+        (is (= 1 (length calls)))
+        (when calls
+          (is (eq g (first (first calls))))
+          (let ((r (report-of "web-hosts" (second (first calls)))))
+            (is (not (null r)))
+            (when r
+              (is (eq :derived
+                      (graph-db.rules:rule-report-outcome r)))
+              (is (<= 1 (graph-db.rules:rule-report-derived r))))))))))
+
+(test on-step-hears-a-refused-report
+  "#561: a rule body's refusal reaches ON-STEP as a :REFUSED report
+with its refusals, and ON-FAILURE given too still hears it."
+  (with-rules-graph (g)
+    (let ((*step-heard* '())
+          (*heard* '()))
+      (graph-db.rules:enable-forward-rules
+       g :on-step #'hear-step :on-failure #'hear-failure)
+      (write-rule g :name "web-hosts" :version "1" :family "rt-claim"
+                    :head *web-hosts-head* :body *refusing-web-hosts-body*)
+      (setf *step-heard* '() *heard* '())
+      (commit-runs-web g "h1")
+      (let ((calls (step-calls)))
+        (is (= 1 (length calls)))
+        (when calls
+          (let ((r (report-of "web-hosts" (second (first calls)))))
+            (is (not (null r)))
+            (when r
+              (is (eq :refused
+                      (graph-db.rules:rule-report-outcome r)))
+              (is (member :rule
+                          (mapcar #'car
+                                  (graph-db.rules:rule-report-refusals r))))))))
+      (is (find "web-hosts" (getf (status g) :failures)
+                :key #'car :test #'equal))
+      (is (find "web-hosts" (heard :rule) :key #'first :test #'equal)))))
+
+(test on-step-that-signals-breaks-nothing
+  "#561: a signal from ON-STEP is logged and the step goes on: the
+committing WITH-TRANSACTION returns, the conclusion is derived,
+nothing lands on :FAILURES, and the next step calls it again."
+  (with-rules-graph (g)
+    (let ((calls 0))
+      (graph-db.rules:enable-forward-rules
+       g :on-step (lambda (graph reports)
+                    (declare (ignore graph reports))
+                    (incf calls)
+                    (error "the listener broke")))
+      (write-rule g :name "web-hosts" :version "1" :family "rt-claim"
+                    :head *web-hosts-head* :body *web-hosts-body*)
+      (finishes (commit-runs-web g "h1"))
+      (is (= 1 calls))
+      (is (= 1 (length (derived g 'rt-claim "web-hosts"))))
+      (is (null (getf (status g) :failures)))
+      (finishes (commit-runs-web g "h2"))
+      (is (= 2 calls))
+      (is (= 2 (length (derived g 'rt-claim "web-hosts")))))))
+
+(test on-step-is-not-called-when-no-rule-ran
+  "#561: a commit that no rule reads from calls ON-STEP not at all."
+  (with-rules-graph (g)
+    (let ((*step-heard* '()))
+      (graph-db.rules:enable-forward-rules g :on-step #'hear-step)
+      (write-rule g :name "web-hosts" :version "1" :family "rt-claim"
+                    :head *web-hosts-head* :body *web-hosts-body*)
+      (setf *step-heard* '())
+      (commit-host-claim g "h9" "up" "scan-t")
+      (is (null (step-calls))))))
+
+(test on-step-hears-the-opt-ins-own-run
+  "#561: a premise committed before the opt-in is heard once, by the
+opt-in's own RUN-RULES, with the rule's :DERIVED report."
+  (with-rules-graph (g)
+    (let ((*step-heard* '()))
+      (write-rule g :name "web-hosts" :version "1" :family "rt-claim"
+                    :head *web-hosts-head* :body *web-hosts-body*)
+      (commit-runs-web g "h1")
+      (graph-db.rules:enable-forward-rules g :on-step #'hear-step)
+      (let ((calls (step-calls)))
+        (is (= 1 (length calls)))
+        (when calls
+          (is (eq g (first (first calls))))
+          (let ((r (report-of "web-hosts" (second (first calls)))))
+            (is (not (null r)))
+            (when r
+              (is (eq :derived
+                      (graph-db.rules:rule-report-outcome r)))
+              (is (<= 1 (graph-db.rules:rule-report-derived r))))))))))
+
+(test on-step-runs-on-the-callers-thread-when-the-caller-drains
+  "#561: under :DRAIN :CALLER a commit queues and calls nothing; the
+FORWARD-STEP thread hears the step, on that thread."
+  (with-rules-graph (g)
+    (let ((threads '()))
+      (graph-db.rules:enable-forward-rules
+       g :drain :caller
+       :on-step (lambda (graph reports)
+                  (declare (ignore graph reports))
+                  (push (bt:current-thread) threads)))
+      (write-rule g :name "web-hosts" :version "1" :family "rt-claim"
+                    :head *web-hosts-head* :body *web-hosts-body*)
+      (commit-runs-web g "h1")
+      (is (null threads))
+      (is (eql 1 (getf (status g) :queue-depth)))
+      (let ((thread (bt:make-thread
+                     (lambda () (graph-db.rules:forward-step g))
+                     :name "drainer")))
+        (bt:join-thread thread)
+        (is (eql thread (first threads)))))))
+
+(test enabling-again-replaces-on-step
+  "#561: enabling again replaces ON-STEP and NIL removes it: only the
+replacement hears the next step."
+  (with-rules-graph (g)
+    (let ((*step-heard* '())
+          (second-heard '()))
+      (write-rule g :name "web-hosts" :version "1" :family "rt-claim"
+                    :head *web-hosts-head* :body *web-hosts-body*)
+      (graph-db.rules:enable-forward-rules g :on-step #'hear-step)
+      (setf *step-heard* '())
+      (commit-runs-web g "h1")
+      (is (= 1 (length (step-calls))))
+      (setf *step-heard* '())
+      (graph-db.rules:enable-forward-rules
+       g :on-step (lambda (graph reports)
+                    (declare (ignore graph reports))
+                    (push t second-heard)))
+      (setf *step-heard* '() second-heard '())
+      (commit-runs-web g "h2")
+      (is (null (step-calls)))
+      (is (equal '(t) second-heard))
+      (setf second-heard '())
+      (graph-db.rules:enable-forward-rules g)
+      (setf *step-heard* '() second-heard '())
+      (commit-runs-web g "h3")
+      (is (null (step-calls)))
+      (is (null second-heard)))))
+
 ;;; One recompile parses each rule's text once (#474)
 
 (test one-recompile-parses-each-rules-text-once

@@ -1806,6 +1806,20 @@ goes on. `rule-report-condition` carries the same condition on a
 `run-rule` or `run-rules` report, so a consumer that seeds one
 production with `run-rule` reads a refusal the same way.
 
+**The step's reports (#561).** `(enable-forward-rules graph :on-step
+fn)` calls `fn` with `(graph reports)` after each queued delta's rules
+have run: one `rule-report` for every rule that ran, derived and
+refused alike, the objects `run-rule` returns. It runs outside the
+forward state's lock and outside the step's transactions, on the thread
+that ran the step -- the committing thread under `:drain :commit`, the
+caller of `forward-step` under `:drain :caller`. The opt-in's own
+`run-rules` is heard once too, with its reports, as `:on-failure`
+hears its refusals; a run whose list of reports is empty calls
+nothing. A signal from `fn` is logged and the step goes on, and the
+commit that queued the delta is unaffected: an `:on-step` error is not
+a failure on the status. Enabling again replaces `fn`, and NIL removes
+it.
+
 **Thresholds (D3).** A body may say `(now ?t)` and compare `?t` with
 an instant of a premise claim: one of `claim-valid-from/2`,
 `claim-valid-to/2`, `claim-recorded-at/2`, `claim-touched-at/2`,
