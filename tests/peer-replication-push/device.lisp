@@ -139,6 +139,20 @@
           (write-flag "pushed")
           ;; Let the hub verify its re-homed state before we tear down the socket.
           (wait-flag "hub-verified")
+          ;; --- what a hook on the hub edits after our op comes back (#562) ---
+          (flet ((the-name ()
+                   (slot-value (first (map-vertices #'identity g :collect-p t
+                                                    :vertex-type 'pf-record))
+                               'name)))
+            (with-transaction ()
+              (let ((v (copy (first (map-vertices #'identity g :collect-p t
+                                                  :vertex-type 'pf-record)))))
+                (setf (slot-value v 'name) "by-device")
+                (save v)))
+            (peer-sync g)                 ; pushes the rename
+            (peer-sync g)                 ; pulls what the hook made of it
+            (check (equal "by-hook" (the-name))
+                   "the hook's edit reached the author (got ~S)" (the-name)))
           ;; --- LAZY: fault-on-access reopen of the authored subgraph ---
           (if (uiop:getenv "REPL_DEVICE_LAZY")
               (progn

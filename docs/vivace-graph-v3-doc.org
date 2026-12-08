@@ -4447,6 +4447,19 @@ A hub writes the conflicts of an op to ~conflicts.dat~ just before it commits th
 
 The per-field stamps and the origins of nodes are written when a peer is closed, so a kill loses those made since it was opened. A field without a stamp loses to the next edit that has one.
 
+*** Hooks and forward rules on a hub
+
+An after-commit hook (Chapter 5) also runs when a hub has applied a device's op, and so does a forward rule with ~:drain :commit~. What it commits there is the hub's own op, with its own id and stamps. Every device that holds the nodes pulls it, the author of the first op included (#562).
+
+Up to release 5.2.1 such a commit went out under the id of the device's op, and a device that had applied that op dropped it. It got the nodes the hook had created or deleted, and not the hook's edits of nodes it already held. A hub that is upgraded does not send those again. To get them, sync the device twice:
+
+#+BEGIN_SRC lisp
+  (peer-sync graph)                  ; pushes the device's own edits
+  (peer-sync graph :full-resync t)   ; every node in its scope, as it is now
+#+END_SRC
+
+Keep to that order. A full resync writes the hub's values over edits the device has not pushed yet; the hub then gets those edits, but the device does not show them until the next full resync (#564).
+
 *** Setting up a hub and a device
 
 The hub authors data normally (Chapters 4–5) and additionally exposes an *export predicate* — the app-owned ~disclosable-p~ function that decides, per vertex and per requesting device, what may be shared. (The device registry mapping a device to a person/team and a clearance scope is likewise app-owned; the engine consumes only the resulting origin-id + predicate + cursors.)

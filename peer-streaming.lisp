@@ -1237,8 +1237,8 @@ via the union, no per-device surface."
   "Apply one re-homed WRITE inside the CURRENT hub transaction, returning (values
 STAMP-UPDATES CONFLICTS).  A held-vertex update with a policy is merged field-by-
 field (off the live local node, read here so an OCC retry re-merges); a create,
-delete, edge, or unheld/no-policy update applies verbatim.  STAMP-UPDATES is a list
-of (node-id slot lamport origin)."
+delete, edge, or unheld/no-policy update applies verbatim.  STAMP-UPDATES is for
+TX-STAMPS."
   (let* ((incoming (node write))
          (nid (id incoming))
          (local (peer-local-node nid graph)))
@@ -1265,8 +1265,7 @@ of (node-id slot lamport origin)."
                            :loser-origin origin :loser-lamport lamport))))
            (t
             (when live (delete-node local graph))
-            (remove-node-field-stamps graph nid)
-            (values nil nil)))))
+            (values (list (list nid)) nil)))))
       ((null local)
        ;; New to the hub -- recreate with the incoming state, stamp every field.  For
        ;; an edge, carry FROM/TO (separate slots, not in DATA) so it indexes correctly.
@@ -1319,33 +1318,30 @@ of (node-id slot lamport origin)."
 JOURNALING transaction (so every other device pulls the result), MERGING each held-
 node update field-by-field inside the transaction body, and preserving the original
 op-id/origin/lamport on the re-journaled feed entry (via *PEER-REHOME-OP*, design
-§5).  The conflicts the merge surfaces go with the transaction, which records
-them as it commits (GH #558); its per-field stamps are applied AFTER the commit
-(once, not per OCC attempt).  Returns T if applied, NIL if a duplicate."
+§5).  The conflicts the merge surfaces and its per-field stamps go with the
+transaction, which records them as it commits (GH #558, #562): those of the OCC
+attempt that commits, and no other's.
+Returns T if applied, NIL if a duplicate."
   (if (op-applied-p graph (peer-op-op-id op))
       nil
       (let ((policy (merge-policy graph))
             (lamport (peer-op-lamport op))
             (origin (peer-op-origin op))
-            (op-id (peer-op-op-id op))
-            (stamp-updates '()))
+            (op-id (peer-op-op-id op)))
         (let ((*peer-rehome-op* (list op-id origin lamport))
               (*graph* graph))
           (with-transaction ((transaction-manager graph))
-            ;; Reset per OCC attempt -- only the committed attempt's values survive.
-            (setf stamp-updates '())
-            (dolist (w (peer-op-writes op))
-              (multiple-value-bind (stamps conflicts)
-                  (rehome-one-write graph policy w lamport origin)
-                (setf stamp-updates (nconc stamp-updates stamps))
-                (dolist (c conflicts)
-                  (setf (peer-conflict-op-id c) op-id))
-                (setf (tx-conflicts *transaction*)
-                      (append (tx-conflicts *transaction*) conflicts))))))
-        ;; Committed: apply the merge's per-field stamps once.
-        (dolist (s stamp-updates)
-          (destructuring-bind (nid slot lam org) s
-            (set-node-field-stamp graph nid slot lam org)))
+            (let ((stamps '())
+                  (conflicts '()))
+              (dolist (w (peer-op-writes op))
+                (multiple-value-bind (its-stamps its-conflicts)
+                    (rehome-one-write graph policy w lamport origin)
+                  (setf stamps (revappend its-stamps stamps)
+                        conflicts (revappend its-conflicts conflicts))))
+              (dolist (c conflicts)
+                (setf (peer-conflict-op-id c) op-id))
+              (setf (tx-stamps *transaction*) (nreverse stamps)
+                    (tx-conflicts *transaction*) (nreverse conflicts)))))
         ;; Advance the hub clock past the op it just re-homed (its next authored op
         ;; is causally after it), matching the device pull-apply.
         (peer-observe-lamport graph lamport)

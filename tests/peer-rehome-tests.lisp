@@ -377,3 +377,83 @@ touched."
           (save person)))
       (is (= 1 (graph-db::node-field-stamp g id :name)))
       (is (= 2 (graph-db::node-field-stamp g id :age))))))
+
+;;; --- What an after-commit hook writes during a re-home (GH #562) -----------
+
+(test a-hooks-commit-during-a-rehome-is-the-hubs-own
+  "A device has applied the author's op, and drops another of its op-id.
+The hook edits a field the op changed: the later stamp is the hook's."
+  (with-rehome-hub (g)
+    (let* ((vid (id (with-transaction ()
+                      (make-g-person :name "SAFE" :age 5))))
+           (op (make-authored-op (lookup-vertex vid)
+                                 '((:name . "SAFE") (:age . 5))
+                                 '((:name . "SAFE") (:age . 9))
+                                 10 *merge-hub-origin*))
+           (op-id (graph-db::peer-op-op-id op))
+           (origin nil)
+           (graph-db::*after-commit-hooks*
+             (list (lambda (tx)
+                     (declare (ignore tx))
+                     (unless origin
+                       (setf origin (graph-db::%current-authoring-origin g))
+                       (with-transaction ()
+                         (let ((v (copy (lookup-vertex vid))))
+                           (setf (slot-value v 'age) 20)
+                           (save v))))))))
+      (is-true (graph-db::rehome-authored-op g op))
+      (is (= 20 (slot-value (lookup-vertex vid) 'age)))
+      (is (equalp *rehome-hub-origin* origin))
+      (let ((feed (feed-op-ids g)))
+        (is (= 3 (length feed)))
+        (is (= 1 (count op-id feed :test #'equalp)))
+        (is (equalp op-id (second feed))))
+      (multiple-value-bind (lamport stamped-by)
+          (graph-db::node-field-stamp g vid :age)
+        (is (= 11 lamport))
+        (is (equalp *rehome-hub-origin* stamped-by))))))
+
+(test a-rehomed-op-stamps-a-field-it-agrees-on
+  "The hub has the value already: nothing is written, and the later stamp
+counts, on each node of the op."
+  (with-rehome-hub (g)
+    (let* ((people (with-transaction ()
+                     (list (make-g-person :name "SAFE" :age 9)
+                           (make-g-person :name "SAFE" :age 9))))
+           (ops (loop for person in people
+                      collect (make-authored-op
+                               person
+                               '((:name . "SAFE") (:age . 5))
+                               '((:name . "SAFE") (:age . 9))
+                               10 *merge-hub-origin*)))
+           (op (first ops)))
+      (setf (graph-db::peer-op-writes op)
+            (loop for each in ops
+                  append (graph-db::peer-op-writes each)))
+      (is-true (graph-db::rehome-authored-op g op))
+      (dolist (person people)
+        (is (= 10 (graph-db::node-field-stamp g (id person) :age)))
+        (is (= 1 (graph-db::node-field-stamp g (id person) :name)))))))
+
+(test a-refused-delete-leaves-the-stamps
+  "The node is still there, and its fields must not lose to an older edit.
+The delete that is committed drops them."
+  (with-rehome-hub (g)
+    (let* ((person (with-transaction () (make-g-person :name "SAFE" :age 9)))
+           (id (id person))
+           (op (graph-db::make-peer-op
+                :kind :authored :op-id (graph-db::gen-op-id)
+                :origin *merge-hub-origin* :lamport 10 :tx-id 50
+                :writes (list (make-instance 'graph-db::tx-delete
+                                             :node (copy person)
+                                             :old-node person)))))
+      (let ((graph-db::*commit-validators*
+              (cons (lambda (tx graph)
+                      (declare (ignore tx graph))
+                      (error "refused"))
+                    graph-db::*commit-validators*)))
+        (signals simple-error (graph-db::rehome-authored-op g op)))
+      (is-false (deleted-p (lookup-vertex id)))
+      (is (= 1 (graph-db::node-field-stamp g id :age)))
+      (is-true (graph-db::rehome-authored-op g op))
+      (is (null (graph-db::node-field-stamps g id))))))

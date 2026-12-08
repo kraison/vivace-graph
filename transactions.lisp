@@ -588,6 +588,13 @@ inside the transaction, mutate the copy, then SAVE it."
     :accessor tx-conflicts
     :documentation "The PEER-CONFLICTs a hub's merge surfaced in this
     transaction, recorded just before it is committed (GH #558).")
+   (tx-stamps
+    :initform '()
+    :accessor tx-stamps
+    :documentation "The field stamps of a hub's merge in this transaction,
+    each (NODE-ID SLOT LAMPORT ORIGIN), or (NODE-ID) to drop a deleted
+    node's.  Set as it is committed: after that a newer commit may have
+    stamped the field (GH #562).")
    (bytes-components
     :initarg :bytes-components
     :initform '()
@@ -2657,9 +2664,10 @@ Stable across re-homing -- the hub never re-mints it (design §3 #2)."
   "Bound to (OP-ID ORIGIN LAMPORT) while a hub re-homes a device-pushed authored op
 through a journaling transaction (peer-streaming REHOME-AUTHORED-OP, Branch B).  It
 tells FINALIZE-TX-PERSISTENCE to preserve the ORIGINAL op identity on the
-re-journaled feed entry (design §5) instead of minting a fresh one, and to skip the
-whole-diff field stamping (the re-home caller applies the merge's per-field stamps,
-which the diff would stamp with the wrong lamport for a field the local copy won).
+re-journaled feed entry (design §5) instead of minting a fresh one, and to set
+the merge's per-field stamps, TX-STAMPS, in place of the whole diff's, which
+would stamp a field the local copy won with the wrong lamport.  NIL in an
+after-commit hook: what a hook commits is the hub's own (GH #562).
 Bound too while a peer's recovery replays a .txn file, to the op in it.")
 
 ;;; Durable Lamport clock (PT-8).  The counter must be monotonic ACROSS restarts:
@@ -2866,15 +2874,19 @@ there is none, or a part: ADD-OP-IDENTITY was killed."
   "Note that the peer GRAPH has applied OP, TRANSACTION's, so that a
 re-homed bounce-back is deduped (design §6).  An op authored here stamps
 each field it changed with (lamport . origin), the basis a later
-concurrent edit is compared with (B2b); for a re-homed one the caller
-applies the merge's stamps."
+concurrent edit is compared with (B2b); a re-homed one has the stamps
+of its merge."
   (destructuring-bind (op-id origin lamport) op
     (record-applied-op graph op-id lamport)
-    (unless *peer-rehome-op*
-      (dolist (w (writes transaction))
-        (dolist (slot (authored-changed-slots w))
-          (set-node-field-stamp graph (id (node w)) slot
-                                lamport origin))))))
+    (if *peer-rehome-op*
+        (loop for (id slot lamport origin) in (tx-stamps transaction)
+              do (if slot
+                     (set-node-field-stamp graph id slot lamport origin)
+                     (remove-node-field-stamps graph id)))
+        (dolist (w (writes transaction))
+          (dolist (slot (authored-changed-slots w))
+            (set-node-field-stamp graph (id (node w)) slot
+                                  lamport origin))))))
 
 (defun withdraw-transaction-file (transaction)
   "Undo the rename that committed TRANSACTION, which could not be logged."
@@ -3411,8 +3423,10 @@ that cannot be cut back takes no entry until it can."
         ;; *AFTER-COMMIT-HOOKS*: here, after the loop, so the
         ;; retry-exhausted path's manager lock is released too.
         (when committed-tx
-          (dolist (hook *after-commit-hooks*)
-            (funcall hook committed-tx)))))))
+          ;; A hook's commits are not the re-homed op (GH #562).
+          (let ((*peer-rehome-op* nil))
+            (dolist (hook *after-commit-hooks*)
+              (funcall hook committed-tx))))))))
 
 (defgeneric add-transaction (transaction transaction-manager)
   (:method (transaction transaction-manager)
