@@ -50,6 +50,22 @@ between releases; cutting a release renames it to the new version and dates it.
   tried and have this. **Check a store that has run such a peer for
   nodes with missing fields.** The values are in a snapshot or a backup
   from before the edit.
+- **What a hook or a forward rule edits on a hub reaches the devices**
+  (#562). An after-commit hook that ran after a device's op committed
+  under that op's id. A device that had applied the op, its author
+  included, took the hook's transaction for the same op and dropped it:
+  it got the nodes the hook created or deleted, and not its edits of
+  nodes the device held. A forward rule with `:drain :commit` runs in
+  such a hook. The fields such an edit changed had the device's stamp
+  or an older one, and a node the hook created counted as the device's
+  under a unique constraint with `:scope :origin`. All three are now
+  the hub's own. **Edits already missed are not sent again:** on each
+  device run `(peer-sync graph)` and then
+  `(peer-sync graph :full-resync t)`, in that order (the manual,
+  "Hooks and forward rules on a hub").
+- **A delete that a hub refuses leaves the node's stamps** (#562). The
+  hub dropped them while it tried the op. The node stayed without them,
+  and its fields lost to the next edit from a device, however old.
 - **A killed hub keeps the conflicts of the op it was applying** (#558).
   A hub committed a device's op first and recorded the conflicts of its
   merge afterwards. Killed in between, it never recorded them: the
