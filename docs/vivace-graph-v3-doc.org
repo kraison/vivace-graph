@@ -2714,7 +2714,7 @@ second was labelled Query until GH #554).
 
 The Explorer tab (GH #271) is the read-only neighborhood explorer.
 Clicking a vertex-type row in the stats pane fetches that type's
-bounded node sample and shows a pick-list; picking a node seeds the
+first page of nodes and shows a pick-list; picking a node seeds the
 canvas (a vendored cytoscape.js, see ~gui/static/vendor/VENDOR.md~).
 Double-clicking a node — or the inspector's Expand button — fetches
 its neighborhood and merges it *additively* into the canvas
@@ -2726,8 +2726,8 @@ removed node takes its edges with it), and Clear empties it — both
 view-local; the explorer never mutates a graph. Node colors are
 derived deterministically from the type name, edges carry direction
 arrows and show their type on hover, and a status bar keeps a live
-node/edge count. When the server truncates a sample or neighborhood
-(default limits 50 and 100), the ~truncated~ flag surfaces as a
+node/edge count. When the server truncates a list or neighborhood
+(the page asks for 50 and 100), the ~truncated~ flag surfaces as a
 notice naming the limit — the canvas never silently pretends to be
 complete. Switching or closing the selected graph clears canvas and
 inspector.
@@ -2884,11 +2884,12 @@ URL. Keyword arguments:
   runs (vivace-graph#386); ~/api/capabilities~ reports ~readOnly~ so
   the roster drops its open/close verbs. The open and close handlers
   keep their own refusal as a second layer.
+- ~:names~ — default naming slots for each vertex type, as a list of
+  ~(type slot ...)~ entries using the class and slot symbols.
 
-~start-gui~ takes the same ~:allow-prolog~ and ~:read-only~ and passes
-them through. Localhost remains the security boundary of the
-standalone server; under a mount the host supplies identity in front
-of it.
+~start-gui~ passes ~:allow-prolog~, ~:read-only~ and ~:names~ through.
+Localhost remains the security boundary of the standalone server;
+under a mount the host supplies identity in front of it.
 
 **** Free-text Prolog (opt-in, GH #279)
 
@@ -2912,10 +2913,11 @@ per-graph):
 
 #+BEGIN_SRC js
   // GET /api/capabilities  (flag off)
-  { "allowProlog": false, "prolog": null }
+  { "allowProlog": false, "readOnly": false, "readStep": 10000,
+    "prolog": null }
 
   // GET /api/capabilities  (flag on)
-  { "allowProlog": true,
+  { "allowProlog": true, "readOnly": false, "readStep": 10000,
     "prolog": { "maxQueryLength": 4096, "maxDepth": 32,
                 "functors": ["!", "/=", "<", "=", "is-a",
                              "node-slot-value", "not", "..."] } }
@@ -3187,9 +3189,11 @@ name at request time, so a graph closed mid-session yields a clean
 | ~/api/graphs/:name/close~                  | POST   | Close; a not-open graph is a 409                                 |
 | ~/api/graphs/:name/stats~                  | GET    | Vertex/edge totals, per-type counts, view + index inventories, on-disk size, schema summary |
 | ~/api/graphs/:name/types~                  | GET    | Vertex/edge type inventory                                       |
-| ~/api/graphs/:name/nodes?type=X&limit=N~   | GET    | Bounded node sample (default limit 50)                           |
+| ~/api/graphs/:name/nodes~                  | GET    | List, look up or search vertices |
 | ~/api/graphs/:name/node/:id~               | GET    | Node inspection: type, slots as a JSON object, in/out edge counts |
-| ~/api/graphs/:name/neighborhood/:id?limit=N~ | GET  | One-round-trip ~{nodes, edges, truncated}~ batch, both directions, under a read snapshot (default limit 100) |
+| ~/api/graphs/:name/neighbors/:id~          | GET    | Page through one edge type in one direction |
+| ~/api/graphs/:name/briefs~                 | GET    | Named briefs for vertex ids |
+| ~/api/graphs/:name/neighborhood/:id~       | GET    | Both directions in one read snapshot |
 | ~/api/graphs/:name/query~                  | POST   | Run a structured ~{match, where, select, limit}~ query (the shared DSL in ~query-dsl.lisp~); answers ~{columns, rows, rowCount, limit, truncated}~ |
 
 Node ids on the wire are the engine's 32-hex-character ~string-id~
@@ -3200,6 +3204,114 @@ backtrace; details go to the log4cl log. The two management verbs
 serialize through one lock. Tests: ~(asdf:test-system
 :graph-db/gui-test)~ drives the whole surface over real HTTP.
 
+**** Explorer read routes (GH #553)
+
+Every vertex brief carries ~id~, ~type~ and ~name~. The routes below
+use the request's ~names~ parameter first. Its form is
+~type:slot,slot;type:slot~, with slots in display order. Unknown types
+and slots are ignored. Next come the type's ~:names~ defaults on
+~start-gui~ or ~make-gui-app~. Otherwise the server chooses the first
+slot the type defines among ~name~, ~title~ and ~label~, in that
+order. If it defines none, the server uses the first slot holding
+nonempty text in this node, in slot definition order. Nonempty parts
+are joined with “ · ”. An empty result becomes the first eight
+characters of the id followed by an ellipsis.
+
+~GET nodes~ takes ~type~, ~slot~, ~op~ (~starts~ by default,
+~contains~ or ~is~), ~value~, ~limit~ (default 50, capped at 200),
+~after~ and ~names~. The answer's ~how~ says which lookup served it.
+
+- ~list~ walks the type index when ~value~ is absent or empty,
+  skipping deleted vertices.
+- ~id~ looks up a 32-hex-character ~value~ directly. A hit carries
+  the vertex's own type regardless of ~type~. A miss gives empty
+  ~nodes~. All other lookups require a vertex ~type~.
+- ~index~ uses an ordered index on the type or an ancestor whose
+  first slot is ~slot~. It serves ~is~, and serves ~starts~ on a
+  string if that slot has no canonicalizer. A graph-wide unique
+  constraint on the single slot also serves ~is~. An origin-scoped
+  constraint cannot serve this lookup. An index matches as declared.
+- ~read~ walks the type index for any other search. It compares the
+  printed value ignoring case, testing individual list elements.
+  With ~slot~ omitted it tries all slots of the vertex's own type.
+
+The answer gives ~type~ and ~nodes~. Each brief has a ~more~ object
+with up to two slots, the first outside its naming slots. Index and
+read hits also carry ~match~ with the matching ~slot~ and ~value~.
+Only an index answer has ~indexedBy~, the slot that served it.
+
+For lists and reads, a page ends at ~limit~ hits or a step's worth
+of ids, whichever comes first. ~*read-step*~ defaults to 10,000 and
+~GET /api/capabilities~ reports its current value as ~readStep~.
+An ordered index walk also stops at the step. For a list or read,
+~read~ counts every id looked up across pages, live node or not.
+Index answers also carry ~read~; an id answer does not. No answer
+says how many the type has stored: counting walks every id of the
+type, and the stats already hold it as ~stored~ (below).
+
+When ~truncated~ is true, send ~next~ as ~after~ on the same lookup.
+Even a plain list can have fewer rows than ~limit~, or none, and
+still have a ~next~. The last page omits ~next~. Errors are 400
+~missing-type~, ~unknown-slot~, ~bad-op~ or ~malformed-after~, and
+404 ~unknown-type~.
+
+#+BEGIN_SRC js
+  // GET /api/graphs/demo/nodes?type=gui-person&op=contains&value=LIC
+  { "type": "gui-person", "how": "read", "read": 2,
+    "nodes": [{ "id": "5087bb0000000000000000000000c001",
+                "type": "gui-person", "name": "Alice",
+                "more": { "age": 34, "home-city": "Paris" },
+                "match": { "slot": "name", "value": "Alice" } }],
+    "truncated": false }
+#+END_SRC
+
+~GET node/:id~ gives a vertex's ~name~ and ~edges~, one entry per
+~direction~ (~out~ or ~in~) and edge ~type~ with a live ~count~.
+~outEdgeCount~ and ~inEdgeCount~ sum those counts. Counting reads
+each edge because a deleted edge stays in the adjacency index until
+compaction. For an edge, ~from~ and ~to~ are ids and ~fromNode~ and
+~toNode~ are named endpoint briefs, or null for a missing endpoint.
+
+~GET neighbors/:id~ requires an edge ~type~ and ~direction~ (~out~
+or ~in~). It takes ~limit~ (default 20, capped at 100), ~after~ and
+~names~. Each page reads at most a step of adjacency entries. It
+returns ~edges~ with ~id~, ~type~, ~from~ and ~to~, and ~nodes~ with
+one brief per distinct far endpoint on the page, including ~more~.
+Use the ~next~ cursor as ~after~ for the next page. The count for
+this direction and type comes from ~GET node/:id~. Errors are 400
+~malformed-id~, ~missing-type~, ~bad-direction~ or ~malformed-after~,
+and 404 ~unknown-type~ or ~unknown-node~.
+
+~GET briefs~ takes comma-separated ~ids~ (up to 100) and optional
+~names~. Its ~nodes~ array gives briefs for live vertices in request
+order, skipping ids that resolve to no live vertex. Errors are 400
+~missing-ids~, ~too-many-ids~ or ~malformed-id~.
+
+~GET neighborhood/:id~ takes ~names~ and ~limit~ (default 100
+edges). Its ~nodes~ includes named briefs for the center and the
+returned endpoints. Alongside ~edges~ it gives ~total~, the sum of
+live edge counts in both directions before the limit, and
+~truncated~, true when ~total~ exceeds the limit.
+
+In ~GET stats~, each ~schema.vertexTypes~ entry has ~stored~, the
+count of stored vertices of the type and its subtypes (deleted ones
+included until compaction, as ~vertexCountsByType~ is), and a ~served~
+object mapping searchable index slots to ~ordered~ or ~unique~,
+including inherited indexes. Its ~namedBy~ array gives the default
+naming slots for that type and is empty when the rule chooses the
+first slot holding text on each node.
+
+What these cost, on a scratch store of 400,000 nodes of one type and
+twenty nodes of 20,000 edges each (~tests/perf/run-gui-routes-bench.sh~;
+SBCL, a 30-core Linux x86-64 server, the store reopened before
+measuring, 2026-12-09, GH #579): a list page of 50, 10 ms; an index
+search of 50 hits, 10 to 13 ms; one step of a read, 10,000 ids not
+read before, 0.6 s, and 0.8 s from a place three quarters into the
+type; ~node~ for a vertex with 20,000 edges, 78 ms; a ~neighbors~ page
+of 20 from it, 7 ms; ~briefs~ for 100 ids, 11 to 13 ms; the stats, 0.5 s.
+The read's step is set from these so that a step answers in under a
+second.
+
 **** Naming on the wire
 
 Two vocabularies share one JSON body, and the split is deliberate
@@ -3209,9 +3321,13 @@ camelCase, produced automatically by cl-json's keyword encoding:
 entities* — vertex and edge types, slot names, view names and classes,
 index owners and slots — are domain identifiers a query author types,
 and ship exactly as the engine spells them: lowercase kebab,
-~gui-person~, ~gui-visited~, ~home-city~. The one place a *key*
-follows the value rule is the node inspector's ~slots~ object, whose
-keys are slot names.
+~gui-person~, ~gui-visited~, ~home-city~. Objects keyed by slot name,
+including ~slots~, ~more~ and ~served~, use the slot's spelling.
+
+A symbol among a node's values is written in its stored spelling,
+lowercase, with a leading colon for a keyword (such as ~":net-host"~).
+This applies to the node's slots and to ~more~ and ~match~.
+Workbench result rows keep the query encoder's spelling (GH #578).
 
 #+BEGIN_SRC js
   // GET /api/graphs/demo/stats  (excerpt)
@@ -3231,12 +3347,11 @@ keys are slot names.
 
 A type name the API emits is therefore accepted verbatim by ~?type=~:
 the round trip is exact for every type name the standard reader
-produces (~?type=~ upcases and interns, so case does not matter). A
-type deliberately defined with a pipe-quoted mixed-case symbol —
-~|weird Name|~ — is the one exception, and always was. It was worse
-before: names were camelized out and ~camel-case-to-lisp~-d back, a
-transform that loses consecutive capitals and digits (~HTTP-URL~,
-~FOO-BAR2~) for *ordinary* names. The rule is the GUI's alone;
+produces. The server looks up the type among the graph's schema names
+ignoring case. Previously, names were camelized out and converted
+back by ~camel-case-to-lisp~, a transform that loses consecutive
+capitals and digits (~HTTP-URL~, ~FOO-BAR2~) for *ordinary* names.
+The rule is the GUI's alone;
 ~rest.lisp~ keeps its own JSON conventions.
 
 ** Chapter 10: Replication and High Availability (~replication.lisp~)

@@ -95,7 +95,7 @@ application's own listener, and the shared libraries loaded in-process
 (libc through CFFI, `libgeos_c` for the GEOS add-on).
 
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
-`gui/server.lisp:10, 272-333`; `gui/static/js/api.js:22`;
+`gui/server.lisp:10, 280-343`; `gui/static/js/api.js:22`;
 `transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-565`;
 `peer-streaming.lisp:18-44, 1076-1093, 1963-2090, 2099-2140`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
@@ -242,7 +242,7 @@ is recursive (`utilities.lisp:602-612`,
 `peer-streaming.lisp:980, 1021, 1076-1093, 1467, 1581, 1737-1848,
 1963-2089, 2099-2140`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
-`rest.lisp:760-764`; `gui/server.lisp:321-333`; `gui/api.lisp:208-280`;
+`rest.lisp:760-764`; `gui/server.lisp:329-343`; `gui/api.lisp:210-282`;
 `transactions.lisp:908-949, 1029-1047, 1246, 2063-2099, 2810-2815,
 3277-3280, 3393, 3458-3460, 3576, 3624-3627, 3656, 3910-3974,
 4054-4056, 4113-4118, 4157-4171`; `graph-class.lisp:108, 220, 306-325,

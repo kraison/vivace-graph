@@ -1465,6 +1465,10 @@ thing under test."
     "geo-distance/5"
     "geo-near/5"
     "geo-within/3"
+    "gui-cites/2"
+    "gui-cites/3"
+    "gui-quotes/2"
+    "gui-quotes/3"
     "gui-visited/2"
     "gui-visited/3"
     "if/2"
@@ -1512,9 +1516,11 @@ thing under test."
 line, sorted.  Reviewed means each was read and answered for BOTH
 questions the failure message asks: does it meta-call %SOLVE, and is
 its worst-case cost bounded by the graph or by the query's length.
-The two GUI-VISITED entries are the fixture schema's own edge functors,
-which DEF-EDGE installs into *PROLOG-GLOBAL-FUNCTORS* -- their presence
-is the record that a graph's edge predicates reach free text too.
+The GUI-VISITED, GUI-CITES and GUI-QUOTES entries are the fixture
+schemas' own edge functors (the last two an edge type and its subtype,
+GH #553), which DEF-EDGE installs into *PROLOG-GLOBAL-FUNCTORS* --
+their presence is the record that a graph's edge predicates reach free
+text too.
 
 Do not update this list to make the suite pass.  Read
 PROLOG-FUNCTOR-INVENTORY-IS-PINNED's failure message first.")
