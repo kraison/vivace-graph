@@ -327,10 +327,9 @@ let arrival = 0;
 // A node asked to be read by its brief (a row of Find; design 3.3).
 // Its panel is put on it and wanted before the node is centred, so
 // it lands in what is then clear.  An address still on its way is
-// stale from here.
+// stale from here: the panel is no longer on its node.
 function readNode(brief) {
   if (!state.selected) return;
-  arrival += 1;
   showTab("explorer");
   inspector.show(state.selected, brief.id);
   frame.want("node");

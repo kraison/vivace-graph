@@ -156,6 +156,11 @@ export async function findChecks(h, ctx) {
         { type: await field("find-type"), foot: await h.foot() });
 
   // --- no value: the type as stored (P1, P2) ------------------------------
+  // The line as the form alone gives it: typed, then deleted, with
+  // no search run.
+  await h.fill("#find-value", "x");
+  const typedLine = await hint();
+  await h.fill("#find-value", "");
   const listLine = await hint();
   const first = await rowsShown();
   const feet = await toTheEnd();
@@ -164,7 +169,7 @@ export async function findChecks(h, ctx) {
   check("P1 3.3 no value lists the type as stored: each row a name, " +
         "then its next two slots",
         listLine === "No value: lists the type's nodes as stored." &&
-        first.length === 40 &&
+        typedLine === READ && first.length === 40 &&
         all.every((r) => /^(Volume \d{3}|Atlas 0\d)/.test(r.name)) &&
         byName["Volume 001"].more === "year 1901 · state :on-loan" &&
         byName["Volume 007"].more === "state :on-loan",
@@ -201,9 +206,13 @@ export async function findChecks(h, ctx) {
         wideCut.row <= wideCut.list, wideCut);
 
   // --- an id --------------------------------------------------------------
-  const one = await h.search({ type: "volume", value: shelves.Central });
-  const byId = await rowsShown();
+  await h.search({ type: "volume" });
+  await h.fill("#find-value", shelves.Central);
   const idLine = await hint();
+  await click("#find-go");
+  await h.found();
+  const one = await h.foot();
+  const byId = await rowsShown();
   const noOne = await h.search(
     { value: "0123456789abcdef0123456789abcdef" });
   check("3.3 an id is looked up directly, whatever the type",
@@ -514,6 +523,11 @@ export async function findChecks(h, ctx) {
           `${wanted.length} of ${onCanvas.length} on the canvas`,
         { wanted, foot: await h.foot() });
 
+  // Where each node is in the picture, whatever the view.
+  const picture = () => cy(
+    `JSON.stringify(cy.nodes().map(function(n){var p=n.position();` +
+    `return [n.id(),Math.round(p.x),Math.round(p.y)];}))`);
+  const pictureBefore = await picture();
   await click(h.rowOf(V1));
   await until(
     `document.getElementById("node-title").textContent === ` +
@@ -522,12 +536,14 @@ export async function findChecks(h, ctx) {
   nodeBox = await h.box("#node-panel");
   const whereV1 = await h.place(V1);
   check("3.3 a row of the canvas's list selects, centres and opens " +
-        "its node",
+        "its node, and leaves the picture as it was",
         (await selected()) === V1 && await seen("#node-panel") &&
         whereV1 && near(whereV1.x, (findBox.right + nodeBox.left) / 2, 8) &&
         (await rowsShown()).filter((r) => r.on).map((r) => r.id).join()
-          === V1 && (await h.nodesDrawn()) === onCanvas.length,
-        { sel: await selected(), whereV1 });
+          === V1 && (await h.nodesDrawn()) === onCanvas.length &&
+        (await picture()) === pictureBefore,
+        { sel: await selected(), whereV1,
+          moved: (await picture()) !== pictureBefore });
 
   await h.fill("#canvas-filter", "");
   await h.rightTap(V1);
@@ -653,6 +669,47 @@ export async function findChecks(h, ctx) {
         { row: await nameOfRow(V1), kept: await keptNames(),
           asked: h.asked(/\/nodes\?/, mark).map((r) => r.url.slice(-60)) });
 
+  // The choice rides on an expansion and on the workbench's
+  // hand-over too.
+  const yearFirst = (list) =>
+    list.every((name) => /^(\d{4} · )?Volume \d{3}$/.test(name)) &&
+    list.some((name) => /^\d{4} · /.test(name));
+  // The boxes lie over the first rows: put away before a row.
+  await click("#named-done");
+  await click("#canvas-clear");
+  await h.read(shelves.Central);
+  mark = h.requests.length;
+  await h.doubleTap(shelves.Central);
+  await until(async () => (await h.edgesDrawn()) === 100, 15000);
+  const expanded = (await carried())
+    .filter((p) => p[0] !== shelves.Central).map((p) => p[1]);
+  const expansionAsked = h.asked(
+    /\/neighborhood\/[0-9a-f]+\?limit=100&names=volume%3Ayear%2Ctitle$/,
+    mark).length;
+  await click("#canvas-clear");
+  await click("#tab-query");
+  await until(`!document.getElementById("wb-add-vertex").disabled`);
+  await click("#wb-add-vertex");
+  await h.choose("#wb-match .wb-row select", "volume");
+  await h.type("#wb-limit", "100");
+  await click("#wb-run");
+  await until(
+    `document.getElementById("wb-send").textContent === ` +
+    `"Send 100 nodes to canvas" && ` +
+    `!document.getElementById("wb-send").hidden`, 15000);
+  mark = h.requests.length;
+  await click("#wb-send");
+  await until(async () => (await h.nodesDrawn()) === 50);
+  const handedOver = (await carried()).map((p) => p[1]);
+  check("4 5.4 5.7 an expansion and the workbench's hand-over carry " +
+        "the choice",
+        expansionAsked === 1 && expanded.length === 100 &&
+        yearFirst(expanded) &&
+        h.asked(/\/briefs\?ids=.*&names=volume%3Ayear%2Ctitle$/, mark)
+          .length === 1 && yearFirst(handedOver),
+        { expansionAsked, expanded: expanded.slice(0, 2),
+          handedOver: handedOver.slice(0, 2) });
+
   await h.search({ value: "At" });
   const atlasRows = (await rowsShown()).map((r) => r.name).sort();
   check("4 a choice does not reach a subtype",
@@ -691,9 +748,34 @@ export async function findChecks(h, ctx) {
                    value: "Volume 00" });
   const keptButton = await text("#find-named");
   const keptRow = await nameOfRow(V1);
-  check("4 3.7 the choice is kept in the browser",
+  await click(h.rowOf(V1));
+  const keptTitle = await until(
+    `document.getElementById("node-title").textContent === ` +
+    `"1901 · Volume 001 · :on-loan"`);
+  check("4 3.7 the choice is kept in the browser, and names a node " +
+        "asked for by its row",
         keptButton === "year, title, state ▾" &&
-        keptRow === "1901 · Volume 001 · :on-loan", { keptButton, keptRow });
+        keptRow === "1901 · Volume 001 · :on-loan" && !!keptTitle,
+        { keptButton, keptRow, title: await text("#node-title") });
+  await click("#node-dismiss");
+  await click("#canvas-clear");
+
+  // The names arrive while the canvas's list is the one shown.
+  await click("#find-add");
+  await until(async () => (await h.nodesDrawn()) === 9);
+  await h.hold(/\/briefs\?/);
+  await tick("tags");
+  await until(() => h.heldCount() === 1);
+  await click("#find-on-canvas");
+  const lateBefore = await nameOfRow(V1);
+  await h.release();
+  const lateAfter = await rowNamed(
+    V1, "1901 · Volume 001 · :on-loan · drive, bay-1");
+  await click("#find-in-graph");
+  check("4 the canvas's list is renamed when the names come while " +
+        "it is shown",
+        lateBefore === "1901 · Volume 001 · :on-loan" && !!lateAfter,
+        { lateBefore, now: await nameOfRow(V1) });
 
   await openBoxes();
   mark = h.requests.length;
