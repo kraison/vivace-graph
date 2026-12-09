@@ -386,6 +386,10 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                    :documentation "Device role: whether this image has put
                    down the pull-pending marker since it was last cleared
                    (GH #573).")
+   (pull-damaged-p :accessor pull-damaged-p :initform nil
+                   :documentation "Device role: a pulled write failed part
+                   way, so the marker stays down until an open repairs the
+                   device (GH #573).")
    (field-stamps :accessor field-stamps :initarg :field-stamps :initform nil
                  :documentation "Branch B per-field Lamport stamps (B2b): node-id ->
                  alist (slot . (lamport . origin)), the (lamport,origin) of the op

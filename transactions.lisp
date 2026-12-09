@@ -2738,8 +2738,9 @@ Bound too while a peer's recovery replays a .txn file, to the op in it.")
 ;;; once.  A kill between the steps leaves its views and indexes behind its heap
 ;;; on disk; in memory, everything pulled since the last checkpoint is gone.
 ;;; The marker goes down before a pulled write is applied, and comes up once
-;;; that is safe: on disk at the end of the sync session, in memory with the
-;;; next checkpoint.  An open that finds it repairs the device
+;;; that is safe: on disk at a clean close, which writes the sidecars too, in
+;;; memory with the next checkpoint.  A pulled write that failed part way
+;;; keeps it down for good.  An open that finds it repairs the device
 ;;; (REPAIR-CUT-PULL, peer-streaming.lisp).
 
 (defun peer-pull-pending-file (graph)
@@ -2766,8 +2767,9 @@ is applied.  The caller holds the manager lock."
     (setf (pull-pending-p graph) t)))
 
 (defun clear-peer-pull-pending (graph)
-  "Take the pull-pending marker up: what GRAPH pulled is safe."
-  (when (peer-graph-p graph)
+  "Take the pull-pending marker up: what GRAPH pulled is safe.  Not while a
+pulled write that failed part way has left GRAPH to repair."
+  (when (and (peer-graph-p graph) (not (pull-damaged-p graph)))
     (let ((file (peer-pull-pending-file graph)))
       (when (probe-file file)
         (delete-file file)))

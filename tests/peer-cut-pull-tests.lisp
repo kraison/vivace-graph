@@ -97,22 +97,41 @@ did not.  The op sent again changes nothing."
         (pv-edit g a old new)
         (is (equal '(("new" . 1)) (ppk-counts g)))))))
 
-(test the-pull-marker-goes-down-with-a-pull-and-up-at-open
-  "Without a sync session to end it, a pull's marker stays until an open
-has put the device right."
+(test a-clean-close-takes-the-pull-marker-up
+  "A disk device's pull is safe once a clean close has written its
+sidecars, and the open after it repairs nothing."
   (with-ppk-device (g dir)
     (is-false (ppk-pending-p dir))
     (pv-ship g (gen-id) (pv-data "a" 0.5 0.5))
     (is-true (ppk-pending-p dir))
     (close-graph g :snapshot-p nil)
-    (setf g (pv-open #'open-graph dir))
     (is-false (ppk-pending-p dir))
+    (setf g (pv-open #'open-graph dir))
     (is (equal '(("a" . 1)) (ppk-counts g)))))
 
 (defun ppk-memory-device (opener dir)
   (funcall opener *pv-graph-name* dir
            :peer-role :device :origin-id (id16 3)
            :peer-host "localhost" :replication-port 0))
+
+(defmacro with-ppk-memory-device ((g dir) &body body)
+  "A memory device with the counting view in a new directory.  BODY may
+close it and set G to another."
+  (let ((temp (gensym "TEMP")) (specs (gensym "SPECS")))
+    `(let ((,specs (gethash *pv-graph-name*
+                            graph-db::*schema-view-metadata*)))
+       (unwind-protect
+            (with-temp-directory (,temp)
+              (let* ((,dir (namestring ,temp))
+                     (,g (ppk-memory-device #'graph-db::make-memory-graph
+                                            ,dir)))
+                (unwind-protect
+                     (let ((*graph* ,g))
+                       (ppk-view)
+                       ,@body)
+                  (ignore-errors (close-graph ,g :snapshot-p nil)))))
+         (setf (gethash *pv-graph-name* graph-db::*schema-view-metadata*)
+               ,specs)))))
 
 (defun ppk-title (graph id)
   (let ((node (lookup-vertex id :graph graph)))
@@ -155,3 +174,20 @@ for everything."
              (is (equal "new" (ppk-title g a)))
              (is-false (ppk-resync-needed-p dir)))
         (ignore-errors (close-graph g :snapshot-p nil))))))
+
+(test a-memory-device-checkpointed-after-a-failed-pull-is-put-right
+  "The checkpoint wrote the new name with the view's old one.  The marker
+stayed down, so the open builds the views again from the nodes."
+  (with-ppk-memory-device (g dir)
+    (let* ((old (pv-data "old" 0.5 0.5))
+           (a (pv-ship g (gen-id) old)))
+      (graph-db::checkpoint-memory-graph g)
+      (signals error
+        (let ((*ppk-cut* t))
+          (pv-edit g a old (pv-data "new" 0.5 0.5))))
+      (graph-db::checkpoint-memory-graph g)
+      (is-true (ppk-pending-p dir) "a checkpoint keeps it after a failure")
+      (close-graph g :snapshot-p nil)
+      (setf g (ppk-memory-device #'graph-db::open-memory-graph dir))
+      (is (equal '(("new" . 1)) (ppk-counts g)))
+      (is-true (ppk-resync-needed-p dir)))))
