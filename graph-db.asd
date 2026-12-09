@@ -750,6 +750,7 @@ cl-temporal-extent."
                (:file "peer-scope-tests")
                (:file "view-tests")
                (:file "view-walk-tests")       ; GH #568
+               (:file "view-lock-tests")       ; GH #575
                (:file "query-tests")
                (:file "prolog-mutation-tests")
                (:file "prolog-functor-tests")

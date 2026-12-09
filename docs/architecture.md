@@ -225,13 +225,16 @@ commit path takes them, outermost first: the transaction-manager lock
 is a recursive mutex, one per store, and the retry fallback holds it
 for a whole body. Nothing may wait for the manager's lock with a view's
 held: a view walk lets go of it before it calls its function, and a
-rebuild of a view takes the manager's first (#568). The per-class
+rebuild of a view takes the manager's first (#568). A commit waits in
+each view group lock's queue, in class-name order, and while it waits
+no new reader gets in; it used to try without waiting and sleep, and
+readers could keep it out (#575). The per-class
 read-write locks the schema creates are taken by nothing. Not drawn:
 CCL's short-lived "Timed Process" threads under every
 `receive-message` poll, log4cl's watcher thread (started only by an
 application's appender), and the per-implementation differences in what
 is recursive (`utilities.lisp:588-598`,
-`rw-lock.lisp:252-259`, `linear-hash.lisp:337-340`).
+`rw-lock.lisp:260-267`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:220-236, 265-323, 358-382, 424-565`;
@@ -244,9 +247,9 @@ is recursive (`utilities.lisp:588-598`,
 4012-4014, 4071-4076, 4115-4129`; `graph-class.lisp:108, 220, 306-325,
 456-463, 531-538`; `graph.lisp:707, 1188-1189, 1250-1251`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
-98-132, 232, 266, 554-557, 624-643, 699-741`;
+98-120, 220, 254, 542-545, 612-631, 687-729`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,
-97-161`; `rw-lock.lisp:183-191, 252-259`; `utilities.lisp:588-598,
+97-161`; `rw-lock.lisp:191-199, 260-267`; `utilities.lisp:588-598,
 631-715`; `mailbox.lisp:13-44`; `spatial-query.lisp:464, 554`;
 `spacetime/link.lisp:285-298, 336`; `query/compiled-cache.lisp:193-221`;
 `globals.lisp:78-88`.

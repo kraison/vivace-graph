@@ -93,6 +93,16 @@ between releases; cutting a release renames it to the new version and dates it.
   The same one-time rebuild as for #571 puts a store right. A count
   index inside a transaction and unique constraints still tally such
   values apart (#577).
+- **A commit gets past threads that read its type's views** (#575). A
+  commit's view update tried each view's lock without waiting, and slept
+  a millisecond longer after each miss, while it held the transaction
+  manager's lock, so every other commit waited too. Threads reading a
+  view in a loop could keep it out for minutes: two paging with
+  `map-view :count`, or before #568 one walking the whole view. It now
+  waits in the lock's queue, as it always did on CCL, and holds off new
+  readers while it waits. A writer of the read-write lock that was
+  interrupted while readers drained stayed its writer, so every later
+  reader waited for good; it now gives the lock back.
 - **Vector search on a device finds what the device holds** (#567).
   Nodes that a hub sent were not in the device's vector segments, and
   nodes that it purged stayed in them, with their vectors, also after a
