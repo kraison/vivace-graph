@@ -3,10 +3,10 @@
 **Issue:** kraison/vivace-graph#553. **Builds on:** the GUI's first
 design (`2026-08-27-vg-gui-v1-design.md`, #106), the explorer (#271),
 the mounted app (#384), the three small defects (#554).
-**Date:** 2026-12-09. **Status:** draft. The arrangement (section 2)
-was chosen by Kevin on 2026-12-09 from the mockup; how a node is
-named (section 4) awaits his answer; section 10 lists the calls that
-are the writer's, for him to check.
+**Date:** 2026-12-09. **Status:** draft. Kevin chose the arrangement
+(section 2) from the mockup and how a node is named (section 4) on
+2026-12-09; section 10 lists the calls that are the writer's, for
+him to check.
 
 **Read with it:** `docs/gui-explorer-research.md` (what nine other
 tools do), `docs/gui-explorer-functions.md` (every function of the
@@ -258,7 +258,8 @@ graph. Nothing else. The page works with no storage at all.
 
 ## 4. How a node is named
 
-**Awaiting Kevin's answer; written as recommended.**
+Chosen by Kevin, 2026-12-09: a rule, the person's choice over it,
+and the mounting program's defaults between.
 
 A node's name is the values of its **naming slots** joined with
 " · ", leaving out a slot the node has no value for. If that leaves
@@ -281,7 +282,7 @@ The server makes the name, so one rule serves every route. A route
 that returns nodes takes the person's choices as a parameter
 (section 5).
 
-Considered and not recommended:
+Considered and not chosen:
 
 - **Declared in the type's definition** (`def-vertex` naming its
   slots). Everyone would see the same names with nothing to set, but
