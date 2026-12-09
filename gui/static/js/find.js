@@ -2,6 +2,8 @@
 // type, a slot, how to match and a value, or by a node's id.  A line
 // under the form says what the search will do before it is run; the
 // foot says how far it got.  The routes are GET nodes' (design 5.1).
+// A second list under the same panel, "On the canvas", is every node
+// drawn, by name, filtered as it is typed in.
 
 import { api } from "./api.js";
 
@@ -53,9 +55,11 @@ function marked(parent, value, needle, op) {
 
 // ELS: the panel's elements (index.html).  READSTEP() is how many
 // ids a read looks up a request.  ONREAD(brief): a row was asked
-// for.  ONADD(briefs): "Add these N to canvas".
+// for, of either list.  ONADD(briefs): "Add these N to canvas".
+// DRAWN() is the canvas's nodes as {id, type, name}.  ONTYPE(graph,
+// type) is told the type picked and its entry in the stats, or null.
 export function createFind({ els, readStep, namesParam, onRead,
-                             onAdd }) {
+                             onAdd, drawn, onType }) {
   let graph = null;
   let types = [];        // the stats' vertex types
   let search = null;     // the search shown: {type, slot, op, value}
@@ -68,6 +72,8 @@ export function createFind({ els, readStep, namesParam, onRead,
   let openId = null;
   // What the rows' place says while there is no graph to search.
   let resting = RESTING;
+  // Which list is shown: "graph" or "canvas".
+  let list = "graph";
 
   const entry = (name) => types.find((t) => t.name === name) || null;
   const stored = (name, otherwise) => {
@@ -138,18 +144,19 @@ export function createFind({ els, readStep, namesParam, onRead,
       els.slot.appendChild(option);
     }
     els.slot.value = slots.includes(keep) ? keep : "";
+    if (onType) onType(graph, t);
   }
 
-  function rowFor(node) {
+  // A row of either list: the name, the type where WITHTYPE, and a
+  // second line where the node has a match or more slots to show
+  // (the canvas's nodes have neither).
+  function rowFor(node, withType) {
     const li = el("li", "find-row");
     li.dataset.id = node.id;
     li.tabIndex = 0;
     const name = el("div", "row-name");
     name.appendChild(el("span", "row-text", node.name));
-    // A subtype's row, and a node found by its id, say their type.
-    if (answer && (answer.how === "id" || node.type !== search.type)) {
-      name.appendChild(el("span", "chip", node.type));
-    }
+    if (withType) name.appendChild(el("span", "chip", node.type));
     const more = el("div", "row-more");
     if (node.match) {
       more.append(`${node.match.slot} `);
@@ -204,19 +211,43 @@ export function createFind({ els, readStep, namesParam, onRead,
     return b;
   }
 
+  // Every node drawn, in the order of the names, those kept whose
+  // name has what the filter says, ignoring case (design 3.3).
+  function renderCanvas() {
+    const all = drawn ? drawn() : [];
+    const needle = els.filter.value.trim().toLowerCase();
+    const hits = all
+      .filter((n) => !needle ||
+              (n.name || "").toLowerCase().includes(needle))
+      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    for (const node of hits) els.rows.appendChild(rowFor(node, true));
+    els.foot.appendChild(el("span", null,
+      `${fmt(hits.length)} of ${fmt(all.length)} on the canvas`));
+  }
+
   function render() {
-    els.rows.setAttribute("aria-busy", String(busy));
+    const canvas = list === "canvas";
+    els.rows.setAttribute("aria-busy", String(busy && !canvas));
     els.rows.textContent = "";
     els.foot.textContent = "";
     if (!graph) {
       note(resting);
       return;
     }
+    if (canvas) {
+      renderCanvas();
+      return;
+    }
     if (failed) {
       note(failed);
       return;
     }
-    for (const node of rows) els.rows.appendChild(rowFor(node));
+    // A subtype's row, and a node found by its id, say their type.
+    for (const node of rows) {
+      els.rows.appendChild(rowFor(
+        node, Boolean(answer) &&
+          (answer.how === "id" || node.type !== search.type)));
+    }
     if (!answer) return;       // the first answer is on its way
     els.foot.appendChild(el("span", null, footText()));
     if (answer.next) {
@@ -322,6 +353,7 @@ export function createFind({ els, readStep, namesParam, onRead,
       return;
     }
     reset();
+    list = "graph";
     els.value.value = "";
     els.op.value = "starts";
     fillTypes(null);
@@ -330,9 +362,22 @@ export function createFind({ els, readStep, namesParam, onRead,
     run(false);
   }
 
+  function showList(name) {
+    list = name;
+    for (const [key, tab] of [["graph", els.inGraph],
+                              ["canvas", els.onCanvas]]) {
+      tab.classList.toggle("on", key === name);
+      tab.setAttribute("aria-selected", String(key === name));
+    }
+    els.form.hidden = name !== "graph";
+    els.canvasForm.hidden = name !== "canvas";
+    render();
+  }
+
   // A type's row of the stats (S3): the type, no value, its list.
   function setType(type) {
     if (!graph || !entry(type)) return;
+    showList("graph");
     els.type.value = type;
     els.value.value = "";
     fillSlots("");
@@ -359,8 +404,20 @@ export function createFind({ els, readStep, namesParam, onRead,
     if (ev.key === "Enter") run(false);
   });
   els.go.addEventListener("click", () => run(false));
+  els.inGraph.addEventListener("click", () => showList("graph"));
+  els.onCanvas.addEventListener("click", () => showList("canvas"));
+  els.filter.addEventListener("input", () => {
+    if (list === "canvas") render();
+  });
 
   render();
 
-  return { setSchema, setType, rerun: () => run(false, true), markOpen };
+  return {
+    setSchema, setType, markOpen,
+    rerun: () => run(false, true),
+    // The canvas's nodes, or a name among them, changed.
+    drawnChanged: () => {
+      if (list === "canvas") render();
+    },
+  };
 }

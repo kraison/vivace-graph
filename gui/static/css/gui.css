@@ -674,7 +674,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 
 .find-form select,
-.find-form input {
+.find-form input[type="search"] {
   min-width: 0;
   width: 100%;
   font: inherit;
@@ -700,7 +700,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   font-size: 12px;
 }
 
-.named button {
+.named > button {
   background: none;
   border-style: dashed;
 }
@@ -722,6 +722,13 @@ button:disabled { opacity: 0.5; cursor: default; }
 .pop label {
   display: block;
   padding: 1px 0;
+}
+
+.pop .acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
 }
 
 .find-body { padding: 0; }
@@ -767,6 +774,8 @@ button:disabled { opacity: 0.5; cursor: default; }
   font-size: 12px;
   color: var(--text-dim);
 }
+
+.row-more:empty { display: none; }
 
 .find-note {
   padding: 8px 6px;

@@ -476,6 +476,291 @@ export async function findChecks(h, ctx) {
         narrowCut);
   await h.size(1280, 800);
 
+  // --- on the canvas (design 3.3) -----------------------------------------
+  await h.fresh(`${ctx.rootUrl}#graph=${G}`);
+  await h.statsShown();
+  await h.found();
+  await h.read(V1);
+  await h.read(shelves.Central);
+  await h.doubleTap(shelves.Central);
+  await until(async () => (await h.edgesDrawn()) === 100, 15000);
+  const inGraph = [await h.foot(), await count("#find-rows li.find-row")];
+  await click("#find-on-canvas");
+  const sorted = (list) => list.slice().sort((a, b) => a.localeCompare(b));
+  let onCanvas = (await carried()).map((p) => p[1]);
+  let listed = await rowsShown();
+  check("3.3 On the canvas lists every node drawn, by name with its " +
+        "type, in the order of the names",
+        onCanvas.length >= 101 && listed.length === onCanvas.length &&
+        JSON.stringify(listed.map((r) => r.name)) ===
+          JSON.stringify(sorted(onCanvas)) &&
+        listed.every((r) => r.chip === "volume" || r.chip === "shelf") &&
+        (await h.foot()) ===
+          `${onCanvas.length} of ${onCanvas.length} on the canvas` &&
+        await seen("#canvas-form") && !(await seen("#find-form")),
+        { drawn: onCanvas.length, listed: listed.length,
+          foot: await h.foot() });
+
+  await h.fill("#canvas-filter", "volume 00");
+  const wanted = sorted(onCanvas.filter(
+    (name) => name.toLowerCase().includes("volume 00")));
+  listed = await rowsShown();
+  check("3.3 the canvas's list is filtered as it is typed in, " +
+        "ignoring case",
+        wanted.includes("Volume 001") &&
+        JSON.stringify(listed.map((r) => r.name)) ===
+          JSON.stringify(wanted) &&
+        (await h.foot()) ===
+          `${wanted.length} of ${onCanvas.length} on the canvas`,
+        { wanted, foot: await h.foot() });
+
+  await click(h.rowOf(V1));
+  await until(
+    `document.getElementById("node-title").textContent === ` +
+    `"Volume 001"`);
+  findBox = await h.box("#find-panel");
+  nodeBox = await h.box("#node-panel");
+  const whereV1 = await h.place(V1);
+  check("3.3 a row of the canvas's list selects, centres and opens " +
+        "its node",
+        (await selected()) === V1 && await seen("#node-panel") &&
+        whereV1 && near(whereV1.x, (findBox.right + nodeBox.left) / 2, 8) &&
+        (await rowsShown()).filter((r) => r.on).map((r) => r.id).join()
+          === V1 && (await h.nodesDrawn()) === onCanvas.length,
+        { sel: await selected(), whereV1 });
+
+  await h.fill("#canvas-filter", "");
+  await h.rightTap(V1);
+  await until(async () =>
+    (await count("#find-rows li.find-row")) === onCanvas.length - 1);
+  const afterRemoval = [await count("#find-rows li.find-row"),
+                        await count(h.rowOf(V1)), await h.foot()];
+  await click("#canvas-clear");
+  check("C7 C8 3.3 the canvas's list follows the canvas: a node " +
+        "removed leaves it, and Clear empties it",
+        afterRemoval[0] === onCanvas.length - 1 && afterRemoval[1] === 0 &&
+        afterRemoval[2] === `${onCanvas.length - 1} of ` +
+          `${onCanvas.length - 1} on the canvas` &&
+        (await count("#find-rows li.find-row")) === 0 &&
+        (await h.foot()) === "0 of 0 on the canvas", afterRemoval);
+
+  await click("#find-in-graph");
+  check("3.3 In the graph's search is still there after the other " +
+        "list",
+        inGraph[0] === "1 node has this id" && inGraph[1] === 1 &&
+        (await h.foot()) === inGraph[0] &&
+        (await count("#find-rows li.find-row")) === 1 &&
+        await seen("#find-form") && !(await seen("#canvas-form")),
+        { inGraph, now: await h.foot() });
+
+  // --- Named by (design 4) ------------------------------------------------
+  const boxes = () => value(
+    `Array.from(document.querySelectorAll(` +
+    `"#find-named-pop input[type=checkbox]")).map(function(b){` +
+    `return [b.dataset.slot,b.checked];})`);
+  const openBoxes = async () => {
+    if (!(await seen("#find-named-pop"))) await click("#find-named");
+  };
+  const tick = async (slot) => {
+    await openBoxes();
+    return click(`#find-named-pop input[data-slot="${slot}"]`);
+  };
+  const nameOfRow = async (id) => {
+    const row = (await rowsShown()).find((r) => r.id === id);
+    return row ? row.name : null;
+  };
+  const rowNamed = (id, name) =>
+    until(async () => (await nameOfRow(id)) === name);
+  const keptNames = () => value(
+    `(JSON.parse(localStorage.getItem("vivace-gui")||"{}").names||{})`);
+  const popFits = async () => {
+    const pop = await h.box("#find-named-pop");
+    const page = await h.box("#app");
+    return pop && pop.width > 0 && pop.left >= page.left &&
+      pop.right <= page.right &&
+      (await value(`document.documentElement.scrollWidth - ` +
+                   `window.innerWidth`)) <= 0;
+  };
+
+  await h.read(V1);
+  const origin0 = await value("performance.timeOrigin");
+  await h.search({ type: "volume", slot: "title", op: "starts",
+                   value: "Volume 00" });
+  const said = await text("#find-named");
+  await openBoxes();
+  const defaults = await boxes();
+  const fitsWide = await popFits();
+  // Each box beside its slot's name, on one line.
+  const lines = await value(
+    `Array.from(document.querySelectorAll("#find-named-pop label"))` +
+    `.map(function(l){var b=l.querySelector("input")` +
+    `.getBoundingClientRect();` +
+    `return [Math.round(l.getBoundingClientRect().height),` +
+    `Math.round(b.width)];})`);
+  check("4 Named by shows the type's default: its slots as tick " +
+        "boxes, each beside its name, the naming ones ticked",
+        said === "title ▾" && JSON.stringify(defaults) ===
+          JSON.stringify([["title", true], ["year", false],
+                          ["state", false], ["tags", false]]) &&
+        lines.length === 4 &&
+        lines.every(([tall, wide]) => tall <= 24 && wide <= 20) &&
+        fitsWide, { said, defaults, lines, fitsWide });
+
+  await tick("year");
+  await rowNamed(V1, "Volume 001 · 1901");
+  await until(
+    `document.getElementById("node-title").textContent === ` +
+    `"Volume 001 · 1901"`);
+  const renamed = {
+    row: await nameOfRow(V1),
+    title: await text("#node-title"),
+    canvas: Object.fromEntries(await carried())[V1],
+    button: await text("#find-named"),
+    boxes: JSON.stringify(await boxes()),
+  };
+  await click("#node-fold");
+  renamed.tab = await text("#node-tab");
+  await click("#node-tab");
+  await click("#find-on-canvas");
+  renamed.listed = await nameOfRow(V1);
+  await click("#find-in-graph");
+  check("4 a change renames the list, the canvas's list, the open " +
+        "node and its tab at once",
+        renamed.row === "Volume 001 · 1901" &&
+        renamed.title === "Volume 001 · 1901" &&
+        renamed.canvas === "Volume 001 · 1901" &&
+        renamed.listed === "Volume 001 · 1901" &&
+        renamed.tab === "‹ Volume 001 · 1901" &&
+        renamed.button === "title, year ▾" &&
+        renamed.boxes === JSON.stringify(
+          [["title", true], ["year", true], ["state", false],
+           ["tags", false]]) &&
+        (await value("performance.timeOrigin")) === origin0, renamed);
+
+  await tick("title");
+  await rowNamed(V1, "1901");
+  mark = h.requests.length;
+  await tick("title");
+  await rowNamed(V1, "1901 · Volume 001");
+  check("4 the name follows the order ticked, and a search carries " +
+        "the choice",
+        (await nameOfRow(V1)) === "1901 · Volume 001" &&
+        (await text("#find-named")) === "year, title ▾" &&
+        h.asked(/\/nodes\?.*&names=volume%3Ayear%2Ctitle$/, mark)
+          .length === 1 &&
+        JSON.stringify(await keptNames()) ===
+          JSON.stringify({ [G]: { volume: ["year", "title"] } }),
+        { row: await nameOfRow(V1), kept: await keptNames(),
+          asked: h.asked(/\/nodes\?/, mark).map((r) => r.url.slice(-60)) });
+
+  await h.search({ value: "At" });
+  const atlasRows = (await rowsShown()).map((r) => r.name).sort();
+  check("4 a choice does not reach a subtype",
+        atlasRows.length === 4 &&
+        atlasRows.slice(0, 3).join() === "Atlas 01,Atlas 02,Atlas 03",
+        atlasRows.map((n) => n.slice(0, 12)));
+
+  // More than a hundred volumes on the canvas, by several searches.
+  await click("#canvas-clear");
+  for (const prefix of ["Volume 0", "Volume 04", "Volume 05",
+                        "Volume 06", "Volume 07", "Volume 08",
+                        "Volume 09", "Volume 1"]) {
+    await h.search({ value: prefix });
+    await click("#find-add");
+  }
+  await until(async () => (await h.nodesDrawn()) === 120);
+  mark = h.requests.length;
+  await tick("state");
+  await until(async () => (await carried()).every(
+    (p) => /^\d{4} · Volume \d{3} · :on-/.test(p[1]) ||
+           /^Volume \d{3} · :on-/.test(p[1])), 10000);
+  const asks = h.asked(/\/briefs\?/, mark).map(
+    (r) => decodeURIComponent(r.url.split("ids=")[1].split("&")[0])
+      .split(",").length);
+  check("4 5.7 the canvas is renamed a hundred ids a request",
+        (await h.nodesDrawn()) === 120 &&
+        JSON.stringify(asks) === "[100,20]" &&
+        (await carried()).every((p) => / · :on-(loan|shelf)$/.test(p[1])),
+        { drawn: await h.nodesDrawn(), asks,
+          one: (await carried())[0] });
+
+  await h.fresh(`${ctx.rootUrl}#graph=${G}`, true);
+  await h.statsShown();
+  await h.found();
+  await h.search({ type: "volume", slot: "title", op: "starts",
+                   value: "Volume 00" });
+  const keptButton = await text("#find-named");
+  const keptRow = await nameOfRow(V1);
+  check("4 3.7 the choice is kept in the browser",
+        keptButton === "year, title, state ▾" &&
+        keptRow === "1901 · Volume 001 · :on-loan", { keptButton, keptRow });
+
+  await openBoxes();
+  mark = h.requests.length;
+  await click("#named-default");
+  await rowNamed(V1, "Volume 001");
+  const defaulted = { button: await text("#find-named"),
+                      boxes: JSON.stringify(await boxes()),
+                      kept: await keptNames() };
+  await click("#named-done");
+  check("4 Use the default forgets the choice, and Done puts the " +
+        "boxes away",
+        defaulted.button === "title ▾" &&
+        defaulted.boxes === JSON.stringify(defaults) &&
+        JSON.stringify(defaulted.kept) === "{}" &&
+        h.asked(/\/nodes\?/, mark).length === 1 &&
+        h.asked(/\/nodes\?.*names=/, mark).length === 0 &&
+        !(await seen("#find-named-pop")), defaulted);
+
+  await h.search({ type: "atlas", slot: "", value: "" });
+  await openBoxes();
+  const inherited = (await boxes()).map((b) => b[0]);
+  check("4 a subtype's boxes have its inherited slots too",
+        ["title", "year", "state", "tags", "scale", "plate", "region"]
+          .every((slot) => inherited.includes(slot)) &&
+        inherited.length === 7 && (await text("#find-named")) === "title ▾",
+        inherited);
+
+  await h.search({ type: "stamp", slot: "", value: "" });
+  const stampButton = await text("#find-named");
+  await openBoxes();
+  const stampBoxes = await boxes();
+  const stampSays = await text("#find-named-pop");
+  check("4 a type named by its first text says so, and ticks none",
+        stampButton === "its first text ▾" &&
+        JSON.stringify(stampBoxes) ===
+          JSON.stringify([["ink", false], ["mark", false]]) &&
+        stampSays.includes("None is ticked: a stamp is named by its " +
+                           "first slot that holds text.") &&
+        (await rowsShown()).map((r) => r.name).sort().join()
+          === "Round,Square",
+        { stampButton, stampBoxes, stampSays });
+
+  // Review Focus 5: a kept slot the type no longer has.
+  await keep({ names: { [G]: { volume: ["nope", "title"] } } });
+  await h.fresh(`${ctx.rootUrl}#graph=${G}`, true);
+  await h.statsShown();
+  await h.found();
+  await h.search({ type: "volume", slot: "title", op: "starts",
+                   value: "Volume 00" });
+  const staleButton = await text("#find-named");
+  await openBoxes();
+  check("4 a kept slot the type lacks is not ticked, and names " +
+        "nothing",
+        staleButton === "title ▾" &&
+        JSON.stringify(await boxes()) === JSON.stringify(defaults) &&
+        (await nameOfRow(V1)) === "Volume 001",
+        { staleButton, row: await nameOfRow(V1) });
+
+  await h.size(400, 760);
+  await click("#seg-find");
+  await openBoxes();
+  const fitsNarrow = await popFits();
+  check("4 narrow, the boxes keep to the page", fitsNarrow,
+        await h.box("#find-named-pop"));
+  await h.shot("named-narrow");
+  await h.size(1280, 800);
+
   await h.fresh(`${ctx.rootUrl}#graph=${G}`);
   await h.statsShown();
 }

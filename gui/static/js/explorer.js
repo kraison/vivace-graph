@@ -12,6 +12,7 @@ import { api } from "./api.js";
 
 const NEIGHBORHOOD_LIMIT = 100; // truncation notices name it
 const HANDOFF_LIMIT = 50;       // node ids one query handoff may seed
+const BRIEFS_LIMIT = 100;       // ids one briefs request may name
 
 // Deterministic type -> hue: djb2 over the type name, mod 360.
 // Stable across sessions by construction (no randomness, no state).
@@ -87,13 +88,14 @@ const LAYOUT_OPTS = {
 // 3.2).
 // NAMESPARAM gives the person's naming choices for the picked graph;
 // every request that returns nodes sends it, and a node on the
-// canvas carries its name (design 4, GH #581).
+// canvas carries its name (design 4, GH #581).  ONDRAWN() is told
+// whenever the nodes drawn, or a name among them, change.
 export function createExplorer({ hostEl, placeholderEl, countsEl,
                                  legendEl, noticeEl, clearBtn, fitBtn,
                                  tooltipEl, clearRect,
                                  namesParam = () => "",
                                  onElementSelect, onElementRemoved,
-                                 onCleared }) {
+                                 onCleared, onDrawn }) {
   let graphName = null;
   // Bumped on clear/switch: a late response from the old graph (or a
   // cleared canvas) must never merge into the new one.
@@ -114,6 +116,7 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     countsEl.textContent = `${n} node${n === 1 ? "" : "s"} · ` +
       `${e} edge${e === 1 ? "" : "s"}`;
     placeholderEl.hidden = n > 0;
+    if (onDrawn) onDrawn();
     // A dot and a name for each type drawn (design 3.1).
     const types = [...new Set(cy.nodes().map((x) => x.data("type")))];
     legendEl.textContent = "";
@@ -200,6 +203,7 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
                     y: center.y + 90 * Math.sin(angle) },
       });
     });
+    let added = fresh.length;
     for (const e of (edges || [])) {
       if (cy.getElementById(e.id).length === 0 &&
           cy.getElementById(e.from).length > 0 &&
@@ -209,11 +213,47 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
           data: { id: e.id, type: e.type, source: e.from,
                   target: e.to, color: edgeColor(e.type) },
         });
+        added += 1;
       }
     }
+    // Nothing new leaves the picture as it is: a node asked for
+    // again is only selected and centred.
+    if (added === 0) return;
     if (cy.nodes().length > 1) cy.layout(LAYOUT_OPTS).run();
     if (cy.nodes().length === fresh.length) fit();
     refreshStatus();
+  }
+
+  // Every node drawn, for Find's list of the canvas.
+  function drawn() {
+    return cy.nodes().map((n) => ({ id: n.id(), type: n.data("type"),
+                                    name: n.data("name") }));
+  }
+
+  // A change of "Named by" for TYPE (design 4): the canvas's nodes
+  // of exactly that type are named again through the briefs route,
+  // a hundred ids a request.
+  async function rename(type) {
+    if (!graphName) return;
+    const gen = generation;
+    const ids = cy.nodes().filter((n) => n.data("type") === type)
+      .map((n) => n.id());
+    for (let i = 0; i < ids.length; i += BRIEFS_LIMIT) {
+      let body;
+      try {
+        body = await api.briefs(graphName,
+                                ids.slice(i, i + BRIEFS_LIMIT),
+                                namesParam());
+      } catch {
+        return;
+      }
+      if (gen !== generation) return; // canvas cleared/switched
+      for (const brief of (body.nodes || [])) {
+        const ele = cy.getElementById(brief.id);
+        if (ele.length > 0) ele.data("name", brief.name);
+      }
+    }
+    if (ids.length > 0 && onDrawn) onDrawn();
   }
 
   // A node asked for by its brief (a row of Find): on the canvas,
@@ -358,7 +398,7 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
 
   refreshStatus();
 
-  return { setGraph, clear, showNode, addBriefs, expandNode,
-           removeElement, addNodes, reveal, fit, resize,
+  return { setGraph, clear, showNode, addBriefs, drawn, rename,
+           expandNode, removeElement, addNodes, reveal, fit, resize,
            hasElement: (id) => cy.getElementById(id).length > 0 };
 }

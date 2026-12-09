@@ -11,6 +11,7 @@ import { createStatsPane } from "./stats.js";
 import { createExplorer } from "./explorer.js";
 import { createInspector } from "./inspector.js";
 import { createFind } from "./find.js";
+import { createNamedBy } from "./named-by.js";
 import { createWorkbench } from "./workbench.js";
 import { createResults } from "./wb-results.js";
 import { createWorkbenchSplitter } from "./wb-splitter.js";
@@ -52,32 +53,20 @@ function showTab(name) {
   if (name === "explorer") frame.measure();
 }
 
-const explorer = createExplorer({
-  hostEl: document.getElementById("cy"),
-  placeholderEl: document.getElementById("canvas-placeholder"),
-  countsEl: document.getElementById("canvas-counts"),
-  legendEl: document.getElementById("canvas-legend"),
-  noticeEl: document.getElementById("canvas-notice"),
-  clearBtn: document.getElementById("canvas-clear"),
-  fitBtn: document.getElementById("canvas-fit"),
-  tooltipEl: document.getElementById("edge-tooltip"),
-  clearRect: () => frame.clearRect(),
-  namesParam,
-  // A click on the canvas selects and shows the node in its panel,
-  // which stays folded if it was (design 3.2).
-  onElementSelect: (id) => inspector.show(state.selected, id),
-  onElementRemoved: () => inspector.hide(),
-  onCleared: () => inspector.hide(),
-});
-
 // A read's step, as the server says it (the capabilities); Find's
 // line names it before a search is run.
 let readStep = 10000;
 
-// Find (design 3.3): a row asks to read its node; "Add these" puts
-// rows on the canvas, which in a narrow page then takes the turn.
+// Find (design 3.3): a row of either list asks to read its node;
+// "Add these" puts rows on the canvas, which in a narrow page then
+// takes the turn.
 const find = createFind({
   els: {
+    inGraph: byId("find-in-graph"),
+    onCanvas: byId("find-on-canvas"),
+    form: byId("find-form"),
+    canvasForm: byId("canvas-form"),
+    filter: byId("canvas-filter"),
     type: byId("find-type"),
     slot: byId("find-slot"),
     op: byId("find-op"),
@@ -94,6 +83,41 @@ const find = createFind({
     explorer.addBriefs(briefs);
     if (frame.size() === "narrow") frame.showCanvas();
   },
+  drawn: () => explorer.drawn(),
+  onType: (graph, type) => namedBy.show(graph, type),
+});
+
+// "Named by" (design 4): a change renames everything at once: Find's
+// list is asked for again, the canvas's nodes of the type are named
+// again, and so is the open node.
+const namedBy = createNamedBy({
+  buttonEl: byId("find-named"),
+  popEl: byId("find-named-pop"),
+  names,
+  onRenamed: (type) => {
+    find.rerun();
+    explorer.rename(type);
+    inspector.refresh(state.selected);
+  },
+});
+
+const explorer = createExplorer({
+  hostEl: document.getElementById("cy"),
+  placeholderEl: document.getElementById("canvas-placeholder"),
+  countsEl: document.getElementById("canvas-counts"),
+  legendEl: document.getElementById("canvas-legend"),
+  noticeEl: document.getElementById("canvas-notice"),
+  clearBtn: document.getElementById("canvas-clear"),
+  fitBtn: document.getElementById("canvas-fit"),
+  tooltipEl: document.getElementById("edge-tooltip"),
+  clearRect: () => frame.clearRect(),
+  namesParam,
+  // A click on the canvas selects and shows the node in its panel,
+  // which stays folded if it was (design 3.2).
+  onElementSelect: (id) => inspector.show(state.selected, id),
+  onElementRemoved: () => inspector.hide(),
+  onCleared: () => inspector.hide(),
+  onDrawn: () => find.drawnChanged(),
 });
 
 const inspector = createInspector({

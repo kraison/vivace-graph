@@ -59,8 +59,11 @@ export function createInspector({ bodyEl, titleEl, kindEl,
   // Same stale-token pattern as stats.js: a slow response for an
   // element the user has since clicked away from must not win.
   let requestToken = 0;
+  // The id the panel is on, or null.
+  let current = null;
 
   function head(id, label, kind) {
+    current = id;
     titleEl.textContent = label;
     kindEl.textContent = kind || "";
     if (onOpened) onOpened({ id, label });
@@ -68,6 +71,7 @@ export function createInspector({ bodyEl, titleEl, kindEl,
 
   function hide() {
     requestToken += 1;
+    current = null;
     bodyEl.textContent = "";
     titleEl.textContent = "";
     kindEl.textContent = "";
@@ -144,5 +148,21 @@ export function createInspector({ bodyEl, titleEl, kindEl,
     }
   }
 
-  return { show, pending, showBody, showError, hide };
+  // Ask again for the node the panel is on (a change of "Named
+  // by"), leaving what is shown until the answer comes.
+  async function refresh(graphName) {
+    if (!graphName || current === null) return;
+    const id = current;
+    const token = ++requestToken;
+    try {
+      const body = await api.node(graphName, id, namesParam());
+      if (token !== requestToken) return;
+      showBody(body);
+    } catch (err) {
+      if (token !== requestToken) return;
+      showError(id, err.message);
+    }
+  }
+
+  return { show, pending, showBody, showError, hide, refresh };
 }
