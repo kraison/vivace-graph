@@ -1769,7 +1769,8 @@ refused ops, rejections.dat, is kept: CLEAR-PEER-REJECTIONS."
 GRAPH's (MIGRATE-GRAPH, which carries the peer sidecars), and put it in
 GRAPH's place (%REPLACE-STORE)."
   (let ((name (graph-name graph))
-        (location (uiop:ensure-directory-pathname (location graph)))
+        ;; Through a link, the directory it names is the one replaced.
+        (location (%store-directory (location graph)))
         (highest (load-highest-transaction-id graph)))
     (close-graph graph :snapshot-p nil)
     (%replace-store

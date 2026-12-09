@@ -250,6 +250,18 @@ Signals an error if lseek or write fails (e.g. ENOSPC)."
       (error "posix rename failed: ~A -> ~A" old new))
     r))
 
+(defun %posix-readlink (path)
+  "The target of the symbolic link at PATH, a string, or NIL when PATH is no
+link.  A dangling link still has one."
+  (cffi:with-foreign-pointer (buffer 4096)
+    (let ((n (cffi:foreign-funcall "readlink"
+                                   :string (namestring path)
+                                   :pointer buffer
+                                   :unsigned-long 4096
+                                   :long)))
+      (when (plusp n)
+        (cffi:foreign-string-to-lisp buffer :count n)))))
+
 (defun %posix-mmap (addr length prot flags fd offset)
   "mmap(2).  ADDR is a foreign pointer (or null-pointer).  Returns the mapping
 pointer, signals on MAP_FAILED."

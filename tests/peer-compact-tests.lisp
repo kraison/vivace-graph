@@ -213,22 +213,27 @@ own with it, pushed since."
                (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))
         (ignore-errors (close-graph g :snapshot-p nil))))))
 
+(defun pcd-cut-short (graph)
+  "COMPACT-DEVICE killed between its two renames.  => true when it was"
+  (let ((rename (fdefinition 'graph-db::%posix-rename)))
+    (setf (fdefinition 'graph-db::%posix-rename)
+          (lambda (old new)
+            (if (alexandria:ends-with-subseq ".replacement" old)
+                (error "killed between the renames")
+                (funcall rename old new))))
+    (unwind-protect
+         (handler-case (progn (graph-db::compact-device graph) nil)
+           (error () t))
+      (setf (fdefinition 'graph-db::%posix-rename) rename))))
+
 (test a-compaction-cut-short-between-its-renames-is-finished-at-the-open
   "Killed with the old store moved aside and the new one not yet in its
 place, the device's location is empty: the next open puts the new one in."
   (with-pv-device (g dir)
     (let ((purged (pcd-ship-marked g 3))
-          (kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75)))
-          (rename (fdefinition 'graph-db::%posix-rename)))
+          (kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))))
       (graph-db::apply-peer-purge g purged)
-      (setf (fdefinition 'graph-db::%posix-rename)
-            (lambda (old new)
-              (if (alexandria:ends-with-subseq ".replacement" old)
-                  (error "killed between the renames")
-                  (funcall rename old new))))
-      (unwind-protect
-           (signals error (graph-db::compact-device g))
-        (setf (fdefinition 'graph-db::%posix-rename) rename))
+      (is-true (pcd-cut-short g))
       (is-false (uiop:directory-exists-p dir) "the location is empty")
       (setf g (pv-open #'open-graph dir))
       (let ((*graph* g))
@@ -285,3 +290,90 @@ device's next open must key them with them.  Schema: peer-unique-tests."
                  (with-transaction ()
                    (make-pu-user :code "same")))))
         (ignore-errors (close-graph g :snapshot-p nil))))))
+
+(test a-cut-short-replacement-is-never-finished-over-another-directory
+  "Something made at the empty location after the crash is not the
+replacement: the open signals, and both stores stay."
+  (with-pv-device (g dir)
+    (let ((kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))))
+      (is-true (pcd-cut-short g))
+      (ensure-directories-exist (uiop:ensure-directory-pathname dir))
+      (signals error (pv-open #'open-graph dir))
+      (dolist (suffix '(".replacement" ".replaced"))
+        (is-true (uiop:directory-exists-p
+                  (graph-db::%replacement-sibling dir suffix))))
+      ;; As the error says: move it aside, and the open finishes it.
+      (uiop:delete-empty-directory (uiop:ensure-directory-pathname dir))
+      (setf g (pv-open #'open-graph dir))
+      (let ((*graph* g))
+        (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))))
+
+(test a-replacement-does-not-hide-another-stores-recovery
+  "While one store's replacement is built, another store's cut-short
+replacement is still finished at its open."
+  (with-pv-device (g dir)
+    (let ((kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))))
+      (is-true (pcd-cut-short g))
+      (with-temp-directory (other)
+        (graph-db::%replace-store
+         other
+         (lambda (directory)
+           (setf g (pv-open #'open-graph dir))
+           (with-open-file (out (merge-pathnames "built" directory)
+                                :direction :output)
+             (write-line "built" out))))
+        (is-true (probe-file (merge-pathnames "built" other))))
+      (let ((*graph* g))
+        (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))))
+
+(test what-a-kill-leaves-of-a-replacement-is-cleared
+  "An empty directory, or one with only a marker being written, is what a
+kill leaves around a marker; it does not stop the next compaction."
+  (with-pv-device (g dir)
+    (let* ((new (graph-db::%replacement-sibling dir ".replacement"))
+           (old (graph-db::%replacement-sibling dir ".replaced"))
+           (temp (merge-pathnames "replacement.tmp" old)))
+      (ensure-directories-exist new)
+      (ensure-directories-exist temp)
+      (with-open-file (out temp :direction :output)
+        (write-string "(\"x\" :com" out))
+      (graph-db::compact-device g)
+      (is-false (uiop:directory-exists-p new))
+      (is-false (uiop:directory-exists-p old))
+      (setf g (pv-open #'open-graph dir)))))
+
+(test a-device-reached-through-a-link-is-compacted-where-it-points
+  "The directory the link names is the one replaced, and the link still
+reaches it; nothing is deleted through the link."
+  (with-temp-directory (temp)
+    (let* ((real (namestring temp))
+           (target (string-right-trim "/" real))
+           (alias (concatenate 'string target "-alias"))
+           (g (pv-open #'make-graph real)))
+      (unwind-protect
+           (let* ((*graph* g)
+                  (purged (pcd-ship-marked g 3))
+                  (kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))))
+             (graph-db::apply-peer-purge g purged)
+             (close-graph g :snapshot-p nil)
+             (cffi:foreign-funcall "symlink" :string target :string alias
+                                             :int)
+             (setf g (pv-open #'open-graph (concatenate 'string alias "/")))
+             (graph-db::compact-device g)
+             (is (equal target (graph-db::%posix-readlink alias)))
+             (is-false (first (pcd-traces real (pcd-octets *pcd-marker*))))
+             (dolist (base (list target alias))
+               (dolist (suffix '(".replacement" ".replaced"))
+                 (is-false (probe-file (concatenate 'string base suffix)))))
+             (setf g (pv-open #'open-graph (concatenate 'string alias "/")))
+             (let ((*graph* g))
+               (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))
+        (ignore-errors (close-graph g :snapshot-p nil))
+        (cffi:foreign-funcall "unlink" :string alias :int)))))
+
+(test a-location-without-a-last-name-is-left-to-the-open
+  "No replacement uses the directory beside \"../\"; the recovery must not
+fail an open of one (it signalled TYPE-ERROR)."
+  (is (null (graph-db::%finish-store-replacement "../")))
+  (is (null (graph-db::%finish-store-replacement
+             "no-such-directory-570/../"))))
