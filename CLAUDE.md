@@ -29,7 +29,7 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, 238 `.lisp` files across `tests/`
+**There IS an automated test framework** — FiveAM, 239 `.lisp` files across `tests/`
 and its subdirectories, in thirteen test systems (`graph-db/test`,
 `/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
 `/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
@@ -43,6 +43,11 @@ and its subdirectories, in thirteen test systems (`graph-db/test`,
 (asdf:test-system :graph-db/acid-test)
 (asdf:test-system :graph-db/stress-test)
 ```
+
+The GUI's page has a driver of its own, outside FiveAM and outside CI:
+`tests/gui/run-page-drive.sh` clicks through the real page in a
+headless browser (`tests/README.md`). Run it before handing over a
+change under `gui/static/`.
 
 **The runners pass `--dynamic-space-size 16384` (CI: 12288); the main suite no longer
 needs it.** It passes at 1024 and at 4096, with 0.12 GiB in use after a collection at most

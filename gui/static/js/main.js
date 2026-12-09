@@ -1,8 +1,9 @@
-// Frame wiring (GH #270, #271, #278, #279).  All app state -- the
-// selected graph name and the active main-region tab -- lives here; the
-// panes render from server responses and report events back.  Nothing
-// is attached to window (the vendored cytoscape and CodeMirror UMD
-// globals are read only inside explorer.js and prolog.js).
+// Frame wiring (GH #270, #271, #278, #279, #580).  All app state --
+// the selected graph name, the open node and the active main-region
+// tab -- lives here; the panes render from server responses and
+// report events back.  Nothing is attached to window (the vendored
+// cytoscape and CodeMirror UMD globals are read only inside
+// explorer.js and prolog.js).
 
 import { api } from "./api.js";
 import { createRosterPane } from "./roster.js";
@@ -12,8 +13,15 @@ import { createInspector } from "./inspector.js";
 import { createWorkbench } from "./workbench.js";
 import { createResults } from "./wb-results.js";
 import { createWorkbenchSplitter } from "./wb-splitter.js";
+import { createPrefs } from "./prefs.js";
+import { createFrame } from "./frame.js";
+import { createAddress } from "./address.js";
 
-const state = { selected: null, tab: "explorer", surface: "builder" };
+// OPEN is the id the node's panel is on, or null.
+const state = { selected: null, open: null, tab: "explorer",
+                surface: "builder" };
+
+const byId = (id) => document.getElementById(id);
 
 const tabs = {
   explorer: { btn: document.getElementById("tab-explorer"),
@@ -32,36 +40,84 @@ function showTab(name) {
   }
   // Cytoscape measured a zero-size container while the tab was
   // hidden; re-measure now that it has one again (GH #278).
-  if (name === "explorer") explorer.resize();
+  if (name === "explorer") frame.measure();
 }
 
 const explorer = createExplorer({
   hostEl: document.getElementById("cy"),
   placeholderEl: document.getElementById("canvas-placeholder"),
   countsEl: document.getElementById("canvas-counts"),
+  legendEl: document.getElementById("canvas-legend"),
   noticeEl: document.getElementById("canvas-notice"),
   clearBtn: document.getElementById("canvas-clear"),
-  pickPanel: document.getElementById("pick-list"),
+  fitBtn: document.getElementById("canvas-fit"),
   pickTitle: document.getElementById("pick-list-title"),
   pickNotice: document.getElementById("pick-list-notice"),
   pickItems: document.getElementById("pick-list-items"),
-  pickClose: document.getElementById("pick-list-close"),
   tooltipEl: document.getElementById("edge-tooltip"),
+  clearRect: () => frame.clearRect(),
+  // A click on the canvas selects and shows the node in its panel,
+  // which stays folded if it was (design 3.2).
   onElementSelect: (id) => inspector.show(state.selected, id),
   onElementRemoved: () => inspector.hide(),
   onCleared: () => inspector.hide(),
+  // A row of the list (P3): its node is on the canvas; Find folds,
+  // or in a narrow page gives the canvas its turn.
+  onPicked: () => {
+    if (frame.size() === "narrow") frame.showCanvas();
+    else frame.fold("find");
+  },
 });
 
 const inspector = createInspector({
-  dockEl: document.getElementById("inspector-dock"),
+  bodyEl: document.getElementById("node-body"),
+  titleEl: document.getElementById("node-title"),
+  kindEl: document.getElementById("node-kind"),
   onExpand: (id) => explorer.expandNode(id),
   onRemove: (id) => explorer.removeElement(id),
+  onOpened: ({ id, label }) => {
+    state.open = id;
+    frame.setNode(label);
+    syncAddress();
+  },
+  onClosed: () => {
+    state.open = null;
+    frame.setNode(null);
+    syncAddress();
+  },
+});
+
+byId("node-dismiss").addEventListener("click", () => inspector.hide());
+
+const frame = createFrame({
+  appEl: byId("app"),
+  mainEl: document.querySelector(".main-region"),
+  canvasEl: byId("cy"),
+  els: {
+    graphButton: byId("graph-button"),
+    graphName: byId("graph-name"),
+    scrim: byId("scrim"),
+    segFind: byId("seg-find"),
+    segCanvas: byId("seg-canvas"),
+    segNode: byId("seg-node"),
+    findPanel: byId("find-panel"),
+    findTab: byId("find-tab"),
+    findFold: byId("find-fold"),
+    nodePanel: byId("node-panel"),
+    nodeTab: byId("node-tab"),
+    nodeFold: byId("node-fold"),
+    nodeGrip: byId("node-grip"),
+  },
+  prefs: createPrefs(),
+  onLayout: () => explorer.resize(),
 });
 
 const stats = createStatsPane({
   bodyEl: document.getElementById("stats-body"),
   onTypeSelect: (type) => {
     showTab("explorer");
+    frame.closeDrawer();
+    frame.want("find");
     explorer.showTypeSample(type);
   },
 });
@@ -178,6 +234,17 @@ async function enableProlog(capabilities) {
   });
 }
 
+// The page's address (design 3.6): #graph=NAME&node=ID, kept current
+// as the picked graph and the open node change.
+function syncAddress() {
+  address.write({ graph: state.selected, node: state.open });
+}
+
+function graphIsOpen(name) {
+  const g = name && roster.getGraph(name);
+  return Boolean(g && g.open);
+}
+
 function selectGraph(name) {
   // Switching graphs empties the canvas + inspector: nodes from
   // another graph must never linger (GH #271).
@@ -189,7 +256,57 @@ function selectGraph(name) {
   // The workbench is schema-bound, so it reloads from scratch for the
   // new graph -- a stale pattern row cannot survive the switch.
   workbench.setGraph(name);
+  // With an open graph picked the drawer has done its work; with
+  // none the sidebar opens (design 3.1).
+  frame.setGraph(name, graphIsOpen(name));
+  if (graphIsOpen(name)) frame.closeDrawer();
+  syncAddress();
 }
+
+// Arriving by an address (design 3.6): a graph part picks that graph,
+// listed or not; a node part opens that node to be read.  A part
+// that is absent changes nothing.
+let arrival = 0;
+
+async function arrive(place) {
+  if (place.graph && place.graph !== state.selected) {
+    selectGraph(place.graph);
+  }
+  const id = place.node;
+  if (!id || !state.selected) {
+    syncAddress();
+    return;
+  }
+  showTab("explorer");
+  if (id === state.open) {
+    frame.want("node");
+    return;
+  }
+  // A later arrival, a click on the canvas or a dismissal makes
+  // this one stale.
+  const token = ++arrival;
+  const still = () => token === arrival && state.open === id;
+  inspector.pending(id);
+  frame.want("node");
+  try {
+    const body = await explorer.reveal(id, still);
+    if (body && still()) inspector.showBody(body);
+  } catch (err) {
+    if (still()) inspector.showError(id, err.message);
+  }
+}
+
+// The address the page was loaded with waits for the first roster
+// answer: only then is it known which graphs there are.
+let arriving = null;
+
+const address = createAddress({
+  onArrive: (place) => {
+    if (arriving) arriving = place;
+    else arrive(place);
+  },
+});
+arriving = address.read();
 
 const roster = createRosterPane({
   listEl: document.getElementById("roster-list"),
@@ -199,27 +316,36 @@ const roster = createRosterPane({
   errorDismiss: document.getElementById("error-strip-dismiss"),
   onSelect: selectGraph,
   onRosterChange: (graphs) => {
-    // A single open graph needs no pick (GH #554).
-    if (!state.selected && graphs.length === 1 && graphs[0].open) {
+    const place = arriving;
+    arriving = null;
+    // A single open graph needs no pick (GH #554), unless the
+    // address names one (design 3.6).
+    const lone =
+      !state.selected && graphs.length === 1 && graphs[0].open;
+    if (lone && !(place && place.graph)) {
       selectGraph(graphs[0].name);
-      return;
+    } else {
+      // Selection survives a refresh while its graph is still listed;
+      // the stats pane re-renders either way (open state may have
+      // changed under it).
+      const current = graphs.find((g) => g.name === state.selected);
+      if (state.selected && !current) {
+        state.selected = null;
+      }
+      if (!current || !current.open) {
+        // Closed (or vanished) selected graph: its canvas contents
+        // and its schema-bound builder are stale by definition
+        // (#271, #278).
+        explorer.clear();
+        inspector.hide();
+        workbench.clear();
+      }
+      roster.setSelected(state.selected);
+      stats.showGraph(state.selected);
+      frame.setGraph(state.selected, graphIsOpen(state.selected));
+      syncAddress();
     }
-    // Selection survives a refresh while its graph is still listed;
-    // the stats pane re-renders either way (open state may have
-    // changed under it).
-    const current = graphs.find((g) => g.name === state.selected);
-    if (state.selected && !current) {
-      state.selected = null;
-    }
-    if (!current || !current.open) {
-      // Closed (or vanished) selected graph: its canvas contents and
-      // its schema-bound builder are stale by definition (#271, #278).
-      explorer.clear();
-      inspector.hide();
-      workbench.clear();
-    }
-    roster.setSelected(state.selected);
-    stats.showGraph(state.selected);
+    if (place) arrive(place);
   },
 });
 

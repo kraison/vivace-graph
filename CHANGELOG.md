@@ -49,6 +49,25 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **The GUI's page has a new frame** (#580, the explorer's rework,
+  #553). A bar holds a button with the picked graph's name and the
+  two tabs; the roster and stats are behind that button, folded once
+  an open graph is picked. The list of a type's nodes and the open
+  node are panels over the canvas that fold to tabs, so the canvas
+  keeps the whole main region; a click on the canvas now leaves a
+  folded node panel folded. The status line is under the canvas and
+  gains a dot and name for each type drawn, and Fit. The page works
+  at 900 by 520 px and at 400 px wide: under 1,000 px one panel shows
+  at a time and the sidebar is a drawer, under 620 px Find, the
+  canvas and the node take turns. Sizes are measured on the page's
+  own box, so a frame behaves as its size says. The page has an
+  address, `#graph=NAME&node=ID`, read on load and when it changes
+  and kept current without adding to the browser's history. The
+  browser keeps what was folded and the node panel's width.
+  `tests/gui/run-page-drive.sh` drives the page in a headless
+  browser, with a check for every function of
+  `docs/gui-explorer-functions.md`.
+
 - **Symbol values in the GUI's node route** (#553) use their stored
   spelling. A keyword previously returned in camel case as `"netHost"`
   now reads `":net-host"`.

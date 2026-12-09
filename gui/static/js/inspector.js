@@ -1,6 +1,9 @@
-// Inspector dock (GH #271): fetches /node/:id on demand and renders
-// a vertex (type, id, slots, in/out counts, Expand/Remove) or an edge
-// (type, id, from/to, slots).  Read-only; Remove is view-local.
+// The open node (GH #271; in its panel since GH #580): fetches
+// /node/:id on demand and renders a vertex (id, slots, in/out counts,
+// Expand/Remove) or an edge (id, from/to, slots) into the panel's
+// body.  The panel's title is the node's name, with its type beside
+// it; the frame shows and folds the panel.  Read-only; Remove is
+// view-local.
 
 import { api } from "./api.js";
 
@@ -42,37 +45,42 @@ function idLine(label, id) {
   return p;
 }
 
-export function createInspector({ dockEl, onExpand, onRemove }) {
+// Until a node's answer gives its name, it is known by its id's
+// first eight digits.
+const shortId = (id) => `${String(id).slice(0, 8)}…`;
+
+// ONOPENED({id, label}) is called when a node is asked for, with the
+// short id for a label, and again when its answer gives a name;
+// ONCLOSED() when the panel has nothing to show.
+export function createInspector({ bodyEl, titleEl, kindEl, onExpand,
+                                  onRemove, onOpened, onClosed }) {
   // Same stale-token pattern as stats.js: a slow response for an
   // element the user has since clicked away from must not win.
   let requestToken = 0;
 
-  function hide() {
-    requestToken += 1;
-    dockEl.hidden = true;
-    dockEl.textContent = "";
+  function head(id, label, kind) {
+    titleEl.textContent = label;
+    kindEl.textContent = kind || "";
+    if (onOpened) onOpened({ id, label });
   }
 
-  function header(title) {
-    const head = el("div", "inspector-header");
-    head.appendChild(el("h2", null, title));
-    const dismiss = el("button", null, "×");
-    dismiss.type = "button";
-    dismiss.setAttribute("aria-label", "Dismiss inspector");
-    dismiss.addEventListener("click", hide);
-    head.appendChild(dismiss);
-    return head;
+  function hide() {
+    requestToken += 1;
+    bodyEl.textContent = "";
+    titleEl.textContent = "";
+    kindEl.textContent = "";
+    if (onClosed) onClosed();
   }
 
   function renderVertex(node) {
-    dockEl.textContent = "";
-    dockEl.appendChild(header(node.type));
-    dockEl.appendChild(idLine("id", node.id));
-    dockEl.appendChild(el("p", "inspector-degrees",
+    head(node.id, node.name || shortId(node.id), node.type);
+    bodyEl.textContent = "";
+    bodyEl.appendChild(idLine("id", node.id));
+    bodyEl.appendChild(el("p", "inspector-degrees",
                           `in ${node.inEdgeCount} · ` +
                           `out ${node.outEdgeCount}`));
-    dockEl.appendChild(el("h3", null, "Slots"));
-    dockEl.appendChild(slotsTable(node.slots));
+    bodyEl.appendChild(el("h3", null, "Slots"));
+    bodyEl.appendChild(slotsTable(node.slots));
     const actions = el("div", "inspector-actions");
     const expand = el("button", null, "Expand");
     expand.type = "button";
@@ -85,40 +93,54 @@ export function createInspector({ dockEl, onExpand, onRemove }) {
       hide();
     });
     actions.append(expand, remove);
-    dockEl.appendChild(actions);
+    bodyEl.appendChild(actions);
   }
 
   function renderEdge(edge) {
-    dockEl.textContent = "";
-    dockEl.appendChild(header(edge.type));
-    dockEl.appendChild(idLine("id", edge.id));
-    dockEl.appendChild(idLine("from", edge.from));
-    dockEl.appendChild(idLine("to", edge.to));
-    dockEl.appendChild(el("h3", null, "Slots"));
-    dockEl.appendChild(slotsTable(edge.slots));
+    head(edge.id, edge.type, "edge");
+    bodyEl.textContent = "";
+    bodyEl.appendChild(idLine("id", edge.id));
+    bodyEl.appendChild(idLine("from", edge.from));
+    bodyEl.appendChild(idLine("to", edge.to));
+    bodyEl.appendChild(el("h3", null, "Slots"));
+    bodyEl.appendChild(slotsTable(edge.slots));
   }
 
-  function renderError(message) {
-    dockEl.textContent = "";
-    dockEl.appendChild(header("Inspector"));
-    dockEl.appendChild(el("p", "inspector-error", message));
+  // The panel is on ID from now, its answer still to come.
+  function pending(id) {
+    requestToken += 1;
+    head(id, shortId(id), "");
+    bodyEl.textContent = "";
+    return requestToken;
+  }
+
+  // An answer of the node route, already in hand.
+  function showBody(body) {
+    requestToken += 1;
+    // An edge body carries from/to; a vertex carries edge counts.
+    if (body.from !== undefined) renderEdge(body);
+    else renderVertex(body);
+  }
+
+  function showError(id, message) {
+    requestToken += 1;
+    head(id, shortId(id), "");
+    bodyEl.textContent = "";
+    bodyEl.appendChild(el("p", "inspector-error", message));
   }
 
   async function show(graphName, id) {
     if (!graphName) return;
-    const token = ++requestToken;
-    dockEl.hidden = false;
+    const token = pending(id);
     try {
       const body = await api.node(graphName, id);
       if (token !== requestToken) return; // stale response, drop it
-      // An edge body carries from/to; a vertex carries edge counts.
-      if (body.from !== undefined) renderEdge(body);
-      else renderVertex(body);
+      showBody(body);
     } catch (err) {
       if (token !== requestToken) return;
-      renderError(err.message);
+      showError(id, err.message);
     }
   }
 
-  return { show, hide };
+  return { show, pending, showBody, showError, hide };
 }

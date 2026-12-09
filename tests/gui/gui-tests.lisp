@@ -55,7 +55,11 @@ type -- pins the file layout index.html depends on (GH #270)."
       (asset "/js/api.js" "application/javascript")
       (asset "/js/roster.js" "application/javascript")
       (asset "/js/stats.js" "application/javascript")
-      (asset "/js/main.js" "application/javascript"))))
+      (asset "/js/main.js" "application/javascript")
+      ;; The frame's own modules (GH #580).
+      (asset "/js/prefs.js" "application/javascript")
+      (asset "/js/frame.js" "application/javascript")
+      (asset "/js/address.js" "application/javascript"))))
 
 (test static-explorer-assets-serve
   "The explorer's assets serve 200 with the right content types, and
@@ -2467,6 +2471,45 @@ is picked without a click."
     (is (search "matchMedia(\"(prefers-color-scheme: light)\")"
                 explorer))
     (is (search "graphs.length === 1 && graphs[0].open" main))))
+
+(defun %frontend-scripts ()
+  "Each of the page's own scripts as (name . text), vendor files not
+among them."
+  (let ((root (asdf:system-relative-pathname :graph-db/gui
+                                             "gui/static/")))
+    (mapcar (lambda (p)
+              (let ((name (format nil "~A.js" (pathname-name p))))
+                (cons name
+                      (%static-file (format nil "js/~A" name)))))
+            (directory (merge-pathnames "js/*.js" root)))))
+
+(test frontend-keeps-state-in-one-place
+  "GH #580, read out of the sources (design 3.6, 3.7): what the
+browser keeps is prefs.js's alone, but for the workbench's splitter;
+the address is a fragment only address.js writes, with replaceState,
+so the page adds nothing to the history; and the frame's elements
+are in the page."
+  (let ((index (%static-file "index.html")))
+    (dolist (id '("app" "graph-button" "sidebar" "scrim" "seg"
+                  "find-panel" "find-tab" "node-panel" "node-tab"
+                  "node-grip" "canvas-fit" "canvas-legend"))
+      (is (search (format nil "id=\"~A\"" id) index)
+          "index.html has no element ~A" id)))
+  (dolist (script (%frontend-scripts))
+    (destructuring-bind (name . text) script
+      (unless (member name '("prefs.js" "wb-splitter.js")
+                      :test #'string=)
+        (is (null (search "localStorage" text))
+            "~A names localStorage" name))
+      (unless (string= name "address.js")
+        (is (null (search "replaceState" text))
+            "~A calls replaceState" name))
+      (is (null (search "pushState" text))
+          "~A calls pushState" name)
+      (is (null (%matches
+                 "location\\.(?:hash|href|search)\\s*=(?!=)" text))
+          "~A assigns to the page's address" name)))
+  (is (search "replaceState" (%static-file "js/address.js"))))
 
 (test read-only-refuses-the-management-verbs
   "READ-ONLY: close and open answer 403 read-only from the ENDPOINT

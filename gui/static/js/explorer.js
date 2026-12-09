@@ -82,16 +82,24 @@ const LAYOUT_OPTS = {
   padding: 40,
 };
 
+const FIND_RESTING =
+  "Click a vertex type in the stats to list its nodes.";
+
+// CLEARRECT gives the part of the canvas no panel covers, in the
+// canvas's own pixels (frame.js): centring and Fit use it (design
+// 3.2).  The list of a type's nodes renders inside Find's panel;
+// showing and folding that panel is the frame's (GH #580).
 export function createExplorer({ hostEl, placeholderEl, countsEl,
-                                 noticeEl, clearBtn, pickPanel,
+                                 legendEl, noticeEl, clearBtn, fitBtn,
                                  pickTitle, pickNotice, pickItems,
-                                 pickClose, tooltipEl,
+                                 tooltipEl, clearRect,
                                  onElementSelect, onElementRemoved,
-                                 onCleared }) {
+                                 onCleared, onPicked }) {
   let graphName = null;
   // Bumped on clear/switch: a late response from the old graph (or a
   // cleared canvas) must never merge into the new one.
   let generation = 0;
+  let sampleToken = 0;
   let lastExpand = { id: null, at: 0 };
 
   const cy = window.cytoscape({
@@ -108,22 +116,65 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     countsEl.textContent = `${n} node${n === 1 ? "" : "s"} · ` +
       `${e} edge${e === 1 ? "" : "s"}`;
     placeholderEl.hidden = n > 0;
+    // A dot and a name for each type drawn (design 3.1).
+    const types = [...new Set(cy.nodes().map((x) => x.data("type")))];
+    legendEl.textContent = "";
+    for (const type of types.sort()) {
+      const item = document.createElement("span");
+      item.className = "legend-item";
+      const dot = document.createElement("span");
+      dot.className = "legend-dot";
+      dot.style.background = nodeColor(type);
+      item.append(dot, type);
+      legendEl.appendChild(item);
+    }
   }
 
   function notice(text) {
     noticeEl.textContent = text || "";
   }
 
-  function closePickList() {
-    pickPanel.hidden = true;
+  function resetPickList() {
+    sampleToken += 1;
+    pickTitle.textContent = "Find";
+    pickNotice.textContent = FIND_RESTING;
     pickItems.textContent = "";
-    pickNotice.textContent = "";
+  }
+
+  // The middle of the clear part, as a place in the graph's space.
+  function clearCentre() {
+    const r = clearRect();
+    const z = cy.zoom();
+    const pan = cy.pan();
+    return { x: (r.x + r.w / 2 - pan.x) / z,
+             y: (r.y + r.h / 2 - pan.y) / z };
+  }
+
+  function centre(ele) {
+    if (!ele || ele.length === 0) return;
+    const r = clearRect();
+    const z = cy.zoom();
+    const p = ele.isNode() ? ele.position() : ele.midpoint();
+    cy.pan({ x: r.x + r.w / 2 - p.x * z,
+             y: r.y + r.h / 2 - p.y * z });
+  }
+
+  // Everything into the clear part, never magnified past life size.
+  function fit() {
+    if (cy.nodes().length === 0) return;
+    const r = clearRect();
+    const bb = cy.elements().boundingBox();
+    const zoom = Math.max(0.15, Math.min(
+      1, (r.w - 70) / Math.max(bb.w, 1), (r.h - 70) / Math.max(bb.h, 1)));
+    cy.viewport({ zoom, pan: {
+      x: r.x + r.w / 2 - (bb.x1 + bb.w / 2) * zoom,
+      y: r.y + r.h / 2 - (bb.y1 + bb.h / 2) * zoom } });
   }
 
   function clear() {
     generation += 1;
     cy.elements().remove();
-    closePickList();
+    resetPickList();
     notice("");
     tooltipEl.hidden = true;
     refreshStatus();
@@ -140,13 +191,13 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
 
   // Merge NODES/EDGES ({id, type, ...} wire briefs) additively --
   // never resets the canvas.  New nodes start on a deterministic ring
-  // around ANCHORID's position (or the viewport center), then one
-  // cose pass settles the whole picture.
+  // around ANCHORID's position (or the middle of the clear part),
+  // then one cose pass settles the whole picture.
   function merge(nodes, edges, anchorId) {
     const anchor = anchorId && cy.getElementById(anchorId);
     const center = (anchor && anchor.length > 0)
       ? anchor.position()
-      : { x: 0, y: 0 };
+      : clearCentre();
     const fresh = (nodes || []).filter(
       (n) => cy.getElementById(n.id).length === 0);
     fresh.forEach((n, i) => {
@@ -170,13 +221,13 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
       }
     }
     if (cy.nodes().length > 1) cy.layout(LAYOUT_OPTS).run();
-    if (cy.nodes().length === fresh.length) cy.fit(undefined, 60);
+    if (cy.nodes().length === fresh.length) fit();
     refreshStatus();
   }
 
   function seedNode(brief) {
     merge([brief], [], null);
-    cy.center(cy.getElementById(brief.id));
+    centre(cy.getElementById(brief.id));
   }
 
   async function expandNode(id) {
@@ -230,8 +281,32 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     ].filter(Boolean).join(" — "));
   }
 
-  // Cytoscape reads its container's size on mount; a tab switch shows
-  // it again after a spell at zero size, so re-measure (GH #278).
+  // An address's node (design 3.6): a vertex is put on the canvas,
+  // an edge with its two ends; either is selected and centred.
+  // Resolves to the node route's answer, or to null when the canvas
+  // was cleared meanwhile or STILL says the asking is stale; rejects
+  // with the route's error.
+  async function reveal(id, still) {
+    if (!graphName) return null;
+    const gen = generation;
+    const body = await api.node(graphName, id);
+    if (gen !== generation || (still && !still())) return null;
+    if (body.from !== undefined) {
+      merge([body.fromNode, body.toNode].filter(Boolean),
+            [{ id: body.id, type: body.type,
+               from: body.from, to: body.to }], null);
+    } else {
+      merge([{ id: body.id, type: body.type }], [], null);
+    }
+    const ele = cy.getElementById(body.id);
+    cy.elements().unselect();
+    ele.select();
+    centre(ele);
+    return body;
+  }
+
+  // Cytoscape reads its container's size on mount; a tab switch or
+  // a change of the frame gives it another, so re-measure (GH #278).
   function resize() {
     cy.resize();
   }
@@ -250,13 +325,14 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   async function showTypeSample(type) {
     if (!graphName) return;
     const gen = generation;
-    pickPanel.hidden = false;
+    const token = ++sampleToken;
+    const stale = () => gen !== generation || token !== sampleToken;
     pickTitle.textContent = `Pick a ${type} node`;
     pickItems.textContent = "";
     pickNotice.textContent = "loading…";
     try {
       const body = await api.nodes(graphName, type, SAMPLE_LIMIT);
-      if (gen !== generation || pickPanel.hidden) return;
+      if (stale()) return;
       pickItems.textContent = "";
       pickNotice.textContent = body.truncated
         ? `showing ${body.nodes.length} of more ` +
@@ -277,23 +353,25 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
         ty.textContent = n.type;
         li.append(id, ty);
         li.addEventListener("click", () => {
+          // Find folds first, so the node is centred in what is
+          // then clear.
+          if (onPicked) onPicked();
           seedNode(n);
-          closePickList();
         });
         pickItems.appendChild(li);
       }
     } catch (err) {
-      if (gen !== generation || pickPanel.hidden) return;
+      if (stale()) return;
       pickItems.textContent = "";
       pickNotice.textContent = err.message;
     }
   }
 
-  pickClose.addEventListener("click", closePickList);
   clearBtn.addEventListener("click", clear);
+  fitBtn.addEventListener("click", fit);
 
-  // Single click/tap = inspect; double = expand; right-click (cxttap)
-  // = view-local remove.
+  // Single click/tap = select and show; double = expand; right-click
+  // (cxttap) = view-local remove.
   cy.on("tap", "node, edge", (ev) => {
     if (onElementSelect) onElementSelect(ev.target.id());
   });
@@ -310,17 +388,20 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     const pan = cy.pan();
     const zoom = cy.zoom();
     tooltipEl.textContent = ev.target.data("type");
-    tooltipEl.style.left = `${pos.x * zoom + pan.x + 12}px`;
-    tooltipEl.style.top = `${pos.y * zoom + pan.y - 8}px`;
+    tooltipEl.style.left =
+      `${pos.x * zoom + pan.x + 12 + hostEl.offsetLeft}px`;
+    tooltipEl.style.top =
+      `${pos.y * zoom + pan.y - 8 + hostEl.offsetTop}px`;
     tooltipEl.hidden = false;
   });
   cy.on("mouseout", "edge", () => {
     tooltipEl.hidden = true;
   });
 
+  resetPickList();
   refreshStatus();
 
   return { setGraph, clear, showTypeSample, expandNode,
-           removeElement, addNodes, resize,
+           removeElement, addNodes, reveal, fit, resize,
            hasElement: (id) => cy.getElementById(id).length > 0 };
 }
