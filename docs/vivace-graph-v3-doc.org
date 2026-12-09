@@ -3301,6 +3301,17 @@ including inherited indexes. Its ~namedBy~ array gives the default
 naming slots for that type and is empty when the rule chooses the
 first slot holding text on each node.
 
+What these cost, on a scratch store of 400,000 nodes of one type and
+twenty nodes of 20,000 edges each (~tests/perf/run-gui-routes-bench.sh~;
+SBCL, a 30-core Linux x86-64 server, the store reopened before
+measuring, 2026-12-09, GH #579): a list page of 50, 10 ms; an index
+search of 50 hits, 10 to 13 ms; one step of a read, 10,000 ids not
+read before, 0.6 s, and 0.8 s from a place three quarters into the
+type; ~node~ for a vertex with 20,000 edges, 78 ms; a ~neighbors~ page
+of 20 from it, 7 ms; ~briefs~ for 100 ids, 11 to 13 ms; the stats, 0.5 s.
+The read's step is set from these so that a step answers in under a
+second.
+
 **** Naming on the wire
 
 Two vocabularies share one JSON body, and the split is deliberate

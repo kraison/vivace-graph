@@ -397,12 +397,13 @@ How it is served:
   with none named; of any element, for a list) starts with, contains
   or equals the value, ignoring case.
 
-**The step's size** is a number of nodes fixed by measurement so
-that a step answers in about a second on the bench's store (section
-7). Reading a node costs about 100 microseconds
-(`2026-12-04-count-recount-design.md`, section 1), which suggests
-10,000; the mockup says 20,000. The page shows whatever the server
-says it read.
+**The step's size** is a number of ids fixed by measurement so that
+a step answers in under a second on the bench's store (section 7).
+It is 10,000: a step over nodes not read since the store was opened
+took 0.60 to 0.64 s there, and 0.80 s from a place three quarters
+into a type of 400,000, the walk to the place being the difference.
+The mockup says 20,000. The page shows whatever the server says it
+read.
 
 **`next`** must let a search go on without reading again what it has
 read. The type index is a linked list of ids with new nodes put at
@@ -556,7 +557,31 @@ after, on the same machine in the same session.
 | `briefs` for 100 ids | no |
 
 The numbers go in the unit's issue and in the manual's GUI section.
-The read's step size is set from the third row.
+The read's step size is set from the read's rows.
+
+**Measured, 2026-12-09** (unit 1, #579): SBCL on a 30-core Linux
+x86-64 server with other work running (load 5 to 7), the store closed
+and opened again before measuring, before and after run by turns
+twice, the median of five requests in milliseconds, both runs given.
+
+| Measure | Before | After |
+|---|---|---|
+| `nodes`, 50 of the large type | 6.9, 6.3 | 9.9, 11.5 |
+| the stats | 519, 508 | 524, 493 |
+| `node`, a hub with 20,000 edges | 74.2, 74.6 | 78.5, 78.2 |
+| `neighborhood` of that hub, limit 100 | 118.1, 103.4 | 105.3, 99.2 |
+| `neighbors`, a page of 20 from that hub | | 6.9, 7.1 |
+| `briefs` for 100 ids | | 10.5, 12.6 |
+| `nodes`, an index, `starts` with 50 hits | | 12.7, 10.2 |
+| `nodes`, an index, `is` on a ten-valued slot, 50 hits and the next 50 | | 21.2, 24.9 |
+| `nodes`, one step of a read, 10,000 ids not read before | | 640, 597 |
+| the same from three quarters into the type | | 804, 809 |
+
+A page of 50 costs 3 to 5 ms more than it did: each row now reads
+its node's values for a name and two more slots. The first run after
+the routes changed found three costs that are gone (commit 46bec2f):
+a count of the type's ids on every answer, a second walk to a place,
+and a read snapshot on the node route.
 
 ## 8. How it is checked
 
