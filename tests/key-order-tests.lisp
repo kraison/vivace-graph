@@ -390,3 +390,53 @@ objects, are one entry of the count it will commit."
                    (make-uq-user :uname (korder-stamp *korder-moment*)
                                  :email "b@x.com")))))
         (ignore-errors (close-graph g :snapshot-p nil))))))
+
+(test key-hash-forms-are-equal-just-when-keys-are
+  "Two keys have EQUAL forms exactly when they are KEY-EQUAL, and the form
+of a form is itself, for an image's keys read back (GH #577)."
+  (let* ((uuid (uuid:make-v4-uuid))
+         (keys (list 1 1.0 1.0d0 1/2 0.5 0.5d0 0 -0.0 0.0d0 1/3 0.1 0.1d0
+                     (expt 2 60) (1+ (expt 2 60))
+                     (korder-stamp *korder-moment*)
+                     (korder-stamp *korder-moment*)
+                     (korder-stamp "2026-12-10T10:00:00Z")
+                     uuid (korder-copy uuid) (uuid:make-v4-uuid)
+                     (list 1 :a) (list 1.0 :a) (list 2 :a)
+                     (list :key-hash-timestamp 9779 36000 0)
+                     (list :key-hash-uuid (princ-to-string uuid))
+                     "a" "A" :a 'a
+                     #+sbcl sb-ext:single-float-positive-infinity
+                     #+sbcl sb-ext:double-float-positive-infinity))
+         (faults '()))
+    (dolist (x keys)
+      (let ((form (graph-db::key-hash-form x)))
+        (unless (equal form (graph-db::key-hash-form form))
+          (push (list :form-of-form x) faults)))
+      (dolist (y keys)
+        (unless (eq (and (graph-db::key-equal x y) t)
+                    (equal (graph-db::key-hash-form x)
+                           (graph-db::key-hash-form y)))
+          (push (list x y) faults))))
+    (is (null faults) "~D faults, first ~S" (length faults)
+        (first (last faults)))))
+
+(test a-lazy-memory-image-keeps-a-float-unique-value
+  "A lazy image writes its unique tables with its own codec, which has no
+ratio; a float's form is a double-float."
+  (with-temp-directory (temp)
+    (let* ((dir (namestring temp))
+           (g (graph-db::make-memory-graph *uq-graph-name* dir :lazy t)))
+      (unwind-protect
+           (progn
+             (let ((*graph* g))
+               (with-transaction ()
+                 (make-uq-user :uname 0.5 :email "a@x.com"))
+               (finishes (graph-db::checkpoint-memory-graph g)))
+             (close-graph g :snapshot-p nil)
+             (setf g (graph-db::open-memory-graph *uq-graph-name* dir
+                                                  :lazy t))
+             (let ((*graph* g))
+               (signals unique-constraint-violation
+                 (with-transaction ()
+                   (make-uq-user :uname 0.5d0 :email "b@x.com")))))
+        (ignore-errors (close-graph g :snapshot-p nil))))))
