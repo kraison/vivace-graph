@@ -3,10 +3,9 @@
 **Issue:** kraison/vivace-graph#553. **Builds on:** the GUI's first
 design (`2026-08-27-vg-gui-v1-design.md`, #106), the explorer (#271),
 the mounted app (#384), the three small defects (#554).
-**Date:** 2026-12-09. **Status:** draft. Kevin chose the arrangement
-(section 2) from the mockup and how a node is named (section 4) on
-2026-12-09; section 10 lists the calls that are the writer's, for
-him to check. A reviewer read the draft as its builder would; what
+**Date:** 2026-12-09. **Status:** approved by Kevin 2026-12-09,
+section 10's calls as written. He chose the arrangement (section 2)
+from the mockup and how a node is named (section 4) the same day. A reviewer read the draft as its builder would; what
 that changed is in sections 4, 5 and 10.
 
 **Read with it:** `docs/gui-explorer-research.md` (what nine other
