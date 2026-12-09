@@ -339,8 +339,8 @@ The answer: `type`, `nodes`, `truncated` (as now), and:
   are not naming slots, as `{slot: value}`), and, where a value was
   asked, `match`: `{slot, value}`, the slot that matched;
 - `how`: `"list"`, `"id"`, `"index"` or `"read"`;
-- `read`: how many of the type's nodes this search has read so far
-  (a read only);
+- `read`: how many of the type's ids this search has looked up so
+  far, live nodes or not, which is what `of` counts too;
 - `indexedBy`: the slot whose index answered (an index only);
 - `of`: the type's stored count, as the stats give it (#546), so it
   counts deleted nodes until the store is compacted;
@@ -349,7 +349,10 @@ The answer: `type`, `nodes`, `truncated` (as now), and:
 How it is served:
 
 - **No value:** the type's nodes in the type index's order, deleted
-  ones skipped.
+  ones skipped. It is bounded as a read is: a request looks up at
+  most a step's ids, so on a type with many deleted nodes a page may
+  hold fewer rows than `limit`, even none, and still have a `next`
+  (found in review, 2026-12-09).
 - **An id:** `lookup-vertex`; the node's own type whatever `type`
   says.
 - **An index,** when one can serve the slot for this type (5.6
@@ -379,7 +382,10 @@ How it is served:
   always shows a total; it had the whole answer in hand.)*
 - **A read:** everything else. The type's nodes are read in the type
   index's order, a step at a time. A step ends when it has found
-  `limit` nodes or has read the step's size, whichever is first. A
+  `limit` nodes or has looked up the step's size of ids, whichever
+  is first; an id whose node is deleted counts, or a type full of
+  deleted nodes would be read without bound. With no slot named, a
+  node is matched over its own type's slots, a subtype's included. A
   node matches when the printed value of the slot (or of any slot,
   with none named; of any element, for a list) starts with, contains
   or equals the value, ignoring case.
