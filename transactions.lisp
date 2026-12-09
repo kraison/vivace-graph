@@ -3841,10 +3841,8 @@ may have no head yet."
                         :stale-epoch (commit-epoch old)
                         :current-revision (revision head)
                         :current-epoch (commit-epoch head))))
-              ((not (find-if (lambda (w)
-                               (and (typep w 'tx-create)
-                                    (equalp (id (node w)) (id old))))
-                             (writes tx)))
+              ((not (nth-value 1 (gethash (id old)
+                                          (table (create-set tx)))))
                (error 'stale-revision-error
                       :instance (string-id old)
                       :stale-revision (revision old)

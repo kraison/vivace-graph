@@ -156,7 +156,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `index.lisp:707-727`; `count-index.lisp:614-638`;
 `unique-constraint.lisp:979-1009`; `spatial-registry.lisp:117-125`;
 `transactions.lisp:1202-1226, 1688-1695, 2596-2635, 2678-2745,
-3300-3342, 3808-3814, 4018-4064`; `txn-log.lisp:7-86, 170-189`;
+3300-3342, 3808-3814, 4016-4062`; `txn-log.lisp:7-86, 170-189`;
 `backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 353-393,
 1048-1069, 1191-1205, 1330`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:155-158,
@@ -240,8 +240,8 @@ is recursive (`utilities.lisp:513-523`,
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
 `transactions.lisp:908-949, 1029-1047, 1246, 2063-2099, 2768-2773,
-3235-3238, 3351, 3416-3418, 3534, 3582-3585, 3614, 3870-3934,
-4014-4016, 4073-4078, 4117-4131`; `graph-class.lisp:108, 220, 306-325,
+3235-3238, 3351, 3416-3418, 3534, 3582-3585, 3614, 3868-3932,
+4012-4014, 4071-4076, 4115-4129`; `graph-class.lisp:108, 220, 306-325,
 456-463, 531-538`; `graph.lisp:707, 1188-1189, 1250-1251`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-132, 232, 266, 554-557, 624-643, 699-741`;
@@ -284,8 +284,8 @@ conflict and field-stamp steps a peer adds to the journal write.
 *Drawn from:* `transactions.lisp:19-48, 148-152, 266-285, 335-412,
 440-477, 487-523, 610-620, 689-788, 890-949, 986-1047, 1096-1147,
 2061-2099, 2543-2550, 2626-2635, 2891-2991, 3034-3040, 3171-3206, 3235-3238,
-3390-3438, 3468-3503, 3518-3536, 3597-3643, 3662-3804, 3808-3962,
-4014-4064`; `globals.lisp:78-88, 541-549`; `graph-class.lisp:498-508`;
+3390-3438, 3468-3503, 3518-3536, 3597-3643, 3662-3804, 3808-3960,
+4012-4062`; `globals.lisp:78-88, 541-549`; `graph-class.lisp:498-508`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
 424-426, 612-615`; `prologc.lisp:1789-1799`;
 `transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.
