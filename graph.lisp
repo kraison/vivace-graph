@@ -1559,6 +1559,10 @@ a snapshot failure does NOT abort the close (GH #120)."
   (ignore-errors (persist-peer-conflicts graph))
   ;; GH #151: refused pushes.
   (ignore-errors (persist-peer-rejections graph))
+  ;; A disk device's pull is safe now, sidecars and all; a memory device's
+  ;; is with its checkpoint (GH #573).
+  (unless (memory-graph-p graph)
+    (clear-peer-pull-pending graph))
   (when (and (slot-boundp graph 'applied-op-ids)
              (lhash-p (applied-op-ids graph)))
     (close-lhash (applied-op-ids graph))

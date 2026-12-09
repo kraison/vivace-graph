@@ -97,7 +97,7 @@ application's own listener, and the shared libraries loaded in-process
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
 `gui/server.lisp:10, 272-337`; `gui/static/js/api.js:22`;
 `transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-565`;
-`peer-streaming.lisp:18-44, 1076-1093, 1918-2010, 2019-2057`;
+`peer-streaming.lisp:18-44, 1076-1093, 1963-2090, 2099-2140`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
 311-325`; the manual, Chapters 8 (REST) and 9 (replication).
@@ -142,6 +142,7 @@ migration signal.
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` |
 | `policy.dat` | the recovery policy | only with `:recovery-policy` |
 | peer sidecars, `applied-ops/`, `disclosed/` | Lamport counters, stamps, conflicts, rejections; on a hub, what each device was sent (#569) | the peer roles |
+| `pull-pending.dat`, `resync-needed.dat` | on a device, a pull not yet safe, and in memory a pull lost; an open that finds the first repairs the device (#573) | a device's pull and open |
 
 Outside the directory, `*system-directory*` holds `type-registry.log`,
 `store-registry.log` and its `.lock`, `edge-occupancy.dat` and
@@ -155,12 +156,12 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;
 `index.lisp:708-728`; `count-index.lisp:614-638`;
 `unique-constraint.lisp:979-1009`; `spatial-registry.lisp:117-125`;
-`transactions.lisp:1202-1226, 1688-1695, 2596-2635, 2678-2745,
-3300-3342, 3808-3814, 4016-4062`; `txn-log.lisp:7-86, 170-189`;
+`transactions.lisp:1202-1226, 1688-1695, 2596-2635, 2678-2787,
+3342-3384, 3850-3856, 4058-4104`; `txn-log.lisp:7-86, 170-189`;
 `backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 353-393,
-1048-1069, 1191-1205, 1330`; `shadow-store.lisp:85-120, 305-307,
+1048-1079, 1201-1215, 1340`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:155-158,
-224-227, 508-511`; `peer-streaming.lisp:2111-2113`;
+224-227, 508-511`; `peer-streaming.lisp:2194-2196`;
 `peer-disclosure.lisp:3-63`;
 `globals.lisp:99-117, 147-154, 312-334, 344-375, 389-422`;
 `type-occupancy.lisp:30-36`; `runtime-schema.lisp:21-27`.
@@ -238,14 +239,14 @@ is recursive (`utilities.lisp:588-598`,
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:220-236, 265-323, 358-382, 424-565`;
-`peer-streaming.lisp:980, 1021, 1076-1093, 1451, 1565, 1696-1807,
-1918-2009, 2019-2057`; `rules/thresholds.lisp:217-312`;
+`peer-streaming.lisp:980, 1021, 1076-1093, 1467, 1581, 1737-1848,
+1963-2089, 2099-2140`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
-`transactions.lisp:908-949, 1029-1047, 1246, 2063-2099, 2768-2773,
-3235-3238, 3351, 3416-3418, 3534, 3582-3585, 3614, 3868-3932,
-4012-4014, 4071-4076, 4115-4129`; `graph-class.lisp:108, 220, 306-325,
-456-463, 531-538`; `graph.lisp:707, 1188-1189, 1250-1251`;
+`transactions.lisp:908-949, 1029-1047, 1246, 2063-2099, 2810-2815,
+3277-3280, 3393, 3458-3460, 3576, 3624-3627, 3656, 3910-3974,
+4054-4056, 4113-4118, 4157-4171`; `graph-class.lisp:108, 220, 306-325,
+464-471, 539-546`; `graph.lisp:707, 1188-1189, 1250-1251`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-120, 220, 254, 542-545, 612-631, 687-729`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,
@@ -286,9 +287,9 @@ conflict and field-stamp steps a peer adds to the journal write.
 
 *Drawn from:* `transactions.lisp:19-48, 148-152, 266-285, 335-412,
 440-477, 487-523, 610-620, 689-788, 890-949, 986-1047, 1096-1147,
-2061-2099, 2543-2550, 2626-2635, 2891-2991, 3034-3040, 3171-3206, 3235-3238,
-3390-3438, 3468-3503, 3518-3536, 3597-3643, 3662-3804, 3808-3960,
-4012-4062`; `globals.lisp:78-88, 541-549`; `graph-class.lisp:498-508`;
+2061-2099, 2543-2550, 2626-2635, 2933-3033, 3076-3082, 3213-3248, 3277-3280,
+3432-3480, 3510-3545, 3560-3578, 3639-3685, 3704-3846, 3850-4002,
+4054-4104`; `globals.lisp:78-88, 541-549`; `graph-class.lisp:506-516`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
 424-426, 612-615`; `prologc.lisp:1789-1799`;
 `transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.

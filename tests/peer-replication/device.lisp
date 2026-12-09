@@ -146,6 +146,11 @@
                    "phase1: withheld Item-2 absent (fail-closed)")
             (check (= 2 (ecount))
               "phase1: 2 edges, Item-2's edge omitted (got ~D)" (ecount))
+            ;; In memory, an image with Item-1, which phase 2 purges: the
+            ;; lost pull below must purge it again (GH #573).
+            (when (and (uiop:getenv "REPL_DEVICE_MEMORY")
+                       (not (uiop:getenv "REPL_DEVICE_LAZY")))
+              (checkpoint-memory-graph g))
             (write-flag "phase1-verified")
 
             ;; --- PHASE 2: scope exit -> purge ---
@@ -195,7 +200,37 @@
                                                                 'p-inspection)))
                 "lazy: inspection survives native-image reopen + materializes"))
                   (close-graph g2 :snapshot-p nil)))
-              (close-graph g :snapshot-p nil))))
+              (close-graph g :snapshot-p nil))
+          ;; --- LOST PULL (GH #573): an in-memory device closed with no
+          ;; checkpoint after phase 2 reopens with its phase-1 image, Item-1
+          ;; in it, while its cursor is past both; its next sync is a full
+          ;; one that purges what the hub does not ship.
+          (when (and (uiop:getenv "REPL_DEVICE_MEMORY")
+                     (not (uiop:getenv "REPL_DEVICE_LAZY")))
+            (let ((g2 (open-memory-graph :peer-test-app dir
+                                         :peer-role :device
+                                         :origin-id *device-origin*
+                                         :peer-host "localhost"
+                                         :replication-port port
+                                         :replication-key "peer-secret")))
+              (flet ((n (type)
+                       (length (map-vertices #'identity g2 :collect-p t
+                                                           :vertex-type type))))
+                (let ((*graph* g2))
+                  (check (= 1 (n 'p-item))
+                         "lost pull: the image has Item-1 again (got ~D)"
+                         (n 'p-item))
+                  (peer-sync g2)
+                  (check (= 1 (n 'p-depot))
+                         "lost pull: the depot is there (got ~D)"
+                         (n 'p-depot))
+                  (check (= 1 (n 'p-inspection))
+                         "lost pull: and the inspection (got ~D)"
+                         (n 'p-inspection))
+                  (check (= 0 (n 'p-item))
+                         "lost pull: the resync purges Item-1 (got ~D)"
+                         (n 'p-item))))
+              (close-graph g2 :snapshot-p nil)))))
       (write-flag "device-done")
       (if (zerop *fails*)
           (progn (format t "~&DEVICE: PASS~%") (finish-output) (dexit 0))

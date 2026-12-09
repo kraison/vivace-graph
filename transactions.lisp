@@ -2733,6 +2733,48 @@ Bound too while a peer's recovery replays a .txn file, to the op in it.")
             (if (= 8 (read-sequence serialized stream)) (deserialize-uint64 serialized 0) 0))
           0))))
 
+;;; A pull under way (GH #573).  A device applies what it pulls in steps and
+;;; journals none of it, while the cursor and the applied op-ids are written at
+;;; once.  A kill between the steps leaves its views and indexes behind its heap
+;;; on disk; in memory, everything pulled since the last checkpoint is gone.
+;;; The marker goes down before a pulled write is applied, and comes up once
+;;; that is safe: on disk at a clean close, which writes the sidecars too, in
+;;; memory with the next checkpoint.  A pulled write that failed part way
+;;; keeps it down for good.  An open that finds it repairs the device
+;;; (REPAIR-CUT-PULL, peer-streaming.lisp).
+
+(defun peer-pull-pending-file (graph)
+  (make-pathname :name "pull-pending" :type "dat" :defaults (location graph)))
+
+(defun peer-resync-needed-file (graph)
+  "Present when an in-memory device lost what it had pulled: its next
+PEER-SYNC is a full resync."
+  (make-pathname :name "resync-needed" :type "dat" :defaults (location graph)))
+
+(defun %touch-file (path)
+  (with-open-file (stream path :direction :output :if-exists :supersede
+                               :if-does-not-exist :create)
+    (declare (ignore stream)))
+  path)
+
+(defun note-peer-pull-pending (graph)
+  "Put the pull-pending marker down for the device GRAPH, before a pulled write
+is applied.  The caller holds the manager lock."
+  (when (and (peer-graph-p graph)
+             (eq (peer-role graph) :device)
+             (not (pull-pending-p graph)))
+    (%touch-file (peer-pull-pending-file graph))
+    (setf (pull-pending-p graph) t)))
+
+(defun clear-peer-pull-pending (graph)
+  "Take the pull-pending marker up: what GRAPH pulled is safe.  Not while a
+pulled write that failed part way has left GRAPH to repair."
+  (when (and (peer-graph-p graph) (not (pull-damaged-p graph)))
+    (let ((file (peer-pull-pending-file graph)))
+      (when (probe-file file)
+        (delete-file file)))
+    (setf (pull-pending-p graph) nil)))
+
 ;;; Device push-ack (Branch B): the highest of the device's OWN feed-seqs that the
 ;;; hub has confirmed it re-homed.  The push feed's lower bound -- the device streams
 ;;; its own authored ops with feed-seq > push-ack.  Its own durable scalar (device
