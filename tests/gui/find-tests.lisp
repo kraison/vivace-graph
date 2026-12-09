@@ -614,6 +614,26 @@
           (is (equal '("title") (jref doc :named-by)))
           (is (null (jref note :named-by))))))))
 
+(test stats-say-a-types-whole-slot-list
+  "allSlots has a subtype's inherited slots; slots stays its own
+(GH #581)."
+  (with-find-fixture ()
+    (with-gui-server ()
+      (let* ((json (gui-request "/api/graphs/gui-find-graph/stats"))
+             (vtypes (jref (jref json :schema) :vertex-types))
+             (named (lambda (name)
+                      (find name vtypes :test #'string=
+                            :key (lambda (vt) (jref vt :name)))))
+             (doc (funcall named "gui-doc"))
+             (rep (funcall named "gui-report")))
+        (is (equal '("title" "lang" "code" "pages" "shelf")
+                   (coerce (jref doc :all-slots) 'list)))
+        (is (equal '("author") (coerce (jref rep :slots) 'list)))
+        (dolist (slot '("title" "lang" "code" "pages" "shelf"
+                        "author"))
+          (is (find slot (jref rep :all-slots) :test #'string=)
+              "gui-report's allSlots lacks ~A" slot))))))
+
 (test index-declared-but-never-built
   "An empty graph with a declared index still reports served and answers is."
   (with-find-fixture (:empty t)

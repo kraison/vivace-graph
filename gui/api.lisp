@@ -407,7 +407,14 @@ stored (design 5.6)."
                                   (%arr (if (or (null ns)
                                                 (eq ns :first-text))
                                             '()
-                                            (mapcar #'%wire-symbol ns)))))))
+                                            (mapcar #'%wire-symbol ns))))
+                            ;; Inherited slots included (GH #581).
+                            (cons :all-slots
+                                  (%arr
+                                   (mapcar #'%wire-symbol
+                                           (and class
+                                                (%class-slot-names
+                                                 class))))))))
                    base))))
           (graph-db.query:schema-type-names graph parent)))
 

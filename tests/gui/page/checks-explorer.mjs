@@ -282,7 +282,7 @@ export async function explorerChecks(h, ctx) {
         (await h.nodesDrawn()) === 0 &&
         (await canvasLine()) === "0 nodes · 0 edges" &&
         await seen("#canvas-placeholder") &&
-        stats.vertexCount === 124 && stats.edgeCount === 126,
+        stats.vertexCount === 130 && stats.edgeCount === 126,
         { line: await canvasLine(), stats: stats.vertexCount });
 
   // --- dismissing, and a server that says no -----------------------------

@@ -77,11 +77,12 @@ export async function sidebarChecks(h, ctx) {
     `return b.querySelector(".stat-label").textContent===` +
     `${JSON.stringify(label)};});` +
     `return s?s.querySelector(".stat-value").textContent:null;}())`);
-  // 3 shelves, 120 volumes and the deleted reader; 123 holds, 3 cites.
+  // 3 shelves, 120 volumes, 4 atlases, 2 stamps and the deleted reader;
+  // 123 holds, 3 cites.
   const totals = [await stat("vertices"), await stat("edges"),
                   await stat("on disk")];
   check("S1 the totals",
-        totals[0] === "124" && totals[1] === "126" &&
+        totals[0] === "130" && totals[1] === "126" &&
         /^[\d.]+ (B|KiB|MiB|GiB)$/.test(totals[2] || ""), totals);
 
   const kinds = await value(
@@ -94,8 +95,9 @@ export async function sidebarChecks(h, ctx) {
   check("S2 counts by type, V and E marked, with the note on deleted " +
         "nodes",
         JSON.stringify(kinds) === JSON.stringify([
-          "edge E cites 3", "edge E holds 123", "vertex V reader 1",
-          "vertex V shelf 3", "vertex V volume 120"]) &&
+          "edge E cites 3", "edge E holds 123", "vertex V atlas 4",
+          "vertex V reader 1", "vertex V shelf 3", "vertex V stamp 2",
+          "vertex V volume 120"]) &&
         /deleted nodes/.test(note || "") && /compacted/.test(note || ""),
         { kinds, note });
 

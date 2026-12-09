@@ -32,6 +32,17 @@
    (tags))
   :drive-library)
 
+(def-vertex atlas (volume)
+  ((scale)
+   (plate :unique t)
+   (region :index string-downcase))
+  :drive-library)
+
+(def-vertex stamp ()
+  ((ink)
+   (mark :type string))
+  :drive-library)
+
 (def-vertex reader ()
   ((name :type string))
   :drive-library)
@@ -66,8 +77,8 @@
 
 (defun populate-library (graph)
   "Fill GRAPH: 3 shelves; 120 volumes, every tenth without a year;
-Central holds them all and North three; three cites; one reader,
-deleted."
+4 atlases; 2 stamps; Central holds them all and North three; three
+cites; one reader, deleted."
   (let ((*graph* graph)
         (volumes '()))
     (define-drive-views)
@@ -88,6 +99,21 @@ deleted."
                         :since (+ 2000 (mod n 20)))
             (when (<= n 3)
               (make-holds :from north :to v :since 2020))))
+        (loop for i from 1 to 4
+              for region in '("North" "north" "East" "West")
+              for year from 2001
+              do (make-atlas
+                  :title (if (= i 4)
+                             (format nil "Atlas 04~A"
+                                     (make-string
+                                      200 :initial-element #\x))
+                             (format nil "Atlas ~2,'0D" i))
+                  :plate (format nil "P-~D" i)
+                  :region region
+                  :scale i
+                  :year year))
+        (make-stamp :mark "Round")
+        (make-stamp :mark "Square")
         ;; The first three volumes cite one another, in a ring.
         (let ((a (first volumes))
               (b (second volumes))
