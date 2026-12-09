@@ -463,24 +463,17 @@ unreadable files count zero."
     (if (and n (plusp n)) n default)))
 
 (defun %resolve-vertex-type (graph wire-type)
-  "WIRE-TYPE (the engine's own kebab spelling) as a vertex class symbol
-of GRAPH, or NIL.  Interned directly -- the old camel-case round trip
-was not bijective (GH #277)."
-  (let ((meta (handler-case
-                  (graph-db::lookup-node-type-by-name
-                   (intern (string-upcase wire-type) :keyword)
-                   :vertex :graph graph)
-                (error () nil))))
-    (and meta (graph-db::node-type-name meta))))
-
-(defun %vertex-brief (v)
-  (list (cons :id (graph-db:string-id v))
-        (cons :type (%wire-symbol (class-name (class-of v))))))
+  "WIRE-TYPE (the engine's own kebab spelling, GH #277) as a vertex
+class symbol of GRAPH, or NIL.  Found among the schema's names: what a
+request sends is never interned (GH #553)."
+  (find wire-type (graph-db.query:schema-type-names graph :vertex)
+        :key #'symbol-name :test #'string-equal))
 
 (def-gui-handler api-graph-nodes (params)
   (with-gui-graph (graph params)
     (let ((wire-type (param params "type"))
-          (limit (%parse-limit params *default-node-limit*)))
+          (limit (%parse-limit params *default-node-limit*))
+          (chosen (%request-names params graph)))
       (if (null wire-type)
           (gui-error 400 "missing-type"
                      "The \"type\" query parameter is required")
@@ -499,7 +492,7 @@ was not bijective (GH #277)."
                        (when (>= count limit)
                          (setq truncated t)
                          (return-from sample))
-                       (push (%vertex-brief v) nodes)
+                       (push (%vertex-brief v :chosen chosen) nodes)
                        (incf count))
                      graph :vertex-type type))
                   (%json-response
@@ -739,9 +732,10 @@ Prolog endpoint (GH #278, #279, #322)."
                          (edges (if truncated
                                     (subseq all 0 limit)
                                     all))
+                         (chosen (%request-names params graph))
                          (nodes (make-hash-table :test 'equal)))
                     (setf (gethash (graph-db:string-id center) nodes)
-                          (%vertex-brief center))
+                          (%vertex-brief center :chosen chosen))
                     (dolist (e edges)
                       (dolist (end (list (graph-db::from e)
                                          (graph-db::to e)))
@@ -751,7 +745,7 @@ Prolog endpoint (GH #278, #279, #322)."
                                       end :graph graph)))
                               (when v
                                 (setf (gethash sid nodes)
-                                      (%vertex-brief v))))))))
+                                      (%vertex-brief v :chosen chosen))))))))
                     (let ((node-list '()))
                       (maphash (lambda (k v)
                                  (declare (ignore k))

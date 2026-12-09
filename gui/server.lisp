@@ -270,7 +270,7 @@ clack ENV; anything else is a generalized boolean."
        t))
 
 (defun make-gui-app (&key (static-root (gui-static-root))
-                          allow-prolog read-only)
+                          allow-prolog read-only names)
   "A clack application -- a function of ENV -- serving what START-GUI
 serves: /api/* through the ningle routes, everything else through the
 static tree under STATIC-ROOT with the body-size refusal, index.html
@@ -289,11 +289,12 @@ Both are bound around each request, so an outer binding of
   (let ((ningle-fn (lack.component:to-app (%make-gui-app))))
     (lambda (env)
       (let ((*allow-prolog* (%allow-prolog-p allow-prolog env))
-            (*read-only* (and read-only t)))
+            (*read-only* (and read-only t))
+            (*names* names))
         (%gui-dispatch env ningle-fn static-root)))))
 
 (defun start-gui (&key (port *gui-port*) (bind "127.0.0.1")
-                       allow-prolog read-only)
+                       allow-prolog read-only names)
   "Start the GUI HTTP server on PORT, bound to BIND (loopback by
 default -- localhost is the v1 security boundary).  A non-loopback
 BIND serves the UNAUTHENTICATED API and open/close verbs to that
@@ -312,7 +313,8 @@ and, START-GUI being idempotent, take effect only when it actually
 starts a server: restart to change them."
   (or *gui-handler*
       (let ((app (make-gui-app :allow-prolog allow-prolog
-                               :read-only read-only)))
+                               :read-only read-only
+                               :names names)))
         (setq *gui-app* app)
         (setq *gui-port* port)
         (setq *gui-handler*
