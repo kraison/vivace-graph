@@ -53,7 +53,8 @@
         (is (= 10 (length (jref json :nodes))))
         (is-true (jref json :truncated))
         (is (stringp (jref json :next)))
-        (is (= 36 (jref json :of))))
+        ;; The stored count is the stats', not each answer's.
+        (is-false (assoc :of json)))
       (multiple-value-bind (nodes last-json)
           (find-all "type=gui-doc&limit=10")
         (is (= 36 (length nodes)))
@@ -606,6 +607,10 @@
               (is (string= "ordered" (jref served :pages)))
               (is (string= "unique" (jref served :code)))))
           (is (null (jref note :served)))
+          ;; Stored, a type's subtypes included (design 5.6).
+          (is (= 36 (jref doc :stored)))
+          (is (= 6 (jref rep :stored)))
+          (is (= 4 (jref note :stored)))
           (is (equal '("title") (jref doc :named-by)))
           (is (null (jref note :named-by))))))))
 

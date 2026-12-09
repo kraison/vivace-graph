@@ -357,8 +357,25 @@ unreadable files count zero."
                                size))))))
     (values allocated apparent)))
 
-(defun %schema-summary (graph parent)
-  "[{name, slots:[...]}] for PARENT's node types."
+(defun %stored-with-subtypes (graph type-name counts)
+  "TYPE-NAME's stored count with its subtypes', from COUNTS, the
+alist %TYPE-INDEX-COUNTS made: no list is walked again (design 5.6)."
+  (let ((sum 0))
+    (dolist (tid (graph-db::resolve-node-type-ids
+                  type-name :vertex :graph graph)
+                 sum)
+      (let ((meta (graph-db::lookup-node-type-by-id
+                   tid :vertex :graph graph)))
+        (when meta
+          (incf sum (or (cdr (assoc (%wire-symbol
+                                     (graph-db::node-type-name meta))
+                                    counts :test #'string=))
+                        0)))))))
+
+(defun %schema-summary (graph parent &optional counts)
+  "[{name, slots:[...]}] for PARENT's node types; a vertex type also
+says what serves it, what names it and, from COUNTS, how many are
+stored (design 5.6)."
   (mapcar (lambda (type-name)
             (let* ((meta (graph-db::lookup-node-type-by-name
                           (intern (symbol-name type-name) :keyword)
@@ -380,7 +397,10 @@ unreadable files count zero."
                    (let ((ns (and class (%naming-slots class nil))))
                      (append
                       base
-                      (list (cons :served
+                      (list (cons :stored
+                                  (%stored-with-subtypes
+                                   graph type-name counts))
+                            (cons :served
                                   (%obj (and class
                                              (%served-slots graph class))))
                             (cons :named-by
@@ -453,7 +473,8 @@ unreadable files count zero."
              (cons :schema
                    (%obj
                     (list (cons :vertex-types
-                                (%arr (%schema-summary graph :vertex)))
+                                (%arr (%schema-summary
+                                       graph :vertex v-counts)))
                           (cons :edge-types
                                 (%arr (%schema-summary
                                        graph :edge)))))))))))
@@ -521,68 +542,67 @@ are domain identifiers a query author types, not protocol (GH #277)."
           ;; LOOKUP-VERTEX can return a cached EDGE for an edge id.
           ;; Branch on the object's class, never on which lookup
           ;; found it (GH #271).
-          (graph-db:with-read-snapshot (graph)
-            (let ((v (graph-db:lookup-vertex id :graph graph))
-                  (chosen (%request-names params graph)))
-              (cond
-                ((and (typep v 'graph-db::vertex)
-                      (not (graph-db::deleted-p v)))
-                 (let* ((kinds (%edge-kind-counts graph v))
-                        (out-sum 0)
-                        (in-sum 0)
-                        (edge-objs '()))
-                   (dolist (entry kinds)
-                     (destructuring-bind (dir sym count) entry
-                       (if (eq dir :out)
-                           (incf out-sum count)
-                           (incf in-sum count))
-                       (push (%obj
-                              (list (cons :direction
-                                          (if (eq dir :out) "out" "in"))
-                                    (cons :type (%wire-symbol sym))
-                                    (cons :count count)))
-                             edge-objs)))
-                   (%json-response
-                    (list (cons :id (graph-db:string-id v))
-                          (cons :type
-                                (%wire-symbol (class-name (class-of v))))
-                          (cons :name (%node-name v chosen))
-                          (cons :slots (%obj (%node-slots-alist v)))
-                          (cons :edges (%arr (nreverse edge-objs)))
-                          (cons :in-edge-count in-sum)
-                          (cons :out-edge-count out-sum)))))
-                (t
-                 (let ((e (if (typep v 'graph-db::edge)
-                              v
-                              (graph-db:lookup-edge id :graph graph))))
-                   (if (and (typep e 'graph-db::edge)
-                            (not (graph-db::deleted-p e)))
-                       (let* ((fv (graph-db:lookup-vertex
-                                   (graph-db::from e) :graph graph))
-                              (tv (graph-db:lookup-vertex
-                                   (graph-db::to e) :graph graph))
-                              (fb (when (and (typep fv 'graph-db::vertex)
-                                             (not (graph-db::deleted-p fv)))
-                                    (%obj (%vertex-brief fv :chosen chosen))))
-                              (tb (when (and (typep tv 'graph-db::vertex)
-                                             (not (graph-db::deleted-p tv)))
-                                    (%obj (%vertex-brief tv :chosen chosen)))))
-                         (%json-response
-                          (list (cons :id (graph-db:string-id e))
-                                (cons :type
-                                      (%wire-symbol
-                                       (class-name (class-of e))))
-                                (cons :from (graph-db:string-id
-                                             (graph-db::from e)))
-                                (cons :to (graph-db:string-id
-                                           (graph-db::to e)))
-                                (cons :from-node (%maybe fb))
-                                (cons :to-node (%maybe tb))
-                                (cons :slots
-                                      (%obj (%node-slots-alist e))))))
-                       (gui-error 404 "unknown-node"
-                                  (format nil "Unknown node ~A"
-                                          (param params :id)))))))))))))
+          (let ((v (graph-db:lookup-vertex id :graph graph))
+                (chosen (%request-names params graph)))
+            (cond
+              ((and (typep v 'graph-db::vertex)
+                    (not (graph-db::deleted-p v)))
+               (let* ((kinds (%edge-kind-counts graph v))
+                      (out-sum 0)
+                      (in-sum 0)
+                      (edge-objs '()))
+                 (dolist (entry kinds)
+                   (destructuring-bind (dir sym count) entry
+                     (if (eq dir :out)
+                         (incf out-sum count)
+                         (incf in-sum count))
+                     (push (%obj
+                            (list (cons :direction
+                                        (if (eq dir :out) "out" "in"))
+                                  (cons :type (%wire-symbol sym))
+                                  (cons :count count)))
+                           edge-objs)))
+                 (%json-response
+                  (list (cons :id (graph-db:string-id v))
+                        (cons :type
+                              (%wire-symbol (class-name (class-of v))))
+                        (cons :name (%node-name v chosen))
+                        (cons :slots (%obj (%node-slots-alist v)))
+                        (cons :edges (%arr (nreverse edge-objs)))
+                        (cons :in-edge-count in-sum)
+                        (cons :out-edge-count out-sum)))))
+              (t
+               (let ((e (if (typep v 'graph-db::edge)
+                            v
+                            (graph-db:lookup-edge id :graph graph))))
+                 (if (and (typep e 'graph-db::edge)
+                          (not (graph-db::deleted-p e)))
+                     (let* ((fv (graph-db:lookup-vertex
+                                 (graph-db::from e) :graph graph))
+                            (tv (graph-db:lookup-vertex
+                                 (graph-db::to e) :graph graph))
+                            (fb (when (and (typep fv 'graph-db::vertex)
+                                           (not (graph-db::deleted-p fv)))
+                                  (%obj (%vertex-brief fv :chosen chosen))))
+                            (tb (when (and (typep tv 'graph-db::vertex)
+                                           (not (graph-db::deleted-p tv)))
+                                  (%obj (%vertex-brief tv :chosen chosen)))))
+                       (%json-response
+                        (list (cons :id (graph-db:string-id e))
+                              (cons :type
+                                    (%wire-symbol
+                                     (class-name (class-of e))))
+                              (cons :from (graph-db:string-id
+                                           (graph-db::from e)))
+                              (cons :to (graph-db:string-id
+                                         (graph-db::to e)))
+                              (cons :from-node (%maybe fb))
+                              (cons :to-node (%maybe tb))
+                              (cons :slots
+                                    (%obj (%node-slots-alist e))))))
+                     (gui-error 404 "unknown-node"
+                                (format nil "Unknown node ~A"
+                                        (param params :id))))))))))))
 
 ;;; ---------------------------------------------------------------------
 ;;; Query workbench (GH #278).  The body is the same structured DSL

@@ -161,7 +161,10 @@
     (or found (max 0 (1- count)))))
 
 (defun %walk-type-with-places (graph type place fn)
-  "Walk stored ids of TYPE after PLACE, calling (FN live-v cur-place)."
+  "Walk stored ids of TYPE after PLACE, calling (FN live-v cur-place).
+One pass: ids are passed unread until the place's id is met.  If it is
+no longer in the list, a second pass passes the place's count less one
+(design 5.1)."
   (let ((type-ids (%type-walk-ids graph type))
         (v-index (graph-db::vertex-index graph)))
     (when place
@@ -171,17 +174,11 @@
     (let ((skip-tid (and place (first place))))
       (dolist (tid type-ids nil)
         (when (or (null skip-tid) (>= tid skip-tid))
-          (let ((il (graph-db::get-type-index-list v-index tid)))
-            (when il
-              (let ((skip (if (and skip-tid (= tid skip-tid))
-                              (%cursor-skip-count
-                               il (second place) (third place))
-                              0))
-                    (pos 0))
-                (graph-db::map-index-list
-                 (lambda (id)
-                   (incf pos)
-                   (when (> pos skip)
+          (let ((il (graph-db::get-type-index-list v-index tid))
+                (seek (and skip-tid (= tid skip-tid) (second place)))
+                (met nil)
+                (pos 0))
+            (flet ((visit (id)
                      (let* ((v (graph-db:lookup-vertex id :graph graph))
                             (live (and (typep v 'graph-db::vertex)
                                        (graph-db::written-p v)
@@ -190,7 +187,22 @@
                             (here (list tid (copy-seq id) pos)))
                        (when (funcall fn live here)
                          (return-from %walk-type-with-places here)))))
-                 il)))
+              (when il
+                (graph-db::map-index-list
+                 (lambda (id)
+                   (incf pos)
+                   (cond ((and seek (not met))
+                          (when (equalp id seek) (setq met t)))
+                         (t (visit id))))
+                 il)
+                (when (and seek (not met))
+                  (let ((skip (max 0 (1- (third place)))))
+                    (setq pos 0)
+                    (graph-db::map-index-list
+                     (lambda (id)
+                       (incf pos)
+                       (when (> pos skip) (visit id)))
+                     il)))))
             (when (and skip-tid (= tid skip-tid))
               (setq skip-tid nil))))))))
 
@@ -201,19 +213,6 @@ Stops when FN returns true and returns the place after that vertex, or NIL."
                           (lambda (v here)
                             (declare (ignore here))
                             (and v (funcall fn v)))))
-
-(defun %type-stored-count (graph type)
-  "Stored vertex count summed over TYPE and its subtypes (design 5.1)."
-  (let ((v-index (graph-db::vertex-index graph))
-        (sum 0))
-    (dolist (tid (graph-db::resolve-node-type-ids
-                  type :vertex :graph graph)
-             sum)
-      (let ((il (graph-db::get-type-index-list v-index tid)))
-        (when il
-          (graph-db::map-index-list
-           (lambda (id) (declare (ignore id)) (incf sum))
-           il))))))
 
 (defun %parse-find-op (raw)
   "Parse \"op\" parameter into :STARTS, :CONTAINS, :IS, or :BAD."
@@ -339,8 +338,7 @@ KIND is :ORDERED (THING is the slot-index or NIL) or :UNIQUE (class name).
                          (cons :nodes (%arr (nreverse rows)))
                          (cons :truncated (%bool more-p))
                          (cons :how "list")
-                         (cons :read total-read)
-                         (cons :of (%type-stored-count graph type)))))
+                         (cons :read total-read))))
         (when (and more-p last-place)
           (let ((next-str
                   (%encode-place
@@ -393,8 +391,7 @@ KIND is :ORDERED (THING is the slot-index or NIL) or :UNIQUE (class name).
                          (cons :nodes (%arr (nreverse rows)))
                          (cons :truncated (%bool (and has-more t)))
                          (cons :how "read")
-                         (cons :read total-read)
-                         (cons :of (%type-stored-count graph type)))))
+                         (cons :read total-read))))
         (when (and has-more last-place)
           (let ((next-str
                   (%encode-place
@@ -511,8 +508,7 @@ KIND is :ORDERED (THING is the slot-index or NIL) or :UNIQUE (class name).
                          (cons :truncated (%bool (and has-more t)))
                          (cons :how "index")
                          (cons :indexed-by slot-wire)
-                         (cons :read total-read)
-                         (cons :of (%type-stored-count graph type)))))
+                         (cons :read total-read))))
         (when (and has-more last-place)
           (let ((next-str
                   (%encode-place

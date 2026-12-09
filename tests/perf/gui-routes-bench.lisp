@@ -108,9 +108,9 @@ by a millisecond, too coarse for a request of five."
                                :to item))))))
     (values hub-id (format nil "~{~A~^,~}" (nreverse brief-ids)))))
 
-(defun deep-place (port)
-  "The NEXT of a read that has passed three quarters of the items, or
-NIL where the route does not read yet."
+(defun deep-place (port items)
+  "The NEXT of a read that has passed three quarters of ITEMS, or NIL
+where the route does not read yet."
   (let ((after nil))
     (loop
       (let ((json (http-get port (search-path "a" "is" "no-such-value"
@@ -119,12 +119,26 @@ NIL where the route does not read yet."
           (return nil))
         (let ((next (jref json :next)))
           (when (or (null next)
-                    (>= (* 4 (or (jref json :read) 0))
-                        (* 3 (or (jref json :of) 0))))
+                    (>= (* 4 (or (jref json :read) 0)) (* 3 items)))
             (return (or next after)))
           (setq after next))))))
 
-(defun run-measures (port hub-id brief-ids)
+(defun measure-steps (port after)
+  "Median ms of five consecutive steps of the read from AFTER, each
+over nodes no request has read; :ABSENT where the route does not read."
+  (let ((times nil))
+    (dotimes (i 5)
+      (let* ((t0 (now-us))
+             (json (http-get port (search-path "a" "is" "no-such-value"
+                                               after))))
+        (unless (equal (jref json :how) "read")
+          (return-from measure-steps :absent))
+        (push (/ (- (now-us) t0) 1000.0d0) times)
+        (setq after (jref json :next))
+        (unless after (return))))
+    (nth (floor (length times) 2) (sort times #'<))))
+
+(defun run-measures (port hub-id brief-ids items)
   "Run the 9 route benchmarks against PORT and print results."
   (flet ((req-200 (path)
            (multiple-value-bind (json status) (http-get port path)
@@ -158,20 +172,14 @@ NIL where the route does not read yet."
                    (req-how (search-path "kind" "is" "kind-3" next)
                             "index")
                    :absent)))))
-    (emit "nodes-read-step"
-          (measure-ms
-           (lambda ()
-             (req-how (search-path "a" "is" "no-such-value") "read"))))
-    ;; One step from a place three quarters into the type: what the
-    ;; walk to AFTER costs (design 5.1).
-    (let ((deep (deep-place port)))
+    ;; Steps over nodes not read since the graph was opened: the
+    ;; first five of a read, then five from three quarters into the
+    ;; type, which adds the walk to AFTER (design 5.1).
+    (emit "nodes-read-step" (measure-steps port nil))
+    (let ((deep (deep-place port items)))
       (emit "nodes-read-deep"
-            (if deep
-                (measure-ms
-                 (lambda ()
-                   (req-how (search-path "a" "is" "no-such-value" deep)
-                            "read")))
-                :absent)))
+            (if deep (measure-steps port deep) :absent)))
+    (emit "stats" (measure-ms (lambda () (req-200 "stats"))))
     (emit "node-hub"
           (measure-ms (lambda () (req-200 (format nil "node/~A" hub-id)))))
     (emit "neighbors-20"
@@ -215,9 +223,14 @@ NIL where the route does not read yet."
                                     :buffer-pool-size 1000)))
              (multiple-value-bind (hub-id brief-ids)
                  (populate-bench-graph graph items)
+               ;; Closed and opened again: a request reads its nodes
+               ;; from the store, not from what the writes left cached.
+               (close-graph graph :snapshot-p nil)
+               (open-graph *bench-graph-name* (namestring db-dir)
+                           :buffer-pool-size 1000)
                (graph-db.gui:start-gui :port port :bind "127.0.0.1")
                (sleep 0.3)
-               (run-measures port hub-id brief-ids))))
+               (run-measures port hub-id brief-ids items))))
       (ignore-errors (graph-db.gui:stop-gui))
       (let ((live (lookup-graph *bench-graph-name*)))
         (when live
