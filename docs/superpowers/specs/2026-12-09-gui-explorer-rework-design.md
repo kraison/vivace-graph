@@ -410,15 +410,13 @@ Gains, for a vertex: `name`, and `edges`: a list of
 edges of in each direction (`direction` is `"out"` or `"in"`).
 `inEdgeCount` and `outEdgeCount` stay and are the sums.
 
-The counts are read from the adjacency index, which is keyed by a
-node and an edge type (`ve-index.lisp`), without reading an edge
-where the index allows it: today the route makes a list of every
-edge to count them, which on a node with 30,000 edges is 30,000
-reads. That is one probe for each edge type of the schema in each
-direction and a walk of the ids found; there is no stored count.
-Counted so, an edge deleted and not yet compacted is counted, as the
-stats' counts are; if the bench shows the exact count is cheap
-enough, exact is better.
+The counts are of live edges, each read once without being kept
+(`map-edges`). The adjacency index is keyed by a node and an edge
+type (`ve-index.lisp`) and could give a count with no edge read, but
+a deleted edge stays in it until the store is compacted, so its
+count is wrong after a delete (found in the build, 2026-12-09). The
+present route already reads every edge of the node, into two lists;
+the bench says what a node with 20,000 edges costs (section 7).
 
 Gains, for an edge: `fromNode` and `toNode`, each a brief with its
 name. `from` and `to` stay as ids.
@@ -438,8 +436,8 @@ ends are read. Under one read snapshot, as the neighbourhood is.
 
 Its briefs gain `name`. The answer gains `total`, the node's edge
 count in both directions (5.2's sums), so a cut answer can say the
-true total. It no longer makes the whole list of edges to cut it at
-the limit: it reads up to the limit.
+true total. It counts the node's edges (5.2) and then keeps only up
+to the limit; it no longer makes two whole lists to cut one.
 
 ### 5.5 A symbol among values keeps its stored spelling
 
