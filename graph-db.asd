@@ -332,6 +332,7 @@ and read-only neighborhood exploration."
   :components ((:file "package")
                (:file "api")
                (:file "names")
+               (:file "walk")
                ;; The free-text Prolog surface and its read guard (GH
                ;; #279).  After "api" (it reuses the error contract, the
                ;; graph resolution macro and the query envelope), before
@@ -356,7 +357,8 @@ and read-only neighborhood exploration."
   :components ((:file "package")
                (:file "suite")
                (:file "gui-tests")
-               (:file "names-tests"))
+               (:file "names-tests")
+               (:file "walk-tests"))
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/gui-test
                                               :run-gui-tests)

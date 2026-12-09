@@ -287,6 +287,11 @@ close cannot unmap the store mid-read (GH #269)."
                       (format nil "Graph ~A is not open"
                               (param ,params :name)))))))
 
+;; Defined in names.lisp and walk.lisp, loaded after this file (GH #553).
+(declaim (ftype (function (t t) t)
+                %request-names %node-name %edge-kind-counts)
+         (ftype (function (t &key (:chosen t) (:more t)) t) %vertex-brief))
+
 ;; SCHEMA-TYPE-NAMES moved to GRAPH-DB.QUERY (GH #322); called
 ;; qualified below.
 
@@ -535,39 +540,68 @@ are domain identifiers a query author types, not protocol (GH #277)."
           ;; LOOKUP-VERTEX can return a cached EDGE for an edge id.
           ;; Branch on the object's class, never on which lookup
           ;; found it (GH #271).
-          (let ((v (graph-db:lookup-vertex id :graph graph)))
-            (cond
-              ((typep v 'graph-db::vertex)
-               (%json-response
-                (list (cons :id (graph-db:string-id v))
-                      (cons :type
-                            (%wire-symbol (class-name (class-of v))))
-                      (cons :slots (%obj (%node-slots-alist v)))
-                      (cons :in-edge-count
-                            (length (graph-db:incoming-edges
-                                     v :graph graph)))
-                      (cons :out-edge-count
-                            (length (graph-db:outgoing-edges
-                                     v :graph graph))))))
-              (t
-               (let ((e (if (typep v 'graph-db::edge)
-                            v
-                            (graph-db:lookup-edge id :graph graph))))
-                 (if (typep e 'graph-db::edge)
-                     (%json-response
-                      (list (cons :id (graph-db:string-id e))
-                            (cons :type
-                                  (%wire-symbol
-                                   (class-name (class-of e))))
-                            (cons :from (graph-db:string-id
-                                         (graph-db::from e)))
-                            (cons :to (graph-db:string-id
-                                       (graph-db::to e)))
-                            (cons :slots
-                                  (%obj (%node-slots-alist e)))))
-                     (gui-error 404 "unknown-node"
-                                (format nil "Unknown node ~A"
-                                        (param params :id))))))))))))
+          (graph-db:with-read-snapshot (graph)
+            (let ((v (graph-db:lookup-vertex id :graph graph))
+                  (chosen (%request-names params graph)))
+              (cond
+                ((and (typep v 'graph-db::vertex)
+                      (not (graph-db::deleted-p v)))
+                 (let* ((kinds (%edge-kind-counts graph v))
+                        (out-sum 0)
+                        (in-sum 0)
+                        (edge-objs '()))
+                   (dolist (entry kinds)
+                     (destructuring-bind (dir sym count) entry
+                       (if (eq dir :out)
+                           (incf out-sum count)
+                           (incf in-sum count))
+                       (push (%obj
+                              (list (cons :direction
+                                          (if (eq dir :out) "out" "in"))
+                                    (cons :type (%wire-symbol sym))
+                                    (cons :count count)))
+                             edge-objs)))
+                   (%json-response
+                    (list (cons :id (graph-db:string-id v))
+                          (cons :type
+                                (%wire-symbol (class-name (class-of v))))
+                          (cons :name (%node-name v chosen))
+                          (cons :slots (%obj (%node-slots-alist v)))
+                          (cons :edges (%arr (nreverse edge-objs)))
+                          (cons :in-edge-count in-sum)
+                          (cons :out-edge-count out-sum)))))
+                (t
+                 (let ((e (if (typep v 'graph-db::edge)
+                              v
+                              (graph-db:lookup-edge id :graph graph))))
+                   (if (and (typep e 'graph-db::edge)
+                            (not (graph-db::deleted-p e)))
+                       (let* ((fv (graph-db:lookup-vertex
+                                   (graph-db::from e) :graph graph))
+                              (tv (graph-db:lookup-vertex
+                                   (graph-db::to e) :graph graph))
+                              (fb (when (and (typep fv 'graph-db::vertex)
+                                             (not (graph-db::deleted-p fv)))
+                                    (%obj (%vertex-brief fv :chosen chosen))))
+                              (tb (when (and (typep tv 'graph-db::vertex)
+                                             (not (graph-db::deleted-p tv)))
+                                    (%obj (%vertex-brief tv :chosen chosen)))))
+                         (%json-response
+                          (list (cons :id (graph-db:string-id e))
+                                (cons :type
+                                      (%wire-symbol
+                                       (class-name (class-of e))))
+                                (cons :from (graph-db:string-id
+                                             (graph-db::from e)))
+                                (cons :to (graph-db:string-id
+                                           (graph-db::to e)))
+                                (cons :from-node (%maybe fb))
+                                (cons :to-node (%maybe tb))
+                                (cons :slots
+                                      (%obj (%node-slots-alist e))))))
+                       (gui-error 404 "unknown-node"
+                                  (format nil "Unknown node ~A"
+                                          (param params :id)))))))))))))
 
 ;;; ---------------------------------------------------------------------
 ;;; Query workbench (GH #278).  The body is the same structured DSL
@@ -725,17 +759,26 @@ Prolog endpoint (GH #278, #279, #322)."
                   (gui-error 404 "unknown-node"
                              (format nil "Unknown node ~A"
                                      (param params :id)))
-                  (let* ((out (graph-db:outgoing-edges
-                               center :graph graph))
-                         (in (graph-db:incoming-edges
-                              center :graph graph))
-                         (all (append out in))
-                         (truncated (> (length all) limit))
-                         (edges (if truncated
-                                    (subseq all 0 limit)
-                                    all))
+                  (let* ((kinds (%edge-kind-counts graph center))
+                         (total (reduce #'+ kinds :key #'third
+                                        :initial-value 0))
+                         (truncated (> total limit))
+                         (edges '())
+                         (taken 0)
                          (chosen (%request-names params graph))
                          (nodes (make-hash-table :test 'equal)))
+                    (block collect-edges
+                      (dolist (dir '(:out :in))
+                        (when (>= taken limit)
+                          (return-from collect-edges))
+                        (graph-db:map-edges
+                         (lambda (e)
+                           (push e edges)
+                           (incf taken)
+                           (when (>= taken limit)
+                             (return-from collect-edges)))
+                         graph :vertex center :direction dir)))
+                    (setq edges (nreverse edges))
                     (setf (gethash (graph-db:string-id center) nodes)
                           (%vertex-brief center :chosen chosen))
                     (dolist (e edges)
@@ -745,7 +788,7 @@ Prolog endpoint (GH #278, #279, #322)."
                           (unless (gethash sid nodes)
                             (let ((v (graph-db:lookup-vertex
                                       end :graph graph)))
-                              (when v
+                              (when (typep v 'graph-db::vertex)
                                 (setf (gethash sid nodes)
                                       (%vertex-brief v :chosen chosen))))))))
                     (let ((node-list '()))
@@ -779,4 +822,5 @@ Prolog endpoint (GH #278, #279, #322)."
                                           (graph-db:string-id
                                            (graph-db::to e))))))
                                 edges)))
+                        (cons :total total)
                         (cons :truncated (%bool truncated)))))))))))))
