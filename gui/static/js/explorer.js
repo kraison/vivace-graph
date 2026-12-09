@@ -101,6 +101,9 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   // cleared canvas) must never merge into the new one.
   let generation = 0;
   let lastExpand = { id: null, at: 0 };
+  // The latest rename asked for each type: an earlier one's answers
+  // are dropped.
+  const renames = new Map();
 
   const cy = window.cytoscape({
     container: hostEl,
@@ -236,6 +239,8 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   async function rename(type) {
     if (!graphName) return;
     const gen = generation;
+    const mine = (renames.get(type) || 0) + 1;
+    renames.set(type, mine);
     const ids = cy.nodes().filter((n) => n.data("type") === type)
       .map((n) => n.id());
     for (let i = 0; i < ids.length; i += BRIEFS_LIMIT) {
@@ -247,7 +252,8 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
       } catch {
         return;
       }
-      if (gen !== generation) return; // canvas cleared/switched
+      // The canvas cleared or switched, or a later change of names.
+      if (gen !== generation || renames.get(type) !== mine) return;
       for (const brief of (body.nodes || [])) {
         const ele = cy.getElementById(brief.id);
         if (ele.length > 0) ele.data("name", brief.name);

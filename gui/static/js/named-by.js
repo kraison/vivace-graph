@@ -32,12 +32,19 @@ export function createNamedBy({ buttonEl, popEl, names, onRenamed }) {
   }
 
   // SLOTS is the new choice; an empty one, or null, forgets it.
-  function choose(slots) {
+  // The boxes are made again, so the keyboard is put back on what
+  // was pressed: AGAIN finds it among the new ones.
+  function choose(slots, again) {
     names.set(graph, type.name, slots);
     label();
     render();
+    const pressed = again();
+    if (pressed) pressed.focus();
     onRenamed(type.name);
   }
+
+  const boxOf = (slot) => Array.from(popEl.querySelectorAll("input"))
+    .find((box) => box.dataset.slot === slot);
 
   function render() {
     popEl.textContent = "";
@@ -55,7 +62,7 @@ export function createNamedBy({ buttonEl, popEl, names, onRenamed }) {
       // from what was ticked.
       box.addEventListener("change", () => {
         choose(box.checked ? now.concat([slot])
-               : now.filter((s) => s !== slot));
+               : now.filter((s) => s !== slot), () => boxOf(slot));
       });
       line.append(box, ` ${slot}`);
       popEl.appendChild(line);
@@ -69,7 +76,8 @@ export function createNamedBy({ buttonEl, popEl, names, onRenamed }) {
     const reset = el("button", null, "Use the default");
     reset.type = "button";
     reset.id = "named-default";
-    reset.addEventListener("click", () => choose(null));
+    reset.addEventListener("click", () => choose(
+      null, () => popEl.querySelector("#named-default")));
     const done = el("button", null, "Done");
     done.type = "button";
     done.id = "named-done";

@@ -304,7 +304,10 @@ function graphIsOpen(name) {
 function selectGraph(name) {
   // Switching graphs empties the canvas + inspector: nodes from
   // another graph must never linger (GH #271).
-  if (name !== state.selected) inspector.hide();
+  if (name !== state.selected) {
+    inspector.hide();
+    find.leave();
+  }
   state.selected = name;
   explorer.setGraph(name);
   roster.setSelected(name);

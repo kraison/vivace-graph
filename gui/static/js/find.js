@@ -231,7 +231,7 @@ export function createFind({ els, readStep, namesParam, onRead,
     els.rows.textContent = "";
     els.foot.textContent = "";
     if (!graph) {
-      note(resting);
+      if (resting) note(resting);
       return;
     }
     if (canvas) {
@@ -331,12 +331,8 @@ export function createFind({ els, readStep, namesParam, onRead,
     if (!name || !stats || found.length === 0) {
       reset();
       graph = null;
-      types = [];
       resting = name && stats ? NO_TYPES : RESTING;
-      els.value.value = "";
-      fillTypes(null);
-      fillSlots("");
-      hint();
+      emptyForm();
       render();
       return;
     }
@@ -353,7 +349,7 @@ export function createFind({ els, readStep, namesParam, onRead,
       return;
     }
     reset();
-    list = "graph";
+    setList("graph");
     els.value.value = "";
     els.op.value = "starts";
     fillTypes(null);
@@ -362,7 +358,8 @@ export function createFind({ els, readStep, namesParam, onRead,
     run(false);
   }
 
-  function showList(name) {
+  // Which list is shown: its tab, and its form.
+  function setList(name) {
     list = name;
     for (const [key, tab] of [["graph", els.inGraph],
                               ["canvas", els.onCanvas]]) {
@@ -371,6 +368,29 @@ export function createFind({ els, readStep, namesParam, onRead,
     }
     els.form.hidden = name !== "graph";
     els.canvasForm.hidden = name !== "canvas";
+  }
+
+  function showList(name) {
+    setList(name);
+    render();
+  }
+
+  // The form emptied and no type to pick.
+  function emptyForm() {
+    types = [];
+    els.value.value = "";
+    fillTypes(null);
+    fillSlots("");
+    hint();
+  }
+
+  // The picked graph is changing: nothing of the old one stays to be
+  // pressed while the new one's stats are on their way (R7).
+  function leave() {
+    reset();
+    graph = null;
+    resting = "";
+    emptyForm();
     render();
   }
 
@@ -413,7 +433,7 @@ export function createFind({ els, readStep, namesParam, onRead,
   render();
 
   return {
-    setSchema, setType, markOpen,
+    setSchema, setType, markOpen, leave,
     rerun: () => run(false, true),
     // The canvas's nodes, or a name among them, changed.
     drawnChanged: () => {

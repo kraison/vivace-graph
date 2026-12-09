@@ -238,6 +238,7 @@ export async function findChecks(h, ctx) {
   const exactRows = await rowsShown();
   check("3.3 an index serves \"starts with\" and \"is\", a step at a " +
         "time, and the match is marked",
+        (await option("find-type", "volume")) === "volume · 124" &&
         (await option("find-slot", "title")) === "title (index)" &&
         indexLine === INDEX && nineRows.length === 9 &&
         nineRows.every((r) => /^title Volume 00\d$/.test(r.more) &&
@@ -848,6 +849,85 @@ export async function findChecks(h, ctx) {
         await h.box("#find-named-pop"));
   await h.shot("named-narrow");
   await h.size(1280, 800);
+
+  // --- found in the branch's review ---------------------------------------
+  // Two changes of "Named by" close together, the first answered
+  // last; and the keyboard's place after a tick.
+  await h.fresh(`${ctx.rootUrl}#graph=${G}`);
+  await h.statsShown();
+  await h.found();
+  await h.search({ type: "volume", slot: "title", op: "starts",
+                   value: "Volume 00" });
+  await click("#find-add");
+  await until(async () => (await h.nodesDrawn()) === 9);
+  await h.hold(/\/briefs\?/);
+  await tick("year");
+  const focusOn = await value(
+    `(document.activeElement.dataset || {}).slot || ` +
+    `document.activeElement.tagName`);
+  await until(() => h.heldCount() === 1);
+  await tick("state");
+  await until(() => h.heldCount() === 2);
+  await h.release({ reverse: true });
+  await h.idle(600);
+  const settled = Object.fromEntries(await carried())[V1];
+  check("4 two changes close together leave the canvas on the last " +
+        "one, whichever is answered last",
+        settled === "Volume 001 · 1901 · :on-loan", settled);
+  check("4 the keyboard stays on the box that was ticked",
+        focusOn === "year", focusOn);
+  await click("#named-default");
+  await rowNamed(V1, "Volume 001");
+  await click("#named-done");
+
+  // Another graph picked: nothing of the first stays in Find to be
+  // pressed while the second's stats are on their way (R7), and its
+  // list comes In the graph whatever list was shown.
+  const annex = `li[data-graph="drive-annex"]`;
+  const badge = () => value(
+    `(document.querySelector('${annex} .badge')||{}).textContent`);
+  await h.sidebar(true);
+  await click(`${annex} button`);
+  await until(async () => (await badge()) === "open");
+  await h.search({ type: "volume", slot: "", value: "" });
+  const mine = await count("#find-rows li.find-row");
+  await h.hold(/drive-annex\/stats$/);
+  await click(annex);
+  await until(() => h.heldCount() >= 1);
+  const between = [await count("#find-rows li.find-row"),
+                   await count("#find-add"),
+                   await count("#find-type option")];
+  await h.release();
+  await until(
+    `document.getElementById("find-type").value === "folder"`);
+  await h.found();
+  const theirs = [(await rowsShown()).map((r) => r.name).sort().join(),
+                  await h.foot()];
+  await click("#find-on-canvas");
+  await click(`li[data-graph="${G}"]`);
+  await until(
+    `document.getElementById("find-type").value === "atlas" || ` +
+    `document.getElementById("find-type").value === "volume"`);
+  await h.found();
+  const back = {
+    form: await seen("#find-form"),
+    filter: await seen("#canvas-form"),
+    tab: await value(
+      `document.getElementById("find-in-graph").classList` +
+      `.contains("on") && !document.getElementById("find-on-canvas")` +
+      `.classList.contains("on")`),
+    foot: await h.foot(),
+  };
+  check("R7 3.3 another graph picked empties Find at once, and its " +
+        "own list comes In the graph",
+        mine === 40 && between.join() === "0,0,0" &&
+        theirs[0] === "East,West" && theirs[1] === "2 of 2" &&
+        back.form && !back.filter && back.tab &&
+        / of \d+$/.test(back.foot) && !/canvas/.test(back.foot),
+        { mine, between, theirs, back });
+  await click(`${annex} button`);
+  await until(async () => (await badge()) === "closed");
+  await h.sidebar(false);
 
   await h.fresh(`${ctx.rootUrl}#graph=${G}`);
   await h.statsShown();
