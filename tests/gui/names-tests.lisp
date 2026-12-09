@@ -150,3 +150,21 @@
         (dolist (n (jref json :nodes))
           (is (stringp (jref n :id)))
           (is (stringp (jref n :type))))))))
+
+(test node-symbols-as-stored
+  "A symbol among a node's values is written as stored, not in camel
+case (design 5.5).  The raw body: the decoder folds spellings."
+  (with-gui-fixture ()
+    (let ((*graph* (getf *fixture* :graph)) node)
+      (with-transaction ()
+        (setq node (make-gui-person :name "Sym" :age :net-host
+                                    :home-city 'far-away)))
+      (with-gui-server ()
+        (multiple-value-bind (json status type raw)
+            (gui-request (node-path node))
+          (declare (ignore json type))
+          (is (= 200 status))
+          (is (search "\"age\":\":net-host\"" raw))
+          (is (search "\"home-city\":\"far-away\"" raw))
+          (is (null (search "netHost" raw)))
+          (is (null (search "farAway" raw))))))))

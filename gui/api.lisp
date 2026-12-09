@@ -54,7 +54,9 @@ branch printed each (key . value) pair as Lisp text."
   (typecase v
     (null (%maybe nil))
     ((eql t) (%bool t))
-    ((or string number keyword symbol) v)
+    ((or string number) v)
+    ;; As stored, not camel case (design 5.5, GH #553).
+    (symbol (%value-text v))
     (cons (cond ((%alist-p v)
                  (%obj (mapcar (lambda (e)
                                  (cons (if (stringp (car e))
