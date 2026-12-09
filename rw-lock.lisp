@@ -146,10 +146,18 @@ Old ECL: readers poll, so nothing to signal."
   #+(and ecl (not graph-db-ecl-modern-mp)) nil)
 
 (defun %wait-for-readers-to-drain (rw-lock)
-  "We are the active writer; block until the remaining readers exit."
-  #+lispworks (mp:semaphore-acquire (lock-semaphore rw-lock))
-  #+sbcl      (sb-thread:wait-on-semaphore (lock-semaphore rw-lock))
-  #+(and ecl graph-db-ecl-modern-mp) (mp:wait-on-semaphore (lock-semaphore rw-lock))
+  "We are the active writer; block until the remaining readers exit.  A
+wake-up is checked against the count: a writer unwound while it waited
+leaves the signal meant for it (GH #575)."
+  #+(or sbcl lispworks graph-db-ecl-modern-mp)
+  (loop
+     (with-recursive-lock-held ((lock-lock rw-lock))
+       (when (eql 0 (lock-readers rw-lock))
+         (return)))
+     #+lispworks (mp:semaphore-acquire (lock-semaphore rw-lock))
+     #+sbcl      (sb-thread:wait-on-semaphore (lock-semaphore rw-lock))
+     #+(and ecl graph-db-ecl-modern-mp)
+     (mp:wait-on-semaphore (lock-semaphore rw-lock)))
   ;; Old ECL: mp:wait-on-semaphore blocked indefinitely on 21.2.1 under load,
   ;; so poll lock-readers instead.
   #+(and ecl (not graph-db-ecl-modern-mp))
@@ -307,6 +315,11 @@ Old ECL: readers poll, so nothing to signal."
           (with-recursive-lock-held ((lock-lock rw-lock))
             (let ((was-front (%next-in-queue-p rw-lock self)))
               (queue-remove (lock-writer-queue rw-lock) my-entry)
+              ;; Unwound as the active writer, while readers drained: give
+              ;; the lock back, or every later reader waits for a writer
+              ;; that is gone (GH #575).
+              (when (eq (lock-writer rw-lock) self)
+                (setf (lock-writer rw-lock) nil))
               (when reading-p
                 ;; Restore read lock if upgrade failed/unwound
                 (incf (lock-readers rw-lock)))

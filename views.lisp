@@ -95,41 +95,29 @@ once per entry you want the node to contribute (zero, one, or many times)."
            ,@body)
          (error 'invalid-view-error :class-name ,name))))
 
-(defmethod lock-view-groups ((graph graph) (node node) &key (max-tries 10000))
-  (let ((view-groups (lookup-view-groups graph node))
-        (sleep 0.001))
-    (when view-groups
-      ;;(log:debug "LOCKING VIEW GROUPS FOR ~A: ~A" (type-of node) view-groups)
-      (let ((tries 0))
-        (loop until (> tries max-tries) do
-             (incf tries)
-             (let ((locks nil))
-               (handler-case
-                   (progn
-                     (dolist (group view-groups)
-                       (let ((lock (acquire-write-lock (view-group-lock group)
-                                                       :wait-p nil)))
-                         (if (rw-lock-p lock)
-                             (push lock locks)
-                             (error "~A" group)))))
-                 (error (c)
-                   (declare (ignore c))
-                   ;;(log:debug "UNABLE TO ACQUIRE LOCK: ~A" c)
-                   ;;(log:debug "UNABLE TO LOCK VIEW GROUPS FOR ~A; TRY ~A. WAITING"
-                   ;;node tries)
-                   (map nil (lambda (lock)
-                              (when (rw-lock-p lock)
-                                (release-write-lock lock)))
-                        locks)
-                   (sleep (* tries sleep)))
-                 (:no-error (rv)
-                   (declare (ignore rv))
-                   ;;(log:debug "LOCKED VIEW GROUPS FOR ~A!" node)
-                   (return-from lock-view-groups (nreverse locks))))))
-        ;;(log:error "max-tries exceeded trying to lock views for ~A" node)
-        (error 'view-lock-error
-               :message
-               (format nil "max-tries exceeded trying to view-lock ~A" node))))))
+(defmethod lock-view-groups ((graph graph) (node node) &key max-tries)
+  "Take the write lock of each of NODE's view groups, waiting in its queue,
+and return them.  A waiting writer holds off new readers, so a commit gets
+in however often other threads read (GH #575); it tried without waiting
+and slept longer each time, and readers could keep it out for good.  The
+groups come in one order, by class name, so two writers cannot deadlock.
+MAX-TRIES is ignored."
+  (declare (ignore max-tries))
+  (let ((locks '())
+        (done nil))
+    (unwind-protect
+         (progn
+           (dolist (group (lookup-view-groups graph node))
+             (let ((lock (acquire-write-lock (view-group-lock group))))
+               (unless (rw-lock-p lock)
+                 (error 'view-lock-error
+                        :message (format nil "could not view-lock ~A"
+                                         node)))
+               (push lock locks)))
+           (setf done t)
+           (nreverse locks))
+      (unless done
+        (mapc #'release-write-lock locks)))))
 
 (defmacro with-locked-view-groups ((node graph) &body body)
   `(let ((locks nil))
@@ -367,14 +355,14 @@ otherwise another thread could skip the compile while the functions are stale."
 
 (defun reduce-equal (key1 key2)
   ;;(log:debug "REDUCE-EQUAL ~S < ~S" key1 key2)
-  (and (equal (first key1) (first key2))
+  (and (key-equal (first key1) (first key2))
        (equalp (second key1) (second key2))))
 
 (defun reduce-comp-lessp (key1 key2)
   ;;(log:debug "REDUCE-COMP-LESSP ~S < ~S" key1 key2)
   (cond ((less-than (first key1) (first key2))
          t)
-        ((and (equal (first key1) (first key2))
+        ((and (key-equal (first key1) (first key2))
               (key-vector< (second key1) (second key2)))
          t)
         (t nil)))
@@ -383,7 +371,7 @@ otherwise another thread could skip the compile while the functions are stale."
   ;;(log:debug "REDUCE-COMP-GREATERP ~S < ~S" key1 key2)
   (cond ((greater-than (first key1) (first key2))
          t)
-        ((and (equal (first key1) (first key2))
+        ((and (key-equal (first key1) (first key2))
               (key-vector> (second key1) (second key2)))
          t)
         (t nil)))
@@ -599,7 +587,7 @@ otherwise another thread could skip the compile while the functions are stale."
 |#
 
 (defun view-key-equal (key1 key2)
-  (equal (first key1) (first key2)))
+  (key-equal (first key1) (first key2)))
 
 (defun view-less-than (key1 key2)
   (less-than (first key1) (first key2)))

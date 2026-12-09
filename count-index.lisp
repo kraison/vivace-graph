@@ -144,11 +144,11 @@ graph.")
                      '%index-value-lessp
                      :head-key (list +min-sentinel+)
                      :tail-key (list +max-sentinel+)
-                     :key-equal 'equal
+                     :key-equal 'key-equal
                      :key-serializer 'serialize
                      :key-deserializer 'deserialize))
   (:method ((graph memory-graph-mixin))
-    (make-mem-skip-list :key-equal 'equal
+    (make-mem-skip-list :key-equal 'key-equal
                         :key-comparison '%index-value-lessp
                         :value-equal 'equal
                         :head-key (list +min-sentinel+) :head-value nil
@@ -158,7 +158,7 @@ graph.")
 (defun %open-count-skip-list (graph address backend)
   "Reopen a persisted count map at ADDRESS (Task 4's restore)."
   (open-heap-index backend :address address :heap (indexes graph)
-                   :comparison '%index-value-lessp :key-equal 'equal
+                   :comparison '%index-value-lessp :key-equal 'key-equal
                    :key-serializer 'serialize
                    :key-deserializer 'deserialize))
 
@@ -804,7 +804,7 @@ made general)."
              (when (typep node owner)
                (let ((tuple (%count-tuple cix node)))
                  (when (and tuple
-                            (every #'equal prefix tuple))
+                            (every #'key-equal prefix tuple))
                    (let* ((comps (subseq tuple 0 depth))
                           (cell (or (gethash comps delta)
                                     (setf (gethash comps delta)
@@ -920,7 +920,8 @@ depth ~D" (length pre) depth)))
                                 (d (progn
                                      (emit-own-before k)
                                      (and pending
-                                          (equal (car (first pending)) k)
+                                          (key-equal (car (first pending))
+                                                     k)
                                           (cdr (pop pending))))))
                            (emit k (+ (car v) (if d (car d) 0))
                                  (+ (or (cdr v) 0) (if d (cdr d) 0)))))

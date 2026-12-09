@@ -13,6 +13,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **Replication and view-walk benchmarks** (#574):
+  `tests/perf/replication-bench.lisp`. A master streaming to a slave,
+  catching up and live; a device's syncs with its hub over a socket, from
+  the first to pushes that merge; and view walks, rebuilds, and commits
+  while another thread walks. The second end of a replication bench runs
+  in a child image. `run-replication-bench`, or `tests/perf/run-bench.sh`
+  with a bench's name.
 - **The GUI explorer's read routes** (#553). Every node a route
   returns has a `name` made of its own values: the slots a request's
   `names` gives, else `:names` on `start-gui` or `make-gui-app`, else
@@ -29,7 +36,6 @@ between releases; cutting a release renames it to the new version and dates it.
   slots in `namedBy`; capabilities report the
   read's step as `readStep`. The page is unchanged and uses none of
   it yet.
-
 - **`regenerate-vector-segments graph`** (#567) builds every vector
   segment again from the nodes.
 - **`enable-forward-rules graph :on-step fn`** (#561): an application
@@ -76,6 +82,47 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A device's commit of a node a sync purged meanwhile** (#572) is
+  refused with `stale-revision-error`, and nothing is journaled. It
+  failed after it was journaled, and each open then replayed it and
+  failed the same way, so the store could not be opened. A store left
+  so is opened again by moving that commit's `.txn` file out of `tx/`
+  and opening with `:if-not-closed :recover` (manual, Chapter 16).
+- **Views and indexes with keys of mixed types** (#571). `less-than`
+  put NIL and T both before and after other symbols, timestamps and
+  UUIDs, and a number and a list each before the other; `greater-than`
+  agreed with neither. A view or index with such keys was in no order:
+  a lookup by key missed nodes, a map-reduce view with a NIL or T key
+  could count wrong, and a commit to one could hang for good. Keys now
+  have one order: NIL, then T, numbers, lists, timestamps, UUIDs, other
+  symbols and strings. Pairs that had an order keep it. **Once after
+  upgrading**, a store whose views or indexes may hold such keys, any
+  map-reduce view with a NIL or T key among them, rebuilds them:
+  `regenerate-all-views`, `regenerate-secondary-indexes`,
+  `regenerate-unique-indexes` and `rebuild-count-indexes`, each with
+  the graph.
+- **Keys equal in value** (#576). Two timestamps of one moment, two
+  UUID objects of one value, and `1` and `1.0` are now one key, where
+  they were neither equal nor before each other: a key read back from an
+  index is a new object, and `equal` compared these by identity. A view
+  keyed by such keys missed its nodes by key and counted each node as a
+  group of its own, and on the B+ tree a walk over them never ended,
+  until the heap ran out. Symbols of one name in two packages are
+  ordered by package, and characters, which signalled, sort after the
+  other symbols and before strings. Count indexes compare them so too.
+  The same one-time rebuild as for #571 puts a store right. A count
+  index inside a transaction and unique constraints still tally such
+  values apart (#577).
+- **A commit gets past threads that read its type's views** (#575). A
+  commit's view update tried each view's lock without waiting, and slept
+  a millisecond longer after each miss, while it held the transaction
+  manager's lock, so every other commit waited too. Threads reading a
+  view in a loop could keep it out for minutes: two paging with
+  `map-view :count`, or before #568 one walking the whole view. It now
+  waits in the lock's queue, as it always did on CCL, and holds off new
+  readers while it waits. A writer of the read-write lock that was
+  interrupted while readers drained stayed its writer, so every later
+  reader waited for good; it now gives the lock back.
 - **Vector search on a device finds what the device holds** (#567).
   Nodes that a hub sent were not in the device's vector segments, and
   nodes that it purged stayed in them, with their vectors, also after a

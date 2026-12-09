@@ -968,7 +968,7 @@ A read-write lock enforces a simple but powerful rule:
 VivaceGraph uses locks to protect critical, shared data structures:
 - *The Transaction Manager:* a recursive mutex (the manager's ~lock~ slot in ~transactions.lisp~), not a read-write lock, serializes transaction-id assignment and the commit itself; commit is the only critical section, so nothing reads under it.
 - *Hash Table Buckets:* each on-disk linear hash table keeps a vector of per-bucket mutexes for writes, and read-write locks on its count, split and overflow state (~linear-hash.lisp~).
-- *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index. It comes after the transaction manager's: a commit updates the views with the manager's lock held, so code that holds a view's lock must not open a snapshot or a transaction. ~map-view~ and ~map-reduced-view~ therefore let go of it before they call their function (#568).
+- *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index. It comes after the transaction manager's: a commit updates the views with the manager's lock held, so code that holds a view's lock must not open a snapshot or a transaction. ~map-view~ and ~map-reduced-view~ therefore let go of it before they call their function (#568).  A commit waits in the lock's queue, and holds off new readers while it waits, so readers cannot keep it out (#575).
 
 The per-class read-write locks that ~schema.lisp~ creates for each node type have macros (~with-write-locked-class~ / ~with-read-locked-class~) but no caller; nothing takes them (GH #503). The public API for the locks themselves is the ~with-read-lock~ and ~with-write-lock~ macros. As an application developer, you will rarely, if ever, need them directly: the transaction system and the view manager handle the necessary locking for you. Their existence is key to understanding how VivaceGraph guarantees thread safety at the lowest levels of the storage engine; =docs/architecture.md= draws every thread and lock of a running process.
 
@@ -1749,7 +1749,7 @@ The most common use for a view is to create a simple secondary index on a node p
 - *`(<class-name> <graph-name>)`*: Specifies which node type this view applies to.
 - *`lambda (node-instance)`*: A function that receives an instance of your node class.
 - *`yield (key) (value)`*: The core of the map function. You call `yield` to create an entry in the index.
-  - The `key` is the value you want to be able to search for (e.g., a username, an email address, a timestamp).
+  - The `key` is the value you want to be able to search for (e.g., a username, an email address, a timestamp).  Keys of different types may share a view, in one order: ~NIL~, then ~T~, numbers, lists (element by element), timestamps, UUIDs, other symbols by name and then package, characters, and strings (GH #571, #576).  Keys equal in value are one key, though they are different objects: two timestamps of one moment, two UUIDs of one value, ~1~ and ~1.0~.  A key of ~NIL~ cannot be looked up with ~:key~, which takes ~NIL~ for no key at all; walk the view for it, or yield something else.
   - The `value` is typically `nil` for simple indexes, as the index automatically stores the node's ID.
 
 **** Example: Indexing Usernames and Post Timestamps
@@ -4609,7 +4609,7 @@ The device may have an edit of such a node that the hub has not had yet. It then
 
 A device in another language has to do the same, with the wire as it is: it neither applies a shipped node that it has an unpushed op on, nor lists it under ~:created~ in its ack, and it syncs again after its push.
 
-An application may commit on a device while a sync runs. A transaction that had read a node before the pull wrote it ends with ~stale-revision-error~ and commits nothing: run it again.
+An application may commit on a device while a sync runs. A transaction that had read a node before the pull wrote it ends with ~stale-revision-error~ and commits nothing: run it again. So does one that edits or deletes a node the pull purged; run again, it no longer finds the node (GH #572). Up to this fix such a commit failed after it was journaled, and the store could not be opened again: with the store closed, move that commit's ~.txn~ file out of ~tx/~ (the others are commits still to be replayed), and open it with ~:if-not-closed :recover~.
 
 Up to release 5.2.1 the hub's copy hid such an edit on the device. A full resync shows what the hub has. A shipped node was also added to the device's views and indexes beside the entries of the copy it replaced, so a view could list a node under an old key, a map-reduce view counted it twice, and a unique value stayed taken. Regenerate them once on each device:
 

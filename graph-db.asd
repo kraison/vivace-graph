@@ -469,7 +469,10 @@ and read-only neighborhood exploration."
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
-               (:file "prolog-bench"))
+               (:file "prolog-bench")
+               ;; replication, peer syncs and view walks, with a child
+               ;; image for the second end (GH #574)
+               (:file "replication-bench"))
   :perform (test-op (op c)
                     (uiop:symbol-call :graph-db/perf-test :run-perf)))
 
@@ -754,6 +757,7 @@ cl-temporal-extent."
                (:file "peer-scope-tests")
                (:file "view-tests")
                (:file "view-walk-tests")       ; GH #568
+               (:file "view-lock-tests")       ; GH #575
                (:file "query-tests")
                (:file "prolog-mutation-tests")
                (:file "prolog-functor-tests")
@@ -790,6 +794,7 @@ cl-temporal-extent."
                (:file "memory-graph-tests")
                (:file "unique-constraint-tests")
                (:file "index-tests")
+               (:file "key-order-tests")     ; GH #571
                (:file "count-index-tests")   ; GH #361
                (:file "count-journal-tests") ; GH #521
                (:file "count-rebuild-tests") ; GH #538
@@ -814,6 +819,7 @@ cl-temporal-extent."
                (:file "peer-disclosure-tests") ; GH #569
                (:file "peer-index-tests")
                (:file "peer-vector-tests")     ; GH #567
+               (:file "peer-purged-commit-tests") ; GH #572
                (:file "open-hygiene-tests")    ; GH #222, #224
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340

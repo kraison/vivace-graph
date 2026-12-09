@@ -261,6 +261,41 @@
     (release-read-lock lock)))
 
 #+(or sbcl lispworks ecl)
+(test rw-lock-aborted-draining-writer-gives-the-lock-back
+  "A writer aborted while it waits for readers to drain is no longer the
+active writer: later readers and writers get the lock (GH #575).  It
+stayed the writer, and every later reader waited for good."
+  (let ((lock (make-rw-lock))
+        (read (bt:make-semaphore))
+        (release (bt:make-semaphore))
+        (reader nil)
+        (writer nil))
+    (setf reader (bt:make-thread
+                  (lambda ()
+                    (with-read-lock (lock)
+                      (bt:signal-semaphore read)
+                      (bt:wait-on-semaphore release)))))
+    (bt:wait-on-semaphore read)
+    (setf writer (bt:make-thread
+                  (lambda ()
+                    (acquire-write-lock lock :wait-p t))))
+    ;; The writer is the active one, and waits for the reader.
+    (loop repeat 200
+          until (lock-writer lock)
+          do (sleep 0.01))
+    (is-true (lock-writer lock))
+    (bt:destroy-thread writer)
+    (sleep 0.1)
+    (bt:signal-semaphore release)
+    (%join-thread-with-timeout reader)
+    (let ((next (bt:make-thread
+                 (lambda ()
+                   (with-read-lock (lock) t)
+                   (with-write-lock (lock) t)
+                   :done))))
+      (is (eq :done (ignore-errors (%join-thread-with-timeout next)))))))
+
+#+(or sbcl lispworks ecl)
 (test rw-lock-concurrent-read-to-write-upgrades
   "Two concurrent readers upgrading to write locks via :reading-p do not deadlock."
   (let ((lock (make-rw-lock))
