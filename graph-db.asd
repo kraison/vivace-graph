@@ -813,6 +813,7 @@ cl-temporal-extent."
                (:file "peer-index-tests")
                (:file "peer-vector-tests")     ; GH #567
                (:file "peer-purged-commit-tests") ; GH #572
+               (:file "peer-cut-pull-tests")   ; GH #573
                (:file "open-hygiene-tests")    ; GH #222, #224
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340

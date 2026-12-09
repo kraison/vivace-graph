@@ -4315,7 +4315,7 @@ Having no heap, an in-memory graph's durable record is the same write-ahead tran
 
 Persisting the derived structures in the image — rather than rebuilding them on open — is what keeps open fast; rebuilding aggregate (reduce) views in particular is expensive.
 
-You may force a checkpoint at any time with ~checkpoint-memory-graph~, which writes the image and clears the journal *now*, without closing. This matters for a *peer device* (Chapter 16): pulled state is applied directly and is not journaled, so it is durable only through the image. Call ~checkpoint-memory-graph~ after a ~peer-sync~ so a restart need not re-sync the pulled subgraph.
+You may force a checkpoint at any time with ~checkpoint-memory-graph~, which writes the image and clears the journal *now*, without closing. This matters for a *peer device* (Chapter 16): pulled state is applied directly and is not journaled, so it is durable only through the image. Call ~checkpoint-memory-graph~ after a ~peer-sync~ so a restart need not re-sync the pulled subgraph: without it, the device's next ~peer-sync~ after a restart is a full resync (#573).
 
 *** Eager vs. lazy: the open-latency trade-off
 
@@ -4573,7 +4573,12 @@ A hub writes the conflicts of an op to ~conflicts.dat~ just before it commits th
 
 The per-field stamps and the origins of nodes are written when a peer is closed, so a kill loses those made since it was opened. A field without a stamp loses to the next edit that has one.
 
-A device that was killed during a sync can have wrong entries in its views and indexes, and one in memory that was killed before its checkpoint can miss an edit for good (#573). Run a full resync and, on disk, the functions under "A node shipped over the device's own edits".
+A device applies what it pulls in steps, and journals none of it: the node to the heap, then the views and indexes, then the cursor and the op's id. Before the first step it writes ~pull-pending.dat~ beside its store. A device on disk removes it at the end of the sync session; one in memory removes it when it next writes its checkpoint. An open that finds the file puts the device right (#573):
+
+- On disk, the heap has what was applied, and the views and indexes may still hold entries of the versions it replaced. The open builds them again from the heap, and logs a warning that it does. The hub sends again what the cursor has not passed, and applying an op again changes nothing.
+- In memory, what was pulled since the last checkpoint is gone, while the cursor and the applied op-ids say it is here. The open writes ~resync-needed.dat~, and the next ~peer-sync~ is a full resync, which brings it back; the device's own commits are in its journal. The file goes once that sync is done.
+
+Up to this fix, a device killed during a sync could keep wrong entries in its views and indexes, and one in memory killed before its checkpoint missed what it had pulled for good. A device left so by an earlier release is put right by a full resync and, on disk, the functions under "A node shipped over the device's own edits".
 
 *** Hooks and forward rules on a hub
 

@@ -1260,6 +1260,7 @@ not here is applied even then: it hides nothing, and an edge may need it
             (push (shipped-node-write w graph) final))))
       (setf final (nreverse final))
       (when final
+        (note-peer-pull-pending graph)
         (apply-pulled-writes final graph tx-id)
         ;; The stamps here are of values that are gone.  One could be past
         ;; the hub's next edit of its field (GH #565).
@@ -1309,6 +1310,7 @@ ops."
           (dolist (c conflicts)
             (setf (peer-conflict-op-id c) (peer-op-op-id op)))
           (record-peer-conflicts graph conflicts)
+          (note-peer-pull-pending graph)
           (apply-pulled-writes final-writes graph (peer-op-tx-id op))
           (apply-pulled-writes-to-indexes final-writes graph)
           ;; Stamp the fields that took a new value.
@@ -1626,6 +1628,8 @@ in between: it would put entries back into the indexes."
                        for node = (or (lookup-edge id :graph graph)
                                       (lookup-vertex id :graph graph))
                        when node collect node)))
+      (when nodes
+        (note-peer-pull-pending graph))
       (dolist (n nodes) (when (typep n 'edge)   (peer-purge-node graph n)))
       (dolist (n nodes) (when (typep n 'vertex) (peer-purge-node graph n)))
       (forget-peer-conflicts graph ids))))
@@ -1956,6 +1960,10 @@ the writer's report, a plist of id lists: :CREATED, :PURGED and :DEFERRED."
                                                    :purge-rest-p purge-unshipped
                                                    :reply reply))
                (let ((result (%peer-await-barrier graph reply barrier-poll barrier-stall)))
+                 ;; The pull is on disk, indexes and all.  In memory it is
+                 ;; safe with the next checkpoint (GH #573).
+                 (unless (memory-graph-p graph)
+                   (clear-peer-pull-pending graph))
                  (peer-write-plist
                   (list :created (peer-ids->string (getf result :created))
                         :purged  (peer-ids->string (getf result :purged))
@@ -1989,11 +1997,15 @@ was edited here again.  An ordinary sync takes these the next time; a full
 resync with any is to be run again."
   (let ((created '())
         (purged '())
-        (deferred '()))
+        (deferred '())
+        ;; What an in-memory device pulled before a kill is gone, while the
+        ;; cursor says it has it: only a full resync brings it back (GH #573).
+        (lost-p (probe-file (peer-resync-needed-file graph))))
     (loop repeat *peer-sync-sessions*
           do (let ((result (peer-sync-session graph
                                               :attempts attempts
-                                              :full-resync full-resync
+                                              :full-resync (or full-resync
+                                                               lost-p)
                                               :purge-unshipped purge-unshipped
                                               :barrier-poll barrier-poll
                                               :barrier-stall barrier-stall)))
@@ -2005,7 +2017,31 @@ resync with any is to be run again."
       (log:warn "peer-sync: ~D node~:P edited here during each of ~D pulls; ~
 the hub's state of them is still to come"
                 (length deferred) *peer-sync-sessions*))
+    (when lost-p
+      (delete-file lost-p))
     (list :created created :purged purged :deferred deferred)))
+
+(defun repair-cut-pull (graph)
+  "Put right the device GRAPH, which a kill or an error stopped part way
+through a pull (GH #573).  On disk its heap has what was applied, and its
+views and indexes may still have entries of the versions that replaced:
+they are built again from the heap, and the hub sends again what the
+cursor has not passed.  In memory what was pulled since the last
+checkpoint is gone, while the cursor and the applied op-ids say it is
+here: the next PEER-SYNC is a full resync."
+  (let ((*graph* graph))
+    (cond ((memory-graph-p graph)
+           (%touch-file (peer-resync-needed-file graph)))
+          (t
+           (log:warn "~A: a pull was cut short; rebuilding the views and ~
+indexes" (graph-name graph))
+           (regenerate-all-views graph)
+           (regenerate-secondary-indexes graph)
+           (regenerate-unique-indexes graph)
+           (rebuild-count-indexes graph)
+           (regenerate-spatial-indexes graph)
+           (regenerate-vector-segments graph)))
+    (clear-peer-pull-pending graph)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Lifecycle: start/stop-replication specialized on peer-graph.
@@ -2033,6 +2069,9 @@ the hub's state of them is still to come"
             (lambda () (peer-server-accept-loop graph))
             :name (format nil "~A-peer-hub" (graph-name graph)))))
     (:device
+     ;; Before anything writes: a pull this device did not finish (GH #573).
+     (when (probe-file (peer-pull-pending-file graph))
+       (repair-cut-pull graph))
      ;; Start the single-writer funnel; pulls are driven explicitly by PEER-SYNC
      ;; (a Branch A device is read-only and pulls on demand, not a live stream).
      (setf (peer-writer-mailbox graph) (make-mailbox))

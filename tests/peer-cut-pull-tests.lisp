@@ -1,0 +1,157 @@
+;;;; A device stopped part way through a pull (GH #573).
+;;;;
+;;;; A device applies what it pulls in steps, with no journal: the node to the
+;;;; heap, then its views and indexes, then the cursor and the op's id.  Cut
+;;;; between the first two, and the hub's sending the op again left the views
+;;;; with the old value too.  In memory, what was pulled since the last
+;;;; checkpoint was lost for good, the cursor being past it.  The cuts here are
+;;;; errors thrown at those points, and the ops are applied as the device's
+;;;; writer does; the device helpers are peer-vector-tests.lisp's.
+
+(in-package #:graph-db/test)
+
+(def-suite peer-cut-pull-suite
+  :description "A device whose pull was cut short."
+  :in graph-db-suite)
+
+(in-suite peer-cut-pull-suite)
+
+(defvar *ppk-cut* nil
+  "When true, the counting view's map function signals: a pull cut after
+the heap write and before the views.")
+
+(defun ppk-view ()
+  (def-view ppk-by-title :lessp (pv-doc :graph-db-peer-vector-test)
+    (:map (lambda (doc)
+            (when *ppk-cut*
+              (error "A pull cut before the views."))
+            (let ((title (slot-value doc 'title)))
+              (when title
+                (yield title 1)))))
+    (:reduce (lambda (keys values)
+               (declare (ignore keys))
+               (reduce #'+ values)))))
+
+(defmacro with-ppk-device ((g dir) &body body)
+  "WITH-PV-DEVICE with the counting view.  Its definition goes with the
+device: the registry is the image's."
+  (let ((specs (gensym "SPECS")))
+    `(let ((,specs (gethash *pv-graph-name*
+                            graph-db::*schema-view-metadata*)))
+       (unwind-protect
+            (with-pv-device (,g ,dir)
+              (ppk-view)
+              ,@body)
+         (setf (gethash *pv-graph-name* graph-db::*schema-view-metadata*)
+               ,specs)))))
+
+(defun ppk-counts (graph)
+  (sort (map-reduced-view (lambda (key id value)
+                            (declare (ignore id))
+                            (cons key value))
+                          'pv-doc 'ppk-by-title :graph graph :collect-p t)
+        #'string< :key #'car))
+
+(defun ppk-pending-p (dir)
+  (probe-file (merge-pathnames "pull-pending.dat" dir)))
+
+(defun ppk-resync-needed-p (dir)
+  (probe-file (merge-pathnames "resync-needed.dat" dir)))
+
+(test a-pull-cut-before-the-views-is-put-right-at-open
+  "The heap had the new name and the views the old.  The views are built
+again at open, and the op sent again finds them right."
+  (with-ppk-device (g dir)
+    (let* ((old (pv-data "old" 0.5 0.5))
+           (new (pv-data "new" 0.5 0.5))
+           (a (pv-ship g (gen-id) old)))
+      (signals error
+        (let ((*ppk-cut* t))
+          (pv-edit g a old new)))
+      (close-graph g :snapshot-p nil)
+      (setf g (pv-open #'open-graph dir))
+      (is-false (ppk-pending-p dir) "the marker is down after the repair")
+      (let ((*graph* g))
+        (pv-edit g a old new)
+        (is (equal '(("new" . 1)) (ppk-counts g)))))))
+
+(test a-pull-cut-before-the-op-is-noted-is-right
+  "The heap and the views had the new name, and the cursor and the op's id
+did not.  The op sent again changes nothing."
+  (with-ppk-device (g dir)
+    (let* ((old (pv-data "old" 0.5 0.5))
+           (new (pv-data "new" 0.5 0.5))
+           (a (pv-ship g (gen-id) old))
+           (persist (fdefinition 'graph-db::persist-peer-pull-cursor)))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'graph-db::persist-peer-pull-cursor)
+                   (lambda (&rest arguments)
+                     (declare (ignore arguments))
+                     (error "A pull cut before the op is noted.")))
+             (signals error (pv-edit g a old new)))
+        (setf (fdefinition 'graph-db::persist-peer-pull-cursor) persist))
+      (close-graph g :snapshot-p nil)
+      (setf g (pv-open #'open-graph dir))
+      (let ((*graph* g))
+        (pv-edit g a old new)
+        (is (equal '(("new" . 1)) (ppk-counts g)))))))
+
+(test the-pull-marker-goes-down-with-a-pull-and-up-at-open
+  "Without a sync session to end it, a pull's marker stays until an open
+has put the device right."
+  (with-ppk-device (g dir)
+    (is-false (ppk-pending-p dir))
+    (pv-ship g (gen-id) (pv-data "a" 0.5 0.5))
+    (is-true (ppk-pending-p dir))
+    (close-graph g :snapshot-p nil)
+    (setf g (pv-open #'open-graph dir))
+    (is-false (ppk-pending-p dir))
+    (is (equal '(("a" . 1)) (ppk-counts g)))))
+
+(defun ppk-memory-device (opener dir)
+  (funcall opener *pv-graph-name* dir
+           :peer-role :device :origin-id (id16 3)
+           :peer-host "localhost" :replication-port 0))
+
+(defun ppk-title (graph id)
+  (let ((node (lookup-vertex id :graph graph)))
+    (and node (slot-value node 'title))))
+
+(test a-memory-device-that-lost-its-pull-resyncs-in-full
+  "Closed without a checkpoint after a pull, it opens with what its last
+checkpoint had, while its cursor is past the pull: its next sync asks
+for everything."
+  (with-temp-directory (temp)
+    (let* ((dir (namestring temp))
+           (g (ppk-memory-device #'graph-db::make-memory-graph dir)))
+      (unwind-protect
+           (let* ((*graph* g)
+                  (old (pv-data "old" 0.5 0.5))
+                  (a (pv-ship g (gen-id) old)))
+             (graph-db::checkpoint-memory-graph g)
+             (is-false (ppk-pending-p dir) "a checkpoint takes it up")
+             (pv-edit g a old (pv-data "new" 0.5 0.5))
+             (is-true (ppk-pending-p dir))
+             (close-graph g :snapshot-p nil)
+             (setf g (ppk-memory-device #'graph-db::open-memory-graph dir))
+             (is (equal "old" (ppk-title g a)) "the pull is lost")
+             (is-true (ppk-resync-needed-p dir))
+             (is-false (ppk-pending-p dir)))
+        (ignore-errors (close-graph g :snapshot-p nil))))))
+
+(test a-memory-device-checkpointed-after-its-pull-keeps-it
+  (with-temp-directory (temp)
+    (let* ((dir (namestring temp))
+           (g (ppk-memory-device #'graph-db::make-memory-graph dir)))
+      (unwind-protect
+           (let* ((*graph* g)
+                  (old (pv-data "old" 0.5 0.5))
+                  (a (pv-ship g (gen-id) old)))
+             (pv-edit g a old (pv-data "new" 0.5 0.5))
+             (graph-db::checkpoint-memory-graph g)
+             (close-graph g :snapshot-p nil)
+             (setf g (ppk-memory-device #'graph-db::open-memory-graph dir))
+             (is (equal "new" (ppk-title g a)))
+             (is-false (ppk-resync-needed-p dir)))
+        (ignore-errors (close-graph g :snapshot-p nil))))))

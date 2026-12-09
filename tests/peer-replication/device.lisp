@@ -195,7 +195,36 @@
                                                                 'p-inspection)))
                 "lazy: inspection survives native-image reopen + materializes"))
                   (close-graph g2 :snapshot-p nil)))
-              (close-graph g :snapshot-p nil))))
+              (close-graph g :snapshot-p nil))
+          ;; --- LOST PULL (GH #573): an in-memory device closed with no
+          ;; checkpoint reopens without what it pulled, while its cursor is
+          ;; past it; its next sync is a full one and brings it back.
+          (when (and (uiop:getenv "REPL_DEVICE_MEMORY")
+                     (not (uiop:getenv "REPL_DEVICE_LAZY")))
+            (let ((g2 (open-memory-graph :peer-test-app dir
+                                         :peer-role :device
+                                         :origin-id *device-origin*
+                                         :peer-host "localhost"
+                                         :replication-port port
+                                         :replication-key "peer-secret")))
+              (flet ((n (type)
+                       (length (map-vertices #'identity g2 :collect-p t
+                                                           :vertex-type type))))
+                (let ((*graph* g2))
+                  (check (= 0 (n 'p-depot))
+                         "lost pull: no depot without a checkpoint (got ~D)"
+                         (n 'p-depot))
+                  (peer-sync g2)
+                  (check (= 1 (n 'p-depot))
+                         "lost pull: the full resync brings the depot back ~
+                          (got ~D)" (n 'p-depot))
+                  (check (= 1 (n 'p-inspection))
+                         "lost pull: and the inspection (got ~D)"
+                         (n 'p-inspection))
+                  (check (= 0 (n 'p-item))
+                         "lost pull: and not the purged item (got ~D)"
+                         (n 'p-item))))
+              (close-graph g2 :snapshot-p nil)))))
       (write-flag "device-done")
       (if (zerop *fails*)
           (progn (format t "~&DEVICE: PASS~%") (finish-output) (dexit 0))
