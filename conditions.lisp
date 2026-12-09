@@ -196,16 +196,23 @@ registry's ids on the wire while shipping the store's.  Reconcile it first ~
    (stale-epoch :initarg :stale-epoch :initform nil))
   (:documentation "A write whose old node is not the live head: a copy of
 an as-of result, a history entry, or a head held across a later commit
-(GH #355).  Signalled at commit, before anything is applied; not retried.")
+(GH #355); or of a node no longer there, as after a sync purged it, when
+CURRENT-REVISION is NIL (GH #572).  Signalled at commit, before anything is
+journaled; not retried.")
   (:report (lambda (error stream)
              (with-slots (instance current-revision stale-revision
                           current-epoch stale-epoch)
                  error
-               (format stream "Attempt to update ~A from stale revision ~A ~
-(epoch ~A); the live head is revision ~A (epoch ~A).  Copy the LIVE node ~
-and set its slots from what you read."
-                       instance stale-revision stale-epoch
-                       current-revision current-epoch)))))
+               (if current-revision
+                   (format stream "Attempt to update ~A from stale ~
+revision ~A (epoch ~A); the live head is revision ~A (epoch ~A).  Copy the ~
+LIVE node and set its slots from what you read."
+                           instance stale-revision stale-epoch
+                           current-revision current-epoch)
+                   (format stream "Attempt to update ~A from revision ~A ~
+(epoch ~A), which is no longer in the graph: a sync purged it, or it was ~
+removed."
+                           instance stale-revision stale-epoch))))))
 
 (define-condition duplicate-key-error (error)
   ((instance :initarg :instance)

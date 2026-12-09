@@ -62,6 +62,12 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A device's commit of a node a sync purged meanwhile** (#572) is
+  refused with `stale-revision-error`, and nothing is journaled. It
+  failed after it was journaled, and each open then replayed it and
+  failed the same way, so the store could not be opened. A store left
+  so is opened again by moving that commit's `.txn` file out of `tx/`
+  and opening with `:if-not-closed :recover` (manual, Chapter 16).
 - **Vector search on a device finds what the device holds** (#567).
   Nodes that a hub sent were not in the device's vector segments, and
   nodes that it purged stayed in them, with their vectors, also after a

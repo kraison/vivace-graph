@@ -3821,25 +3821,33 @@ a memory graph, the graphs WITH-AS-OF refuses for the same reason
 (defun validate-live-heads (tx graph)
   "Signal STALE-REVISION-ERROR when an update's or delete's OLD-NODE is not
 GRAPH's live head for that id, which the apply would archive over the real
-head (GH #355).  The safety net behind %TRANSACTION-PRE-IMAGE: runs after
-OCC validation under the manager lock, so a mismatch cannot be a
-concurrent commit, and no public path reaches it.  An id with no head yet
-\(a node created and deleted in this transaction) is left alone."
+head (GH #355), or when the id has no head, which a sync's purge leaves
+(GH #572).  The safety net behind %TRANSACTION-PRE-IMAGE: runs after OCC
+validation under the manager lock, before anything is journaled, so a
+mismatch cannot be a concurrent commit.  Only an id that TX itself creates
+may have no head yet."
   (dolist (write (writes tx))
     (when (typep write 'tx-update)
       (let* ((old (old-node write))
              (head (let ((*graph* graph))
                      (lookup-node (tx-write-table write graph)
                                   (id old) graph))))
-        (when (and (node-p head)
-                   (or (/= (revision head) (revision old))
-                       (/= (commit-epoch head) (commit-epoch old))))
-          (error 'stale-revision-error
-                 :instance (string-id old)
-                 :stale-revision (revision old)
-                 :stale-epoch (commit-epoch old)
-                 :current-revision (revision head)
-                 :current-epoch (commit-epoch head)))))))
+        (cond ((node-p head)
+               (when (or (/= (revision head) (revision old))
+                         (/= (commit-epoch head) (commit-epoch old)))
+                 (error 'stale-revision-error
+                        :instance (string-id old)
+                        :stale-revision (revision old)
+                        :stale-epoch (commit-epoch old)
+                        :current-revision (revision head)
+                        :current-epoch (commit-epoch head))))
+              ((not (nth-value 1 (gethash (id old)
+                                          (table (create-set tx)))))
+               (error 'stale-revision-error
+                      :instance (string-id old)
+                      :stale-revision (revision old)
+                      :stale-epoch (commit-epoch old)
+                      :current-revision nil)))))))
 
 (defmethod %commit ((tx tx))
   (when (eql (state tx) :active)
