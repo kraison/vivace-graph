@@ -308,6 +308,32 @@ the other."
                    (key-equal (car x) (car y))
                    (key-equal (cdr x) (cdr y)))))))
 
+(defun %real-hash-form (x)
+  "X as a double-float when one is X exactly, so that reals that are =
+have one form, and a lazy image can write it.  Both zeros are 0.0d0."
+  (let ((d (handler-case (coerce x 'double-float)
+             (error () nil))))
+    (cond ((null d) x)
+          ((zerop d) 0.0d0)
+          ((= x d) d)
+          (t x))))
+
+(defun key-hash-form (key)
+  "KEY as the key of an EQUAL hash table, in which keys that are KEY-EQUAL
+are EQUAL: a real as a double-float where one is it exactly, a timestamp
+or uuid as a list of its value under a symbol of this package, a list
+element by element (GH #577).  The form of a form is itself.  A tally
+keyed by it keeps KEY beside it wherever the key goes on."
+  (typecase key
+    (real (%real-hash-form key))
+    (timestamp (list '%key-hash-timestamp
+                     (day-of key) (sec-of key) (nsec-of key)))
+    (uuid:uuid (list '%key-hash-uuid (princ-to-string key)))
+    (cons (if (member (car key) '(%key-hash-timestamp %key-hash-uuid))
+              key
+              (cons (key-hash-form (car key)) (key-hash-form (cdr key)))))
+    (t key)))
+
 (defgeneric less-than (x y)
   (:documentation
    "Generic less-than operator.  Allows comparison of apples and oranges.")

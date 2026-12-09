@@ -237,7 +237,8 @@ their maps and goes on; about 280 bytes a key on SBCL (GH #538, design
 F6).")
 
 ;; One root owner's build: TABLES maps each fresh COUNT-INDEX to an
-;; EQUAL table of key -> (all . current), WRITTEN lists the maps that
+;; EQUAL table of the key's KEY-HASH-FORM -> (key all . current) (GH
+;; #577), WRITTEN lists the maps that
 ;; hold keys already, KEYS counts the keys now in TABLES.
 (defstruct (count-build (:constructor %make-count-build))
   (tables (make-hash-table :test 'eq))
@@ -250,11 +251,12 @@ walks.  COMPONENTS is kept, as the key's tail."
   (let* ((build *count-tally*)
          (table (gethash cix (count-build-tables build)))
          (key (cons (length components) components))
-         (pair (gethash key table)))
-    (if pair
-        (progn (incf (car pair) d-all)
-               (incf (cdr pair) d-current))
-        (progn (setf (gethash key table) (cons d-all d-current))
+         (form (key-hash-form key))
+         (entry (gethash form table)))
+    (if entry
+        (progn (incf (cadr entry) d-all)
+               (incf (cddr entry) d-current))
+        (progn (setf (gethash form table) (list* key d-all d-current))
                (incf (count-build-keys build))))))
 
 (defun %count-adjust (cix components d-all d-current)
@@ -448,26 +450,26 @@ skip list is then written greatest key first with no search, another
 backend by adds, least key first.  Otherwise each pair is an
 adjustment, as a commit makes (design F4, F6)."
   (let ((sl (count-index-skip-list cix))
-        (current-p (count-index-current-p cix)))
-    (flet ((value (key)
-             (let ((pair (gethash key table)))
-               (cons (car pair) (and current-p (cdr pair)))))
-           (keys (lessp)
-             (sort (loop for key being the hash-keys of table
-                         collect key)
-                   lessp)))
+        (current-p (count-index-current-p cix))
+        ;; Each (key all . current).
+        (entries (loop for entry being the hash-values of table
+                       collect entry)))
+    (flet ((value (entry)
+             (cons (cadr entry) (and current-p (cddr entry))))
+           (sorted (lessp)
+             (sort entries lessp :key #'car)))
       (cond ((not fresh-p)
-             (maphash (lambda (key pair)
-                        (%count-adjust cix (rest key)
-                                       (car pair) (cdr pair)))
-                      table))
+             (dolist (entry entries)
+               (%count-adjust cix (rest (car entry))
+                              (cadr entry) (cddr entry))))
             ((skip-list-p sl)
-             (dolist (key (keys (lambda (a b)
-                                  (%index-value-lessp b a))))
-               (push-first-in-fresh-skip-list sl key (value key))))
+             (dolist (entry (sorted (lambda (a b)
+                                      (%index-value-lessp b a))))
+               (push-first-in-fresh-skip-list sl (car entry)
+                                              (value entry))))
             (t
-             (dolist (key (keys #'%index-value-lessp))
-               (add-to-skip-list sl key (value key))))))))
+             (dolist (entry (sorted #'%index-value-lessp))
+               (add-to-skip-list sl (car entry) (value entry))))))))
 
 (defun %flush-count-tally (build)
   "Write BUILD's tallies to their maps and empty them."
@@ -794,7 +796,8 @@ Signals on more than the arity."
 (defun overlay-count-delta (ov cix depth prefix)
   "What the open transaction's writes add to CIX at DEPTH under PREFIX
 \(a canonical component list, NIL for every entry): an EQUAL table,
-components -> (D-ALL . D-CURRENT), the apply pass's arithmetic
+the components' KEY-HASH-FORM -> (COMPONENTS D-ALL . D-CURRENT), so that
+components equal in value are one entry (GH #577); the apply pass's arithmetic
 \(APPLY-TX-WRITE-TO-COUNT-INDEXES) run over OVERLAY-WRITES write for
 write.  Bounded by the write set (GH #411; spacetime's #361 delta,
 made general)."
@@ -806,11 +809,12 @@ made general)."
                  (when (and tuple
                             (every #'key-equal prefix tuple))
                    (let* ((comps (subseq tuple 0 depth))
-                          (cell (or (gethash comps delta)
-                                    (setf (gethash comps delta)
-                                          (cons 0 0)))))
-                     (incf (car cell) d-all)
-                     (incf (cdr cell) d-current)))))))
+                          (form (key-hash-form comps))
+                          (cell (or (gethash form delta)
+                                    (setf (gethash form delta)
+                                          (list* comps 0 0)))))
+                     (incf (cadr cell) d-all)
+                     (incf (cddr cell) d-current)))))))
       (dolist (w (overlay-writes ov) delta)
         ;; The new version arrives, the old one leaves, and a deleted
         ;; new version only leaves.
@@ -847,9 +851,10 @@ granularity; a re-apply is repaired by a rebuild first (GH #361)."
                               (count-index-skip-list cix)
                               (cons (length key) key)))
                        (v (and node (%sn-value node)))
-                       (d (and ov (gethash key (overlay-count-delta
-                                                ov cix (length key)
-                                                key)))))
+                       (d (and ov (cdr (gethash (key-hash-form key)
+                                                (overlay-count-delta
+                                                 ov cix (length key)
+                                                 key))))))
                   (values (+ (if v (car v) 0) (if d (car d) 0))
                           (and (count-index-current-p cix)
                                (+ (if v (or (cdr v) 0) 0)
@@ -896,7 +901,9 @@ depth ~D" (length pre) depth)))
                    (pending
                      (and ov
                           (let ((out '()))
-                            (maphash (lambda (k d) (push (cons k d) out))
+                            (maphash (lambda (form entry)
+                                       (declare (ignore form))
+                                       (push entry out))
                                      (overlay-count-delta ov cix depth pre))
                             (sort out #'%index-value-lessp :key #'car)))))
               (labels ((emit (comps all cur)
