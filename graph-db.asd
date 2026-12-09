@@ -462,7 +462,10 @@ and read-only neighborhood exploration."
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
-               (:file "prolog-bench"))
+               (:file "prolog-bench")
+               ;; replication, peer syncs and view walks, with a child
+               ;; image for the second end (GH #574)
+               (:file "replication-bench"))
   :perform (test-op (op c)
                     (uiop:symbol-call :graph-db/perf-test :run-perf)))
 

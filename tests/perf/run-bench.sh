@@ -52,6 +52,11 @@ case "$1" in
   | bench-blocked-full-pass | bench-blocked-forward-step)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::$1 :scale :small)" ;;
+  run-replication-bench)
+    CALL="(graph-db/perf-test::run-replication-bench :scale :small)" ;;
+  bench-slave-replication | bench-peer-sync | bench-view-walk)
+    CALL="(graph-db/perf-test::run-replication-bench :scale :small \
+:only '(graph-db/perf-test::$1))" ;;
   *)
     echo "unknown FUNCTION: $1" >&2
     exit 2 ;;

@@ -13,6 +13,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **Replication and view-walk benchmarks** (#574):
+  `tests/perf/replication-bench.lisp`. A master streaming to a slave,
+  catching up and live; a device's syncs with its hub over a socket, from
+  the first to pushes that merge; and view walks, rebuilds, and commits
+  while another thread walks. The second end of a replication bench runs
+  in a child image. `run-replication-bench`, or `tests/perf/run-bench.sh`
+  with a bench's name.
 - **`regenerate-vector-segments graph`** (#567) builds every vector
   segment again from the nodes.
 - **`enable-forward-rules graph :on-step fn`** (#561): an application
