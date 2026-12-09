@@ -627,3 +627,31 @@ the worker's: it takes minutes and its numbers go in the issue.
 The bench's full run before (after Task 1) and after (after Task 7),
 the read step set from it, and the numbers written into the manual
 and the unit's issue are the controller's.
+
+---
+
+## What the build changed (2026-12-09)
+
+The tasks above are as planned. Building and reviewing them changed
+these things, and the design document says each where it belongs:
+
+- **Task 4:** a plain list is bounded by the read step too, and `read`
+  counts every id looked up, live node or not; with no slot named a
+  node is matched over its own type's slots; a place whose node is
+  gone passes one id fewer than its count.
+- **Task 5:** an index declared and never built has no index object
+  (the registry itself is NIL until one is created); a probe the
+  canonicalizer refuses is left out; probes that canonicalize alike
+  are walked once; a hit is kept only when the node as read still
+  carries the entry's key (`%index-hit-p`); only integers are tried
+  as numbers.
+- **Task 6:** the counts by kind read each edge: a deleted edge stays
+  in the adjacency index until the store is compacted.
+- **Task 7:** `neighbors` gives no `count`, since counting reads every
+  edge of the kind and the node route has it; an edge is a row when
+  `active-edge-p` keeps it; the fixture's edge type and its subtype
+  are in the reviewed functor inventory.
+- **How it was built:** each task by a local-agent worker from a
+  brief, a second worker reviewing tasks 4, 5 and 7, the session
+  checking each finding against the code, one fix-up round each, and
+  a mutation check of every task's tests by the session.
