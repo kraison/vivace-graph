@@ -214,6 +214,11 @@ export async function sidebarChecks(h, ctx) {
   check("R4 an engine error is shown word for word and can be dismissed",
         /\.dirty exists; graph not closed properly/.test(strip || "") &&
         !!dismissed, strip);
+  check("R2 a verb on a row does not pick that row's graph",
+        (await text("#graph-name")).trim() === "drive-annex" &&
+        await value(`document.querySelector('${row("drive-annex")}')` +
+                    `.classList.contains("selected")`) === true,
+        await text("#graph-name"));
 
   // --- one stats request a pick, shared with the builder -----------------
   await click("#tab-query");

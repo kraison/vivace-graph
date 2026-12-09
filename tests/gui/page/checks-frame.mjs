@@ -98,31 +98,34 @@ export async function frameChecks(h, ctx) {
         { host, find, node });
   await h.shot("wide-both");
 
-  // The clear part: between the two panels.
+  // The clear part, with Find folded: what is left of the node's
+  // panel, whose middle is far from the canvas's own.
+  await click("#find-fold");
   await go(`#graph=${G}&node=${C}`);
   await titleIs(nameOf[C]);
-  const middle = (find.right + node.left) / 2;
+  const middle = (host.left + node.left) / 2;
   const whereC = await h.place(C);
   check("3.2 centring uses the part of the canvas that is clear",
         near(whereC.x, middle, 8) &&
-        near(whereC.y, host.top + host.height / 2, 8),
+        near(whereC.y, host.top + host.height / 2, 8) &&
+        Math.abs(middle - (host.left + host.width / 2)) > 150,
         { whereC, middle });
-  const hidden = () => cy(
+  const xs = () => cy(
     `(function(){var b=cy.container().getBoundingClientRect();` +
-    `return cy.nodes().filter(function(n){var p=n.renderedPosition();` +
-    `var x=b.left+p.x;return x<${find.right}||x>${node.left}||` +
-    `p.y<0||p.y>cy.height();}).length;}())`);
+    `return cy.nodes().map(function(n){` +
+    `return b.left+n.renderedPosition().x;});}())`);
   // The picture is dragged to the right, under the node's panel.
-  await h.drag(find.right + 40, host.top + 60,
-               find.right + 440, host.top + 60);
-  const lost = await hidden();
+  await h.drag(host.left + 40, host.top + 60,
+               host.left + 540, host.top + 60);
+  const lost = (await xs()).filter((x) => x > node.left).length;
   await click("#canvas-fit");
+  const fitted = await xs();
+  const mean = fitted.reduce((sum, x) => sum + x, 0) / fitted.length;
   check("3.2 Fit uses the part of the canvas that is clear",
-        lost === 3 && (await hidden()) === 0 &&
-        (await h.nodesDrawn()) === 3,
-        { lost, now: await hidden(),
-          at: await cy(`cy.nodes().map(function(n){` +
-                       `return n.renderedPosition();})`) });
+        lost > 0 && fitted.length === 3 &&
+        fitted.every((x) => x > host.left && x < node.left) &&
+        near(mean, middle, 20), { lost, fitted, mean, middle });
+  await click("#find-tab");
 
   // --- folding -----------------------------------------------------------
   await click("#find-fold");

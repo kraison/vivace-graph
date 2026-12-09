@@ -174,13 +174,18 @@ export async function addressChecks(h, ctx) {
   await h.stub(/\/api\/graphs$/, JSON.stringify({ graphs: [
     { name: G, location: "", open: true }] }));
   await h.navigate("about:blank");
+  const mark = h.requests.length;
   await h.navigate(`${ctx.rootUrl}#graph=drive-annex`);
   const won = await until(
     `document.getElementById("graph-name").textContent.trim() ` +
     `=== "drive-annex" && document.getElementById("stats-body")` +
     `.textContent.indexOf("drive-annex is not open") >= 0`, 20000);
-  check("R5 3.6 the address's graph wins over a lone open one",
-        !!won && (await hash()) === "#graph=drive-annex", await hash());
+  await h.idle(300);
+  check("R5 3.6 the address's graph wins over a lone open one, " +
+        "which is not picked first",
+        !!won && (await hash()) === "#graph=drive-annex" &&
+        h.asked(/drive-library\/stats$/, mark).length === 0,
+        { hash: await hash(), asked: h.asked(/\/stats$/, mark) });
   await h.release();
 
   // --- under a prefix ----------------------------------------------------
