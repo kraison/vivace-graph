@@ -242,6 +242,9 @@ export async function explorerChecks(h, ctx) {
 
   await h.tap(A);
   await panelOn(nameOf[A]);
+  // The panel may have come over the node: bring it back into the
+  // clear part before the click on it.
+  await click("#canvas-fit");
   await h.rightTap(A);
   const byRemoval = await closed();
   await h.tap(shelves.North);
@@ -358,10 +361,12 @@ export async function explorerChecks(h, ctx) {
     `return cy.nodes().filter(function(n){var p=n.renderedPosition();` +
     `return p.x<0||p.y<0||p.x>w||p.y>h;}).length;}())`);
   host = await h.box("#cy");
-  for (let i = 0; i < 6; i += 1) {
+  // Zoomed in by the wheel until the view has lost more than ten:
+  // how many notches that takes depends on the zoom it began at.
+  for (let i = 0; i < 40 && (await outside()) <= 10; i += 1) {
     await h.wheel(host.left + 200, host.top + 200, -400);
+    await h.idle(60);
   }
-  await until(async () => (await outside()) > 10);
   const lost = await outside();
   await click("#canvas-fit");
   check("3.1 Fit brings every node into view",
