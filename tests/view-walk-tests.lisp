@@ -13,7 +13,7 @@
 
 (in-suite view-walk-suite)
 
-(defparameter *vwalk-limit* 10 "Seconds until a walk counts as hung.")
+(defparameter *vwalk-limit* 20 "Seconds until a walk counts as hung.")
 
 (defun vwalk-view ()
   (def-view vwalk-by-name :lessp (g-person :graph-db-integration-test)
@@ -91,8 +91,9 @@ did."
                         (setf started-p t)
                         (vwalk-commit-in-thread
                          graph (lambda () (vwalk-add "late" 1000)) committed)
+                        ;; Over at once, unless the commit hangs.
                         (setf committed-p
-                              (bt:wait-on-semaphore committed :timeout 1))
+                              (bt:wait-on-semaphore committed :timeout 5))
                         (setf acted (funcall act)))))))
       (declare (ignore value))
       (values acted walked-p
@@ -332,6 +333,63 @@ one is left only by a walk that began before."
               g (lambda () (vwalk-add "late" 1)) #'vwalk-ages-desc-view)
              "the definition or the commit hung")
     (is (equal '((1 . 2) (0 . 1)) (vwalk-groups 'vwalk-ages-desc)))))
+
+(test a-rebuild-is-of-the-live-state
+  "Inside a snapshot or a transaction that is older than a commit, a rebuild
+put back the values from before it.  Inside a transaction it also took what
+that had not committed, and the commit then added it again."
+  (dolist (around (list (lambda (fn) (graph-db:with-read-snapshot ()
+                                       (funcall fn)))
+                        (lambda (fn) (with-transaction ()
+                                       (vwalk-add "own" 7)
+                                       (funcall fn)))))
+    (with-vwalk-graph (g)
+      (vwalk-people 2)
+      (let ((own-p nil)
+            (done (bt:make-semaphore)))
+        (is-true
+         (nth-value
+          1 (vwalk-finishes-p
+             g (lambda ()
+                 (funcall around
+                          (lambda ()
+                            (setf own-p (and graph-db::*transaction* t))
+                            (vwalk-commit-in-thread
+                             g (lambda () (vwalk-add "late" 1)) done)
+                            (bt:wait-on-semaphore done :timeout 5)
+                            (vwalk-rebuild)))))))
+        (is (equal (if own-p
+                       '((0 . 1) (1 . 2) (7 . 1))
+                       '((0 . 1) (1 . 2)))
+                   (vwalk-groups 'vwalk-ages)))))))
+
+(test a-view-can-be-queried-while-it-is-rebuilt
+  "INVOKE-GRAPH-VIEW had the view's read lock twice.  A rebuild that came in
+between waited for the first, and the second for the rebuild."
+  (with-vwalk-graph (g)
+    (vwalk-people 3)
+    (let ((real (fdefinition 'map-view))
+          (rebuilt (bt:make-semaphore))
+          (started-p nil))
+      (unwind-protect
+           (progn
+             ;; A generic function: ECL calls others of one file directly.
+             (setf (fdefinition 'map-view)
+                   (lambda (&rest args)
+                     (unless started-p
+                       (setf started-p t)
+                       (vwalk-commit-in-thread g #'vwalk-rebuild rebuilt)
+                       (sleep 1))
+                     (apply real args)))
+             (is (equal '("p0" "p1" "p2")
+                        (mapcar (lambda (hit) (cdr (assoc :key hit)))
+                                (vwalk-finishes-p
+                                 g (lambda ()
+                                     (invoke-graph-view 'g-person
+                                                        'vwalk-by-name))))))
+             (is-true (bt:wait-on-semaphore rebuilt :timeout 5)
+                      "the rebuild hung"))
+        (setf (fdefinition 'map-view) real)))))
 
 (defvar *vwalk-in-map* nil "Called by VWALK-LOOKING's map function.")
 

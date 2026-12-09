@@ -4419,8 +4419,9 @@ The feed carries two kinds of traffic, with different rules:
 
 When two replicas edit the same node, each merges the other's edit into what it has, field by field: the hub when it re-homes a device's op, and the device when it pulls the hub's. Only the fields the author changed are looked at, so edits of different fields both stay. Where both changed one field, the edit with the later Lamport stamp wins on both sides, and the other is gone without a record. No setup is needed for this (#566).
 
-- A field the author *cleared*, with ~slot-makunbound~, is a change like any other.
+- A field the author *cleared*, with ~slot-makunbound~, is a change like any other, and so is a change of case.
 - An *edge* is merged in the same way, and its ~weight~ counts as a field.
+- A device whose edit lost on the hub is shipped the node as the hub has it, at its next sync.
 
 **** A merge policy
 
@@ -4460,9 +4461,9 @@ A value that is set aside by ~:safety~ or ~:geometry~ is not dropped: ~graph-db:
 
 **** Before this was the default
 
-Up to release 5.2.1 a peer without a ~:merge-policy~ did not merge. An incoming edit overwrote the whole node, so a hub and a device that had edited different fields each lost its own edit, with no record (#566). A cleared field did not reach a peer with a policy, the fields of an edge were overwritten with or without one, and a hub did not take an edge's weight from a device. Edits lost in this way do not come back with an upgrade.
+Up to release 5.2.1 a peer without a ~:merge-policy~ did not merge. An incoming edit overwrote the whole node, so a hub and a device that had edited different fields each lost its own edit, with no record (#566). A peer with a policy did not take over a field that was cleared or changed in case only, and took the author's value of every timestamp in the node, edited or not. The fields of an edge were overwritten with or without a policy, and a hub did not take an edge's weight from a device. Edits lost in this way do not come back with an upgrade.
 
-A hub that is upgraded merges what its devices push, also from older ones. An older device still overwrites its own edit when it pulls; it has the merged node after a full resync, or once the hub has been restarted. A device in another language has to merge the same way: take the fields whose value differs between the op's new version and its old one, and for each compare the op's (Lamport, origin) with those of the last edit it has of the field.
+A hub that is upgraded merges what its devices push, also from older ones. An older device still overwrites its own edit when it pulls; it has the merged node after a full resync, or once the hub has been restarted. A device in another language has to merge the same way: take the fields whose value differs between the op's new version and its old one, and for each compare the op's (Lamport, origin) with those of the last edit it has of the field. Compare the values as they are, case included.
 
 **** Clocks and unique values
 
@@ -4560,6 +4561,8 @@ A hub writes the conflicts of an op to ~conflicts.dat~ just before it commits th
 ~conflicts.dat~, ~rejections.dat~, ~field-stamps.dat~ and ~node-origins.dat~ are each written beside the old file, as ~<name>.dat.tmp~, and renamed over it, so a kill leaves the old file or the new one.
 
 The per-field stamps and the origins of nodes are written when a peer is closed, so a kill loses those made since it was opened. A field without a stamp loses to the next edit that has one.
+
+A device that was killed during a sync can have wrong entries in its views and indexes, and one in memory that was killed before its checkpoint can miss an edit for good (#573). Run a full resync and, on disk, the functions under "A node shipped over the device's own edits".
 
 *** Hooks and forward rules on a hub
 

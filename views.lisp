@@ -625,13 +625,17 @@ in-RAM mem-skip-list.")
   "BODY with no commit of GRAPH under way and NAME's view group write-locked.
 A commit writes its nodes before it updates the views, so a rebuild that came
 in between would have them twice.  The locks are taken in a commit's order,
-for a :MAP function that opens a snapshot (GH #568)."
+for a :MAP function that opens a snapshot.  BODY reads what is committed now:
+a transaction or a snapshot around it may be older than the view, and what the
+transaction has written is added when it commits (GH #568)."
   (let ((g (gensym "GRAPH")) (tm (gensym "TM")) (fn (gensym "REBUILD")))
     `(let* ((,g ,graph)
             (,tm (and (slot-boundp ,g 'transaction-manager)
                       (transaction-manager ,g))))
        (flet ((,fn ()
-                (with-write-locked-view-group (,name ,g) ,@body)))
+                (let ((*transaction* nil)
+                      (*read-snapshots* nil))
+                  (with-write-locked-view-group (,name ,g) ,@body))))
          ;; The function: its macro is in transactions.lisp, compiled later.
          (if ,tm
              (call-with-transaction-manager-lock #',fn ,tm)
@@ -834,47 +838,41 @@ optionally narrowed by :KEY or a :START-KEY/:END-KEY range and paged with
 aggregate by default, the per-key aggregate for a given :KEY with :GROUP-P, or
 all groups with :GROUP-P alone.  Signals INVALID-VIEW-ERROR if the view does
 not exist."
-  (if (lookup-view-group class-name graph)
-      (with-read-locked-view-group (class-name graph)
-        (let ((view (lookup-view graph class-name view-name)))
-          (unless view
-            (error 'invalid-view-error
-                   :class-name class-name
-                   :view-name view-name))
-          (if (or (null (view-reduce-code view)) (null reduce-p))
-              ;; Simple map view
-              (map-view 'default-map-fn
-                        class-name view-name
-                        :key key :count count :skip skip
-                        :start-key start-key :end-key end-key
-                        :collect-p t :graph graph)
-              ;; Reduce view
-              (cond ((and group-p key)
-                     (let ((node (find-in-skip-list (view-skip-list view)
-                                                    (list key +null-key+))))
-                       (when node
-                         (default-map-fn (first (%sn-key node)) nil (%sn-value node)))))
-                    (key
-                     (map-view 'default-map-fn
-                               class-name view-name
-                               :key key :count count :skip skip
-                               :collect-p t :graph graph))
-                    (group-p
-                     (map-reduced-view 'default-map-fn
-                                       class-name view-name
-                                       :start-key start-key
-                                       :end-key end-key
-                                       :skip skip :count count
-                                       :collect-p t :graph graph))
-                    (t
-                     (let ((node (find-in-skip-list (view-skip-list view)
-                                                    (list +reduce-master-key+
-                                                          +max-key+))))
-                       (when node
-                         (default-map-fn nil nil (%sn-value node)))))))))
+  (let ((view (and (lookup-view-group class-name graph)
+                   (lookup-view graph class-name view-name))))
+    (unless view
       (error 'invalid-view-error
              :class-name class-name
-             :view-name view-name)))
+             :view-name view-name))
+    ;; The walks take the view's lock themselves.  Under a second one here, a
+    ;; rebuild that came in between would wait for it, and the walk for the
+    ;; rebuild (GH #568).
+    (flet ((aggregate (entry-key)
+             (with-read-locked-view-group (class-name graph)
+               (let ((node (find-in-skip-list (view-skip-list view)
+                                              entry-key)))
+                 (when node
+                   (default-map-fn (and key (first (%sn-key node))) nil
+                                   (%sn-value node)))))))
+      (cond
+        ((or (null (view-reduce-code view)) (null reduce-p))
+         (map-view 'default-map-fn class-name view-name
+                   :key key :count count :skip skip
+                   :start-key start-key :end-key end-key
+                   :collect-p t :graph graph))
+        ((and group-p key)
+         (aggregate (list key +null-key+)))
+        (key
+         (map-view 'default-map-fn class-name view-name
+                   :key key :count count :skip skip
+                   :collect-p t :graph graph))
+        (group-p
+         (map-reduced-view 'default-map-fn class-name view-name
+                           :start-key start-key :end-key end-key
+                           :skip skip :count count
+                           :collect-p t :graph graph))
+        (t
+         (aggregate (list +reduce-master-key+ +max-key+)))))))
 
 ;; Same contract as the adjacency generics' methods in edge.lisp: an
 ;; ill-typed dispatch (a Prolog var where a symbol belongs) signals

@@ -249,17 +249,18 @@ partition is fixed at create).  No-op when ORIGIN is NIL."
     (setf (node-origins graph) tbl)))
 
 ;;; The fields of a node are its data, and for an edge its weight as well,
-;;; which is no slot of the type's.
+;;; which is no slot of the type's.  Its key is no keyword, as those of DATA
+;;; are.
 
 (defun node-fields (node)
   "An alist of NODE's fields: field -> value."
   (if (typep node 'edge)
-      (acons :%weight (weight node) (data node))
+      (acons 'weight (weight node) (data node))
       (data node)))
 
 (defun set-node-fields (node fields)
   "Make FIELDS, as NODE-FIELDS has them, those of NODE."
-  (let ((weight (assoc :%weight fields)))
+  (let ((weight (assoc 'weight fields)))
     (when weight
       (setf (weight node) (cdr weight)
             fields (remove weight fields :test #'eq)))
@@ -267,12 +268,21 @@ partition is fixed at create).  No-op when ORIGIN is NIL."
           (bytes node) (serialize fields)))
   node)
 
+(defun same-value-p (a b)
+  "Are A and B one value, as a peer is sent it?  EQUALP takes \"a\" for \"A\",
+and no timestamp for another of the same time (GH #566)."
+  (cond ((eql a b) t)
+        ((or (null a) (null b)) nil)
+        ((and (stringp a) (stringp b)) (string= a b))
+        ((typep a '(or symbol number character)) nil)
+        (t (equalp (serialize a) (serialize b)))))
+
 (defun changed-fields (new old)
   "The fields whose value differs between the alists NEW and OLD.  One that is
 not there has the value NIL: SLOT-MAKUNBOUND takes it out, and a peer with an
 older schema does not have it (GH #566)."
   (append (loop for (field . value) in new
-                unless (equalp value (%alist-val field old))
+                unless (same-value-p value (%alist-val field old))
                   collect field)
           (loop for (field . value) in old
                 when (and value (not (assoc field new)))
@@ -302,14 +312,17 @@ NEW-DATA     the op's post-edit data; OLD-DATA its base (what the author saw).
 INCOMING-*   the op's Lamport stamp + 16-byte origin id (one per op).
 LOCAL-STAMPS an alist slot -> (lamport . origin) for the receiver's fields.
 
-Returns (values MERGED-DATA STAMP-UPDATES CONFLICTS):
+Returns (values MERGED-DATA STAMP-UPDATES CONFLICTS LOST-P):
   MERGED-DATA   LOCAL-DATA with the fields the incoming op WON applied;
   STAMP-UPDATES alist slot -> (lamport . origin) to persist for fields that took a
                 new value (so future LWW compares against the right stamp);
-  CONFLICTS     list of PEER-CONFLICT to retain/surface."
+  CONFLICTS     list of PEER-CONFLICT to retain/surface;
+  LOST-P        true when a field keeps its local value as the later edit, of
+                which nothing is recorded."
   (let ((merged (copy-alist local-data))
         (stamp-updates '())
-        (conflicts '()))
+        (conflicts '())
+        (lost-p nil))
     (labels ((setf-field (slot val)
                (let ((p (assoc slot merged)))
                  (if p (setf (cdr p) val) (push (cons slot val) merged))))
@@ -334,20 +347,22 @@ Returns (values MERGED-DATA STAMP-UPDATES CONFLICTS):
                (bucket (funcall (merge-policy-field-bucket-fn policy)
                                 node-type slot)))
           (cond
-            ;; Values agree -> fast-forward: adopt the value (already equal),
-            ;; advance the field clock if the incoming stamp is later.  No
-            ;; conflict.
-            ((equalp local incoming)
+            ;; Values agree -> fast-forward: adopt the value (equal, but NIL
+            ;; may be there or not), advance the field clock if the incoming
+            ;; stamp is later.  No conflict.
+            ((same-value-p local incoming)
              (when (peer-stamp-newer-p incoming-lamport incoming-origin
                                        local-lamport local-origin)
+               (adopt slot)
                (stamp slot incoming-lamport incoming-origin)))
             (t
              (ecase bucket
                (:lww
-                (when (peer-stamp-newer-p incoming-lamport incoming-origin
-                                          local-lamport local-origin)
-                  (adopt slot)
-                  (stamp slot incoming-lamport incoming-origin)))
+                (cond ((peer-stamp-newer-p incoming-lamport incoming-origin
+                                           local-lamport local-origin)
+                       (adopt slot)
+                       (stamp slot incoming-lamport incoming-origin))
+                      (t (setf lost-p t))))
                (:safety
                 (multiple-value-bind (winner surface-p)
                     (funcall (merge-policy-safety-merge-fn policy)
@@ -355,11 +370,11 @@ Returns (values MERGED-DATA STAMP-UPDATES CONFLICTS):
                              (peer-stamp-newer-p
                               local-lamport local-origin
                               incoming-lamport incoming-origin))
-                  (let ((took-incoming (equalp winner incoming)))
+                  (let ((took-incoming (same-value-p winner incoming)))
                     (cond (took-incoming
                            (adopt slot)
                            (stamp slot incoming-lamport incoming-origin))
-                          ((not (equalp winner local))
+                          ((not (same-value-p winner local))
                            (setf-field slot winner)))
                     (when surface-p
                       (surface slot bucket
@@ -375,7 +390,7 @@ Returns (values MERGED-DATA STAMP-UPDATES CONFLICTS):
                 ;; loser.
                 (surface slot bucket local local-origin
                          incoming incoming-origin incoming-lamport)))))))
-      (values merged stamp-updates conflicts))))
+      (values merged stamp-updates conflicts lost-p))))
 
 ;;; ===========================================================================
 ;;; B3: the durable conflict-record store + enumeration/resolution API.

@@ -42,9 +42,6 @@ thread-local, so a concurrent thread still sees the refusal.  Checked
 only by PIN-READ-EPOCH: CLOSE-GRAPH's snapshot path (BACKUP via
 MAP-VERTICES/MAP-EDGES) takes read pins, never a transaction, so
 CREATE-TRANSACTION has no matching bypass (GH #170).")
-(defvar *read-snapshots* nil
-  "Graph -> read-only snapshot transaction, or NIL.  Read-only snapshots are
-per graph and may compose; read-write transactions are not (GH #53).")
 (defvar *end-of-transaction-action* '%commit)
 (defparameter *maximum-transaction-attempts* 8
   "The number of times a transaction is retried after failing

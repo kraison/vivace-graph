@@ -1329,7 +1329,7 @@ STAMP-UPDATES CONFLICTS).  An update of a held node is merged field-by-field
  (off the live local node, read here so an OCC retry re-merges); a create, a
 delete or an update of an unheld node applies verbatim.  POLICY, the application's or NIL,
 is for the removal and the multiplicity of edges.  STAMP-UPDATES is for
-TX-STAMPS."
+TX-STAMPS.  A third value is true when a field of the op lost to a later edit."
   (let* ((incoming (node write))
          (nid (id incoming))
          (local (peer-local-node nid graph)))
@@ -1381,7 +1381,7 @@ TX-STAMPS."
                        collect (list nid slot lamport origin))
                  conflicts)))
       (t
-       (multiple-value-bind (merged stamps conflicts)
+       (multiple-value-bind (merged stamps conflicts lost-p)
            (merge-authored-fields (merge-policy-for incoming graph)
                                   (type-of incoming) nid
                                   (node-fields local) (node-fields incoming)
@@ -1390,7 +1390,8 @@ TX-STAMPS."
          (update-node (set-node-fields (copy local) merged) graph)
          (values (loop for (slot . stamp) in stamps
                        collect (list nid slot (car stamp) (cdr stamp)))
-                 conflicts))))))
+                 conflicts
+                 lost-p))))))
 
 ;; NOTINLINE so A-TRANSIENT-FAILURE-STILL-PROPAGATES can intercept this
 ;; with an FDEFINITION swap: ECL compiles %REHOME-OR-REJECT's same-file
@@ -1406,21 +1407,26 @@ op-id/origin/lamport on the re-journaled feed entry (via *PEER-REHOME-OP*, desig
 §5).  The conflicts the merge surfaces and its per-field stamps go with the
 transaction, which records them as it commits (GH #558, #562): those of the OCC
 attempt that commits, and no other's.
-Returns T if applied, NIL if a duplicate."
+Returns T if applied, NIL if a duplicate, and the ids of the nodes of which a
+field lost to a later edit."
   (if (op-applied-p graph (peer-op-op-id op))
       nil
       (let ((policy (merge-policy graph))
             (lamport (peer-op-lamport op))
             (origin (peer-op-origin op))
-            (op-id (peer-op-op-id op)))
+            (op-id (peer-op-op-id op))
+            (lost '()))
         (let ((*peer-rehome-op* (list op-id origin lamport))
               (*graph* graph))
           (with-transaction ((transaction-manager graph))
             (let ((stamps '())
                   (conflicts '()))
+              (setf lost '())
               (dolist (w (peer-op-writes op))
-                (multiple-value-bind (its-stamps its-conflicts)
+                (multiple-value-bind (its-stamps its-conflicts lost-p)
                     (rehome-one-write graph policy w lamport origin)
+                  (when lost-p
+                    (push (id (node w)) lost))
                   (setf stamps (revappend its-stamps stamps)
                         conflicts (revappend its-conflicts conflicts))))
               (dolist (c conflicts)
@@ -1430,7 +1436,7 @@ Returns T if applied, NIL if a duplicate."
         ;; Advance the hub clock past the op it just re-homed (its next authored op
         ;; is causally after it), matching the device pull-apply.
         (peer-observe-lamport graph lamport)
-        t)))
+        (values t lost))))
 
 (defun %condition-name-string (condition)
   "CONDITION's type as a portable string -- package-qualified when it is not
@@ -1446,8 +1452,10 @@ so it is recorded as a PEER-REJECTION (durable, on the hub) and returned as
 the second value instead of propagating, and PUSH-ACK advances past the op.
 Anything else is treated as transient and propagates, leaving PUSH-ACK
 below the op so the device re-streams it (GH #151).  Returns
- (values APPLIED-P REJECTION)."
-  (handler-case (values (rehome-authored-op graph op) nil)
+ (values APPLIED-P REJECTION LOST), LOST as from REHOME-AUTHORED-OP."
+  (handler-case (multiple-value-bind (applied-p lost)
+                    (rehome-authored-op graph op)
+                  (values applied-p nil lost))
     (constraint-violation (c)
       (let ((rejection (make-peer-rejection
                         :op-id (peer-op-op-id op)
@@ -1465,6 +1473,20 @@ below the op so the device re-streams it (GH #151).  Returns
                   (peer-id->hex (peer-op-origin op))
                   (peer-rejection-message rejection))
         (values nil rejection)))))
+
+(defun ship-again (graph device ids)
+  "Have the next pull ship DEVICE the nodes IDS as they are: an edit it made of
+them has lost.  It need not have the edit that won.  One that set a field to the
+value the hub had already is not in the feed (GH #566)."
+  (when ids
+    ;; A pull that is under way may have shipped them as they were.  Its ack is
+    ;; not to count, and it does not once another pull has begun.
+    (let ((origin (peer-device-origin-id device)))
+      (end-pull graph origin (begin-pull graph origin)))
+    (with-recursive-lock-held ((peer-device-lock device))
+      (setf (peer-device-manifest device)
+            (set-difference (peer-device-manifest device) ids
+                            :test #'equalp)))))
 
 (defun peer-receive-push (graph socket device)
   "Hub push-receive (B2d-2b): read the device's streamed authored ops until its
@@ -1493,7 +1515,7 @@ device re-streamed it forever and every later op queued behind it (GH #151)."
                                   collect (deserialize-tx-write-vector (read-packet socket))))
                     (seq (transaction-id txh)))
                (when (= op-class +peer-op-authored+)
-                 (multiple-value-bind (applied rejection)
+                 (multiple-value-bind (applied rejection lost)
                      (%rehome-or-reject
                       graph
                       (make-peer-op :kind :authored :op-id op-id
@@ -1501,6 +1523,7 @@ device re-streamed it forever and every later op queued behind it (GH #151)."
                                     :tx-id seq :writes writes)
                       seq)
                    (declare (ignore applied))
+                   (ship-again graph device lost)
                    (when rejection
                      (push (peer-rejection->plist rejection) rejected)))
                  (when (> seq high) (setf high seq))))))

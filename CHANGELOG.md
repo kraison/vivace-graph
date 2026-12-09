@@ -56,6 +56,15 @@ between releases; cutting a release renames it to the new version and dates it.
 - **A field that is cleared on one peer is cleared on the others**
   (#566). With a merge policy set, `slot-makunbound` on a hub or a
   device did not reach the other side.
+- **A change of case reaches the other peers** (#566). With a merge
+  policy set, an edit from "bob" to "Bob" counted as none.
+- **A merge leaves the timestamps that an edit did not touch** (#566).
+  With a merge policy set, an edit of any field brought the author's
+  value of every timestamp in the node with it, over a later edit here.
+- **A device whose edit lost gets the value that won** (#566). It could
+  keep its own for good, when the winning edit had set the field to the
+  value that the hub had already. The hub now ships it the node at its
+  next sync.
 - **Edits of different fields of an edge both stay** (#566), and a hub
   takes an edge's weight from a device. The edge was overwritten as a
   whole, with a merge policy or without, except for the weight, which
@@ -77,6 +86,11 @@ between releases; cutting a release renames it to the new version and dates it.
   counted again, and the total of a map-reduce view stayed wrong.
   **Regenerate a map-reduce view that was defined or regenerated while
   other threads were committing.**
+- **A rebuild inside a snapshot or a transaction is of what is committed
+  now** (#568). It read the nodes as they were when that began, and put
+  values back into the view that a commit had replaced since.
+- **`invoke-graph-view` does not hang with a rebuild of the same view**
+  (#568) that starts at the same time.
 - **`map-view` with `:include-deleted-p t` returns the entries** (#568).
   It returned none at all, since the first version.
 - **An edit on a device while a pull writes the same node leaves no old

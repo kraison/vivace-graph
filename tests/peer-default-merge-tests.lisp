@@ -235,3 +235,42 @@ device always merges, it would do so for every edit it pulls."
                              key)
                            'pdm-item 'pdm-by-note :collect-p t))
           "~A" role))))
+
+(test a-change-of-case-is-an-edit
+  "EQUALP takes \"bob\" for \"Bob\", so the merge saw no change."
+  (with-each-pdm-peer (g role)
+    (let ((id (pdm-item :note "bob" :alert '("a" #\b))))
+      (pdm-receive g role id '((:note . "bob") (:alert . ("a" #\b)))
+                   '((:note . "Bob") (:alert . ("A" #\B))))
+      (is (equal '("Bob" ("A" #\B)) (pdm-values id 'note 'alert))
+          "~A" role))))
+
+(defun pdm-decoded (value)
+  "VALUE as it comes off the wire: no object of it is one that was here."
+  (graph-db::deserialize (graph-db::serialize value)))
+
+(test a-timestamp-that-was-not-touched-is-no-edit
+  "Two of one time are not EQUALP, so each edit of a node counted as one of
+all its timestamps."
+  (with-each-pdm-peer (g role)
+    (let* ((then (local-time:encode-timestamp 0 0 0 12 1 2 2026))
+           (later (local-time:encode-timestamp 0 0 0 12 3 4 2026))
+           (id (pdm-item :note "n0" :alert then)))
+      (pdm-edit id 'alert later)
+      (pdm-receive g role id
+                   `((:note . "n0") (:alert . ,(pdm-decoded then)))
+                   `((:note . "theirs") (:alert . ,(pdm-decoded then))))
+      (destructuring-bind (note alert) (pdm-values id 'note 'alert)
+        (is (equal "theirs" note) "~A" role)
+        (is (local-time:timestamp= later alert) "~A: ~A" role alert)))))
+
+(test a-field-cleared-after-it-was-set-to-nil-is-unbound
+  "The two are one value to the merge, and the later edit still shows."
+  (with-each-pdm-peer (g role)
+    (let ((id (pdm-item :note "n0")))
+      (pdm-edit id 'note nil)
+      (pdm-receive g role id '((:note . "n0")) '())
+      (is (equal '(:unbound) (pdm-values id 'note)) "~A" role)
+      (pdm-receive g role id '((:note . "n0")) '((:note . nil))
+                   :lamport 101)
+      (is (equal '(nil) (pdm-values id 'note)) "~A" role))))

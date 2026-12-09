@@ -378,3 +378,81 @@ pushed keeps its node, which may only be on its way into the scope."
         (is (equalp (list q) (of)))
         (graph-db::load-peer-conflicts g)
         (is (equalp (list q) (of)) "on disk as well")))))
+
+;;; A device whose edit lost (GH #566).
+
+(defun ds-push (hub id old new lamport)
+  "Have the device push its edit of person ID, from the data OLD to NEW."
+  (let* ((op (make-authored-op (lookup-vertex id) old new lamport *ds-origin*))
+         (write (first (graph-db::peer-op-writes op))))
+    (dolist (node (list (graph-db::node write) (graph-db::old-node write)))
+      (setf (graph-db::bytes node)
+            (graph-db::serialize (graph-db::data node))))
+    (%sv-with-socket-pair (near far)
+      (let ((session (bordeaux-threads:make-thread
+                      (lambda ()
+                        (let ((*graph* hub))
+                          (graph-db::peer-receive-push
+                           hub far
+                           (graph-db::find-peer-device hub *ds-origin*))))
+                      :name "push phase")))
+        (graph-db::write-packet
+         (graph-db::serialize-peer-meta *ds-origin*
+                                        (graph-db::peer-op-op-id op)
+                                        lamport graph-db::+peer-op-authored+)
+         near)
+        (graph-db::write-packet
+         (graph-db::tx-header-vector
+          (make-instance 'graph-db::tx-header
+                         :transaction-id 1 :writes (list write) :graph hub))
+         near)
+        (graph-db::write-packet (graph-db::tx-write-vector write) near)
+        (graph-db::peer-write-plist (list :peer-control :push-end) near)
+        (graph-db::read-plist-packet near)
+        (bordeaux-threads:join-thread session)))))
+
+(test a-device-is-shipped-the-node-its-edit-lost-on
+  "Two others set one value, and the device another, with a stamp between
+theirs.  The later of the two changed nothing at the hub, so it is no edit in
+the feed, and the device would keep its own value for good."
+  (with-ds-hub (hub restart)
+    (let* ((p (toy-person "p"))
+           (age (slot-value (lookup-vertex p) 'age))
+           (was `((:name . "p") (:age . ,age))))
+      (flet ((other (origin name lamport)
+               (graph-db::rehome-authored-op
+                hub (make-authored-op (lookup-vertex p) was
+                                      `((:name . ,name) (:age . ,age))
+                                      lamport (id16 origin)))))
+        (ds-pull hub)
+        (other 4 "x" 100)
+        (ds-pull hub)
+        (other 5 "x" 300)
+        (is (null (ds-pull hub)) "nothing is shipped again yet")
+        (ds-push hub p was `((:name . "y") (:age . ,age)) 200)
+        (is (equal "x" (slot-value (lookup-vertex p) 'name)))
+        (is (equalp (list p) (ds-pull hub)))
+        (is (null (ds-pull hub)) "and once")
+        ;; One that wins is in the hub's feed, and is the device's own.
+        (ds-push hub p `((:name . "x") (:age . ,age))
+                 `((:name . "z") (:age . ,age)) 400)
+        (is (equal "z" (slot-value (lookup-vertex p) 'name)))
+        (is (null (ds-pull hub)))))))
+
+(test an-ack-does-not-undo-that-a-node-is-shipped-again
+  "The device has another pull under way when its edit loses.  That one shipped
+the node as it was before, and its ack comes after."
+  (with-ds-hub (hub restart)
+    (let* ((p (toy-person "p"))
+           (age (slot-value (lookup-vertex p) 'age)))
+      (ds-pull hub)
+      (toy-set p 'name "x")
+      (is (equalp (list p)
+                  (ds-pull hub :full t
+                               :meanwhile
+                               (lambda ()
+                                 (ds-push hub p `((:name . "p") (:age . ,age))
+                                          `((:name . "y") (:age . ,age)) 1)))))
+      (is (equal "x" (slot-value (lookup-vertex p) 'name)))
+      (is (equalp (list p) (ds-pull hub)))
+      (is (null (ds-pull hub))))))
