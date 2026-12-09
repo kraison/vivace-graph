@@ -189,10 +189,14 @@ export async function findChecks(h, ctx) {
           .every((r) => r.chip === null),
         atlases.map((r) => r.chip));
   // Review Focus 1: a name 200 letters long with no space.
-  const long = atlases.find((r) => r.name.length > 200);
+  // Its id from the server, so a later check does not lean on this
+  // list's rows.
+  const longId = (Object.entries(volumes)
+    .find(([name]) => name.length > 200) || [])[1];
+  const long = atlases.find((r) => r.id === longId);
   const cut = async () => value(
     `(function(){var li=document.querySelector(` +
-    `${JSON.stringify(h.rowOf(long ? long.id : "none"))});` +
+    `${JSON.stringify(h.rowOf(longId || "none"))});` +
     `if(!li){return null;}li.scrollIntoView({block:"nearest"});` +
     `var t=li.querySelector(".row-text");` +
     `var ul=document.getElementById("find-rows");` +
@@ -473,8 +477,8 @@ export async function findChecks(h, ctx) {
   await h.search({ type: "atlas", slot: "", value: "" });
   const narrowCut = await cut();
   await h.shot("find-narrow");
-  await click(h.rowOf(long.id));
-  await until(async () => (await selected()) === long.id);
+  await click(h.rowOf(longId));
+  await until(async () => (await selected()) === longId);
   check("P3 3.2 narrow, a row gives the node the turn",
         await app("turn-node") && await seen("#node-panel") &&
         !(await seen("#find-panel")));
