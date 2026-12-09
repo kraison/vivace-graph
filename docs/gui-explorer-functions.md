@@ -16,6 +16,14 @@ The "Checked by" columns are as they stood before it; "by hand" there
 is now the driver's check. The design's section 9 says where each
 function went.
 
+**Since its third unit (GH #581)** the list of a type's nodes is
+Find's search: S3 sets Find's type; P1 and P2 are Find's list, with
+names, a foot and More; P3's row puts the node on the canvas, selects
+it and opens it to be read, and Find stays where there is room; P4 is
+Find's fold button, "0 of N", and the server's message in the list's
+place. W1 asks one `briefs` request. The table below is as the page
+stood before the rework.
+
 **What checks each.** The GUI suite (`tests/gui/gui-tests.lisp`)
 drives the routes over HTTP, so a function's route is checked. The
 page's own behaviour has no automated check: the suite reads the

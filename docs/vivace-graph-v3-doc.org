@@ -2725,8 +2725,8 @@ outside it, a pick, or a click on a type's row folds it.
 
 The canvas has the whole main region, with a status line under it:
 the counts, a dot and a name for each type drawn, the notice, Fit and
-Clear. Two panels float over it, *Find* at the left (it holds the
-list of a type's nodes) and the open node at the right, and each
+Clear. Two panels float over it, *Find* at the left (a search of the
+graph, below) and the open node at the right, and each
 folds to a tab. A click on the canvas selects a node and shows it in
 its panel, but leaves a folded panel folded, its tab taking the new
 name: the canvas's room is the person's to give. Centring a node and
@@ -2761,15 +2761,16 @@ explorer's steps. An embedding page may set the frame's fragment to
 point it at a node and read it back to learn where the person is.
 
 *Kept in the browser:* one ~localStorage~ item, ~vivace-gui~: whether
-the sidebar, Find and the node's panel are folded, and the node
-panel's width. The page works with no storage at all. (The
-workbench's splitter keeps an item of its own.)
+the sidebar, Find and the node's panel are folded, the node panel's
+width, and the slots a person chose to name each type by, for each
+graph ("Named by", below). The page works with no storage at all, and
+with junk in it. (The workbench's splitter keeps an item of its own.)
 
 The Explorer tab (GH #271) is the read-only neighborhood explorer.
-Clicking a vertex-type row in the stats pane fetches that type's
-first page of nodes and lists them in Find; picking a node seeds the
-canvas (a vendored cytoscape.js, see ~gui/static/vendor/VENDOR.md~)
-and folds Find.
+Clicking a vertex-type row in the stats pane sets Find's type and
+lists the type's nodes; a row of Find puts its node on the canvas (a
+vendored cytoscape.js, see ~gui/static/vendor/VENDOR.md~), selects it
+and opens it to be read.
 Double-clicking a node — or the Expand button in the node's panel —
 fetches its neighborhood and merges it *additively* into the canvas
 (Bloom-style: deduplicated by id, never a reset), settled by an
@@ -2781,11 +2782,73 @@ removed node takes its edges with it), and Clear empties it — both
 view-local; the explorer never mutates a graph. Node colors are
 derived deterministically from the type name, edges carry direction
 arrows and show their type on hover, and a status bar keeps a live
-node/edge count. When the server truncates a list or neighborhood
-(the page asks for 50 and 100), the ~truncated~ flag surfaces as a
-notice naming the limit — the canvas never silently pretends to be
-complete. Switching or closing the selected graph clears the canvas
-and closes the node's panel.
+node/edge count. When the server truncates a neighborhood (the page
+asks for 100 edges), the ~truncated~ flag surfaces as a notice naming
+the limit — the canvas never silently pretends to be complete.
+Switching or closing the selected graph clears the canvas, closes the
+node's panel and resets Find.
+
+*Find* (GH #581, the third unit of the rework; the design's sections
+3.3 and 4) has two lists under one panel.
+
+/In the graph/ is a search: a type (every vertex type with its stored
+count), a slot ("any slot", or one of the type's, its ancestors'
+among them, marked ~(index)~ or ~(unique)~ where an index serves it),
+how to match ("starts with", "contains", "is"), and a value. With a
+graph picked it lists the first vertex type at once. The Find button,
+Enter in the value, and a change of the type run a search; a change
+of the type keeps the value. A line under the form says what a search
+will do before it is run:
+
+| What is asked                              | The line                                                      |
+|--------------------------------------------+---------------------------------------------------------------|
+| no value                                   | No value: lists the type's nodes as stored.                   |
+| a value of 32 hex digits                   | That is a node's id: it is looked up directly.                |
+| a served slot, by "is", or by "starts      | SLOT has an index: found at once.                             |
+| with" where the index is ordered           |                                                               |
+| anything else                              | No index serves this: it reads the type's nodes, N at a time. |
+
+N is the server's read step (~readStep~ of ~GET api/capabilities~).
+The stats cannot say that an ordered index canonicalizes its keys,
+and such an index serves "is" but not "starts with": when the answer
+says the search was served another way, the line follows the answer.
+
+A row is the node's name; then the slot that matched and its value
+with the match marked, or, with no value asked, the node's next two
+slots. A row of a subtype, and a node found by its id, carry their
+type. A row puts its node on the canvas, selects it, and opens it to
+be read; Find stays open where there is room, gives its place to the
+node's panel in a narrower page, and gives the node the turn in a
+narrow one. The foot says how far the search got and offers the next
+step: "50 of 412,306" and More for a list; "50 by the index on
+title" and More, then "1,204 found by the index on title"; "Read
+10,000 of 412,306 · 37 found" and Read on, then "Read all 412,306 ·
+211 found"; "1 node has this id". An index gives no total until its walk ends. "Add these
+N to canvas" puts the first rows shown on the canvas, 50 at the most.
+A search that fails shows the server's message in the list's place.
+Clear leaves the search as it is.
+
+/On the canvas/ lists every node drawn, by name with its type, in the
+order of the names, and a box filters the list as it is typed in. A
+row selects its node, centres it and opens it, and leaves the picture
+as it was.
+
+*Named by.* A node's name is made by the server from its type's
+naming slots (the routes, below; ~:names~ gives a mounting program's
+defaults). Under Find's form, "Named by" shows the slots that name the type picked there, and opens them
+as tick boxes: the person's choice for the type in this browser,
+else the type's default. Ticking adds a slot at the end of the name,
+and "Use the default" forgets the choice. A change is kept at once
+and renames everything on the page: Find's list is asked for again,
+the open node is asked for again, and the canvas's nodes of the type
+are named again through ~GET briefs~, a hundred ids a request. Every
+request of the page that returns nodes carries the choices as
+~names~. A choice is read by a node's own type, so it does not reach
+a subtype's nodes: a subtype is chosen for by picking it in Find.
+Where no slot names a type, the boxes say that each node is named by
+its first slot that holds text. A node on the canvas is still
+labelled with its type; its name is what the canvas's list shows,
+until the rework's last unit puts it under the node.
 
 *The page's driver* (GH #580). ~tests/gui/run-page-drive.sh~ clicks
 through the real page in a headless browser: SBCL serves a scratch
@@ -2795,10 +2858,12 @@ Chromium headless shell over the DevTools protocol, with the mouse
 where each thing is drawn. It has a check for every function of
 ~docs/gui-explorer-functions.md~, each check's name beginning with
 the numbers it covers, and for the frame, the three sizes, the
-address and what the browser keeps; it fails when a function of the
-list has no check, and when the page logs an error. It needs node 22
+address, what the browser keeps, Find and "Named by"; it fails when a
+function of the list has no check, and when the page logs an error.
+Its server reads 40 ids a step, not 10,000, so that its small graph
+takes a search several steps. It needs node 22
 and a Chromium headless shell (~CHROME~ names one; the default is
-Playwright's cache), takes about a minute and a half, and leaves
+Playwright's cache), takes about two minutes, and leaves
 screenshots in the directory given as its argument. CI does not run
 it: the runners have no browser. Run it before handing over a change
 to anything under ~gui/static/~.
@@ -3370,7 +3435,10 @@ included until compaction, as ~vertexCountsByType~ is), and a ~served~
 object mapping searchable index slots to ~ordered~ or ~unique~,
 including inherited indexes. Its ~namedBy~ array gives the default
 naming slots for that type and is empty when the rule chooses the
-first slot holding text on each node.
+first slot holding text on each node. Its ~allSlots~ array is the
+type's slots with its ancestors', in the class's order: the slots a
+search's ~slot~ may name and a name may be made of. ~slots~ beside it
+is the type's own, as before (GH #581).
 
 What these cost, on a scratch store of 400,000 nodes of one type and
 twenty nodes of 20,000 edges each (~tests/perf/run-gui-routes-bench.sh~;

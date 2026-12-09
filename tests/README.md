@@ -175,11 +175,13 @@ systems; `tests/run-suite.sh` is for one FiveAM suite of `graph-db/test`.
 ## The GUI page's driver is outside the FiveAM matrix
 
 `tests/gui/run-page-drive.sh [SHOT-DIR]` clicks through the GUI's real
-page in a headless browser (GH #580). The GUI suite drives the routes;
-this drives the page: `tests/gui/page/server.lisp` serves a scratch
-system of three graphs from SBCL, and `tests/gui/page/drive.mjs` (node
-22, no package) speaks the DevTools protocol to a Chromium headless
-shell. It exits 0 when every check passed, 1 when one failed or the
+page in a headless browser (GH #580, #581). The GUI suite drives the
+routes; this drives the page: `tests/gui/page/server.lisp` serves a
+scratch system of three graphs from SBCL, and `tests/gui/page/drive.mjs`
+(node 22, no package) speaks the DevTools protocol to a Chromium
+headless shell. Its checks are in `checks-sidebar.mjs`,
+`checks-explorer.mjs`, `checks-frame.mjs`, `checks-find.mjs` and
+`checks-address.mjs`, run in that order. It exits 0 when every check passed, 1 when one failed or the
 page logged an error, and 2 when node, SBCL or the browser is missing.
 `CHROME` names the browser; the default is the newest headless shell
 in Playwright's cache.
@@ -198,6 +200,18 @@ in Playwright's cache.
 - **Each check was seen to fail** with the line it protects broken.
   When adding one, break the page and watch it fail before trusting
   it.
+- **The scratch server reads 40 ids a step,** where the server's own
+  step is 10,000, so the library's 130 nodes take a list, an index's
+  walk and a read several steps each (`*drive-read-step*`).
+- **A node is seeded through Find by its id** (`h.seed`: found, then
+  "Add these 1 to canvas", then Find folded), which opens nothing;
+  `h.read` asks for it by its row, which selects it and opens it.
+- **A check stands on its own setup.** One that used a row found by
+  an earlier check stopped the whole run when that check failed, and
+  hid the checks after it.
+- **Breaks are tried apart.** Two breaks in one run can hide each
+  other: with the address's request sending no names, junk kept
+  under `names` was never read, and the check for it passed.
 - **CI does not run it:** the runners have no browser. It takes about
-  a minute and a half; run it before handing over a change under
+  two minutes; run it before handing over a change under
   `gui/static/`.
