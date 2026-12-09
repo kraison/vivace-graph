@@ -4641,7 +4641,15 @@ Up to release 5.2.1 a hub purged by the manifest, and a device could keep a node
 
 It is a full resync that then purges every node the hub did not ship. That includes nodes the device made that are not in its scope; the hub has those. A node with an edit still to be pushed stays.
 
-A purge takes the node out of every table and index, with its stamps and conflict records, so that nothing on the device finds it. Its id and values are still in the octets of the store's ~heap.dat~ (#570).
+A purge takes the node out of every table and index, with its stamps and conflict records, so that nothing on the device finds it. Its id and values are still in the device's files: in the freed blocks and old versions of ~heap.dat~, in unlinked index nodes, whose keys are field values, in the snapshot backups under ~txn-log/~, and, for a node the device made or edited, in its log of ops under ~tx/~; in memory, in the image until the next checkpoint and in the journal. ~compact-device~ takes all of these away (#570):
+
+#+BEGIN_SRC lisp
+  (compact-device graph)   ; closes GRAPH; open it again with your arguments
+#+END_SRC
+
+On disk it closes the device and replays its live nodes into a fresh store beside it, with ~migrate-graph~, which carries the peer sidecars and keeps node and type ids, and puts the fresh store in the old one's place; the device's transaction ids go on from the old store's, so its later ops are still pushed. In memory it writes the checkpoint, which writes the image whole and clears the journal, and removes the logs of the ops it has pushed. It signals ~device-not-compactable~, and leaves the device as it was, while the device has an op it has not pushed (sync first), or while a pulled write that failed has left it to repair (open it again first). Nothing else may use the device meanwhile. Run it after a sync that purged, or before a device leaves your hands.
+
+What the file system and the disk keep of a file that was overwritten or removed is outside the engine. A journaling file system, a copy-on-write one and a flash disk's wear levelling can all keep old blocks: encrypt the disk where that matters.
 
 *** Refused pushes: rejected ops
 
@@ -7865,6 +7873,9 @@ This chapter provides a categorized reference for the most important exported sy
 
 - ~make-graph / make-memory-graph (... :peer-role :device :origin-id id :peer-host host :replication-port p :replication-key k)~ ::
   Constructs a *device* peer graph bound to a hub. ~:origin-id~ is the opaque, hub-minted 16-byte device identity.
+
+- ~compact-device (graph)~ ::
+  Rewrites the store of the peer device ~graph~ to hold its live nodes and nothing else, so that nothing of a purged node is left in its files, and closes it; open it again with your own arguments.  Returns its location.  Signals ~device-not-compactable~, leaving ~graph~ as it was, while the device has an op to push or a failed pulled write to repair.  Chapter 16, "What a hub takes back" (#570).
 
 - ~peer-sync (graph &key full-resync purge-unshipped)~ ::
   On a device, reconciles with the hub: pulls the current authority-scoped subgraph (creates for nodes that entered scope, purges for nodes that left) and pushes the ops authored locally since the last sync. With ~:full-resync~ the hub ships the whole scope as it is now, and with ~:purge-unshipped~ the device then purges every other node (Chapter 16, "What a hub takes back"). Returns a plist of lists of node ids: ~:created~, ~:purged~, and ~:deferred~ for nodes whose state on the hub is still to come (Chapter 16, "A node shipped over the device's own edits").

@@ -1,0 +1,214 @@
+;;;; A device's store, compacted after a purge (GH #570).
+;;;;
+;;;; A purge takes a node out of every lookup, and its id and values stayed
+;;;; in the device's files: the freed blocks of the heap, unlinked index
+;;;; nodes, the snapshot backups, the log of the device's own ops, a memory
+;;;; device's journal and image.  COMPACT-DEVICE rewrites the store with only
+;;;; its live nodes.  What the file system and the disk keep is outside the
+;;;; engine.  The device helpers are peer-vector-tests.lisp's.
+
+(in-package #:graph-db/test)
+
+(def-suite peer-compact-suite
+  :description "Compacting a device's store."
+  :in graph-db-suite)
+
+(in-suite peer-compact-suite)
+
+(defparameter *pcd-marker* "pcd-purged-marker-570"
+  "A value no other node has, to look for in the store's files.")
+
+(defun pcd-octets (string)
+  (map '(vector (unsigned-byte 8)) #'char-code string))
+
+(defun %pcd-search (octets buffer end)
+  "True when OCTETS occur in BUFFER below END.  CL:SEARCH took minutes over
+an index's large, mostly empty file."
+  (declare (type (simple-array (unsigned-byte 8) (*)) octets buffer)
+           (fixnum end)
+           (optimize speed))
+  (let ((n (length octets))
+        (first (aref octets 0)))
+    (loop for i fixnum from 0 to (- end n)
+          thereis (and (= (aref buffer i) first)
+                       (loop for j fixnum from 1 below n
+                             always (= (aref buffer (+ i j))
+                                       (aref octets j)))))))
+
+(defun pcd-data-extents (path length)
+  "The (START . END) byte ranges of the file at PATH, LENGTH bytes long, that
+can hold data.  The stores' files are sparse, about a gigabyte each, and
+reading their holes took a minute a scan: on Linux SEEK_DATA and SEEK_HOLE
+skip them; elsewhere the whole file is one range."
+  #-linux (declare (ignore path))
+  #-linux (list (cons 0 length))
+  #+linux
+  (let ((fd (cffi:foreign-funcall "open" :string (namestring path)
+                                         :int 0 :int)))
+    (if (minusp fd)
+        (list (cons 0 length))
+        (unwind-protect
+             (loop with extents = '()
+                   with at = 0
+                   for data = (cffi:foreign-funcall "lseek" :int fd
+                                                    :int64 at :int 3
+                                                    :int64)
+                   while (and (<= 0 data) (< data length))
+                   do (let ((hole (cffi:foreign-funcall "lseek" :int fd
+                                                        :int64 data :int 4
+                                                        :int64)))
+                        (when (minusp hole)
+                          (setf hole length))
+                        (push (cons data hole) extents)
+                        (setf at hole))
+                   finally (return (nreverse extents)))
+          (cffi:foreign-funcall "close" :int fd :int)))))
+
+(defun pcd-file-traces (path patterns)
+  "Those of PATTERNS that occur in the bytes of the file at PATH, read once."
+  (let* ((patterns (mapcar (lambda (octets)
+                             (coerce octets
+                                     '(simple-array (unsigned-byte 8) (*))))
+                           patterns))
+         (n (reduce #'max patterns :key #'length))
+         (buffer (make-array (+ 1048576 n) :element-type '(unsigned-byte 8)))
+         (found '()))
+    (with-open-file (in path :element-type '(unsigned-byte 8))
+      (dolist (extent (pcd-data-extents path (file-length in)) found)
+        (file-position in (car extent))
+        (let ((carry 0)
+              (left (- (cdr extent) (car extent))))
+          (loop
+            (let ((end (read-sequence buffer in
+                                      :start carry
+                                      :end (min (length buffer)
+                                                (+ carry left)))))
+              (decf left (- end carry))
+              (dolist (octets patterns)
+                (when (and (not (member octets found))
+                           (%pcd-search octets buffer end))
+                  (push octets found)))
+              (when (or (= (length found) (length patterns))
+                        (<= left 0)
+                        (< end (length buffer)))
+                (return))
+              ;; Keep the last N-1 bytes: a match may span two reads.
+              (setf carry (min (1- n) end))
+              (replace buffer buffer :start2 (- end carry) :end2 end))))
+        (when (= (length found) (length patterns))
+          (return found))))))
+
+(defun pcd-traces (dir &rest patterns)
+  "For each of PATTERNS, the files under DIR whose bytes contain it."
+  (let ((traces (make-list (length patterns))))
+    (dolist (path (remove-if-not #'pathname-name
+                                 (directory (merge-pathnames "**/*.*" dir)))
+                  traces)
+      (let ((found (pcd-file-traces path patterns)))
+        (loop for octets in patterns
+              for cell on traces
+              when (find (coerce octets '(simple-array (unsigned-byte 8) (*)))
+                         found :test #'equalp)
+                do (push path (car cell)))))))
+
+(defun pcd-ship-marked (graph count)
+  "Ship COUNT nodes with the marker as their title.  => their ids"
+  (loop repeat count
+        collect (pv-ship graph (gen-id) (pv-data *pcd-marker* 0.5 0.5))))
+
+(defun pcd-op-count (graph)
+  (let ((n 0))
+    (graph-db::map-unpushed-ops (lambda (&rest packets)
+                                  (declare (ignore packets))
+                                  (incf n))
+                                graph)
+    n))
+
+(test a-compacted-device-keeps-nothing-of-a-purged-node
+  "The purge leaves the marker in the store's files; the compaction takes it
+out, with the first node's id, and keeps the rest."
+  (with-pv-device (g dir)
+    (let* ((purged (pcd-ship-marked g 20))
+           (kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))))
+      ;; An op from the hub, so the cursor and the stamps are not empty.
+      (pv-edit g kept (pv-data "kept" 0.25 0.75) (pv-data "kept" 0.75 0.25))
+      (graph-db::apply-peer-purge g purged)
+      (let ((cursor (graph-db::load-peer-pull-cursor g)))
+        (close-graph g :snapshot-p nil)
+        (is-true (first (pcd-traces dir (pcd-octets *pcd-marker*)))
+                 "the purge leaves the marker (the issue's finding)")
+        (setf g (pv-open #'open-graph dir))
+        (graph-db::compact-device g)
+        (destructuring-bind (marker id)
+            (pcd-traces dir (pcd-octets *pcd-marker*) (first purged))
+          (is (null marker) "the marker is in ~S" marker)
+          (is (null id) "the first id is in ~S" id))
+        (setf g (pv-open #'open-graph dir))
+        (let ((*graph* g))
+          (is (null (lookup-vertex (first purged))))
+          (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))
+          (is (equalp (list kept) (pv-hits g (pv-vec 0.75 0.25))))
+          (is (eql cursor (graph-db::load-peer-pull-cursor g))))))))
+
+(test a-device-with-an-op-to-push-is-not-compacted
+  "Its feed has the op the hub has yet to have: sync first."
+  (with-pv-device (g dir)
+    (with-transaction ()
+      (make-pv-doc :title "mine"))
+    (signals graph-db::device-not-compactable
+      (graph-db::compact-device g))
+    (is-true (graph-db::graph-open-p g) "it stays open, as it was")
+    (is (= 1 (pcd-op-count g)))))
+
+(test a-local-op-after-a-compaction-is-pushed
+  "A fresh store's ids would start below the push-ack, and an op of the
+device with such an id is never pushed."
+  (with-pv-device (g dir)
+    ;; Ids well past those a fresh store's replay takes.
+    (dotimes (i 20)
+      (with-transaction ()
+        (make-pv-doc :title "mine")))
+    ;; As if the hub has had them.
+    (graph-db::persist-peer-push-ack
+     (graph-db::load-highest-transaction-id g) g)
+    (is (= 0 (pcd-op-count g)))
+    (graph-db::compact-device g)
+    (setf g (pv-open #'open-graph dir))
+    (let ((*graph* g))
+      (with-transaction ()
+        (make-pv-doc :title "after"))
+      (is (= 1 (pcd-op-count g))))))
+
+(defun pcd-memory-device (opener dir)
+  (funcall opener *pv-graph-name* dir
+           :peer-role :device :origin-id (id16 3)
+           :peer-host "localhost" :replication-port 0))
+
+(test a-compacted-memory-device-keeps-nothing-of-a-purged-node
+  "Its image had the marker, and its journal and its log had a node of its
+own with it, pushed since."
+  (with-temp-directory (temp)
+    (let* ((dir (namestring temp))
+           (g (pcd-memory-device #'graph-db::make-memory-graph dir)))
+      (unwind-protect
+           (let* ((*graph* g)
+                  (purged (pcd-ship-marked g 5))
+                  (kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75)))
+                  (mine nil))
+             (graph-db::checkpoint-memory-graph g)
+             (with-transaction ()
+               (setf mine (id (make-pv-doc :title *pcd-marker*))))
+             (graph-db::persist-peer-push-ack
+              (graph-db::load-highest-transaction-id g) g)
+             (graph-db::apply-peer-purge g (cons mine purged))
+             (is-true (first (pcd-traces dir (pcd-octets *pcd-marker*))))
+             (graph-db::compact-device g)
+             (destructuring-bind (marker id)
+                 (pcd-traces dir (pcd-octets *pcd-marker*) (first purged))
+               (is (null marker) "the marker is in ~S" marker)
+               (is (null id) "the first id is in ~S" id))
+             (setf g (pcd-memory-device #'graph-db::open-memory-graph dir))
+             (let ((*graph* g))
+               (is (null (lookup-vertex (first purged))))
+               (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))
+        (ignore-errors (close-graph g :snapshot-p nil))))))

@@ -1596,7 +1596,7 @@ spatial index, for a geometry-bearing vertex OR edge, and the vector segments),
 then from its lhash table and the cache.
 Unlike a tombstone this leaves nothing to look up -- a captured device must not
 even reveal the existence/id of purged (undisclosed) work (design §7).  Its
-files still do: GH #570."
+files still do, until COMPACT-DEVICE rewrites them (GH #570)."
   ;; #6: release the node's unique keys BEFORE removal (reads its :ORIGIN partition,
   ;; still recorded) so the index does not keep a stale holder that would falsely
   ;; reject a future value; then drop its origin.  Guarded so a graph that never
@@ -1716,6 +1716,100 @@ next call."
                           (setf (gethash (peer-tx-write-node-id w) ids) t)))
                       graph)
     ids))
+
+;;; ---------------------------------------------------------------------------
+;;; Compacting a device's store (GH #570).
+;;; ---------------------------------------------------------------------------
+
+(define-condition device-not-compactable (error)
+  ((graph :initarg :graph :reader device-not-compactable-graph)
+   (reason :initarg :reason :reader device-not-compactable-reason))
+  (:report (lambda (condition stream)
+             (format stream "~A cannot be compacted now: ~A."
+                     (graph-name (device-not-compactable-graph condition))
+                     (device-not-compactable-reason condition)))))
+
+(defun compact-device (graph)
+  "Rewrite the store of the device GRAPH to hold its live nodes and nothing
+else, and close it; open it again with the app's own arguments.  Returns
+its location (GH #570).  A purge takes a node out of every lookup and leaves
+its id and values in the store's files: freed blocks, old versions, unlinked
+index nodes, snapshot backups, the log of the device's own ops, a memory
+device's journal and image.  None of those survive this; what the file
+system and the disk keep is outside the engine.  Signals
+DEVICE-NOT-COMPACTABLE, and leaves GRAPH as it was, while it has an op to
+push (sync first) or a pulled write that failed part way has left it to
+repair (open it again first).  Nothing else may use GRAPH meanwhile."
+  (flet ((refuse (reason)
+           (error 'device-not-compactable :graph graph :reason reason)))
+    (unless (and (peer-graph-p graph) (eq (peer-role graph) :device))
+      (refuse "it is not a peer device"))
+    (when (pull-damaged-p graph)
+      (refuse "a pulled write failed part way; open it again to repair it"))
+    (let ((ops 0))
+      (map-unpushed-ops (lambda (&rest packets)
+                          (declare (ignore packets))
+                          (incf ops))
+                        graph)
+      (when (plusp ops)
+        (refuse (format nil "it has ~D op~:P to push; sync first" ops)))))
+  (if (memory-graph-p graph)
+      (%compact-memory-device graph)
+      (%compact-disk-device graph)))
+
+(defun %sibling-directory (location suffix)
+  "The directory beside LOCATION, named as it is with SUFFIX added."
+  (let ((directory (pathname-directory
+                    (uiop:ensure-directory-pathname location))))
+    (make-pathname :directory (append (butlast directory)
+                                      (list (concatenate 'string
+                                                         (car (last directory))
+                                                         suffix)))
+                   :name nil :type nil :version nil
+                   :defaults location)))
+
+(defun %directory-namestring-bare (directory)
+  "DIRECTORY's namestring without its last slash, for rename(2)."
+  (string-right-trim "/" (namestring directory)))
+
+(defun %compact-disk-device (graph)
+  "COMPACT-DEVICE on disk: replay the live nodes into a fresh store beside
+GRAPH's (MIGRATE-GRAPH, which carries the peer sidecars), and put it in
+GRAPH's place."
+  (let* ((name (graph-name graph))
+         (location (uiop:ensure-directory-pathname (location graph)))
+         (highest (load-highest-transaction-id graph))
+         (fresh-directory (%sibling-directory location ".compacting"))
+         (old-directory (%sibling-directory location ".compacted")))
+    (close-graph graph :snapshot-p nil)
+    (dolist (directory (list fresh-directory old-directory))
+      (when (probe-file directory)
+        (uiop:delete-directory-tree directory :validate t)))
+    ;; The snapshot prints in *PACKAGE*: in KEYWORD every type and symbol
+    ;; value prints whole, and reads back as itself in the replay's package.
+    (let ((fresh (let ((*package* (find-package :keyword)))
+                   (migrate-graph name location fresh-directory))))
+      ;; Its ids go on from the old store's: an op of the device with one at
+      ;; or below the push-ack would never be pushed.
+      (persist-highest-transaction-id highest fresh)
+      (close-graph fresh :snapshot-p nil))
+    (%posix-rename (%directory-namestring-bare location)
+                   (%directory-namestring-bare old-directory))
+    (%posix-rename (%directory-namestring-bare fresh-directory)
+                   (%directory-namestring-bare location))
+    (uiop:delete-directory-tree old-directory :validate t)
+    location))
+
+(defun %compact-memory-device (graph)
+  "COMPACT-DEVICE in memory: the checkpoint writes the image whole and clears
+the journal, and every op the device made is pushed, so its logs go."
+  (let ((location (uiop:ensure-directory-pathname (location graph))))
+    (checkpoint-memory-graph graph)
+    (close-graph graph :snapshot-p nil)
+    (dolist (log (directory (merge-pathnames "tx/replication-*.log"
+                                             location)))
+      (delete-file log))
+    location))
 
 (defun make-unpushed-test (graph)
   "A function of a node id: true when the device GRAPH has an op on that node

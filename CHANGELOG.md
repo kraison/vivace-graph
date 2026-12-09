@@ -13,6 +13,17 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **`compact-device graph`** (#570) rewrites a peer device's store to
+  hold its live nodes and nothing else, and closes it. A purge took a node
+  out of every lookup and left its id and values in the device's files:
+  the freed blocks and old versions of the heap, unlinked index nodes,
+  the snapshot backups, the log of the device's own ops, and in memory
+  the image and journal. On disk it replays the live nodes into a fresh
+  store with `migrate-graph` and puts it in the old one's place; in memory
+  it writes the checkpoint and removes the logs of pushed ops. It refuses,
+  with `device-not-compactable`, while the device has an op to push. The
+  file system's and the disk's own copies are outside the engine:
+  encrypt the disk where that matters.
 - **Replication and view-walk benchmarks** (#574):
   `tests/perf/replication-bench.lisp`. A master streaming to a slave,
   catching up and live; a device's syncs with its hub over a socket, from
