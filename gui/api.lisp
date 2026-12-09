@@ -476,39 +476,6 @@ request sends is never interned (GH #553)."
   (find wire-type (graph-db.query:schema-type-names graph :vertex)
         :key #'symbol-name :test #'string-equal))
 
-(def-gui-handler api-graph-nodes (params)
-  (with-gui-graph (graph params)
-    (let ((wire-type (param params "type"))
-          (limit (%parse-limit params *default-node-limit*))
-          (chosen (%request-names params graph)))
-      (if (null wire-type)
-          (gui-error 400 "missing-type"
-                     "The \"type\" query parameter is required")
-          (let ((type (%resolve-vertex-type graph wire-type)))
-            (if (null type)
-                (gui-error 404 "unknown-type"
-                           (format nil "Unknown vertex type ~A"
-                                   wire-type))
-                ;; Echo the canonical spelling, not the raw parameter:
-                ;; the response's type must be re-usable as ?type=.
-                (let ((nodes '()) (count 0) (truncated nil)
-                      (canonical (%wire-symbol type)))
-                  (block sample
-                    (graph-db:map-vertices
-                     (lambda (v)
-                       (when (>= count limit)
-                         (setq truncated t)
-                         (return-from sample))
-                       (push (%vertex-brief v :chosen chosen) nodes)
-                       (incf count))
-                     graph :vertex-type type))
-                  (%json-response
-                   (list (cons :type canonical)
-                         (cons :nodes
-                               (%arr (mapcar #'%obj
-                                             (nreverse nodes))))
-                         (cons :truncated (%bool truncated)))))))))))
-
 (defun %parse-node-id (string)
   "STRING as a 16-byte id array, or NIL when malformed.  Wire ids are
 the engine's 32-hex-character STRING-ID form."

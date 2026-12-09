@@ -37,6 +37,7 @@ The detail goes to the log under an UNEXPECTED label (GH #279).")
          ;; The roster drops its open/close verbs on a read-only GUI
          ;; (GH #384); the endpoints refuse them regardless.
          (cons :read-only (%bool *read-only*))
+         (cons :read-step *read-step*)
          (cons :prolog
                (if *allow-prolog*
                    (%obj
