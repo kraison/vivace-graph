@@ -553,11 +553,19 @@ export async function findChecks(h, ctx) {
           moved: (await picture()) !== pictureBefore });
 
   await h.fill("#canvas-filter", "");
+  // A right click where V1 is drawn removes the node on top there,
+  // which the layout may have made another: the list must have lost
+  // the row of whichever node the canvas lost.
+  const idsBefore = (await carried()).map((p) => p[0]);
   await h.rightTap(V1);
   await until(async () =>
     (await count("#find-rows li.find-row")) === onCanvas.length - 1);
+  const idsAfter = (await carried()).map((p) => p[0]);
+  const gone = idsBefore.filter((id) => !idsAfter.includes(id));
   const afterRemoval = [await count("#find-rows li.find-row"),
-                        await count(h.rowOf(V1)), await h.foot()];
+                        gone.length === 1
+                          ? await count(h.rowOf(gone[0])) : -1,
+                        await h.foot()];
   await click("#canvas-clear");
   check("C7 C8 3.3 the canvas's list follows the canvas: a node " +
         "removed leaves it, and Clear empties it",
