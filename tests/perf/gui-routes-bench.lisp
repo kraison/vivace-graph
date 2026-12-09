@@ -154,8 +154,27 @@ over nodes no request has read; :ABSENT where the route does not read."
            (format t "~A~C~A~%"
                    name #\Tab
                    (if (eq val :absent) "absent" (format nil "~,2F" val)))))
+    ;; First what both the old routes and the new have, so the before
+    ;; and the after meet the same caches; the big reads go last.
     (emit "nodes-50"
           (measure-ms (lambda () (req-200 "nodes?type=bench-item&limit=50"))))
+    (emit "stats" (measure-ms (lambda () (req-200 "stats"))))
+    (emit "node-hub"
+          (measure-ms (lambda () (req-200 (format nil "node/~A" hub-id)))))
+    (emit "neighborhood-100"
+          (measure-ms
+           (lambda ()
+             (req-200 (format nil "neighborhood/~A?limit=100" hub-id)))))
+    (emit "neighbors-20"
+          (measure-ms
+           (lambda ()
+             (req-200
+              (format nil "neighbors/~A?type=bench-link~A" hub-id
+                      "&direction=out&limit=20")))))
+    (emit "briefs-100"
+          (measure-ms
+           (lambda ()
+             (req-200 (format nil "briefs?ids=~A" brief-ids)))))
     (emit "nodes-index-starts"
           (measure-ms
            (lambda ()
@@ -178,24 +197,7 @@ over nodes no request has read; :ABSENT where the route does not read."
     (emit "nodes-read-step" (measure-steps port nil))
     (let ((deep (deep-place port items)))
       (emit "nodes-read-deep"
-            (if deep (measure-steps port deep) :absent)))
-    (emit "stats" (measure-ms (lambda () (req-200 "stats"))))
-    (emit "node-hub"
-          (measure-ms (lambda () (req-200 (format nil "node/~A" hub-id)))))
-    (emit "neighbors-20"
-          (measure-ms
-           (lambda ()
-             (req-200
-              (format nil "neighbors/~A?type=bench-link~A" hub-id
-                      "&direction=out&limit=20")))))
-    (emit "neighborhood-100"
-          (measure-ms
-           (lambda ()
-             (req-200 (format nil "neighborhood/~A?limit=100" hub-id)))))
-    (emit "briefs-100"
-          (measure-ms
-           (lambda ()
-             (req-200 (format nil "briefs?ids=~A" brief-ids)))))))
+            (if deep (measure-steps port deep) :absent)))))
 
 (defun run-bench (&optional (items 400000))
   "Build a scratch graph of ITEMS nodes, start the GUI, and bench routes."
