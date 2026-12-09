@@ -1738,8 +1738,11 @@ index nodes, snapshot backups, the log of the device's own ops, a memory
 device's journal and image.  None of those survive this; what the file
 system and the disk keep is outside the engine.  Signals
 DEVICE-NOT-COMPACTABLE, and leaves GRAPH as it was, while it has an op to
-push (sync first) or a pulled write that failed part way has left it to
-repair (open it again first).  Nothing else may use GRAPH meanwhile."
+push (sync first), a pulled write that failed part way has left it to
+repair (open it again first), or a directory it would use is someone
+else's.  Nothing else may use GRAPH meanwhile; after a crash part way, the
+next OPEN-GRAPH finishes or undoes it.  The application's record of
+refused ops, rejections.dat, is kept: CLEAR-PEER-REJECTIONS."
   (flet ((refuse (reason)
            (error 'device-not-compactable :graph graph :reason reason)))
     (unless (and (peer-graph-p graph) (eq (peer-role graph) :device))
@@ -1752,53 +1755,42 @@ repair (open it again first).  Nothing else may use GRAPH meanwhile."
                           (incf ops))
                         graph)
       (when (plusp ops)
-        (refuse (format nil "it has ~D op~:P to push; sync first" ops)))))
+        (refuse (format nil "it has ~D op~:P to push; sync first" ops))))
+    (unless (memory-graph-p graph)
+      (let ((obstacle (first (%store-replacement-obstacles (location graph)))))
+        (when obstacle
+          (refuse (format nil "~A is in the way; move it" obstacle))))))
   (if (memory-graph-p graph)
       (%compact-memory-device graph)
       (%compact-disk-device graph)))
 
-(defun %sibling-directory (location suffix)
-  "The directory beside LOCATION, named as it is with SUFFIX added."
-  (let ((directory (pathname-directory
-                    (uiop:ensure-directory-pathname location))))
-    (make-pathname :directory (append (butlast directory)
-                                      (list (concatenate 'string
-                                                         (car (last directory))
-                                                         suffix)))
-                   :name nil :type nil :version nil
-                   :defaults location)))
-
-(defun %directory-namestring-bare (directory)
-  "DIRECTORY's namestring without its last slash, for rename(2)."
-  (string-right-trim "/" (namestring directory)))
-
 (defun %compact-disk-device (graph)
   "COMPACT-DEVICE on disk: replay the live nodes into a fresh store beside
 GRAPH's (MIGRATE-GRAPH, which carries the peer sidecars), and put it in
-GRAPH's place."
-  (let* ((name (graph-name graph))
-         (location (uiop:ensure-directory-pathname (location graph)))
-         (highest (load-highest-transaction-id graph))
-         (fresh-directory (%sibling-directory location ".compacting"))
-         (old-directory (%sibling-directory location ".compacted")))
+GRAPH's place (%REPLACE-STORE)."
+  (let ((name (graph-name graph))
+        (location (uiop:ensure-directory-pathname (location graph)))
+        (highest (load-highest-transaction-id graph)))
     (close-graph graph :snapshot-p nil)
-    (dolist (directory (list fresh-directory old-directory))
-      (when (probe-file directory)
-        (uiop:delete-directory-tree directory :validate t)))
-    ;; The snapshot prints in *PACKAGE*: in KEYWORD every type and symbol
-    ;; value prints whole, and reads back as itself in the replay's package.
-    (let ((fresh (let ((*package* (find-package :keyword)))
-                   (migrate-graph name location fresh-directory))))
-      ;; Its ids go on from the old store's: an op of the device with one at
-      ;; or below the push-ack would never be pushed.
-      (persist-highest-transaction-id highest fresh)
-      (close-graph fresh :snapshot-p nil))
-    (%posix-rename (%directory-namestring-bare location)
-                   (%directory-namestring-bare old-directory))
-    (%posix-rename (%directory-namestring-bare fresh-directory)
-                   (%directory-namestring-bare location))
-    (uiop:delete-directory-tree old-directory :validate t)
-    location))
+    (%replace-store
+     location
+     (lambda (directory)
+       ;; The snapshot prints in *PACKAGE*: in KEYWORD every type and
+       ;; symbol value prints whole, and reads back as itself.
+       (let ((fresh (let ((*package* (find-package :keyword)))
+                      (migrate-graph name location directory))))
+         (unwind-protect
+              (progn
+                ;; Its ids go on from the old store's: an op of the device
+                ;; with one at or below the push-ack is never pushed.
+                (persist-highest-transaction-id highest fresh)
+                ;; The replay keyed :ORIGIN-scoped unique values without
+                ;; the nodes' origins; the device's first open rebuilds them.
+                (drop-unique-indexes fresh))
+           (close-graph fresh :snapshot-p nil))
+         (let ((sidecar (unique-index-root-file directory)))
+           (when (probe-file sidecar)
+             (delete-file sidecar))))))))
 
 (defun %compact-memory-device (graph)
   "COMPACT-DEVICE in memory: the checkpoint writes the image whole and clears

@@ -238,6 +238,8 @@ Signals an error if lseek or write fails (e.g. ENOSPC)."
 (defun %posix-fchmod (fd mode)
   (cffi:foreign-funcall "fchmod" :int fd :unsigned-int mode :int))
 
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %posix-rename))
 (defun %posix-rename (old new)
   "rename(2): atomic, overwrites an existing target (POSIX).  Used for txn files."
   (let ((r (cffi:foreign-funcall "rename"

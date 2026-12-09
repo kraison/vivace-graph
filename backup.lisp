@@ -498,3 +498,137 @@ into v~D graph ~A" +storage-version+ new-location)
                  (error c)))))
       (when delete-snapshot-p
         (ignore-errors (delete-file snapshot-file))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Replacing a store with one built beside it (GH #570).  Two renames, with a
+;;; moment between them when the location is empty.  A marker in each
+;;; directory names the store, and OPEN-GRAPH and MAKE-GRAPH finish or undo a
+;;; replacement a crash cut short; a directory without one is never touched.
+;;; ---------------------------------------------------------------------------
+
+(defparameter +replacement-marker+ "replacement.dat"
+  "The file in a directory of a store replacement: (STORE-NAME STATE).")
+
+(defvar *replacing-store* nil
+  "True while %REPLACE-STORE builds: its build opens the old store, and the
+recovery must not take the replacement it is building.")
+
+(defun %store-directory-name (location)
+  (car (last (pathname-directory (uiop:ensure-directory-pathname location)))))
+
+(defun %replacement-sibling (location suffix)
+  "The directory beside LOCATION's, named as it is with SUFFIX added."
+  (let ((location (uiop:ensure-directory-pathname location)))
+    (make-pathname :directory (append (butlast (pathname-directory location))
+                                      (list (concatenate
+                                             'string
+                                             (%store-directory-name location)
+                                             suffix)))
+                   :name nil :type nil :version nil
+                   :defaults location)))
+
+(defun %directory-namestring-bare (directory)
+  "DIRECTORY's namestring without its last slash, for rename(2)."
+  (string-right-trim "/" (namestring directory)))
+
+(defun %replacement-marker-file (directory)
+  (merge-pathnames +replacement-marker+
+                   (uiop:ensure-directory-pathname directory)))
+
+(defun %write-replacement-marker (directory location state)
+  (with-open-file (out (%replacement-marker-file directory)
+                       :direction :output :if-exists :supersede
+                       :if-does-not-exist :create)
+    (with-standard-io-syntax
+      (prin1 (list (%store-directory-name location) state) out))))
+
+(defun %replacement-state (directory location)
+  "The state DIRECTORY's marker records for a replacement of LOCATION's
+store, or NIL when it holds none for that store."
+  (let ((file (%replacement-marker-file directory)))
+    (when (probe-file file)
+      (ignore-errors
+       (with-open-file (in file)
+         (with-standard-io-syntax
+           (let ((*read-eval* nil))
+             (destructuring-bind (name state) (read in)
+               (when (equal name (%store-directory-name location))
+                 state)))))))))
+
+(defun %delete-replacement-directory (directory)
+  "Delete DIRECTORY, its marker last: a crash part way leaves it marked."
+  (let ((directory (uiop:ensure-directory-pathname directory))
+        (marker (%replacement-marker-file directory)))
+    (dolist (sub (uiop:subdirectories directory))
+      (uiop:delete-directory-tree sub :validate t))
+    (dolist (file (uiop:directory-files directory))
+      (unless (equal (file-namestring file) +replacement-marker+)
+        (delete-file file)))
+    (when (probe-file marker)
+      (delete-file marker))
+    (uiop:delete-directory-tree directory :validate t)))
+
+(defun %finish-store-replacement (location)
+  "Finish or undo a replacement of LOCATION's store that a crash cut short.
+Returns :RESTORED when it put the replacement in the empty location, T when
+it only removed what was left, else NIL."
+  (when *replacing-store*
+    (return-from %finish-store-replacement nil))
+  (let* ((location (uiop:ensure-directory-pathname location))
+         (new (%replacement-sibling location ".replacement"))
+         (old (%replacement-sibling location ".replaced"))
+         (found nil))
+    (when (and (not (uiop:directory-exists-p location))
+               (eq (%replacement-state new location) :complete))
+      (%posix-rename (%directory-namestring-bare new)
+                     (%directory-namestring-bare location))
+      (setf found :restored))
+    (when (uiop:directory-exists-p location)
+      (dolist (directory (list new old))
+        (when (%replacement-state directory location)
+          (%delete-replacement-directory directory)
+          (setf found (or found t))))
+      (let ((marker (%replacement-marker-file location)))
+        (when (probe-file marker)
+          (delete-file marker)
+          (setf found (or found t)))))
+    found))
+
+(defun %store-replacement-obstacles (location)
+  "The directories beside LOCATION's that a replacement would use and that
+are not a replacement's of that store."
+  (loop for suffix in '(".replacement" ".replaced")
+        for directory = (%replacement-sibling location suffix)
+        when (and (uiop:directory-exists-p directory)
+                  (null (%replacement-state directory location)))
+          collect directory))
+
+(defun %replace-store (location build)
+  "Replace the closed store at LOCATION with the one BUILD makes, called
+with the directory to make it in.  Returns LOCATION.  Signals, before it
+changes anything, when a directory it would use is someone else's."
+  (let* ((location (uiop:ensure-directory-pathname location))
+         (new (%replacement-sibling location ".replacement"))
+         (old (%replacement-sibling location ".replaced"))
+         (built nil))
+    (%finish-store-replacement location)
+    (let ((obstacles (%store-replacement-obstacles location)))
+      (when obstacles
+        (error "~A is in the way of replacing the store at ~A."
+               (first obstacles) location)))
+    (ensure-directories-exist new)
+    (%write-replacement-marker new location :building)
+    (unwind-protect
+         (let ((*replacing-store* t))
+           (funcall build new)
+           (setf built t))
+      (unless built
+        (ignore-errors (%delete-replacement-directory new))))
+    (%write-replacement-marker new location :complete)
+    (%write-replacement-marker location location :replaced)
+    (%posix-rename (%directory-namestring-bare location)
+                   (%directory-namestring-bare old))
+    (%posix-rename (%directory-namestring-bare new)
+                   (%directory-namestring-bare location))
+    (%finish-store-replacement location)
+    location))

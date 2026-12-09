@@ -900,6 +900,20 @@ removes it."
         (map-vertices #'index-node graph)
         (map-edges #'index-node graph)))))
 
+(defun drop-unique-indexes (graph)
+  "Free every on-disk unique index of GRAPH and forget it.  Trap: until a
+rebuild, nothing enforces a unique constraint, and a close then saves an
+empty sidecar that a reopen trusts."
+  (when (unique-indexes graph)
+    (maphash (lambda (k uix)
+               (declare (ignore k))
+               (let ((sl (unique-index-skip-list uix)))
+                 (when (and sl (view-index-p sl))
+                   (delete-view-index sl))))     ; free the old heap pages
+             (unique-indexes graph))
+    (clrhash (unique-indexes graph)))
+  graph)
+
 (defun regenerate-unique-indexes (graph)
   "Drop every on-disk unique index and rebuild it using GRAPH's CURRENT index
 backend (its INDEX-BACKEND slot -- see MAKE-GRAPH / OPEN-GRAPH :INDEX-BACKEND).
@@ -909,14 +923,7 @@ parallel of REGENERATE-ALL-VIEWS / REBUILD-SPATIAL-INDEX).  Unlike REBUILD-UNIQU
 INDEXES, which reuses whatever index is already present, this frees the old backing
 stores first so the rebuild creates fresh ones on the new backend, then persists
 the new backend tags to the sidecar."
-  (when (unique-indexes graph)
-    (maphash (lambda (k uix)
-               (declare (ignore k))
-               (let ((sl (unique-index-skip-list uix)))
-                 (when (and sl (view-index-p sl))
-                   (delete-view-index sl))))     ; free the old heap pages
-             (unique-indexes graph))
-    (clrhash (unique-indexes graph)))            ; %UNIQUE-INDEX-FOR now recreates fresh
+  (drop-unique-indexes graph)            ; %UNIQUE-INDEX-FOR now recreates fresh
   (rebuild-unique-indexes graph)                 ; repopulate on the current backend
   (save-unique-index-roots graph)                ; persist new backend tags
   graph)

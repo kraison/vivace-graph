@@ -212,3 +212,76 @@ own with it, pushed since."
                (is (null (lookup-vertex (first purged))))
                (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))
         (ignore-errors (close-graph g :snapshot-p nil))))))
+
+(test a-compaction-cut-short-between-its-renames-is-finished-at-the-open
+  "Killed with the old store moved aside and the new one not yet in its
+place, the device's location is empty: the next open puts the new one in."
+  (with-pv-device (g dir)
+    (let ((purged (pcd-ship-marked g 3))
+          (kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75)))
+          (rename (fdefinition 'graph-db::%posix-rename)))
+      (graph-db::apply-peer-purge g purged)
+      (setf (fdefinition 'graph-db::%posix-rename)
+            (lambda (old new)
+              (if (alexandria:ends-with-subseq ".replacement" old)
+                  (error "killed between the renames")
+                  (funcall rename old new))))
+      (unwind-protect
+           (signals error (graph-db::compact-device g))
+        (setf (fdefinition 'graph-db::%posix-rename) rename))
+      (is-false (uiop:directory-exists-p dir) "the location is empty")
+      (setf g (pv-open #'open-graph dir))
+      (let ((*graph* g))
+        (is (null (lookup-vertex (first purged))))
+        (is (equal "kept" (slot-value (lookup-vertex kept) 'title))))
+      (is-false (first (pcd-traces dir (pcd-octets *pcd-marker*))))
+      (dolist (suffix '(".replacement" ".replaced"))
+        (is-false (uiop:directory-exists-p
+                   (graph-db::%replacement-sibling dir suffix))))
+      (is-false (probe-file (merge-pathnames "replacement.dat" dir))))))
+
+(test a-directory-in-the-way-of-a-compaction-is-left-alone
+  "A directory beside the store under a name a compaction uses, without its
+marker, is someone else's: neither the compaction nor an open removes it."
+  (with-pv-device (g dir)
+    (let* ((other (graph-db::%replacement-sibling dir ".replacement"))
+           (file (merge-pathnames "keep.txt" other)))
+      (ensure-directories-exist file)
+      (with-open-file (out file :direction :output)
+        (write-line "not the store's" out))
+      (unwind-protect
+           (progn
+             (signals graph-db::device-not-compactable
+               (graph-db::compact-device g))
+             (is-true (graph-db::graph-open-p g) "it stays open")
+             (close-graph g :snapshot-p nil)
+             (setf g (pv-open #'open-graph dir))
+             (is-true (probe-file file)))
+        (uiop:delete-directory-tree other :validate t)))))
+
+(defun pcd-unique-device (opener dir)
+  (funcall opener *pu-graph-name* dir
+           :peer-role :device :origin-id *pu-dev-origin*
+           :peer-host "localhost" :replication-port 0
+           :buffer-pool-size 1000))
+
+(test a-compacted-device-still-refuses-a-value-unique-by-origin
+  "The replay keys :ORIGIN-scoped values without the nodes' origins; the
+device's next open must key them with them.  Schema: peer-unique-tests."
+  (with-temp-directory (temp)
+    (let* ((dir (namestring temp))
+           (g (pcd-unique-device #'make-graph dir)))
+      (unwind-protect
+           (progn
+             (let ((*graph* g))
+               (with-transaction ()
+                 (make-pu-user :code "same"))
+               (graph-db::persist-peer-push-ack
+                (graph-db::load-highest-transaction-id g) g))
+             (graph-db::compact-device g)
+             (setf g (pcd-unique-device #'open-graph dir))
+             (let ((*graph* g))
+               (signals graph-db::unique-constraint-violation
+                 (with-transaction ()
+                   (make-pu-user :code "same")))))
+        (ignore-errors (close-graph g :snapshot-p nil))))))
