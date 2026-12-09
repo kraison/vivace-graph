@@ -25,9 +25,11 @@ between releases; cutting a release renames it to the new version and dates it.
   crash part way is finished or undone by the next `open-graph` or
   `make-graph` of the location, from a marker in each directory the
   replacement uses; a directory under those names without one is never
-  deleted, and the open signals rather than finish over something put at
-  the location meanwhile. Through a link, the directory it names is
-  replaced. The application's `rejections.dat` is kept. The file system's
+  deleted, and the open signals `store-replacement-cut-short` rather
+  than finish over something put at the location meanwhile; what it
+  cannot remove it logs, and the open goes on. Through a link, the
+  directory it names is replaced; links inside are removed, never
+  followed. The application's `rejections.dat` is kept. The file system's
   and the disk's own copies are outside the engine: encrypt the disk
   where that matters.
 - **Replication and view-walk benchmarks** (#574):

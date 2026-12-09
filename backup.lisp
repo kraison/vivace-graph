@@ -518,8 +518,15 @@ into v~D graph ~A" +storage-version+ new-location)
 build opens that store, and the recovery must leave the replacement be.")
 
 (defun %directory-namestring-bare (directory)
-  "DIRECTORY's namestring without its last slash, for rename(2)."
-  (string-right-trim "/" (namestring directory)))
+  "DIRECTORY's native namestring without its last slash, for the OS."
+  (string-right-trim "/" (%native-path directory)))
+
+(defun %native-directory (string)
+  "The directory pathname the native path STRING names.  Trap: not
+UIOP:PARSE-NATIVE-NAMESTRING's :ENSURE-DIRECTORY, which escapes a * in the
+last name twice on SBCL."
+  (uiop:parse-native-namestring
+   (concatenate 'string (string-right-trim "/" string) "/")))
 
 (defun %store-directory-name (directory)
   (car (last (pathname-directory directory))))
@@ -529,19 +536,20 @@ build opens that store, and the recovery must leave the replacement be.")
 
 (defun %store-directory (location)
   "The directory LOCATION names, as a replacement sees it: through the links
-at its last component, dangling ones too, then its truename when it exists.
-NIL when it has no last name (\"../\").  Trap: SBCL's TRUENAME of a
-dangling link returns the link, so the links are read first."
+at its last component, dangling ones too, then realpath(3) when it exists.
+NIL when it has no last name (\"../\").  Trap: not TRUENAME, which on SBCL
+returns a dangling link itself and escapes a * in a name twice."
   (let ((directory (uiop:ensure-directory-pathname location)))
     (loop repeat 32
           for target = (%posix-readlink (%directory-namestring-bare directory))
           while target
           do (setf directory
                    (merge-pathnames
-                    (uiop:ensure-directory-pathname target)
+                    (%native-directory target)
                     (uiop:pathname-parent-directory-pathname directory))))
-    (when (uiop:directory-exists-p directory)
-      (setf directory (or (ignore-errors (truename directory)) directory)))
+    (let ((real (%posix-realpath (%directory-namestring-bare directory))))
+      (when real
+        (setf directory (%native-directory real))))
     (when (stringp (%store-directory-name directory))
       directory)))
 
@@ -583,44 +591,55 @@ when it holds none for that store.  A link is never a replacement's."
   "True when DIRECTORY holds nothing but, at most, a marker being written:
 what a kill leaves before a marker is whole or after it is deleted."
   (and (not (%link-p directory))
-       (null (uiop:subdirectories directory))
-       (every (lambda (file)
-                (equal (file-namestring file) +replacement-marker-temp+))
-              (uiop:directory-files directory))))
+       (every (lambda (name) (equal name +replacement-marker-temp+))
+              (%posix-directory-names (%directory-namestring-bare
+                                       directory)))))
 
 (defun %remove-replacement-debris (directory)
   "Remove DIRECTORY when it is debris, with rmdir(2): never anything more."
   (when (and (uiop:directory-exists-p directory)
-             (null (%posix-readlink (%directory-namestring-bare directory)))
              (%replacement-debris-p directory))
-    (let ((temp (merge-pathnames +replacement-marker-temp+ directory)))
-      (when (probe-file temp)
-        (delete-file temp)))
-    (ignore-errors (uiop:delete-empty-directory directory))))
+    (let ((bare (%directory-namestring-bare directory)))
+      (when (%posix-directory-names bare)
+        (%posix-unlink (concatenate 'string bare "/"
+                                    +replacement-marker-temp+)))
+      (ignore-errors (%posix-rmdir bare)))))
 
 (defun %delete-contents (directory &optional keep)
-  "Delete what DIRECTORY holds but the file named KEEP.  A link is unlinked,
-never followed: UIOP lists a link to a directory as a subdirectory."
-  (dolist (sub (uiop:subdirectories directory))
-    (if (%link-p sub)
-        (%posix-unlink (%directory-namestring-bare sub))
-        (progn (%delete-contents sub)
-               (uiop:delete-empty-directory sub))))
-  (dolist (file (uiop:directory-files directory))
-    (cond ((equal (file-namestring file) keep))
-          ((%link-p file) (%posix-unlink file))
-          (t (delete-file file)))))
+  "Delete every entry of the directory at the native path DIRECTORY but the
+one named KEEP.  A link is unlinked, never followed."
+  (dolist (name (%posix-directory-names directory))
+    (unless (equal name keep)
+      (let ((path (concatenate 'string directory "/" name)))
+        (cond ((%posix-readlink path) (%posix-unlink path))
+              ((%posix-directory-p path)
+               (%delete-contents path)
+               (%posix-rmdir path))
+              (t (%posix-unlink path)))))))
 
 (defun %delete-replacement-directory (directory)
   "Delete DIRECTORY, its marker last, so that a kill part way leaves it
 marked or debris.  Never through a link."
   (when (%link-p directory)
     (error "~A is a link, which no replacement's directory is." directory))
-  (let ((marker (merge-pathnames +replacement-marker+ directory)))
-    (%delete-contents directory +replacement-marker+)
-    (when (probe-file marker)
-      (delete-file marker))
-    (uiop:delete-empty-directory directory)))
+  (let ((bare (%directory-namestring-bare directory)))
+    (%delete-contents bare +replacement-marker+)
+    (when (member +replacement-marker+ (%posix-directory-names bare)
+                  :test #'string=)
+      (%posix-unlink (concatenate 'string bare "/" +replacement-marker+)))
+    (%posix-rmdir bare)))
+
+(define-condition store-replacement-cut-short (error)
+  ((location :initarg :location :reader store-replacement-location)
+   (replaced :initarg :replaced :reader store-replacement-replaced))
+  (:report (lambda (condition stream)
+             (format stream "~A holds a store that a replacement cut short ~
+by a crash moved aside, and ~A is not its replacement: move ~:*~A aside and ~
+open again."
+                     (store-replacement-replaced condition)
+                     (store-replacement-location condition))))
+  (:documentation "Signalled by OPEN-GRAPH and MAKE-GRAPH, which delete
+nothing then (GH #570)."))
 
 (defun %finish-store-replacement (location)
   "Finish or undo a replacement of LOCATION's store that a crash cut short.
@@ -650,9 +669,8 @@ when the location holds what the replacement did not leave there."
           ;; the replacement, which carries its :COMPLETE marker until then.
           (when (state old)
             (unless (eq (state store) :complete)
-              (error "~A holds a store that a replacement cut short by a ~
-crash moved aside, and ~A is not its replacement: move ~A aside and open ~
-again." old store store))
+              (error 'store-replacement-cut-short
+                     :location store :replaced old))
             (%delete-replacement-directory old)
             (setf found (or found t)))
           ;; A replacement that never took the location is abandoned.
@@ -672,16 +690,29 @@ again." old store store))
                 (setf found (or found t))))))
         found))))
 
+(defun %recover-store-replacement (location)
+  "%FINISH-STORE-REPLACEMENT for OPEN-GRAPH and MAKE-GRAPH.  What it cannot
+clear is logged and left for the next open, and the open goes on; only
+STORE-REPLACEMENT-CUT-SHORT stops it."
+  (block recover
+    (handler-bind ((error (lambda (condition)
+                            (unless (typep condition
+                                           'store-replacement-cut-short)
+                              (log:warn "The replacement of the store at ~A ~
+was left as it is: ~A" location condition)
+                              (return-from recover nil)))))
+      (%finish-store-replacement location))))
+
 (defun %store-replacement-obstacles (location)
   "The directories beside LOCATION's store that a replacement would use and
-that are links, or neither a replacement's of that store nor debris."
+that are there, but debris: someone else's, a link, or a replacement's the
+open could not remove (it still holds the old store)."
   (let ((store (%store-directory location)))
     (loop for suffix in '(".replacement" ".replaced")
           for directory = (and store (%replacement-sibling store suffix))
           when (and directory
                     (or (%link-p directory)
                         (and (uiop:directory-exists-p directory)
-                             (null (%replacement-state directory store))
                              (not (%replacement-debris-p directory)))))
             collect directory)))
 

@@ -298,7 +298,8 @@ replacement: the open signals, and both stores stay."
     (let ((kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))))
       (is-true (pcd-cut-short g))
       (ensure-directories-exist (uiop:ensure-directory-pathname dir))
-      (signals error (pv-open #'open-graph dir))
+      (signals graph-db:store-replacement-cut-short
+        (pv-open #'open-graph dir))
       (dolist (suffix '(".replacement" ".replaced"))
         (is-true (uiop:directory-exists-p
                   (graph-db::%replacement-sibling dir suffix))))
@@ -449,3 +450,78 @@ replaces, and stays."
       (setf g (pv-open #'open-graph dir))
       (let ((*graph* g))
         (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))))
+
+(test links-that-lead-nowhere-in-the-store-are-removed
+  "A dangling link and a link to itself, which UIOP's listings leave out, so
+the old store's directory never emptied and every later open failed."
+  (with-pv-device (g dir)
+    (let ((sub (concatenate 'string dir "sub/")))
+      (ensure-directories-exist sub)
+      (pcd-link "missing" (concatenate 'string sub "dangling"))
+      (pcd-link "self" (concatenate 'string sub "self"))
+      (graph-db::compact-device g)
+      (dolist (suffix '(".replacement" ".replaced"))
+        (is-false (uiop:directory-exists-p
+                   (graph-db::%replacement-sibling dir suffix))))
+      (setf g (pv-open #'open-graph dir))
+      (is-true (graph-db::graph-open-p g)))))
+
+(defun pcd-chmod (path mode)
+  (cffi:foreign-funcall "chmod" :string path :unsigned-int mode :int))
+
+(test a-leftover-the-open-cannot-remove-does-not-stop-the-open
+  "The open logs it and goes on; a compaction refuses while it is there,
+for it holds the old store; once it can go, the next open removes it."
+  (with-pv-device (g dir)
+    (let* ((kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75)))
+           (old (graph-db::%replacement-sibling dir ".replaced"))
+           (locked (concatenate 'string
+                                (graph-db::%directory-namestring-bare old)
+                                "/locked")))
+      (is-true (pcd-cut-short g))
+      (ensure-directories-exist (concatenate 'string locked "/file"))
+      (with-open-file (out (concatenate 'string locked "/file")
+                           :direction :output)
+        (write-line "x" out))
+      (pcd-chmod locked #o500)
+      (unwind-protect
+           (progn
+             (setf g (pv-open #'open-graph dir))
+             (let ((*graph* g))
+               (is (equal "kept" (slot-value (lookup-vertex kept) 'title))))
+             ;; Root deletes in spite of the mode.
+             (unless (zerop (cffi:foreign-funcall "geteuid" :unsigned-int))
+               (is-true (uiop:directory-exists-p old) "the open left it")
+               (signals graph-db::device-not-compactable
+                 (graph-db::compact-device g))
+               (is-true (graph-db::graph-open-p g))))
+        (pcd-chmod locked #o700))
+      (close-graph g :snapshot-p nil)
+      (setf g (pv-open #'open-graph dir))
+      (is-false (uiop:directory-exists-p old)))))
+
+(test a-link-to-a-name-with-wildcard-characters-opens
+  "readlink's target is a native name: a * in it is a character, and the
+recovery finds the directory the link names."
+  (with-temp-directory (temp)
+    (let* ((base (namestring temp))
+           (plain (concatenate 'string base "plain/"))
+           (starred (concatenate 'string base "a*[1]"))
+           (alias (concatenate 'string base "alias"))
+           (g (pv-open #'make-graph plain)))
+      (unwind-protect
+           (progn
+             (close-graph g :snapshot-p nil)
+             (graph-db::%posix-rename (string-right-trim "/" plain) starred)
+             (pcd-link starred alias)
+             (is (equal (graph-db::%posix-realpath starred)
+                        (string-right-trim
+                         "/" (uiop:native-namestring
+                              (graph-db::%store-directory
+                               (concatenate 'string alias "/"))))))
+             (setf g (pv-open #'open-graph (concatenate 'string alias "/")))
+             (is-true (graph-db::graph-open-p g)))
+        (ignore-errors (close-graph g :snapshot-p nil))
+        (graph-db::%posix-unlink alias)
+        (graph-db::%delete-contents starred)
+        (graph-db::%posix-rmdir starred)))))

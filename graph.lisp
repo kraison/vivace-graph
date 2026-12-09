@@ -832,7 +832,7 @@ is open (GH #180)."))
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (uiop:ensure-directory-pathname location)))
   ;; A store replacement a crash cut short (GH #570): never build over it.
-  (when (eq (%finish-store-replacement location) :restored)
+  (when (eq (%recover-store-replacement location) :restored)
     (error "MAKE-GRAPH: ~A holds a store again, put back after a crash; ~
 open it instead." location))
   ;; A .dirty under LOCATION means a live holder or a crashed store --
@@ -1363,7 +1363,7 @@ accepting, as before)."
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (uiop:ensure-directory-pathname location)))
   ;; A store replacement a crash cut short (GH #570).
-  (%finish-store-replacement location)
+  (%recover-store-replacement location)
   (check-type if-not-closed (member :error :recover))
   ;; GH #224: STATE (%GRAPH-OPEN-STATE) is what %OPEN-GRAPH-1 updates
   ;; as it goes; DONE distinguishes a clean return from a non-local

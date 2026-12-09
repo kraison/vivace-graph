@@ -1739,8 +1739,9 @@ device's journal and image.  None of those survive this; what the file
 system and the disk keep is outside the engine.  Signals
 DEVICE-NOT-COMPACTABLE, and leaves GRAPH as it was, while it has an op to
 push (sync first), a pulled write that failed part way has left it to
-repair (open it again first), or a directory it would use is someone
-else's.  Nothing else may use GRAPH meanwhile; after a crash part way, the
+repair (open it again first), or a directory it would use is taken
+(someone else's, or a replacement's an open could not remove).  Nothing
+else may use GRAPH meanwhile; after a crash part way, the
 next OPEN-GRAPH finishes or undoes it.  The application's record of
 refused ops, rejections.dat, is kept: CLEAR-PEER-REJECTIONS."
   (flet ((refuse (reason)
