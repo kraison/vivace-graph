@@ -353,8 +353,10 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
         ty.textContent = n.type;
         li.append(id, ty);
         li.addEventListener("click", () => {
-          seedNode(n);
+          // Find folds first, so the node is centred in what is
+          // then clear.
           if (onPicked) onPicked();
+          seedNode(n);
         });
         pickItems.appendChild(li);
       }

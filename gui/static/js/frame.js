@@ -79,7 +79,16 @@ export function createFrame({ appEl, mainEl, canvasEl, els, prefs,
       : size === "narrow" ? `Read: ${nodeLabel}` : `‹ ${nodeLabel}`;
     els.graphButton.setAttribute("aria-expanded", String(sideOpen));
     appEl.style.setProperty("--node-width", `${nodeWidth()}px`);
+    tellClear();
     if (onLayout) onLayout();
+  }
+
+  // The stylesheet keeps the empty canvas's line in the clear part.
+  function tellClear() {
+    const r = clearRect();
+    const width = canvasEl.getBoundingClientRect().width;
+    appEl.style.setProperty("--clear-left", `${r.x}px`);
+    appEl.style.setProperty("--clear-right", `${width - r.x - r.w}px`);
   }
 
   function measure() {
@@ -188,6 +197,7 @@ export function createFrame({ appEl, mainEl, canvasEl, els, prefs,
       width = Math.max(NODE_WIDTH_MIN,
                        Math.min(most(), from + down.clientX - ev.clientX));
       appEl.style.setProperty("--node-width", `${width}px`);
+      tellClear();
     };
     const up = () => {
       grip.removeEventListener("pointermove", move);

@@ -273,7 +273,10 @@ async function arrive(place) {
     selectGraph(place.graph);
   }
   const id = place.node;
-  if (!id || !state.selected) return;
+  if (!id || !state.selected) {
+    syncAddress();
+    return;
+  }
   showTab("explorer");
   if (id === state.open) {
     frame.want("node");

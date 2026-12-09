@@ -1,4 +1,4 @@
-;;;; The page driver's server (GH #580, unit 2 task 1).
+;;;; The page driver's server (GH #580).
 ;;;;
 ;;;; A plain script, in no ASDF system.  The runner quickloads
 ;;;; graph-db/gui and lack-middleware-mount, loads this file, then
@@ -18,8 +18,11 @@
 ;;; their own.
 ;;; ---------------------------------------------------------------------
 
+;; CODE holds text shaped like a node's id that is no node's: the
+;; workbench offers such a cell to the canvas, which refuses it (W2).
 (def-vertex shelf ()
-  ((name :type string))
+  ((name :type string)
+   (code))
   :drive-library)
 
 (def-vertex volume ()
@@ -59,21 +62,24 @@
             (when (slot-value v 'title)
               (yield (slot-value v 'title) nil))))))
 
+(defparameter *no-node-id* "0123456789abcdef0123456789abcdef")
+
 (defun populate-library (graph)
-  "Fill GRAPH: 3 shelves, 120 volumes, 3 readers' worth of schema,
-holds edges and three cites."
+  "Fill GRAPH: 3 shelves; 120 volumes, every tenth without a year;
+Central holds them all and North three; three cites; one reader,
+deleted."
   (let ((*graph* graph)
         (volumes '()))
     (define-drive-views)
     (with-transaction ()
       (let ((central (make-shelf :name "Central"))
             (north (make-shelf :name "North")))
-        (make-shelf :name "South")
+        (make-shelf :name "South" :code *no-node-id*)
         (dotimes (i 120)
           (let* ((n (1+ i))
                  (v (make-volume
                      :title (format nil "Volume ~3,'0D" n)
-                     :year (unless (= n 57) (+ 1900 n))
+                     :year (unless (= (mod n 10) 7) (+ 1900 n))
                      :state (if (evenp n) :on-shelf :on-loan)
                      :tags (list "drive"
                                  (format nil "bay-~D" (mod n 7))))))
@@ -89,6 +95,13 @@ holds edges and three cites."
           (make-cites :from a :to b)
           (make-cites :from b :to c)
           (make-cites :from c :to a))))
+    ;; A type whose only node is deleted has a row in the stats (they
+    ;; count stored nodes) and an empty list (P4).
+    (let (reader)
+      (with-transaction ()
+        (setq reader (make-reader :name "Gone")))
+      (with-transaction ()
+        (mark-deleted reader)))
     volumes))
 
 ;;; ---------------------------------------------------------------------
@@ -146,14 +159,14 @@ holds edges and three cites."
       (usocket:socket-close s))))
 
 (defun start-mounted (port)
-  "MAKE-GUI-APP mounted at /gui under a one-line host, as the suite's
-WITH-MOUNTED-GUI arranges it."
+  "MAKE-GUI-APP, read-only, mounted at /gui under a one-line host, as
+the suite's WITH-MOUNTED-GUI arranges it."
   (let* ((host (lambda (env)
                  (declare (ignore env))
                  (list 200 (list :content-type "text/plain")
                        (list "host application"))))
          (app (lack:builder
-               (:mount "/gui" (graph-db.gui:make-gui-app))
+               (:mount "/gui" (graph-db.gui:make-gui-app :read-only t))
                host)))
     (clack:clackup app :port port :address "127.0.0.1"
                        :debug nil :silent t)))

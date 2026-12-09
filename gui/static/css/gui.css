@@ -398,8 +398,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 #canvas-placeholder {
   position: absolute;
   top: 40%;
-  left: 0;
-  right: 0;
+  left: var(--clear-left, 0);
+  right: var(--clear-right, 0);
   padding: 8px 20px;
   pointer-events: none;
 }
