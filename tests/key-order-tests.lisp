@@ -45,6 +45,21 @@ less than itself, and GREATER-THAN is the order turned round."
     (is (null faults) "~D faults, first ~S" (length faults)
         (first (last faults)))))
 
+(test key-order-is-this-order
+  "The order itself, which indexes on disk are sorted by: NIL, T, numbers,
+lists, timestamps, uuids, other symbols by name, strings.  Each pair of
+kinds that had one order before GH #571 keeps it."
+  (let* ((now (local-time:now))
+         (uuid (uuid:make-v4-uuid))
+         (expected (list nil t -1 0 1/3 2.5 '(nil) '(t 2) '(1) '(:a 1)
+                         now uuid :a :gagg 'korder-symbol :nil :zz
+                         "" "NIL" "a"))
+         (shuffled (append (reverse (subseq expected 10))
+                           (subseq expected 0 10))))
+    (is (equal expected (sort (copy-list shuffled) #'less-than)))
+    (is (equal (reverse expected)
+               (sort (copy-list shuffled) #'graph-db::greater-than)))))
+
 (defun korder-views ()
   "Views of g-person by age, each way, plain and counted."
   (def-view korder-up :lessp (g-person :graph-db-integration-test)
@@ -121,12 +136,13 @@ keys out of order a commit could hang, and a search go on for good."
 
 (defun korder-sorted-p (keys view)
   "True when KEYS, in walk order, are in VIEW's order."
-  (let ((before (if (eq view 'korder-down)
+  (let ((before (if (member view '(korder-down korder-count-down))
                     #'graph-db::greater-than
                     #'less-than)))
-    (loop for (a b) on keys
-          while b
-          never (funcall before b a))))
+    ;; Not (A B) ON KEYS WHILE B: a NIL key would end the check.
+    (loop for (a . rest) on keys
+          while rest
+          never (funcall before (first rest) a))))
 
 (defun korder-lookup-faults (ages)
   "Commit AGES; then each non-NIL age is found by key as often as it was
@@ -166,7 +182,9 @@ age, with its count."
                      (every (lambda (cell)
                               (member cell groups :test #'equal))
                             tally))
-          (push (list view :groups groups :not tally) faults))))))
+          (push (list view :groups groups :not tally) faults))
+        (unless (korder-sorted-p (mapcar #'car groups) view)
+          (push (list view :groups-out-of-order groups) faults))))))
 
 (defun korder-check (check ages backend)
   "CHECK of AGES in *KORDER-ROUNDS* new graphs on BACKEND."
