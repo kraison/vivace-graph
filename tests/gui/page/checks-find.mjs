@@ -337,7 +337,9 @@ export async function findChecks(h, ctx) {
   // --- a row (P3) ---------------------------------------------------------
   // The node's panel folded: asking to read unfolds it.
   await click("#node-fold");
-  const target = entered[6];
+  // A search of its own, so this check does not lean on the last.
+  await h.search({ value: "Volume 05" });
+  const target = (await rowsShown())[6] || { id: "none", name: "" };
   await click(h.rowOf(target.id));
   await until(
     `document.getElementById("node-title").textContent === ` +
