@@ -70,10 +70,13 @@ again at open, and the op sent again finds them right."
           (pv-edit g a old new)))
       (close-graph g :snapshot-p nil)
       (setf g (pv-open #'open-graph dir))
-      (is-false (ppk-pending-p dir) "the marker is down after the repair")
+      (is-true (ppk-pending-p dir) "the repair leaves it to a clean close")
       (let ((*graph* g))
         (pv-edit g a old new)
-        (is (equal '(("new" . 1)) (ppk-counts g)))))))
+        (is (equal '(("new" . 1)) (ppk-counts g))))
+      (close-graph g :snapshot-p nil)
+      (is-false (ppk-pending-p dir) "the clean close takes it up")
+      (setf g (pv-open #'open-graph dir)))))
 
 (test a-pull-cut-before-the-op-is-noted-is-right
   "The heap and the views had the new name, and the cursor and the op's id
@@ -156,7 +159,7 @@ for everything."
              (setf g (ppk-memory-device #'graph-db::open-memory-graph dir))
              (is (equal "old" (ppk-title g a)) "the pull is lost")
              (is-true (ppk-resync-needed-p dir))
-             (is-false (ppk-pending-p dir)))
+             (is-true (ppk-pending-p dir) "it waits for a checkpoint"))
         (ignore-errors (close-graph g :snapshot-p nil))))))
 
 (test a-memory-device-checkpointed-after-its-pull-keeps-it
@@ -190,4 +193,50 @@ stayed down, so the open builds the views again from the nodes."
       (close-graph g :snapshot-p nil)
       (setf g (ppk-memory-device #'graph-db::open-memory-graph dir))
       (is (equal '(("new" . 1)) (ppk-counts g)))
-      (is-true (ppk-resync-needed-p dir)))))
+      (is-true (ppk-resync-needed-p dir))
+      ;; The repair is in RAM only: the marker stays for the checkpoint.
+      (is-true (ppk-pending-p dir) "the repair leaves the marker down")
+      (close-graph g :snapshot-p nil)
+      (setf g (ppk-memory-device #'graph-db::open-memory-graph dir))
+      (is (equal '(("new" . 1)) (ppk-counts g)) "repaired again")
+      (graph-db::checkpoint-memory-graph g)
+      (is-false (ppk-pending-p dir) "a checkpoint takes it up"))))
+
+(test a-purge-cut-part-way-is-finished-at-open
+  "Stopped after the type index and before the table, the node was still
+there to look up and gone from every walk of its type."
+  (with-ppk-device (g dir)
+    (let ((a (pv-ship g (gen-id) (pv-data "gone" 0.5 0.5))))
+      (signals error
+        (let ((*ppk-cut* t))
+          (graph-db::apply-peer-purge g (list a))))
+      (close-graph g :snapshot-p nil)
+      (setf g (pv-open #'open-graph dir))
+      (let ((*graph* g))
+        (is (null (lookup-vertex a)) "the purge is finished")
+        (is (null (ppk-counts g)))
+        (is-false (probe-file (merge-pathnames "purge-pending.dat" dir)))))))
+
+(test a-deferred-recovery-sync-keeps-asking-for-a-full-one
+  "A deferred node holds back the purge of a full resync, so the device
+asks again until one is not."
+  (with-ppk-device (g dir)
+    (let ((session (fdefinition 'graph-db::peer-sync-session))
+          (calls '())
+          (deferred (list (gen-id))))
+      (graph-db::%touch-file (merge-pathnames "resync-needed.dat" dir))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'graph-db::peer-sync-session)
+                   (lambda (graph &rest options)
+                     (declare (ignore graph))
+                     (push (getf options :purge-unshipped) calls)
+                     (list :deferred deferred)))
+             (graph-db::peer-sync g)
+             (is-true (and calls (every #'identity calls))
+                      "every session purges what is not shipped")
+             (is-true (ppk-resync-needed-p dir) "kept while deferred")
+             (setf deferred nil)
+             (graph-db::peer-sync g)
+             (is-false (ppk-resync-needed-p dir) "gone once none is"))
+        (setf (fdefinition 'graph-db::peer-sync-session) session)))))

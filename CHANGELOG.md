@@ -71,10 +71,11 @@ between releases; cutting a release renames it to the new version and dates it.
   nodes, where they could keep entries of a replaced version. In memory,
   what was pulled since the last checkpoint was lost for good, the cursor
   being past it; now the next `peer-sync` is a full resync that purges
-  what the hub does not ship. **A disk device killed after a sync and
-  before a clean close rebuilds its views and indexes at the next open.**
-  A device left so by an earlier release needs a full resync, and on disk
-  the `regenerate-` functions of the manual's Chapter 16.
+  what the hub does not ship, until one ends with no node deferred. A
+  purge stopped part way is finished. **A disk device killed after a sync
+  and before a clean close rebuilds its views and indexes at the next
+  open.** A device left so by an earlier release needs a full resync,
+  and on disk the `regenerate-` functions of the manual's Chapter 16.
 - **A device's commit of a node a sync purged meanwhile** (#572) is
   refused with `stale-revision-error`, and nothing is journaled. It
   failed after it was journaled, and each open then replayed it and

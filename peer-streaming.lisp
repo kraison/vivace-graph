@@ -1633,19 +1633,43 @@ files still do: GH #570."
   (remove-node-field-stamps graph (id node))
   (remhash (id node) (cache graph)))
 
+(defun peer-purge-pending-file (graph)
+  (make-pathname :name "purge-pending" :type "dat" :defaults (location graph)))
+
 (defun apply-peer-purge (graph ids)
   "Purge IDS from the device, edges before vertices (so an edge is gone before the
 endpoint it indexes on).  Missing ids are skipped (idempotent).  No commit comes
-in between: it would put entries back into the indexes."
+in between: it would put entries back into the indexes.  The ids are written
+down first: a purge stopped part way can leave a node in its table and out of
+its type index, and REPAIR-CUT-PULL finishes it (GH #573)."
   (with-transaction-manager-lock ((transaction-manager graph))
     (let ((nodes (loop for id in ids
                        for node = (or (lookup-edge id :graph graph)
                                       (lookup-vertex id :graph graph))
-                       when node collect node)))
+                       when node collect node))
+          (file (peer-purge-pending-file graph)))
+      (when nodes
+        (with-open-file (out file :direction :output :if-exists :supersede
+                                  :if-does-not-exist :create)
+          (with-standard-io-syntax
+            (prin1 (mapcar #'string-id nodes) out))))
       (with-pulled-writes (graph)
         (dolist (n nodes) (when (typep n 'edge)   (peer-purge-node graph n)))
         (dolist (n nodes) (when (typep n 'vertex) (peer-purge-node graph n))))
+      (when (probe-file file)
+        (delete-file file))
       (forget-peer-conflicts graph ids))))
+
+(defun finish-cut-purge (graph)
+  "Purge again the nodes of a purge that was stopped part way, if any."
+  (let ((file (peer-purge-pending-file graph)))
+    (when (probe-file file)
+      (apply-peer-purge graph
+                        (mapcar #'read-id-array-from-string
+                                (with-open-file (in file)
+                                  (with-standard-io-syntax
+                                    (let ((*read-eval* nil))
+                                      (read in)))))))))
 
 (defun unshipped-node-ids (graph shipped unpushed-p)
   "The nodes of the device GRAPH, deleted ones too, that are not in the id table
@@ -1932,6 +1956,10 @@ plist or signals an error."
                  (error "peer-sync: device writer made no progress for ~D s (wedged?)"
                         stall)))))))))
 
+;; A test swaps it (tests/peer-cut-pull-tests.lisp): ECL would call it
+;; directly from PEER-SYNC otherwise.
+(declaim (notinline peer-sync-session))
+
 (defun peer-sync-session (graph &key attempts full-resync purge-unshipped
                                   barrier-poll barrier-stall)
   "One connection of PEER-SYNC: handshake (same-major schema gate, WP-6/PT-6),
@@ -2027,7 +2055,8 @@ resync with any is to be run again."
       (log:warn "peer-sync: ~D node~:P edited here during each of ~D pulls; ~
 the hub's state of them is still to come"
                 (length deferred) *peer-sync-sessions*))
-    (when lost-p
+    ;; A deferred node holds back the purge of the full resync.
+    (when (and lost-p (null deferred))
       (delete-file lost-p))
     (list :created created :purged purged :deferred deferred)))
 
@@ -2039,10 +2068,12 @@ and the sidecars of a disk device, may not agree with them: they are built
 again from the nodes.  On disk the hub sends again what the cursor has not
 passed.  In memory what was pulled since the last checkpoint is gone,
 while the cursor and the applied op-ids say it is here: the next PEER-SYNC
-is a full resync that purges what the hub does not ship."
+is a full resync that purges what the hub does not ship.  A purge that was
+stopped part way is finished first."
   (let ((*graph* graph))
     (log:warn "~A: a pull was not finished; rebuilding the views and ~
 indexes" (graph-name graph))
+    (finish-cut-purge graph)
     (regenerate-all-views graph)
     (regenerate-secondary-indexes graph)
     (regenerate-unique-indexes graph)
@@ -2051,8 +2082,10 @@ indexes" (graph-name graph))
     (regenerate-vector-segments graph)
     (when (memory-graph-p graph)
       (%touch-file (peer-resync-needed-file graph)))
-    (setf (pull-damaged-p graph) nil)
-    (clear-peer-pull-pending graph)))
+    ;; The marker stays down: what was built again is safe only at the
+    ;; next clean close or checkpoint, which take it up.
+    (setf (pull-damaged-p graph) nil
+          (pull-pending-p graph) t)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Lifecycle: start/stop-replication specialized on peer-graph.
