@@ -89,10 +89,14 @@ const FIND_RESTING =
 // canvas's own pixels (frame.js): centring and Fit use it (design
 // 3.2).  The list of a type's nodes renders inside Find's panel;
 // showing and folding that panel is the frame's (GH #580).
+// NAMESPARAM gives the person's naming choices for the picked graph;
+// every request that returns nodes sends it, and a node on the
+// canvas carries its name (design 4, GH #581).
 export function createExplorer({ hostEl, placeholderEl, countsEl,
                                  legendEl, noticeEl, clearBtn, fitBtn,
                                  pickTitle, pickNotice, pickItems,
                                  tooltipEl, clearRect,
+                                 namesParam = () => "",
                                  onElementSelect, onElementRemoved,
                                  onCleared, onPicked }) {
   let graphName = null;
@@ -189,7 +193,7 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     }
   }
 
-  // Merge NODES/EDGES ({id, type, ...} wire briefs) additively --
+  // Merge NODES/EDGES ({id, type, name} wire briefs) additively --
   // never resets the canvas.  New nodes start on a deterministic ring
   // around ANCHORID's position (or the middle of the clear part),
   // then one cose pass settles the whole picture.
@@ -204,7 +208,8 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
       const angle = (2 * Math.PI * i) / fresh.length;
       cy.add({
         group: "nodes",
-        data: { id: n.id, type: n.type, color: nodeColor(n.type) },
+        data: { id: n.id, type: n.type, name: n.name || "",
+                color: nodeColor(n.type) },
         position: { x: center.x + 90 * Math.cos(angle),
                     y: center.y + 90 * Math.sin(angle) },
       });
@@ -240,7 +245,8 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     const gen = generation;
     try {
       const body = await api.neighborhood(graphName, id,
-                                          NEIGHBORHOOD_LIMIT);
+                                          NEIGHBORHOOD_LIMIT,
+                                          namesParam());
       if (gen !== generation) return; // canvas cleared/switched
       merge(body.nodes, body.edges, id);
       const shown = (body.edges || []).length;
@@ -256,20 +262,19 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   }
 
   // Query-result handoff (GH #278): seed or additively merge the nodes
-  // a workbench row named by id.  Each id is resolved through /node/:id
-  // for its type (the canvas needs it for label and color); an edge id
-  // is skipped -- the canvas seeds vertices only.  Edges between the
-  // seeded nodes appear on expansion, as they do for any other seed.
+  // a workbench row named by id.  One briefs request gives each its
+  // type and name (design 5.7); an id that is no vertex of this graph
+  // is left out of the answer -- the canvas seeds vertices only.
+  // Edges between the seeded nodes appear on expansion, as they do
+  // for any other seed.
   async function addNodes(ids) {
     if (!graphName || !ids || ids.length === 0) return;
     const gen = generation;
     const wanted = ids.slice(0, HANDOFF_LIMIT);
-    const bodies = await Promise.all(
-      wanted.map((id) => api.node(graphName, id).catch(() => null)));
+    const body = await api.briefs(graphName, wanted, namesParam())
+      .catch(() => ({ nodes: [] }));
     if (gen !== generation) return; // canvas cleared/switched
-    const briefs = bodies
-      .filter((b) => b && b.from === undefined)
-      .map((b) => ({ id: b.id, type: b.type }));
+    const briefs = body.nodes || [];
     merge(briefs, [], null);
     const missed = wanted.length - briefs.length;
     notice([
@@ -289,14 +294,15 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   async function reveal(id, still) {
     if (!graphName) return null;
     const gen = generation;
-    const body = await api.node(graphName, id);
+    const body = await api.node(graphName, id, namesParam());
     if (gen !== generation || (still && !still())) return null;
     if (body.from !== undefined) {
       merge([body.fromNode, body.toNode].filter(Boolean),
             [{ id: body.id, type: body.type,
                from: body.from, to: body.to }], null);
     } else {
-      merge([{ id: body.id, type: body.type }], [], null);
+      merge([{ id: body.id, type: body.type, name: body.name }],
+            [], null);
     }
     const ele = cy.getElementById(body.id);
     cy.elements().unselect();
@@ -331,7 +337,8 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     pickItems.textContent = "";
     pickNotice.textContent = "loading…";
     try {
-      const body = await api.nodes(graphName, type, SAMPLE_LIMIT);
+      const body = await api.nodes(graphName, {
+        type, limit: SAMPLE_LIMIT, names: namesParam() });
       if (stale()) return;
       pickItems.textContent = "";
       pickNotice.textContent = body.truncated

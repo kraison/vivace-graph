@@ -14,6 +14,7 @@ import { createWorkbench } from "./workbench.js";
 import { createResults } from "./wb-results.js";
 import { createWorkbenchSplitter } from "./wb-splitter.js";
 import { createPrefs } from "./prefs.js";
+import { createNames } from "./names.js";
 import { createFrame } from "./frame.js";
 import { createAddress } from "./address.js";
 
@@ -22,6 +23,13 @@ const state = { selected: null, open: null, tab: "explorer",
                 surface: "builder" };
 
 const byId = (id) => document.getElementById(id);
+
+// What the browser keeps, and of it the person's naming choices for
+// the picked graph, as the routes take them (design 3.7, 4).
+const prefs = createPrefs();
+const names = createNames({ prefs });
+const namesParam = () =>
+  (state.selected ? names.param(state.selected) : "");
 
 const tabs = {
   explorer: { btn: document.getElementById("tab-explorer"),
@@ -56,6 +64,7 @@ const explorer = createExplorer({
   pickItems: document.getElementById("pick-list-items"),
   tooltipEl: document.getElementById("edge-tooltip"),
   clearRect: () => frame.clearRect(),
+  namesParam,
   // A click on the canvas selects and shows the node in its panel,
   // which stays folded if it was (design 3.2).
   onElementSelect: (id) => inspector.show(state.selected, id),
@@ -73,6 +82,7 @@ const inspector = createInspector({
   bodyEl: document.getElementById("node-body"),
   titleEl: document.getElementById("node-title"),
   kindEl: document.getElementById("node-kind"),
+  namesParam,
   onExpand: (id) => explorer.expandNode(id),
   onRemove: (id) => explorer.removeElement(id),
   onOpened: ({ id, label }) => {
@@ -108,7 +118,7 @@ const frame = createFrame({
     nodeFold: byId("node-fold"),
     nodeGrip: byId("node-grip"),
   },
-  prefs: createPrefs(),
+  prefs,
   onLayout: () => explorer.resize(),
 });
 

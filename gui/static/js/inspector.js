@@ -51,8 +51,10 @@ const shortId = (id) => `${String(id).slice(0, 8)}…`;
 
 // ONOPENED({id, label}) is called when a node is asked for, with the
 // short id for a label, and again when its answer gives a name;
-// ONCLOSED() when the panel has nothing to show.
-export function createInspector({ bodyEl, titleEl, kindEl, onExpand,
+// ONCLOSED() when the panel has nothing to show.  NAMESPARAM gives
+// the person's naming choices, sent with the request (design 4).
+export function createInspector({ bodyEl, titleEl, kindEl,
+                                  namesParam = () => "", onExpand,
                                   onRemove, onOpened, onClosed }) {
   // Same stale-token pattern as stats.js: a slow response for an
   // element the user has since clicked away from must not win.
@@ -133,7 +135,7 @@ export function createInspector({ bodyEl, titleEl, kindEl, onExpand,
     if (!graphName) return;
     const token = pending(id);
     try {
-      const body = await api.node(graphName, id);
+      const body = await api.node(graphName, id, namesParam());
       if (token !== requestToken) return; // stale response, drop it
       showBody(body);
     } catch (err) {

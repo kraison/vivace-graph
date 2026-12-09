@@ -12,6 +12,7 @@ import { connect } from "./lib.mjs";
 import { sidebarChecks } from "./checks-sidebar.mjs";
 import { explorerChecks } from "./checks-explorer.mjs";
 import { frameChecks } from "./checks-frame.mjs";
+import { findChecks } from "./checks-find.mjs";
 import { addressChecks } from "./checks-address.mjs";
 
 const [port, rootUrl, mountedUrl, shots] = process.argv.slice(2);
@@ -121,6 +122,7 @@ try {
   await sidebarChecks(h, ctx);
   await explorerChecks(h, ctx);
   await frameChecks(h, ctx);
+  await findChecks(h, ctx);
   await addressChecks(h, ctx);
 
   // --- C14: the page wrote nothing. -------------------------------------

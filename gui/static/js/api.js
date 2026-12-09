@@ -42,6 +42,14 @@ async function request(path, options = {}) {
 const graphPath = (name, tail) =>
   `api/graphs/${encodeURIComponent(name)}/${tail}`;
 
+// A query string of the parts that have a value.
+function query(parts) {
+  const pairs = Object.entries(parts).filter(
+    ([, v]) => v !== undefined && v !== null && v !== "");
+  return pairs.length === 0 ? "" : "?" + pairs.map(
+    ([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+}
+
 // One stats request per graph at a time (GH #546): the stats pane and
 // the builder both ask at a pick, and a second pick asks again.  They
 // share the answer that is on its way; a later ask reads afresh.
@@ -87,16 +95,21 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: text, limit }),
     }),
-  // Explorer reads (GH #271).  Limits ride as query parameters; the
-  // server applies its own default when omitted.
-  nodes: (name, type, limit) =>
-    request(graphPath(name,
-                      `nodes?type=${encodeURIComponent(type)}` +
-                      (limit ? `&limit=${limit}` : ""))),
-  node: (name, id) =>
-    request(graphPath(name, `node/${encodeURIComponent(id)}`)),
-  neighborhood: (name, id, limit) =>
+  // Explorer reads (GH #271, #553).  A part with no value is left
+  // out and the server applies its default.  NAMES is the person's
+  // naming choices (names.js), on every route that returns nodes.
+  // SEARCH: { type, slot, op, value, limit, after, names }.
+  nodes: (name, search) =>
+    request(graphPath(name, `nodes${query(search)}`)),
+  node: (name, id, names) =>
+    request(graphPath(name, `node/${encodeURIComponent(id)}` +
+                      query({ names }))),
+  neighborhood: (name, id, limit, names) =>
     request(graphPath(name,
                       `neighborhood/${encodeURIComponent(id)}` +
-                      (limit ? `?limit=${limit}` : ""))),
+                      query({ limit, names }))),
+  // Briefs for up to 100 ids; an id that is no vertex is left out.
+  briefs: (name, ids, names) =>
+    request(graphPath(name, `briefs${query({ ids: ids.join(","),
+                                              names })}`)),
 };
