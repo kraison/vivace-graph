@@ -325,12 +325,16 @@ and read-only neighborhood exploration."
   ;; :flexi-streams is not new to the image (rest.lisp uses it, and
   ;; hunchentoot pulls it in) -- declared because api.lisp now decodes
   ;; a POST body's octets itself for the query endpoint (GH #278).
+  ;; :md5 is already in the image; find.lisp hashes search cursors with it.
   :depends-on (:graph-db :ningle :clack :cl-json :lack-component
-               :flexi-streams)
+               :flexi-streams :md5)
   :pathname "gui/"
   :serial t
   :components ((:file "package")
                (:file "api")
+               (:file "names")
+               (:file "find")
+               (:file "walk")
                ;; The free-text Prolog surface and its read guard (GH
                ;; #279).  After "api" (it reuses the error contract, the
                ;; graph resolution macro and the query envelope), before
@@ -354,7 +358,10 @@ and read-only neighborhood exploration."
   :serial t
   :components ((:file "package")
                (:file "suite")
-               (:file "gui-tests"))
+               (:file "gui-tests")
+               (:file "names-tests")
+               (:file "find-tests")
+               (:file "walk-tests"))
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/gui-test
                                               :run-gui-tests)

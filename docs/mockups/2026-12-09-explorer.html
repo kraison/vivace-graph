@@ -1,0 +1,2001 @@
+<title>Explorer rework mockup</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* MOCKUP of the GUI's explorer reworked (GH #553).  One file, pretend
+   data, no server.  The colours and the components are the present
+   page's (gui/static/css/gui.css).  Anything drawn with a dashed line
+   is the mockup talking, not the product. */
+
+/* Layout: the canvas has the whole main region; Find floats over its
+   left, the open node over its right, each folding to a tab.  With
+   less room only one of the two is open at a time; in a narrow space
+   Find, the canvas and the node take turns at the whole of it. */
+:root {
+  color-scheme: dark;
+  --bg: #14181d;
+  --bg-pane: #1b2129;
+  --bg-raised: #232b35;
+  --border: #303a46;
+  --text: #d7dde4;
+  --text-dim: #8b96a3;
+  --accent: #4fa3d1;
+  --ok: #4cb782;
+  --warn: #d1a04f;
+  --err-bg: #3a2226;
+  --err-border: #8a4550;
+  --err-text: #f0b9c0;
+  --hit: #5a4a1c;
+  --shadow: rgba(0, 0, 0, 0.45);
+  --mock: #b58bd6;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --bg: #f3f5f8;
+    --bg-pane: #ffffff;
+    --bg-raised: #e9edf2;
+    --border: #cfd6de;
+    --text: #1c2229;
+    --text-dim: #5a6572;
+    --accent: #1b79ad;
+    --ok: #1f7a4d;
+    --warn: #9a6400;
+    --err-bg: #fbe9eb;
+    --err-border: #d99ca5;
+    --err-text: #8a2633;
+    --hit: #ffe9a8;
+    --shadow: rgba(30, 40, 60, 0.18);
+    --mock: #7a3fa8;
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f5f8;
+  --bg-pane: #ffffff;
+  --bg-raised: #e9edf2;
+  --border: #cfd6de;
+  --text: #1c2229;
+  --text-dim: #5a6572;
+  --accent: #1b79ad;
+  --ok: #1f7a4d;
+  --warn: #9a6400;
+  --err-bg: #fbe9eb;
+  --err-border: #d99ca5;
+  --err-text: #8a2633;
+  --hit: #ffe9a8;
+  --shadow: rgba(30, 40, 60, 0.18);
+  --mock: #7a3fa8;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 system-ui, sans-serif;
+  display: flex;
+  flex-direction: column;
+  padding-block: 8px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+button, select, input {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+button { padding: 2px 9px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: default; }
+button:focus-visible, select:focus-visible, input:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+select, input { padding: 3px 6px; min-width: 0; }
+code, .mono { font-family: var(--mono); font-size: 12px; }
+.dim { color: var(--text-dim); }
+h2, h3 { margin: 0; }
+mark { background: var(--hit); color: inherit; border-radius: 2px; }
+
+/* --- the mockup's own bar ------------------------------------------ */
+.mock {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  border: 1px dashed var(--mock);
+  border-radius: 6px;
+  padding: 5px 10px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  position: relative;
+}
+.mock b { color: var(--mock); }
+.mock .addr {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mock details { position: static; }
+.mock summary { cursor: pointer; color: var(--mock); }
+.mock .try {
+  position: absolute;
+  z-index: 50;
+  right: 0;
+  top: 100%;
+  margin-top: 4px;
+  width: min(430px, 100%);
+  background: var(--bg-pane);
+  border: 1px dashed var(--mock);
+  border-radius: 6px;
+  padding: 8px 12px 8px 28px;
+  box-shadow: 0 6px 24px var(--shadow);
+}
+.mock .try li { margin: 3px 0; }
+.sizes { display: flex; gap: 4px; }
+.sizes button.on { border-color: var(--mock); color: var(--mock); }
+
+.stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.stage.frame .app { width: min(900px, 100%); height: min(520px, 100%); }
+.stage.phone .app { width: min(420px, 100%); height: min(640px, 100%); }
+.stage.frame .app, .stage.phone .app {
+  outline: 1px dashed var(--mock);
+  outline-offset: 4px;
+}
+
+/* --- the page itself ------------------------------------------------ */
+.app {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.top {
+  flex: none;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  background: var(--bg-pane);
+  border-bottom: 1px solid var(--border);
+}
+.gbtn { display: flex; align-items: center; gap: 6px; max-width: 45%; }
+.gbtn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.badge {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-dim);
+}
+.badge.open { color: var(--ok); border-color: var(--ok); }
+.tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  height: 100%;
+  color: var(--text-dim);
+}
+.tab.on { color: var(--text); border-bottom-color: var(--accent); }
+.body { flex: 1; min-height: 0; display: flex; position: relative; }
+
+.side {
+  flex: none;
+  width: 300px;
+  overflow: auto;
+  background: var(--bg-pane);
+  border-right: 1px solid var(--border);
+  padding: 8px 12px 14px;
+}
+.app.side-off .side { display: none; }
+.scrim { display: none; }
+.app.drawer .side {
+  position: absolute;
+  z-index: 30;
+  inset: 0 auto 0 0;
+  width: min(320px, 88%);
+  box-shadow: 0 0 30px var(--shadow);
+}
+.app.drawer:not(.side-off) .scrim {
+  display: block;
+  position: absolute;
+  z-index: 29;
+  inset: 0;
+  background: var(--shadow);
+}
+.side h2, .panel h3, .side h3 {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.side h3 { margin: 12px 0 4px; }
+.side .row { display: flex; align-items: center; gap: 8px; }
+.side .row h2 { flex: 1; }
+.roster { list-style: none; margin: 6px 0 12px; padding: 0; }
+.roster li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.roster li.on { background: var(--bg-raised); border-color: var(--border); }
+.roster .nm { flex: 1; min-width: 0; }
+.roster .loc { font-size: 11px; color: var(--text-dim); overflow-wrap: anywhere; }
+.strip {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  background: var(--err-bg);
+  border: 1px solid var(--err-border);
+  color: var(--err-text);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-size: 12px;
+  margin: 6px 0;
+}
+.strip span { flex: 1; }
+.totals { display: flex; gap: 8px; margin: 6px 0; }
+.totals div {
+  flex: 1;
+  background: var(--bg-raised);
+  border-radius: 4px;
+  padding: 5px 8px;
+}
+.totals b { display: block; font-variant-numeric: tabular-nums; }
+.totals span { font-size: 11px; color: var(--text-dim); }
+.types { width: 100%; border-collapse: collapse; }
+.types td { padding: 2px 4px; }
+.types td.n { text-align: right; font-variant-numeric: tabular-nums; }
+.types tr.seed { cursor: pointer; }
+.types tr.seed:hover td { background: var(--bg-raised); }
+.kind {
+  display: inline-block;
+  width: 16px;
+  font-size: 10px;
+  color: var(--text-dim);
+}
+.side ul.plain { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.note { font-size: 11px; color: var(--text-dim); margin: 2px 0 4px; }
+
+.main { flex: 1; min-width: 0; position: relative; }
+.view { position: absolute; inset: 0; }
+#cy { position: absolute; inset: 0 0 34px 0; }
+.empty {
+  position: absolute;
+  inset: 0 0 34px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 20px;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+.status {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  background: var(--bg-pane);
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.status .grow {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--warn);
+}
+.legend { display: flex; gap: 8px; overflow: hidden; }
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: baseline;
+}
+.tip {
+  position: absolute;
+  z-index: 8;
+  pointer-events: none;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 12px;
+}
+
+/* --- the two panels over the canvas -------------------------------- */
+.panel {
+  position: absolute;
+  z-index: 10;
+  top: 10px;
+  bottom: 44px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-pane);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 24px var(--shadow);
+}
+.find { left: 10px; width: 340px; }
+.nodep { right: 10px; width: var(--node-w, 360px); }
+.grip {
+  position: absolute;
+  left: -4px;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+}
+.phead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.phead h2 {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.phead .sub { display: flex; gap: 2px; flex: 1; }
+.sub button {
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+}
+.sub button.on { color: var(--text); border-bottom-color: var(--accent); }
+.icon { padding: 0 7px; line-height: 22px; }
+.pbody { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px; }
+.pfoot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.pfoot span { flex: 1 1 auto; font-variant-numeric: tabular-nums; }
+.form {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.form .wide { grid-column: 1 / -1; display: flex; gap: 6px; }
+.form .wide input, .form .wide select { flex: 1; }
+.hint { grid-column: 1 / -1; font-size: 11px; color: var(--text-dim); }
+.named { grid-column: 1 / -1; font-size: 12px; position: relative; }
+.named button { background: none; border-style: dashed; }
+.pop {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  top: 100%;
+  margin-top: 4px;
+  width: 100%;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  box-shadow: 0 6px 24px var(--shadow);
+}
+.pop label { display: block; padding: 1px 0; }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows li {
+  padding: 5px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+}
+.rows li:hover, .rows li.on { background: var(--bg-raised); }
+.rows .cap { font-weight: 600; overflow-wrap: anywhere; }
+.rows .more {
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.chip {
+  display: inline-block;
+  font-size: 11px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.idline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 0 0 6px;
+}
+.idline code { overflow-wrap: anywhere; min-width: 0; }
+.acts { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+.slots { width: 100%; border-collapse: collapse; margin: 4px 0 12px; }
+.slots td {
+  padding: 3px 4px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+.slots td.k {
+  width: 34%;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.slots td.v { overflow-wrap: anywhere; }
+.group { margin: 6px 0; border: 1px solid var(--border); border-radius: 4px; }
+.ghead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  background: var(--bg-raised);
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+.ghead .t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ghead .n { font-variant-numeric: tabular-nums; color: var(--text-dim); }
+.group .rows li:last-child { border-bottom: 0; }
+.group .tail { padding: 4px 6px; font-size: 12px; }
+.ends { margin: 4px 0 10px; }
+.ends div { margin: 2px 0; }
+.link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--accent);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.foldtab {
+  position: absolute;
+  z-index: 9;
+  top: 10px;
+  background: var(--bg-pane);
+  box-shadow: 0 2px 10px var(--shadow);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.findtab { left: 10px; }
+.nodetab { right: 10px; max-width: 50%; }
+.seg { display: none; }
+
+/* wide: a folded panel leaves its tab */
+.app:not(.narrow).find-off .find,
+.app:not(.narrow):not(.find-off) .findtab,
+.app:not(.narrow).node-off .nodep,
+.app:not(.narrow):not(.node-off) .nodetab,
+.app.no-sel .nodep,
+.app.no-sel .nodetab { display: none; }
+
+/* narrow: Find, the canvas and the node take turns */
+.app.narrow .seg {
+  display: flex;
+  position: absolute;
+  z-index: 11;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 34px;
+  background: var(--bg-pane);
+  border-bottom: 1px solid var(--border);
+}
+.app.narrow .seg button {
+  flex: 1;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-dim);
+  border-bottom: 2px solid transparent;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app.narrow .seg button.on {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.app.narrow #cy, .app.narrow .empty { top: 34px; }
+.app.narrow .panel {
+  top: 34px;
+  left: 0;
+  right: 0;
+  bottom: 34px;
+  width: auto;
+  border-radius: 0;
+  border-width: 0;
+  box-shadow: none;
+}
+.app.narrow .grip, .app.narrow .findtab, .app.narrow .fold { display: none; }
+.app.narrow:not(.sheet-find) .find,
+.app.narrow:not(.sheet-node) .nodep,
+.app.narrow:not(.sheet-canvas) .nodetab { display: none; }
+.app.narrow .nodetab {
+  top: auto;
+  bottom: 42px;
+  left: 8px;
+  right: 8px;
+  max-width: none;
+  text-align: left;
+  padding: 5px 10px;
+}
+.app.narrow .legend { display: none; }
+.app.short .top { height: 32px; }
+.app.short:not(.narrow) .panel { top: 6px; bottom: 40px; }
+.app.short .form { padding: 5px 10px; gap: 4px; }
+
+.wb { padding: 20px; overflow: auto; }
+.wb .box {
+  border: 1px dashed var(--mock);
+  border-radius: 6px;
+  padding: 12px 14px;
+  max-width: 560px;
+}
+.toast {
+  position: absolute;
+  z-index: 40;
+  left: 50%;
+  bottom: 44px;
+  transform: translateX(-50%);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+</style>
+
+<div class="mock">
+  <span><b>Mockup</b> · the explorer reworked · pretend data</span>
+  <span class="sizes" role="group" aria-label="Size of the page">
+    <button id="size-wide" type="button" class="on">Whole window</button>
+    <button id="size-frame" type="button">In a frame</button>
+    <button id="size-phone" type="button">Narrow</button>
+  </span>
+  <code class="addr" id="addr" title="The address the page would have"></code>
+  <button id="arrive" type="button"
+          title="Start the page again from this address">Arrive at this
+    address</button>
+  <details id="try">
+    <summary>What to try</summary>
+    <ol class="try">
+      <li>Find: type <i>harbour</i> in the box. <b>title</b> has an
+        index, so it is found at once.</li>
+      <li>Change the slot to <b>language</b> and look for
+        <i>welsh</i>: no index, so it reads 20,000 nodes at a time
+        and says so.</li>
+      <li>Click a row: the book opens on the right and joins the
+        canvas.</li>
+      <li>In the open node, under Edges, click a neighbour to walk to
+        it. The arrows at the top walk back.</li>
+      <li>Open the branch (a book's <b>holds</b> edge): 29,000 edges,
+        and it does not flood the canvas.</li>
+      <li>Fold either panel with its arrow; drag the open node's left
+        edge to widen it. ☰ opens the graphs and the stats.</li>
+      <li>"Named by" in Find: name books by title and year.</li>
+      <li>Copy an id from a node, paste it into Find.</li>
+      <li>Switch the size above to see it in a frame and narrow.</li>
+    </ol>
+  </details>
+</div>
+
+<div class="stage" id="stage">
+  <div class="app" id="app">
+    <div class="top">
+      <button id="gbtn" class="gbtn" type="button"
+              title="Graphs and stats" aria-expanded="true">
+        <span aria-hidden="true">☰</span><span id="gname">library</span>
+      </button>
+      <button id="tab-explorer" class="tab on" type="button"
+              role="tab">Explorer</button>
+      <button id="tab-workbench" class="tab" type="button"
+              role="tab">Workbench</button>
+    </div>
+    <div class="body">
+      <div class="scrim" id="scrim"></div>
+      <aside class="side" id="side" aria-label="Graphs and stats">
+        <div class="row">
+          <h2>Graphs</h2>
+          <button id="refresh" type="button">Refresh</button>
+        </div>
+        <div class="strip" id="strip" hidden>
+          <span id="strip-text"></span>
+          <button id="strip-x" type="button"
+                  aria-label="Dismiss error">×</button>
+        </div>
+        <ul class="roster" id="roster"></ul>
+        <div class="row"><h2>Stats</h2></div>
+        <div id="stats"></div>
+      </aside>
+      <main class="main">
+        <div class="view" id="view-explorer">
+          <div class="seg" id="seg" role="group"
+               aria-label="Find, canvas or node">
+            <button id="seg-find" type="button">Find</button>
+            <button id="seg-canvas" type="button">Canvas</button>
+            <button id="seg-node" type="button">Node</button>
+          </div>
+          <div id="cy"></div>
+          <p class="empty" id="empty">Find a node on the left, or paste
+            a node's id there, to begin.</p>
+          <div class="tip" id="tip" hidden></div>
+
+          <button class="foldtab findtab" id="findtab"
+                  type="button">Find ›</button>
+          <section class="panel find" id="find" aria-label="Find">
+            <div class="phead">
+              <div class="sub" role="tablist">
+                <button id="ft-graph" class="on"
+                        type="button">In the graph</button>
+                <button id="ft-canvas"
+                        type="button">On the canvas</button>
+              </div>
+              <button class="icon fold" id="find-fold" type="button"
+                      title="Fold Find away">‹</button>
+            </div>
+            <div class="form" id="find-form">
+              <div class="wide">
+                <select id="f-type" aria-label="Type"></select>
+              </div>
+              <select id="f-slot" aria-label="Slot"></select>
+              <select id="f-op" aria-label="How to match">
+                <option value="starts">starts with</option>
+                <option value="contains">contains</option>
+                <option value="is">is</option>
+              </select>
+              <div class="wide">
+                <input id="f-text" type="search" autocomplete="off"
+                       placeholder="a value, or a node's id"
+                       aria-label="Value or id">
+                <button id="f-go" type="button">Find</button>
+              </div>
+              <div class="hint" id="f-hint"></div>
+              <div class="named">
+                <span class="dim">Named by</span>
+                <button id="f-named" type="button"></button>
+                <div class="pop" id="f-pop" hidden></div>
+              </div>
+            </div>
+            <div class="form" id="canvas-form" hidden>
+              <div class="wide">
+                <input id="c-text" type="search" autocomplete="off"
+                       placeholder="filter what is on the canvas"
+                       aria-label="Filter the canvas's nodes">
+              </div>
+            </div>
+            <div class="pbody"><ul class="rows" id="f-rows"></ul></div>
+            <div class="pfoot" id="f-foot"></div>
+          </section>
+
+          <button class="foldtab nodetab" id="nodetab"
+                  type="button"></button>
+          <section class="panel nodep" id="nodep" aria-label="Node">
+            <div class="grip" id="grip"
+                 title="Drag to make this wider or narrower"></div>
+            <div class="phead">
+              <button class="icon" id="n-back" type="button"
+                      title="Back to the node before">←</button>
+              <button class="icon" id="n-fwd" type="button"
+                      title="Forward again">→</button>
+              <h2 id="n-title"></h2>
+              <button class="icon fold" id="node-fold" type="button"
+                      title="Fold the node away">›</button>
+              <button class="icon" id="n-close" type="button"
+                      aria-label="Dismiss the node">×</button>
+            </div>
+            <div class="pbody" id="n-body"></div>
+          </section>
+
+          <div class="status">
+            <span id="counts"></span>
+            <span class="legend" id="legend"></span>
+            <span class="grow" id="notice"></span>
+            <button id="fit" type="button"
+                    title="Bring everything into view">Fit</button>
+            <button id="clear" type="button"
+                    title="Empty the canvas (view only)">Clear</button>
+          </div>
+          <div class="toast" id="toast" hidden></div>
+        </div>
+        <div class="view wb" id="view-workbench" hidden>
+          <div class="box">
+            <p><b style="color:var(--mock)">The Workbench is not part
+              of this rework.</b> The builder, the Prolog editor and
+              the results table stay as they are.</p>
+            <p>What it hands to the explorer stays too. A result's
+              nodes go to the canvas, now with their names:</p>
+            <button id="wb-send" type="button">Send 3 nodes to
+              canvas</button>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+function btn(text, cls, fn, title) {
+  const b = el("button", cls, text);
+  b.type = "button";
+  if (title) b.title = title;
+  b.addEventListener("click", fn);
+  return b;
+}
+const fmt = (n) => n.toLocaleString("en-US");
+
+/* ------------------------------------------------------------------
+   Pretend data: a library.  Every node is computed from its number,
+   so 412,306 books cost nothing until they are read.
+   ------------------------------------------------------------------ */
+function h(a, b) {
+  let x = (Math.imul(a + 1, 2654435761) ^ Math.imul(b + 7, 40503)) >>> 0;
+  x ^= x >>> 15; x = Math.imul(x, 2246822519) >>> 0;
+  x ^= x >>> 13; x = Math.imul(x, 3266489917) >>> 0;
+  x ^= x >>> 16;
+  return x >>> 0;
+}
+const pick = (list, a, b) => list[h(a, b) % list.length];
+const pad = (n, w) => String(n).padStart(w, "0");
+const ADJ = ["Quiet", "Last", "Hidden", "Northern", "Silver", "Broken",
+  "Distant", "Winter", "Burning", "Empty", "Second", "Long", "Salt",
+  "Golden", "Lost", "Small", "Blue", "Hollow", "Early", "Late"];
+const NOUN = ["Harbour", "Orchard", "Lighthouse", "River", "Garden",
+  "Winter", "Bridge", "Letter", "Map", "Island", "Station", "Mirror",
+  "Field", "Clock", "Road", "Tower", "Kitchen", "Forest", "Tide",
+  "Engine", "Atlas", "Season", "Window", "Voyage"];
+const PLACE = ["Avalon", "Bergen", "Cadiz", "Dover", "Elba", "Fife",
+  "Ghent", "Harlech", "Iona", "Jura", "Kells", "Lund", "Malin",
+  "Naxos", "Orkney", "Porto"];
+const FIRST = ["Ada", "Bram", "Clara", "Dev", "Elin", "Farid", "Greta",
+  "Hugo", "Ines", "Jonas", "Kira", "Leon", "Mira", "Nils", "Olga",
+  "Pavel", "Quinn", "Rosa", "Sven", "Tara", "Uma", "Viktor", "Wren",
+  "Yusuf"];
+const LAST = ["Abbot", "Brandt", "Castell", "Dunmore", "Eklund",
+  "Farrow", "Galvan", "Holm", "Ibsen", "Jarvis", "Keller", "Lindqvist",
+  "Moreau", "Novak", "Okafor", "Prentice", "Quist", "Rahman", "Soto",
+  "Tanaka", "Ulloa", "Varga", "Whitlock", "Zeller"];
+const LANG = ["English", "English", "English", "French", "German",
+  "Spanish", "Swedish", "Welsh", "Polish", "Italian"];
+const SUBJ = ["fiction", "history", "travel", "science", "poetry",
+  "cookery", "gardening", "biography", "children", "maps"];
+const COUNTRY = ["Sweden", "France", "Chile", "Japan", "Kenya",
+  "Poland", "Wales", "Canada", "India", "Peru"];
+const CITY = ["Ashby", "Brookvale", "Carrow", "Dunmere", "Eastham",
+  "Fernley", "Glenrock"];
+const BRANCH = ["Central", "Harbourside", "Northgate", "Old Mill",
+  "Riverside", "Southfield", "The Annex", "Westbrook", "Eastham",
+  "Hilltop", "Lakeside", "Market Street", "Parkside", "University"];
+const sym = (s) => ({ sym: s });
+const date = (x, from) => (from + x % 24) + "-" + pad(1 + (x >>> 5) % 12, 2)
+  + "-" + pad(1 + (x >>> 9) % 28, 2);
+
+const TYPES = {
+  book: { n: 412306,
+          slots: ["title", "isbn", "year", "language", "status", "pages",
+                  "subjects"],
+          indexed: { title: "index", isbn: "unique" } },
+  author: { n: 88410, slots: ["name", "born", "country"],
+            indexed: { name: "index" } },
+  member: { n: 61077, slots: ["name", "card-number", "joined", "city"],
+            indexed: { "card-number": "unique" } },
+  publisher: { n: 2150, slots: ["name", "country", "founded"],
+               indexed: { name: "index" } },
+  branch: { n: 14, slots: ["name", "city", "opened"], indexed: {} },
+};
+const TNAMES = Object.keys(TYPES);
+const EDGE_SLOTS = { borrowed: ["on", "due", "returned"] };
+
+function slotVal(type, i, slot) {
+  switch (type + "." + slot) {
+    case "book.title": {
+      const a = pick(ADJ, i, 1), n = pick(NOUN, i, 2), m = pick(NOUN, i, 3);
+      switch (h(i, 4) % 5) {
+        case 0: return "The " + a + " " + n;
+        case 1: return n + " of " + pick(PLACE, i, 5);
+        case 2: return "A " + a + " " + n;
+        case 3: return n + " and " + m;
+        default: return a + " " + n + "s";
+      }
+    }
+    case "book.isbn":
+      return "978-" + h(i, 6) % 10 + "-" + pad(h(i, 7) % 100000, 5) + "-"
+        + pad(i % 1000, 3) + "-" + h(i, 8) % 10;
+    case "book.year": return 1900 + h(i, 9) % 126;
+    case "book.language": return pick(LANG, i, 10);
+    case "book.status": {
+      const x = h(i, 11) % 20;
+      return sym(x < 4 ? ":on-loan" : x === 19 ? ":withdrawn" : ":on-shelf");
+    }
+    case "book.pages": return 80 + h(i, 12) % 700;
+    case "book.subjects": {
+      const out = [pick(SUBJ, i, 13)];
+      const s2 = pick(SUBJ, i, 14);
+      if (h(i, 15) % 3 === 0 && s2 !== out[0]) out.push(s2);
+      return out;
+    }
+    case "author.name":
+    case "member.name": {
+      const k = type === "author" ? 20 : 30;
+      const mid = h(i, k) % 4 === 0
+        ? " " + String.fromCharCode(65 + h(i, k + 1) % 26) + "." : "";
+      return pick(FIRST, i, k + 2) + mid + " " + pick(LAST, i, k + 3);
+    }
+    case "author.born": return 1850 + h(i, 24) % 140;
+    case "author.country":
+    case "publisher.country": return pick(COUNTRY, i, 25);
+    case "member.card-number": return "M-" + (100000 + i);
+    case "member.joined": return date(h(i, 34), 2001);
+    case "member.city":
+    case "branch.city": return CITY[type === "branch" ? i % 7 : h(i, 35) % 7];
+    case "publisher.name":
+      switch (h(i, 40) % 3) {
+        case 0: return pick(LAST, i, 41) + " & " + pick(LAST, i, 42);
+        case 1: return pick(PLACE, i, 43) + " Press";
+        default: return pick(NOUN, i, 44) + " House";
+      }
+    case "publisher.founded": return 1820 + h(i, 45) % 190;
+    case "branch.name": return BRANCH[i];
+    case "branch.opened": return 1890 + h(i, 50) % 120;
+  }
+  return null;
+}
+function show(v) {
+  if (v === null || v === undefined) return "";
+  if (Array.isArray(v)) return v.map(show).join(", ");
+  if (typeof v === "object") return v.sym;
+  return String(v);
+}
+
+/* Ids: 32 hex characters; a node's number is hidden in the middle so
+   that an id pasted into Find can be looked up. */
+const TCODE = { book: 1, author: 2, member: 3, publisher: 4, branch: 5 };
+const MUL = 0x9e3779b1;
+let INV = MUL;
+for (let k = 0; k < 5; k += 1) {
+  INV = Math.imul(INV, 2 - Math.imul(MUL, INV)) >>> 0;
+}
+const hex8 = (x) => pad((x >>> 0).toString(16), 8);
+function nodeId(type, i) {
+  const t = TCODE[type];
+  return hex8(h(i, t * 11 + 1)) + hex8(Math.imul(i, MUL) ^ (t * 0x1010101))
+    + hex8(h(i, t * 11 + 2)) + hex8(h(i, t * 11 + 3));
+}
+function findId(text) {
+  const w = parseInt(text.slice(8, 16), 16);
+  for (const type of TNAMES) {
+    const i = Math.imul((w ^ (TCODE[type] * 0x1010101)) >>> 0, INV) >>> 0;
+    if (i < TYPES[type].n && nodeId(type, i) === text) return { type, i };
+  }
+  return null;
+}
+
+/* Edges, also computed.  A group is one type of edge in one direction. */
+const NB = TYPES.book.n, NM = TYPES.member.n;
+const span = (first, step, n) =>
+  first >= n ? 0 : Math.floor((n - 1 - first) / step) + 1;
+function groups(type, i) {
+  const g = (dir, etype, other, count, at) =>
+    ({ dir, etype, other, count, at });
+  switch (type) {
+    case "book": {
+      const m = Math.floor(i / 6);
+      const lent = m < NM && i % 6 <= m % 4;
+      return [
+        g("in", "wrote", "author", 1, () => i % 88410),
+        g("in", "published", "publisher", 1, () => i % 2150),
+        g("in", "holds", "branch", 1, () => i % 14),
+        g("in", "borrowed", "member", lent ? 1 : 0, () => m),
+      ].filter((x) => x.count > 0);
+    }
+    case "author":
+      return [g("out", "wrote", "book", span(i, 88410, NB),
+                (k) => i + k * 88410)];
+    case "publisher":
+      return [g("out", "published", "book", span(i, 2150, NB),
+                (k) => i + k * 2150)];
+    case "branch":
+      return [g("out", "holds", "book", span(i, 14, NB),
+                (k) => i + k * 14),
+              g("in", "member-of", "member", span(i, 14, NM),
+                (k) => i + k * 14)];
+    case "member":
+      return [g("out", "borrowed", "book", i % 4 + 1, (k) => i * 6 + k),
+              g("out", "member-of", "branch", 1, () => i % 14)];
+  }
+  return [];
+}
+function edgeSlots(etype, fi, ti) {
+  if (etype !== "borrowed") return {};
+  const x = h(fi, ti + 60);
+  const on = date(x, 2002);
+  return { on, due: date(x + 3000, 2002),
+           returned: x % 3 === 0 ? null : date(x + 1500, 2002) };
+}
+const EDGE_COUNTS = {
+  wrote: NB, published: NB, holds: NB, "member-of": NM,
+  borrowed: (() => { let s = 0;
+    for (let m = 0; m < NM; m += 1) s += m % 4 + 1; return s; })(),
+};
+
+/* ------------------------------------------------------------------
+   What the person has chosen; some of it is kept in this browser.
+   ------------------------------------------------------------------ */
+const KEY = "explorer-mock-553";
+const P = { side: null, find: true, node: true, nodeW: 360, cap: {} };
+try { Object.assign(P, JSON.parse(localStorage.getItem(KEY) || "{}")); }
+catch (e) { /* no storage: the defaults serve */ }
+function keep() {
+  try { localStorage.setItem(KEY, JSON.stringify(P)); } catch (e) { /* */ }
+}
+const S = {
+  graph: "library", tab: "explorer", sheet: "canvas", findTab: "graph",
+  type: "book", slot: "", op: "starts", text: "",
+  hits: [], shown: 0, cursor: 0, read: 0, mode: "list", done: false,
+  sel: null, hist: [], hp: -1,
+};
+const GRAPHS = [
+  { name: "library", location: "/srv/graphs/library/", open: true },
+  { name: "archive", location: "/srv/graphs/archive/", open: false },
+];
+const app = $("app");
+
+/* --- names ---------------------------------------------------------- */
+function capSlots(type) {
+  const c = P.cap[type];
+  if (c && c.length) return c;
+  const t = TYPES[type];
+  for (const n of ["name", "title", "label"]) {
+    if (t.slots.includes(n)) return [n];
+  }
+  return [];
+}
+function caption(type, i) {
+  const parts = capSlots(type).map((s) => show(slotVal(type, i, s)))
+    .filter(Boolean);
+  return parts.length ? parts.join(" · ") : nodeId(type, i).slice(0, 8) + "…";
+}
+function typeHue(type) {
+  let x = 5381;
+  for (let k = 0; k < type.length; k += 1) {
+    x = ((x * 33) ^ type.charCodeAt(k)) >>> 0;
+  }
+  return x % 360;
+}
+const nodeColor = (t) => `hsl(${typeHue(t)}, 55%, 50%)`;
+const edgeColor = (t) => `hsl(${typeHue(t)}, 45%, 55%)`;
+function chip(type) {
+  const c = el("span", "chip");
+  const d = el("span", "dot");
+  d.style.background = nodeColor(type);
+  c.append(d, type);
+  return c;
+}
+
+/* --- the canvas ----------------------------------------------------- */
+let cy = null;
+const themeColor = (name) =>
+  getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const cyStyle = () => [
+  { selector: "node", style: {
+      "background-color": "data(color)", "label": "data(label)",
+      "color": themeColor("--text"), "font-size": "10px",
+      "text-valign": "bottom", "text-margin-y": 4, "text-wrap": "ellipsis",
+      "text-max-width": "130px", "width": 26, "height": 26,
+      "border-width": 1, "border-color": themeColor("--border") } },
+  { selector: "node.fresh", style: {
+      "border-width": 2, "border-style": "dashed",
+      "border-color": themeColor("--text") } },
+  { selector: "node:selected", style: {
+      "border-width": 3, "border-style": "solid",
+      "border-color": themeColor("--accent") } },
+  { selector: "edge", style: {
+      "line-color": "data(color)", "target-arrow-color": "data(color)",
+      "target-arrow-shape": "triangle", "curve-style": "bezier",
+      "width": 1.5, "arrow-scale": 0.9 } },
+  { selector: "edge:selected", style: { "width": 3 } },
+];
+const LAYOUT = { name: "cose", animate: false, randomize: false,
+                 numIter: 400, fit: false, padding: 40 };
+const narrow = () => app.classList.contains("narrow");
+function clearRect() {
+  // The part of the canvas no panel covers.
+  const w = $("cy").clientWidth, ht = $("cy").clientHeight;
+  let left = 0, right = 0;
+  if (!narrow()) {
+    if (!app.classList.contains("find-off")) left = 350;
+    if (S.sel && !app.classList.contains("node-off")) right = P.nodeW + 10;
+    if (w - left - right < 160) { left = 0; right = 0; }
+  }
+  return { x: left, y: 0, w: w - left - right, h: ht };
+}
+function centreOn(ele) {
+  if (!ele || ele.length === 0) return;
+  const r = clearRect(), z = cy.zoom();
+  const p = ele.isNode() ? ele.position() : ele.midpoint();
+  cy.animate({ pan: { x: r.x + r.w / 2 - p.x * z,
+                      y: r.y + r.h / 2 - p.y * z } }, { duration: 180 });
+}
+function fitAll() {
+  if (cy.nodes().length === 0) return;
+  const r = clearRect(), bb = cy.elements().boundingBox();
+  const z = Math.min(1, (r.w - 70) / Math.max(bb.w, 1),
+                     (r.h - 70) / Math.max(bb.h, 1));
+  const zoom = Math.max(0.15, z);
+  cy.viewport({ zoom, pan: {
+    x: r.x + r.w / 2 - (bb.x1 + bb.w / 2) * zoom,
+    y: r.y + r.h / 2 - (bb.y1 + bb.h / 2) * zoom } });
+}
+function notice(text) { $("notice").textContent = text || ""; }
+function refreshStatus() {
+  const n = cy.nodes().length, e = cy.edges().length;
+  $("counts").textContent = `${fmt(n)} node${n === 1 ? "" : "s"} · ` +
+    `${fmt(e)} edge${e === 1 ? "" : "s"}`;
+  $("empty").hidden = n > 0;
+  const seen = new Set(cy.nodes().map((x) => x.data("type")));
+  const lg = $("legend");
+  lg.textContent = "";
+  for (const t of TNAMES) {
+    if (seen.has(t)) {
+      const s = el("span");
+      const d = el("span", "dot");
+      d.style.background = nodeColor(t);
+      s.append(d, t);
+      lg.appendChild(s);
+    }
+  }
+  $("ft-canvas").textContent = `On the canvas (${fmt(n)})`;
+  if (S.findTab === "canvas") renderCanvasList();
+}
+let batch = null;      // nodes added by the action under way
+function begin() { cy.nodes(".fresh").removeClass("fresh"); batch = []; }
+function addNode(type, i, near) {
+  const id = nodeId(type, i);
+  if (cy.getElementById(id).length) return false;
+  const c = near && cy.getElementById(near).length
+    ? cy.getElementById(near).position() : null;
+  const r = clearRect(), z = cy.zoom(), pan = cy.pan();
+  const base = c || { x: (r.x + r.w / 2 - pan.x) / z,
+                      y: (r.y + r.h / 2 - pan.y) / z };
+  const k = batch ? batch.length : 0;
+  const ang = k * 2.399963, rad = c ? 95 + 9 * Math.sqrt(k) : 30 * Math.sqrt(k);
+  cy.add({ group: "nodes",
+           data: { id, type, i, label: caption(type, i),
+                   color: nodeColor(type) },
+           position: { x: base.x + rad * Math.cos(ang),
+                       y: base.y + rad * Math.sin(ang) } });
+  if (batch) batch.push(id);
+  return true;
+}
+function addEdge(etype, ft, fi, tt, ti) {
+  const id = `e:${etype}:${fi}:${ti}`;
+  const a = nodeId(ft, fi), b = nodeId(tt, ti);
+  if (cy.getElementById(id).length || !cy.getElementById(a).length ||
+      !cy.getElementById(b).length) return;
+  cy.add({ group: "edges",
+           data: { id, etype, source: a, target: b, ft, fi, tt, ti,
+                   color: edgeColor(etype) } });
+}
+function settle(fit) {
+  if (batch && batch.length > 0) {
+    for (const id of batch) cy.getElementById(id).addClass("fresh");
+    if (cy.nodes().length > 1) cy.layout(LAYOUT).run();
+  }
+  if (fit || (batch && batch.length === cy.nodes().length)) fitAll();
+  batch = null;
+  refreshStatus();
+}
+// One neighbour of (type, i) along group G, with the edge between.
+function addAlong(type, i, g, k) {
+  const j = g.at(k);
+  addNode(g.other, j, nodeId(type, i));
+  if (g.dir === "out") addEdge(g.etype, type, i, g.other, j);
+  else addEdge(g.etype, g.other, j, type, i);
+}
+const EXPAND_LIMIT = 100;
+function expand(type, i) {
+  begin();
+  addNode(type, i);
+  const gs = groups(type, i);
+  const total = gs.reduce((s, g) => s + g.count, 0);
+  let left = EXPAND_LIMIT;
+  for (const g of gs) {
+    const n = Math.min(g.count, left);
+    for (let k = 0; k < n; k += 1) addAlong(type, i, g, k);
+    left -= n;
+  }
+  settle();
+  // Keep the node where it is when its neighbours fit around it;
+  // draw back to show everything when they do not.
+  const me = cy.getElementById(nodeId(type, i));
+  const bb = me.closedNeighborhood().boundingBox();
+  const r = clearRect(), z = cy.zoom();
+  if (bb.w * z > r.w - 40 || bb.h * z > r.h - 40) fitAll();
+  else centreOn(me);
+  notice(total > EXPAND_LIMIT
+    ? `${caption(type, i)}: ${EXPAND_LIMIT} of ${fmt(total)} edges shown`
+    : "");
+}
+function removeEle(id) {
+  const ele = cy.getElementById(id);
+  if (!ele.length) return;
+  ele.remove();
+  refreshStatus();
+  if (S.sel && S.sel.id === id) closeNode();
+  else if (S.sel) renderNode();
+}
+function clearCanvas() {
+  cy.elements().remove();
+  notice("");
+  closeNode();
+  refreshStatus();
+}
+
+/* --- the open node -------------------------------------------------- */
+function setAddr() {
+  const base = "https://example.org/gui/#graph=" + S.graph;
+  $("addr").textContent = S.sel && S.sel.kind === "node"
+    ? base + "&node=" + S.sel.id : base;
+}
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, 1400);
+}
+function copy(text, what) {
+  const done = () => toast(what + " copied");
+  try {
+    navigator.clipboard.writeText(text).then(done, () => toast(text));
+  } catch (e) { toast(text); }
+}
+function syncChrome() {
+  app.classList.toggle("no-sel", !S.sel);
+  app.classList.toggle("find-off", !P.find);
+  app.classList.toggle("node-off", !P.node);
+  for (const s of ["find", "canvas", "node"]) {
+    app.classList.toggle("sheet-" + s, S.sheet === s);
+    $("seg-" + s).classList.toggle("on", S.sheet === s);
+  }
+  $("seg-node").disabled = !S.sel;
+  const name = S.sel ? S.sel.label : "";
+  $("seg-node").textContent = S.sel ? name : "Node";
+  $("nodetab").textContent = narrow() ? "Read: " + name : "‹ " + name;
+  $("n-back").disabled = S.hp <= 0;
+  $("n-fwd").disabled = S.hp >= S.hist.length - 1;
+  setAddr();
+}
+// HOW says who asked: "read" unfolds the panel (a row, a neighbour, an
+// address); "canvas" leaves the panel as the person left it.
+function openNode(type, i, how, noHist) {
+  const id = nodeId(type, i);
+  S.sel = { kind: "node", type, i, id, label: caption(type, i) };
+  if (!noHist) {
+    S.hist = S.hist.slice(0, S.hp + 1);
+    S.hist.push({ type, i });
+    S.hp = S.hist.length - 1;
+  }
+  if (how === "read") turn("node");
+  cy.elements().unselect();
+  const ele = cy.getElementById(id);
+  if (ele.length) ele.select();
+  renderNode();
+  syncChrome();
+  if (ele.length) centreOn(ele);
+}
+function openEdge(d) {
+  S.sel = { kind: "edge", id: d.id, d, label: d.etype };
+  renderNode();
+  syncChrome();
+}
+function closeNode() {
+  S.sel = null;
+  if (cy) cy.elements().unselect();
+  if (S.sheet === "node") S.sheet = "canvas";
+  syncChrome();
+}
+function walk(delta) {
+  const at = S.hist[S.hp + delta];
+  if (!at) return;
+  S.hp += delta;
+  openNode(at.type, at.i, "read", true);
+}
+function valueCell(v) {
+  const td = el("td", "v");
+  if (v === null || v === undefined) td.appendChild(el("span", "dim", "none"));
+  else if (Array.isArray(v)) {
+    v.forEach((x, k) => {
+      if (k) td.append(" ");
+      td.appendChild(el("span", "chip", show(x)));
+    });
+  } else if (typeof v === "object") td.appendChild(el("code", null, v.sym));
+  else td.textContent = String(v);
+  return td;
+}
+function slotsTable(pairs) {
+  const table = el("table", "slots");
+  const body = el("tbody");
+  if (pairs.length === 0) {
+    const tr = el("tr");
+    tr.appendChild(el("td", "dim", "no slots"));
+    body.appendChild(tr);
+  }
+  for (const [k, v] of pairs) {
+    const tr = el("tr");
+    tr.append(el("td", "k", k), valueCell(v));
+    body.appendChild(tr);
+  }
+  table.appendChild(body);
+  return table;
+}
+const GROUP_PAGE = 20;
+const groupShown = new Map();   // "id|dir|etype" -> rows shown
+function renderGroup(type, i, g) {
+  const key = `${nodeId(type, i)}|${g.dir}|${g.etype}`;
+  const box = el("div", "group");
+  const head = el("div", "ghead");
+  const t = el("span", "t");
+  const name = el("b", null, g.etype);
+  name.style.color = edgeColor(g.etype);
+  t.append(g.dir === "out" ? "→ " : "← ", name, " ", chip(g.other));
+  head.append(t, el("span", "n", fmt(g.count)));
+  const cap = Math.min(g.count, EXPAND_LIMIT);
+  head.appendChild(btn(
+    g.count > EXPAND_LIMIT ? `Add first ${EXPAND_LIMIT}` : "Add to canvas",
+    null, (ev) => {
+      ev.stopPropagation();
+      begin();
+      addNode(type, i);
+      for (let k = 0; k < cap; k += 1) addAlong(type, i, g, k);
+      settle();
+      notice(g.count > cap
+        ? `${g.etype}: showing ${cap} of ${fmt(g.count)}` : "");
+      renderNode();
+    }, "Put these neighbours on the canvas"));
+  box.appendChild(head);
+  const list = el("ul", "rows");
+  const shown = Math.min(g.count, groupShown.get(key) || GROUP_PAGE);
+  for (let k = 0; k < shown; k += 1) {
+    const j = g.at(k);
+    const li = el("li");
+    li.tabIndex = 0;
+    li.appendChild(el("div", "cap", caption(g.other, j)));
+    const extra = TYPES[g.other].slots
+      .filter((s) => !capSlots(g.other).includes(s)).slice(0, 2)
+      .map((s) => `${s} ${show(slotVal(g.other, j, s))}`).join(" · ");
+    li.appendChild(el("div", "more", extra));
+    const go = () => {
+      begin();
+      addNode(type, i);
+      addAlong(type, i, g, k);
+      settle();
+      openNode(g.other, j, "read");
+    };
+    li.addEventListener("click", go);
+    li.addEventListener("keydown", (ev) => { if (ev.key === "Enter") go(); });
+    list.appendChild(li);
+  }
+  box.appendChild(list);
+  if (shown < g.count) {
+    const tail = el("div", "tail");
+    tail.appendChild(btn(
+      `Show ${Math.min(GROUP_PAGE, g.count - shown)} more of ` +
+      fmt(g.count - shown), null, () => {
+        groupShown.set(key, shown + GROUP_PAGE);
+        renderNode();
+      }));
+    box.appendChild(tail);
+  }
+  return box;
+}
+function renderNode() {
+  const body = $("n-body");
+  const keepTop = body.scrollTop;
+  body.textContent = "";
+  if (!S.sel) return;
+  const title = $("n-title");
+  title.textContent = "";
+  if (S.sel.kind === "edge") {
+    const d = S.sel.d;
+    const name = el("span", null, d.etype);
+    name.style.color = edgeColor(d.etype);
+    title.append(name, " ", el("span", "chip", "edge"));
+    const idl = el("div", "idline");
+    idl.append(el("span", "dim", "id"), el("code", null, d.id));
+    body.appendChild(idl);
+    const ends = el("div", "ends");
+    for (const [word, t, i] of [["from", d.ft, d.fi], ["to", d.tt, d.ti]]) {
+      const row = el("div");
+      const short = el("code", "dim", nodeId(t, i).slice(0, 8) + "…");
+      short.title = nodeId(t, i);
+      row.append(el("span", "dim", word + " "),
+                 btn(caption(t, i), "link",
+                     () => openNode(t, i, "read")), " ", chip(t), " ",
+                 short);
+      ends.appendChild(row);
+    }
+    body.appendChild(ends);
+    const acts = el("div", "acts");
+    acts.appendChild(btn("Remove", null, () => removeEle(d.id),
+                         "Remove from canvas (view only)"));
+    body.appendChild(acts);
+    body.appendChild(el("h3", null, "Slots"));
+    body.appendChild(slotsTable(
+      Object.entries(edgeSlots(d.etype, d.fi, d.ti))));
+    return;
+  }
+  const { type, i, id } = S.sel;
+  S.sel.label = caption(type, i);
+  title.append(S.sel.label, " ", chip(type));
+  const idl = el("div", "idline");
+  idl.append(el("span", "dim", "id"), el("code", null, id),
+             btn("Copy id", null, () => copy(id, "Id")),
+             btn("Copy address", null,
+                 () => copy($("addr").textContent, "Address"),
+                 "An address that opens the explorer on this node"));
+  body.appendChild(idl);
+  const gs = groups(type, i);
+  const sum = (dir) => gs.filter((g) => g.dir === dir)
+    .reduce((s, g) => s + g.count, 0);
+  body.appendChild(el("div", "dim",
+    `in ${fmt(sum("in"))} · out ${fmt(sum("out"))}`));
+  const acts = el("div", "acts");
+  const on = cy.getElementById(id).length > 0;
+  acts.appendChild(btn("Expand", null, () => { expand(type, i); renderNode();
+    cy.getElementById(id).select(); },
+    `Add its neighbours to the canvas, ${EXPAND_LIMIT} edges at the most`));
+  if (on) {
+    acts.appendChild(btn("Remove", null, () => removeEle(id),
+                         "Remove from canvas (view only)"));
+  } else {
+    acts.appendChild(btn("Show on canvas", null, () => {
+      begin(); addNode(type, i); settle();
+      openNode(type, i, "canvas", true);
+    }));
+  }
+  if (narrow() && on) {
+    acts.appendChild(btn("See on canvas", null, () => {
+      S.sheet = "canvas"; syncChrome();
+      centreOn(cy.getElementById(id));
+    }));
+  }
+  body.appendChild(acts);
+  body.appendChild(el("h3", null, "Slots"));
+  body.appendChild(slotsTable(
+    TYPES[type].slots.map((s) => [s, slotVal(type, i, s)])));
+  body.appendChild(el("h3", null, "Edges"));
+  if (gs.length === 0) body.appendChild(el("p", "dim", "no edges"));
+  for (const g of gs) body.appendChild(renderGroup(type, i, g));
+  body.scrollTop = keepTop;
+}
+
+/* --- Find ----------------------------------------------------------- */
+const SCAN_STEP = 20000, PAGE = 50;
+function slotLabel(s) {
+  const ix = TYPES[S.type].indexed[s];
+  return ix ? `${s} (${ix})` : s;
+}
+function fillType() {
+  const sel = $("f-type");
+  sel.textContent = "";
+  for (const t of TNAMES) {
+    const o = el("option", null, `${t} · ${fmt(TYPES[t].n)}`);
+    o.value = t;
+    sel.appendChild(o);
+  }
+  sel.value = S.type;
+}
+function fillSlots() {
+  const sel = $("f-slot");
+  sel.textContent = "";
+  const any = el("option", null, "any slot");
+  any.value = "";
+  sel.appendChild(any);
+  for (const s of TYPES[S.type].slots) {
+    const o = el("option", null, slotLabel(s));
+    o.value = s;
+    sel.appendChild(o);
+  }
+  if (!TYPES[S.type].slots.includes(S.slot)) S.slot = "";
+  sel.value = S.slot;
+  $("f-named").textContent = (capSlots(S.type).join(", ") || "its id") + " ▾";
+}
+const isId = (t) => /^[0-9a-f]{32}$/i.test(t);
+const byIndex = () => Boolean(S.slot && TYPES[S.type].indexed[S.slot] &&
+                              S.op !== "contains");
+function hint() {
+  const text = $("f-text").value.trim();
+  let msg;
+  if (isId(text)) msg = "That is a node's id: it is looked up directly.";
+  else if (!text) msg = "No value: lists the type's nodes as stored.";
+  else if (byIndex()) {
+    msg = `${S.slot} has an index: found at once.`;
+  } else {
+    msg = "No index serves this: it reads the type's nodes, " +
+      `${fmt(SCAN_STEP)} at a time.`;
+  }
+  $("f-hint").textContent = msg;
+}
+function matchIn(type, i, needle) {
+  // The first slot of node I whose value matches, or null.
+  const slots = S.slot ? [S.slot] : TYPES[type].slots;
+  for (const s of slots) {
+    const v = slotVal(type, i, s);
+    const vals = Array.isArray(v) ? v.map(show) : [show(v)];
+    for (const one of vals) {
+      const low = one.toLowerCase();
+      if (S.op === "starts" ? low.startsWith(needle)
+          : S.op === "is" ? low === needle : low.includes(needle)) {
+        return { slot: s, value: one };
+      }
+    }
+  }
+  return null;
+}
+function runFind(more) {
+  const t = TYPES[S.type];
+  S.text = $("f-text").value.trim();
+  const needle = S.text.toLowerCase();
+  if (!more) {
+    S.hits = []; S.shown = 0; S.cursor = 0; S.read = 0; S.done = false;
+    S.mode = isId(S.text) ? "id" : !S.text ? "list"
+      : byIndex() ? "index" : "scan";
+    $("f-rows").parentNode.scrollTop = 0;
+  }
+  if (S.mode === "id") {
+    const hit = findId(needle);
+    S.hits = hit ? [hit] : [];
+    S.done = true;
+  } else if (S.mode === "list") {
+    const end = Math.min(t.n, S.cursor + PAGE);
+    for (let i = S.cursor; i < end; i += 1) S.hits.push({ type: S.type, i });
+    S.cursor = end;
+    S.done = end >= t.n;
+  } else if (S.mode === "index") {
+    if (!more) {
+      for (let i = 0; i < t.n; i += 1) {
+        const m = matchIn(S.type, i, needle);
+        if (m) S.hits.push({ type: S.type, i, m });
+      }
+      S.hits.sort((a, b) => a.m.value < b.m.value ? -1
+                            : a.m.value > b.m.value ? 1 : a.i - b.i);
+    }
+    S.done = true;
+  } else {
+    const stop = Math.min(t.n, S.cursor + SCAN_STEP);
+    const want = S.hits.length + PAGE;
+    let i = S.cursor;
+    for (; i < stop && S.hits.length < want; i += 1) {
+      const m = matchIn(S.type, i, needle);
+      if (m) S.hits.push({ type: S.type, i, m });
+    }
+    S.cursor = i;
+    S.read = i;
+    S.done = i >= t.n;
+  }
+  S.shown = S.mode === "index" ? Math.min(S.hits.length, S.shown + PAGE)
+    : S.hits.length;
+  renderFind();
+}
+function markInto(parent, value, needle) {
+  const at = S.op === "contains" ? value.toLowerCase().indexOf(needle) : 0;
+  if (!needle || at < 0) { parent.append(value); return; }
+  parent.append(value.slice(0, at),
+                el("mark", null, value.slice(at, at + needle.length)),
+                value.slice(at + needle.length));
+}
+function nodeRow(hit, withType) {
+  const li = el("li");
+  li.tabIndex = 0;
+  const cap = el("div", "cap", caption(hit.type, hit.i));
+  if (withType) cap.append(" ", chip(hit.type));
+  li.appendChild(cap);
+  const more = el("div", "more");
+  if (hit.m && !capSlots(hit.type).includes(hit.m.slot)) {
+    more.append(hit.m.slot + " ");
+    markInto(more, hit.m.value, S.text.toLowerCase());
+  } else {
+    more.textContent = TYPES[hit.type].slots
+      .filter((s) => !capSlots(hit.type).includes(s)).slice(0, 2)
+      .map((s) => `${s} ${show(slotVal(hit.type, hit.i, s))}`).join(" · ");
+  }
+  li.appendChild(more);
+  if (S.sel && S.sel.id === nodeId(hit.type, hit.i)) li.classList.add("on");
+  return li;
+}
+function renderFind() {
+  if (S.findTab !== "graph") return;
+  const rows = $("f-rows");
+  rows.textContent = "";
+  const t = TYPES[S.type];
+  for (const hit of S.hits.slice(0, S.shown)) {
+    const li = nodeRow(hit, S.mode === "id");
+    const go = () => {
+      begin();
+      addNode(hit.type, hit.i);
+      settle();
+      openNode(hit.type, hit.i, "read");
+      renderFind();
+    };
+    li.addEventListener("click", go);
+    li.addEventListener("keydown", (ev) => { if (ev.key === "Enter") go(); });
+    rows.appendChild(li);
+  }
+  const foot = $("f-foot");
+  foot.textContent = "";
+  let msg, next = null;
+  if (S.mode === "id") {
+    msg = S.hits.length ? "1 node has this id"
+      : "No node of this graph has this id";
+  } else if (S.mode === "list") {
+    msg = `${fmt(S.hits.length)} of ${fmt(t.n)}`;
+    if (!S.done) next = "More";
+  } else if (S.mode === "index") {
+    msg = `${fmt(S.hits.length)} found by the index on ${S.slot}` +
+      (S.shown < S.hits.length ? `, ${fmt(S.shown)} shown` : "");
+    if (S.shown < S.hits.length) next = "More";
+  } else {
+    msg = (S.done ? `Read all ${fmt(t.n)}` :
+           `Read ${fmt(S.read)} of ${fmt(t.n)}`) +
+      ` · ${fmt(S.hits.length)} found`;
+    if (!S.done) next = "Read on";
+  }
+  foot.appendChild(el("span", null, msg));
+  if (next) foot.appendChild(btn(next, null, () => runFind(true)));
+  if (S.shown > 0) {
+    foot.appendChild(btn(`Add these ${Math.min(S.shown, PAGE)} to canvas`,
+      null, () => {
+        begin();
+        for (const hit of S.hits.slice(0, Math.min(S.shown, PAGE))) {
+          addNode(hit.type, hit.i);
+        }
+        settle(true);
+        if (narrow()) { S.sheet = "canvas"; syncChrome(); }
+      }, "Up to 50; the edges among them come with expanding"));
+  }
+}
+function renderCanvasList() {
+  const rows = $("f-rows");
+  rows.textContent = "";
+  const needle = $("c-text").value.trim().toLowerCase();
+  const all = cy.nodes().map((n) => ({ type: n.data("type"),
+                                       i: n.data("i") }));
+  const hits = all.filter((x) =>
+    !needle || caption(x.type, x.i).toLowerCase().includes(needle));
+  hits.sort((a, b) => caption(a.type, a.i).localeCompare(caption(b.type, b.i)));
+  for (const hit of hits) {
+    const li = nodeRow(hit, true);
+    li.addEventListener("click", () => {
+      openNode(hit.type, hit.i, "read");
+      renderCanvasList();
+    });
+    rows.appendChild(li);
+  }
+  const foot = $("f-foot");
+  foot.textContent = "";
+  foot.appendChild(el("span", null,
+    `${fmt(hits.length)} of ${fmt(all.length)} on the canvas`));
+}
+function showFindTab(name) {
+  S.findTab = name;
+  $("ft-graph").classList.toggle("on", name === "graph");
+  $("ft-canvas").classList.toggle("on", name === "canvas");
+  $("find-form").hidden = name !== "graph";
+  $("canvas-form").hidden = name !== "canvas";
+  if (name === "graph") renderFind(); else renderCanvasList();
+}
+function renderNamed() {
+  const pop = $("f-pop");
+  pop.textContent = "";
+  pop.appendChild(el("div", "dim",
+    `Name a ${S.type} by these slots, in the order ticked:`));
+  const chosen = (P.cap[S.type] || []).slice();
+  for (const s of TYPES[S.type].slots) {
+    const lab = el("label");
+    const box = el("input");
+    box.type = "checkbox";
+    box.id = "named-" + s;
+    box.checked = capSlots(S.type).includes(s);
+    box.addEventListener("change", () => {
+      let list = chosen.length ? chosen : capSlots(S.type).slice();
+      list = box.checked ? list.concat([s]) : list.filter((x) => x !== s);
+      P.cap[S.type] = list;
+      keep();
+      renamed();
+      renderNamed();
+    });
+    lab.append(box, " " + s);
+    pop.appendChild(lab);
+  }
+  const row = el("div", "acts");
+  row.append(btn("Use the default", null, () => {
+    delete P.cap[S.type]; keep(); renamed(); renderNamed();
+  }), btn("Done", null, () => { pop.hidden = true; }));
+  pop.appendChild(row);
+}
+function renamed() {
+  cy.nodes().forEach((n) => {
+    n.data("label", caption(n.data("type"), n.data("i")));
+  });
+  fillSlots();
+  showFindTab(S.findTab);
+  if (S.sel) { renderNode(); syncChrome(); }
+}
+function setType(type) {
+  S.type = type;
+  $("f-type").value = type;
+  fillSlots();
+  $("f-pop").hidden = true;
+  hint();
+  runFind(false);
+}
+
+/* --- graphs and stats ---------------------------------------------- */
+function renderRoster() {
+  const ul = $("roster");
+  ul.textContent = "";
+  for (const g of GRAPHS) {
+    const li = el("li", g.name === S.graph ? "on" : "");
+    const nm = el("div", "nm");
+    nm.append(el("div", null, g.name), el("div", "loc", g.location));
+    li.append(nm, el("span", "badge" + (g.open ? " open" : ""),
+                     g.open ? "open" : "closed"));
+    li.appendChild(btn(g.open ? "Close" : "Open", null, (ev) => {
+      ev.stopPropagation();
+      if (g.name === "archive" && !g.open) {
+        $("strip-text").textContent = "Graph archive at " +
+          "/srv/graphs/archive/ was not closed cleanly; recover it " +
+          "before opening.";
+        $("strip").hidden = false;
+        return;
+      }
+      g.open = !g.open;
+      if (g.name === S.graph && !g.open) clearCanvas();
+      renderRoster();
+      renderStats();
+    }));
+    li.addEventListener("click", () => {
+      if (S.graph !== g.name) { S.graph = g.name; clearCanvas(); }
+      $("gname").textContent = g.name;
+      renderRoster();
+      renderStats();
+      setAddr();
+    });
+    ul.appendChild(li);
+  }
+}
+function renderStats() {
+  const box = $("stats");
+  box.textContent = "";
+  const g = GRAPHS.find((x) => x.name === S.graph);
+  if (!g.open) {
+    box.appendChild(el("p", "strip", `Graph ${g.name} is not open`));
+    return;
+  }
+  const nv = TNAMES.reduce((s, t) => s + TYPES[t].n, 0);
+  const ne = Object.values(EDGE_COUNTS).reduce((s, n) => s + n, 0);
+  const totals = el("div", "totals");
+  for (const [v, l] of [[fmt(nv), "vertices"], [fmt(ne), "edges"],
+                        ["1.9 GiB", "on disk"]]) {
+    const d = el("div");
+    d.append(el("b", null, v), el("span", null, l));
+    totals.appendChild(d);
+  }
+  box.appendChild(totals);
+  box.appendChild(el("h3", null, "Counts by type"));
+  box.appendChild(el("p", "note", "Counts and totals include deleted " +
+    "nodes until the store is compacted."));
+  const table = el("table", "types");
+  const add = (name, n, kind) => {
+    const tr = el("tr", kind === "V" ? "seed" : "");
+    const td = el("td");
+    td.append(el("span", "kind", kind), name);
+    tr.append(td, el("td", "n", fmt(n)));
+    if (kind === "V") {
+      tr.title = "List these in Find";
+      tr.addEventListener("click", () => {
+        showTab("explorer");
+        turn("find");
+        if (app.classList.contains("drawer")) { P.side = false; syncSide(); }
+        $("f-text").value = "";
+        showFindTab("graph");
+        setType(name);
+        syncChrome();
+      });
+    }
+    table.appendChild(tr);
+  };
+  for (const t of TNAMES) add(t, TYPES[t].n, "V");
+  for (const [e, n] of Object.entries(EDGE_COUNTS)) add(e, n, "E");
+  box.appendChild(table);
+  const list = (title, items) => {
+    box.appendChild(el("h3", null, title));
+    const ul = el("ul", "plain");
+    for (const [a, b] of items) {
+      const li = el("li");
+      li.append(a + " ", el("span", "dim", b));
+      ul.appendChild(li);
+    }
+    box.appendChild(ul);
+  };
+  list("Views", [["books-by-year", "on book"],
+                 ["loans-by-branch", "on borrowed"]]);
+  list("Indexes", [["book(title)", "ordered"], ["book(isbn)", "unique"],
+                   ["author(name)", "ordered"],
+                   ["member(card-number)", "unique"],
+                   ["publisher(name)", "ordered"]]);
+  list("Schema", TNAMES.map((t) => [t, "→ " + TYPES[t].slots.join(", ")])
+    .concat([["borrowed", "→ on, due, returned"]]));
+}
+
+/* --- the frame ------------------------------------------------------ */
+function showTab(name) {
+  S.tab = name;
+  $("tab-explorer").classList.toggle("on", name === "explorer");
+  $("tab-workbench").classList.toggle("on", name === "workbench");
+  $("view-explorer").hidden = name !== "explorer";
+  $("view-workbench").hidden = name !== "workbench";
+  if (name === "explorer" && cy) cy.resize();
+}
+function sideShown() { return P.side === true; }
+const medium = () => app.classList.contains("medium");
+// WHICH ("find" or "node") is wanted open; with less room the other
+// folds, and in a narrow space it takes the whole of it.
+function turn(which) {
+  P[which] = true;
+  if (medium()) P[which === "find" ? "node" : "find"] = false;
+  if (narrow()) S.sheet = which;
+  keep();
+}
+function syncSide() {
+  const on = sideShown();
+  app.classList.toggle("side-off", !on);
+  $("gbtn").setAttribute("aria-expanded", String(on));
+  if (cy) cy.resize();
+}
+function measure() {
+  const w = app.clientWidth;
+  const wasDrawer = app.classList.contains("drawer");
+  app.classList.toggle("narrow", w < 620);
+  app.classList.toggle("drawer", w < 1000);
+  app.classList.toggle("short", app.clientHeight < 480);
+  // A sidebar that was a column does not become a drawer over the page.
+  if (w < 1000 && !wasDrawer) P.side = false;
+  syncSide();
+  const room = document.querySelector(".main").clientWidth;
+  app.classList.toggle("medium", !narrow() && room < 1000);
+  if (medium() && P.find && P.node && S.sel) P.find = false;
+  syncChrome();
+  if (cy) cy.resize();
+}
+function arrive() {
+  // As a fresh page would open on the address above.
+  const at = S.sel && S.sel.kind === "node" ? S.sel : null;
+  cy.elements().remove();
+  S.hist = []; S.hp = -1; S.sel = null;
+  notice("");
+  if (at) {
+    begin();
+    addNode(at.type, at.i);
+    settle();
+    openNode(at.type, at.i, "read");
+    cy.zoom(1);
+    centreOn(cy.getElementById(at.id));
+  }
+  refreshStatus();
+  syncChrome();
+}
+
+function start() {
+  cy = window.cytoscape({ container: $("cy"), style: cyStyle(),
+                          wheelSensitivity: 0.3 });
+  const restyle = () => cy.style(cyStyle());
+  window.matchMedia("(prefers-color-scheme: light)")
+    .addEventListener("change", restyle);
+  new MutationObserver(restyle).observe(document.documentElement,
+    { attributes: true, attributeFilter: ["data-theme"] });
+
+  cy.on("tap", "node", (ev) => {
+    const d = ev.target.data();
+    openNode(d.type, d.i, "canvas");
+  });
+  cy.on("tap", "edge", (ev) => openEdge(ev.target.data()));
+  cy.on("dblclick dbltap", "node", (ev) => {
+    const d = ev.target.data();
+    expand(d.type, d.i);
+    if (S.sel) renderNode();
+  });
+  cy.on("cxttap", "node, edge", (ev) => removeEle(ev.target.id()));
+  cy.on("mouseover", "edge", (ev) => {
+    const p = ev.target.midpoint(), pan = cy.pan(), z = cy.zoom();
+    const tip = $("tip");
+    tip.textContent = ev.target.data("etype");
+    tip.style.left = `${p.x * z + pan.x + 12}px`;
+    tip.style.top = `${p.y * z + pan.y - 8 + $("cy").offsetTop}px`;
+    tip.hidden = false;
+  });
+  cy.on("mouseout", "edge", () => { $("tip").hidden = true; });
+
+  $("fit").addEventListener("click", fitAll);
+  $("clear").addEventListener("click", clearCanvas);
+  $("tab-explorer").addEventListener("click", () => showTab("explorer"));
+  $("tab-workbench").addEventListener("click", () => showTab("workbench"));
+  $("gbtn").addEventListener("click", () => {
+    P.side = !sideShown(); keep(); syncSide();
+  });
+  $("scrim").addEventListener("click", () => {
+    P.side = false; keep(); syncSide();
+  });
+  $("refresh").addEventListener("click", () => { renderRoster();
+    renderStats(); });
+  $("strip-x").addEventListener("click", () => { $("strip").hidden = true; });
+
+  $("find-fold").addEventListener("click", () => { P.find = false; keep();
+    syncChrome(); });
+  $("findtab").addEventListener("click", () => { turn("find");
+    syncChrome(); });
+  $("node-fold").addEventListener("click", () => { P.node = false; keep();
+    syncChrome(); });
+  $("nodetab").addEventListener("click", () => { turn("node");
+    syncChrome(); });
+  $("n-close").addEventListener("click", closeNode);
+  $("n-back").addEventListener("click", () => walk(-1));
+  $("n-fwd").addEventListener("click", () => walk(1));
+  for (const s of ["find", "canvas", "node"]) {
+    $("seg-" + s).addEventListener("click", () => {
+      S.sheet = s; syncChrome();
+      if (s === "canvas") cy.resize();
+    });
+  }
+  $("ft-graph").addEventListener("click", () => showFindTab("graph"));
+  $("ft-canvas").addEventListener("click", () => showFindTab("canvas"));
+  $("c-text").addEventListener("input", renderCanvasList);
+  $("f-type").addEventListener("change", (ev) => setType(ev.target.value));
+  $("f-slot").addEventListener("change", (ev) => { S.slot = ev.target.value;
+    hint(); });
+  $("f-op").addEventListener("change", (ev) => { S.op = ev.target.value;
+    hint(); });
+  $("f-text").addEventListener("input", hint);
+  $("f-text").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") runFind(false);
+  });
+  $("f-go").addEventListener("click", () => runFind(false));
+  $("f-named").addEventListener("click", () => {
+    const pop = $("f-pop");
+    pop.hidden = !pop.hidden;
+    if (!pop.hidden) renderNamed();
+  });
+  $("wb-send").addEventListener("click", () => {
+    showTab("explorer");
+    begin();
+    for (const i of [7, 1203, 40118]) addNode("author", i);
+    settle(true);
+    if (narrow()) { S.sheet = "canvas"; syncChrome(); }
+  });
+
+  // The open node's left edge drags to widen it.
+  const grip = $("grip");
+  grip.addEventListener("pointerdown", (ev) => {
+    grip.setPointerCapture(ev.pointerId);
+    const x0 = ev.clientX, w0 = P.nodeW;
+    const move = (e) => {
+      const max = Math.max(280, app.clientWidth - 40);
+      P.nodeW = Math.max(280, Math.min(max, w0 + x0 - e.clientX));
+      app.style.setProperty("--node-w", P.nodeW + "px");
+    };
+    const up = () => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+      keep();
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+  });
+  app.style.setProperty("--node-w", P.nodeW + "px");
+
+  for (const s of ["wide", "frame", "phone"]) {
+    $("size-" + s).addEventListener("click", () => {
+      $("stage").className = "stage" + (s === "wide" ? "" : " " + s);
+      for (const o of ["wide", "frame", "phone"]) {
+        $("size-" + o).classList.toggle("on", o === s);
+      }
+    });
+  }
+  $("arrive").addEventListener("click", arrive);
+  new ResizeObserver(measure).observe(app);
+
+  fillType();
+  fillSlots();
+  hint();
+  renderRoster();
+  renderStats();
+  measure();
+  runFind(false);
+
+  // Open as if a person had been at work: one book and what it touches.
+  const first = 123456;
+  begin();
+  addNode("book", first);
+  settle();
+  expand("book", first);
+  openNode("book", first, narrow() ? "canvas" : "read");
+  fitAll();
+}
+
+function load(src) {
+  return new Promise((ok, no) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.addEventListener("load", ok);
+    s.addEventListener("error", no);
+    document.head.appendChild(s);
+  });
+}
+// The driver loads the GUI's own vendored copy before this script.
+(window.cytoscape ? Promise.resolve()
+ : load("https://unpkg.com/cytoscape@3.34.2/dist/cytoscape.min.js"))
+  .then(start, () => {
+    $("empty").textContent = "The drawing library did not load.";
+  });
+</script>
