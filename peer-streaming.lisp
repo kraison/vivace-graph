@@ -1190,10 +1190,40 @@ below theirs, and REAP-OLD-VERSIONS goes by epochs (GH #564)."
   (unless (reap-safe-floor (transaction-manager graph))
     (reap-old-versions writes graph)))
 
+(defun apply-pulled-write-to-vector-segments (write graph)
+  "Bring GRAPH's vector segments up to WRITE.  As a commit does, but nothing has
+checked the length of a pulled vector.  One of another length than the segment
+holds says that the hub has changed to it, so the segment is built again at that
+length.  Nodes still of the old one are left out until their edit comes, and so
+is a vector of this device's own that the merge has kept (GH #567)."
+  (let ((node (node write)))
+    (dolist (slot (node-vector-index-slots (class-of node)))
+      (let* ((key (%segment-key node slot))
+             (segment (gethash key (vector-segments graph)))
+             (vector (and (not (deleted-p node))
+                          (%node-segment-value node slot)))
+             (fits-p (or (null vector) (null segment)
+                         (= (length vector) (segment-dimension segment)))))
+        (cond ((null vector)
+               (when segment (segment-remove segment (id node))))
+              (fits-p
+               (segment-put (%ensure-segment graph (car key) slot
+                                             (length vector))
+                            (id node) vector))
+              ((not (and (typep write 'tx-update)
+                         (equalp vector (%node-segment-value (old-node write)
+                                                             slot))))
+               ;; NODE is on the heap, so it is among those found.
+               (rebuild-vector-segment graph (car key) slot
+                                       :dimension (length vector))))))))
+
 (defun apply-pulled-writes-to-indexes (writes graph)
-  "Bring GRAPH's views and indexes up to WRITES, which are on the heap."
+  "Bring GRAPH's views and indexes up to WRITES, which are on the heap.  The
+caller holds the manager lock."
   (apply-tx-writes-to-views writes graph)
   (apply-tx-writes-to-spatial-index writes graph)
+  (dolist (w writes)
+    (apply-pulled-write-to-vector-segments w graph))
   (apply-tx-writes-to-unique-indexes writes graph)    ; #6
   (apply-tx-writes-to-secondary-indexes writes graph)
   (apply-tx-writes-to-count-indexes writes graph))    ; GH #361
@@ -1546,8 +1576,8 @@ device re-streamed it forever and every later op queued behind it (GH #151)."
 
 (defun peer-purge-node (graph node)
   "Hard-remove NODE from the device: drop it from every index/view (including the
-spatial index, for a geometry-bearing vertex OR edge), then from its lhash table
-and the cache.
+spatial index, for a geometry-bearing vertex OR edge, and the vector segments),
+then from its lhash table and the cache.
 Unlike a tombstone this leaves nothing to look up -- a captured device must not
 even reveal the existence/id of purged (undisclosed) work (design §7).  Its
 files still do: GH #570."
@@ -1571,6 +1601,7 @@ files still do: GH #570."
   ;; nothing ever visits that index key again: a missed unindex orphans the entry
   ;; permanently, and the id it still names now resolves to nothing.
   (%spatial-unindex-node graph node)
+  (%vector-unindex-node graph node)     ; GH #567
   (etypecase node
     (edge
      (remove-from-ve-index node graph)
@@ -1588,14 +1619,16 @@ files still do: GH #570."
 
 (defun apply-peer-purge (graph ids)
   "Purge IDS from the device, edges before vertices (so an edge is gone before the
-endpoint it indexes on).  Missing ids are skipped (idempotent)."
-  (let ((nodes (loop for id in ids
-                     for node = (or (lookup-edge id :graph graph)
-                                    (lookup-vertex id :graph graph))
-                     when node collect node)))
-    (dolist (n nodes) (when (typep n 'edge)   (peer-purge-node graph n)))
-    (dolist (n nodes) (when (typep n 'vertex) (peer-purge-node graph n)))
-    (forget-peer-conflicts graph ids)))
+endpoint it indexes on).  Missing ids are skipped (idempotent).  No commit comes
+in between: it would put entries back into the indexes."
+  (with-transaction-manager-lock ((transaction-manager graph))
+    (let ((nodes (loop for id in ids
+                       for node = (or (lookup-edge id :graph graph)
+                                      (lookup-vertex id :graph graph))
+                       when node collect node)))
+      (dolist (n nodes) (when (typep n 'edge)   (peer-purge-node graph n)))
+      (dolist (n nodes) (when (typep n 'vertex) (peer-purge-node graph n)))
+      (forget-peer-conflicts graph ids))))
 
 (defun unshipped-node-ids (graph shipped unpushed-p)
   "The nodes of the device GRAPH, deleted ones too, that are not in the id table

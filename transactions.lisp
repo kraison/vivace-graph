@@ -1961,12 +1961,14 @@ process is out of address space."
             (let ((seg (gethash key (vector-segments graph))))
               (when seg (segment-remove seg (id new-node)))))))))
 
+(defun %vector-unindex-node (graph node)
+  "Take NODE out of every vector segment of GRAPH."
+  (dolist (slot (node-vector-index-slots (class-of node)))
+    (let ((seg (gethash (%segment-key node slot) (vector-segments graph))))
+      (when seg (segment-remove seg (id node))))))
+
 (defmethod apply-tx-write-to-vector-segments ((write tx-delete) graph)
-  (let* ((node (node write)))
-    (dolist (slot (node-vector-index-slots (class-of node)))
-      (let* ((key (%segment-key node slot))
-             (seg (gethash key (vector-segments graph))))
-        (when seg (segment-remove seg (id node)))))))
+  (%vector-unindex-node graph (node write)))
 
 (defgeneric apply-tx-writes-to-vector-segments (writes graph)
   (:method (writes graph)

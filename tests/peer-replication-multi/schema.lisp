@@ -47,7 +47,8 @@
   ((name   :type string)
    (team   :type string)
    (status :type string)
-   (note   :type string))                ; what a device edits (GH #566)
+   (note   :type string)                 ; what a device edits (GH #566)
+   (embedding :vector-index t))          ; by its name's last digit (GH #567)
   :peer-multi-app)
 
 (def-edge m-has-inspection () () :peer-multi-app)   ; depot   -> inspection
@@ -104,3 +105,18 @@ what EDGE-FN does to a copy of the edge."
       (funcall edge-fn edge)
       (save item)
       (save edge))))
+
+(defun item-embedding (name)
+  "Items of one digit have one vector, and a search finds any of them."
+  (let ((digit (digit-char-p (char name (1- (length name))))))
+    (coerce (list 1.0 (float digit)) '(simple-array single-float (*)))))
+
+(defun found-items (graph)
+  "The names of the items vector search finds, sorted.  NIL for an id that is
+not here."
+  (sort (mapcar (lambda (hit)
+                  (let ((v (lookup-vertex (cdr hit) :graph graph)))
+                    (and v (slot-value v 'name))))
+                (vector-search graph 'm-item 'embedding
+                               (item-embedding "Item-1") 100))
+        #'string< :key #'string))

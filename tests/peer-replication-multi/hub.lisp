@@ -78,6 +78,10 @@
 
 (load (merge-pathnames "schema.lisp" *load-pathname*))
 
+(defun hub-item (name team)
+  (make-m-item :name name :team team :status "open"
+               :embedding (item-embedding name)))
+
 (handler-case
     (let* ((dir  (uiop:getenv "REPL_HUB_DIR"))
            (port (parse-integer (uiop:getenv "REPL_PORT")))
@@ -94,14 +98,10 @@
                  (sa  (make-m-inspection :name "Inspection-A" :team "alpha"))
                  (sb  (make-m-inspection :name "Inspection-B" :team "bravo"))
                  (ss  (make-m-inspection :name "Inspection-S" :team "both"))
-                 (fa1 (make-m-item   :name "Item-A1"  :team "alpha" :status
-                        "open"))
-                 (fa2 (make-m-item   :name "Item-A2"  :team "alpha" :status
-                        "open"))
-                 (fb1 (make-m-item   :name "Item-B1"  :team "bravo" :status
-                        "open"))
-                 (fs1 (make-m-item   :name "Item-S1"  :team "both"  :status
-                        "open")))
+                 (fa1 (hub-item "Item-A1" "alpha"))
+                 (fa2 (hub-item "Item-A2" "alpha"))
+                 (fb1 (hub-item "Item-B1" "bravo"))
+                 (fs1 (hub-item "Item-S1" "both")))
             (make-m-has-inspection :from s  :to sa)
             (make-m-has-inspection :from s  :to sb)
             (make-m-has-inspection :from s  :to ss)
@@ -165,8 +165,7 @@
                                                                     'name)))
                               (map-vertices #'identity g :collect-p t
                                 :vertex-type 'm-inspection))))
-                  (fs2 (make-m-item :name "Item-S2" :team "both" :status
-                         "open")))
+                  (fs2 (hub-item "Item-S2" "both")))
               (make-m-has-item :from ss :to fs2)))
           (set-status (vertex-by-name "Item-S1") "archived")
           (format t

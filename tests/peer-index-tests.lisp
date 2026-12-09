@@ -421,3 +421,46 @@ reopened lookup reads 1 1, one short of what a local commit gives."
                    "and nothing was left to repair"))
           (ignore-errors (close-graph g :snapshot-p nil))
           (collect-garbage))))))
+
+(test a-purge-waits-for-a-commit
+  "GH #567: one that came between a commit's node and its indexes took the
+node, and the commit then put entries of it into the indexes."
+  (with-pi-device (g)
+    (def-view pi-by-name :lessp (pi-item :graph-db-peer-index-test)
+      (:map (lambda (n) (yield (slot-value n 'name) 1)))
+      (:reduce (lambda (keys values &optional r)
+                 (declare (ignore keys r))
+                 (reduce #'+ values))))
+    (let ((nid (gen-id))
+          (written (bt:make-semaphore))
+          (go-on (bt:make-semaphore))
+          (committed (bt:make-semaphore)))
+      (pi-ship g nid '((:sku . "A") (:name . "hub")))
+      (setf graph-db::*after-apply-tx-writes-hook*
+            (lambda ()
+              (bt:signal-semaphore written)
+              (bt:wait-on-semaphore go-on :timeout 10)))
+      (bt:make-thread (lambda ()
+                        (ignore-errors
+                         (let ((*graph* g))
+                           (with-transaction ()
+                             (let ((n (copy (lookup-vertex nid))))
+                               (setf (slot-value n 'name) "mine"
+                                     (slot-value n 'sku) "B")
+                               (save n))))
+                         (bt:signal-semaphore committed)))
+                      :name "pi-commit")
+      (is-true (bt:wait-on-semaphore written :timeout 10))
+      ;; The purge is to overtake if it can.
+      (bt:make-thread (lambda () (sleep 1) (bt:signal-semaphore go-on))
+                      :name "pi-go-on")
+      (graph-db::apply-peer-purge g (list nid))
+      (is-true (bt:wait-on-semaphore committed :timeout 10))
+      (is (null (lookup-vertex nid)))
+      (is (null (map-reduced-view (lambda (k id v)
+                                    (declare (ignore id))
+                                    (cons k v))
+                                  'pi-item 'pi-by-name :graph g
+                                                       :collect-p t)))
+      (dolist (sku '("A" "B"))
+        (is (zerop (index-count g 'pi-item 'sku sku)) "sku ~A" sku)))))

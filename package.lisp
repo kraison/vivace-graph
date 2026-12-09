@@ -209,6 +209,7 @@
            ;; Vector segments (dense-vector index + cosine kNN query layer).
            #:vector-search
            #:rebuild-vector-segment-batched
+           #:regenerate-vector-segments         ; GH #567
            #:segment-scan
            #:segment-score-subset
            #:segment-closed                     ; GH #54

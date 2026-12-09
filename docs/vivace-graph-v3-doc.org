@@ -2270,6 +2270,14 @@ Because maintenance is on the apply path, nodes written *before* you added the ~
 
 It is *resumable by construction*: the segment itself records which ids it holds, so an interrupted run followed by a clean ~close-graph~ simply leaves a partial segment that the next call finishes. There is no progress file, deliberately — a marker that can disagree with the segment is worse than no marker. ~:batch-size~ is the *cadence* at which ~:progress-fn~ is called (with ~done~ = inserted+skipped and ~seen~ = conforming nodes encountered *in this run*), not a memory buffer; each vector is written as it is met. Over a real corpus this takes minutes, so pass a ~:progress-fn~ — a silent migration looks hung. You may name either the declaring class or any subclass; both resolve to the one owner segment. Serialize migrations of a given segment at the call site — do not run two at once against the same ~(owner, slot)~.
 
+To build every segment of a graph again from its nodes, for what is missing and for what should not be there, call ~(regenerate-vector-segments *graph*)~. It returns the number of vectors, and commits wait until it is done.
+
+**** On a device
+
+A device of peer replication (Chapter 16) keeps its segments up to what the hub sends and purges (#567). A purge overwrites the node's vector in the file, as every removal does.
+
+When the hub changes to another width, as above, the device follows without a reset of its own. The first vector of the new width that it is sent has it build the segment again, with the nodes of that width. Those that still have one of the old width come in as the hub's edits of them arrive, and so does one whose vector was edited on the device later than on the hub. Until then a search finds the first alone, and a query has to have the new width.
+
 **** Concurrency
 
 Each segment carries its own reader/writer lock. ~segment-scan~, ~segment-score-subset~ and reads take the read side; the apply path's inserts and removals take the write side. Concurrent searches are therefore safe against concurrent commits — including a commit that *grows* the segment — and share the segment freely with each other. Rebuilds are the exception: they run at open, before the graph accepts queries, and are not safe against a live concurrent search.
@@ -4495,7 +4503,10 @@ Up to release 5.2.1 the hub's copy hid such an edit on the device. A full resync
   (regenerate-unique-indexes graph)
   (regenerate-secondary-indexes graph)
   (regenerate-spatial-indexes graph)
+  (regenerate-vector-segments graph)
 #+END_SRC
+
+The last is for vector search (Chapter 8). Up to 5.2.1 a device did not find the nodes it was sent, and went on finding those that were purged (#567).
 
 *** What a hub takes back
 
@@ -4515,7 +4526,7 @@ Up to release 5.2.1 a hub purged by the manifest, and a device could keep a node
 
 It is a full resync that then purges every node the hub did not ship. That includes nodes the device made that are not in its scope; the hub has those. A node with an edit still to be pushed stays.
 
-A purge takes the node out of every table and index, with its stamps and conflict records, so that nothing on the device finds it. Its id and values are still in the octets of the store's files (#570), and vector search still finds it (#567).
+A purge takes the node out of every table and index, with its stamps and conflict records, so that nothing on the device finds it. Its id and values are still in the octets of the store's ~heap.dat~ (#570).
 
 *** Refused pushes: rejected ops
 
@@ -7660,6 +7671,9 @@ This chapter provides a categorized reference for the most important exported sy
 
 - ~regenerate-all-views (graph)~ ::
   Force-rebuilds every view in the graph.  ~open-graph~ (and ~open-memory-graph~) accept ~:regenerate-views t~ to run this at open time.  Also the views half of an index-backend migration: after reopening with a new ~:index-backend~, this rebuilds every view on the current backend (see Chapter 3).
+
+- ~regenerate-vector-segments (graph)~ ::
+  Builds every vector segment again from the nodes and returns the number of vectors.  Commits wait for it.  Needed once on a device that synced with release 5.2.1 or older (Chapter 16).
 
 - ~regenerate-unique-indexes (graph)~ ::
   Drops and rebuilds every ~:unique~ constraint index on the graph's *current* index backend, re-persisting each index's backend tag.  The unique-index half of an in-place skip-list→B+ tree migration (paired with ~regenerate-all-views~ and ~regenerate-spatial-indexes~; see Chapter 3).

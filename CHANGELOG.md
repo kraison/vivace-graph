@@ -13,6 +13,8 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **`regenerate-vector-segments graph`** (#567) builds every vector
+  segment again from the nodes.
 - **`enable-forward-rules graph :on-step fn`** (#561): an application
   hears each forward step's reports as it happens. `fn`, a function of
   the graph and the run's `rule-report`s -- one per rule that ran,
@@ -53,6 +55,22 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **Vector search on a device finds what the device holds** (#567).
+  Nodes that a hub sent were not in the device's vector segments, and
+  nodes that it purged stayed in them, with their vectors, also after a
+  reopen. A device now also follows a hub that changes the width of its
+  vectors. **Run `(regenerate-vector-segments graph)` once on each
+  device** that has synced and has a `:vector-index` slot.
+- **A vector that is removed is overwritten in the segment's file**
+  (#567). It stayed there until another took its place.
+- **A store whose vectors have several widths opens after a kill**
+  (#567), or without its segment file. The segment is built again at the
+  width it had, or at one that a node has, and the others are left out
+  with a warning in the log. One such vector ended the open with an
+  error.
+- **A purge on a device waits for a commit that is under way** (#567).
+  It could take a node between the commit's write of it and its entries
+  in the views and indexes, which then stayed.
 - **A field that is cleared on one peer is cleared on the others**
   (#566). With a merge policy set, `slot-makunbound` on a hub or a
   device did not reach the other side.

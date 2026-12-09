@@ -113,7 +113,11 @@
                    (set= (got want) (equal got (sort (copy-list want) #'string<)))
                    (expect-items (want phase)
                      (check (set= (item-names) want)
-                            "~A: items = ~S (got ~S)" phase want (item-names)))
+                            "~A: items = ~S (got ~S)" phase want (item-names))
+                     ;; GH #567
+                     (check (set= (found-items g) want)
+                            "~A: vector search finds them (got ~S)"
+                            phase (found-items g)))
                    (expect-vcount (n phase)
                      (check (= n (vcount)) "~A: ~D vertices (got ~D)" phase n (vcount))))
 
