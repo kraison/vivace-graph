@@ -528,3 +528,37 @@ GH #255.)
   as an eighth argument, so the rule was refused and `run-perf`
   stopped there with no report; no release ritual had run it whole
   since. Fixed at dc9f970: 20 runs in 9.4 s.
+
+- **The replication and view fixes of 7 to 9 December, measured after
+  them** (`run-replication-bench`, GH #574). The benches were written
+  after the fixes, so the "before" is `f76d66a` with the bench file
+  added. Both sides at normal scale by turns, three rounds, `linux-xen-1`,
+  SBCL 2.6.6, 2026-12-09, from fresh worktrees, with `bench-view`,
+  `bench-peer-replication` and `bench-vector-search` alongside. The
+  machine had a load of 6 to 10 of 30 cores from other work, and in
+  rounds 2 and 3 a test run of this session's. Medians of three, per
+  second:
+
+  | cell | before | after | |
+  |---|---:|---:|---:|
+  | `slave-catchup`, `slave-live` | 296, 469 | 309, 471 | within spread |
+  | `peer-sync-first`, `-idle`, `-changed`, `-purge` | 376, 4.8, 1,640, 338 | 388, 4.7, 1,555, 356 | within spread |
+  | `peer-push-edit`, `-conflict`, `-new` | 733, 632, 561 | 715, 692, 541 | within spread |
+  | `view-walk-full` (entries) | 97,924 | 107,435 | 1.10 |
+  | `view-walk-range-1pct` | 623 | 802 | 1.29 |
+  | `view-walk-exit-10` | 37,945 | 27.1 | 0.0007 |
+  | `view-walk-count-10` | 38,708 | 39,340 | 1.02 |
+  | `view-commit-1-while-walking` | 1 in 30 s | 315 | |
+
+  The rest, the existing benches' included, are within the runs'
+  spread. Leaving a walk early without `:count` now reads its whole
+  range first (#568): a walk of 50,000 entries that stops at ten takes
+  37 ms where it took 26 µs, and with `:count 10` it costs what it did.
+  Before #568 the walker held the view's lock to its end, and a commit's
+  view update, which does not wait in the lock's queue (#575), got in
+  once in 30 s. An idle sync, with 4,501 vertices and 4,500 edges in scope, takes 0.2 s on
+  both. With hub and device editing different fields of the same 450
+  nodes and no merge policy, the hub kept both edits of 0 before and of
+  all 450 after (#566). Round 1, the one with no other run of this
+  session's, is kept: `results/replication-574-before-linux-xen-1-f76d66a.report`
+  and `results/replication-574-after-linux-xen-1-3cece49.report`.
