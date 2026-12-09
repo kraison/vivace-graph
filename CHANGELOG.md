@@ -76,8 +76,10 @@ between releases; cutting a release renames it to the new version and dates it.
   group of its own, and on the B+ tree a walk over them never ended,
   until the heap ran out. Symbols of one name in two packages are
   ordered by package, and characters, which signalled, sort after the
-  other symbols and before strings. The same one-time rebuild as for
-  #571 puts a store right.
+  other symbols and before strings. Count indexes compare them so too.
+  The same one-time rebuild as for #571 puts a store right. A count
+  index inside a transaction and unique constraints still tally such
+  values apart (#577).
 - **Vector search on a device finds what the device holds** (#567).
   Nodes that a hub sent were not in the device's vector segments, and
   nodes that it purged stayed in them, with their vectors, also after a

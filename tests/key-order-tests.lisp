@@ -296,3 +296,16 @@ both ways, and two timestamps of one moment neither way."
                                   (korder-stamp "2026-12-09T10:00:00Z")
                                   #\a #\a)))))))
         (is (null faults) "~A round ~D: ~S" backend round faults)))))
+
+(test value-equal-values-counted-in-a-count-index
+  "Timestamps of one moment, committed apart, are one count (GH #576).
+IX-COUNT-REL is count-index-tests.lisp's."
+  (dolist (backend '(:skip-list :bplus-tree))
+    (with-ix-graph (g :backend backend)
+      (dotimes (i 3)
+        (with-transaction ()
+          (make-ix-claim :ns "n" :key "k"
+                         :rel (korder-stamp "2026-12-09T10:00:00Z"))))
+      (is (eql 3 (count-index-lookup g 'ix-claim '(rel)
+                                     (korder-stamp "2026-12-09T10:00:00Z")))
+          "~A: the count of one moment" backend))))

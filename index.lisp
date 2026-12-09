@@ -1272,7 +1272,7 @@ matters."
                                  (overlay-index-members ov six))))
                (emitted nil))
           (labels ((emit (prefix)
-                     (unless (equal prefix emitted)
+                     (unless (key-equal prefix emitted)
                        (setf emitted prefix)
                        (funcall fn (%ix-prefix-out prefix arity))))
                    (emit-own-before (composite)
