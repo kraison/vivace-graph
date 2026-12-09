@@ -571,6 +571,31 @@ choices and no size changes them.
   `tests/check-build-warnings.sh`. Expected: all pass.
 - [ ] **Step 5: Commit.**
 
+## As built
+
+- **The driver is five files,** not one: `tests/gui/page/lib.mjs` (the
+  protocol and the mouse) and four groups of checks,
+  `checks-sidebar.mjs`, `checks-explorer.mjs`, `checks-frame.mjs` and
+  `checks-address.mjs`, run in that order by `drive.mjs`. 108 checks.
+- **Who built what.** Task 1's first driver came from two worker
+  rounds and passed on the old page. Task 2's worker stopped after
+  three rounds with nine checks failing and one that asserted
+  nothing, so the driver was rewritten in the session, against the
+  new page; the page's own code (Tasks 3 to 5) was written in the
+  session too, in one commit, before the driver was moved to it.
+  So the new checks were not seen failing on the old page first;
+  each was seen failing with its line broken instead (below).
+- **Task 6's pass broke 21 lines** in five batches; every break
+  failed a check that names it. It found four checks that could not
+  fail and they were fixed: R6 read the row before the refresh had
+  answered; centring and Fit differed from the whole canvas by ten
+  pixels; the address's graph winning over a lone open one passed
+  when the lone one was picked first; and nothing noticed a verb's
+  click picking its row.
+- **Found on the way:** a type with no stored node has no row in the
+  stats, so "no nodes of this type" (P4) is reached only by a type
+  whose nodes are all deleted; the scratch system has one.
+
 ## Left out, on purpose
 
 - **CI does not run the driver.** It needs node and a browser on the

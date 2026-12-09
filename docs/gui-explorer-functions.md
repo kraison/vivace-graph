@@ -8,6 +8,14 @@ where each goes, and the build is checked against this list.
 The workbench (the builder and the Prolog editor) is not part of the
 rework. Only its hand-over to the canvas is listed.
 
+**Since the rework's second unit (GH #580)** the page's own behaviour
+has a check for every number below, in the page's driver
+(`tests/gui/run-page-drive.sh`): a check's name begins with the
+numbers it covers, and the driver fails when a number here has none.
+The "Checked by" columns are as they stood before it; "by hand" there
+is now the driver's check. The design's section 9 says where each
+function went.
+
 **What checks each.** The GUI suite (`tests/gui/gui-tests.lisp`)
 drives the routes over HTTP, so a function's route is checked. The
 page's own behaviour has no automated check: the suite reads the

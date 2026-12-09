@@ -171,3 +171,33 @@ tests/run-system-tests.sh graph-db/query-test graph-db/gui-test
 
 It is the verify command a worker runs for a unit that touches those
 systems; `tests/run-suite.sh` is for one FiveAM suite of `graph-db/test`.
+
+## The GUI page's driver is outside the FiveAM matrix
+
+`tests/gui/run-page-drive.sh [SHOT-DIR]` clicks through the GUI's real
+page in a headless browser (GH #580). The GUI suite drives the routes;
+this drives the page: `tests/gui/page/server.lisp` serves a scratch
+system of three graphs from SBCL, and `tests/gui/page/drive.mjs` (node
+22, no package) speaks the DevTools protocol to a Chromium headless
+shell. It exits 0 when every check passed, 1 when one failed or the
+page logged an error, and 2 when node, SBCL or the browser is missing.
+`CHROME` names the browser; the default is the newest headless shell
+in Playwright's cache.
+
+- **A check's name begins with what it covers:** the function numbers
+  of `docs/gui-explorer-functions.md` (`R2`, `C7`) or a section of the
+  rework's design (`3.2`). The last check fails when a number of the
+  list has none, so a new function needs a check.
+- **The mouse does what a person's does:** a click lands where the
+  thing is drawn and fails when something covers it. The canvas is
+  reached through cytoscape's own registration on its container; the
+  page exposes nothing for the driver.
+- **A wait is a condition with a time limit.** A check that reads the
+  page before an answer has come passes on a broken page: the pick's
+  survival of a refresh did, until it waited for the roster's answer.
+- **Each check was seen to fail** with the line it protects broken.
+  When adding one, break the page and watch it fail before trusting
+  it.
+- **CI does not run it:** the runners have no browser. It takes about
+  a minute and a half; run it before handing over a change under
+  `gui/static/`.
