@@ -62,7 +62,9 @@ between releases; cutting a release renames it to the new version and dates it.
   view in a loop could keep it out for minutes: two paging with
   `map-view :count`, or before #568 one walking the whole view. It now
   waits in the lock's queue, as it always did on CCL, and holds off new
-  readers while it waits.
+  readers while it waits. A writer of the read-write lock that was
+  interrupted while readers drained stayed its writer, so every later
+  reader waited for good; it now gives the lock back.
 - **Vector search on a device finds what the device holds** (#567).
   Nodes that a hub sent were not in the device's vector segments, and
   nodes that it purged stayed in them, with their vectors, also after a

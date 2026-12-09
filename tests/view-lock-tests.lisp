@@ -64,7 +64,9 @@ view over and over."
                                            (with-transaction ()
                                              (make-g-person
                                               :name "w" :age (+ 5000 i)))))))))
-                        (funcall stop))))
+                        ;; A reader held off by a commit that hung waits
+                        ;; with it.
+                        (%sl-finishes-within *vlock-limit* stop))))
                ;; A commit stopped in its wait can hold the graph's lock:
                ;; then only give up the store's slot, for later graphs.
                (cond (finished-p
