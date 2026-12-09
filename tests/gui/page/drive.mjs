@@ -73,49 +73,130 @@ h.statsShown = () => until(
   `document.getElementById("stats-body").textContent` +
   `.indexOf("Counts by type") >= 0`, 10000);
 
-// Click TYPE's row in the stats and wait for the list's answer.
-h.listType = async (type) => {
-  await h.sidebar(true);
-  await click(`tr[data-type="${type}"]`);
-  await until(
-    `document.getElementById("pick-list-title").textContent === ` +
-    `"Pick a ${type} node" && ` +
-    `document.getElementById("pick-list-notice").textContent ` +
-    `!== "loading…"`, 10000);
+// --- Find (design 3.3) ---------------------------------------------------
+
+// Find shown, whatever the size.
+h.showFind = async () => {
+  if (!(await h.hasClass("find-off"))) return;
+  await click((await h.hasClass("narrow")) ? "#seg-find" : "#find-tab");
 };
 
-// The selector of the list's row for the node ID.
-h.rowOf = async (id) => {
-  const n = await value(
-    `Array.from(document.querySelectorAll("#pick-list-items li"))` +
-    `.findIndex(function(li){return li.querySelector(".pick-id")` +
-    `.textContent===${JSON.stringify(id)};})`);
-  return n >= 0 ? `#pick-list-items li:nth-child(${n + 1})` : null;
-};
+// The search asked last has its answer.
+h.found = () => until(
+  `document.getElementById("find-rows").getAttribute("aria-busy")` +
+  ` === "false"`, 10000);
 
-// Put the node ID on the canvas through the list of its TYPE.
-h.seed = async (type, id) => {
-  const before = await h.nodesDrawn();
-  await h.listType(type);
-  await h.sidebar(false);
-  if (await h.hasClass("find-off")) await click("#find-tab");
-  const row = await h.rowOf(id);
-  if (!row) {
-    check(`the list of ${type} has ${id.slice(0, 8)}`, false);
-    return false;
+h.foot = () => value(
+  `(function(){var s=document.querySelector("#find-foot span");` +
+  `return s?s.textContent:"";}())`);
+
+// A text field filled as by hand: a click, its text selected, then
+// the keys.  An empty STRING deletes what was there.
+h.fill = async (sel, string) => {
+  if (!(await click(sel))) return false;
+  await value(`document.querySelector(${JSON.stringify(sel)}).select()`);
+  if (string === "") {
+    for (const type of ["keyDown", "keyUp"]) {
+      await h.send("Input.dispatchKeyEvent", {
+        type, key: "Backspace", code: "Backspace",
+        windowsVirtualKeyCode: 8 });
+    }
+  } else {
+    await h.send("Input.insertText", { text: string });
   }
-  await click(row);
-  await until(async () => (await h.nodesDrawn()) === before + 1, 5000);
   return true;
 };
 
-// Ids by name, from the server: a row of the list shows only an id.
+h.key = async (key, code) => {
+  for (const type of ["keyDown", "keyUp"]) {
+    await h.send("Input.dispatchKeyEvent", {
+      type, key, code: key, windowsVirtualKeyCode: code,
+      text: type === "keyDown" && key === "Enter" ? "\r" : undefined });
+  }
+};
+
+// Fill Find's form and press Find; the foot's text when answered.
+// A part left out stays as it is; a change of type runs a search of
+// its own first.
+h.search = async ({ type, slot, op, value: wanted = "" } = {}) => {
+  await h.showFind();
+  if (type !== undefined && type !== (await value(
+        `document.getElementById("find-type").value`))) {
+    await h.choose("#find-type", type);
+    await h.found();
+  }
+  if (slot !== undefined) await h.choose("#find-slot", slot);
+  if (op !== undefined) await h.choose("#find-op", op);
+  await h.fill("#find-value", wanted);
+  await click("#find-go");
+  await h.found();
+  return h.foot();
+};
+
+// Click TYPE's row in the stats and wait for Find's answer.
+h.findType = async (type) => {
+  await h.sidebar(true);
+  await click(`tr[data-type="${type}"]`);
+  await until(
+    `document.getElementById("find-type").value === "${type}"`, 5000);
+  await h.found();
+};
+
+// The selector of Find's row for the node ID.
+h.rowOf = (id) => `#find-rows li[data-id="${id}"]`;
+
+// Find the node ID by its id; false, with a failed check, when Find
+// has no row for it.
+const lookUp = async (id) => {
+  await h.showFind();
+  await h.fill("#find-value", id);
+  await click("#find-go");
+  await h.found();
+  if (await h.count(h.rowOf(id)) === 1) return true;
+  check(`Find has ${id.slice(0, 8)}`, false, await h.foot());
+  return false;
+};
+
+const drawn = (id) => until(
+  async () => (await h.cy(`cy.getElementById("${id}").length`)) === 1,
+  5000);
+
+// Put the node ID on the canvas and nothing more: found by its id,
+// added by "Add these", and Find folded.  TYPE is said for the
+// reader; an id is looked up whatever the type.
+h.seed = async (type, id) => {
+  if (!(await lookUp(id))) return false;
+  await click("#find-add");
+  await drawn(id);
+  if (!(await h.hasClass("narrow")) && !(await h.hasClass("find-off"))) {
+    await click("#find-fold");
+  }
+  return true;
+};
+
+// Ask to read the node ID by its row in Find: on the canvas,
+// selected, its panel answered.
+h.read = async (id) => {
+  if (!(await lookUp(id))) return false;
+  await click(h.rowOf(id));
+  await drawn(id);
+  await until(
+    `document.querySelector("#node-body .slots-table") !== null`, 5000);
+  return true;
+};
+
+// Ids by name, from the server, every page of the type's list.
 h.named = async (type) => {
-  const body = await h.api(
-    `api/graphs/${GRAPH}/nodes?type=${type}&limit=200`);
   const map = {};
-  for (const n of body.nodes) map[n.name] = n.id;
-  return map;
+  let after = "";
+  for (;;) {
+    const body = await h.api(
+      `api/graphs/${GRAPH}/nodes?type=${type}&limit=200` +
+      (after ? `&after=${encodeURIComponent(after)}` : ""));
+    for (const n of body.nodes) map[n.name] = n.id;
+    if (!body.next) return map;
+    after = body.next;
+  }
 };
 
 try {

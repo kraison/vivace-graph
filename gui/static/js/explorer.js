@@ -1,6 +1,7 @@
-// Explorer canvas (GH #271): cytoscape mount, type-sample entry ramp,
-// Bloom-style additive expansion, view-local remove/clear.  Strictly
-// read-only -- no mutation endpoint is ever called.
+// Explorer canvas (GH #271): cytoscape mount, Bloom-style additive
+// expansion, view-local remove/clear.  Find's rows seed it (find.js,
+// GH #581).  Strictly read-only -- no mutation endpoint is ever
+// called.
 //
 // cytoscape's UMD build is not an ES module; index.html loads it with
 // a classic <script> tag and this file reads window.cytoscape -- the
@@ -9,8 +10,7 @@
 
 import { api } from "./api.js";
 
-const SAMPLE_LIMIT = 50;        // /nodes default, made explicit so
-const NEIGHBORHOOD_LIMIT = 100; // truncation notices can name it
+const NEIGHBORHOOD_LIMIT = 100; // truncation notices name it
 const HANDOFF_LIMIT = 50;       // node ids one query handoff may seed
 
 // Deterministic type -> hue: djb2 over the type name, mod 360.
@@ -82,28 +82,22 @@ const LAYOUT_OPTS = {
   padding: 40,
 };
 
-const FIND_RESTING =
-  "Click a vertex type in the stats to list its nodes.";
-
 // CLEARRECT gives the part of the canvas no panel covers, in the
 // canvas's own pixels (frame.js): centring and Fit use it (design
-// 3.2).  The list of a type's nodes renders inside Find's panel;
-// showing and folding that panel is the frame's (GH #580).
+// 3.2).
 // NAMESPARAM gives the person's naming choices for the picked graph;
 // every request that returns nodes sends it, and a node on the
 // canvas carries its name (design 4, GH #581).
 export function createExplorer({ hostEl, placeholderEl, countsEl,
                                  legendEl, noticeEl, clearBtn, fitBtn,
-                                 pickTitle, pickNotice, pickItems,
                                  tooltipEl, clearRect,
                                  namesParam = () => "",
                                  onElementSelect, onElementRemoved,
-                                 onCleared, onPicked }) {
+                                 onCleared }) {
   let graphName = null;
   // Bumped on clear/switch: a late response from the old graph (or a
   // cleared canvas) must never merge into the new one.
   let generation = 0;
-  let sampleToken = 0;
   let lastExpand = { id: null, at: 0 };
 
   const cy = window.cytoscape({
@@ -136,13 +130,6 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
 
   function notice(text) {
     noticeEl.textContent = text || "";
-  }
-
-  function resetPickList() {
-    sampleToken += 1;
-    pickTitle.textContent = "Find";
-    pickNotice.textContent = FIND_RESTING;
-    pickItems.textContent = "";
   }
 
   // The middle of the clear part, as a place in the graph's space.
@@ -178,7 +165,6 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   function clear() {
     generation += 1;
     cy.elements().remove();
-    resetPickList();
     notice("");
     tooltipEl.hidden = true;
     refreshStatus();
@@ -230,9 +216,20 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     refreshStatus();
   }
 
-  function seedNode(brief) {
+  // A node asked for by its brief (a row of Find): on the canvas,
+  // alone selected, and centred in the clear part.
+  function showNode(brief) {
     merge([brief], [], null);
-    centre(cy.getElementById(brief.id));
+    const ele = cy.getElementById(brief.id);
+    cy.elements().unselect();
+    ele.select();
+    centre(ele);
+  }
+
+  // Find's "Add these N": on the canvas, then everything in view.
+  function addBriefs(briefs) {
+    merge(briefs, [], null);
+    fit();
   }
 
   async function expandNode(id) {
@@ -328,52 +325,6 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     }
   }
 
-  async function showTypeSample(type) {
-    if (!graphName) return;
-    const gen = generation;
-    const token = ++sampleToken;
-    const stale = () => gen !== generation || token !== sampleToken;
-    pickTitle.textContent = `Pick a ${type} node`;
-    pickItems.textContent = "";
-    pickNotice.textContent = "loading…";
-    try {
-      const body = await api.nodes(graphName, {
-        type, limit: SAMPLE_LIMIT, names: namesParam() });
-      if (stale()) return;
-      pickItems.textContent = "";
-      pickNotice.textContent = body.truncated
-        ? `showing ${body.nodes.length} of more ` +
-          `(limit ${SAMPLE_LIMIT})`
-        : `${body.nodes.length} node${
-            body.nodes.length === 1 ? "" : "s"}`;
-      if (body.nodes.length === 0) {
-        pickNotice.textContent = "no nodes of this type";
-        return;
-      }
-      for (const n of body.nodes) {
-        const li = document.createElement("li");
-        const id = document.createElement("span");
-        id.className = "pick-id";
-        id.textContent = n.id;
-        const ty = document.createElement("span");
-        ty.className = "pick-type";
-        ty.textContent = n.type;
-        li.append(id, ty);
-        li.addEventListener("click", () => {
-          // Find folds first, so the node is centred in what is
-          // then clear.
-          if (onPicked) onPicked();
-          seedNode(n);
-        });
-        pickItems.appendChild(li);
-      }
-    } catch (err) {
-      if (stale()) return;
-      pickItems.textContent = "";
-      pickNotice.textContent = err.message;
-    }
-  }
-
   clearBtn.addEventListener("click", clear);
   fitBtn.addEventListener("click", fit);
 
@@ -405,10 +356,9 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     tooltipEl.hidden = true;
   });
 
-  resetPickList();
   refreshStatus();
 
-  return { setGraph, clear, showTypeSample, expandNode,
+  return { setGraph, clear, showNode, addBriefs, expandNode,
            removeElement, addNodes, reveal, fit, resize,
            hasElement: (id) => cy.getElementById(id).length > 0 };
 }

@@ -50,45 +50,18 @@ export async function explorerChecks(h, ctx) {
   const nameOf = {};
   for (const [name, id] of Object.entries(volumes)) nameOf[id] = name;
 
-  // --- the list of a type's nodes ----------------------------------------
-  await h.listType("volume");
-  await h.sidebar(false);
-  const listed = await value(
-    `Array.from(document.querySelectorAll("#pick-list-items li"))` +
-    `.map(function(li){return [` +
-    `li.querySelector(".pick-id").textContent,` +
-    `li.querySelector(".pick-type").textContent];})`);
-  check("P1 P2 the list has 50 nodes of the type, each an id and the " +
-        "type, and says it was cut",
-        listed.length === 50 &&
-        listed.every(([id, type]) => nameOf[id] && type === "volume") &&
-        (await text("#pick-list-notice")) ===
-          "showing 50 of more (limit 50)",
-        await text("#pick-list-notice"));
-
-  // A volume without a year, and one with; neither is one of North's.
-  const free = listed.map(([id]) => id)
-    .filter((id) => nameOf[id] > "Volume 003");
-  const A = free.find((id) => /7$/.test(nameOf[id]));
-  const B = free.find((id) => !/7$/.test(nameOf[id]));
-  await click(await h.rowOf(A));
-  await until(async () => (await h.nodesDrawn()) === 1);
+  // --- three nodes to work on --------------------------------------------
+  // Find's own checks are in checks-find.mjs.  A volume without a
+  // year, and one with; neither is one of North's.
+  const A = volumes["Volume 117"];
+  const B = volumes["Volume 118"];
+  await h.seed("volume", A);
   let host = await h.box("#cy");
   let where = await h.place(A);
-  check("P3 a row puts its node on the canvas, centred, and folds Find",
-        (await cy("cy.nodes()[0].id()")) === A &&
-        await app("find-off") && await seen("#find-tab") &&
-        !(await seen("#find-panel")) &&
-        near(where.x, host.left + host.width / 2) &&
-        near(where.y, host.top + host.height / 2), { where, host });
   check("C12 the line goes when a node is drawn",
+        (await h.nodesDrawn()) === 1 &&
         !(await seen("#canvas-placeholder")));
-  await click("#find-tab");
-  check("P3 3.2 the list is still in Find when it is unfolded",
-        await seen("#find-panel") &&
-        (await count("#pick-list-items li")) === 50);
-  await click(await h.rowOf(B));
-  await until(async () => (await h.nodesDrawn()) === 2);
+  await h.seed("volume", B);
   await h.seed("shelf", shelves.North);
 
   // --- what is drawn -----------------------------------------------------
@@ -303,21 +276,30 @@ export async function explorerChecks(h, ctx) {
   check("I6 the node's panel shows the server's message on an error",
         refused === `Graph ${G} is not open` && await seen("#node-panel"),
         refused);
-  await h.listType("volume");
-  check("P4 the list shows the server's message on an error",
-        (await text("#pick-list-notice")) === `Graph ${G} is not open` &&
-        (await count("#pick-list-items li")) === 0,
-        await text("#pick-list-notice"));
+  await h.search({ type: "volume" });
+  check("P4 the list's place has the server's message on an error",
+        (await text("#find-rows .find-note")) ===
+          `Graph ${G} is not open` &&
+        (await count("#find-rows li.find-row")) === 0 &&
+        (await text("#find-foot")) === "",
+        await text("#find-rows"));
   await h.verb(G, "open");
-  await h.listType("reader");
-  check("P4 a type with no node says so",
-        (await text("#pick-list-notice")) === "no nodes of this type" &&
-        (await count("#pick-list-items li")) === 0,
-        await text("#pick-list-notice"));
-  await h.sidebar(false);
+  const none = await h.search({ type: "reader" });
+  check("P4 a type whose nodes are all deleted says 0 of 1",
+        none === "0 of 1" &&
+        (await count("#find-rows li")) === 0 &&
+        (await count("#find-more")) === 0, none);
+  const kept = await h.search({ type: "shelf" });
   await click("#find-fold");
-  check("P4 Find's fold button puts the list away",
-        !(await seen("#find-panel")) && await seen("#find-tab"));
+  const away = !(await seen("#find-panel")) && await seen("#find-tab");
+  await click("#find-tab");
+  check("P4 Find's fold button puts Find away, and its tab brings " +
+        "the search back",
+        away && await seen("#find-panel") && kept === "3 of 3" &&
+        (await h.foot()) === kept &&
+        (await count("#find-rows li.find-row")) === 3,
+        { away, kept });
+  await click("#find-fold");
   await click("#node-dismiss");
   await closed();
 

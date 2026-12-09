@@ -10,6 +10,7 @@ import { createRosterPane } from "./roster.js";
 import { createStatsPane } from "./stats.js";
 import { createExplorer } from "./explorer.js";
 import { createInspector } from "./inspector.js";
+import { createFind } from "./find.js";
 import { createWorkbench } from "./workbench.js";
 import { createResults } from "./wb-results.js";
 import { createWorkbenchSplitter } from "./wb-splitter.js";
@@ -59,9 +60,6 @@ const explorer = createExplorer({
   noticeEl: document.getElementById("canvas-notice"),
   clearBtn: document.getElementById("canvas-clear"),
   fitBtn: document.getElementById("canvas-fit"),
-  pickTitle: document.getElementById("pick-list-title"),
-  pickNotice: document.getElementById("pick-list-notice"),
-  pickItems: document.getElementById("pick-list-items"),
   tooltipEl: document.getElementById("edge-tooltip"),
   clearRect: () => frame.clearRect(),
   namesParam,
@@ -70,11 +68,31 @@ const explorer = createExplorer({
   onElementSelect: (id) => inspector.show(state.selected, id),
   onElementRemoved: () => inspector.hide(),
   onCleared: () => inspector.hide(),
-  // A row of the list (P3): its node is on the canvas; Find folds,
-  // or in a narrow page gives the canvas its turn.
-  onPicked: () => {
+});
+
+// A read's step, as the server says it (the capabilities); Find's
+// line names it before a search is run.
+let readStep = 10000;
+
+// Find (design 3.3): a row asks to read its node; "Add these" puts
+// rows on the canvas, which in a narrow page then takes the turn.
+const find = createFind({
+  els: {
+    type: byId("find-type"),
+    slot: byId("find-slot"),
+    op: byId("find-op"),
+    value: byId("find-value"),
+    go: byId("find-go"),
+    hint: byId("find-hint"),
+    rows: byId("find-rows"),
+    foot: byId("find-foot"),
+  },
+  readStep: () => readStep,
+  namesParam,
+  onRead: (brief) => readNode(brief),
+  onAdd: (briefs) => {
+    explorer.addBriefs(briefs);
     if (frame.size() === "narrow") frame.showCanvas();
-    else frame.fold("find");
   },
 });
 
@@ -88,11 +106,13 @@ const inspector = createInspector({
   onOpened: ({ id, label }) => {
     state.open = id;
     frame.setNode(label);
+    find.markOpen(id);
     syncAddress();
   },
   onClosed: () => {
     state.open = null;
     frame.setNode(null);
+    find.markOpen(null);
     syncAddress();
   },
 });
@@ -124,12 +144,14 @@ const frame = createFrame({
 
 const stats = createStatsPane({
   bodyEl: document.getElementById("stats-body"),
+  // A type's row (S3): Find on that type, with no value.
   onTypeSelect: (type) => {
     showTab("explorer");
     frame.closeDrawer();
     frame.want("find");
-    explorer.showTypeSample(type);
+    find.setType(type);
   },
+  onStats: (name, answer) => find.setSchema(name, answer),
 });
 
 createWorkbenchSplitter({
@@ -278,6 +300,19 @@ function selectGraph(name) {
 // that is absent changes nothing.
 let arrival = 0;
 
+// A node asked to be read by its brief (a row of Find; design 3.3).
+// Its panel is put on it and wanted before the node is centred, so
+// it lands in what is then clear.  An address still on its way is
+// stale from here.
+function readNode(brief) {
+  if (!state.selected) return;
+  arrival += 1;
+  showTab("explorer");
+  inspector.show(state.selected, brief.id);
+  frame.want("node");
+  explorer.showNode(brief);
+}
+
 async function arrive(place) {
   if (place.graph && place.graph !== state.selected) {
     selectGraph(place.graph);
@@ -395,6 +430,9 @@ async function boot() {
   // A read-only GUI (GH #384) drops the roster's open/close verbs; the
   // endpoints refuse them regardless, so this is display, not control.
   if (capabilities && capabilities.readOnly) roster.setReadOnly(true);
+  if (capabilities && capabilities.readStep > 0) {
+    readStep = capabilities.readStep;
+  }
   if (capabilities && capabilities.allowProlog && capabilities.prolog) {
     document.getElementById("wb-subtabs").hidden = false;
     try {

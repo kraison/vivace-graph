@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <!-- VivaceGraph GUI cockpit: roster + stats (GH #270), explorer
      canvas (GH #271), query workbench (GH #278), in the frame of
-     GH #580: a bar, the sidebar behind its button, Find and the
-     open node as panels over the canvas.  The main region is tabbed,
+     GH #580: a bar, the sidebar behind its button, Find (GH #581)
+     and the open node as panels over the canvas.  The main region is tabbed,
      Explorer | Workbench (GH #554: a page that embeds this one may
      have a Query of its own). -->
 <html lang="en">
@@ -84,14 +84,56 @@
                 type="button">Find &#8250;</button>
         <section id="find-panel" class="panel find-panel"
                  aria-label="Find">
+          <!-- Two lists under one panel (design 3.3, GH #581). -->
           <div class="panel-head">
-            <h3 id="pick-list-title"></h3>
+            <div class="sub" role="tablist" aria-label="Where to look">
+              <button id="find-in-graph" class="on" type="button"
+                      role="tab" aria-selected="true">In the
+                graph</button>
+              <button id="find-on-canvas" type="button" role="tab"
+                      aria-selected="false" hidden>On the
+                canvas</button>
+            </div>
             <button id="find-fold" class="icon fold" type="button"
                     title="Fold Find away"
                     aria-label="Fold Find away">&#8249;</button>
           </div>
-          <p id="pick-list-notice" class="pick-list-notice"></p>
-          <ul id="pick-list-items" class="pick-list-items"></ul>
+          <div id="find-form" class="find-form">
+            <div class="wide">
+              <select id="find-type" aria-label="Type"></select>
+            </div>
+            <select id="find-slot" aria-label="Slot"></select>
+            <select id="find-op" aria-label="How to match">
+              <option value="starts">starts with</option>
+              <option value="contains">contains</option>
+              <option value="is">is</option>
+            </select>
+            <div class="wide">
+              <input id="find-value" type="search" autocomplete="off"
+                     placeholder="a value, or a node's id"
+                     aria-label="Value or id">
+              <button id="find-go" type="button">Find</button>
+            </div>
+            <div id="find-hint" class="find-hint"></div>
+            <div class="named" hidden>
+              <span class="dim">Named by</span>
+              <button id="find-named" type="button"></button>
+              <div id="find-named-pop" class="pop" hidden></div>
+            </div>
+          </div>
+          <div id="canvas-form" class="find-form" hidden>
+            <div class="wide">
+              <input id="canvas-filter" type="search"
+                     autocomplete="off"
+                     placeholder="filter what is on the canvas"
+                     aria-label="Filter the canvas's nodes">
+            </div>
+          </div>
+          <div class="panel-body find-body">
+            <ul id="find-rows" class="find-rows"
+                aria-busy="false"></ul>
+          </div>
+          <div id="find-foot" class="find-foot"></div>
         </section>
         <button id="node-tab" class="fold-tab node-tab"
                 type="button"></button>

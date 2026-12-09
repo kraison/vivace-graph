@@ -18,6 +18,7 @@
   --err-border: #8a4550;
   --err-text: #f0b9c0;
   --shadow: rgba(0, 0, 0, 0.45);
+  --hit: #5a4a1c;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
@@ -39,6 +40,7 @@
     --err-border: #d99ca5;
     --err-text: #8a2633;
     --shadow: rgba(30, 40, 60, 0.18);
+    --hit: #ffe9a8;
   }
 }
 
@@ -632,46 +634,169 @@ button:disabled { opacity: 0.5; cursor: default; }
 .app.short .panel-head { padding: 4px 10px; }
 
 
-.pick-list-notice {
-  flex: none;
-  margin: 0;
-  padding: 6px 12px;
-  color: var(--text-dim);
-  font-size: 11px;
+/* Find (design 3.3, GH #581): the two lists' tabs, the form, the
+   rows and the foot. */
+.panel-head .sub {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 2px;
 }
 
-.pick-list-items {
-  flex: 1;
-  min-height: 0;
-  list-style: none;
-  margin: 0;
-  padding: 0 6px 8px;
-  overflow-y: auto;
-  font-family: var(--mono);
+.sub button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.sub button.on {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.find-form {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.find-form .wide {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.find-form select,
+.find-form input {
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+}
+
+.find-form .wide button { flex: none; }
+
+.find-hint {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.named {
+  grid-column: 1 / -1;
+  position: relative;
   font-size: 12px;
 }
 
-.pick-list-items li {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 4px 6px;
+.named button {
+  background: none;
+  border-style: dashed;
+}
+
+.pop {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  top: 100%;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 24px var(--shadow);
+}
+
+.pop label {
+  display: block;
+  padding: 1px 0;
+}
+
+.find-body { padding: 0; }
+
+.find-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0 6px;
+}
+
+.find-row {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--border);
   border-radius: 4px;
   cursor: pointer;
 }
 
-.pick-list-items li:hover { background: var(--bg-raised); }
+.find-row:hover,
+.find-row.on { background: var(--bg-raised); }
 
-.pick-id {
-  flex: 1;
+.find-row:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* A long name or value is cut, never spilled. */
+.row-name {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.row-text,
+.row-more {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pick-type {
+.row-more {
+  font-size: 12px;
   color: var(--text-dim);
-  font-size: 11px;
+}
+
+.find-note {
+  padding: 8px 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+mark {
+  background: var(--hit);
+  color: inherit;
+  border-radius: 2px;
+}
+
+.find-foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.find-foot:empty { display: none; }
+
+.find-foot span {
+  flex: 1 1 auto;
+  font-variant-numeric: tabular-nums;
 }
 
 .edge-tooltip {
