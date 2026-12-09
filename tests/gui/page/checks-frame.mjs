@@ -52,16 +52,37 @@ export async function frameChecks(h, ctx) {
     `.filter(function(e){return e.clientWidth>0&&` +
     `e.scrollWidth>e.clientWidth+1;}).map(function(e){` +
     `return e.className+" "+e.scrollWidth+">"+e.clientWidth;})`);
+  // Measured wherever something else is drawn: the Explorer as it
+  // stands, each turn of a narrow page, the sidebar open, the
+  // Workbench.
   async function fits(label) {
-    for (const tab of ["explorer", "query"]) {
-      await click(`#tab-${tab}`);
+    const measure = async (where) => {
       const o = await overflow();
       const s = await sideways();
-      check(`F1 3.2 at ${label}, ${tab}: nothing reaches past the ` +
+      check(`F1 3.2 at ${label}, ${where}: nothing reaches past the ` +
             `page's edge or scrolls sideways`,
             o.past.length === 0 && o.page <= 0 && s.length === 0,
             { ...o, sideways: s });
+    };
+    await measure("the Explorer");
+    if (await app("narrow")) {
+      const classes = await value(
+        `document.getElementById("app").className`);
+      const turn = ["find", "canvas", "node"].find(
+        (t) => classes.includes(`turn-${t}`)) || "canvas";
+      await click("#seg-find");
+      await measure("Find's turn");
+      if (!(await value(`document.getElementById("seg-node").disabled`))) {
+        await click("#seg-node");
+        await measure("the node's turn");
+      }
+      await click(`#seg-${turn}`);
     }
+    await h.sidebar(true);
+    await measure("the sidebar open");
+    await h.sidebar(false);
+    await click("#tab-query");
+    await measure("the Workbench");
     await click("#tab-explorer");
   }
 
@@ -317,17 +338,23 @@ export async function frameChecks(h, ctx) {
   await h.tap(A);
   await titleIs(nameOf[A]);
   await unfold("node");
+  // No Fit after the sizes: the view itself must have survived, each
+  // node where it was.
+  const placeBefore = await h.place(B);
   for (const [w, t] of [[900, 520], [400, 760], [1280, 800]]) {
     await h.size(w, t);
   }
-  await click("#canvas-fit");
+  const placeAfter = await h.place(B);
   const back = await seen("#find-panel") && await seen("#node-panel") &&
     (await text("#node-title")) === nameOf[A];
   await h.tap(B);
   await titleIs(nameOf[B]);
   check("3.2 a page resized through every size loses nothing: both " +
         "panels, the open node, and a click still lands on its node",
-        back && (await selected()) === B, { back, sel: await selected() });
+        back && (await selected()) === B &&
+        near(placeAfter.x, placeBefore.x, 2) &&
+        near(placeAfter.y, placeBefore.y, 2),
+        { back, sel: await selected(), placeBefore, placeAfter });
 
   // --- no storage, or junk in it -----------------------------------------
   const errorsBefore = h.errors.length;
