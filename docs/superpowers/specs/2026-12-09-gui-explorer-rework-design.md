@@ -6,7 +6,8 @@ the mounted app (#384), the three small defects (#554).
 **Date:** 2026-12-09. **Status:** draft. Kevin chose the arrangement
 (section 2) from the mockup and how a node is named (section 4) on
 2026-12-09; section 10 lists the calls that are the writer's, for
-him to check.
+him to check. A reviewer read the draft as its builder would; what
+that changed is in sections 4, 5 and 10.
 
 **Read with it:** `docs/gui-explorer-research.md` (what nine other
 tools do), `docs/gui-explorer-functions.md` (every function of the
@@ -163,7 +164,8 @@ The foot of the list says where the list stands and offers the next
 step:
 
 - a list: "50 of 412,306", and More;
-- an index: "1,204 found by the index on title, 50 shown", and More;
+- an index: "50 by the index on title", and More; at the end,
+  "1,204 found by the index on title";
 - a read: "Read 20,000 of 412,306 · 37 found", and Read on; at the
   end, "Read all 412,306 · 211 found";
 - an id: "1 node has this id" or "No node of this graph has this
@@ -282,6 +284,18 @@ The server makes the name, so one rule serves every route. A route
 that returns nodes takes the person's choices as a parameter
 (section 5).
 
+**What "Named by" shows.** The type's slots as tick boxes. The ones
+ticked are the person's choice, else the type's default as the
+server gives it (5.6): the program's slots, or the one of `name`,
+`title`, `label` the rule finds. Where the rule would fall to "the
+first slot holding text", which differs from node to node, no box is
+ticked and a line says so.
+
+**What a change renames.** Everything on the page that shows a name
+of that type, at once: Find's list is asked for again, the open node
+is asked for again, and the canvas's nodes of that type are renamed
+through the briefs route (5.7), a hundred ids a request.
+
 Considered and not chosen:
 
 - **Declared in the type's definition** (`def-vertex` naming its
@@ -305,6 +319,14 @@ returns nodes takes `names`, the person's choices, as
 `type:slot,slot;type:slot`; an unknown type or slot in it is
 ignored.
 
+**The routes stay in `gui/`.** They read the engine through the
+functions it has, its internals included, as the present routes do.
+No file of the engine's core changes in this build. Where a route
+needs a walk the public functions do not offer (a place in the type
+index; an ordered index's walk stopped and resumed), it uses the
+internal one (`map-index-list`, `ix-map`). A seam worth adding to
+the core is its own issue.
+
 ### 5.1 `GET nodes`: a type's nodes, listed or searched
 
 Parameters: `type` (required unless `value` is an id), `slot`, `op`
@@ -320,6 +342,7 @@ The answer: `type`, `nodes`, `truncated` (as now), and:
 - `how`: `"list"`, `"id"`, `"index"` or `"read"`;
 - `read`: how many of the type's nodes this search has read so far
   (a read only);
+- `indexedBy`: the slot whose index answered (an index only);
 - `of`: the type's stored count, as the stats give it (#546), so it
   counts deleted nodes until the store is compacted;
 - `next`: what to send as `after` for more, absent at the end.
@@ -330,18 +353,31 @@ How it is served:
   ones skipped.
 - **An id:** `lookup-vertex`; the node's own type whatever `type`
   says.
-- **An index:** when `slot` is the first slot of an ordered index of
-  the type and `op` is `is` or `starts`, or `slot` has a unique
-  constraint and `op` is `is`. `is` is a lookup; `starts` on a
-  string is a walk of the index from the value to the last key that
-  begins with it (`map-index` with a start and an end), in the
-  index's order. The value is tried as a string and, when it reads
-  as a number, as that number. The index matches as it was declared:
-  exact case unless it canonicalizes. The answer has no total count:
-  the page's foot says "N found by the index" only when the walk
-  ended within the limit, and "the first N by the index" otherwise.
-  *(The mockup always shows a total; it had the whole answer in
-  hand.)*
+- **An index,** when one can serve the slot for this type (5.6
+  says which the page is told):
+  - an ordered index whose first slot is `slot`, declared with
+    `def-index` or with a slot's `:index` option, on the type or an
+    ancestor: `is` always; `starts` when the value is a string and
+    the index does not canonicalize (a canonicalizer need not keep
+    prefixes, so there `starts` is a read);
+  - a unique constraint on that one slot, scoped to the graph: `is`
+    only. A constraint over several slots, or scoped to an origin,
+    does not count.
+
+  The walk is the index's own, in its order, from the value to the
+  last key that equals it or begins with it. It is **paged like
+  every other search**: it stops at `limit` hits and `next` resumes
+  it, within a run of equal keys too (`index-lookup` reads every
+  match at once, so it is not used: a slot with few distinct values
+  would read much of the type). An index of an ancestor holds the
+  ancestor's other subtypes as well, so each entry's node is checked
+  against the type asked for; a walk therefore also stops after a
+  step's worth of entries read, and says how many in `read`. The
+  value is tried as a string and, when it reads as a number, as that
+  number. The index matches as it was declared: exact case unless it
+  canonicalizes. There is no total count: the page's foot says
+  "N found by the index" only when the walk has ended. *(The mockup
+  always shows a total; it had the whole answer in hand.)*
 - **A read:** everything else. The type's nodes are read in the type
   index's order, a step at a time. A step ends when it has found
   `limit` nodes or has read the step's size, whichever is first. A
@@ -357,12 +393,16 @@ that a step answers in about a second on the bench's store (section
 says it read.
 
 **`next`** must let a search go on without reading again what it has
-read. The type index is a list of ids; walking ids without reading
-their nodes is cheap (the stats count that way, #546), so a place in
-the walk as a count of ids passed is enough, with the type's id for
-a type with subtypes. A node added or removed between two steps may
-then be met twice or missed; the page's wording ("Read 20,000 of")
-claims no more than that.
+read. The type index is a linked list of ids with new nodes put at
+its head (`index-list.lisp`), and walking ids without reading their
+nodes is cheap (the stats count that way, #546). So a place in the
+walk is the id last read, with the type's id for a type with
+subtypes: the next step passes ids from the head until it meets that
+one and reads on from there. A node added since the search began is
+ahead of the place and is not in the search, and no row comes twice.
+If the id is no longer in the list, a count of ids passed, sent
+beside it, is the fallback. The bench says what the walk to a deep
+place costs (section 7).
 
 ### 5.2 `GET node/:id`: one node
 
@@ -375,9 +415,11 @@ The counts are read from the adjacency index, which is keyed by a
 node and an edge type (`ve-index.lisp`), without reading an edge
 where the index allows it: today the route makes a list of every
 edge to count them, which on a node with 30,000 edges is 30,000
-reads. Counted so, an edge deleted and not yet compacted may be
-counted, as the stats' counts are; if the bench shows the exact
-count is cheap enough, exact is better.
+reads. That is one probe for each edge type of the schema in each
+direction and a walk of the ids found; there is no stored count.
+Counted so, an edge deleted and not yet compacted is counted, as the
+stats' counts are; if the bench shows the exact count is cheap
+enough, exact is better.
 
 Gains, for an edge: `fromNode` and `toNode`, each a brief with its
 name. `from` and `to` stay as ids.
@@ -403,23 +445,53 @@ the limit: it reads up to the limit.
 ### 5.5 A symbol among values keeps its stored spelling
 
 Today a symbol or keyword among a node's values is handed to the
-JSON encoder, which writes it in camel case. It becomes a string in
-the stored spelling, lower case: a keyword with its colon
-(`":net-host"`), another symbol by its name alone (`"net-host"`).
-This applies wherever a value is written: the node route, `more`
-and `match`, and the workbench's result rows.
+JSON encoder, which writes it in camel case (`%json-value`,
+`gui/api.lisp`). It becomes a string in the stored spelling, lower
+case: a keyword with its colon (`":net-host"`), another symbol by
+its name alone (`"net-host"`). This applies wherever the GUI's own
+routes write a node's value: the node route, `more` and `match`.
 
 **This changes what a present reader of the node route sees** for
 such values, which is the point: the present spelling is wrong. Keys
 are not touched.
 
-### 5.6 The stats' index inventory
+**The workbench's result rows are not changed here.** They are
+written by the query layer's encoder, which the REST query route
+shares (`%query-value->json`, `query/dsl.lisp`): a keyword in camel
+case, any other symbol as its upper-case name. Changing it changes
+REST's answers, so it is its own issue (#578), not part of this
+build. Until then a symbol reads one way in the open node and
+another in a result row.
 
-The inventory (S6) lists ordered and spatial indexes. It gains the
-unique constraints, so the page can mark the slots an index serves
-from what it already loads (S9: one stats request a pick).
+### 5.6 What the stats say of each type
 
-### 5.7 Limits
+The stats' schema summary (S7) lists each type and its slots. For
+each vertex type it gains:
+
+- `served`: the slots a search can use an index for, each with
+  `"ordered"` or `"unique"`, by the very test 5.1 uses, an
+  ancestor's indexes included;
+- `namedBy`: the type's default naming slots (section 4): the
+  program's, or the one the rule finds; empty where the rule falls
+  to the first slot holding text.
+
+The page marks slots and fills "Named by" from these, with what it
+already loads (S9: one stats request a pick). The index inventory
+(S6) is a list for reading and stays as it is: it has only the
+`def-index` declarations, under the type that declared them, so the
+page could not work the marks out from it.
+
+### 5.7 `GET briefs`: names for nodes in hand
+
+New. Parameters: `ids` (ids separated by commas, 100 at the most),
+`names`. The answer: `nodes`, a brief for each id that is a vertex
+of this graph, in the order asked; an id that is not is left out.
+
+It serves a change of "Named by" (section 4) and the workbench's
+hand-over (W1), which today asks the node route once for each of up
+to 50 ids.
+
+### 5.8 Limits
 
 | What | Limit |
 |---|---|
@@ -429,6 +501,7 @@ from what it already loads (S9: one stats request a pick).
 | a kind added to the canvas | 100 |
 | a double click or Expand | 100 edges (as now) |
 | the workbench's hand-over | 50 nodes (as now) |
+| ids in one `briefs` request | 100 |
 
 Every request reads a bounded number of nodes under the GUI's shared
 lock, so a close or an open waits for at most one step.
@@ -445,7 +518,8 @@ the panel has the node's name for a title.
 ## 7. What is measured
 
 On a scratch graph the bench makes: one vertex type of 400,000 nodes
-with six slots, one of them with an ordered index; a second type of
+with six slots, one with an ordered index of distinct values and
+one with an ordered index of ten values; a second type of
 20 nodes, each with 20,000 edges to the first; nothing private. The
 bench is written and its "before" recorded before any route changes
 (the present routes, where the thing exists today), and run again
@@ -455,11 +529,13 @@ after, on the same machine in the same session.
 |---|---|
 | `nodes`, 50 of the large type | yes |
 | `nodes`, an index, `starts` with 50 hits | no |
+| `nodes`, an index, `is` on a slot with ten distinct values, 50 hits and the next 50 | no |
 | `nodes`, one step of a read with no hit | no |
 | `nodes`, a step of a read deep in the type (the walk to `after`) | no |
 | `node`, a node with 20,000 edges | yes |
 | `neighbors`, a page of 20 from that node | no |
 | `neighborhood` of that node, limit 100 | yes |
+| `briefs` for 100 ids | no |
 
 The numbers go in the unit's issue and in the manual's GUI section.
 The read's step size is set from the third row.
@@ -522,7 +598,8 @@ For Kevin to check; each is as the mockup shows unless noted.
    is never refused and never reads the whole type in one request.
 4. A read ignores case; an index matches as it was declared.
 5. Symbols are written in their stored spelling, keywords with their
-   colon (5.5), in every route.
+   colon, in the GUI's own routes. The workbench's rows and REST
+   keep theirs until #578 is decided (5.5).
 6. The address is a fragment, `#graph=NAME&node=ID`, and the page
    adds nothing to the browser's history.
 7. The new names of section 6.
@@ -532,14 +609,17 @@ For Kevin to check; each is as the mockup shows unless noted.
    badge on a canvas node for neighbours not drawn; a list of an
    edge type's edges (S4 stays inert).
 9. The mockup's step of 20,000 becomes whatever section 7 measures.
+10. The routes are built in `gui/` on the engine as it is; no file
+    of the core changes (section 5).
 
 ## 11. The build's units
 
 Each an issue under #553, each handed over with its checks.
 
-1. **The routes** (section 5) with the bench (section 7) and the
-   suite's tests. The page is untouched and still works: fields are
-   only added, but for 5.5.
+1. **The routes** (section 5, `briefs` and the stats' new fields
+   included) with the bench (section 7) and the suite's tests. The
+   page is untouched and still works: fields are only added, but
+   for 5.5.
 2. **The frame:** the bar, the sidebar behind its button, the three
    sizes with empty panels, the address, and the page's driver with
    the checks for what exists so far.
@@ -551,9 +631,10 @@ The manual's GUI section and the CHANGELOG change with each unit.
 
 ## 12. Left to the builder
 
-- How `next` is encoded, within 5.1's rule.
-- Whether the counts by kind can be read without reading edges, and
-  what to do if not (5.2).
+- How `next` is encoded, within 5.1's rules for a list, a read and
+  an index.
+- Whether the counts by kind are the index's or exact (5.2), by the
+  bench.
 - How the page's script is split into files; today's split by pane
   is the model.
 - The exact pixel sizes, within the mockup's.
