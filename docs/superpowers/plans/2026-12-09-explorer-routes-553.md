@@ -655,3 +655,9 @@ these things, and the design document says each where it belongs:
   brief, a second worker reviewing tasks 4, 5 and 7, the session
   checking each finding against the code, one fix-up round each, and
   a mutation check of every task's tests by the session.
+- **The bench:** the first run after showed every `nodes` answer
+  counting the type's ids again (250 ms a request on 400,000), a
+  step walking the ids twice to its place, and the node route 40%
+  slower under a read snapshot a worker had added. The count moved to
+  the stats (`stored`), the walk is one pass, the snapshot went; the
+  bench reopens its graph and times steps over unread nodes.

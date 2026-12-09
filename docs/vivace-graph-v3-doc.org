@@ -3245,9 +3245,9 @@ of ids, whichever comes first. ~*read-step*~ defaults to 10,000 and
 ~GET /api/capabilities~ reports its current value as ~readStep~.
 An ordered index walk also stops at the step. For a list or read,
 ~read~ counts every id looked up across pages, live node or not.
-~of~ counts stored vertices of the type and its subtypes, including
-deletions until compaction. Index answers also carry ~read~ and
-~of~. An id answer omits both.
+Index answers also carry ~read~; an id answer does not. No answer
+says how many the type has stored: counting walks every id of the
+type, and the stats already hold it as ~stored~ (below).
 
 When ~truncated~ is true, send ~next~ as ~after~ on the same lookup.
 Even a plain list can have fewer rows than ~limit~, or none, and
@@ -3257,7 +3257,7 @@ still have a ~next~. The last page omits ~next~. Errors are 400
 
 #+BEGIN_SRC js
   // GET /api/graphs/demo/nodes?type=gui-person&op=contains&value=LIC
-  { "type": "gui-person", "how": "read", "read": 2, "of": 2,
+  { "type": "gui-person", "how": "read", "read": 2,
     "nodes": [{ "id": "5087bb0000000000000000000000c001",
                 "type": "gui-person", "name": "Alice",
                 "more": { "age": 34, "home-city": "Paris" },
@@ -3293,7 +3293,9 @@ returned endpoints. Alongside ~edges~ it gives ~total~, the sum of
 live edge counts in both directions before the limit, and
 ~truncated~, true when ~total~ exceeds the limit.
 
-In ~GET stats~, each ~schema.vertexTypes~ entry has a ~served~
+In ~GET stats~, each ~schema.vertexTypes~ entry has ~stored~, the
+count of stored vertices of the type and its subtypes (deleted ones
+included until compaction, as ~vertexCountsByType~ is), and a ~served~
 object mapping searchable index slots to ~ordered~ or ~unique~,
 including inherited indexes. Its ~namedBy~ array gives the default
 naming slots for that type and is empty when the rule chooses the

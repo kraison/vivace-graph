@@ -21,11 +21,12 @@ between releases; cutting a release renames it to the new version and dates it.
   finds a node by its id, and searches a slot or every slot: through
   an ordered index or a unique constraint where one serves, otherwise
   by reading the type a bounded step at a time, saying how many ids it
-  has looked up of how many are stored. `node` counts a vertex's edges
+  has looked up. `node` counts a vertex's edges
   by type and direction, `neighbors` pages one such kind, `briefs`
   names a batch of ids, and `neighborhood` says its true `total`. The
-  stats report each vertex type's index-served slots in `served` and
-  its default naming slots in `namedBy`; capabilities report the
+  stats report each vertex type's stored count with its subtypes in
+  `stored`, its index-served slots in `served` and its default naming
+  slots in `namedBy`; capabilities report the
   read's step as `readStep`. The page is unchanged and uses none of
   it yet.
 

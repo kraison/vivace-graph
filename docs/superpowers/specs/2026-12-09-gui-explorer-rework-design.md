@@ -340,11 +340,15 @@ The answer: `type`, `nodes`, `truncated` (as now), and:
   asked, `match`: `{slot, value}`, the slot that matched;
 - `how`: `"list"`, `"id"`, `"index"` or `"read"`;
 - `read`: how many of the type's ids this search has looked up so
-  far, live nodes or not, which is what `of` counts too;
+  far, live nodes or not;
 - `indexedBy`: the slot whose index answered (an index only);
-- `of`: the type's stored count, as the stats give it (#546), so it
-  counts deleted nodes until the store is compacted;
 - `next`: what to send as `after` for more, absent at the end.
+
+The answer does not say how many the type has stored: counting walks
+every id of the type, about 250 ms for 400,000 on each request when
+it was tried (the bench, 2026-12-09). The page has that number from
+the stats (5.6, `stored`), which count once a pick; it counts deleted
+nodes until the store is compacted, as `read` does.
 
 How it is served:
 
@@ -479,6 +483,9 @@ another in a result row.
 The stats' schema summary (S7) lists each type and its slots. For
 each vertex type it gains:
 
+- `stored`: how many nodes of the type and its subtypes are stored,
+  from the counts the stats already make (#546), so no list is
+  walked again. It is the "of" of Find's foot;
 - `served`: the slots a search can use an index for, each with
   `"ordered"` or `"unique"`, by the very test 5.1 uses, an
   ancestor's indexes included;
