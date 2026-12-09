@@ -225,7 +225,10 @@ commit path takes them, outermost first: the transaction-manager lock
 is a recursive mutex, one per store, and the retry fallback holds it
 for a whole body. Nothing may wait for the manager's lock with a view's
 held: a view walk lets go of it before it calls its function, and a
-rebuild of a view takes the manager's first (#568). The per-class
+rebuild of a view takes the manager's first (#568). A commit waits in
+each view group lock's queue, in class-name order, and while it waits
+no new reader gets in; it used to try without waiting and sleep, and
+readers could keep it out (#575). The per-class
 read-write locks the schema creates are taken by nothing. Not drawn:
 CCL's short-lived "Timed Process" threads under every
 `receive-message` poll, log4cl's watcher thread (started only by an
@@ -244,7 +247,7 @@ is recursive (`utilities.lisp:513-523`,
 4004-4006, 4063-4068, 4107-4121`; `graph-class.lisp:108, 220, 306-325,
 456-463, 531-538`; `graph.lisp:707, 1188-1189, 1250-1251`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
-98-132, 232, 266, 554-557, 624-643, 699-741`;
+98-120, 220, 254, 542-545, 612-631, 687-729`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,
 97-161`; `rw-lock.lisp:183-191, 252-259`; `utilities.lisp:513-523,
 556-640`; `mailbox.lisp:13-44`; `spatial-query.lisp:464, 554`;
