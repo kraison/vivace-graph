@@ -524,20 +524,24 @@ build opens that store, and the recovery must leave the replacement be.")
 (defun %store-directory-name (directory)
   (car (last (pathname-directory directory))))
 
+(defun %link-p (path)
+  (and (%posix-readlink (%directory-namestring-bare path)) t))
+
 (defun %store-directory (location)
-  "The directory LOCATION names, as a replacement sees it: its truename when
-it exists, else the target of a link at its last component, else LOCATION.
-NIL when it has no last name (\"../\")."
-  (let* ((location (uiop:ensure-directory-pathname location))
-         (directory
-           (or (ignore-errors (truename location))
-               (let ((target (%posix-readlink
-                              (%directory-namestring-bare location))))
-                 (and target
-                      (merge-pathnames
-                       (uiop:ensure-directory-pathname target)
-                       (uiop:pathname-parent-directory-pathname location))))
-               location)))
+  "The directory LOCATION names, as a replacement sees it: through the links
+at its last component, dangling ones too, then its truename when it exists.
+NIL when it has no last name (\"../\").  Trap: SBCL's TRUENAME of a
+dangling link returns the link, so the links are read first."
+  (let ((directory (uiop:ensure-directory-pathname location)))
+    (loop repeat 32
+          for target = (%posix-readlink (%directory-namestring-bare directory))
+          while target
+          do (setf directory
+                   (merge-pathnames
+                    (uiop:ensure-directory-pathname target)
+                    (uiop:pathname-parent-directory-pathname directory))))
+    (when (uiop:directory-exists-p directory)
+      (setf directory (or (ignore-errors (truename directory)) directory)))
     (when (stringp (%store-directory-name directory))
       directory)))
 
@@ -564,9 +568,9 @@ NIL when it has no last name (\"../\")."
 
 (defun %replacement-state (directory store)
   "The state DIRECTORY's marker records for a replacement of STORE, or NIL
-when it holds none for that store."
+when it holds none for that store.  A link is never a replacement's."
   (let ((file (merge-pathnames +replacement-marker+ directory)))
-    (when (probe-file file)
+    (when (and (not (%link-p directory)) (probe-file file))
       (ignore-errors
        (with-open-file (in file)
          (with-standard-io-syntax
@@ -578,7 +582,8 @@ when it holds none for that store."
 (defun %replacement-debris-p (directory)
   "True when DIRECTORY holds nothing but, at most, a marker being written:
 what a kill leaves before a marker is whole or after it is deleted."
-  (and (null (uiop:subdirectories directory))
+  (and (not (%link-p directory))
+       (null (uiop:subdirectories directory))
        (every (lambda (file)
                 (equal (file-namestring file) +replacement-marker-temp+))
               (uiop:directory-files directory))))
@@ -593,17 +598,26 @@ what a kill leaves before a marker is whole or after it is deleted."
         (delete-file temp)))
     (ignore-errors (uiop:delete-empty-directory directory))))
 
+(defun %delete-contents (directory &optional keep)
+  "Delete what DIRECTORY holds but the file named KEEP.  A link is unlinked,
+never followed: UIOP lists a link to a directory as a subdirectory."
+  (dolist (sub (uiop:subdirectories directory))
+    (if (%link-p sub)
+        (%posix-unlink (%directory-namestring-bare sub))
+        (progn (%delete-contents sub)
+               (uiop:delete-empty-directory sub))))
+  (dolist (file (uiop:directory-files directory))
+    (cond ((equal (file-namestring file) keep))
+          ((%link-p file) (%posix-unlink file))
+          (t (delete-file file)))))
+
 (defun %delete-replacement-directory (directory)
   "Delete DIRECTORY, its marker last, so that a kill part way leaves it
 marked or debris.  Never through a link."
-  (when (%posix-readlink (%directory-namestring-bare directory))
+  (when (%link-p directory)
     (error "~A is a link, which no replacement's directory is." directory))
   (let ((marker (merge-pathnames +replacement-marker+ directory)))
-    (dolist (sub (uiop:subdirectories directory))
-      (uiop:delete-directory-tree sub :validate t))
-    (dolist (file (uiop:directory-files directory))
-      (unless (equal (file-namestring file) +replacement-marker+)
-        (delete-file file)))
+    (%delete-contents directory +replacement-marker+)
     (when (probe-file marker)
       (delete-file marker))
     (uiop:delete-empty-directory directory)))
@@ -645,25 +659,30 @@ again." old store store))
           (when (and (state new) (not (exists old)))
             (%delete-replacement-directory new)
             (setf found (or found t)))
+          ;; Only a marker naming this store: in a replacement being
+          ;; built, which MAKE-GRAPH opens, it names the store replaced.
           (unless (or (exists new) (exists old))
-            (dolist (name (list +replacement-marker+
-                                +replacement-marker-temp+))
-              (let ((file (merge-pathnames name store)))
-                (when (probe-file file)
-                  (delete-file file)
-                  (setf found (or found t)))))))
+            (let ((marker (merge-pathnames +replacement-marker+ store))
+                  (temp (merge-pathnames +replacement-marker-temp+ store)))
+              (when (and (probe-file marker) (state store))
+                (delete-file marker)
+                (setf found (or found t)))
+              (when (and (probe-file temp) (not (probe-file marker)))
+                (delete-file temp)
+                (setf found (or found t))))))
         found))))
 
 (defun %store-replacement-obstacles (location)
   "The directories beside LOCATION's store that a replacement would use and
-that are neither a replacement's of that store nor debris."
+that are links, or neither a replacement's of that store nor debris."
   (let ((store (%store-directory location)))
     (loop for suffix in '(".replacement" ".replaced")
           for directory = (and store (%replacement-sibling store suffix))
           when (and directory
-                    (uiop:directory-exists-p directory)
-                    (null (%replacement-state directory store))
-                    (not (%replacement-debris-p directory)))
+                    (or (%link-p directory)
+                        (and (uiop:directory-exists-p directory)
+                             (null (%replacement-state directory store))
+                             (not (%replacement-debris-p directory)))))
             collect directory)))
 
 (defun %replace-store (location build)

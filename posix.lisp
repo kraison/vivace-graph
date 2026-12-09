@@ -262,6 +262,12 @@ link.  A dangling link still has one."
       (when (plusp n)
         (cffi:foreign-string-to-lisp buffer :count n)))))
 
+(defun %posix-unlink (path)
+  "unlink(2): removes the link at PATH itself, never what it points to."
+  (when (minusp (cffi:foreign-funcall "unlink" :string (namestring path)
+                                      :int))
+    (error "posix unlink failed: ~A" path)))
+
 (defun %posix-mmap (addr length prot flags fd offset)
   "mmap(2).  ADDR is a foreign pointer (or null-pointer).  Returns the mapping
 pointer, signals on MAP_FAILED."

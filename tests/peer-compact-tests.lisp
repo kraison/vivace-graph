@@ -342,6 +342,10 @@ kill leaves around a marker; it does not stop the next compaction."
       (is-false (uiop:directory-exists-p old))
       (setf g (pv-open #'open-graph dir)))))
 
+(defun pcd-link (target link)
+  (assert (zerop (cffi:foreign-funcall "symlink" :string target
+                                                 :string link :int))))
+
 (test a-device-reached-through-a-link-is-compacted-where-it-points
   "The directory the link names is the one replaced, and the link still
 reaches it; nothing is deleted through the link."
@@ -356,8 +360,7 @@ reaches it; nothing is deleted through the link."
                   (kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))))
              (graph-db::apply-peer-purge g purged)
              (close-graph g :snapshot-p nil)
-             (cffi:foreign-funcall "symlink" :string target :string alias
-                                             :int)
+             (pcd-link target alias)
              (setf g (pv-open #'open-graph (concatenate 'string alias "/")))
              (graph-db::compact-device g)
              (is (equal target (graph-db::%posix-readlink alias)))
@@ -377,3 +380,72 @@ fail an open of one (it signalled TYPE-ERROR)."
   (is (null (graph-db::%finish-store-replacement "../")))
   (is (null (graph-db::%finish-store-replacement
              "no-such-directory-570/../"))))
+
+(test a-link-in-the-store-is-removed-not-followed
+  "Deleting the old store unlinks a link in it; what the link reaches stays."
+  (with-temp-directory (outside)
+    (let ((precious (merge-pathnames "precious" outside)))
+      (with-open-file (out precious :direction :output)
+        (write-line "not the store's" out))
+      (with-pv-device (g dir)
+        (pcd-link (string-right-trim "/" (namestring outside))
+                  (concatenate 'string dir "external"))
+        (graph-db::compact-device g)
+        (setf g (pv-open #'open-graph dir))
+        (is-true (probe-file precious))))))
+
+(test a-cut-short-compaction-through-links-is-finished-at-the-open
+  "Between the renames a link to the store dangles; an open through it, and
+through a link to that link, still finds the replacement."
+  (with-temp-directory (temp)
+    (let* ((real (namestring temp))
+           (target (string-right-trim "/" real))
+           (alias (concatenate 'string target "-alias"))
+           (alias2 (concatenate 'string target "-alias2"))
+           (g (pv-open #'make-graph real)))
+      (unwind-protect
+           (let ((kept (let ((*graph* g))
+                         (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75)))))
+             (close-graph g :snapshot-p nil)
+             (pcd-link target alias)
+             (pcd-link alias alias2)
+             (setf g (pv-open #'open-graph (concatenate 'string alias2 "/")))
+             (is-true (pcd-cut-short g))
+             (is-false (uiop:directory-exists-p real) "between the renames")
+             (setf g (pv-open #'open-graph (concatenate 'string alias2 "/")))
+             (let ((*graph* g))
+               (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))
+        (ignore-errors (close-graph g :snapshot-p nil))
+        (dolist (link (list alias2 alias))
+          (ignore-errors (graph-db::%posix-unlink link)))))))
+
+(test a-link-where-a-compaction-would-build-is-in-the-way
+  "Even a link to an empty directory: the build would go through it."
+  (with-pv-device (g dir)
+    (with-temp-directory (elsewhere)
+      (let ((link (graph-db::%directory-namestring-bare
+                   (graph-db::%replacement-sibling dir ".replacement"))))
+        (pcd-link (string-right-trim "/" (namestring elsewhere)) link)
+        (unwind-protect
+             (progn
+               (signals graph-db::device-not-compactable
+                 (graph-db::compact-device g))
+               (is-true (graph-db::graph-open-p g))
+               (is (null (uiop:directory-files elsewhere)))
+               (is-true (graph-db::%link-p link)))
+          (graph-db::%posix-unlink link))))))
+
+(test the-replacement-opened-as-a-store-keeps-its-marker
+  "MAKE-GRAPH opens the replacement as a store while it is built, and an
+application may open it after a crash: its marker names the store it
+replaces, and stays."
+  (with-pv-device (g dir)
+    (let ((kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))))
+      (is-true (pcd-cut-short g))
+      (close-graph (pv-open #'open-graph
+                            (graph-db::%replacement-sibling dir
+                                                            ".replacement"))
+                   :snapshot-p nil)
+      (setf g (pv-open #'open-graph dir))
+      (let ((*graph* g))
+        (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))))
