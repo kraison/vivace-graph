@@ -17,6 +17,7 @@
   --err-bg: #3a2226;
   --err-border: #8a4550;
   --err-text: #f0b9c0;
+  --shadow: rgba(0, 0, 0, 0.45);
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
@@ -37,6 +38,7 @@
     --err-bg: #fbe9eb;
     --err-border: #d99ca5;
     --err-text: #8a2633;
+    --shadow: rgba(30, 40, 60, 0.18);
   }
 }
 
@@ -58,10 +60,50 @@ body {
   font: 14px/1.45 system-ui, sans-serif;
 }
 
+/* The frame (design 3.1, GH #580): a bar, then the sidebar and the
+   main region side by side.  The size classes (narrow, medium,
+   drawer, short) are set by frame.js from this box's own size. */
 .app {
-  display: grid;
-  grid-template-columns: minmax(280px, 340px) 1fr auto;
+  position: relative;
+  display: flex;
+  flex-direction: column;
   height: 100%;
+  overflow: hidden;
+}
+
+.top {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  height: 38px;
+  padding: 0 8px;
+  background: var(--bg-pane);
+  border-bottom: 1px solid var(--border);
+}
+
+.app.short .top { height: 32px; }
+
+.graph-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: center;
+  max-width: 45%;
+  font-size: 13px;
+}
+
+.graph-button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.body {
+  position: relative;
+  flex: 1;
+  display: flex;
+  min-height: 0;
 }
 
 /* --- sidebar ------------------------------------------------------- */
@@ -69,10 +111,34 @@ body {
 .sidebar {
   display: flex;
   flex-direction: column;
+  flex: none;
+  width: 300px;
   min-height: 0;
   background: var(--bg-pane);
   border-right: 1px solid var(--border);
   overflow-y: auto;
+}
+
+.app.side-off .sidebar { display: none; }
+
+.scrim { display: none; }
+
+/* Under 1,000 px the sidebar comes over the page, and a click on
+   the shade behind it folds it (design 3.1). */
+.app.drawer .sidebar {
+  position: absolute;
+  z-index: 30;
+  inset: 0 auto 0 0;
+  width: min(320px, 88%);
+  box-shadow: 0 0 30px var(--shadow);
+}
+
+.app.drawer:not(.side-off) .scrim {
+  display: block;
+  position: absolute;
+  z-index: 29;
+  inset: 0;
+  background: var(--shadow);
 }
 
 .brand {
@@ -319,7 +385,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .cy-host {
   position: absolute;
-  inset: 0;
+  inset: 0 0 34px 0;
 }
 
 .placeholder {
@@ -331,9 +397,10 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 #canvas-placeholder {
   position: absolute;
-  top: 45%;
+  top: 40%;
   left: 0;
   right: 0;
+  padding: 8px 20px;
   pointer-events: none;
 }
 
@@ -342,47 +409,99 @@ button:disabled { opacity: 0.5; cursor: default; }
   left: 0;
   right: 0;
   bottom: 0;
+  height: 34px;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 6px 12px;
+  gap: 10px;
+  padding: 0 10px;
   background: var(--bg-pane);
   border-top: 1px solid var(--border);
   font-family: var(--mono);
   font-size: 12px;
+  white-space: nowrap;
+}
+
+/* A dot and a name for each type drawn (design 3.1). */
+.canvas-legend {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.legend-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 4px;
+  border-radius: 50%;
 }
 
 .canvas-notice {
   flex: 1;
+  min-width: 0;
   color: var(--warn);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pick-list {
+/* --- Find and the open node (design 3.2, GH #580) -------------------- */
+
+.panel {
   position: absolute;
-  top: 16px;
-  left: 16px;
-  width: 340px;
-  max-height: 70%;
+  z-index: 10;
+  top: 10px;
+  bottom: 44px;
   display: flex;
   flex-direction: column;
+  min-height: 0;
   background: var(--bg-pane);
   border: 1px solid var(--border);
   border-radius: 6px;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 6px 24px var(--shadow);
 }
 
-.pick-list-header {
+.find-panel {
+  left: 10px;
+  width: 340px;
+}
+
+.node-panel {
+  right: 10px;
+  width: var(--node-width, 360px);
+  font-size: 13px;
+}
+
+.grip {
+  position: absolute;
+  left: -4px;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+}
+
+.panel-head {
+  flex: none;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: 8px 12px 4px;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
 }
 
-.pick-list-header h3 {
+.panel-head h2,
+.panel-head h3 {
+  flex: 1;
+  min-width: 0;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.panel-head h2 { font-size: 15px; }
+
+.panel-head h3 {
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -390,14 +509,140 @@ button:disabled { opacity: 0.5; cursor: default; }
   color: var(--text-dim);
 }
 
+.icon {
+  flex: none;
+  padding: 0 7px;
+  line-height: 22px;
+}
+
+.chip {
+  flex: none;
+  font-size: 11px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  white-space: nowrap;
+}
+
+.chip:empty { display: none; }
+
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px;
+}
+
+/* A folded panel leaves a tab. */
+.fold-tab {
+  position: absolute;
+  z-index: 9;
+  top: 10px;
+  background: var(--bg-pane);
+  box-shadow: 0 2px 10px var(--shadow);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.find-tab { left: 10px; }
+
+.node-tab {
+  right: 10px;
+  max-width: 50%;
+}
+
+.app.find-off .find-panel,
+.app:not(.find-off) .find-tab,
+.app.node-off .node-panel,
+.app:not(.node-off) .node-tab,
+.app.no-node .node-tab { display: none; }
+
+.seg { display: none; }
+
+/* Narrow: Find, the canvas and the node take turns at the whole
+   region, chosen by a switch of three under the bar. */
+.app.narrow .seg {
+  position: absolute;
+  z-index: 11;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  height: 34px;
+  background: var(--bg-pane);
+  border-bottom: 1px solid var(--border);
+}
+
+.app.narrow .seg button {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app.narrow .seg button.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.app.narrow .cy-host { top: 34px; }
+
+.app.narrow .panel {
+  top: 34px;
+  left: 0;
+  right: 0;
+  bottom: 34px;
+  width: auto;
+  border-width: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.app.narrow .grip,
+.app.narrow .fold,
+.app.narrow .find-tab,
+.app.narrow:not(.turn-canvas) .node-tab { display: none; }
+
+/* On the canvas's turn the open node is a line above the status
+   line: "Read:" and its name. */
+.app.narrow .node-tab {
+  top: auto;
+  bottom: 42px;
+  left: 8px;
+  right: 8px;
+  max-width: none;
+  padding: 5px 10px;
+  text-align: left;
+}
+
+.app.narrow .canvas-legend { display: none; }
+
+.app.short:not(.narrow) .panel {
+  top: 6px;
+  bottom: 40px;
+}
+
+.app.short .panel-head { padding: 4px 10px; }
+
+
 .pick-list-notice {
+  flex: none;
   margin: 0;
-  padding: 0 12px 6px;
+  padding: 6px 12px;
   color: var(--text-dim);
   font-size: 11px;
 }
 
 .pick-list-items {
+  flex: 1;
+  min-height: 0;
   list-style: none;
   margin: 0;
   padding: 0 6px 8px;
@@ -443,32 +688,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .type-row-seed { cursor: pointer; }
 
-/* --- inspector dock (GH #271) -------------------------------------- */
-
-.inspector-dock {
-  width: 320px;
-  background: var(--bg-pane);
-  border-left: 1px solid var(--border);
-  padding: 10px 16px 14px;
-  overflow-y: auto;
-  font-size: 13px;
-}
-
-.inspector-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.inspector-header h2 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  color: var(--accent);
-  overflow-wrap: anywhere;
-}
+/* --- the open node's body (GH #271; in its panel since #580) ------- */
 
 .inspector-id {
   margin: 2px 0;
@@ -487,7 +707,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   color: var(--text-dim);
 }
 
-.inspector-dock h3 {
+.node-panel .panel-body h3 {
   margin: 12px 0 4px;
   font-size: 11px;
   font-weight: 600;
@@ -531,6 +751,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 /* --- tabbed main region + query workbench (GH #278) ---------------- */
 
 .main-region {
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -540,22 +761,22 @@ button:disabled { opacity: 0.5; cursor: default; }
 .tab-bar {
   display: flex;
   flex: none;
-  gap: 4px;
-  padding: 6px 12px 0;
-  background: var(--bg-pane);
-  border-bottom: 1px solid var(--border);
+  gap: 2px;
 }
 
 .tab {
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
-  padding: 4px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  padding: 0 12px;
+  font-size: 13px;
+  color: var(--text-dim);
 }
 
 .tab.active {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--bg);
+  color: var(--text);
+  border-bottom-color: var(--accent);
 }
 
 #explorer-view,

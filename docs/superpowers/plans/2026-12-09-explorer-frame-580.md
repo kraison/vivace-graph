@@ -50,7 +50,9 @@ plan does not repeat their reasons. Issue: GH #580.
   assignment to `location.hash`, `location.href` or `location.search`.
 - **Kept in the browser:** one `localStorage` item, `vivace-gui`, a
   JSON object `{side, find, node, nodeWidth}`. Only `prefs.js` names
-  `localStorage`. The page works when it throws or holds junk.
+  `localStorage`, but for the workbench's splitter, which keeps its
+  own item and is not part of the rework. The page works when it
+  throws or holds junk.
 - **Names on the page** (design 6): Find, Fit, and the present ones.
   No "Inspector".
 - **Script style** as the present files: ES modules, nothing attached
@@ -355,7 +357,7 @@ the time being; `side` is what the person chose for the column.
 - [ ] **Step 6: The suite.** `static-frame-assets-serve` also asks
   for `/js/frame.js` and `/js/prefs.js`. A new test,
   `frontend-keeps-state-in-one-place`: among `js/*.js` only `prefs.js`
-  contains `localStorage`; `index.html` contains `id="graph-button"`
+  and `wb-splitter.js` contain `localStorage`; `index.html` contains `id="graph-button"`
   and `id="sidebar"`.
 - [ ] **Step 7: Run** both verify commands. Expected: all pass.
 - [ ] **Step 8: Commit.**
