@@ -13,6 +13,22 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **The GUI explorer's read routes** (#553). Every node a route
+  returns has a `name` made of its own values: the slots a request's
+  `names` gives, else `:names` on `start-gui` or `make-gui-app`, else
+  the first of `name`, `title`, `label`, else the first slot holding
+  text. `nodes` pages through a type with a `next` to go on from,
+  finds a node by its id, and searches a slot or every slot: through
+  an ordered index or a unique constraint where one serves, otherwise
+  by reading the type a bounded step at a time, saying how many ids it
+  has looked up of how many are stored. `node` counts a vertex's edges
+  by type and direction, `neighbors` pages one such kind, `briefs`
+  names a batch of ids, and `neighborhood` says its true `total`. The
+  stats report each vertex type's index-served slots in `served` and
+  its default naming slots in `namedBy`; capabilities report the
+  read's step as `readStep`. The page is unchanged and uses none of
+  it yet.
+
 - **`regenerate-vector-segments graph`** (#567) builds every vector
   segment again from the nodes.
 - **`enable-forward-rules graph :on-step fn`** (#561): an application
@@ -25,6 +41,10 @@ between releases; cutting a release renames it to the new version and dates it.
   again replaces it, and NIL removes it.
 
 ### Changed
+
+- **Symbol values in the GUI's node route** (#553) use their stored
+  spelling. A keyword previously returned in camel case as `"netHost"`
+  now reads `":net-host"`.
 
 - **The GUI in another page's frame** (#554). The second tab reads
   "Workbench", where it read "Query": a page that embeds the GUI may
