@@ -39,6 +39,13 @@ release wiring are in `docs/perf-baselines.md` (GH #253).
 - `prolog-bench.lisp` — the Prolog Engine 5.0 before-and-after cases (GH
   #45), one per performance unit of the 5.0 scope; and `bench-if-else-tail`
   (GH #507), run alone with `tests/perf/run-bench.sh bench-if-else-tail`.
+- `replication-bench.lisp` — a master streaming to a slave, a device's
+  syncs with its hub, and view walks and rebuilds (GH #574). The second
+  end of a replication bench is a child image started from this checkout,
+  as in the two-process tests; `run-replication-bench` sets the system
+  directory rather than binding it, for the replication threads. One
+  bench alone: `tests/perf/run-bench.sh bench-peer-sync` (or
+  `bench-slave-replication`, `bench-view-walk`, `run-replication-bench`).
 - `run-bench.sh` — one bench function alone at small scale in a fresh
   SBCL, e.g. `tests/perf/run-bench.sh run-prolog-bench` (GH #45).
 - `variance.py` — run-to-run variance analysis over report files.
