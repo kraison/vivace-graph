@@ -663,6 +663,63 @@ Find's type, close the boxes.
   and the design and no conclusion; what it finds is fixed or
   answered in "As built".
 
+## As built
+
+- **Who built what.** Task 1 went to a worker (one round; its verify
+  passed; its 63 lines were read and brought in as written). Tasks 2
+  to 6 were written in the session: the page and its browser driver
+  are where unit 2's workers failed. The branch was then read by a
+  worker that changed nothing.
+- **Not red first.** The page checks of Tasks 3 to 5 were not run
+  against the old page, where every one would have failed on a
+  missing element. Each was seen failing with its line broken
+  instead: 46 lines in eleven runs, every break failing a check that
+  names it. One break needed a run alone: with the address's request
+  sending no names, junk kept under `names` was never read.
+- **What breaking the page found,** all closed: the lines for "no
+  value" and for an id were read after the answer, which corrects
+  them, so the page's own rule for them was unchecked; nothing
+  checked that an expansion or the workbench's hand-over carries a
+  naming choice, that a kept choice names a node asked for by its
+  row, that a node asked for again leaves the picture as it was, or
+  that the canvas's list is renamed when the names come while it is
+  shown; and two checks used a row an earlier check had found, so a
+  failure there stopped the whole run.
+- **What the pictures found:** each tick box of "Named by" sat on a
+  line of its own above its slot's name, the form's style having
+  stretched every input. No check saw it; one does now.
+- **The branch's review** gave eight findings. Four were real and are
+  fixed, each with a check that failed first: another graph picked
+  left the first graph's rows in Find, "Add these" live, until the
+  new stats answered; with "On the canvas" shown a new graph's search
+  was drawn under the hidden form; two changes of "Named by" close
+  together left the canvas on whichever was answered last; a tick
+  dropped the keyboard's place. A fifth was a check that was missing
+  (a type's option says how many are stored). One was wrong: it said
+  the junk check passes with the validator off, and a run shows it
+  fails. Two are left, below.
+- **Three of the driver's canvas checks leaned on where the layout
+  put a node** and failed now and then: a right click under the
+  node's panel, Fit after a fixed number of wheel notches, and a
+  right click where two nodes were drawn at one place. Each now
+  makes its own setup; what each asserts is as it was.
+- **Different from the plan.**
+  - `explorer.focus(id)` was not built: a row of the canvas's list
+    asks to read its node as a row of the graph's does, and `merge`
+    now lays out only when something was added, so a node asked for
+    again is selected and centred and the picture is left alone.
+  - `find.leave()` is new (the review's first finding).
+  - Tasks 4 and 5 are one commit.
+  - The driver seeds a node through "Add these 1 to canvas", which
+    opens nothing, where the old list's row did.
+  - With a graph that has no vertex type Find says "This graph has
+    no vertex types to find nodes of.", which "The words" did not
+    have.
+  - Unticking the only slot of a type's default changes nothing: the
+    box ticks itself again, a type being always named by something.
+- **The counts:** the driver has 161 checks and takes about two
+  minutes; the GUI suite has 1,503.
+
 ## Left out, on purpose
 
 - **The canvas's label, the open node's edges by kind, walking back,
@@ -672,3 +729,10 @@ Find's type, close the boxes.
 - **A filter inside one kind of a node's neighbours, naming slots
   declared in a type's definition:** the design's section 10, call 8.
 - **CI running the driver:** GH #586.
+- **A type or slot whose name has `:`, `,` or `;`** cannot be chosen
+  for: the `names` parameter joins with them and unit 1's wire has no
+  escape. The server then reads the choice as other slots and
+  ignores them. Found in the review; no such name is known.
+- **A server older than the page** (no `namedBy` or `allSlots` in its
+  stats) is not provided for: the page is served by the server whose
+  routes it reads.
