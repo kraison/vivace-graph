@@ -1,9 +1,12 @@
-;;;; Keys of every type in one order (GH #571).
+;;;; Keys of every type in one order (GH #571, #576).
 ;;;;
 ;;;; NIL and T are symbols and lists too, so LESS-THAN placed them both
-;;;; before and after other symbols; a number and a list the same.  A view
-;;;; or index holding such keys was in no order, and a search went past
-;;;; them.  Commits run under a time limit: one could hang for good.
+;;;; before and after other symbols; a number and a list the same.  Keys
+;;;; equal in value but not under EQUAL, such as timestamps read back from
+;;;; an index, were neither equal nor before each other, and characters had
+;;;; no place.  A view or index holding such keys was in no order, and a
+;;;; search went past them.  Everything that could hang runs under a time
+;;;; limit.
 
 (in-package #:graph-db/test)
 
@@ -20,8 +23,34 @@
 
 (defun korder-keys ()
   "A key of each kind a view may yield, none equal to another."
-  (list nil t 0 -1 2.5 1/3 :a :nil :zz 'korder-symbol :gagg "a" "NIL" ""
-        '(1) '(nil) '(:a 1) '(t 2) (local-time:now) (uuid:make-v4-uuid)))
+  (list nil t 0 -1 2.5 1/3 :a :nil :zz 'korder-symbol :korder-symbol :gagg
+        "a" "NIL" "" #\a #\b '(1) '(nil) '(:a 1) '(t 2) (local-time:now)
+        (uuid:make-v4-uuid)))
+
+(defun korder-stamp (text)
+  (local-time:parse-timestring text))
+
+(defun korder-copy (uuid)
+  "UUID as another object, as it is read back."
+  (uuid:make-uuid-from-string (princ-to-string uuid)))
+
+(test keys-equal-in-value-are-one-key
+  "Of two keys equal in value, neither is before the other, and they are
+KEY-EQUAL: the order's equality."
+  (let* ((uuid (uuid:make-v4-uuid))
+         (pairs (list (list 1 1.0)
+                      (list (korder-stamp "2026-12-09T10:00:00Z")
+                            (korder-stamp "2026-12-09T10:00:00Z"))
+                      (list uuid (korder-copy uuid))
+                      (list (list (korder-stamp "2026-12-09T10:00:00Z") 1)
+                            (list (korder-stamp "2026-12-09T10:00:00Z") 1.0)))))
+    (dolist (pair pairs)
+      (destructuring-bind (x y) pair
+        (is-true (graph-db::key-equal x y) "~S, ~S: not KEY-EQUAL" x y)
+        (is-false (or (less-than x y) (less-than y x)
+                      (graph-db::greater-than x y)
+                      (graph-db::greater-than y x))
+                  "~S, ~S: one is before the other" x y)))))
 
 (test key-order-is-one-order
   "Of two keys exactly one is less, the order is transitive, no key is
@@ -47,13 +76,14 @@ less than itself, and GREATER-THAN is the order turned round."
 
 (test key-order-is-this-order
   "The order itself, which indexes on disk are sorted by: NIL, T, numbers,
-lists, timestamps, uuids, other symbols by name, strings.  Each pair of
-kinds that had one order before GH #571 keeps it."
+lists, timestamps, uuids, other symbols by name and then package,
+characters, strings.  Each pair of kinds that had one order before GH #571
+keeps it."
   (let* ((now (local-time:now))
          (uuid (uuid:make-v4-uuid))
          (expected (list nil t -1 0 1/3 2.5 '(nil) '(t 2) '(1) '(:a 1)
-                         now uuid :a :gagg 'korder-symbol :nil :zz
-                         "" "NIL" "a"))
+                         now uuid :a :gagg 'korder-symbol :korder-symbol
+                         :nil :zz #\a #\b "" "NIL" "a"))
          (shuffled (append (reverse (subseq expected 10))
                            (subseq expected 0 10))))
     (is (equal expected (sort (copy-list shuffled) #'less-than)))
@@ -129,7 +159,7 @@ keys out of order a commit could hang, and a search go on for good."
   "An alist of each distinct age in AGES and how often it occurs."
   (let ((tally '()))
     (dolist (age ages tally)
-      (let ((cell (assoc age tally :test #'equal)))
+      (let ((cell (assoc age tally :test #'graph-db::key-equal)))
         (if cell
             (incf (cdr cell))
             (push (cons age 1) tally))))))
@@ -180,7 +210,11 @@ age, with its count."
                                       'g-person view :collect-p t)))
         (unless (and (= (length tally) (length groups))
                      (every (lambda (cell)
-                              (member cell groups :test #'equal))
+                              (find-if (lambda (group)
+                                         (and (graph-db::key-equal
+                                               (car group) (car cell))
+                                              (= (cdr group) (cdr cell))))
+                                       groups))
                             tally))
           (push (list view :groups groups :not tally) faults))
         (unless (korder-sorted-p (mapcar #'car groups) view)
@@ -230,14 +264,35 @@ in the index as often as it was given."
         when (and name (/= count found))
           collect (list name :found found :of count)))
 
+(defun korder-value-ages ()
+  "Keys equal in value as separate objects, among others."
+  (let ((uuid (uuid:make-v4-uuid)))
+    (list (korder-stamp "2026-12-09T10:00:00Z")
+          (korder-stamp "2026-12-09T10:00:00Z")
+          (korder-stamp "2026-12-09T10:00:00Z")
+          (korder-stamp "2026-12-10T10:00:00Z")
+          uuid (korder-copy uuid) 1 1.0 #\a #\a #\b nil)))
+
+(test value-equal-keys-found
+  "A B+ tree walk over such keys never ended (GH #576)."
+  (dolist (backend '(:skip-list :bplus-tree))
+    (korder-check #'korder-lookup-faults (korder-value-ages) backend)))
+
+(test value-equal-keys-counted
+  (dolist (backend '(:skip-list :bplus-tree))
+    (korder-check #'korder-count-faults (korder-value-ages) backend)))
+
 (test t-and-symbol-values-found-in-an-index
-  "An :INDEX slot keeps NIL apart, but T and the other symbols it
-compared both ways."
+  "An :INDEX slot keeps NIL apart, but T and the other symbols it compared
+both ways, and two timestamps of one moment neither way."
   (dolist (backend '(:skip-list :bplus-tree))
     (dotimes (round *korder-rounds*)
       (let ((faults (korder-faults (g *ix-graph-name* backend)
                       (korder-in-time
                        g (lambda ()
                            (korder-index-faults
-                            '(t :a :zz t :a nil korder-symbol t)))))))
+                            (list t :a :zz t :a nil 'korder-symbol t
+                                  (korder-stamp "2026-12-09T10:00:00Z")
+                                  (korder-stamp "2026-12-09T10:00:00Z")
+                                  #\a #\a)))))))
         (is (null faults) "~A round ~D: ~S" backend round faults)))))

@@ -920,7 +920,8 @@ depth ~D" (length pre) depth)))
                                 (d (progn
                                      (emit-own-before k)
                                      (and pending
-                                          (equal (car (first pending)) k)
+                                          (key-equal (car (first pending))
+                                                     k)
                                           (cdr (pop pending))))))
                            (emit k (+ (car v) (if d (car d) 0))
                                  (+ (or (cdr v) 0) (if d (cdr d) 0)))))

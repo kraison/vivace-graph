@@ -326,7 +326,7 @@ from it (GH #107)."
           do (if (and (= i (1- n1)) (= i (1- n2)))
                  (return (key-vector< a b))
                  (cond ((less-than a b) (return t))
-                       ((equal a b))
+                       ((key-equal a b))
                        (t (return nil))))
           finally (return (< n1 n2)))))
 
@@ -339,7 +339,7 @@ EQUALP.  At n=2 this is exactly REDUCE-EQUAL."
          (loop for a in key1
                for b in key2
                for i from 0
-               always (if (= i (1- n1)) (equalp a b) (equal a b))))))
+               always (if (= i (1- n1)) (equalp a b) (key-equal a b))))))
 
 (defun %index-value-lessp (a b)
   "Lexicographic order for two VALUE-only component lists (no trailing id), by
@@ -350,7 +350,7 @@ bound's order: there a prefix stands for its extensions (IX-MAP, GH #413)."
   (loop for x in a
         for y in b
         do (cond ((less-than x y) (return t))
-                 ((equal x y))
+                 ((key-equal x y))
                  (t (return nil)))
         finally (return (< (length a) (length b)))))
 
@@ -571,8 +571,9 @@ too, with one bound or both (GH #413)."
                        (if key
                            (if prefix
                                (and (<= (length key) (length k))
-                                    (equal key (subseq k 0 (length key))))
-                               (equal key k))
+                                    (key-equal key
+                                               (subseq k 0 (length key))))
+                               (key-equal key k))
                            (in-range-p c)))
               (push (cons c n) out))))))
     (sort out #'%index-comp-lessp :key #'car)))
@@ -1085,8 +1086,8 @@ whose version at the snapshot held another value (GH #345)."
     (and k
          (if prefix
              (and (>= (length k) (length key))
-                  (equal (subseq k 0 (length key)) key))
-             (equal k key)))))
+                  (key-equal (subseq k 0 (length key)) key))
+             (key-equal k key)))))
 
 (defun index-lookup (graph class-name slot-name value
                      &key (collect-p t) prefix)

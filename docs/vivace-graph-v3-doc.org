@@ -1749,7 +1749,7 @@ The most common use for a view is to create a simple secondary index on a node p
 - *`(<class-name> <graph-name>)`*: Specifies which node type this view applies to.
 - *`lambda (node-instance)`*: A function that receives an instance of your node class.
 - *`yield (key) (value)`*: The core of the map function. You call `yield` to create an entry in the index.
-  - The `key` is the value you want to be able to search for (e.g., a username, an email address, a timestamp).  Keys of different types may share a view, in one order: ~NIL~, then ~T~, numbers, lists (element by element), timestamps, UUIDs, other symbols by name, and strings (GH #571).  A key of ~NIL~ cannot be looked up with ~:key~, which takes ~NIL~ for no key at all; walk the view for it, or yield something else.
+  - The `key` is the value you want to be able to search for (e.g., a username, an email address, a timestamp).  Keys of different types may share a view, in one order: ~NIL~, then ~T~, numbers, lists (element by element), timestamps, UUIDs, other symbols by name and then package, characters, and strings (GH #571, #576).  Keys equal in value are one key, though they are different objects: two timestamps of one moment, two UUIDs of one value, ~1~ and ~1.0~.  A key of ~NIL~ cannot be looked up with ~:key~, which takes ~NIL~ for no key at all; walk the view for it, or yield something else.
   - The `value` is typically `nil` for simple indexes, as the index automatically stores the node's ID.
 
 **** Example: Indexing Usernames and Post Timestamps

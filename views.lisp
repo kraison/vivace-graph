@@ -367,14 +367,14 @@ otherwise another thread could skip the compile while the functions are stale."
 
 (defun reduce-equal (key1 key2)
   ;;(log:debug "REDUCE-EQUAL ~S < ~S" key1 key2)
-  (and (equal (first key1) (first key2))
+  (and (key-equal (first key1) (first key2))
        (equalp (second key1) (second key2))))
 
 (defun reduce-comp-lessp (key1 key2)
   ;;(log:debug "REDUCE-COMP-LESSP ~S < ~S" key1 key2)
   (cond ((less-than (first key1) (first key2))
          t)
-        ((and (equal (first key1) (first key2))
+        ((and (key-equal (first key1) (first key2))
               (key-vector< (second key1) (second key2)))
          t)
         (t nil)))
@@ -383,7 +383,7 @@ otherwise another thread could skip the compile while the functions are stale."
   ;;(log:debug "REDUCE-COMP-GREATERP ~S < ~S" key1 key2)
   (cond ((greater-than (first key1) (first key2))
          t)
-        ((and (equal (first key1) (first key2))
+        ((and (key-equal (first key1) (first key2))
               (key-vector> (second key1) (second key2)))
          t)
         (t nil)))
@@ -599,7 +599,7 @@ otherwise another thread could skip the compile while the functions are stale."
 |#
 
 (defun view-key-equal (key1 key2)
-  (equal (first key1) (first key2)))
+  (key-equal (first key1) (first key2)))
 
 (defun view-less-than (key1 key2)
   (less-than (first key1) (first key2)))

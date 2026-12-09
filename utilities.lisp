@@ -278,6 +278,36 @@ characters.~@:>" string (length string)))
   (loop for k being the hash-keys in hash using (hash-value v)
        do (dbg "~S:~% ~S" k v)))
 
+(defun %symbol-package-name (symbol)
+  (let ((package (symbol-package symbol)))
+    (if package (package-name package) "")))
+
+(defun %symbol< (x y)
+  "By name, and then by package: symbols of one name in two packages
+were neither before nor after each other (GH #576)."
+  (let ((nx (symbol-name x)) (ny (symbol-name y)))
+    (or (string< nx ny)
+        (and (string= nx ny)
+             (string< (%symbol-package-name x) (%symbol-package-name y))))))
+
+(defun %symbol> (x y)
+  (%symbol< y x))
+
+(defun key-equal (x y)
+  "True when X and Y are one key of a view or index: EQUAL, or equal in
+value where EQUAL looks at identity -- numbers by =, timestamps, uuids,
+and lists of such.  A key read back from an index is a new object, so
+EQUAL alone found no entry for one (GH #576).  Neither is then LESS-THAN
+the other."
+  (or (equal x y)
+      (typecase x
+        (number (and (numberp y) (= x y)))
+        (timestamp (and (typep y 'timestamp) (timestamp= x y)))
+        (uuid:uuid (and (typep y 'uuid:uuid) (uuid:uuid= x y)))
+        (cons (and (consp y)
+                   (key-equal (car x) (car y))
+                   (key-equal (cdr x) (cdr y)))))))
+
 (defgeneric less-than (x y)
   (:documentation
    "Generic less-than operator.  Allows comparison of apples and oranges.")
@@ -351,7 +381,7 @@ characters.~@:>" string (length string)))
   (:method ((x timestamp) (y (eql +min-sentinel+))) nil)
   (:method ((x uuid:uuid) (y (eql +min-sentinel+))) nil)
 
-  (:method ((x symbol)    (y symbol))    (string< (symbol-name x) (symbol-name y)))
+  (:method ((x symbol)    (y symbol))    (%symbol< x y))
   (:method ((x string)    (y string))    (string< x y))
   (:method ((x number)    (y number))    (< x y))
   (:method ((x timestamp) (y timestamp)) (timestamp< x y))
@@ -368,7 +398,7 @@ characters.~@:>" string (length string)))
   (:method ((x cons) (y null))           nil)   ; a non-empty list is NOT < the empty list
   (:method ((x null) (y cons))           t)     ; the empty list precedes any non-empty one
   (:method ((x list) (y list))           (or (less-than (car x) (car y))
-                                             (and (equal (car x) (car y))
+                                             (and (key-equal (car x) (car y))
                                                   (less-than (cdr x) (cdr y)))))
   (:method ((x list) y)                  t)
   (:method (x        (y list))           nil)
@@ -394,7 +424,18 @@ characters.~@:>" string (length string)))
   (:method ((x uuid:uuid) (y string))    t)
 
   (:method ((x uuid:uuid) (y timestamp)) nil)
-  (:method ((x timestamp) (y uuid:uuid)) t))
+  (:method ((x timestamp) (y uuid:uuid)) t)
+
+  ;; Characters had no place, and signalled; they come after the other
+  ;; symbols and before strings (GH #576).
+  (:method ((x character) (y character)) (char< x y))
+  (:method ((x character) y)             nil)
+  (:method ((x character) (y string))    t)
+  (:method ((x character) (y (eql +max-sentinel+))) t)
+  (:method ((x string)    (y character)) nil)
+  (:method ((x symbol)    (y character)) t)
+  (:method ((x timestamp) (y character)) t)
+  (:method ((x uuid:uuid) (y character)) t))
 
 (defun key-vector< (v1 v2)
   (cond ((= (array-dimension v1 0) 0)
@@ -463,7 +504,7 @@ characters.~@:>" string (length string)))
   (:method ((x timestamp) (y (eql +min-sentinel+))) t)
   (:method ((x uuid:uuid) (y (eql +min-sentinel+))) t)
 
-  (:method ((x symbol)    (y symbol))    (string> (symbol-name x) (symbol-name y)))
+  (:method ((x symbol)    (y symbol))    (%symbol> x y))
   (:method ((x string)    (y string))    (string> x y))
   (:method ((x number)    (y number))    (> x y))
   (:method ((x timestamp) (y timestamp)) (timestamp> x y))
@@ -476,7 +517,7 @@ characters.~@:>" string (length string)))
   (:method ((x cons) (y null))           t)     ; a non-empty list follows the empty one
   (:method ((x null) (y cons))           nil)   ; the empty list is NOT > a non-empty one
   (:method ((x list) (y list))           (or (greater-than (car x) (car y))
-                                             (and (equal (car x) (car y))
+                                             (and (key-equal (car x) (car y))
                                                   (greater-than (cdr x) (cdr y)))))
   (:method ((x list) y)                  nil)
   (:method (x        (y list))           t)
@@ -502,7 +543,16 @@ characters.~@:>" string (length string)))
   (:method ((x uuid:uuid) (y string))    nil)
 
   (:method ((x uuid:uuid) (y timestamp)) t)
-  (:method ((x timestamp) (y uuid:uuid)) nil))
+  (:method ((x timestamp) (y uuid:uuid)) nil)
+
+  (:method ((x character) (y character)) (char> x y))
+  (:method ((x character) y)             t)
+  (:method ((x character) (y string))    nil)
+  (:method ((x character) (y (eql +max-sentinel+))) nil)
+  (:method ((x string)    (y character)) t)
+  (:method ((x symbol)    (y character)) nil)
+  (:method ((x timestamp) (y character)) nil)
+  (:method ((x uuid:uuid) (y character)) nil))
 
 (defun key-vector> (v1 v2)
   (cond ((= (array-dimension v1 0) 0)

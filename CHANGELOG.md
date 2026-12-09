@@ -68,6 +68,16 @@ between releases; cutting a release renames it to the new version and dates it.
   `regenerate-all-views`, `regenerate-secondary-indexes`,
   `regenerate-unique-indexes` and `rebuild-count-indexes`, each with
   the graph.
+- **Keys equal in value** (#576). Two timestamps of one moment, two
+  UUID objects of one value, and `1` and `1.0` are now one key, where
+  they were neither equal nor before each other: a key read back from an
+  index is a new object, and `equal` compared these by identity. A view
+  keyed by such keys missed its nodes by key and counted each node as a
+  group of its own, and on the B+ tree a walk over them never ended,
+  until the heap ran out. Symbols of one name in two packages are
+  ordered by package, and characters, which signalled, sort after the
+  other symbols and before strings. The same one-time rebuild as for
+  #571 puts a store right.
 - **Vector search on a device finds what the device holds** (#567).
   Nodes that a hub sent were not in the device's vector segments, and
   nodes that it purged stayed in them, with their vectors, also after a
