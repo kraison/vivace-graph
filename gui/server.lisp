@@ -247,6 +247,14 @@ outcome that is already safe."
                         :method :get)
           'api-graph-neighborhood
 
+          (ningle:route app "/api/graphs/:name/neighbors/:id"
+                        :method :get)
+          'api-graph-neighbors
+
+          (ningle:route app "/api/graphs/:name/briefs"
+                        :method :get)
+          'api-graph-briefs
+
           ;; Query workbench (GH #278): a POST because the structured
           ;; DSL is a JSON document, not query parameters.  Read-only
           ;; all the same -- run-pattern-query never writes.
