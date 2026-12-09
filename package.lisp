@@ -459,6 +459,7 @@
            #:peer-rejection-condition #:peer-rejection-message
            #:peer-rejection-at #:get-peer-rejections
            #:record-peer-rejection #:clear-peer-rejections
+           #:make-merge-policy                  ; GH #566
            #:drv-edge-type #:drv-end #:drv-reason #:drv-actual
            #:drv-expected #:drv-node-id #:drv-endpoint-id
            #:check-domain-range-constraints

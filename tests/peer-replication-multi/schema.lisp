@@ -46,11 +46,14 @@
 (def-vertex m-item ()
   ((name   :type string)
    (team   :type string)
-   (status :type string))
+   (status :type string)
+   (note   :type string))                ; what a device edits (GH #566)
   :peer-multi-app)
 
 (def-edge m-has-inspection () () :peer-multi-app)   ; depot   -> inspection
-(def-edge m-has-item   () () :peer-multi-app)    ; inspection -> item
+(def-edge m-has-item   ()               ; inspection -> item
+  ((shelf) (checked))
+  :peer-multi-app)
 
 ;;; Fixed device origin ids known to all three processes (the hub mints them for
 ;;; real; here constants avoid a side channel).
@@ -69,3 +72,35 @@
   (let ((team (slot-value vertex 'team)))
     (or (string= team "both")
         (string= team scope))))
+
+;;; The node that phase 6 edits on two peers at once, as the peer has it:
+;;; the item's status and note, and the shelf, the mark and the weight of the
+;;; edge to it.
+(defun shared-item (graph)
+  (first (remove-if-not (lambda (v) (string= "Item-S1" (slot-value v 'name)))
+                        (map-vertices #'identity graph
+                                      :collect-p t :vertex-type 'm-item))))
+
+(defun shared-item-state (graph)
+  (let* ((item (shared-item graph))
+         (edge (first (incoming-edges item :graph graph
+                                           :edge-type 'm-has-item))))
+    (flet ((value (node slot)
+             (and (slot-boundp node slot) (slot-value node slot))))
+      (list (value item 'status) (value item 'note)
+            (value edge 'shelf) (value edge 'checked) (weight edge)))))
+
+(defun edit-shared-item (graph item-slot item-value edge-fn)
+  "One transaction: ITEM-SLOT of the item, or its clearing with :UNBOUND, and
+what EDGE-FN does to a copy of the edge."
+  (with-transaction ()
+    (let* ((item (shared-item graph))
+           (edge (copy (first (incoming-edges item :graph graph
+                                                   :edge-type 'm-has-item))))
+           (item (copy item)))
+      (if (eq item-value :unbound)
+          (slot-makunbound item item-slot)
+          (setf (slot-value item item-slot) item-value))
+      (funcall edge-fn edge)
+      (save item)
+      (save edge))))

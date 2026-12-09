@@ -97,7 +97,7 @@ application's own listener, and the shared libraries loaded in-process
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
 `gui/server.lisp:10, 272-337`; `gui/static/js/api.js:22`;
 `transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-565`;
-`peer-streaming.lisp:18-44, 1076-1093, 1867-1959, 1968-2006`;
+`peer-streaming.lisp:18-44, 1076-1093, 1862-1954, 1963-2001`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
 311-325`; the manual, Chapters 8 (REST) and 9 (replication).
@@ -159,8 +159,8 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 3301-3343, 3809-3815, 4009-4055`; `txn-log.lisp:7-86, 170-189`;
 `backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 353-393,
 1048-1069, 1191-1205, 1330`; `shadow-store.lisp:85-120, 305-307,
-514`; `system-restore.lisp:606-609`; `peer-merge.lisp:146-149,
-215-218, 439-442`; `peer-streaming.lisp:2060-2062`;
+514`; `system-restore.lisp:606-609`; `peer-merge.lisp:155-158,
+224-227, 493-496`; `peer-streaming.lisp:2055-2057`;
 `peer-disclosure.lisp:3-63`;
 `globals.lisp:95-113, 143-150, 308-330, 340-371, 385-418`;
 `type-occupancy.lisp:30-36`; `runtime-schema.lisp:21-27`.
@@ -235,8 +235,8 @@ is recursive (`utilities.lisp:513-523`,
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:220-236, 265-323, 358-382, 424-565`;
-`peer-streaming.lisp:980, 1021, 1076-1093, 1423, 1517, 1645-1756,
-1867-1958, 1968-2006`; `rules/thresholds.lisp:217-312`;
+`peer-streaming.lisp:980, 1021, 1076-1093, 1418, 1512, 1640-1751,
+1862-1953, 1963-2001`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
 `transactions.lisp:911-952, 1032-1050, 1249, 2064-2100, 2769-2774,

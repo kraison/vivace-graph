@@ -40,9 +40,28 @@ between releases; cutting a release renames it to the new version and dates it.
   commit that is under way,** and commits and new snapshots wait for
   them (#568). Before, only commits of the view's type did, and then
   everything behind them.
+- **Peers merge field by field without a merge policy** (#566). A hub or
+  a device opened without `:merge-policy` took an incoming edit as the
+  whole node. When a hub and a device had edited different fields of a
+  node, each ended with the other's edit and without its own, and
+  nothing was recorded. Now only the fields the author changed are taken
+  over, and for a field that both changed the later edit wins on both
+  sides. There is no setting for the old way. `make-merge-policy` is
+  exported, and the manual says what a policy is for (Chapter 16,
+  "Conflict resolution"). **Edits already lost do not come back.** **A
+  device in another language has to merge in the same way.**
 
 ### Fixed
 
+- **A field that is cleared on one peer is cleared on the others**
+  (#566). With a merge policy set, `slot-makunbound` on a hub or a
+  device did not reach the other side.
+- **Edits of different fields of an edge both stay** (#566), and a hub
+  takes an edge's weight from a device. The edge was overwritten as a
+  whole, with a merge policy or without, except for the weight, which
+  the hub left as it was or at 1.0.
+- **A device with a merge policy no longer prints a warning for each
+  edit it pulls** (#566), that no transaction is in progress.
 - **A view walk whose function opens a snapshot or a transaction no
   longer hangs** (#568). `map-view` and `map-reduced-view` called it
   with the view locked. When another thread committed a node of that

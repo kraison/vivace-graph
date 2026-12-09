@@ -741,6 +741,7 @@ cl-temporal-extent."
                (:file "peer-merge-apply-tests")
                (:file "peer-rehome-tests")
                (:file "peer-conflict-tests")
+               (:file "peer-default-merge-tests") ; GH #566
                (:file "peer-type-table-tests")
                (:file "peer-wire-v2-tests")
                (:file "peer-scope-tests")

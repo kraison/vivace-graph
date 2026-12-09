@@ -397,8 +397,8 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                  :documentation "Branch B: the app-supplied MERGE-POLICY (field-bucket
                  + safety-merge), consulted when an applied authored op diverges from
                  a locally-held node.  Mirrors EXPORT-PREDICATE -- domain (bucketing +
-                 safety semantics) in the app, mechanism in the engine.  NIL = no
-                 merge (an incoming edit just overwrites, i.e. Branch A behaviour).")
+                 safety semantics) in the app, mechanism in the engine.
+                 NIL = each field goes by its later edit (GH #566).")
    (reference-classes :accessor reference-classes :initarg :reference-classes :initform nil
                       :documentation "Hub role: a list of vertex-type names shipped to EVERY
                       device by CLASS -- global reference data (a shared parts

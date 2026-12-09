@@ -2,7 +2,7 @@
 ;;;;
 ;;;; Driven by run-multi-peer-test.sh.  Builds the hub graph, registers TWO
 ;;;; devices (scopes "alpha" and "bravo", both rooted at the shared depot), and
-;;;; drives four phases, coordinating with both devices via flag files:
+;;;; drives seven phases, coordinating with both devices via flag files:
 ;;;;
 ;;;;   PHASE 1 (seed):   the closed authority-scoped graph (see schema.lisp).
 ;;;;   PHASE 2 (update): change the OVERLAP item fs1's status -> both devices
@@ -12,6 +12,10 @@
 ;;;;                     which B never traverses) -- per-device purge.
 ;;;;   PHASE 4 (re-enter):fa1 team bravo->alpha: A re-gains it (purge -> re-entry,
 ;;;;                     PT-2); B unchanged.
+;;;;   PHASE 5 (enter):  a new item, and a second edit of fs1.
+;;;;   PHASE 6 (merge):  the hub and A edit fs1 and its edge at once, in fields
+;;;;                     of their own, with no merge policy (GH #566).
+;;;;   PHASE 7 (clear):  A clears a field of fs1.
 ;;;;
 ;;;; Coordination flags under REPL_WORK: the hub writes "ready"/"pN-ready" and
 ;;;; waits for "a-pN"/"b-pN" from both devices before advancing.
@@ -170,7 +174,37 @@
           (finish-output)
           (write-flag "p5-ready")
 
-          (unless (wait-both "p5") (format t "~&HUB: timed out on p5~%") (hexit 1)))
+          (unless (wait-both "p5")
+            (format t "~&HUB: timed out on p5~%") (hexit 1))
+
+          ;; PHASE 6 (GH #566): no peer here sets a merge policy.  The hub and
+          ;; device A edit one item and one edge at the same time, in fields of
+          ;; their own.  Each keeps its edit and gets the other's, and B, which
+          ;; only pulls, gets both.
+          (edit-shared-item g 'status "hub"
+                            (lambda (e) (setf (slot-value e 'shelf) "hub")))
+          (write-flag "p6-ready")
+          (unless (wait-flag "a-p6")
+            (format t "~&HUB: timed out on p6 (a)~%") (hexit 1))
+          (let ((state (shared-item-state g)))
+            (format t "~&HUB: phase-6 ~S~%" state)
+            (unless (equalp state '("hub" "dev-a" "hub" "dev-a" 2.5))
+              (hexit 1)))
+          (write-flag "p6-merged")
+          (unless (wait-flag "b-p6")
+            (format t "~&HUB: timed out on p6 (b)~%") (hexit 1))
+
+          ;; PHASE 7: A clears the note, which is an edit as well.
+          (write-flag "p7-ready")
+          (unless (wait-flag "a-p7")
+            (format t "~&HUB: timed out on p7 (a)~%") (hexit 1))
+          (let ((state (shared-item-state g)))
+            (format t "~&HUB: phase-7 ~S~%" state)
+            (unless (equalp state '("hub" nil "hub" "dev-a" 2.5))
+              (hexit 1)))
+          (write-flag "p7-merged")
+          (unless (wait-flag "b-p7")
+            (format t "~&HUB: timed out on p7 (b)~%") (hexit 1)))
 
         (write-flag "hub-done")
         (close-graph g :snapshot-p nil)
@@ -179,5 +213,8 @@
   (error (c)
     (format t "~&HUB ERROR: ~A~%" c) (finish-output)
     (ignore-errors (write-flag "ready") (write-flag "p2-ready")
-                   (write-flag "p3-ready") (write-flag "p4-ready") (write-flag "p5-ready"))
+                   (write-flag "p3-ready") (write-flag "p4-ready")
+                   (write-flag "p5-ready") (write-flag "p6-ready")
+                   (write-flag "p6-merged") (write-flag "p7-ready")
+                   (write-flag "p7-merged"))
     (hexit 1)))

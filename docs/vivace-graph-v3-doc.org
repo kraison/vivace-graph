@@ -4417,7 +4417,54 @@ The feed carries two kinds of traffic, with different rules:
 
 *** Conflict resolution
 
-When two replicas edit the same node, the hub re-homes the device's authored op and resolves it per field by Lamport-ordered last-writer-wins, with an app-supplied *merge policy* for safety-bearing fields. A rejected change is not silently dropped — it surfaces as a *conflict record* the application can inspect. Safety-critical fields resolve by *semantics, not clock*: for example, a hazard *release* loses to a hazard *assertion* regardless of which carries the later timestamp.
+When two replicas edit the same node, each merges the other's edit into what it has, field by field: the hub when it re-homes a device's op, and the device when it pulls the hub's. Only the fields the author changed are looked at, so edits of different fields both stay. Where both changed one field, the edit with the later Lamport stamp wins on both sides, and the other is gone without a record. No setup is needed for this (#566).
+
+- A field the author *cleared*, with ~slot-makunbound~, is a change like any other.
+- An *edge* is merged in the same way, and its ~weight~ counts as a field.
+
+**** A merge policy
+
+Last-writer-wins is not right for every field. A *merge policy* gives a field of a vertex another rule:
+
+#+BEGIN_SRC lisp
+  (defun my-field-bucket (type slot)        ; SLOT is a keyword
+    (declare (ignore type))
+    (case slot
+      (:hazard-status :safety)
+      (:boundary :geometry)
+      (t :lww)))
+
+  (defun my-safety-merge (slot local incoming local-newer-p)
+    "=> the value to keep, and whether to record the other as a conflict."
+    (declare (ignore slot))
+    (flet ((released-p (value) (equal value "released")))
+      (cond ((and (released-p incoming) (not (released-p local)))
+             (values local t))              ; a release needs a person
+            ((and (released-p local) (not (released-p incoming)))
+             (values incoming nil))         ; a hazard is taken at once
+            (t (values (if local-newer-p local incoming) nil)))))
+
+  (make-merge-policy :field-bucket #'my-field-bucket
+                     :safety-merge #'my-safety-merge)
+#+END_SRC
+
+Give it to ~make-graph~ and ~open-graph~ as ~:merge-policy~, the same on the hub and on every device. The buckets are:
+
+- ~:lww~ :: last-writer-wins, the default.
+- ~:safety~ :: ~:safety-merge~ decides, by *semantics, not clock*: above, a hazard *release* loses to a hazard *assertion* whichever is later.
+- ~:geometry~ :: the local value stays, and the incoming one is recorded as a conflict.
+
+~:edge-bucket~ is a function of an edge type, for the *removal* of edges. With ~:safety-edge~, an edge that a device removes and that is still live on the hub stays, with a conflict record. With ~:safety-surface-edge~, a second edge of the type from one vertex is recorded; both stay. Everything else, ~:structural~, is removed. The fields of an edge always go by last-writer-wins.
+
+A value that is set aside by ~:safety~ or ~:geometry~ is not dropped: ~graph-db::get-peer-conflicts~ lists these *conflict records*, with both values, for the application to show.
+
+**** Before this was the default
+
+Up to release 5.2.1 a peer without a ~:merge-policy~ did not merge. An incoming edit overwrote the whole node, so a hub and a device that had edited different fields each lost its own edit, with no record (#566). A cleared field did not reach a peer with a policy, the fields of an edge were overwritten with or without one, and a hub did not take an edge's weight from a device. Edits lost in this way do not come back with an upgrade.
+
+A hub that is upgraded merges what its devices push, also from older ones. An older device still overwrites its own edit when it pulls; it has the merged node after a full resync, or once the hub has been restarted. A device in another language has to merge the same way: take the fields whose value differs between the op's new version and its old one, and for each compare the op's (Lamport, origin) with those of the last edit it has of the field.
+
+**** Clocks and unique values
 
 Up to release 5.2.1 a device did not take up the hub's clock with a node it was shipped, so its edit of such a node could be stamped below the value it replaced (#565). The hub then kept its own value and recorded nothing, while the device showed the edit. Such an edit is only on the device that made it, and only until the hub ships the node again, which it does after a restart. A device in another language has to take up the Lamport field of a shipped node's peer-meta packet, as it does that of an authored op.
 

@@ -1114,11 +1114,11 @@ on the listener so accepted sockets are binary on CCL)."
 ;;; ---------------------------------------------------------------------------
 ;;; Branch B: apply an authored op THROUGH the merge resolver (B2d).
 ;;;
-;;; When an incoming authored update touches a node this replica already holds and
-;;; a MERGE-POLICY is set, resolve the divergence field-by-field (peer-merge.lisp)
-;;; instead of overwriting.  This runs on the DEVICE pull-apply here and, later, on
-;;; the hub push re-home -- conflicts are symmetric.  With no policy it is a plain
-;;; overwrite (Branch A behaviour).
+;;; When an incoming authored update touches a node this replica already holds,
+;;; resolve the divergence field-by-field (peer-merge.lisp) instead of
+;;; overwriting.  This runs on the DEVICE pull-apply here and on the hub push
+;;; re-home -- conflicts are symmetric.  With no MERGE-POLICY each field goes by
+;;; its later edit (GH #566).
 ;;; ---------------------------------------------------------------------------
 
 (defun peer-local-node (id graph)
@@ -1137,31 +1137,31 @@ none of its fields (GH #560)."
 (defun peer-merge-write (graph write lamport origin)
   "Resolve one incoming authored WRITE against the locally-held node.  Returns
 (values FINAL-WRITE STAMP-UPDATES CONFLICTS): FINAL-WRITE is the tx-write to apply
-(the incoming write, or -- for a divergent vertex update -- a merged tx-update off
-the local current version); STAMP-UPDATES a list of (node-id slot lamport origin);
-CONFLICTS a list of PEER-CONFLICT.  A create/delete/edge, or an update with no
-policy or no local copy, applies verbatim and stamps every field with the incoming
-(lamport, origin); a vertex update to a held node is merged field-by-field."
-  (let* ((policy (merge-policy graph))
-         (new (node write))
+(the incoming write, or -- for an update of a held node -- one to the merged
+state, which takes the place of the incoming one in the write's own node);
+STAMP-UPDATES a list of (node-id slot lamport origin); CONFLICTS a list of
+PEER-CONFLICT.  A create, a delete, or an update of a node that is not here
+applies verbatim and stamps every field with the incoming (lamport, origin)."
+  (let* ((new (node write))
          (nid (id new))
-         (local (and policy (typep write 'tx-update) (not (typep write 'tx-delete))
-                     (vertex-p new) (peer-local-node nid graph))))
+         (local (and (typep write 'tx-update) (not (typep write 'tx-delete))
+                     (peer-local-node nid graph))))
     (if (null local)
         (values write
                 (loop for (slot . nil) in (data new) collect (list nid slot lamport origin))
                 nil)
-        (multiple-value-bind (merged-data stamps conflicts)
-            (merge-authored-fields policy (type-of new) nid
-                                   (data local) (data new) (data (old-node write))
+        (multiple-value-bind (merged stamps conflicts)
+            (merge-authored-fields (merge-policy-for new graph)
+                                   (type-of new) nid
+                                   (node-fields local) (node-fields new)
+                                   (node-fields (old-node write))
                                    lamport origin (node-field-stamps graph nid))
-          (let ((merged (copy new)))
-            (setf (data merged) merged-data
-                  (bytes merged) (serialize merged-data))
-            (values (make-instance 'tx-update :node merged :old-node local)
-                    (loop for (slot . stamp) in stamps
-                          collect (list nid slot (car stamp) (cdr stamp)))
-                    conflicts))))))
+          (values (make-instance 'tx-update
+                                 :node (set-node-fields new merged)
+                                 :old-node local)
+                  (loop for (slot . stamp) in stamps
+                        collect (list nid slot (car stamp) (cdr stamp)))
+                  conflicts)))))
 
 (defun shipped-node-write (write graph)
   "WRITE, the create of a node a hub ships, or the update it is of a live copy
@@ -1325,9 +1325,10 @@ via the union, no per-device surface."
 
 (defun rehome-one-write (graph policy write lamport origin)
   "Apply one re-homed WRITE inside the CURRENT hub transaction, returning (values
-STAMP-UPDATES CONFLICTS).  A held-vertex update with a policy is merged field-by-
-field (off the live local node, read here so an OCC retry re-merges); a create,
-delete, edge, or unheld/no-policy update applies verbatim.  STAMP-UPDATES is for
+STAMP-UPDATES CONFLICTS).  An update of a held node is merged field-by-field
+ (off the live local node, read here so an OCC retry re-merges); a create, a
+delete or an update of an unheld node applies verbatim.  POLICY, the application's or NIL,
+is for the removal and the multiplicity of edges.  STAMP-UPDATES is for
 TX-STAMPS."
   (let* ((incoming (node write))
          (nid (id incoming))
@@ -1358,7 +1359,7 @@ TX-STAMPS."
             (values (list (list nid)) nil)))))
       ((null local)
        ;; New to the hub -- recreate with the incoming state, stamp every field.  For
-       ;; an edge, carry FROM/TO (separate slots, not in DATA) so it indexes correctly.
+       ;; an edge, carry FROM/TO/WEIGHT (separate slots, not in DATA).
        ;; B3-2b: a 2nd concurrent :safety-surface-edge edge on the same source
        ;; SURFACES a multiplicity conflict (both edges kept -- edges union).  Check
        ;; BEFORE the create so the incoming edge is not its own sibling.
@@ -1372,30 +1373,24 @@ TX-STAMPS."
          (setf (data n) (copy-tree (data incoming))
                (bytes n) (serialize (data incoming)))
          (when (typep incoming 'edge)
-           (setf (from n) (from incoming) (to n) (to incoming)))
+           (setf (from n) (from incoming)
+                 (to n) (to incoming)
+                 (weight n) (weight incoming)))
          (create-node n graph)
          (values (loop for (slot . nil) in (data incoming)
                        collect (list nid slot lamport origin))
                  conflicts)))
-      ((and policy (vertex-p incoming))
-       (multiple-value-bind (merged-data stamps conflicts)
-           (merge-authored-fields policy (type-of incoming) nid
-                                  (data local) (data incoming) (data (old-node write))
+      (t
+       (multiple-value-bind (merged stamps conflicts)
+           (merge-authored-fields (merge-policy-for incoming graph)
+                                  (type-of incoming) nid
+                                  (node-fields local) (node-fields incoming)
+                                  (node-fields (old-node write))
                                   lamport origin (node-field-stamps graph nid))
-         (let ((c (copy local)))
-           (setf (data c) merged-data)
-           (update-node c graph))
+         (update-node (set-node-fields (copy local) merged) graph)
          (values (loop for (slot . stamp) in stamps
                        collect (list nid slot (car stamp) (cdr stamp)))
-                 conflicts)))
-      (t
-       ;; No policy, or an edge (edge merge is B3) -- overwrite (Branch A), stamp changed.
-       (let ((c (copy local)))
-         (setf (data c) (data incoming))
-         (update-node c graph))
-       (values (loop for slot in (authored-changed-slots write)
-                     collect (list nid slot lamport origin))
-               nil)))))
+                 conflicts))))))
 
 ;; NOTINLINE so A-TRANSIENT-FAILURE-STILL-PROPAGATES can intercept this
 ;; with an FDEFINITION swap: ECL compiles %REHOME-OR-REJECT's same-file
