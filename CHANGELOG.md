@@ -90,9 +90,15 @@ between releases; cutting a release renames it to the new version and dates it.
   until the heap ran out. Symbols of one name in two packages are
   ordered by package, and characters, which signalled, sort after the
   other symbols and before strings. Count indexes compare them so too.
-  The same one-time rebuild as for #571 puts a store right. A count
-  index inside a transaction and unique constraints still tally such
-  values apart (#577).
+  The same one-time rebuild as for #571 puts a store right.
+- **Counts and unique values equal in value** (#577). Where they tallied
+  keys in hash tables, which compare a timestamp or a UUID object by
+  identity and `1` apart from `1.0`, they kept such keys apart: the
+  count index inside a transaction and in its rebuild, the check of a
+  transaction's own writes against each other for a unique value, and a
+  memory graph's unique indexes. Two nodes of one unique moment could both
+  commit. They now key by a form of the key in which keys equal in value
+  are equal, and a memory graph's image written before is read so.
 - **A commit gets past threads that read its type's views** (#575). A
   commit's view update tried each view's lock without waiting, and slept
   a millisecond longer after each miss, while it held the transaction

@@ -308,6 +308,20 @@ the other."
                    (key-equal (car x) (car y))
                    (key-equal (cdr x) (cdr y)))))))
 
+(defun key-hash-form (key)
+  "KEY as the key of an EQUAL hash table, in which keys that are KEY-EQUAL
+are EQUAL: a float as a rational, a timestamp or uuid as a list of its
+value, a list element by element (GH #577).  The form of a form is itself.
+A tally keyed by it keeps KEY beside it wherever the key goes on."
+  (typecase key
+    (float (handler-case (rational key)
+             (error () key)))
+    (timestamp (list :key-hash-timestamp
+                     (day-of key) (sec-of key) (nsec-of key)))
+    (uuid:uuid (list :key-hash-uuid (princ-to-string key)))
+    (cons (cons (key-hash-form (car key)) (key-hash-form (cdr key))))
+    (t key)))
+
 (defgeneric less-than (x y)
   (:documentation
    "Generic less-than operator.  Allows comparison of apples and oranges.")

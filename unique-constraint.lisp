@@ -138,10 +138,12 @@ codec as a view; REDUCE-COMP-LESSP order)."
                    :comparison 'reduce-comp-lessp))
 
 (defun uix-lookup (uix key)
-  "The id currently holding canonical KEY in UIX, or NIL."
+  "The id currently holding canonical KEY in UIX, or NIL.  A memory
+graph's table is keyed by KEY-HASH-FORM: two keys equal in value are one
+(GH #577)."
   (let ((tbl (unique-index-table uix)))
     (if tbl
-        (gethash key tbl)
+        (gethash (key-hash-form key) tbl)
         (let* ((cur (make-range-cursor (unique-index-skip-list uix)
                                        (list key +null-key+) (list key +max-key+)))
                (node (cursor-next cur)))
@@ -151,7 +153,7 @@ codec as a view; REDUCE-COMP-LESSP order)."
   "Claim canonical KEY for node ID."
   (let ((tbl (unique-index-table uix)))
     (if tbl
-        (setf (gethash key tbl) id)
+        (setf (gethash (key-hash-form key) tbl) id)
         ;; The id lives in the composite key's second slot (read back by UIX-LOOKUP);
         ;; the skip-list VALUE is unused -- store NIL, not the raw id byte array (which
         ;; SERIALIZE cannot round-trip).
@@ -161,7 +163,9 @@ codec as a view; REDUCE-COMP-LESSP order)."
   "Release node ID's claim on canonical KEY (only)."
   (let ((tbl (unique-index-table uix)))
     (if tbl
-        (when (equalp (gethash key tbl) id) (remhash key tbl))
+        (let ((form (key-hash-form key)))
+          (when (equalp (gethash form tbl) id)
+            (remhash form tbl)))
         ;; the composite (key id) is specific to this node -- removes only its entry
         (remove-from-skip-list (unique-index-skip-list uix) (list key id)))))
 
@@ -693,7 +697,7 @@ null-exempt case).  Shared by VALIDATE-UNIQUE-CONSTRAINTS's single-slot
         (error 'unique-constraint-violation
                :class-name owner-name :slot-name slot-designator
                :value raw-value :existing-id holder)))
-    (let* ((ik (list owner-name slot-designator key))
+    (let* ((ik (list owner-name slot-designator (key-hash-form key)))
            (claimant (gethash ik intra)))
       (when (and claimant (not (equalp claimant node-id)))
         (error 'unique-constraint-violation
@@ -972,7 +976,9 @@ slot field; rebuilding it from live nodes." owner)
         (when uix
           (dolist (p pairs)
             (destructuring-bind (key id) p
-              (setf (gethash key (unique-index-table uix)) id)))))))
+              ;; An image from before GH #577 has the keys as written.
+              (setf (gethash (key-hash-form key) (unique-index-table uix))
+                    id)))))))
   (setf *memory-image-unique-loaded* t))
 
 ;;; ---------------------------------------------------------------------------

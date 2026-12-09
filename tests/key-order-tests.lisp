@@ -309,3 +309,84 @@ IX-COUNT-REL is count-index-tests.lisp's."
       (is (eql 3 (count-index-lookup g 'ix-claim '(rel)
                                      (korder-stamp "2026-12-09T10:00:00Z")))
           "~A: the count of one moment" backend))))
+
+;;; Hash tables that tally keys (GH #577).  A hash table cannot take
+;;; KEY-EQUAL as its test; these key by KEY-HASH-FORM.
+
+(defparameter *korder-moment* "2026-12-09T10:00:00Z")
+
+(test value-equal-values-counted-inside-a-transaction
+  "Two writes of one open transaction with one moment, as two timestamp
+objects, are one entry of the count it will commit."
+  (with-ix-graph (g)
+    (with-transaction ()
+      (dotimes (i 2)
+        (make-ix-claim :ns "n" :key "k"
+                       :rel (korder-stamp *korder-moment*)))
+      (is (eql 2 (count-index-lookup g 'ix-claim '(rel)
+                                     (korder-stamp *korder-moment*))))
+      (let ((entries '()))
+        (map-count-index (lambda (components all current)
+                           (declare (ignore current))
+                           (push (cons components all) entries))
+                         g 'ix-claim '(rel))
+        (is (equal '(2) (mapcar #'cdr entries)) "entries ~S" entries)))))
+
+(test value-equal-values-counted-by-a-rebuild
+  (with-ix-graph (g)
+    (dotimes (i 3)
+      (with-transaction ()
+        (make-ix-claim :ns "n" :key "k"
+                       :rel (korder-stamp *korder-moment*))))
+    (graph-db::rebuild-count-indexes g)
+    (is (eql 3 (count-index-lookup g 'ix-claim '(rel)
+                                   (korder-stamp *korder-moment*))))))
+
+(test value-equal-unique-values-in-one-transaction-refused
+  (dolist (values (list (list (korder-stamp *korder-moment*)
+                              (korder-stamp *korder-moment*))
+                        (list 1 1.0)))
+    (with-uq-graph (g)
+      (signals unique-constraint-violation
+        (with-transaction ()
+          (make-uq-user :uname (first values) :email "a@x.com")
+          (make-uq-user :uname (second values) :email "b@x.com"))))))
+
+(defun korder-memory-uq (dir opener)
+  (funcall opener *uq-graph-name* dir))
+
+(test value-equal-unique-values-refused-in-a-memory-graph
+  "A memory graph's unique index is a hash table; on disk it was right."
+  (with-temp-directory (temp)
+    (let* ((dir (namestring temp))
+           (g (korder-memory-uq dir #'graph-db::make-memory-graph)))
+      (unwind-protect
+           (let ((*graph* g))
+             (with-transaction ()
+               (make-uq-user :uname (korder-stamp *korder-moment*)
+                             :email "a@x.com"))
+             (signals unique-constraint-violation
+               (with-transaction ()
+                 (make-uq-user :uname (korder-stamp *korder-moment*)
+                               :email "b@x.com"))))
+        (ignore-errors (close-graph g :snapshot-p nil))))))
+
+(test value-equal-unique-values-refused-after-a-checkpoint
+  "The table goes into the image and comes back from it."
+  (with-temp-directory (temp)
+    (let* ((dir (namestring temp))
+           (g (korder-memory-uq dir #'graph-db::make-memory-graph)))
+      (unwind-protect
+           (progn
+             (let ((*graph* g))
+               (with-transaction ()
+                 (make-uq-user :uname (korder-stamp *korder-moment*)
+                               :email "a@x.com")))
+             (close-graph g)
+             (setf g (korder-memory-uq dir #'graph-db::open-memory-graph))
+             (let ((*graph* g))
+               (signals unique-constraint-violation
+                 (with-transaction ()
+                   (make-uq-user :uname (korder-stamp *korder-moment*)
+                                 :email "b@x.com")))))
+        (ignore-errors (close-graph g :snapshot-p nil))))))
