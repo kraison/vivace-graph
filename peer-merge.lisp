@@ -50,6 +50,15 @@ removal SURFACES + is KEPT (B3-2)."
    :edge-bucket-fn (or edge-bucket
                        (lambda (edge-type) (declare (ignore edge-type)) :structural))))
 
+(defvar *field-merge* (make-merge-policy)
+  "Every field goes by its later edit: the policy of a peer that sets none.")
+
+(defun merge-policy-for (node graph)
+  "The policy by which GRAPH merges an edit of NODE.  The application's is for
+vertices: its FIELD-BUCKET may go by the slot's name alone (GH #566)."
+  (or (and (vertex-p node) (merge-policy graph))
+      *field-merge*))
+
 (defun merge-policy-edge-bucket (policy edge-type)
   "The bucket the app assigns EDGE-TYPE (default :structural)."
   (funcall (merge-policy-edge-bucket-fn policy) edge-type))
@@ -239,16 +248,56 @@ partition is fixed at create).  No-op when ORIGIN is NIL."
                     (and (cdr entry) (peer-hex->id (cdr entry)))))))))
     (setf (node-origins graph) tbl)))
 
+;;; The fields of a node are its data, and for an edge its weight as well,
+;;; which is no slot of the type's.  Its key is no keyword, as those of DATA
+;;; are.
+
+(defun node-fields (node)
+  "An alist of NODE's fields: field -> value."
+  (if (typep node 'edge)
+      (acons 'weight (weight node) (data node))
+      (data node)))
+
+(defun set-node-fields (node fields)
+  "Make FIELDS, as NODE-FIELDS has them, those of NODE."
+  (let ((weight (assoc 'weight fields)))
+    (when weight
+      (setf (weight node) (cdr weight)
+            fields (remove weight fields :test #'eq)))
+    (setf (data node) fields
+          (bytes node) (serialize fields)))
+  node)
+
+(defun same-value-p (a b)
+  "Are A and B one value, as a peer is sent it?  EQUALP takes \"a\" for \"A\",
+and no timestamp for another of the same time (GH #566)."
+  (cond ((eql a b) t)
+        ((or (null a) (null b)) nil)
+        ((and (stringp a) (stringp b)) (string= a b))
+        ((typep a '(or symbol number character)) nil)
+        (t (equalp (serialize a) (serialize b)))))
+
+(defun changed-fields (new old)
+  "The fields whose value differs between the alists NEW and OLD.  One that is
+not there has the value NIL: SLOT-MAKUNBOUND takes it out, and a peer with an
+older schema does not have it (GH #566)."
+  (append (loop for (field . value) in new
+                unless (same-value-p value (%alist-val field old))
+                  collect field)
+          (loop for (field . value) in old
+                when (and value (not (assoc field new)))
+                  collect field)))
+
 (defun authored-changed-slots (write)
-  "The slots an authored WRITE actually changed -- all of a create's data, or the
-diff of an update's new vs old.  Used to stamp locally-authored edits."
+  "The fields an authored WRITE changed: all of a create's data, or what an
+update's new version has different from its old.  Used to stamp locally-
+authored edits.  Not a new edge's weight: an unstamped field loses to any
+edit, and the stamps of every edge would be held in memory."
   (etypecase write
     (tx-delete '())                                     ; a delete stamps nothing
     (tx-create (mapcar #'car (data (node write))))
-    (tx-update (let ((new (data (node write))) (old (data (old-node write))))
-                 (loop for (slot . val) in new
-                       unless (equalp val (cdr (assoc slot old)))
-                       collect slot)))))
+    (tx-update (changed-fields (node-fields (node write))
+                               (node-fields (old-node write))))))
 
 (defun merge-authored-fields (policy node-type node-id
                               local-data new-data old-data
@@ -259,20 +308,29 @@ LOCAL-DATA   the receiver's current data alist (slot . value).
 NEW-DATA     the op's post-edit data; OLD-DATA its base (what the author saw).
              Only slots the author actually changed (new /= old) are resolved --
              an unchanged carried field never clobbers a concurrent local edit.
+             One the author cleared is in OLD-DATA alone.
 INCOMING-*   the op's Lamport stamp + 16-byte origin id (one per op).
 LOCAL-STAMPS an alist slot -> (lamport . origin) for the receiver's fields.
 
-Returns (values MERGED-DATA STAMP-UPDATES CONFLICTS):
+Returns (values MERGED-DATA STAMP-UPDATES CONFLICTS LOST-P):
   MERGED-DATA   LOCAL-DATA with the fields the incoming op WON applied;
   STAMP-UPDATES alist slot -> (lamport . origin) to persist for fields that took a
                 new value (so future LWW compares against the right stamp);
-  CONFLICTS     list of PEER-CONFLICT to retain/surface."
+  CONFLICTS     list of PEER-CONFLICT to retain/surface;
+  LOST-P        true when a field keeps its local value as the later edit, of
+                which nothing is recorded."
   (let ((merged (copy-alist local-data))
         (stamp-updates '())
-        (conflicts '()))
+        (conflicts '())
+        (lost-p nil))
     (labels ((setf-field (slot val)
                (let ((p (assoc slot merged)))
                  (if p (setf (cdr p) val) (push (cons slot val) merged))))
+             (adopt (slot)
+               (let ((pair (assoc slot new-data)))
+                 (if pair
+                     (setf-field slot (cdr pair))
+                     (setf merged (remove slot merged :key #'car)))))
              (stamp (slot lam org) (push (cons slot (cons lam org)) stamp-updates))
              (surface (slot bucket kept kept-org loser loser-org loser-lam)
                (push (make-peer-conflict :node-id node-id :slot slot :bucket bucket
@@ -280,48 +338,59 @@ Returns (values MERGED-DATA STAMP-UPDATES CONFLICTS):
                                          :loser-value loser :loser-origin loser-org
                                          :loser-lamport loser-lam)
                      conflicts)))
-      (dolist (pair new-data)
-        (let ((slot (car pair)))
-          (when (not (equalp (cdr pair) (%alist-val slot old-data)))  ; author changed it
-            (let* ((incoming (cdr pair))
-                   (local (%alist-val slot local-data))
-                   (ls (cdr (assoc slot local-stamps)))
-                   (local-lamport (or (car ls) 0))
-                   (local-origin (cdr ls))
-                   (bucket (funcall (merge-policy-field-bucket-fn policy) node-type slot)))
-              (cond
-                ;; Values agree -> fast-forward: adopt the value (already equal),
-                ;; advance the field clock if the incoming stamp is later.  No conflict.
-                ((equalp local incoming)
-                 (when (peer-stamp-newer-p incoming-lamport incoming-origin
+      (dolist (slot (changed-fields new-data old-data))
+        (let* ((incoming (%alist-val slot new-data))
+               (local (%alist-val slot local-data))
+               (ls (cdr (assoc slot local-stamps)))
+               (local-lamport (or (car ls) 0))
+               (local-origin (cdr ls))
+               (bucket (funcall (merge-policy-field-bucket-fn policy)
+                                node-type slot)))
+          (cond
+            ;; Values agree -> fast-forward: adopt the value (equal, but NIL
+            ;; may be there or not), advance the field clock if the incoming
+            ;; stamp is later.  No conflict.
+            ((same-value-p local incoming)
+             (when (peer-stamp-newer-p incoming-lamport incoming-origin
+                                       local-lamport local-origin)
+               (adopt slot)
+               (stamp slot incoming-lamport incoming-origin)))
+            (t
+             (ecase bucket
+               (:lww
+                (cond ((peer-stamp-newer-p incoming-lamport incoming-origin
                                            local-lamport local-origin)
-                   (stamp slot incoming-lamport incoming-origin)))
-                (t
-                 (ecase bucket
-                   (:lww
-                    (when (peer-stamp-newer-p incoming-lamport incoming-origin
-                                              local-lamport local-origin)
-                      (setf-field slot incoming)
-                      (stamp slot incoming-lamport incoming-origin)))
-                   (:safety
-                    (multiple-value-bind (winner surface-p)
-                        (funcall (merge-policy-safety-merge-fn policy) slot local incoming
-                                 (peer-stamp-newer-p local-lamport local-origin
-                                                     incoming-lamport incoming-origin))
-                      (let ((took-incoming (equalp winner incoming)))
-                        (setf-field slot winner)
-                        (when took-incoming (stamp slot incoming-lamport incoming-origin))
-                        (when surface-p
-                          (surface slot bucket
-                                   winner (if took-incoming incoming-origin local-origin)
-                                   (if took-incoming local incoming)
-                                   (if took-incoming local-origin incoming-origin)
-                                   (if took-incoming local-lamport incoming-lamport))))))
-                   ((:geometry :safety-surface)
-                    ;; Concurrent divergent edit -> keep local live, surface the loser.
-                    (surface slot bucket
-                             local local-origin incoming incoming-origin incoming-lamport)))))))))
-      (values merged stamp-updates conflicts))))
+                       (adopt slot)
+                       (stamp slot incoming-lamport incoming-origin))
+                      (t (setf lost-p t))))
+               (:safety
+                (multiple-value-bind (winner surface-p)
+                    (funcall (merge-policy-safety-merge-fn policy)
+                             slot local incoming
+                             (peer-stamp-newer-p
+                              local-lamport local-origin
+                              incoming-lamport incoming-origin))
+                  (let ((took-incoming (same-value-p winner incoming)))
+                    (cond (took-incoming
+                           (adopt slot)
+                           (stamp slot incoming-lamport incoming-origin))
+                          ((not (same-value-p winner local))
+                           (setf-field slot winner)))
+                    (when surface-p
+                      (surface slot bucket
+                               winner
+                               (if took-incoming incoming-origin local-origin)
+                               (if took-incoming local incoming)
+                               (if took-incoming local-origin incoming-origin)
+                               (if took-incoming
+                                   local-lamport
+                                   incoming-lamport))))))
+               ((:geometry :safety-surface)
+                ;; Concurrent divergent edit -> keep local live, surface the
+                ;; loser.
+                (surface slot bucket local local-origin
+                         incoming incoming-origin incoming-lamport)))))))
+      (values merged stamp-updates conflicts lost-p))))
 
 ;;; ===========================================================================
 ;;; B3: the durable conflict-record store + enumeration/resolution API.

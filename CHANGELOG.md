@@ -13,6 +13,8 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **`regenerate-vector-segments graph`** (#567) builds every vector
+  segment again from the nodes.
 - **`enable-forward-rules graph :on-step fn`** (#561): an application
   hears each forward step's reports as it happens. `fn`, a function of
   the graph and the run's `rule-report`s -- one per rule that ran,
@@ -30,8 +32,88 @@ between releases; cutting a release renames it to the new version and dates it.
   setting is light, the canvas included; it was always dark. A roster
   of one open graph opens on it, with no pick.
 
+- **A walk of a view reads its entries before it calls the function**
+  (#568), for `map-view` and `map-reduced-view`. The function runs with
+  no lock held, so what it does no longer keeps commits waiting. A walk
+  that is left early, by a `return-from` for example, has read the whole
+  range by then: give `:count` to stop early. `:write-p` is accepted and
+  ignored.
+- **`regenerate-view` and a `def-view` that builds its index wait for a
+  commit that is under way,** and commits and new snapshots wait for
+  them (#568). Before, only commits of the view's type did, and then
+  everything behind them.
+- **Peers merge field by field without a merge policy** (#566). A hub or
+  a device opened without `:merge-policy` took an incoming edit as the
+  whole node. When a hub and a device had edited different fields of a
+  node, each ended with the other's edit and without its own, and
+  nothing was recorded. Now only the fields the author changed are taken
+  over, and for a field that both changed the later edit wins on both
+  sides. There is no setting for the old way. `make-merge-policy` is
+  exported, and the manual says what a policy is for (Chapter 16,
+  "Conflict resolution"). **Edits already lost do not come back.** **A
+  device in another language has to merge in the same way.**
+
 ### Fixed
 
+- **Vector search on a device finds what the device holds** (#567).
+  Nodes that a hub sent were not in the device's vector segments, and
+  nodes that it purged stayed in them, with their vectors, also after a
+  reopen. A device now also follows a hub that changes the width of its
+  vectors. **Run `(regenerate-vector-segments graph)` once on each
+  device** that has synced and has a `:vector-index` slot.
+- **A vector that is removed is overwritten in the segment's file**
+  (#567). It stayed there until another took its place.
+- **A store whose vectors have several widths opens after a kill**
+  (#567), or without its segment file. The segment is built again at the
+  width it had, or at one that a node has, and the others are left out
+  with a warning in the log. One such vector ended the open with an
+  error.
+- **A purge on a device waits for a commit that is under way** (#567).
+  It could take a node between the commit's write of it and its entries
+  in the views and indexes, which then stayed.
+- **A field that is cleared on one peer is cleared on the others**
+  (#566). With a merge policy set, `slot-makunbound` on a hub or a
+  device did not reach the other side.
+- **A change of case reaches the other peers** (#566). With a merge
+  policy set, an edit from "bob" to "Bob" counted as none.
+- **A merge leaves the timestamps that an edit did not touch** (#566).
+  With a merge policy set, an edit of any field brought the author's
+  value of every timestamp in the node with it, over a later edit here.
+- **A device whose edit lost gets the value that won** (#566). It could
+  keep its own for good, when the winning edit had set the field to the
+  value that the hub had already. The hub now ships it the node at its
+  next sync.
+- **Edits of different fields of an edge both stay** (#566), and a hub
+  takes an edge's weight from a device. The edge was overwritten as a
+  whole, with a merge policy or without, except for the weight, which
+  the hub left as it was or at 1.0.
+- **A device with a merge policy no longer prints a warning for each
+  edit it pulls** (#566), that no transaction is in progress.
+- **A view walk whose function opens a snapshot or a transaction no
+  longer hangs** (#568). `map-view` and `map-reduced-view` called it
+  with the view locked. When another thread committed a node of that
+  type at the same time, each waited for the other, and from then on no
+  commit to the graph got through. A snapshot is opened by
+  `with-read-snapshot` and by a `select` with `:snapshot t` or `:as-of`.
+  The function can now also save the nodes it is called with, which hung
+  the thread unless `:write-p` was given (#12). `def-view` on an open
+  graph, with a `:map` function that opens a snapshot, hung in the same
+  way.
+- **A view that is rebuilt while a commit is under way counts its nodes
+  once** (#568). The rebuild could count a node that the commit then
+  counted again, and the total of a map-reduce view stayed wrong.
+  **Regenerate a map-reduce view that was defined or regenerated while
+  other threads were committing.**
+- **A rebuild inside a snapshot or a transaction is of what is committed
+  now** (#568). It read the nodes as they were when that began, and put
+  values back into the view that a commit had replaced since.
+- **`invoke-graph-view` does not hang with a rebuild of the same view**
+  (#568) that starts at the same time.
+- **`map-view` with `:include-deleted-p t` returns the entries** (#568).
+  It returned none at all, since the first version.
+- **An edit on a device while a pull writes the same node leaves no old
+  entry** (#568) in the device's views and indexes, and is stamped past
+  the value it replaces.
 - **A retried transaction whose body fails commits nothing** (#563). A
   transaction that loses a conflict with another thread's commit is run
   again. When its body then left early, by an error, a `return-from` or

@@ -295,9 +295,11 @@ deliberately not done here."
                           from the vertices, which are authoritative.  This scans ~
                           every ~A node and can take a while on a large corpus."
                          path owner-name)
-                   (rebuild-vector-segment graph owner-name slot)))))
+                   (rebuild-vector-segment-as-it-was graph owner-name
+                                                     slot seg)))))
           ((%vector-segment-owner-has-nodes-p graph owner-name)
-           (let ((seg (rebuild-vector-segment graph owner-name slot)))
+           (let ((seg (rebuild-vector-segment-as-it-was graph owner-name
+                                                        slot nil)))
              (when seg
                (warn "vector segment file ~A was missing at open; rebuilt ~D ~
                       entries from the vertices, which are authoritative."

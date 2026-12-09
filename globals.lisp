@@ -71,12 +71,16 @@ application's own config; graph-db does not read an ini file itself.")
 
 (defvar *graph* nil)
 
-;; Three specials read by files that compile before the files that own
+;; Specials read or bound by files that compile before the files that own
 ;; them (GH #439; the #92 trap: a LET of an undeclared special is lexical
 ;; and silently inert).  tests/check-build-warnings.sh fails the build on
 ;; the undefined-variable warning that announces the next one.
 (defvar *transaction* nil
   "The transaction open on this thread, or NIL (transactions.lisp).")
+
+(defvar *read-snapshots* nil
+  "Graph -> read-only snapshot transaction, or NIL.  Read-only snapshots are
+per graph and may compose; read-write transactions are not (GH #53).")
 
 (defvar *snapshot-reads-p* t
   "When true, transactional LOOKUP-OBJECT resolves the version visible at the

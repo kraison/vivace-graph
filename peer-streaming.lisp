@@ -1114,11 +1114,11 @@ on the listener so accepted sockets are binary on CCL)."
 ;;; ---------------------------------------------------------------------------
 ;;; Branch B: apply an authored op THROUGH the merge resolver (B2d).
 ;;;
-;;; When an incoming authored update touches a node this replica already holds and
-;;; a MERGE-POLICY is set, resolve the divergence field-by-field (peer-merge.lisp)
-;;; instead of overwriting.  This runs on the DEVICE pull-apply here and, later, on
-;;; the hub push re-home -- conflicts are symmetric.  With no policy it is a plain
-;;; overwrite (Branch A behaviour).
+;;; When an incoming authored update touches a node this replica already holds,
+;;; resolve the divergence field-by-field (peer-merge.lisp) instead of
+;;; overwriting.  This runs on the DEVICE pull-apply here and on the hub push
+;;; re-home -- conflicts are symmetric.  With no MERGE-POLICY each field goes by
+;;; its later edit (GH #566).
 ;;; ---------------------------------------------------------------------------
 
 (defun peer-local-node (id graph)
@@ -1137,31 +1137,31 @@ none of its fields (GH #560)."
 (defun peer-merge-write (graph write lamport origin)
   "Resolve one incoming authored WRITE against the locally-held node.  Returns
 (values FINAL-WRITE STAMP-UPDATES CONFLICTS): FINAL-WRITE is the tx-write to apply
-(the incoming write, or -- for a divergent vertex update -- a merged tx-update off
-the local current version); STAMP-UPDATES a list of (node-id slot lamport origin);
-CONFLICTS a list of PEER-CONFLICT.  A create/delete/edge, or an update with no
-policy or no local copy, applies verbatim and stamps every field with the incoming
-(lamport, origin); a vertex update to a held node is merged field-by-field."
-  (let* ((policy (merge-policy graph))
-         (new (node write))
+(the incoming write, or -- for an update of a held node -- one to the merged
+state, which takes the place of the incoming one in the write's own node);
+STAMP-UPDATES a list of (node-id slot lamport origin); CONFLICTS a list of
+PEER-CONFLICT.  A create, a delete, or an update of a node that is not here
+applies verbatim and stamps every field with the incoming (lamport, origin)."
+  (let* ((new (node write))
          (nid (id new))
-         (local (and policy (typep write 'tx-update) (not (typep write 'tx-delete))
-                     (vertex-p new) (peer-local-node nid graph))))
+         (local (and (typep write 'tx-update) (not (typep write 'tx-delete))
+                     (peer-local-node nid graph))))
     (if (null local)
         (values write
                 (loop for (slot . nil) in (data new) collect (list nid slot lamport origin))
                 nil)
-        (multiple-value-bind (merged-data stamps conflicts)
-            (merge-authored-fields policy (type-of new) nid
-                                   (data local) (data new) (data (old-node write))
+        (multiple-value-bind (merged stamps conflicts)
+            (merge-authored-fields (merge-policy-for new graph)
+                                   (type-of new) nid
+                                   (node-fields local) (node-fields new)
+                                   (node-fields (old-node write))
                                    lamport origin (node-field-stamps graph nid))
-          (let ((merged (copy new)))
-            (setf (data merged) merged-data
-                  (bytes merged) (serialize merged-data))
-            (values (make-instance 'tx-update :node merged :old-node local)
-                    (loop for (slot . stamp) in stamps
-                          collect (list nid slot (car stamp) (cdr stamp)))
-                    conflicts))))))
+          (values (make-instance 'tx-update
+                                 :node (set-node-fields new merged)
+                                 :old-node local)
+                  (loop for (slot . stamp) in stamps
+                        collect (list nid slot (car stamp) (cdr stamp)))
+                  conflicts)))))
 
 (defun shipped-node-write (write graph)
   "WRITE, the create of a node a hub ships, or the update it is of a live copy
@@ -1190,6 +1190,44 @@ below theirs, and REAP-OLD-VERSIONS goes by epochs (GH #564)."
   (unless (reap-safe-floor (transaction-manager graph))
     (reap-old-versions writes graph)))
 
+(defun apply-pulled-write-to-vector-segments (write graph)
+  "Bring GRAPH's vector segments up to WRITE.  As a commit does, but nothing has
+checked the length of a pulled vector.  One of another length than the segment
+holds says that the hub has changed to it, so the segment is built again at that
+length.  Nodes still of the old one are left out until their edit comes, and so
+is a vector of this device's own that the merge has kept (GH #567)."
+  (let ((node (node write)))
+    (dolist (slot (node-vector-index-slots (class-of node)))
+      (let* ((key (%segment-key node slot))
+             (segment (gethash key (vector-segments graph)))
+             (vector (and (not (deleted-p node))
+                          (%node-segment-value node slot)))
+             (fits-p (or (null vector) (null segment)
+                         (= (length vector) (segment-dimension segment)))))
+        (cond ((null vector)
+               (when segment (segment-remove segment (id node))))
+              (fits-p
+               (segment-put (%ensure-segment graph (car key) slot
+                                             (length vector))
+                            (id node) vector))
+              ((not (and (typep write 'tx-update)
+                         (equalp vector (%node-segment-value (old-node write)
+                                                             slot))))
+               ;; NODE is on the heap, so it is among those found.
+               (rebuild-vector-segment graph (car key) slot
+                                       :dimension (length vector))))))))
+
+(defun apply-pulled-writes-to-indexes (writes graph)
+  "Bring GRAPH's views and indexes up to WRITES, which are on the heap.  The
+caller holds the manager lock."
+  (apply-tx-writes-to-views writes graph)
+  (apply-tx-writes-to-spatial-index writes graph)
+  (dolist (w writes)
+    (apply-pulled-write-to-vector-segments w graph))
+  (apply-tx-writes-to-unique-indexes writes graph)    ; #6
+  (apply-tx-writes-to-secondary-indexes writes graph)
+  (apply-tx-writes-to-count-indexes writes graph))    ; GH #361
+
 (defun apply-peer-create-writes (graph tx-id writes
                                  &optional origin
                                    (unpushed-p (constantly nil)))
@@ -1210,8 +1248,9 @@ not here is applied even then: it hides nothing, and an edge may need it
         (*peer-apply-origin* origin)
         (again '())
         (final '()))
-    ;; No commit between the question and the write: it would be lost.  The
-    ;; views stay outside: a walk of one may wait for this lock (GH #568).
+    ;; No commit between the question and the write: it would be lost.  Nor
+    ;; between the write and the indexes, which would keep an entry of the
+    ;; shipped value (GH #564, #568).
     (with-transaction-manager-lock ((transaction-manager graph))
       (dolist (w writes)
         (let ((edited-p (funcall unpushed-p (id w))))
@@ -1227,13 +1266,8 @@ not here is applied even then: it hides nothing, and an edge may need it
         (dolist (w final)
           (remove-node-field-stamps graph (id w)))
         ;; For a restart: the cursor moves only at the end of the pull.
-        (persist-highest-transaction-id tx-id graph)))
-    (when final
-      (apply-tx-writes-to-views final graph)
-      (apply-tx-writes-to-spatial-index final graph)
-      (apply-tx-writes-to-unique-indexes final graph)   ; #6
-      (apply-tx-writes-to-secondary-indexes final graph)
-      (apply-tx-writes-to-count-indexes final graph))   ; GH #361
+        (persist-highest-transaction-id tx-id graph)
+        (apply-pulled-writes-to-indexes final graph)))
     again))
 
 (defun apply-peer-authored-op (graph op)
@@ -1256,8 +1290,9 @@ ops."
             (final-writes '())
             (stamp-updates '())
             (conflicts '()))
-        ;; No commit between the merge and the write, as in
-        ;; APPLY-PEER-CREATE-WRITES (GH #564).
+        ;; No commit until all of it is done, as in APPLY-PEER-CREATE-WRITES.
+        ;; One before the stamps and the clock would be stamped below the
+        ;; value it replaces (GH #564, #568).
         (with-transaction-manager-lock ((transaction-manager graph))
           ;; B2d: resolve each write through the merge policy (a no-op
           ;; overwrite when no policy is set or the node isn't held / not a
@@ -1274,20 +1309,16 @@ ops."
           (dolist (c conflicts)
             (setf (peer-conflict-op-id c) (peer-op-op-id op)))
           (record-peer-conflicts graph conflicts)
-          (apply-pulled-writes final-writes graph (peer-op-tx-id op)))
-        (apply-tx-writes-to-views final-writes graph)
-        (apply-tx-writes-to-spatial-index final-writes graph)
-        (apply-tx-writes-to-unique-indexes final-writes graph)   ; #6: index pulled nodes
-        (apply-tx-writes-to-secondary-indexes final-writes graph) ; general ordered index
-        (apply-tx-writes-to-count-indexes final-writes graph)     ; GH #361
-        ;; Stamp the fields that took a new value.
-        (dolist (s stamp-updates)
-          (destructuring-bind (nid slot lam org) s
-            (set-node-field-stamp graph nid slot lam org)))
-        (persist-peer-pull-cursor (peer-op-tx-id op) graph)
-        (record-applied-op graph (peer-op-op-id op) lamport)
-        ;; B1/PT-8: advance our Lamport clock past the stamp we just applied.
-        (peer-observe-lamport graph lamport)
+          (apply-pulled-writes final-writes graph (peer-op-tx-id op))
+          (apply-pulled-writes-to-indexes final-writes graph)
+          ;; Stamp the fields that took a new value.
+          (dolist (s stamp-updates)
+            (destructuring-bind (nid slot lam org) s
+              (set-node-field-stamp graph nid slot lam org)))
+          (persist-peer-pull-cursor (peer-op-tx-id op) graph)
+          (record-applied-op graph (peer-op-op-id op) lamport)
+          ;; B1/PT-8: advance our Lamport clock past the stamp we just applied.
+          (peer-observe-lamport graph lamport))
         t)))
 
 ;;; ---------------------------------------------------------------------------
@@ -1324,10 +1355,11 @@ via the union, no per-device surface."
 
 (defun rehome-one-write (graph policy write lamport origin)
   "Apply one re-homed WRITE inside the CURRENT hub transaction, returning (values
-STAMP-UPDATES CONFLICTS).  A held-vertex update with a policy is merged field-by-
-field (off the live local node, read here so an OCC retry re-merges); a create,
-delete, edge, or unheld/no-policy update applies verbatim.  STAMP-UPDATES is for
-TX-STAMPS."
+STAMP-UPDATES CONFLICTS).  An update of a held node is merged field-by-field
+ (off the live local node, read here so an OCC retry re-merges); a create, a
+delete or an update of an unheld node applies verbatim.  POLICY, the application's or NIL,
+is for the removal and the multiplicity of edges.  STAMP-UPDATES is for
+TX-STAMPS.  A third value is true when a field of the op lost to a later edit."
   (let* ((incoming (node write))
          (nid (id incoming))
          (local (peer-local-node nid graph)))
@@ -1357,7 +1389,7 @@ TX-STAMPS."
             (values (list (list nid)) nil)))))
       ((null local)
        ;; New to the hub -- recreate with the incoming state, stamp every field.  For
-       ;; an edge, carry FROM/TO (separate slots, not in DATA) so it indexes correctly.
+       ;; an edge, carry FROM/TO/WEIGHT (separate slots, not in DATA).
        ;; B3-2b: a 2nd concurrent :safety-surface-edge edge on the same source
        ;; SURFACES a multiplicity conflict (both edges kept -- edges union).  Check
        ;; BEFORE the create so the incoming edge is not its own sibling.
@@ -1371,30 +1403,25 @@ TX-STAMPS."
          (setf (data n) (copy-tree (data incoming))
                (bytes n) (serialize (data incoming)))
          (when (typep incoming 'edge)
-           (setf (from n) (from incoming) (to n) (to incoming)))
+           (setf (from n) (from incoming)
+                 (to n) (to incoming)
+                 (weight n) (weight incoming)))
          (create-node n graph)
          (values (loop for (slot . nil) in (data incoming)
                        collect (list nid slot lamport origin))
                  conflicts)))
-      ((and policy (vertex-p incoming))
-       (multiple-value-bind (merged-data stamps conflicts)
-           (merge-authored-fields policy (type-of incoming) nid
-                                  (data local) (data incoming) (data (old-node write))
+      (t
+       (multiple-value-bind (merged stamps conflicts lost-p)
+           (merge-authored-fields (merge-policy-for incoming graph)
+                                  (type-of incoming) nid
+                                  (node-fields local) (node-fields incoming)
+                                  (node-fields (old-node write))
                                   lamport origin (node-field-stamps graph nid))
-         (let ((c (copy local)))
-           (setf (data c) merged-data)
-           (update-node c graph))
+         (update-node (set-node-fields (copy local) merged) graph)
          (values (loop for (slot . stamp) in stamps
                        collect (list nid slot (car stamp) (cdr stamp)))
-                 conflicts)))
-      (t
-       ;; No policy, or an edge (edge merge is B3) -- overwrite (Branch A), stamp changed.
-       (let ((c (copy local)))
-         (setf (data c) (data incoming))
-         (update-node c graph))
-       (values (loop for slot in (authored-changed-slots write)
-                     collect (list nid slot lamport origin))
-               nil)))))
+                 conflicts
+                 lost-p))))))
 
 ;; NOTINLINE so A-TRANSIENT-FAILURE-STILL-PROPAGATES can intercept this
 ;; with an FDEFINITION swap: ECL compiles %REHOME-OR-REJECT's same-file
@@ -1410,21 +1437,26 @@ op-id/origin/lamport on the re-journaled feed entry (via *PEER-REHOME-OP*, desig
 §5).  The conflicts the merge surfaces and its per-field stamps go with the
 transaction, which records them as it commits (GH #558, #562): those of the OCC
 attempt that commits, and no other's.
-Returns T if applied, NIL if a duplicate."
+Returns T if applied, NIL if a duplicate, and the ids of the nodes of which a
+field lost to a later edit."
   (if (op-applied-p graph (peer-op-op-id op))
       nil
       (let ((policy (merge-policy graph))
             (lamport (peer-op-lamport op))
             (origin (peer-op-origin op))
-            (op-id (peer-op-op-id op)))
+            (op-id (peer-op-op-id op))
+            (lost '()))
         (let ((*peer-rehome-op* (list op-id origin lamport))
               (*graph* graph))
           (with-transaction ((transaction-manager graph))
             (let ((stamps '())
                   (conflicts '()))
+              (setf lost '())
               (dolist (w (peer-op-writes op))
-                (multiple-value-bind (its-stamps its-conflicts)
+                (multiple-value-bind (its-stamps its-conflicts lost-p)
                     (rehome-one-write graph policy w lamport origin)
+                  (when lost-p
+                    (push (id (node w)) lost))
                   (setf stamps (revappend its-stamps stamps)
                         conflicts (revappend its-conflicts conflicts))))
               (dolist (c conflicts)
@@ -1434,7 +1466,7 @@ Returns T if applied, NIL if a duplicate."
         ;; Advance the hub clock past the op it just re-homed (its next authored op
         ;; is causally after it), matching the device pull-apply.
         (peer-observe-lamport graph lamport)
-        t)))
+        (values t lost))))
 
 (defun %condition-name-string (condition)
   "CONDITION's type as a portable string -- package-qualified when it is not
@@ -1450,8 +1482,10 @@ so it is recorded as a PEER-REJECTION (durable, on the hub) and returned as
 the second value instead of propagating, and PUSH-ACK advances past the op.
 Anything else is treated as transient and propagates, leaving PUSH-ACK
 below the op so the device re-streams it (GH #151).  Returns
- (values APPLIED-P REJECTION)."
-  (handler-case (values (rehome-authored-op graph op) nil)
+ (values APPLIED-P REJECTION LOST), LOST as from REHOME-AUTHORED-OP."
+  (handler-case (multiple-value-bind (applied-p lost)
+                    (rehome-authored-op graph op)
+                  (values applied-p nil lost))
     (constraint-violation (c)
       (let ((rejection (make-peer-rejection
                         :op-id (peer-op-op-id op)
@@ -1469,6 +1503,20 @@ below the op so the device re-streams it (GH #151).  Returns
                   (peer-id->hex (peer-op-origin op))
                   (peer-rejection-message rejection))
         (values nil rejection)))))
+
+(defun ship-again (graph device ids)
+  "Have the next pull ship DEVICE the nodes IDS as they are: an edit it made of
+them has lost.  It need not have the edit that won.  One that set a field to the
+value the hub had already is not in the feed (GH #566)."
+  (when ids
+    ;; A pull that is under way may have shipped them as they were.  Its ack is
+    ;; not to count, and it does not once another pull has begun.
+    (let ((origin (peer-device-origin-id device)))
+      (end-pull graph origin (begin-pull graph origin)))
+    (with-recursive-lock-held ((peer-device-lock device))
+      (setf (peer-device-manifest device)
+            (set-difference (peer-device-manifest device) ids
+                            :test #'equalp)))))
 
 (defun peer-receive-push (graph socket device)
   "Hub push-receive (B2d-2b): read the device's streamed authored ops until its
@@ -1497,7 +1545,7 @@ device re-streamed it forever and every later op queued behind it (GH #151)."
                                   collect (deserialize-tx-write-vector (read-packet socket))))
                     (seq (transaction-id txh)))
                (when (= op-class +peer-op-authored+)
-                 (multiple-value-bind (applied rejection)
+                 (multiple-value-bind (applied rejection lost)
                      (%rehome-or-reject
                       graph
                       (make-peer-op :kind :authored :op-id op-id
@@ -1505,6 +1553,7 @@ device re-streamed it forever and every later op queued behind it (GH #151)."
                                     :tx-id seq :writes writes)
                       seq)
                    (declare (ignore applied))
+                   (ship-again graph device lost)
                    (when rejection
                      (push (peer-rejection->plist rejection) rejected)))
                  (when (> seq high) (setf high seq))))))
@@ -1527,8 +1576,8 @@ device re-streamed it forever and every later op queued behind it (GH #151)."
 
 (defun peer-purge-node (graph node)
   "Hard-remove NODE from the device: drop it from every index/view (including the
-spatial index, for a geometry-bearing vertex OR edge), then from its lhash table
-and the cache.
+spatial index, for a geometry-bearing vertex OR edge, and the vector segments),
+then from its lhash table and the cache.
 Unlike a tombstone this leaves nothing to look up -- a captured device must not
 even reveal the existence/id of purged (undisclosed) work (design §7).  Its
 files still do: GH #570."
@@ -1552,6 +1601,7 @@ files still do: GH #570."
   ;; nothing ever visits that index key again: a missed unindex orphans the entry
   ;; permanently, and the id it still names now resolves to nothing.
   (%spatial-unindex-node graph node)
+  (%vector-unindex-node graph node)     ; GH #567
   (etypecase node
     (edge
      (remove-from-ve-index node graph)
@@ -1569,14 +1619,16 @@ files still do: GH #570."
 
 (defun apply-peer-purge (graph ids)
   "Purge IDS from the device, edges before vertices (so an edge is gone before the
-endpoint it indexes on).  Missing ids are skipped (idempotent)."
-  (let ((nodes (loop for id in ids
-                     for node = (or (lookup-edge id :graph graph)
-                                    (lookup-vertex id :graph graph))
-                     when node collect node)))
-    (dolist (n nodes) (when (typep n 'edge)   (peer-purge-node graph n)))
-    (dolist (n nodes) (when (typep n 'vertex) (peer-purge-node graph n)))
-    (forget-peer-conflicts graph ids)))
+endpoint it indexes on).  Missing ids are skipped (idempotent).  No commit comes
+in between: it would put entries back into the indexes."
+  (with-transaction-manager-lock ((transaction-manager graph))
+    (let ((nodes (loop for id in ids
+                       for node = (or (lookup-edge id :graph graph)
+                                      (lookup-vertex id :graph graph))
+                       when node collect node)))
+      (dolist (n nodes) (when (typep n 'edge)   (peer-purge-node graph n)))
+      (dolist (n nodes) (when (typep n 'vertex) (peer-purge-node graph n)))
+      (forget-peer-conflicts graph ids))))
 
 (defun unshipped-node-ids (graph shipped unpushed-p)
   "The nodes of the device GRAPH, deleted ones too, that are not in the id table

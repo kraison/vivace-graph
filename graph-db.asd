@@ -741,10 +741,12 @@ cl-temporal-extent."
                (:file "peer-merge-apply-tests")
                (:file "peer-rehome-tests")
                (:file "peer-conflict-tests")
+               (:file "peer-default-merge-tests") ; GH #566
                (:file "peer-type-table-tests")
                (:file "peer-wire-v2-tests")
                (:file "peer-scope-tests")
                (:file "view-tests")
+               (:file "view-walk-tests")       ; GH #568
                (:file "query-tests")
                (:file "prolog-mutation-tests")
                (:file "prolog-functor-tests")
@@ -804,6 +806,7 @@ cl-temporal-extent."
                (:file "peer-clock-tests")      ; GH #565
                (:file "peer-disclosure-tests") ; GH #569
                (:file "peer-index-tests")
+               (:file "peer-vector-tests")     ; GH #567
                (:file "open-hygiene-tests")    ; GH #222, #224
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340
