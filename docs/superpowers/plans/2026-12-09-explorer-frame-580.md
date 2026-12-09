@@ -576,7 +576,7 @@ choices and no size changes them.
 - **The driver is five files,** not one: `tests/gui/page/lib.mjs` (the
   protocol and the mouse) and four groups of checks,
   `checks-sidebar.mjs`, `checks-explorer.mjs`, `checks-frame.mjs` and
-  `checks-address.mjs`, run in that order by `drive.mjs`. 108 checks.
+  `checks-address.mjs`, run in that order by `drive.mjs`. 116 checks.
 - **Who built what.** Task 1's first driver came from two worker
   rounds and passed on the old page. Task 2's worker stopped after
   three rounds with nine checks failing and one that asserted
@@ -592,6 +592,12 @@ choices and no size changes them.
   pixels; the address's graph winning over a lone open one passed
   when the lone one was picked first; and nothing noticed a verb's
   click picking its row.
+- **The branch's review** (a worker, reading only) found no defect in
+  the page and three gaps in the driver's size checks, all real:
+  nothing was measured with the sidebar open or on a narrow page's
+  other turns, and the resize check fitted the view again before it
+  clicked. They are closed; a roster row made wider than the sidebar
+  now fails four checks.
 - **Found on the way:** a type with no stored node has no row in the
   stats, so "no nodes of this type" (P4) is reached only by a type
   whose nodes are all deleted; the scratch system has one.
