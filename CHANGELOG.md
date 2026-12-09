@@ -55,6 +55,19 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **Views and indexes with keys of mixed types** (#571). `less-than`
+  put NIL and T both before and after other symbols, timestamps and
+  UUIDs, and a number and a list each before the other; `greater-than`
+  agreed with neither. A view or index with such keys was in no order:
+  a lookup by key missed nodes, a map-reduce view with a NIL or T key
+  could count wrong, and a commit to one could hang for good. Keys now
+  have one order: NIL, then T, numbers, lists, timestamps, UUIDs, other
+  symbols and strings. Pairs that had an order keep it. **Once after
+  upgrading**, a store whose views or indexes may hold such keys, any
+  map-reduce view with a NIL or T key among them, rebuilds them:
+  `regenerate-all-views`, `regenerate-secondary-indexes`,
+  `regenerate-unique-indexes` and `rebuild-count-indexes`, each with
+  the graph.
 - **Vector search on a device finds what the device holds** (#567).
   Nodes that a hub sent were not in the device's vector segments, and
   nodes that it purged stayed in them, with their vectors, also after a

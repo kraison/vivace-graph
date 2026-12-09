@@ -783,6 +783,7 @@ cl-temporal-extent."
                (:file "memory-graph-tests")
                (:file "unique-constraint-tests")
                (:file "index-tests")
+               (:file "key-order-tests")     ; GH #571
                (:file "count-index-tests")   ; GH #361
                (:file "count-journal-tests") ; GH #521
                (:file "count-rebuild-tests") ; GH #538

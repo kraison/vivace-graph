@@ -1,0 +1,225 @@
+;;;; Keys of every type in one order (GH #571).
+;;;;
+;;;; NIL and T are symbols and lists too, so LESS-THAN placed them both
+;;;; before and after other symbols; a number and a list the same.  A view
+;;;; or index holding such keys was in no order, and a search went past
+;;;; them.  Commits run under a time limit: one could hang for good.
+
+(in-package #:graph-db/test)
+
+(def-suite key-order-suite
+  :description "One order for view and index keys of every type."
+  :in graph-db-suite)
+
+(in-suite key-order-suite)
+
+(defparameter *korder-limit* 20 "Seconds until a commit counts as hung.")
+
+(defparameter *korder-rounds* 4
+  "Graphs per case: where a key lands depends on the nodes' random ids.")
+
+(defun korder-keys ()
+  "A key of each kind a view may yield, none equal to another."
+  (list nil t 0 -1 2.5 1/3 :a :nil :zz 'korder-symbol :gagg "a" "NIL" ""
+        '(1) '(nil) '(:a 1) '(t 2) (local-time:now) (uuid:make-v4-uuid)))
+
+(test key-order-is-one-order
+  "Of two keys exactly one is less, the order is transitive, no key is
+less than itself, and GREATER-THAN is the order turned round."
+  (let ((keys (korder-keys))
+        (faults '()))
+    (flet ((lt (x y) (and (less-than x y) t))
+           (gt (x y) (and (graph-db::greater-than x y) t)))
+      (dolist (x keys)
+        (when (lt x x)
+          (push (list :less-than-itself x) faults))
+        (dolist (y keys)
+          (unless (eq x y)
+            (unless (eq (lt x y) (not (lt y x)))
+              (push (list :both-or-neither x y) faults))
+            (unless (eq (gt x y) (lt y x))
+              (push (list :greater-than x y) faults)))
+          (dolist (z keys)
+            (when (and (lt x y) (lt y z) (not (lt x z)))
+              (push (list :not-transitive x y z) faults))))))
+    (is (null faults) "~D faults, first ~S" (length faults)
+        (first (last faults)))))
+
+(defun korder-views ()
+  "Views of g-person by age, each way, plain and counted."
+  (def-view korder-up :lessp (g-person :graph-db-integration-test)
+    (:map (lambda (p) (yield (slot-value p 'age) nil))))
+  (def-view korder-down :greaterp (g-person :graph-db-integration-test)
+    (:map (lambda (p) (yield (slot-value p 'age) nil))))
+  (def-view korder-count-up :lessp (g-person :graph-db-integration-test)
+    (:map (lambda (p) (yield (slot-value p 'age) 1)))
+    (:reduce (lambda (keys values)
+               (declare (ignore keys))
+               (reduce #'+ values))))
+  (def-view korder-count-down :greaterp (g-person :graph-db-integration-test)
+    (:map (lambda (p) (yield (slot-value p 'age) 1)))
+    (:reduce (lambda (keys values)
+               (declare (ignore keys))
+               (reduce #'+ values)))))
+
+(defmacro korder-faults ((g name backend &key views) &body body)
+  "The faults BODY returns, from a new graph NAME on BACKEND, with the
+views if VIEWS.  The graph is closed unless one is :HUNG: a hung commit can
+hold its lock past the end of its thread, so then it only gives up its
+store's slot, which a later graph of this name needs.  The view
+definitions go with the graph: the registry is the image's."
+  (let ((dir (gensym "DIR")) (specs (gensym "SPECS"))
+        (faults (gensym "FAULTS")))
+    `(let ((,specs (gethash ,name graph-db::*schema-view-metadata*))
+           (,faults (list :unfinished)))
+       (unwind-protect
+            (with-temp-directory (,dir)
+              (let ((,g (make-graph ,name (namestring ,dir)
+                                    :buffer-pool-size 1000
+                                    :index-backend ,backend)))
+                (unwind-protect
+                     (let ((*graph* ,g))
+                       (when ,views
+                         (korder-views))
+                       (setf ,faults (progn ,@body)))
+                  (cond ((member :hung ,faults)
+                         (graph-db::%unregister-open-store ,g))
+                        (t
+                         (ignore-errors (close-graph ,g :snapshot-p nil))
+                         (collect-garbage))))))
+         (setf (gethash ,name graph-db::*schema-view-metadata*) ,specs))
+       ,faults)))
+
+(defun korder-in-time (graph thunk)
+  "Call THUNK on GRAPH in a thread; it returns a list of faults.  A hang
+past *KORDER-LIMIT* seconds, or an error, is a fault of its own.  With the
+keys out of order a commit could hang, and a search go on for good."
+  (multiple-value-bind (faults finished-p)
+      (%sl-finishes-within *korder-limit*
+                           (lambda ()
+                             (handler-case
+                                 (let ((*graph* graph))
+                                   (funcall thunk))
+                               (error (c)
+                                 (list (format nil "~A" c))))))
+    (if finished-p faults (list :hung))))
+
+(defun korder-commit-ages (ages)
+  "A person of each of AGES, a commit each."
+  (dolist (age ages)
+    (with-transaction ()
+      (make-g-person :name "k" :age age))))
+
+(defun korder-tally (ages)
+  "An alist of each distinct age in AGES and how often it occurs."
+  (let ((tally '()))
+    (dolist (age ages tally)
+      (let ((cell (assoc age tally :test #'equal)))
+        (if cell
+            (incf (cdr cell))
+            (push (cons age 1) tally))))))
+
+(defun korder-sorted-p (keys view)
+  "True when KEYS, in walk order, are in VIEW's order."
+  (let ((before (if (eq view 'korder-down)
+                    #'graph-db::greater-than
+                    #'less-than)))
+    (loop for (a b) on keys
+          while b
+          never (funcall before b a))))
+
+(defun korder-lookup-faults (ages)
+  "Commit AGES; then each non-NIL age is found by key as often as it was
+given, in both views, and a whole walk has every node, in order."
+  (korder-commit-ages ages)
+  (let ((faults '()))
+    (dolist (view '(korder-up korder-down) faults)
+      (dolist (cell (korder-tally ages))
+        ;; :KEY NIL is no key at all, so NIL is checked by the walk.
+        (when (car cell)
+          (let ((found (length (invoke-graph-view 'g-person view
+                                                  :key (car cell)))))
+            (unless (= (cdr cell) found)
+              (push (list view (car cell) :found found :of (cdr cell))
+                    faults)))))
+      (let ((keys (map-view (lambda (key id value)
+                              (declare (ignore id value))
+                              key)
+                            'g-person view :collect-p t)))
+        (unless (= (length ages) (length keys))
+          (push (list view :walked (length keys) :of (length ages)) faults))
+        (unless (korder-sorted-p keys view)
+          (push (list view :out-of-order keys) faults))))))
+
+(defun korder-count-faults (ages)
+  "Commit AGES; then the counted views have one group for each distinct
+age, with its count."
+  (korder-commit-ages ages)
+  (let ((tally (korder-tally ages))
+        (faults '()))
+    (dolist (view '(korder-count-up korder-count-down) faults)
+      (let ((groups (map-reduced-view (lambda (key id value)
+                                        (declare (ignore id))
+                                        (cons key value))
+                                      'g-person view :collect-p t)))
+        (unless (and (= (length tally) (length groups))
+                     (every (lambda (cell)
+                              (member cell groups :test #'equal))
+                            tally))
+          (push (list view :groups groups :not tally) faults))))))
+
+(defun korder-check (check ages backend)
+  "CHECK of AGES in *KORDER-ROUNDS* new graphs on BACKEND."
+  (dotimes (round *korder-rounds*)
+    (let ((faults (korder-faults (g *integration-graph-name* backend
+                                    :views t)
+                    (korder-in-time g (lambda () (funcall check ages))))))
+      (is (null faults) "~A round ~D, ~S: ~S" backend round ages faults))))
+
+(defparameter *korder-symbol-ages*
+  '(:active :active :active :done :done nil nil nil nil nil t t))
+
+(test nil-t-and-symbol-keys-found-on-the-skip-list
+  (korder-check #'korder-lookup-faults *korder-symbol-ages* :skip-list))
+
+(test nil-t-and-symbol-keys-found-on-the-bplus-tree
+  (korder-check #'korder-lookup-faults *korder-symbol-ages* :bplus-tree))
+
+(test number-and-list-keys-found
+  (dolist (backend '(:skip-list :bplus-tree))
+    (korder-check #'korder-lookup-faults '(1 2 (1) (1) (2 :a) 3 t nil)
+                  backend)))
+
+(test nil-keys-counted-on-the-skip-list
+  "GH #571's commit that never ended was among these."
+  (dolist (ages '((nil nil) (3 nil nil 1) (3 3 1 nil nil nil nil)))
+    (korder-check #'korder-count-faults ages :skip-list)))
+
+(test nil-t-and-symbol-keys-counted
+  (dolist (backend '(:skip-list :bplus-tree))
+    (korder-check #'korder-count-faults *korder-symbol-ages* backend)))
+
+(defun korder-index-faults (names)
+  "Commit an ix-person of each of NAMES; then each non-NIL name is found
+in the index as often as it was given."
+  (dolist (name names)
+    (with-transaction ()
+      (make-ix-person :name name :age 1)))
+  (loop for (name . count) in (korder-tally names)
+        for found = (and name
+                         (length (index-lookup *graph* 'ix-person 'name
+                                               name)))
+        when (and name (/= count found))
+          collect (list name :found found :of count)))
+
+(test t-and-symbol-values-found-in-an-index
+  "An :INDEX slot keeps NIL apart, but T and the other symbols it
+compared both ways."
+  (dolist (backend '(:skip-list :bplus-tree))
+    (dotimes (round *korder-rounds*)
+      (let ((faults (korder-faults (g *ix-graph-name* backend)
+                      (korder-in-time
+                       g (lambda ()
+                           (korder-index-faults
+                            '(t :a :zz t :a nil korder-symbol t)))))))
+        (is (null faults) "~A round ~D: ~S" backend round faults)))))
