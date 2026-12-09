@@ -100,8 +100,9 @@ threads see only global values (tests/replication/master.lisp)."
   (when process
     (ignore-errors (%rb-write work "close.sexp"))
     (ignore-errors
-     (%rb-poll (lambda () (not (uiop:process-alive-p process)))
-               "the child to exit"))
+     (let ((*rb-wait* 60))
+       (%rb-poll (lambda () (not (uiop:process-alive-p process)))
+                 "the child to exit")))
     (when (uiop:process-alive-p process)
       (uiop:terminate-process process :urgent t))))
 
@@ -340,17 +341,29 @@ own PEER-SYNC calls; the hub's end is untimed."
                (dolist (cell (%rb-await work "result.sexp" :process child))
                  (destructuring-bind (label ops seconds) cell
                    (record-throughput label ops seconds)))
-               (let ((kept (length (remove-if-not
-                                    (lambda (v)
-                                      (equal "d" (slot-value v 'label)))
-                                    (%rb-in-range hub (* 2 tenth)
-                                                  (* 3 tenth)))))
-                     (made (length (%rb-in-range hub 200000 300000))))
-                 (format t "~&  peer-push-edit: the hub has ~D device ~
-                            edits; peer-push-new: ~D device nodes~%"
-                         kept made)
-                 (assert (= made tenth) ()
-                         "peer-push-new: the hub has ~D of ~D" made tenth)))
+               ;; What the hub made of the pushes differs between the
+               ;; engines compared (GH #565, #566), so it is printed; only
+               ;; what both must do is asserted.
+               (flet ((labelled-d (nodes)
+                        (count "d" nodes :key (lambda (v)
+                                                (slot-value v 'label))
+                                         :test #'equal)))
+                 (let ((kept (labelled-d (%rb-in-range hub (* 2 tenth)
+                                                       (* 3 tenth))))
+                       (both (labelled-d (%rb-in-range hub 100000 200000)))
+                       (made (%rb-in-range hub 200000 300000)))
+                   (format t "~&  the hub has ~D of the device's edits, ~
+                              both fields of ~D conflicting nodes, ~
+                              and ~D device nodes~%"
+                           kept both (length made))
+                   (assert (= tenth (length made)) ()
+                           "peer-push-new: the hub has ~D of ~D"
+                           (length made) tenth)
+                   (assert (every (lambda (v)
+                                    (incoming-edges v :graph hub
+                                                      :edge-type 'p-knows))
+                                  made)
+                           () "peer-push-new: a device node has no edge"))))
           (%rb-finish work child)
           (ignore-errors (close-graph hub :snapshot-p nil))
           (collect-garbage))))))
@@ -411,10 +424,14 @@ PEER-SYNC calls.  Writes the cells as (label ops seconds) to result.sexp."
              (let ((edits (%rb-edit (%rb-in-range g (* 2 tenth) (* 3 tenth))
                                     'label (constantly "d") :batch 1)))
                (cell "peer-push-edit" edits #'sync))
+             ;; Untimed: the hub's re-homing of a push is pulled back by
+             ;; the next sync, which is not the next cell's to time.
+             (sync)
              (let ((edits (%rb-edit (%rb-in-range g (* 3 tenth) (* 4 tenth))
                                     'label (constantly "d") :batch 1)))
                (hub 3)
                (cell "peer-push-conflict" edits #'sync))
+             (sync)
              (let ((root (first (%rb-in-range g 0 1))))
                (dotimes (k tenth)
                  (with-transaction ()
@@ -494,14 +511,14 @@ and does not wait in its queue (GH #575)."
       (%rb-commit-one (+ n i))))
   (let* ((stop nil)
          (walks 0)
-         (deadline (+ (get-internal-real-time)
-                      (* *rb-walker-seconds*
-                         internal-time-units-per-second)))
+         (deadline nil)
          (walker (bt:make-thread
                   (lambda ()
                     (let ((*graph* g))
                       (loop until (or stop
-                                      (> (get-internal-real-time) deadline))
+                                      (and deadline
+                                           (> (get-internal-real-time)
+                                              deadline)))
                             do (map-view #'%rb-ignore 'p-node 'p-node-by-val
                                          :graph g)
                                (incf walks))))
@@ -512,16 +529,19 @@ and does not wait in its queue (GH #575)."
            (let ((before walks)
                  (start (get-internal-real-time))
                  (done 0))
+             (setf deadline (+ start (* *rb-walker-seconds*
+                                        internal-time-units-per-second)))
              (loop while (and (< done commits)
                               (< (get-internal-real-time) deadline))
                    do (%rb-commit-one (+ n commits done))
                       (incf done))
-             (let ((elapsed (/ (- (get-internal-real-time) start)
+             (let ((walked (- walks before))
+                   (elapsed (/ (- (get-internal-real-time) start)
                                (float internal-time-units-per-second))))
                (record-throughput "view-commit-1-while-walking" done
                                   elapsed)
-               (record-throughput "view-walks-while-committing"
-                                  (- walks before) elapsed))))
+               (record-throughput "view-walks-while-committing" walked
+                                  elapsed))))
       (setf stop t)
       (bt:join-thread walker))))
 
@@ -614,7 +634,8 @@ walks the view, and VIEW-WALKS-WHILE-COMMITTING its walks."
                                 (only *replication-benches*) also)
   "The GH #574 benches ONLY, then the bench functions ALSO, in one report
 at OUTPUT.  Unlike RUN-PERF-ONLY, the system directory is set, not bound,
-for the replication threads, and set back at the end.  Returns T."
+for the replication threads, and set back at the end.  Leaves log4cl at
+:ERROR, as both ends run.  Returns T."
   (let ((*perf-scale* scale)
         (saved (list graph-db::*system-directory*
                      graph-db::*type-registry*
