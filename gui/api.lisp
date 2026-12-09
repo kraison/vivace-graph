@@ -360,21 +360,35 @@ unreadable files count zero."
 (defun %schema-summary (graph parent)
   "[{name, slots:[...]}] for PARENT's node types."
   (mapcar (lambda (type-name)
-            (let ((meta (graph-db::lookup-node-type-by-name
-                         (intern (symbol-name type-name) :keyword)
-                         parent :graph graph)))
+            (let* ((meta (graph-db::lookup-node-type-by-name
+                          (intern (symbol-name type-name) :keyword)
+                          parent :graph graph))
+                   (class (and (eq parent :vertex) (find-class type-name nil)))
+                   (base (list (cons :name (%wire-symbol type-name))
+                               (cons :slots
+                                     (%arr
+                                      (mapcar (lambda (slot-def)
+                                                (%wire-symbol
+                                                 (if (consp slot-def)
+                                                     (first slot-def)
+                                                     slot-def)))
+                                              (and meta
+                                                   (graph-db::node-type-slots
+                                                    meta))))))))
               (%obj
-               (list (cons :name (%wire-symbol type-name))
-                     (cons :slots
-                           (%arr
-                            (mapcar (lambda (slot-def)
-                                      (%wire-symbol
-                                       (if (consp slot-def)
-                                           (first slot-def)
-                                           slot-def)))
-                                    (and meta
-                                         (graph-db::node-type-slots
-                                          meta)))))))))
+               (if (eq parent :vertex)
+                   (let ((ns (and class (%naming-slots class nil))))
+                     (append
+                      base
+                      (list (cons :served
+                                  (%obj (and class
+                                             (%served-slots graph class))))
+                            (cons :named-by
+                                  (%arr (if (or (null ns)
+                                                (eq ns :first-text))
+                                            '()
+                                            (mapcar #'%wire-symbol ns)))))))
+                   base))))
           (graph-db.query:schema-type-names graph parent)))
 
 (defun %index-inventory (graph)

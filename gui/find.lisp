@@ -223,6 +223,68 @@ Stops when FN returns true and returns the place after that vertex, or NIL."
         ((string= raw "is") :is)
         (t :bad)))
 
+(defun %serving-index (graph class slot op value)
+  "Return (values kind thing) when an index serves SLOT on CLASS, else NIL.
+KIND is :ORDERED (THING is the slot-index or NIL) or :UNIQUE (class name).
+\(design 5.1)"
+  (let ((descs (graph-db::class-secondary-index-descriptors class graph))
+        (reg (graph-db::secondary-indexes graph)))
+    (dolist (d descs)
+      (destructuring-bind (slot-names owner spec) d
+        (when (eq (first slot-names) slot)
+          (let* ((six (and reg (gethash (cons owner slot-names) reg)))
+                 (cans (if six
+                           (graph-db::slot-index-canonicalizers six)
+                           (graph-db::%resolve-index-canonicalizers
+                            spec (length slot-names)))))
+            (when (or (eq op :is)
+                      (and (eq op :starts)
+                           (stringp value)
+                           (null (first cans))))
+              (return-from %serving-index (values :ordered six))))))))
+  (when (eq op :is)
+    (dolist (u (graph-db::class-unique-slots class))
+      (destructuring-bind (slot-name owner spec scope) u
+        (declare (ignore owner spec))
+        (when (and (eq slot-name slot) (not (eq scope :origin)))
+          (return-from %serving-index
+            (values :unique (class-name class)))))))
+  nil)
+
+(defun %served-slots (graph class)
+  "Alist of (slot-wire . kind) for slots %SERVING-INDEX serves for :IS."
+  (loop for slot in (%class-slot-names class)
+        for kind = (%serving-index graph class slot :is "")
+        when kind
+        collect (cons (%wire-symbol slot)
+                      (ecase kind
+                        (:ordered "ordered")
+                        (:unique "unique")))))
+
+(defun %index-query-values (value)
+  "Return VALUE as a string, plus integer if PARSE-INTEGER consumes all."
+  (multiple-value-bind (n pos) (parse-integer value :junk-allowed t)
+    (if (and n (= pos (length value)))
+        (list value n)
+        (list value))))
+
+(defun %index-skip-count (six start-tuple end-tuple target-id count)
+  "1-based position of TARGET-ID in SIX's range, else (max 0 (1- COUNT))."
+  (let ((idx 0)
+        (found nil))
+    (block find-cursor
+      (graph-db::ix-map
+       six
+       (lambda (key id)
+         (declare (ignore key))
+         (incf idx)
+         (when (equalp id target-id)
+           (setq found idx)
+           (return-from find-cursor)))
+       :start start-tuple
+       :end end-tuple))
+    (or found (max 0 (1- count)))))
+
 (defun %nodes-by-id-response (graph id-bytes wire-type chosen)
   "Serve GET nodes when VALUE is a 32-hex node id (design 5.1)."
   (let ((resolved (and wire-type (plusp (length wire-type))
@@ -341,6 +403,124 @@ Stops when FN returns true and returns the place after that vertex, or NIL."
             (setq resp (append resp (list (cons :next next-str))))))
         (%json-response resp)))))
 
+(defun %index-match-brief (v slot-sym slot-wire chosen)
+  "Build brief with MORE and MATCH for index hit V."
+  (let* ((brief (%vertex-brief v :chosen chosen :more t))
+         (val (and (slot-boundp v slot-sym) (slot-value v slot-sym)))
+         (match (%obj (list (cons :slot slot-wire)
+                            (cons :value (or (%value-text val) ""))))))
+    (%obj (append brief (list (cons :match match))))))
+
+(defun %nodes-index-response (graph type slot-sym slot-wire op value
+                               kind thing place prev-read limit step chosen)
+  "Serve GET nodes via ordered or unique index (design 5.1)."
+  (let ((search (list :index (%wire-symbol type) slot-wire op value))
+        (rows '())
+        (hits 0)
+        (step-read 0)
+        (has-more nil)
+        (last-place nil)
+        (qvals (if (eq op :is) (%index-query-values value) (list value))))
+    (graph-db:with-read-snapshot (graph)
+      (ecase kind
+        (:unique
+         (let ((found '()))
+           (dolist (qv qvals)
+             ;; A probe the canonicalizer refuses finds nothing; two
+             ;; that canonicalize alike find one node once.
+             (let ((v (ignore-errors
+                       (graph-db:unique-lookup graph thing slot-sym qv))))
+               (when (and (typep v 'graph-db::vertex)
+                          (graph-db::written-p v)
+                          (not (graph-db::deleted-p v))
+                          (typep v type)
+                          (not (member v found)))
+                 (push v found)
+                 (incf step-read)
+                 (push (%index-match-brief v slot-sym slot-wire chosen)
+                       rows)
+                 (incf hits))))))
+        (:ordered
+         (when (and thing (plusp step))
+           (let* ((start-vidx (if place (first place) 0))
+                  (arity (length (graph-db::slot-index-slot-names thing)))
+                  (probes
+                    (let ((seen '())
+                          (acc '()))
+                      (dolist (qv qvals (nreverse acc))
+                        (let* ((key-arg (if (= arity 1) qv (list qv)))
+                               (start-t (ignore-errors
+                                         (graph-db::%index-key thing key-arg))))
+                          (when (and start-t
+                                     (not (member start-t seen :test #'equal)))
+                            (push start-t seen)
+                            (push (cons qv start-t) acc)))))))
+             (block walk-ix
+               (loop for vidx from start-vidx below (length probes)
+                     for (qv . start-t) = (nth vidx probes)
+                     for end-t = (if (eq op :starts)
+                                     (list (concatenate
+                                            'string qv
+                                            (string
+                                             (code-char
+                                              (1- char-code-limit)))))
+                                     start-t)
+                     do
+                       (let* ((resuming (and place (= vidx start-vidx)))
+                              (skip (if resuming
+                                        (%index-skip-count
+                                         thing start-t end-t
+                                         (second place) (third place))
+                                        0))
+                              (pos 0))
+                         (graph-db::ix-map
+                          thing
+                          (lambda (key id)
+                            (incf pos)
+                            (when (> pos skip)
+                              (when (or (>= hits limit) (>= step-read step))
+                                (setq has-more t)
+                                (return-from walk-ix))
+                              (when (or (eq op :is)
+                                        (and (stringp (first key))
+                                             (>= (length (first key))
+                                                 (length qv))
+                                             (string= (first key) qv
+                                                      :end1 (length qv))))
+                                (incf step-read)
+                                (setq last-place (list vidx (copy-seq id) pos))
+                                (let ((v (graph-db:lookup-vertex
+                                          id :graph graph)))
+                                  (when (and (typep v 'graph-db::vertex)
+                                             (graph-db::written-p v)
+                                             (not (graph-db::deleted-p v))
+                                             (typep v type)
+                                             ;; Match graph-db::index-lookup
+                                             ;; (GH #345).
+                                             (graph-db::%index-hit-p
+                                              thing v key))
+                                    (push (%index-match-brief
+                                           v slot-sym slot-wire chosen)
+                                          rows)
+                                    (incf hits))))))
+                          :start start-t
+                          :end end-t))))))))
+      (let* ((total-read (+ prev-read step-read))
+             (resp (list (cons :type (%wire-symbol type))
+                         (cons :nodes (%arr (nreverse rows)))
+                         (cons :truncated (%bool (and has-more t)))
+                         (cons :how "index")
+                         (cons :indexed-by slot-wire)
+                         (cons :read total-read)
+                         (cons :of (%type-stored-count graph type)))))
+        (when (and has-more last-place)
+          (let ((next-str
+                  (%encode-place
+                   search
+                   (append last-place (list total-read)))))
+            (setq resp (append resp (list (cons :next next-str))))))
+        (%json-response resp)))))
+
 (def-gui-handler api-graph-nodes (params)
   (with-gui-graph (graph params)
     (let* ((wire-type (param params "type"))
@@ -398,19 +578,36 @@ Stops when FN returns true and returns the place after that vertex, or NIL."
                                    "Malformed \"after\" cursor"))))
                    (t
                     (handler-case
-                        (let* ((sw (and slot-sym (%wire-symbol slot-sym)))
-                               (search (list :read (%wire-symbol type)
-                                             (or sw "") op raw-value))
-                               (slots (when slot-sym
-                                        (list slot-sym))))
-                          (multiple-value-bind (place prev-read)
-                              (if has-after
-                                  (%validate-read-place
-                                   (%decode-place search after-str))
-                                  (values nil 0))
-                            (%nodes-read-response
-                             graph type slots sw op raw-value
-                             place prev-read limit *read-step* chosen)))
+                        (let ((sw (and slot-sym (%wire-symbol slot-sym))))
+                          (multiple-value-bind (kind thing)
+                              (and slot-sym
+                                   (%serving-index
+                                    graph class slot-sym op raw-value))
+                            (if kind
+                                (let ((search (list :index (%wire-symbol type)
+                                                    sw op raw-value)))
+                                  (multiple-value-bind (place prev-read)
+                                      (if has-after
+                                          (%validate-read-place
+                                           (%decode-place search after-str))
+                                          (values nil 0))
+                                    (%nodes-index-response
+                                     graph type slot-sym sw op raw-value
+                                     kind thing place prev-read limit
+                                     *read-step* chosen)))
+                                (let ((search (list :read (%wire-symbol type)
+                                                    (or sw "") op raw-value))
+                                      (slots (when slot-sym
+                                               (list slot-sym))))
+                                  (multiple-value-bind (place prev-read)
+                                      (if has-after
+                                          (%validate-read-place
+                                           (%decode-place search after-str))
+                                          (values nil 0))
+                                    (%nodes-read-response
+                                     graph type slots sw op raw-value
+                                     place prev-read limit *read-step*
+                                     chosen))))))
                       (malformed-after-error ()
                         (gui-error 400 "malformed-after"
                                    "Malformed \"after\" cursor")))))))))))))

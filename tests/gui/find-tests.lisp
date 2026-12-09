@@ -449,3 +449,235 @@
       (is (= 200 status))
       (is (= 10000 (jref json :read-step)))
       (is-true (search "\"readStep\"" raw)))))
+
+(test nodes-index-is
+  "type=gui-doc&slot=lang&op=is&value=cy uses index and returns 10 nodes."
+  (with-find-fixture ()
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request "type=gui-doc&slot=lang&op=is&value=cy")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (string= "lang" (jref json :indexed-by)))
+        (is (= 10 (length (jref json :nodes))))
+        (is (null (jref json :next)))))))
+
+(test nodes-index-is-pages
+  "slot=lang&op=is&value=en&limit=4 pages 16 nodes over 4 pages."
+  (with-find-fixture ()
+    (with-gui-server ()
+      (multiple-value-bind (nodes last-json)
+          (find-all "type=gui-doc&slot=lang&op=is&value=en&limit=4")
+        (is (string= "index" (jref last-json :how)))
+        (is (string= "lang" (jref last-json :indexed-by)))
+        (is (= 16 (length nodes)))
+        (is (= 10 (count "gui-doc" nodes
+                         :key (lambda (n) (jref n :type))
+                         :test #'string=)))
+        (is (= 6 (count "gui-report" nodes
+                        :key (lambda (n) (jref n :type))
+                        :test #'string=)))))))
+
+(test nodes-index-starts
+  "slot=title&op=starts&value=Doc 2 uses index in order with Doc 20 first."
+  (with-find-fixture ()
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request
+           "type=gui-doc&slot=title&op=starts&value=Doc%202")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (string= "title" (jref json :indexed-by)))
+        (let ((nodes (jref json :nodes)))
+          (is (= 10 (length nodes)))
+          (is (string= "Doc 20" (jref (first nodes) :name))))))))
+
+(test nodes-index-starts-is-exact-case
+  "slot=title&op=starts&value=doc 2 finds none (exact case)."
+  (with-find-fixture ()
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request
+           "type=gui-doc&slot=title&op=starts&value=doc%202")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (= 0 (length (jref json :nodes))))))))
+
+(test nodes-index-contains-is-a-read
+  "slot=title&op=contains&value=oc 2 falls back to read."
+  (with-find-fixture ()
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request
+           "type=gui-doc&slot=title&op=contains&value=oc%202")
+        (is (= 200 status))
+        (is (string= "read" (jref json :how)))
+        (is (= 10 (length (jref json :nodes))))))))
+
+(test nodes-index-of-an-ancestor
+  "type=gui-report&slot=lang&op=is&value=en returns only gui-reports."
+  (with-find-fixture ()
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request "type=gui-report&slot=lang&op=is&value=en")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (string= "lang" (jref json :indexed-by)))
+        (let ((nodes (jref json :nodes)))
+          (is (= 6 (length nodes)))
+          (is-true (every (lambda (n)
+                            (string= "gui-report" (jref n :type)))
+                          nodes)))))))
+
+(test nodes-unique-is
+  "slot=code&op=is uses unique constraint; missing value returns none."
+  (with-find-fixture ()
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request "type=gui-doc&slot=code&op=is&value=C-07")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (string= "code" (jref json :indexed-by)))
+        (let ((nodes (jref json :nodes)))
+          (is (= 1 (length nodes)))
+          (is (string= "Doc 07" (jref (first nodes) :name)))))
+      (multiple-value-bind (json status)
+          (find-nodes-request "type=gui-doc&slot=code&op=is&value=no-such")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (= 0 (jref json :read)))
+        (is (= 0 (length (jref json :nodes))))))))
+
+(test nodes-index-number
+  "Indexed integer slot is found by its digits."
+  (with-find-fixture ()
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request "type=gui-doc&slot=pages&op=is&value=7")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (string= "pages" (jref json :indexed-by)))
+        (let ((nodes (jref json :nodes)))
+          (is (= 1 (length nodes)))
+          (is (string= "Doc 07" (jref (first nodes) :name))))))))
+
+(test nodes-index-skips-the-deleted
+  "Deleting Doc 20 leaves 9 nodes for title starts Doc 2."
+  (with-find-fixture ()
+    (let ((*graph* (getf *fixture* :graph)))
+      (with-transaction ()
+        (let ((doc20 (find-if (lambda (d)
+                                (string= "Doc 20" (slot-value d 'title)))
+                              (getf *fixture* :docs))))
+          (is-true doc20)
+          (mark-deleted doc20))))
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request
+           "type=gui-doc&slot=title&op=starts&value=Doc%202")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (= 9 (length (jref json :nodes))))))))
+
+(test stats-say-what-serves-a-type
+  "Stats schema.vertexTypes include served and namedBy."
+  (with-find-fixture ()
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (gui-request "/api/graphs/gui-find-graph/stats")
+        (is (= 200 status))
+        (let* ((vtypes (jref (jref json :schema) :vertex-types))
+               (doc (find "gui-doc" vtypes
+                          :key (lambda (vt) (jref vt :name))
+                          :test #'string=))
+               (rep (find "gui-report" vtypes
+                          :key (lambda (vt) (jref vt :name))
+                          :test #'string=))
+               (note (find "gui-note" vtypes
+                           :key (lambda (vt) (jref vt :name))
+                           :test #'string=)))
+          (is-true doc)
+          (is-true rep)
+          (is-true note)
+          (dolist (vt (list doc rep))
+            (let ((served (jref vt :served)))
+              (is (string= "ordered" (jref served :title)))
+              (is (string= "ordered" (jref served :lang)))
+              (is (string= "ordered" (jref served :pages)))
+              (is (string= "unique" (jref served :code)))))
+          (is (null (jref note :served)))
+          (is (equal '("title") (jref doc :named-by)))
+          (is (null (jref note :named-by))))))))
+
+(test index-declared-but-never-built
+  "An empty graph with a declared index still reports served and answers is."
+  (with-find-fixture (:empty t)
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (gui-request "/api/graphs/gui-find-graph/stats")
+        (is (= 200 status))
+        (let* ((vtypes (jref (jref json :schema) :vertex-types))
+               (emp (find "gui-empty" vtypes
+                          :key (lambda (vt) (jref vt :name))
+                          :test #'string=)))
+          (is-true emp)
+          (is (string= "ordered" (jref (jref emp :served) :word)))))
+      (multiple-value-bind (json status)
+          (find-nodes-request "type=gui-empty&slot=word&op=is&value=a")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (= 0 (length (jref json :nodes))))))))
+
+(test index-probe-the-canonicalizer-refuses
+  "A probe value that signals in the canonicalizer is skipped."
+  (with-find-fixture (:empty t)
+    (let ((*graph* (getf *fixture* :graph)))
+      (with-transaction ()
+        (make-gui-tag :word "7")))
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request "type=gui-tag&slot=word&op=is&value=7")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (= 1 (length (jref json :nodes))))))))
+
+(test index-probes-that-canonicalize-alike
+  "Probes that canonicalize to the same key walk the range once."
+  (with-find-fixture (:empty t)
+    (let ((*graph* (getf *fixture* :graph)))
+      (with-transaction ()
+        (make-gui-tag :num 7)))
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request "type=gui-tag&slot=num&op=is&value=7")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (= 1 (length (jref json :nodes))))))))
+
+(test unique-search-tries-every-probe
+  "Unique search tries every probe and counts only hits as read."
+  (with-find-fixture (:empty t)
+    (let ((*graph* (getf *fixture* :graph)))
+      (with-transaction ()
+        (make-gui-tag :key "7")
+        (make-gui-tag :key 7)))
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request "type=gui-tag&slot=key&op=is&value=7")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))
+        (is (= 2 (jref json :read)))
+        (is (= 2 (length (jref json :nodes))))))))
+
+(test starts-on-an-unbuilt-canonicalizing-index
+  "Unbuilt canonicalizing index falls back to read for starts, index for is."
+  (with-find-fixture (:empty t)
+    (with-gui-server ()
+      (multiple-value-bind (json status)
+          (find-nodes-request "type=gui-tag&slot=word&op=starts&value=a")
+        (is (= 200 status))
+        (is (string= "read" (jref json :how))))
+      (multiple-value-bind (json status)
+          (find-nodes-request "type=gui-tag&slot=word&op=is&value=a")
+        (is (= 200 status))
+        (is (string= "index" (jref json :how)))))))

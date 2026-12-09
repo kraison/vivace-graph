@@ -143,6 +143,13 @@ graph and clock (globals, not LET -- see the file header)."
 (def-vertex gui-note () ((body)) :gui-find-graph)
 (def-index gui-doc lang :gui-find-graph)
 (def-index gui-doc pages :gui-find-graph)
+;; No node of it in the fixture: its index is declared, never built.
+(def-vertex gui-empty () ((word :index t)) :gui-find-graph)
+;; A canonicalizing index, and a unique slot.
+(def-vertex gui-tag ()
+  ((word :index string-downcase) (num :index princ-to-string)
+   (key :unique t))
+  :gui-find-graph)
 
 (defun populate-find-fixture (graph)
   (let ((*graph* graph)
@@ -175,9 +182,10 @@ graph and clock (globals, not LET -- see the file header)."
           :notes (nreverse notes)
           :edge edge)))
 
-(defmacro with-find-fixture (() &body body)
-  "Open a system clock, build a populated :GUI-FIND-GRAPH, run BODY,
-then tear down graph and clock (GH #553, design 5.1)."
+(defmacro with-find-fixture ((&key empty) &body body)
+  "Open a system clock, build a populated :GUI-FIND-GRAPH (or empty
+when EMPTY is true), run BODY, then tear down graph and clock (GH #553,
+design 5.1)."
   `(let ((dir (graph-db-test-scratch:make-scratch-directory
                "graph-db-find")))
      (setf graph-db::*system-clock*
@@ -185,7 +193,11 @@ then tear down graph and clock (GH #553, design 5.1)."
      (let ((graph (make-graph *gui-find-graph-name* (namestring dir)
                               :buffer-pool-size 1000)))
        (unwind-protect
-            (let ((*fixture* (populate-find-fixture graph)))
+            (let ((*fixture* ,(if empty
+                                  '(list :graph graph
+                                         :location (namestring
+                                                    (graph-db::location graph)))
+                                  '(populate-find-fixture graph))))
               ,@body)
          (let ((live (lookup-graph *gui-find-graph-name*)))
            (when live
