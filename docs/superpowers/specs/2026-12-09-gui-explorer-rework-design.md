@@ -375,8 +375,11 @@ How it is served:
   ancestor's other subtypes as well, so each entry's node is checked
   against the type asked for; a walk therefore also stops after a
   step's worth of entries read, and says how many in `read`. The
-  value is tried as a string and, when it reads as a number, as that
-  number. The index matches as it was declared: exact case unless it
+  value is tried as a string and, when it reads as an integer, as
+  that integer; another number (1.5) is found by a read (`contains`),
+  not through the index. A probe the index's canonicalizer refuses
+  is left out, and a hit is kept only if the node as read still
+  carries the entry's key, as the engine's own lookups check. The index matches as it was declared: exact case unless it
   canonicalizes. There is no total count: the page's foot says
   "N found by the index" only when the walk has ended. *(The mockup
   always shows a total; it had the whole answer in hand.)*
@@ -434,9 +437,14 @@ or `in`, required), `limit` (default 20, 100 at the most), `after`,
 `names`.
 
 The answer: `nodes` (briefs with `more`, as 5.1), `edges`
-(`{id, type, from, to}`, as the neighbourhood's), `count` (the
-kind's count, as 5.2), `next`. Only the page's edges and their far
-ends are read. Under one read snapshot, as the neighbourhood is.
+(`{id, type, from, to}`, as the neighbourhood's), `next`. Only the
+page's edges and their far ends are read, a step's worth at the
+most, under one read snapshot as the neighbourhood is. It gives no
+count: a count reads every edge of the kind (5.2), which would make
+a page of one cost the whole node, and the page has the count from
+the node route already (found in review, 2026-12-09). An edge is a
+row when the engine's own walks would keep it (`active-edge-p`), so
+the pages and the node route's counts agree.
 
 ### 5.4 `GET neighborhood/:id`
 
