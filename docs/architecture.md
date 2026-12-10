@@ -292,7 +292,7 @@ conflict and field-stamp steps a peer adds to the journal write.
 3432-3480, 3510-3545, 3560-3578, 3639-3685, 3704-3846, 3850-4002,
 4054-4104`; `globals.lisp:78-88, 541-549`; `graph-class.lisp:506-516`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
-424-426, 612-615`; `prologc.lisp:1789-1799`;
+424-426, 612-615`; `prologc.lisp:1790-1800`;
 `transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.
 
 Where the other docs disagreed with the code these figures were drawn

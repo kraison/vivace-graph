@@ -602,3 +602,22 @@ both arms, so what the test or an arm binds reaches them at run time: a
                (select-flat (?r)
                  (once (and (if (< 2 1) (= ?r :x) (or (= ?r :a) (= ?r :b)))
                             (atom ?r))))))))
+
+;;; X = X succeeds (GH #482)
+
+(test a-variable-unifies-with-itself
+  "GH #482: (= ?x ?x) on a variable the compiler already holds compiled
+to a constant failure: the occurs check found ?x inside ?x, and the
+goal and every goal after it were dropped."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (with-dropped-functors ((pf-self 1))
+      (<- (pf-self 1)) (<- (pf-self 2))
+      (is (equal '(1 2) (select-flat (?x) (pf-self ?x) (= ?x ?x))))
+      (is (equal '(1) (select-flat (?x)
+                        (if (pf-self ?x) (= ?x ?x) (= ?x none)))))
+      ;; a fresh variable, and one reached through an alias
+      (is (equal '(3) (select-flat (?x) (= ?x ?x) (= ?x 3))))
+      (is (equal '(4) (select-flat (?a) (= ?a ?b) (= ?b ?a) (= ?a 4))))
+      ;; the occurs check still refuses a variable inside a term
+      (is (null (select-flat (?x) (pf-self ?y) (= ?x (f ?x))))))))

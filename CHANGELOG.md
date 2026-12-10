@@ -168,6 +168,10 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`(= ?x ?x)` compiled to a failure** (#482). On a variable the
+  compiler already held, the occurs check found `?x` inside `?x`, and
+  the goal and every goal after it compiled to a constant failure, so
+  a query returned nothing. It now succeeds and binds nothing.
 - **A hub's refusal told a device about nodes it may not see** (#584).
   The rejection a device keeps carried the refusing condition's whole
   report: for a unique value, the id of the hub's node holding it; for
