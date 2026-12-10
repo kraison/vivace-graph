@@ -34,6 +34,14 @@
 
 (def-unique uq-claim (ns ky) :graph-db-unique-test)
 
+;; A one-slot DEF-UNIQUE (GH #598): enforced at commit, and read by
+;; UNIQUE-LOOKUP by the slot's name or a one-element list.
+(def-vertex uq-widget ()
+  ((code :initarg :code :accessor uq-widget-code))
+  :graph-db-unique-test)
+
+(def-unique uq-widget (code) :graph-db-unique-test)
+
 (defun uq-fresh-class-name (prefix)
   "A fresh class name for a per-run DEF-VERTEX -- INTERNED, not a bare
 GENSYM: every registered DEF-UNIQUE is installed at graph creation now, and
@@ -707,3 +715,21 @@ lookup still answers the snapshot's version."
             "UNIQUE-LOOKUP answered a holder under a value its version lacks"))
       (is-true (unique-lookup g 'uq-user 'uname "after")
                "outside the snapshot the update is visible"))))
+
+;;;; A one-slot DEF-UNIQUE reads like a :UNIQUE slot (GH #598).
+
+(test a-one-slot-def-unique-is-read-by-unique-lookup
+  "UNIQUE-LOOKUP finds the holder of a one-slot DEF-UNIQUE's value, by the
+slot's name with a value or by a one-element list with one, committed or
+the transaction's own (GH #598)."
+  (with-uq-graph (g)
+    (let ((a (with-transaction () (make-uq-widget :code "a"))))
+      (signals unique-constraint-violation
+        (with-transaction () (make-uq-widget :code "a")))
+      (is (equalp (id a) (id (unique-lookup g 'uq-widget 'code "a"))))
+      (is (equalp (id a) (id (unique-lookup g 'uq-widget '(code) '("a")))))
+      (is (null (unique-lookup g 'uq-widget 'code "b")))
+      (with-transaction ()
+        (let ((b (make-uq-widget :code "b")))
+          (is (equalp (id b)
+                      (id (unique-lookup g 'uq-widget 'code "b")))))))))

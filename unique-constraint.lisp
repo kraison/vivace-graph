@@ -753,14 +753,17 @@ journaled.  Checks both the single-slot (:UNIQUE) and multi-slot
   "The UNIQUE-INDEX a read of CLASS-NAME.SLOT-NAMES probes.  A DEF-UNIQUE
 tuple declared but not built (GH #129) gets a transient one -- owner,
 slots, canonicalizers, scope, no store -- so the transaction's own
-writes still answer (GH #416).  Signals QUERY-PRECONDITION-ERROR when
+writes still answer (GH #416).  One slot name is a :UNIQUE slot's, else
+a one-slot DEF-UNIQUE's (GH #598).  Signals QUERY-PRECONDITION-ERROR when
 nothing declares the constraint."
   (let ((class (ignore-errors (find-class class-name nil))))
     (or (and class
-             (if (= 1 (length slot-names))
-                 (let ((d (find (first slot-names)
-                                (class-unique-slots class) :key #'first)))
-                   (and d (%unique-index-for graph d)))
+             (or (and (= 1 (length slot-names))
+                      (let ((d (find (first slot-names)
+                                     (class-unique-slots class)
+                                     :key #'first)))
+                        (and d (%unique-index-for graph d))))
+                 ;; A DEF-UNIQUE tuple, a one-slot one included (GH #598).
                  (let ((d (find slot-names
                                 (class-unique-tuple-specs class graph)
                                 :key #'first :test #'equal)))

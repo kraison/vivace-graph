@@ -11,6 +11,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A one-slot `def-unique` could not be read** (#598). It was
+  enforced at commit, but `unique-lookup` signalled
+  `query-precondition-error`, by the slot's name or a one-element list,
+  because a one-slot read looked only at `:unique` slot options. It now
+  falls back to the `def-unique` tuple.
+
 ## [5.3.0] - 2026-12-10
 
 ### Added

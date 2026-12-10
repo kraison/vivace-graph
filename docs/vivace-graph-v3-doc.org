@@ -1947,7 +1947,7 @@ Handle a violation like any other condition (readers ~ucv-class-name~, ~ucv-slot
               (ucv-value c) (ucv-existing-id c))))
 #+END_SRC
 
-Read the constraint's index with ~unique-lookup~: the live node holding a value, or ~nil~ (GH #415). The canonicalizer applies to the probe, a null probe is nothing's value, and the holder may be of any class under the constraint's owner, since a parent's constraint is one index across its subclasses. A ~def-unique~ tuple is probed by its component list (see "Multi-slot (tuple) indexes and unique constraints" below). Inside a transaction the answer is what it will commit (Chapter 5, "What a transaction sees"). An undeclared slot signals ~query-precondition-error~.
+Read the constraint's index with ~unique-lookup~: the live node holding a value, or ~nil~ (GH #415). The canonicalizer applies to the probe, a null probe is nothing's value, and the holder may be of any class under the constraint's owner, since a parent's constraint is one index across its subclasses. A ~def-unique~ tuple is probed by its component list (see "Multi-slot (tuple) indexes and unique constraints" below); a one-slot ~def-unique~ is probed by the slot's name and its value, or by a one-element list of each, as a ~:unique~ slot is (#598). Inside a transaction the answer is what it will commit (Chapter 5, "What a transaction sees"). An undeclared slot signals ~query-precondition-error~.
 
 #+BEGIN_SRC lisp
   (unique-lookup *graph* 'user 'username "alice")         ; the holder, or NIL
