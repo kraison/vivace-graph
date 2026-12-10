@@ -548,3 +548,98 @@ checks move), `tests/gui/page/server.lisp`, `tests/gui/gui-tests.lisp`.
   with a check that failed first.
 - [ ] **Step 7: Record "As built" and "Left out" here,** post what
   was built on #582, and hand the branch over with its one command.
+
+---
+
+## As built
+
+Built 2026-12-10 on `explorer-node-582`, every task in the session;
+the review by a local-agent reviewer worker.
+
+**Verified on the final tree (87a89c5):** the page driver, 199 checks,
+0 failed, three runs in a row (113 s a run on a quiet machine); the
+GUI suite, 1,560 checks, Fail 0.
+
+**How the checks were checked.** The checks for what the old page
+already had (the label, the notice, the slots' table, the panel's
+closing) were run red against it first. For what is new, 50 lines of
+the page were broken afterwards: 49 failed the check that names them,
+18 of those rerun alone or in pairs from unrelated sections, since a
+break can fail a later check by knock-on. The fiftieth, a guard on a
+group's late page, failed none, and rightly: the page it guarded
+lands in a part of the page already thrown away. The guard was
+removed. `frontend-open-node-is-in-the-page` was seen to fail with an
+id taken out.
+
+**What the checks found that the plan did not foresee**
+
+- **An expanded node jumped.** The layout packs the picture from the
+  origin of its own space after every pass, wherever the view is; a
+  node expanded near the canvas's middle landed 800 px away, off its
+  edge. It did so before the rework too. The picture is now moved
+  back after a pass, so the node expanded stays where it was.
+- **The panel closed when anything was removed from the canvas,**
+  not only what it was on.
+- **Two clicks within a quarter of a second on two different things
+  expanded the second.** The canvas's library calls any two such
+  clicks a double click. Both must now be on the same node.
+- **A hundred neighbours ran under the node's panel.** The draw-back
+  asked whether the neighbourhood's size would fit, not whether it
+  was in the clear part as drawn. A screenshot showed it; the checks
+  had passed.
+- **A long name took fourteen lines of the panel's head** at 280 px.
+  It takes three, and is whole on hover.
+
+**Calls made while building,** beyond "Calls made in this plan"
+
+1. **The layout makes room for labels**
+   (`nodeDimensionsIncludeLabels`). A hundred names lay on top of one
+   another without it.
+2. **The check for C11 changed what it bounds.** It said no node
+   moves more than 400 px in a pass. A pass rearranges the picture,
+   and for one order of ids (they differ from run to run) a node
+   moved 405 px in a picture 270 px wide. It now says: the node
+   expanded does not move, nothing is stacked, and seven nodes stay
+   within 600 px each way. This is a criterion changed, not a number
+   loosened; Kevin should know of it.
+3. **The present panel checks stayed in `checks-explorer.mjs`,**
+   reading the new panel; `checks-node.mjs` has the new ones.
+4. **Where nothing can copy, the text is in a field,** selected, with
+   a button to put it away; the plan had a line of text.
+5. **"An arrow unfolds a folded panel" has no check:** the arrows are
+   in the panel, so a folded panel has none to press.
+6. **An arrow to a node not drawn selects nothing on the canvas.**
+7. **The history has no limit.** One of 200 ids had no check and
+   kept 201.
+8. **`DRIVE_ONLY=node,address`** runs chosen groups of the driver's
+   checks alone, added for the one-break-a-run reruns.
+9. **A kind coming in over the limit is checked with the node's
+   answer made to say 150:** the scratch graph has no such node.
+10. **Building began on "begin unit 4"** without a separate reading
+    of this plan; its calls were put on #582 first.
+
+**The review.** The first run read for 81 steps and wrote nothing; a
+second, told to write after 40, returned four findings. Each was
+checked by a run.
+
+- *Real, fixed, each with a check that failed first:* text that
+  could not be copied was in a line a click put away, so it could not
+  be selected; the node's buttons were made again at every change of
+  the canvas, so Expand pressed by the keyboard lost the keyboard.
+- *Real, removed:* the history's limit kept 201 ids, not 200 (call 7).
+- *Wrong:* "a node expanded when the canvas lacks it is drawn among
+  its neighbours, not at their middle". A run puts it 47 px from
+  their centre with them 100 to 130 px out: the layout pass does it.
+  The reviewer was reading a ruling withdrawn with its code.
+
+## Left out
+
+- **A symbol that is no keyword is shown as text** (call 3 of the
+  plan): telling it apart needs the routes to mark it.
+- **Folding a group, a filter inside one kind, a badge for
+  neighbours not drawn:** the design's section 10 leaves them for
+  later issues.
+- **A node with more than 100 edges of one kind coming in** is not in
+  the scratch graph; the status line's arrow for it is checked with
+  a made answer (call 9).
+- **The driver in CI** is #586.
