@@ -160,12 +160,8 @@ export function createNodePanel({ bodyEl, titleEl, kindEl, backEl,
     bodyEl.appendChild(el("h3", null, "Slots"));
     bodyEl.appendChild(slotsTable(node.slots));
     bodyEl.appendChild(el("h3", null, "Edges"));
-    // A page that comes after the panel has moved on is dropped.
-    const token = requestToken;
     bodyEl.appendChild(edgeGroups({
-      graphName: graphName(), node, namesParam,
-      still: () => token === requestToken,
-      onWalk, onAddKind }));
+      graphName: graphName(), node, namesParam, onWalk, onAddKind }));
   }
 
   // One end of an edge: by name, a way to that node; an end that is

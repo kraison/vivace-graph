@@ -27,12 +27,12 @@ function button(text, className) {
 }
 
 // NODE is the node route's answer for a vertex of GRAPHNAME.
-// STILL() is false once the panel has moved on: an answer is then
-// dropped.  ONWALK({from, node, edge}): a row was asked for.
+// ONWALK({from, node, edge}): a row was asked for.
 // ONADDKIND({from, type, direction, count}) resolves when the canvas
-// has the kind.
-export function edgeGroups({ graphName, node, namesParam, still,
-                             onWalk, onAddKind }) {
+// has the kind.  When the panel moves on, what this returned is
+// thrown away, and a page that comes later lands in it unseen.
+export function edgeGroups({ graphName, node, namesParam, onWalk,
+                             onAddKind }) {
   const from = { id: node.id, type: node.type, name: node.name };
 
   function group({ direction, type, count }) {
@@ -82,7 +82,6 @@ export function edgeGroups({ graphName, node, namesParam, still,
         const body = await api.neighbors(graphName, node.id, {
           type, direction, limit: PAGE, after: next || "",
           names: namesParam() });
-        if (!still()) return;
         const briefs = new Map((body.nodes || []).map((n) => [n.id, n]));
         for (const edge of (body.edges || [])) {
           const far = briefs.get(out ? edge.to : edge.from);
@@ -98,7 +97,6 @@ export function edgeGroups({ graphName, node, namesParam, still,
         next = body.next || null;
         tail(hadFocus);
       } catch (err) {
-        if (!still()) return;
         foot.textContent = "";
         foot.appendChild(el("p", "group-error", err.message));
       } finally {
