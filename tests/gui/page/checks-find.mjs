@@ -646,6 +646,8 @@ export async function findChecks(h, ctx) {
     row: await nameOfRow(V1),
     title: await text("#node-title"),
     canvas: Object.fromEntries(await carried())[V1],
+    label: await h.cy(
+      `cy.getElementById(${JSON.stringify(V1)}).style("label")`),
     button: await text("#find-named"),
     boxes: JSON.stringify(await boxes()),
   };
@@ -655,11 +657,12 @@ export async function findChecks(h, ctx) {
   await click("#find-on-canvas");
   renamed.listed = await nameOfRow(V1);
   await click("#find-in-graph");
-  check("4 a change renames the list, the canvas's list, the open " +
-        "node and its tab at once",
+  check("4 a change renames the list, the canvas's list and label, " +
+        "the open node and its tab at once",
         renamed.row === "Volume 001 · 1901" &&
         renamed.title === "Volume 001 · 1901" &&
         renamed.canvas === "Volume 001 · 1901" &&
+        renamed.label === "Volume 001 · 1901" &&
         renamed.listed === "Volume 001 · 1901" &&
         renamed.tab === "‹ Volume 001 · 1901" &&
         renamed.button === "title, year ▾" &&

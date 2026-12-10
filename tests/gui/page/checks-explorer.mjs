@@ -69,9 +69,9 @@ export async function explorerChecks(h, ctx) {
     `cy.nodes().map(function(n){return [n.id(),n.style("label"),` +
     `n.style("background-color"),n.style("shape")];})`);
   const of = (id) => look.find((l) => l[0] === id) || [];
-  check("C1 a node is a disc in its type's colour with the type " +
+  check("C1 3.5 a node is a disc in its type's colour with its name " +
         "under it",
-        of(A)[1] === "volume" && of(shelves.North)[1] === "shelf" &&
+        of(A)[1] === nameOf[A] && of(shelves.North)[1] === "North" &&
         of(A)[2] === of(B)[2] && of(A)[2] !== of(shelves.North)[2] &&
         of(A)[3] === "ellipse", look);
   const legend = await value(
@@ -344,22 +344,81 @@ export async function explorerChecks(h, ctx) {
         (await h.nodesDrawn()) === 0 && (await h.edgesDrawn()) === 0,
         await canvasLine());
 
-  // --- a neighbourhood cut at the limit, and Fit -------------------------
-  await h.seed("shelf", shelves.Central);
-  await foldFind();
-  await h.doubleTap(shelves.Central);
-  await until(async () => (await h.edgesDrawn()) === 100, 15000);
-  const cut = await text("#canvas-notice");
-  check("C5 C6 a neighbourhood is cut at 100 edges, and the status " +
-        "line says so",
-        (await h.nodesDrawn()) === 101 &&
-        /truncated — showing 100 edges of more \(limit 100\)/.test(cut),
-        { cut, line: await canvasLine() });
-
   const outside = () => cy(
     `(function(){var w=cy.width(),h=cy.height();` +
     `return cy.nodes().filter(function(n){var p=n.renderedPosition();` +
     `return p.x<0||p.y<0||p.x>w||p.y>h;}).length;}())`);
+  const fresh = () => cy(
+    `cy.nodes(".fresh").map(function(n){return n.id();}).sort()`);
+
+  // --- a long name -------------------------------------------------------
+  const atlases = await h.named("atlas");
+  const longName = Object.keys(atlases).find((n) => n.length > 100);
+  await h.seed("atlas", atlases[longName]);
+  const long = await cy(
+    `(function(){var n=cy.getElementById(` +
+    `${JSON.stringify(atlases[longName])});return [n.style("label"),` +
+    `n.style("text-wrap"),n.boundingBox({includeLabels:true}).w];}())`);
+  check("C1 3.5 a long name is cut with an ellipsis at about 130 px",
+        long[0] === longName && long[1] === "ellipsis" &&
+        long[2] > 100 && long[2] <= 140, long);
+  await click("#canvas-clear");
+
+  // --- an expansion that fits, and what it added -------------------------
+  await h.seed("shelf", shelves.North);
+  const view0 = await cy(`[cy.zoom(),cy.pan().x,cy.pan().y]`);
+  const north0 = await h.place(shelves.North);
+  await h.doubleTap(shelves.North);
+  await until(async () => (await h.nodesDrawn()) === 4);
+  const view1 = await cy(`[cy.zoom(),cy.pan().x,cy.pan().y]`);
+  const north1 = await h.place(shelves.North);
+  check("C5 3.5 an expansion that fits leaves the view, and the " +
+        "node, where they were",
+        view0[0] === 1 && JSON.stringify(view1) === JSON.stringify(view0) &&
+        near(north1.x, north0.x, 1) && near(north1.y, north0.y, 1) &&
+        (await outside()) === 0,
+        { view0, view1, north0, north1, out: await outside() });
+  const three = [1, 2, 3].map((n) => volumes[`Volume 00${n}`]).sort();
+  const marked = await fresh();
+  const ring = await cy(
+    `[cy.getElementById(${JSON.stringify(three[0])})` +
+    `.style("border-style"),cy.getElementById(` +
+    `${JSON.stringify(shelves.North)}).style("border-style")]`);
+  await h.read(A);
+  const markedThen = await fresh();
+  check("3.5 what an action added is marked until the next action",
+        JSON.stringify(marked) === JSON.stringify(three) &&
+        ring[0] === "dashed" && ring[1] === "solid" &&
+        JSON.stringify(markedThen) === JSON.stringify([A]),
+        { marked, ring, markedThen });
+  await click("#node-dismiss");
+  await closed();
+  await click("#canvas-clear");
+
+  // --- a neighbourhood cut at the limit, and Fit -------------------------
+  await h.seed("shelf", shelves.Central);
+  await foldFind();
+  // Drawn large first, so that a hundred neighbours cannot fit.
+  let at = await h.place(shelves.Central);
+  for (let i = 0; i < 40 && (await cy("cy.zoom()")) < 2; i += 1) {
+    await h.wheel(at.x, at.y, -400);
+    await h.idle(60);
+  }
+  const zoomed = await cy("cy.zoom()");
+  at = await h.place(shelves.Central);
+  await h.doubleTap(shelves.Central);
+  await until(async () => (await h.edgesDrawn()) === 100, 15000);
+  const cut = await text("#canvas-notice");
+  check("C5 C6 3.5 a neighbourhood is cut at 100 edges, and the " +
+        "status line says the true total",
+        (await h.nodesDrawn()) === 101 &&
+        cut === "Central: 100 of 120 edges shown",
+        { cut, line: await canvasLine() });
+  check("C5 3.5 the view draws back when the neighbours do not fit",
+        zoomed >= 2 && (await outside()) === 0 &&
+        (await cy("cy.zoom()")) < zoomed,
+        { zoomed, now: await cy("cy.zoom()"), out: await outside() });
+
   host = await h.box("#cy");
   // Zoomed in by the wheel until the view has lost more than ten:
   // how many notches that takes depends on the zoom it began at.
