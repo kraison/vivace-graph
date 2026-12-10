@@ -1,0 +1,210 @@
+;;;; graph-db perf report
+;;;; tag=gate-5.3.0-ab-v530-r3 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xeon-1
+
+;; insert-vertices                        OPS 20000  SECONDS 1.43  OPS/S 13986  
+;; lookup-by-id                           OPS 20000  SECONDS 0.317  OPS/S 63090  
+;; scan-vertices                          OPS 20000  SECONDS 0.06  OPS/S 333328  
+;; update-vertices                        OPS 20000  SECONDS 0.846  OPS/S 23640  
+;; delete-vertices                        OPS 10000  SECONDS 0.326  OPS/S 30674  
+;; insert-edges                           OPS 20000  SECONDS 2.081  OPS/S 9611  
+;; scan-edges                             OPS 20000  SECONDS 0.11  OPS/S 181815  
+;; scan-in-tx                             OPS 200  SECONDS 0.071  OPS/S 2817  
+;; scan-committed                         OPS 200  SECONDS 0.001  OPS/S 200000  
+;; view-lookup                            OPS 20000  SECONDS 0.447  OPS/S 44742  
+;; unique-insert                          OPS 20000  SECONDS 2.161  OPS/S 9255  
+;; unique-baseline-plain-insert           OPS 20000  SECONDS 1.238  OPS/S 16155  
+;; indexed-insert                         OPS 20000  SECONDS 1.882  OPS/S 10627  
+;; index-lookup-eq                        OPS 20000  SECONDS 0.404  OPS/S 49504  
+;; index-range-1pct                       OPS 2000  SECONDS 1.057  OPS/S 1892  
+;; index-fullscan-eq                      OPS 200  SECONDS 5.948  OPS/S 34  
+;; prolog-is-a-scan                       OPS 10000  SECONDS 0.015  OPS/S 666622  
+;; prolog-edge-join                       OPS 5000  SECONDS 0.017  OPS/S 294135  
+;; commit-batched-1txn                    OPS 5000  SECONDS 0.293  OPS/S 17064  
+;; commit-per-op-Ntxn                     OPS 5000  SECONDS 1.271  OPS/S 3934  
+;; concurrent-rw                          OPS 32000  SECONDS 5.803  OPS/S 5514  
+;; heap-used-after-inserts                BYTES 1601034  PER-OP 80  
+;; heap-used-after-updates                BYTES 3361034  PER-OP 168  
+;; snapshot                               SECONDS 0.481  
+;; restore-replay                         SECONDS 1.66  
+;; reopen                                 SECONDS 1.53  
+;; commit-multigraph-n1                   OPS 1000  SECONDS 0.269  OPS/S 3717  US/COMMIT 269.005  
+;; commit-multigraph-n2                   OPS 2000  SECONDS 0.272  OPS/S 7353  US/COMMIT 272.006  
+;; commit-multigraph-n4                   OPS 4000  SECONDS 0.335  OPS/S 11940  US/COMMIT 335.007  
+;; commit-multigraph-n8                   OPS 8000  SECONDS 0.343  OPS/S 23323  US/COMMIT 343.006  
+;; commit-multigraph-n8-rawwm             OPS 8000  SECONDS 0.394  OPS/S 20304  US/COMMIT 394.008  
+;; watermark-persist-warm                 OPS 20000  SECONDS 0.234  OPS/S 85468  
+;; watermark-raw-write-warm               OPS 20000  SECONDS 0.227  OPS/S 88104  
+;; v5scan-f0-s1                           OPS 10000  SECONDS 0.047  OPS/S 212761  US/EDGE 4.7  EMITTED 2000  
+;; v5scan-f0-s2                           OPS 10000  SECONDS 0.047  OPS/S 212761  US/EDGE 4.7  EMITTED 2000  
+;; v5scan-f0-s4                           OPS 10000  SECONDS 0.05  OPS/S 199996  US/EDGE 5.0  EMITTED 2000  
+;; v5scan-f0-s8                           OPS 10000  SECONDS 0.047  OPS/S 212761  US/EDGE 4.7  EMITTED 2000  
+;; v5scan-f10-s1                          OPS 10000  SECONDS 0.05  OPS/S 199996  US/EDGE 5.0  EMITTED 1800  
+;; v5scan-f10-s2                          OPS 10000  SECONDS 0.063  OPS/S 158725  US/EDGE 6.3  EMITTED 1800  
+;; v5scan-f10-s4                          OPS 10000  SECONDS 0.074  OPS/S 135131  US/EDGE 7.4  EMITTED 1800  
+;; v5scan-f10-s8                          OPS 10000  SECONDS 0.07  OPS/S 142853  US/EDGE 7.0  EMITTED 1800  
+;; v5scan-f50-s1                          OPS 10000  SECONDS 0.059  OPS/S 169489  US/EDGE 5.9  EMITTED 1000  
+;; v5scan-f50-s2                          OPS 10000  SECONDS 0.115  OPS/S 86954  US/EDGE 11.5  EMITTED 1000  
+;; v5scan-f50-s4                          OPS 10000  SECONDS 0.117  OPS/S 85469  US/EDGE 11.7  EMITTED 1000  
+;; v5scan-f50-s8                          OPS 10000  SECONDS 0.149  OPS/S 67113  US/EDGE 14.9  EMITTED 1000  
+;; clock-commit-local                     OPS 2000  SECONDS 0.484  OPS/S 4132  US/COMMIT 242.004  
+;; clock-commit-clocked                   OPS 2000  SECONDS 0.494  OPS/S 4049  US/COMMIT 247.005  
+;; clock-epoch-alloc                      OPS 50000  SECONDS 0.004  OPS/S 12499999  
+;; clock-attach                           OPS 100  SECONDS 0.003  OPS/S 33333  
+;; clock-epoch-alloc-contended            OPS 20000  SECONDS 0.007  OPS/S 2857143  
+;; memory-open-rebuild                    SECONDS 0.444  
+;; memory-checkpoint                      SECONDS 0.139  
+;; memory-open-image-restore              SECONDS 0.23  
+;; compact-conservative                   SECONDS 0.603  COMPACTED 600  
+;; compact-trust-tags                     SECONDS 0.733  COMPACTED 800  
+;; peer-export-scope                      OPS 3601  SECONDS 0.103  OPS/S 34960  
+;; peer-apply                             OPS 3601  SECONDS 2.773  OPS/S 1299  
+;; vector-insert                          OPS 5000  SECONDS 0.761  OPS/S 6570  
+;; vector-knn-k10                         OPS 200  SECONDS 0.936  OPS/S 214  
+;; vector-knn-k10-20k                     OPS 100  SECONDS 1.821  OPS/S 55  
+;; claim-writes-unlinked                  OPS 4000  SECONDS 2.86  OPS/S 1399  
+;; claim-sweep-backfill                   SECONDS 13.421  
+;; claim-sweep-backfill-linked            EDGES 8000  
+;; claim-writes-linked                    OPS 4000  SECONDS 7.031  OPS/S 569  
+;; two-hop-related                        OPS 200  SECONDS 0.146  OPS/S 1370  
+;; two-hop-node-claims                    OPS 200  SECONDS 0.029  OPS/S 6896  
+;; two-hop-claim-endpoint                 OPS 200  SECONDS 0.021  OPS/S 9523  
+;; two-hop-claims-touching                OPS 200  SECONDS 0.053  OPS/S 3774  
+;; two-hop-speedup-lisp                   RATIO 1.828  
+;; two-hop-speedup-prolog                 RATIO 0.363  
+;; key-page-first-500                     SECONDS 0.059  
+;; key-page-last-500                      SECONDS 0.054  
+;; key-page-depth-ratio                   RATIO 0.915  
+;; forward-step-small                     MS 3.0d0  
+;; forward-step-large                     MS 4.0d0  
+;; forward-step-scale-ratio               RATIO 1.333d0  
+;; rules-rerun                            OPS 20  SECONDS 6.864  OPS/S 3  
+;; clause-assert                          OPS 500  SECONDS 0.341  OPS/S 1466  
+;; clause-bound-first-arg                 OPS 5000  SECONDS 0.02  OPS/S 249988  
+;; clause-assert-10k                      OPS 10000  SECONDS 11.525  OPS/S 868  
+;; clause-bound-first-arg-10k             OPS 20000  SECONDS 0.077  OPS/S 259737  
+;; guarded-shape-repeat                   OPS 500  SECONDS 0.215  OPS/S 2326  
+;; guarded-goals-repeat-interpreted       OPS 500  SECONDS 0.062  OPS/S 8064  
+;; guarded-goals-repeat-compiled          OPS 500  SECONDS 0.037  OPS/S 13514  
+;; change-feed-cursor                     SECONDS 0.039  
+;; change-feed-cursor-rows                ROWS 1000  
+;; k-hop-3-select                         OPS 100  SECONDS 0.003  OPS/S 33333  
+;; shortest-path-lisp-bfs                 OPS 100  SECONDS 0.066  OPS/S 1515  
+;; reachable-closure-handwritten          OPS 100  SECONDS 0.327  OPS/S 306  
+;; aggregate-count-findall                OPS 100  SECONDS 0.002  OPS/S 50000  
+;; k-hop-3-predicate                      OPS 100  SECONDS 0.003  OPS/S 33333  
+;; reachable-predicate                    OPS 100  SECONDS 0.318  OPS/S 314  
+;; aggregate-count-predicate              OPS 100  SECONDS 0.002  OPS/S 50000  
+;; traced-k-hop-3-select                  OPS 100  SECONDS 0.023  OPS/S 4348  
+;; recursive-ring-closure                 SECONDS 0.158  
+;; recursive-ring-outcome                 OUTCOME COMPLETE  SOLUTIONS 200  
+
+(:PERF-REPORT :TAG "gate-5.3.0-ab-v530-r3" :IMPL "SBCL 2.6.6" :SCALE :NORMAL
+ :GENERATION 5 :HOST "linux-xeon-1" :ENTRIES
+ (("insert-vertices" :OPS 20000 :SECONDS 1.43 :OPS/S 13986)
+  ("lookup-by-id" :OPS 20000 :SECONDS 0.317 :OPS/S 63090)
+  ("scan-vertices" :OPS 20000 :SECONDS 0.06 :OPS/S 333328)
+  ("update-vertices" :OPS 20000 :SECONDS 0.846 :OPS/S 23640)
+  ("delete-vertices" :OPS 10000 :SECONDS 0.326 :OPS/S 30674)
+  ("insert-edges" :OPS 20000 :SECONDS 2.081 :OPS/S 9611)
+  ("scan-edges" :OPS 20000 :SECONDS 0.11 :OPS/S 181815)
+  ("scan-in-tx" :OPS 200 :SECONDS 0.071 :OPS/S 2817)
+  ("scan-committed" :OPS 200 :SECONDS 0.001 :OPS/S 200000)
+  ("view-lookup" :OPS 20000 :SECONDS 0.447 :OPS/S 44742)
+  ("unique-insert" :OPS 20000 :SECONDS 2.161 :OPS/S 9255)
+  ("unique-baseline-plain-insert" :OPS 20000 :SECONDS 1.238 :OPS/S 16155)
+  ("indexed-insert" :OPS 20000 :SECONDS 1.882 :OPS/S 10627)
+  ("index-lookup-eq" :OPS 20000 :SECONDS 0.404 :OPS/S 49504)
+  ("index-range-1pct" :OPS 2000 :SECONDS 1.057 :OPS/S 1892)
+  ("index-fullscan-eq" :OPS 200 :SECONDS 5.948 :OPS/S 34)
+  ("prolog-is-a-scan" :OPS 10000 :SECONDS 0.015 :OPS/S 666622)
+  ("prolog-edge-join" :OPS 5000 :SECONDS 0.017 :OPS/S 294135)
+  ("commit-batched-1txn" :OPS 5000 :SECONDS 0.293 :OPS/S 17064)
+  ("commit-per-op-Ntxn" :OPS 5000 :SECONDS 1.271 :OPS/S 3934)
+  ("concurrent-rw" :OPS 32000 :SECONDS 5.803 :OPS/S 5514)
+  ("heap-used-after-inserts" :BYTES 1601034 :PER-OP 80)
+  ("heap-used-after-updates" :BYTES 3361034 :PER-OP 168)
+  ("snapshot" :SECONDS 0.481) ("restore-replay" :SECONDS 1.66)
+  ("reopen" :SECONDS 1.53)
+  ("commit-multigraph-n1" :OPS 1000 :SECONDS 0.269 :OPS/S 3717 :US/COMMIT
+   269.005)
+  ("commit-multigraph-n2" :OPS 2000 :SECONDS 0.272 :OPS/S 7353 :US/COMMIT
+   272.006)
+  ("commit-multigraph-n4" :OPS 4000 :SECONDS 0.335 :OPS/S 11940 :US/COMMIT
+   335.007)
+  ("commit-multigraph-n8" :OPS 8000 :SECONDS 0.343 :OPS/S 23323 :US/COMMIT
+   343.006)
+  ("commit-multigraph-n8-rawwm" :OPS 8000 :SECONDS 0.394 :OPS/S 20304
+   :US/COMMIT 394.008)
+  ("watermark-persist-warm" :OPS 20000 :SECONDS 0.234 :OPS/S 85468)
+  ("watermark-raw-write-warm" :OPS 20000 :SECONDS 0.227 :OPS/S 88104)
+  ("v5scan-f0-s1" :OPS 10000 :SECONDS 0.047 :OPS/S 212761 :US/EDGE 4.7 :EMITTED
+   2000)
+  ("v5scan-f0-s2" :OPS 10000 :SECONDS 0.047 :OPS/S 212761 :US/EDGE 4.7 :EMITTED
+   2000)
+  ("v5scan-f0-s4" :OPS 10000 :SECONDS 0.05 :OPS/S 199996 :US/EDGE 5.0 :EMITTED
+   2000)
+  ("v5scan-f0-s8" :OPS 10000 :SECONDS 0.047 :OPS/S 212761 :US/EDGE 4.7 :EMITTED
+   2000)
+  ("v5scan-f10-s1" :OPS 10000 :SECONDS 0.05 :OPS/S 199996 :US/EDGE 5.0 :EMITTED
+   1800)
+  ("v5scan-f10-s2" :OPS 10000 :SECONDS 0.063 :OPS/S 158725 :US/EDGE 6.3
+   :EMITTED 1800)
+  ("v5scan-f10-s4" :OPS 10000 :SECONDS 0.074 :OPS/S 135131 :US/EDGE 7.4
+   :EMITTED 1800)
+  ("v5scan-f10-s8" :OPS 10000 :SECONDS 0.07 :OPS/S 142853 :US/EDGE 7.0 :EMITTED
+   1800)
+  ("v5scan-f50-s1" :OPS 10000 :SECONDS 0.059 :OPS/S 169489 :US/EDGE 5.9
+   :EMITTED 1000)
+  ("v5scan-f50-s2" :OPS 10000 :SECONDS 0.115 :OPS/S 86954 :US/EDGE 11.5
+   :EMITTED 1000)
+  ("v5scan-f50-s4" :OPS 10000 :SECONDS 0.117 :OPS/S 85469 :US/EDGE 11.7
+   :EMITTED 1000)
+  ("v5scan-f50-s8" :OPS 10000 :SECONDS 0.149 :OPS/S 67113 :US/EDGE 14.9
+   :EMITTED 1000)
+  ("clock-commit-local" :OPS 2000 :SECONDS 0.484 :OPS/S 4132 :US/COMMIT
+   242.004)
+  ("clock-commit-clocked" :OPS 2000 :SECONDS 0.494 :OPS/S 4049 :US/COMMIT
+   247.005)
+  ("clock-epoch-alloc" :OPS 50000 :SECONDS 0.004 :OPS/S 12499999)
+  ("clock-attach" :OPS 100 :SECONDS 0.003 :OPS/S 33333)
+  ("clock-epoch-alloc-contended" :OPS 20000 :SECONDS 0.007 :OPS/S 2857143)
+  ("memory-open-rebuild" :SECONDS 0.444) ("memory-checkpoint" :SECONDS 0.139)
+  ("memory-open-image-restore" :SECONDS 0.23)
+  ("compact-conservative" :SECONDS 0.603 :COMPACTED 600)
+  ("compact-trust-tags" :SECONDS 0.733 :COMPACTED 800)
+  ("peer-export-scope" :OPS 3601 :SECONDS 0.103 :OPS/S 34960)
+  ("peer-apply" :OPS 3601 :SECONDS 2.773 :OPS/S 1299)
+  ("vector-insert" :OPS 5000 :SECONDS 0.761 :OPS/S 6570)
+  ("vector-knn-k10" :OPS 200 :SECONDS 0.936 :OPS/S 214)
+  ("vector-knn-k10-20k" :OPS 100 :SECONDS 1.821 :OPS/S 55)
+  ("claim-writes-unlinked" :OPS 4000 :SECONDS 2.86 :OPS/S 1399)
+  ("claim-sweep-backfill" :SECONDS 13.421)
+  ("claim-sweep-backfill-linked" :EDGES 8000)
+  ("claim-writes-linked" :OPS 4000 :SECONDS 7.031 :OPS/S 569)
+  ("two-hop-related" :OPS 200 :SECONDS 0.146 :OPS/S 1370)
+  ("two-hop-node-claims" :OPS 200 :SECONDS 0.029 :OPS/S 6896)
+  ("two-hop-claim-endpoint" :OPS 200 :SECONDS 0.021 :OPS/S 9523)
+  ("two-hop-claims-touching" :OPS 200 :SECONDS 0.053 :OPS/S 3774)
+  ("two-hop-speedup-lisp" :RATIO 1.828) ("two-hop-speedup-prolog" :RATIO 0.363)
+  ("key-page-first-500" :SECONDS 0.059) ("key-page-last-500" :SECONDS 0.054)
+  ("key-page-depth-ratio" :RATIO 0.915) ("forward-step-small" :MS 3.0d0)
+  ("forward-step-large" :MS 4.0d0) ("forward-step-scale-ratio" :RATIO 1.333d0)
+  ("rules-rerun" :OPS 20 :SECONDS 6.864 :OPS/S 3)
+  ("clause-assert" :OPS 500 :SECONDS 0.341 :OPS/S 1466)
+  ("clause-bound-first-arg" :OPS 5000 :SECONDS 0.02 :OPS/S 249988)
+  ("clause-assert-10k" :OPS 10000 :SECONDS 11.525 :OPS/S 868)
+  ("clause-bound-first-arg-10k" :OPS 20000 :SECONDS 0.077 :OPS/S 259737)
+  ("guarded-shape-repeat" :OPS 500 :SECONDS 0.215 :OPS/S 2326)
+  ("guarded-goals-repeat-interpreted" :OPS 500 :SECONDS 0.062 :OPS/S 8064)
+  ("guarded-goals-repeat-compiled" :OPS 500 :SECONDS 0.037 :OPS/S 13514)
+  ("change-feed-cursor" :SECONDS 0.039) ("change-feed-cursor-rows" :ROWS 1000)
+  ("k-hop-3-select" :OPS 100 :SECONDS 0.003 :OPS/S 33333)
+  ("shortest-path-lisp-bfs" :OPS 100 :SECONDS 0.066 :OPS/S 1515)
+  ("reachable-closure-handwritten" :OPS 100 :SECONDS 0.327 :OPS/S 306)
+  ("aggregate-count-findall" :OPS 100 :SECONDS 0.002 :OPS/S 50000)
+  ("k-hop-3-predicate" :OPS 100 :SECONDS 0.003 :OPS/S 33333)
+  ("reachable-predicate" :OPS 100 :SECONDS 0.318 :OPS/S 314)
+  ("aggregate-count-predicate" :OPS 100 :SECONDS 0.002 :OPS/S 50000)
+  ("traced-k-hop-3-select" :OPS 100 :SECONDS 0.023 :OPS/S 4348)
+  ("recursive-ring-closure" :SECONDS 0.158)
+  ("recursive-ring-outcome" :OUTCOME :COMPLETE :SOLUTIONS 200)))
