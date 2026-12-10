@@ -1998,6 +1998,7 @@ Both forms produce the same index; ~def-index~ may even be evaluated before its 
 Semantics:
 
 - *Scope* — an index on a class covers that class *and its subclasses* (a subtype IS-A), rooted at the class you name. So an index on ~user.email~ also indexes an ~admin~ subclass; ~(def-index user email …)~ indexes the ~user~ subtree even if ~email~ is declared on a parent.
+- *Reading through a subclass* — a read that names a subclass of the index's owner uses the owner's index and keeps that subclass's nodes: ~index-lookup~, ~index-range~, ~map-index~ and the Prolog predicates drop the owner's other subclasses (#585). That walks every match of the owner's index, so declare an index on a subclass that is a small part of its parent. ~index-count~, ~map-index-prefixes~ and a count index's ~count-index-lookup~ and ~map-count-index~ read entries or counts, which carry no type, so through a subclass of the owner they signal ~query-precondition-error~: read them through the owner, or declare the index on the subclass.
 - *Any slot is indexable* — a declared ~:type~ is *not* required. The type is a *hint*: with it, the index validates values and advertises ordered/range support; without it, the index is equality-first and range scans are meaningful only for homogeneous (mutually comparable) values, exactly the contract untyped slots carry everywhere in VivaceGraph.
 - *NULL-exempt* — a node whose indexed slot is ~nil~/unbound is not indexed (like ~:unique~; also keeps the index proportional to nodes that actually have the value). Ordered iteration therefore omits value-less nodes.
 - *Collation* — an optional canonicalizer (a 1-arg function: a symbol, ~#'fn~, or a lambda; e.g. ~string-downcase~) transforms the value before keying, for case-insensitive or normalized indexes. A canonicalized index orders by the canonical form, so you get case-insensitive lookup at the cost of original-case ordering from that same index. *Descending* order is a query-time concern (reverse the result), not a separate index.
@@ -2046,7 +2047,7 @@ Three *generating* predicates put the indexes in front of the query language, wh
 
 ⚠ These *generate* — they bind ~?node~ once per hit. That is a different shape from ~geo-within/3~, which *filters* already-bound arguments; ~find-within/3~ is the right analogue, and ~?node~ comes first for the same reason it does there. Without them, a query over an indexed slot had to generate candidates with ~is-a/2~ — every instance of the class — and filter one at a time with ~node-slot-value/3~, which is a filter and not a lookup. That is O(instances) against an O(log n) index the graph was already maintaining on every commit.
 
-- ~?class~ may name a *subclass* of the class the index is declared on; it resolves to the owning index, the same owner-resolution the write path does.
+- ~?class~ may name a *subclass* of the class the index is declared on; it resolves to the owning index, the same owner-resolution the write path does, and yields that subclass's nodes only (#585).
 - Either range bound may be ~nil~ *or left unbound* for an open-ended range — the same convention ~map-index~ uses, so the caller need not know which spelling is the sentinel.
 - An **unindexed slot signals**, inherited from the Lisp layer rather than re-decided. Silence would make "no index" indistinguishable from "no matching rows", and a scan fallback would make the predicate's cost unpredictable. A *declared but not yet built* index is a different case and correctly yields nothing.
 - ~find-slot-range~ streams through ~map-index~, so a query that cuts early does not materialise the whole range first.
@@ -7956,9 +7957,9 @@ This chapter provides a categorized reference for the most important exported sy
 - ~def-index (owner-class slot graph-name &key canonicalize)~ ::
   Declares an ordered secondary index on ~owner-class.slot~ (spanning subclasses) in ~graph-name~; declarative and idempotent like ~def-view~.  The slot-option form ~(slot :index t | <canonicalizer>)~ is equivalent for a single slot.  ~:canonicalize~ is an optional 1-arg function applied before keying (e.g. ~string-downcase~).
 - ~index-lookup (graph class slot value &key (collect-p t))~ ::
-  The nodes of ~class~ (and subclasses) whose ~slot~ equals ~value~, via the ordered index (equality).  Resolves nodes in ~graph~.  A declared-but-empty index returns an empty result; an unindexed slot signals an error.
+  The nodes of ~class~ (and subclasses) whose ~slot~ equals ~value~, via the ordered index (equality).  Resolves nodes in ~graph~.  A declared-but-empty index returns an empty result; an unindexed slot signals an error.  Through a subclass of the index's owner, the owner's other subclasses' nodes are dropped (#585).
 - ~index-range (graph class slot &key start end)~ / ~map-index (function graph class slot &key start end)~ ::
-  The nodes whose ~slot~ is in ~[start,end]~ (inclusive; open-ended when ~nil~), in ascending value order — collected, or streamed to ~function~.  On a multi-slot index a bound is a tuple; a short tuple is a prefix bound at either end, so a short ~end~ includes its extensions (GH #413).
+  The nodes of ~class~ (and subclasses) whose ~slot~ is in ~[start,end]~ (inclusive; open-ended when ~nil~), in ascending value order — collected, or streamed to ~function~.  On a multi-slot index a bound is a tuple; a short tuple is a prefix bound at either end, so a short ~end~ includes its extensions (GH #413).
 - ~regenerate-secondary-indexes (graph)~ ::
   Drops and rebuilds every ordered index on the graph's *current* index backend — the ~:index~/~def-index~ half of an in-place backend migration (paired with ~regenerate-all-views~, ~regenerate-unique-indexes~, ~regenerate-spatial-indexes~; see Chapter 3).
 

@@ -1089,6 +1089,39 @@ whose version at the snapshot held another value (GH #345)."
                   (key-equal (subseq k 0 (length key)) key))
              (key-equal k key)))))
 
+(defun %subclass-only (six class-name)
+  "CLASS-NAME when it is a strict subclass of SIX's owner, whose index
+also holds the owner's other subclasses' nodes; else NIL (GH #585)."
+  (unless (eq class-name (slot-index-owner-name six))
+    class-name))
+
+(defun %refuse-an-ancestors-index (class-name owners what slot-names)
+  "Signal QUERY-PRECONDITION-ERROR unless CLASS-NAME is among OWNERS,
+the classes owning a WHAT on SLOT-NAMES that covers it.  A read of
+entries or counts carries no type to keep to CLASS-NAME (GH #585)."
+  (when (and owners (not (member class-name owners)))
+    (let ((owner (loop for c in (class-precedence-list
+                                 (find-class class-name))
+                       when (member (class-name c) owners)
+                         return (class-name c))))
+      (error 'query-precondition-error
+             :reason (format nil "~S reads ~S's ~A on ~S, whose entries ~
+carry no type; read it through ~S, or declare one on ~S"
+                             class-name owner what slot-names owner
+                             class-name)))))
+
+(defun %require-own-index (graph class-name slot-name)
+  "Refuse CLASS-NAME when the index on CLASS-NAME.SLOT-NAME is an
+ancestor's, declared and built or not (GH #585)."
+  (let ((class (ignore-errors (find-class class-name nil)))
+        (slot-names (%normalize-slots slot-name)))
+    (when (and class (class-finalized-p class))
+      (%refuse-an-ancestors-index
+       class-name
+       (loop for d in (class-secondary-index-descriptors class graph)
+             when (equal (first d) slot-names) collect (second d))
+       "index" slot-names))))
+
 (defun index-lookup (graph class-name slot-name value
                      &key (collect-p t) prefix)
   "Nodes of CLASS-NAME (and subclasses) whose indexed slot(s) equal VALUE, via
@@ -1099,11 +1132,13 @@ components with PREFIX T for a scan of every tuple that starts with them (a
 tuple with a null component is still findable this way -- see
 %INDEX-TUPLE-KEY).  Signals if no index covers CLASS-NAME.SLOT-NAME.  Resolves
 ids in GRAPH.  With COLLECT-P NIL, returns T as soon as one match is found
-(GH #107)."
+(GH #107).  Trap: through a subclass of the index's owner, the walk reads
+every match of the owner's index and drops the other subclasses' (GH #585)."
   (let* ((*graph* graph)
          (six (%index-for-read graph class-name slot-name)))
     (when six                            ; NIL => declared but empty => no matches
       (let ((key (%index-key six value))
+            (only (%subclass-only six class-name))
             (result '())
             ;; GH #408: the walk skips the open transaction's own ids;
             ;; its own matching nodes follow (spec §4.3).
@@ -1113,6 +1148,7 @@ ids in GRAPH.  With COLLECT-P NIL, returns T as soon as one match is found
             (unless (and ov (overlay-effective-write ov id))
               (let ((node (%node-by-id id graph)))
                 (when (and node (not (deleted-p node))
+                           (or (null only) (typep node only))
                            (%index-hit-p six node key prefix))
                   (if collect-p
                       (push node result)
@@ -1120,9 +1156,10 @@ ids in GRAPH.  With COLLECT-P NIL, returns T as soon as one match is found
           (when ov
             (dolist (m (overlay-index-members ov six :key key
                                                      :prefix prefix))
-              (if collect-p
-                  (push (cdr m) result)
-                  (return-from index-lookup t)))))
+              (when (or (null only) (typep (cdr m) only))
+                (if collect-p
+                    (push (cdr m) result)
+                    (return-from index-lookup t))))))
         (when collect-p (nreverse result))))))
 
 (defun map-index (fn graph class-name slot-name &key start end)
@@ -1133,18 +1170,23 @@ tuple (list of component values) -- full arity, or fewer components, which
 bound only on the components given: a short START begins at its first
 extension and a short END ends after its last, so :END '(\"d\") includes
 every (\"d\" ...) row, with or without a START (GH #107, #413).  Resolves
-ids in GRAPH."
+ids in GRAPH.  Trap: through a subclass of the index's owner, the walk
+reads the owner's whole range and drops the other subclasses' (GH #585)."
   (let* ((*graph* graph)
          (six (%index-for-read graph class-name slot-name)))
     (when six                            ; NIL => declared but empty => nothing to map
       (let* ((skey (and start (%index-key six start)))
              (ekey (and end   (%index-key six end)))
+             (only (%subclass-only six class-name))
              ;; GH #408: own ids are skipped in the walk and the
              ;; transaction's own members merged in at their keys, so
              ;; the ascending order holds (spec §4.3).
              (ov (current-overlay graph))
-             (pending (and ov (overlay-index-members ov six :start skey
-                                                            :end ekey))))
+             (pending (and ov (remove-if-not
+                               (lambda (m)
+                                 (or (null only) (typep (cdr m) only)))
+                               (overlay-index-members ov six :start skey
+                                                             :end ekey)))))
         (flet ((emit-own-before (composite)
                  ;; Every pending own member sorting before COMPOSITE;
                  ;; all of them when COMPOSITE is NIL.
@@ -1158,6 +1200,7 @@ ids in GRAPH."
                     (unless (and ov (overlay-effective-write ov id))
                       (let ((node (%node-by-id id graph)))
                         (when (and node (not (deleted-p node))
+                                   (or (null only) (typep node only))
                                    (%index-hit-p six node key))
                           (emit-own-before (append key (list id)))
                           (funcall fn node)))))
@@ -1253,10 +1296,13 @@ the terminating one, never a scan (GH #350).  A bad ARITY or START
 signals QUERY-PRECONDITION-ERROR on an empty index too (GH #359).
 Inside an open transaction the prefixes are those it will commit: the
 walk skips its own ids and its own nodes' prefixes are merged in, each
-once (GH #409).  Trap: membership is live and a walk is not an atomic
+once (GH #409).  CLASS-NAME must own the index: an entry carries no
+type, so a subclass of its owner signals QUERY-PRECONDITION-ERROR
+(GH #585).  Trap: membership is live and a walk is not an atomic
 snapshot; resolve a prefix's nodes when a snapshot or a deletion
 matters."
   (%ix-check-prefix-walk slot-name arity start)
+  (%require-own-index graph class-name slot-name)
   (let* ((*graph* graph)
          (six (%index-for-read graph class-name slot-name)))
     (when six                   ; NIL => declared but empty => no prefixes
@@ -1298,9 +1344,11 @@ matters."
 equals VALUE, or with PREFIX T starts with it; 0 when none.  Same VALUE
 and PREFIX rules as INDEX-LOOKUP.  Entries, not live nodes; inside an
 open transaction, the entries it will commit: its own ids are skipped
-in the walk and its own matching nodes added (GH #350, #409).  Trap: it
-is O(range size) -- a count of a large prefix walks every entry under
-it."
+in the walk and its own matching nodes added (GH #350, #409).
+CLASS-NAME must own the index, as in MAP-INDEX-PREFIXES (GH #585).
+Trap: it is O(range size) -- a count of a large prefix walks every
+entry under it."
+  (%require-own-index graph class-name slot-name)
   (let* ((*graph* graph)
          (six (%index-for-read graph class-name slot-name)))
     (if (null six)
@@ -1365,8 +1413,8 @@ the index as a key."
 (def-global-prolog-functor find-by-slot/4 (?node ?class ?slot ?value cont)
   "Yield each node of ?CLASS (and its subclasses) whose indexed ?SLOT equals
 ?VALUE, via the secondary index.  ?CLASS may name a subclass of the class the
-index is declared on -- it resolves to the owning index.  Signals if no index
-covers ?CLASS.?SLOT."
+index is declared on -- it resolves to the owning index and yields ?CLASS's
+nodes only (GH #585).  Signals if no index covers ?CLASS.?SLOT."
   (let ((node-var (var-deref ?node))
         (class (var-deref ?class))
         (slot (var-deref ?slot))

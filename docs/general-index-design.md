@@ -137,6 +137,12 @@ All bind `(*graph* graph)` so id resolution and any accessor reads hit the queri
 Deleted nodes are filtered (`ix-remove` runs on delete, but guard reads anyway, like
 `edge-exists-p`). Descending v1 = collect a range then `nreverse`.
 
+A `class` that is a strict subclass of the index's owner reads the owner's index, which
+holds the owner's whole subtree, so each resolved node is kept only when `typep` it
+(`%subclass-only`, GH #585). The node is resolved anyway, so the check costs nothing;
+the walk still covers every match of the owner's index. The calls below that read
+entries or counts, which carry no type, refuse such a class instead.
+
 ### 6a. Distinct-prefix walk and counts (GH #350)
 
 `map-index-prefixes fn graph class slot &key arity start` calls FN once
@@ -154,6 +160,11 @@ care resolve them (`graph-db/spacetime`'s vocabulary does).
 `index-count graph class slot value &key prefix` is the size of a
 tuple's or prefix's range, counted entries, no node resolution; 0 for an
 absent prefix or a declared-but-empty index.
+
+Both read entries, with no node to check a type on, so `class` must own
+the index: a strict subclass of its owner signals
+`query-precondition-error`, declared and built or not
+(`%require-own-index`, GH #585).
 
 ### 6b. Counting index (GH #361)
 
@@ -234,7 +245,8 @@ every open would rescan and discard the sidecar.
 
 `count-index-lookup graph class slot tuple` → `(values all current)`;
 `map-count-index fn graph class slot &key depth prefix` calls FN with
-`(components all current)` in index order. Neither resolves a node.
+`(components all current)` in index order. Neither resolves a node, so
+`class` must own the count index, as in §6a (GH #585).
 `tuple` follows `%index-key`'s arity rule (at arity 1 it *is* the one
 component, list-valued or not); `prefix` is a component list at every
 arity, arity 1 included — the two are canonicalised differently on

@@ -773,6 +773,21 @@ declared."
                                    class-name slot-name
                                    (graph-name graph)))))))
 
+(defun %require-own-count-index (graph class-name slot-name)
+  "Refuse CLASS-NAME when the count index on CLASS-NAME.SLOT-NAME is an
+ancestor's: a count carries no type to keep to it (GH #585)."
+  (let ((class (find-class class-name nil))
+        (slot-names (%normalize-slots slot-name)))
+    (when (and class (class-finalized-p class))
+      (%refuse-an-ancestors-index
+       class-name
+       (loop for s in (%registered-count-index-specs graph)
+             for owner = (count-index-spec-owner-name s)
+             when (and (equal (count-index-spec-slot-names s) slot-names)
+                       (subtypep class-name owner))
+               collect owner)
+       "count index" slot-names))))
+
 (defun %count-query-key (cix value &optional list-p)
   "VALUE -- a value or a component list of at most CIX's arity -- as a
 canonical prefix, NIL mapped to +NULL-COMPONENT+; NIL for a full-arity
@@ -833,9 +848,12 @@ has no CURRENT-P; a declared-but-unbuilt index answers 0 0, having no
 map to ask.  Inside an open transaction the pair is what it will
 commit: the committed pair plus OVERLAY-COUNT-DELTA (GH #411).  Signals
 QUERY-PRECONDITION-ERROR when none is declared.  Trap: live at commit
-granularity; a re-apply is repaired by a rebuild first (GH #361)."
+granularity; a re-apply is repaired by a rebuild first (GH #361).
+CLASS-NAME must own the index: a subclass of its owner signals
+QUERY-PRECONDITION-ERROR, a count carrying no type (GH #585)."
   (let ((*graph* graph))
     (%count-refresh graph)
+    (%require-own-count-index graph class-name slot-name)
     (let ((cix (%require-count-index graph class-name slot-name)))
       (if (null cix)
           (values 0 0)
@@ -871,9 +889,11 @@ declared, or on a DEPTH or PREFIX beyond the arity.  Inside an open
 transaction the entries are those it will commit: OVERLAY-COUNT-DELTA
 adjusts each committed pair, drops one whose ALL falls to 0 and merges
 in a new entry at its place in the order (GH #411).  Trap: not an
-atomic snapshot, live at commit granularity (GH #361)."
+atomic snapshot, live at commit granularity (GH #361).  CLASS-NAME
+must own the index, as in COUNT-INDEX-LOOKUP (GH #585)."
   (let ((*graph* graph))
     (%count-refresh graph)
+    (%require-own-count-index graph class-name slot-name)
     (let ((cix (%require-count-index graph class-name slot-name)))
       (when cix
         ;; PREFIX is a component list at every arity (GH #361): the
