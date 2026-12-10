@@ -99,6 +99,44 @@ slave connects again (#552). Outside a namespace that test skips. It
 needs unprivileged user namespaces and `nft`, and takes under two
 minutes. Run it after a change to the slave's connection.
 
+## Coverage
+
+`tests/coverage.sh [SYSTEM...]` runs each test system, the main suite
+by default, in a fresh SBCL under `sb-cover`, and writes a report to
+`$COVER_DIR/<system>/` (default `${TMPDIR:-/tmp}/graph-db-coverage/`),
+its index `cover-index.html`. Only graph-db's own systems are
+instrumented: their dependencies load first, uninstrumented. The
+instrumented FASLs live in a cache of their own (`$COVER_CACHE`,
+default `~/.cache/graph-db-coverage`), so the checkout's ordinary
+build never loads them. As with that build, run one coverage run of a
+checkout at a time. The main suite takes about 47 minutes under
+instrumentation on the CI host, against about 36 without it (measured
+once, under load, 2026-12-10; GH #601).
+
+`tests/coverage-report.py` reads a report, from the checkout it
+measured:
+
+- `summary DIR` prints each engine file's expressions and branches run,
+  the worst branch coverage first (`--all` adds the test files).
+- `changed DIR BASE` lists, on the lines this checkout changed since it
+  left BASE, committed or not, the forms no test ran and the branches
+  taken one way or none, and exits 1 when it lists any. `--forms`
+  widens each change to its whole top-level form. Read it before a
+  handoff: each line gets a test, or a reason (CLAUDE.md).
+
+Two things it lists that are not gaps:
+
+- **A log4cl call's arguments** read as not run whenever the tests'
+  log level is above the call's, because log4cl does not evaluate them.
+- **A cleanup that only frees storage,** such as an index's pages
+  after a build is cut short, often has no behaviour a test can see.
+  Say so in the handoff.
+
+Coverage shows code that never ran. A missing path has no code to
+show, so list the ways into a behaviour and test each twin of a fix
+too. The open-time twins of #599 and #600 are in
+`tests/late-declaration-tests.lisp`, for each kind of index.
+
 ## Running on ECL and CCL
 
 Neither is release-gating (CLAUDE.md); both are run in dedicated

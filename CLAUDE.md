@@ -44,6 +44,19 @@ and its subdirectories, in thirteen test systems (`graph-db/test`,
 (asdf:test-system :graph-db/stress-test)
 ```
 
+**Read the coverage of what you changed before a handoff** (Kevin,
+2026-12-10, #601). `tests/coverage.sh` runs a test system under SBCL's
+sb-cover (the main suite by default); `tests/coverage-report.py changed
+DIR BASE` then lists, on the lines a branch changed, the forms no test
+ran and the branches taken one way. Each line it lists gets a test, or
+a reason in the handoff. CI publishes the main suite's report nightly
+(`docs/ci.md`, "Coverage"). Coverage shows code that never ran; it
+cannot show a path that has no code. So also list every way into the
+behaviour (each declaration form, backend, role, and make, open,
+replay or migrate path) and test each twin of a fix: #598, #599, #600
+and #602 were untested twins of tested paths (`tests/README.md`,
+"Coverage").
+
 The GUI's page has a driver of its own, outside FiveAM and outside CI:
 `tests/gui/run-page-drive.sh` clicks through the real page in a
 headless browser (`tests/README.md`). Run it before handing over a

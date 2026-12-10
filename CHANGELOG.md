@@ -11,6 +11,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+### Added
+
+- **Coverage reports** (#601). `tests/coverage.sh` runs a test system
+  under SBCL's sb-cover; `tests/coverage-report.py` prints its per-file
+  table, or the forms no test ran on the lines a branch changed. CI
+  publishes the main suite's report nightly. `tests/late-declaration-tests.lisp`
+  checks each kind of index declared on a type whose nodes are already
+  stored.
+
 ### Fixed
 
 - **A one-slot `def-unique` could not be read** (#598). It was

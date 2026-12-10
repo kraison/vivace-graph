@@ -106,6 +106,25 @@ suite's fast tier and every other lane in full (see below).
 - Fork PRs require approval before workflows run on these machines
   (repository default; do not relax it).
 
+## Coverage
+
+`.github/workflows/coverage.yml` runs the main suite, and the query,
+spacetime and rules suites, under SBCL's sb-cover (`tests/coverage.sh`,
+GH #601) nightly on `experiment`, and on demand: `gh workflow run
+coverage.yml --ref <branch>`. Each suite runs in an image of its own
+and has a report of its own: a file the main suite never loads, such
+as `query/guard.lisp`, is measured by the suite that tests it. The
+run's summary is each report's per-file table of expressions and
+branches run, and the reports, browsable HTML, are its
+`coverage-report` artifact, kept 30 days. It does not run on every push: instrumented, the main suite
+takes about 47 minutes against about 36, and on the serial runner that would double every
+push's wait. A schedule runs the workflow as `master` holds it, so the
+nightly run begins once a release carries the file.
+
+A handoff reads the coverage of what it changed, from a local run
+(`tests/README.md`, "Coverage"); the nightly report is the record of
+the whole.
+
 ## Cutting a release
 
 The flow, as 4.0.0 and 4.0.1 did it (GH #403):
