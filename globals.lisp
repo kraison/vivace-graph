@@ -558,6 +558,14 @@ that add their own write-set delta -- so those read committed state
 write against the same schema is refused again, however often it is retried.
 Transient failures (conflicts, I/O) are never subclasses (GH #151)."))
 
+(defgeneric peer-refusal-text (condition)
+  (:documentation "CONDITION's report as a string a peer device whose op
+it refused may read: the rule, and what the op itself carried, never
+another node's id or the hub's data (GH #584).  The default names the
+condition's type only; specialize it for a refusal of your own.")
+  (:method ((c constraint-violation))
+    (format nil "~A refused the op." (type-of c))))
+
 (define-condition vector-dimension-violation (constraint-violation)
   ((slot :initarg :slot :reader vdv-slot)
    (owner :initarg :owner :reader vdv-owner)
@@ -568,6 +576,9 @@ Transient failures (conflicts, I/O) are never subclasses (GH #151)."))
 not match established segment dimension ~D"
                      (vdv-slot c) (vdv-owner c) (vdv-actual c)
                      (vdv-expected c)))))
+
+(defmethod peer-refusal-text ((c vector-dimension-violation))
+  (princ-to-string c))                  ; the op's own vector and slot
 
 ;;; A precondition the query layer checked deliberately and the CALLER
 ;;; failed (GH #286): an unindexed slot, an unscoped spatial class, a wrong

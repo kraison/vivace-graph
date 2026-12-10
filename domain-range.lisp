@@ -35,6 +35,16 @@
                 (drv-edge-type c) (string-id (drv-node-id c))
                 (drv-end c) (drv-actual c) (drv-expected c)))))))
 
+(defmethod peer-refusal-text ((c domain-range-violation))
+  ;; Not ACTUAL: the endpoint's class on the hub (GH #584).
+  (ecase (drv-reason c)
+    (:dangling (princ-to-string c))     ; ids the op itself named
+    (:wrong-type
+     (format nil "Domain/range constraint on ~S violated by edge ~A: its ~
+~(~A~) endpoint is not one of~{ ~S~}."
+             (drv-edge-type c) (string-id (drv-node-id c))
+             (drv-end c) (drv-expected c)))))
+
 (defvar *schema-domain-range-metadata* (make-hash-table)
   "graph-name (symbol) -> list of DOMAIN-RANGE-SPECs (newest first).")
 

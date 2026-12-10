@@ -52,6 +52,11 @@
                      (ucv-class-name c) (ucv-slot-name c) (ucv-value c)
                      (string-id (ucv-existing-id c))))))
 
+(defmethod peer-refusal-text ((c unique-constraint-violation))
+  ;; Not the holder: it may be outside the device's scope (GH #584).
+  (format nil "Unique constraint on ~S.~S violated: value ~S is already ~
+held by another node." (ucv-class-name c) (ucv-slot-name c) (ucv-value c)))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Spec resolution: :UNIQUE <spec> -> (values TEST CANONICALIZER)
 ;;; ---------------------------------------------------------------------------

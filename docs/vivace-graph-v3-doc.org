@@ -4791,7 +4791,7 @@ On disk it closes the device and replays its live nodes into a fresh store besid
 
 On disk the fresh store is built in ~<location>.replacement~ beside the device's directory, and the old one is moved to ~<location>.replaced~ before it is deleted. Each holds a ~replacement.dat~ naming the store. If the process dies part way, the next ~open-graph~ (or ~make-graph~) of the location finishes or undoes the replacement from the markers alone: the device is then the old store or the compacted one, whole. If something else has been put at the location meanwhile, or the location is empty and the replacement beside it is not whole or cannot be read, the open (and ~make-graph~) signals ~store-replacement-cut-short~ and deletes nothing; move what is there aside, or put the old store back, and open again. If it cannot put the replacement back, the open signals. What it cannot remove afterwards (a permission, say) it logs as a warning and leaves for the next open, and the open goes on; ~compact-device~ refuses while it is there, for it still holds the old store. A directory with one of those names and no such marker is never deleted, unless it is empty, and ~compact-device~ refuses while one is there. Through a symbolic link, the directory the link names is the one replaced, and the link still reaches it; a link inside the store is removed with it, never followed, and a link under one of those names is in the way. A directory that holds a ~.dirty~ (a store open there) is never deleted, the renames are on disk (the parent directory is synced) before the old store is deleted, and ~make-graph~ refuses a location the replacement put back, or a directory one left. As with every open, no other process may use the store meanwhile (#518): one that opens the device while it is compacted can take the replacement for an abandoned one. The device's unique indexes are rebuilt at its first open after a compaction, so that values unique by origin are keyed by their origins again (#583).
 
-The application's record of refused ops, ~rejections.dat~, is kept. A rejection's message can quote a value, and for a unique value it names the node that holds it (#584): call ~clear-peer-rejections~ once they have been dealt with.
+The application's record of refused ops, ~rejections.dat~, is kept. A rejection's message can quote the device's own value, never a node of the hub's (#584); call ~clear-peer-rejections~ once they have been dealt with.
 
 What the file system and the disk keep of a file that was overwritten or removed is outside the engine. A journaling file system, a copy-on-write one and a flash disk's wear levelling can all keep old blocks: encrypt the disk where that matters.
 
@@ -4829,6 +4829,17 @@ Rejections are durable on both sides (~rejections.dat~, beside the graph,
 carried by ~migrate-graph~ with the other peer sidecars) and idempotent by
 op-id, so a device that re-streams before it has read the ack records the
 op once.
+
+A rejection's message is ~peer-refusal-text~ of the condition, not its
+report: the rule, and what the op itself carried, never what the hub
+alone holds (#584). A unique refusal says the value is held by another
+node, without naming it, for that node may be outside the device's
+scope. A cardinality refusal leaves out the count of edges, a
+domain/range refusal the endpoint's class, and the spacetime overlap and
+membership refusals the hub's claims. A refusal of the application's
+own, a ~constraint-violation~ subclass, reads as its type alone unless
+the application specializes ~peer-refusal-text~. The hub's log keeps the
+full report.
 
 *** A peer that is killed
 
@@ -8017,6 +8028,9 @@ This chapter provides a categorized reference for the most important exported sy
 
 - ~make-graph / make-memory-graph (... :peer-role :device :origin-id id :peer-host host :replication-port p :replication-key k)~ ::
   Constructs a *device* peer graph bound to a hub. ~:origin-id~ is the opaque, hub-minted 16-byte device identity.
+
+- ~peer-refusal-text (condition)~ ::
+  The message a hub sends a device whose op ~condition~, a ~constraint-violation~, refused: the rule and what the op carried, never another node's id or the hub's data.  The default names the condition's type only; specialize it for a refusal of your own.  Chapter 16 (#584).
 
 - ~compact-device (graph)~ ::
   Rewrites the store of the peer device ~graph~ to hold its live nodes and nothing else, so that nothing of a purged node is left in its files, and closes it; open it again with your own arguments.  Returns its location.  Signals ~device-not-compactable~, leaving ~graph~ as it was, while the device has an op to push, a failed pulled write to repair, or someone else's directory where it would build.  A crash part way is finished or undone by the next ~open-graph~.  Keeps ~rejections.dat~.  Chapter 16, "What a hub takes back" (#570).

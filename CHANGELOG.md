@@ -146,6 +146,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A hub's refusal told a device about nodes it may not see** (#584).
+  The rejection a device keeps carried the refusing condition's whole
+  report: for a unique value, the id of the hub's node holding it; for
+  an overlapping temporal claim or a membership, the hub's claims; for a
+  cardinality or domain/range rule, the hub's count of edges or the
+  endpoint's class. The message is now `peer-refusal-text`, which says
+  the rule and what the op itself carried. A refusal it does not know
+  reads as its type alone; an application specializes it for its own.
+  The hub's log keeps the full report.
 - **`make-graph` over a cleanly closed store corrupted it** (#587). With
   no `.dirty` there, #246's refusal never fired: the make reset the
   heap's allocation pointer and then failed, and the next open of the

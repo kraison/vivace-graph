@@ -457,6 +457,7 @@
            #:domain-range-violation
            ;; deterministic refusals + refused peer pushes (GH #151)
            #:constraint-violation #:vector-dimension-violation
+           #:peer-refusal-text                         ; GH #584
            #:peer-rejection #:peer-rejection-op-id #:peer-rejection-origin
            #:peer-rejection-lamport #:peer-rejection-device-seq
            #:peer-rejection-condition #:peer-rejection-message
