@@ -116,7 +116,9 @@ cites; one reader, deleted."
                   :region region
                   :scale i
                   :year year))
-        (make-stamp :mark "Round")
+        ;; INK is an object, for the open node to show as one.
+        (make-stamp :mark "Round"
+                    :ink '((:colour . "red") (:batch . 7)))
         (make-stamp :mark "Square")
         ;; The first three volumes cite one another, in a ring.
         (let ((a (first volumes))

@@ -9,7 +9,8 @@ import { api } from "./api.js";
 import { createRosterPane } from "./roster.js";
 import { createStatsPane } from "./stats.js";
 import { createExplorer } from "./explorer.js";
-import { createInspector } from "./inspector.js";
+import { createNodePanel } from "./node-panel.js";
+import { createClip } from "./clip.js";
 import { createFind } from "./find.js";
 import { createNamedBy } from "./named-by.js";
 import { createWorkbench } from "./workbench.js";
@@ -18,7 +19,7 @@ import { createWorkbenchSplitter } from "./wb-splitter.js";
 import { createPrefs } from "./prefs.js";
 import { createNames } from "./names.js";
 import { createFrame } from "./frame.js";
-import { createAddress } from "./address.js";
+import { createAddress, formatAddress } from "./address.js";
 
 // OPEN is the id the node's panel is on, or null.
 const state = { selected: null, open: null, tab: "explorer",
@@ -97,36 +98,31 @@ const namedBy = createNamedBy({
   onRenamed: (type) => {
     find.rerun();
     explorer.rename(type);
-    inspector.refresh(state.selected);
+    nodePanel.refresh(state.selected);
   },
 });
 
-const explorer = createExplorer({
-  hostEl: document.getElementById("cy"),
-  placeholderEl: document.getElementById("canvas-placeholder"),
-  countsEl: document.getElementById("canvas-counts"),
-  legendEl: document.getElementById("canvas-legend"),
-  noticeEl: document.getElementById("canvas-notice"),
-  clearBtn: document.getElementById("canvas-clear"),
-  fitBtn: document.getElementById("canvas-fit"),
-  tooltipEl: document.getElementById("edge-tooltip"),
-  clearRect: () => frame.clearRect(),
-  namesParam,
-  // A click on the canvas selects and shows the node in its panel,
-  // which stays folded if it was (design 3.2).
-  onElementSelect: (id) => inspector.show(state.selected, id),
-  onElementRemoved: () => inspector.hide(),
-  onCleared: () => inspector.hide(),
-  onDrawn: () => find.drawnChanged(),
-});
+// The page's address for a node of the picked graph (design 3.6),
+// for "Copy address".
+const addressOf = (id) => new URL(
+  formatAddress({ graph: state.selected, node: id }),
+  window.location.href).href;
 
-const inspector = createInspector({
+// The node's panel is made before the canvas, which tells it of what
+// is drawn as soon as it is made.
+const nodePanel = createNodePanel({
   bodyEl: document.getElementById("node-body"),
   titleEl: document.getElementById("node-title"),
   kindEl: document.getElementById("node-kind"),
   namesParam,
+  isDrawn: (id) => explorer.hasElement(id),
+  addressOf,
+  clip: createClip({ toastEl: byId("toast") }),
   onExpand: (id) => explorer.expandNode(id),
   onRemove: (id) => explorer.removeElement(id),
+  onShow: (brief) => explorer.showNode(brief),
+  // An edge's end: read as a row of Find is.
+  onWalk: ({ node }) => readNode(node),
   onOpened: ({ id, label }) => {
     state.open = id;
     frame.setNode(label);
@@ -141,7 +137,34 @@ const inspector = createInspector({
   },
 });
 
-byId("node-dismiss").addEventListener("click", () => inspector.hide());
+byId("node-dismiss").addEventListener("click", () => nodePanel.hide());
+
+const explorer = createExplorer({
+  hostEl: document.getElementById("cy"),
+  placeholderEl: document.getElementById("canvas-placeholder"),
+  countsEl: document.getElementById("canvas-counts"),
+  legendEl: document.getElementById("canvas-legend"),
+  noticeEl: document.getElementById("canvas-notice"),
+  clearBtn: document.getElementById("canvas-clear"),
+  fitBtn: document.getElementById("canvas-fit"),
+  tooltipEl: document.getElementById("edge-tooltip"),
+  clearRect: () => frame.clearRect(),
+  namesParam,
+  // A click on the canvas selects and shows the node in its panel,
+  // which stays folded if it was (design 3.2).
+  onElementSelect: (id) => nodePanel.show(state.selected, id),
+  // The panel closes when what it is on goes (I7): a node's edges
+  // go with it.
+  onElementRemoved: (ids) => {
+    if (ids.includes(state.open)) nodePanel.hide();
+  },
+  onCleared: () => nodePanel.hide(),
+  onDrawn: () => {
+    find.drawnChanged();
+    nodePanel.drawnChanged();
+  },
+});
+
 
 const frame = createFrame({
   appEl: byId("app"),
@@ -302,10 +325,10 @@ function graphIsOpen(name) {
 }
 
 function selectGraph(name) {
-  // Switching graphs empties the canvas + inspector: nodes from
-  // another graph must never linger (GH #271).
+  // Switching graphs empties the canvas and the node's panel:
+  // nodes from another graph must never linger (GH #271).
   if (name !== state.selected) {
-    inspector.hide();
+    nodePanel.hide();
     find.leave();
   }
   state.selected = name;
@@ -334,7 +357,7 @@ let arrival = 0;
 function readNode(brief) {
   if (!state.selected) return;
   showTab("explorer");
-  inspector.show(state.selected, brief.id);
+  nodePanel.show(state.selected, brief.id);
   frame.want("node");
   explorer.showNode(brief);
 }
@@ -357,13 +380,13 @@ async function arrive(place) {
   // this one stale.
   const token = ++arrival;
   const still = () => token === arrival && state.open === id;
-  inspector.pending(id);
+  nodePanel.pending(id);
   frame.want("node");
   try {
     const body = await explorer.reveal(id, still);
-    if (body && still()) inspector.showBody(body);
+    if (body && still()) nodePanel.showBody(body);
   } catch (err) {
-    if (still()) inspector.showError(id, err.message);
+    if (still()) nodePanel.showError(id, err.message);
   }
 }
 
@@ -408,7 +431,7 @@ const roster = createRosterPane({
         // and its schema-bound builder are stale by definition
         // (#271, #278).
         explorer.clear();
-        inspector.hide();
+        nodePanel.hide();
         workbench.clear();
       }
       roster.setSelected(state.selected);

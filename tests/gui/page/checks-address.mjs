@@ -9,7 +9,7 @@ export async function addressChecks(h, ctx) {
     `${JSON.stringify(title)} && ` +
     `document.querySelector("#node-body .slots-table") !== null`);
   const refusal = () => until(
-    `(document.querySelector("#node-body .inspector-error")||{})` +
+    `(document.querySelector("#node-body .node-error")||{})` +
     `.textContent`);
   const selected = async () =>
     (await cy(`cy.$(":selected").map(function(e){return e.id();})`))

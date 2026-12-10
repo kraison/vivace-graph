@@ -190,7 +190,7 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     notice("");
     tooltipEl.hidden = true;
     refreshStatus();
-    // The inspector may still show a removed element (GH #271 m-1).
+    // The node's panel may still show a removed element (GH #271).
     if (onCleared) onCleared();
   }
 
@@ -402,13 +402,15 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   }
 
   // View-local removal: cytoscape drops the node's connected edges
-  // with it, so nothing dangles.
+  // with it, so nothing dangles.  ONELEMENTREMOVED is told every id
+  // that went.
   function removeElement(id) {
     const ele = cy.getElementById(id);
     if (ele.length > 0) {
+      const gone = ele.union(ele.connectedEdges()).map((e) => e.id());
       ele.remove();
       refreshStatus();
-      if (onElementRemoved) onElementRemoved(id);
+      if (onElementRemoved) onElementRemoved(gone);
     }
   }
 
@@ -416,11 +418,19 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   fitBtn.addEventListener("click", fit);
 
   // Single click/tap = select and show; double = expand; right-click
-  // (cxttap) = view-local remove.
+  // (cxttap) = view-local remove.  cytoscape calls any two clicks
+  // within a quarter of a second a double click on the second one's
+  // target, so only two on the same node expand it.
+  let tapped = { id: null, before: null };
+  cy.on("tap", (ev) => {
+    const id = ev.target === cy ? null : ev.target.id();
+    tapped = { id, before: tapped.id };
+  });
   cy.on("tap", "node, edge", (ev) => {
     if (onElementSelect) onElementSelect(ev.target.id());
   });
   cy.on("dblclick dbltap", "node", (ev) => {
+    if (tapped.before !== ev.target.id()) return;
     expandNode(ev.target.id());
   });
   cy.on("cxttap", "node, edge", (ev) => {

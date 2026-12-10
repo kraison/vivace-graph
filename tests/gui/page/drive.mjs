@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { connect } from "./lib.mjs";
 import { sidebarChecks } from "./checks-sidebar.mjs";
 import { explorerChecks } from "./checks-explorer.mjs";
+import { nodeChecks } from "./checks-node.mjs";
 import { frameChecks } from "./checks-frame.mjs";
 import { findChecks } from "./checks-find.mjs";
 import { addressChecks } from "./checks-address.mjs";
@@ -202,6 +203,7 @@ h.named = async (type) => {
 try {
   await sidebarChecks(h, ctx);
   await explorerChecks(h, ctx);
+  await nodeChecks(h, ctx);
   await frameChecks(h, ctx);
   await findChecks(h, ctx);
   await addressChecks(h, ctx);

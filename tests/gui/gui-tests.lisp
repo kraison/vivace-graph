@@ -80,7 +80,7 @@ the vendored cytoscape build is non-trivially large (GH #271)."
             "cytoscape.min.js is suspiciously small (~A bytes)"
             (length cyto)))
       (asset "/js/explorer.js" "application/javascript")
-      (asset "/js/inspector.js" "application/javascript"))))
+      (asset "/js/node-panel.js" "application/javascript"))))
 
 (test static-workbench-asset-serves
   "The query workbench's modules serve 200 as javascript (GH #278)."
