@@ -915,6 +915,51 @@ mark {
   overflow-wrap: anywhere;
 }
 
+/* A node's edges by kind (edge-groups.js). */
+.edge-group {
+  margin: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  background: var(--bg-raised);
+}
+
+.group-type {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.group-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+.group-rows { padding: 0; }
+
+.group-rows .find-row:last-child { border-bottom: 0; }
+
+.group-more {
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.group-more:empty { display: none; }
+
+.group-error {
+  margin: 0;
+  font-family: var(--mono);
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
 .node-actions {
   display: flex;
   flex-wrap: wrap;

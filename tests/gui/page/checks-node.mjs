@@ -270,4 +270,268 @@ export async function nodeChecks(h, ctx) {
         !!withNode && (await h.nodesDrawn()) === 1 &&
         (await h.edgesDrawn()) === 0,
         { nodes: await h.nodesDrawn(), edges: await h.edgesDrawn() });
+
+  // === the edges, by kind (design 3.4, 5.3) ==============================
+  const V117 = volumes["Volume 117"];
+  const V119 = volumes["Volume 119"];
+  const V2 = volumes["Volume 002"];
+  const V3 = volumes["Volume 003"];
+  const Central = shelves.Central;
+  const North = shelves.North;
+  const groups = () => value(
+    `Array.from(document.querySelectorAll("#node-body .edge-group"))` +
+    `.map(function(g){var m=g.querySelector(".group-more button"),` +
+    `e=g.querySelector(".group-error");return {` +
+    `dir:g.dataset.direction,type:g.dataset.type,` +
+    `head:[".group-arrow",".group-type",".group-count"].map(` +
+    `function(s){return g.querySelector(s).textContent;}).join(" "),` +
+    `add:g.querySelector(".group-add").textContent,` +
+    `rows:Array.from(g.querySelectorAll("li.find-row")).map(` +
+    `function(li){return li.querySelector(".row-text").textContent;}),` +
+    `more:m?m.textContent:"",error:e?e.textContent:""};})`);
+  // The panel is on TITLE and every group has its first answer.
+  const groupsOf = async (title) => {
+    await titleIs(title);
+    await until(
+      `document.querySelector("#node-body .edges-list") !== null && ` +
+      `document.querySelectorAll('#node-body .edge-group` +
+      `[aria-busy="true"]').length === 0`);
+    return groups();
+  };
+  const groupSel = (dir, type) =>
+    `#node-body .edge-group[data-direction="${dir}"]` +
+    `[data-type="${type}"]`;
+  const rowsIn = (dir, type) => h.count(`${groupSel(dir, type)} li`);
+  const marked = () => cy(
+    `cy.nodes(".fresh").map(function(n){return n.id();}).sort()`);
+  const arrow = { out: "→", in: "←" };
+  const said = (n) => Object.entries(n.more || {})
+    .filter(([, v]) => v !== null && v !== "")
+    .map(([slot, v]) => `${slot} ${Array.isArray(v) ? v.join(", ") : v}`)
+    .join(" · ");
+
+  await h.fresh(ctx.rootUrl);
+  await h.pick(G);
+  await h.statsShown();
+  await h.read(V118);
+  const g118 = await groupsOf("Volume 118");
+  const b118 = await h.api(`api/graphs/${G}/node/${V118}`);
+  await h.read(V117);
+  const g117 = await groupsOf("Volume 117");
+  await h.read(stamps.Round);
+  const gRound = await groupsOf("Round");
+  const heads = g118.map((g) => g.head);
+  check("3.4 5.2 a node's edges are grouped by kind and direction, " +
+        "with counts, each neighbour by name",
+        JSON.stringify(heads) === JSON.stringify(b118.edges.map(
+          (e) => `${arrow[e.direction]} ${e.type} ${e.count}`)) &&
+        heads[0] === "→ cites 1" &&
+        JSON.stringify(heads.slice().sort()) ===
+          JSON.stringify(["← cites 1", "← holds 1", "→ cites 1"]) &&
+        g118.find((g) => g.head === "→ cites 1").rows.join() ===
+          "Volume 120" &&
+        g118.find((g) => g.head === "← cites 1").rows.join() ===
+          "Volume 119" &&
+        g118.find((g) => g.head === "← holds 1").rows.join() ===
+          "Central" &&
+        g118.every((g) => g.add === "Add to canvas" && g.more === "") &&
+        g117.length === 1 && g117[0].head === "← holds 1" &&
+        gRound.length === 0 &&
+        (await text("#node-body .edges-list")) === "no edges",
+        { g118, g117, gRound });
+
+  // --- a node with more edges than a page --------------------------------
+  let mark = h.requests.length;
+  await h.read(Central);
+  let hub = (await groupsOf("Central"))[0];
+  const asked = h.asked(/\/neighbors\//, mark).map((r) => r.url);
+  const first = await h.api(
+    `api/graphs/${G}/neighbors/${Central}?type=holds&direction=out`);
+  const row = await value(
+    `(function(){var li=document.querySelector("#node-body ` +
+    `.edge-group li.find-row");return [li.dataset.id,` +
+    `li.querySelector(".row-text").textContent,` +
+    `li.querySelector(".chip").textContent,` +
+    `li.querySelector(".row-more").textContent];}())`);
+  const steps = [[hub.rows.length, hub.more]];
+  for (let i = 0; i < 5; i += 1) {
+    const had = steps[steps.length - 1][0];
+    await click(`${groupSel("out", "holds")} .group-more button`);
+    await until(async () => (await rowsIn("out", "holds")) > had);
+    hub = (await groupsOf("Central"))[0];
+    steps.push([hub.rows.length, hub.more]);
+    if (i === 0) {
+      steps.focus = await value(
+        `document.activeElement && document.activeElement.textContent`);
+    }
+  }
+  check("3.4 5.8 a group lists its first 20 neighbours and 20 more " +
+        "at a time, never the node's whole kind",
+        asked.length === 1 &&
+        /\/neighbors\/[0-9a-f]{32}\?type=holds&direction=out&limit=20$/
+          .test(asked[0]) &&
+        hub.head === "→ holds 120" && hub.add === "Add first 100" &&
+        JSON.stringify(steps) === JSON.stringify([
+          [20, "Show 20 more of 100"], [40, "Show 20 more of 80"],
+          [60, "Show 20 more of 60"], [80, "Show 20 more of 40"],
+          [100, "Show 20 more of 20"], [120, ""]]) &&
+        new Set(hub.rows).size === 120 &&
+        steps.focus === "Show 20 more of 80",
+        { asked, steps, focus: steps.focus, head: hub.head });
+  check("3.4 a neighbour's row is its name, its type and two of its " +
+        "slots, as a row of Find is",
+        row[0] === first.nodes[0].id && row[1] === first.nodes[0].name &&
+        /^Volume \d{3}$/.test(row[1]) && row[2] === "volume" &&
+        row[3] === said(first.nodes[0]) && /^(year|state) /.test(row[3]),
+        { row, more: first.nodes[0].more });
+
+  // --- walking to a neighbour --------------------------------------------
+  await click("#canvas-clear");
+  await h.seed("shelf", North);
+  await h.tap(North);
+  await groupsOf("North");
+  await click(`${groupSel("out", "holds")} li[data-id="${V2}"]`);
+  await groupsOf("Volume 002");
+  const walked = {
+    nodes: (await cy(`cy.nodes().map(function(n){return n.id();})`))
+      .sort().join(),
+    edges: await cy(
+      `cy.edges().map(function(e){return [e.source().id(),` +
+      `e.target().id(),e.data("type")].join(">");})`),
+    selected: await selected(),
+    hash: await value("location.hash"),
+    at: await h.place(V2),
+    panel: await h.box("#node-panel"),
+  };
+  check("3.4 a click on a neighbour walks to it: on the canvas with " +
+        "the edge between, selected, in the clear part, and opened",
+        walked.nodes === [North, V2].sort().join() &&
+        walked.edges.join() === `${North}>${V2}>holds` &&
+        walked.selected === V2 &&
+        walked.hash === `#graph=${G}&node=${V2}` &&
+        typeof walked.at === "object" && walked.at !== null &&
+        walked.at.x < walked.panel.left, walked);
+
+  await h.tap(North);
+  await groupsOf("North");
+  await value(
+    `document.querySelector(${JSON.stringify(
+      `${groupSel("out", "holds")} li[data-id="${V3}"]`)}).focus()`);
+  await h.key("Enter", 13);
+  await groupsOf("Volume 003");
+  check("3.4 Enter on a neighbour's row walks to it",
+        (await h.nodesDrawn()) === 3 && (await h.edgesDrawn()) === 2 &&
+        (await selected()) === V3,
+        { nodes: await h.nodesDrawn(), selected: await selected() });
+
+  // --- a kind by itself --------------------------------------------------
+  await click("#canvas-clear");
+  await h.seed("volume", V118);
+  await h.tap(V118);
+  await groupsOf("Volume 118");
+  await click(`${groupSel("in", "cites")} .group-add`);
+  await until(async () => (await h.nodesDrawn()) === 2);
+  await h.idle(400);
+  check("3.4 a kind is put on the canvas by itself, and what it " +
+        "added is marked",
+        (await h.nodesDrawn()) === 2 && (await h.edgesDrawn()) === 1 &&
+        JSON.stringify(await marked()) === JSON.stringify([V119]) &&
+        (await text("#canvas-notice")) === "" &&
+        (await text("#node-title")) === "Volume 118",
+        { nodes: await h.nodesDrawn(), marked: await marked(),
+          notice: await text("#canvas-notice") });
+
+  await click("#canvas-clear");
+  await h.seed("shelf", Central);
+  await h.tap(Central);
+  await groupsOf("Central");
+  mark = h.requests.length;
+  await click(`${groupSel("out", "holds")} .group-add`);
+  await until(async () => (await h.edgesDrawn()) === 100, 15000);
+  const limits = h.asked(/\/neighbors\//, mark)
+    .map((r) => Number(/limit=(\d+)/.exec(r.url)[1]));
+  // How many nodes are under a panel, or off the canvas.
+  const outOfView = await cy(
+    `(function(){var host=document.getElementById("cy"),` +
+    `b=host.getBoundingClientRect();` +
+    `return cy.nodes().filter(function(n){var p=n.renderedPosition();` +
+    `var top=document.elementFromPoint(b.left+p.x,b.top+p.y);` +
+    `return !top||!host.contains(top);}).length;}())`);
+  check("3.4 3.5 5.8 a kind over 100 says Add first 100, adds 100 " +
+        "in as many requests as that takes, says of how many, and " +
+        "all of it is in the clear part",
+        (await h.nodesDrawn()) === 101 &&
+        (await text("#canvas-notice")) ===
+          "Central → holds: 100 of 120 edges shown" &&
+        JSON.stringify(limits) === JSON.stringify([100, 60, 20]) &&
+        outOfView === 0,
+        { nodes: await h.nodesDrawn(), limits, outOfView,
+          notice: await text("#canvas-notice") });
+  await h.shot("node-hub");
+
+  // --- answers that come too late ----------------------------------------
+  await click("#canvas-clear");
+  await h.hold(new RegExp(`/neighbors/${Central}`));
+  await h.read(Central);
+  await until(() => h.heldCount() === 1);
+  await h.read(V117);
+  const before = await groupsOf("Volume 117");
+  await h.release();
+  await h.idle(600);
+  const late = await groups();
+  check("3.4 a page that arrives for a node no longer open is dropped",
+        before.length === 1 && late.length === 1 &&
+        late[0].head === "← holds 1" && late[0].rows.join() === "Central",
+        { before, late });
+
+  await click("#canvas-clear");
+  await h.seed("shelf", Central);
+  await h.tap(Central);
+  await groupsOf("Central");
+  await h.hold(/\/neighbors\/.*limit=60/);
+  await click(`${groupSel("out", "holds")} .group-add`);
+  await until(() => h.heldCount() === 1);
+  await click("#canvas-clear");
+  await h.release();
+  await h.idle(700);
+  check("C13 3.4 a kind on its way when the canvas is cleared is " +
+        "dropped",
+        (await h.nodesDrawn()) === 0 && (await h.edgesDrawn()) === 0 &&
+        (await text("#canvas-notice")) === "",
+        { nodes: await h.nodesDrawn(), edges: await h.edgesDrawn() });
+
+  // --- a group that fails ------------------------------------------------
+  await h.stub(
+    new RegExp(`/neighbors/${V118}\\?type=cites&direction=in`),
+    JSON.stringify({ error: "unknown-type",
+                     message: "Unknown edge type cites" }), 404);
+  await h.read(V118);
+  const failed = await groupsOf("Volume 118");
+  await h.release();
+  const bad = failed.find((g) => g.head === "← cites 1");
+  check("3.4 a group's failure is the server's message in its " +
+        "place, and the other groups are whole",
+        !!bad && bad.error === "Unknown edge type cites" &&
+        bad.rows.length === 0 &&
+        failed.filter((g) => g !== bad).every(
+          (g) => g.rows.length === 1 && g.error === ""), failed);
+
+  // --- Named by reaches the neighbours -----------------------------------
+  await h.read(North);
+  await groupsOf("North");
+  await h.search({ type: "volume" });
+  await click("#find-named");
+  await click(`#find-named-pop input[data-slot="year"]`);
+  await until(async () => {
+    const now = await groups();
+    return now.length === 1 && now[0].rows.length === 3 &&
+      now[0].rows.every((r) => / · 19\d\d$/.test(r));
+  });
+  const renamed = (await groups())[0].rows.slice().sort();
+  await click("#named-default");
+  await click("#named-done");
+  check("4 3.4 a change of Named by renames the neighbours' rows",
+        JSON.stringify(renamed) === JSON.stringify([
+          "Volume 001 · 1901", "Volume 002 · 1902",
+          "Volume 003 · 1903"]), renamed);
 }

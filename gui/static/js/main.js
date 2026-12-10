@@ -114,6 +114,7 @@ const nodePanel = createNodePanel({
   bodyEl: document.getElementById("node-body"),
   titleEl: document.getElementById("node-title"),
   kindEl: document.getElementById("node-kind"),
+  graphName: () => state.selected,
   namesParam,
   isDrawn: (id) => explorer.hasElement(id),
   addressOf,
@@ -121,8 +122,19 @@ const nodePanel = createNodePanel({
   onExpand: (id) => explorer.expandNode(id),
   onRemove: (id) => explorer.removeElement(id),
   onShow: (brief) => explorer.showNode(brief),
-  // An edge's end: read as a row of Find is.
-  onWalk: ({ node }) => readNode(node),
+  // A neighbour's row walks to it along its edge; an edge's end is
+  // read as a row of Find is.
+  onWalk: ({ from, node, edge }) => {
+    if (!from) {
+      readNode(node);
+      return;
+    }
+    nodePanel.show(state.selected, node.id);
+    frame.want("node");
+    explorer.walkTo(from, node, edge);
+  },
+  onAddKind: ({ from, type, direction, count }) =>
+    explorer.addKind(from, type, direction, count),
   onOpened: ({ id, label }) => {
     state.open = id;
     frame.setNode(label);

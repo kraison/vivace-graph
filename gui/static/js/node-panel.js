@@ -7,6 +7,7 @@
 import { api } from "./api.js";
 import { edgeColor } from "./colors.js";
 import { valueCell } from "./values.js";
+import { edgeGroups } from "./edge-groups.js";
 
 const fmt = (n) => Number(n).toLocaleString("en-US");
 
@@ -54,13 +55,15 @@ const shortId = (id) => `${String(id).slice(0, 8)}…`;
 // the person's naming choices, sent with the request (design 4).
 // ISDRAWN(id) says whether the canvas has the node; ADDRESSOF(id) is
 // the page's address for it; CLIP copies.  ONEXPAND(id),
-// ONREMOVE(id), ONSHOW(brief): the buttons.  ONWALK({node}): an
-// edge's end was asked for.
+// ONREMOVE(id), ONSHOW(brief): the buttons.  ONWALK({from, node,
+// edge}): a neighbour was asked for; an edge's end comes with NODE
+// alone.  ONADDKIND: edge-groups.js.  GRAPHNAME() is the picked
+// graph.
 export function createNodePanel({ bodyEl, titleEl, kindEl,
-                                  namesParam = () => "", isDrawn,
-                                  addressOf, clip, onExpand, onRemove,
-                                  onShow, onWalk, onOpened,
-                                  onClosed }) {
+                                  graphName, namesParam = () => "",
+                                  isDrawn, addressOf, clip, onExpand,
+                                  onRemove, onShow, onWalk, onAddKind,
+                                  onOpened, onClosed }) {
   // Same stale-token pattern as stats.js: a slow response for an
   // element the user has since clicked away from must not win.
   let requestToken = 0;
@@ -132,6 +135,13 @@ export function createNodePanel({ bodyEl, titleEl, kindEl,
     bodyEl.appendChild(vertexActions(node));
     bodyEl.appendChild(el("h3", null, "Slots"));
     bodyEl.appendChild(slotsTable(node.slots));
+    bodyEl.appendChild(el("h3", null, "Edges"));
+    // A page that comes after the panel has moved on is dropped.
+    const token = requestToken;
+    bodyEl.appendChild(edgeGroups({
+      graphName: graphName(), node, namesParam,
+      still: () => token === requestToken,
+      onWalk, onAddKind }));
   }
 
   // One end of an edge: by name, a way to that node; an end that is

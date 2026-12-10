@@ -12,6 +12,7 @@ import { api } from "./api.js";
 import { nodeColor, edgeColor } from "./colors.js";
 
 const NEIGHBORHOOD_LIMIT = 100; // edges one expansion may add
+const KIND_LIMIT = 100;         // edges of one kind added at a time
 const HANDOFF_LIMIT = 50;       // node ids one query handoff may seed
 const BRIEFS_LIMIT = 100;       // ids one briefs request may name
 
@@ -172,16 +173,20 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
       y: r.y + r.h / 2 - (bb.y1 + bb.h / 2) * zoom } });
   }
 
-  // After an expansion from ID: when its neighbours do not fit in
-  // the clear part at the present zoom the view draws back to show
-  // everything; otherwise it stays as it is (design 3.5).
+  // After an expansion from ID: when the node and its neighbours
+  // are not all in the clear part, as they are drawn now, the view
+  // draws back to show everything; otherwise it stays as it is
+  // (design 3.5).
   function drawBack(id) {
     const ele = cy.getElementById(id);
     if (ele.length === 0) return;
     const r = clearRect();
-    const z = cy.zoom();
-    const bb = ele.closedNeighborhood().boundingBox();
-    if (bb.w * z > r.w - 40 || bb.h * z > r.h - 40) fit();
+    const bb = ele.closedNeighborhood().renderedBoundingBox(
+      { includeLabels: false });
+    if (bb.x1 < r.x || bb.x2 > r.x + r.w ||
+        bb.y1 < r.y || bb.y2 > r.y + r.h) {
+      fit();
+    }
   }
 
   function clear() {
@@ -214,16 +219,22 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
       : clearCentre();
     const fresh = (nodes || []).filter(
       (n) => cy.getElementById(n.id).length === 0);
-    fresh.forEach((n, i) => {
-      const angle = (2 * Math.PI * i) / fresh.length;
-      cy.add({
-        group: "nodes",
-        classes: "fresh",
-        data: { id: n.id, type: n.type, name: n.name || shortId(n.id),
-                color: nodeColor(n.type) },
-        position: { x: center.x + 90 * Math.cos(angle),
-                    y: center.y + 90 * Math.sin(angle) },
-      });
+    // The anchor, when it is new too, takes the middle of its ring.
+    const ring = fresh.filter((n) => n.id !== anchorId);
+    const put = (n, position) => cy.add({
+      group: "nodes",
+      classes: "fresh",
+      data: { id: n.id, type: n.type, name: n.name || shortId(n.id),
+              color: nodeColor(n.type) },
+      position,
+    });
+    if (ring.length < fresh.length) {
+      put(fresh.find((n) => n.id === anchorId), { ...center });
+    }
+    ring.forEach((n, i) => {
+      const angle = (2 * Math.PI * i) / ring.length;
+      put(n, { x: center.x + 90 * Math.cos(angle),
+               y: center.y + 90 * Math.sin(angle) });
     });
     let added = fresh.length;
     for (const e of (edges || [])) {
@@ -302,14 +313,61 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     if (ids.length > 0 && onDrawn) onDrawn();
   }
 
-  // A node asked for by its brief (a row of Find): on the canvas,
-  // alone selected, and centred in the clear part.
-  function showNode(brief) {
-    merge([brief], [], null);
-    const ele = cy.getElementById(brief.id);
+  // What has the id ID, if it is drawn: alone selected, and
+  // centred in the clear part.
+  function select(id) {
+    const ele = cy.getElementById(id);
+    if (ele.length === 0) return;
     cy.elements().unselect();
     ele.select();
     centre(ele);
+  }
+
+  // A node asked for by its brief (a row of Find): on the canvas,
+  // selected and centred.
+  function showNode(brief) {
+    merge([brief], [], null);
+    select(brief.id);
+  }
+
+  // A neighbour walked to from the open node (design 3.4): both on
+  // the canvas with the edge between, the neighbour selected.
+  function walkTo(from, node, edge) {
+    merge([from, node], edge ? [edge] : [], from.id);
+    select(node.id);
+  }
+
+  // One kind of FROM's neighbours on the canvas (design 3.4, 5.8):
+  // 100 edges at the most, asked for in as many pages as that takes.
+  // COUNT is how many edges of the kind the node has, for the notice.
+  async function addKind(from, type, direction, count) {
+    if (!graphName) return;
+    const gen = generation;
+    const nodes = new Map();
+    const edges = [];
+    let after = "";
+    try {
+      while (edges.length < KIND_LIMIT) {
+        const body = await api.neighbors(graphName, from.id, {
+          type, direction, limit: KIND_LIMIT - edges.length, after,
+          names: namesParam() });
+        if (gen !== generation) return; // canvas cleared/switched
+        for (const n of (body.nodes || [])) nodes.set(n.id, n);
+        edges.push(...(body.edges || []));
+        if (!body.next) break;
+        after = body.next;
+      }
+    } catch (err) {
+      if (gen === generation) notice(err.message);
+      return;
+    }
+    merge([from, ...nodes.values()], edges, from.id);
+    drawBack(from.id);
+    const arrow = direction === "out" ? "→" : "←";
+    notice(count > edges.length
+           ? `${from.name} ${arrow} ${type}: ${fmt(edges.length)} of ` +
+             `${fmt(count)} edges shown`
+           : "");
   }
 
   // Find's "Add these N": on the canvas, then everything in view.
@@ -457,5 +515,6 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
 
   return { setGraph, clear, showNode, addBriefs, drawn, rename,
            expandNode, removeElement, addNodes, reveal, fit, resize,
+           select, walkTo, addKind,
            hasElement: (id) => cy.getElementById(id).length > 0 };
 }
