@@ -2526,6 +2526,20 @@ page and the old list's are in no file of it."
     (is (null (search "pick-list" (cdr script)))
         "~A names the old list" (car script))))
 
+(test frontend-open-node-is-in-the-page
+  "GH #582, read out of the sources: the open node's arrows and the
+line that says what a copy did are in the page, the panel's script is
+loaded, and the inspector's is named in no file of it."
+  (let ((index (%static-file "index.html")))
+    (dolist (id '("node-back" "node-forward" "node-title" "node-body"
+                  "toast"))
+      (is (search (format nil "id=\"~A\"" id) index)
+          "index.html has no element ~A" id)))
+  (is (search "\"./node-panel.js\"" (%static-file "js/main.js")))
+  (dolist (script (%frontend-scripts))
+    (is (null (search "inspector.js" (cdr script)))
+        "~A names the inspector's script" (car script))))
+
 (test read-only-refuses-the-management-verbs
   "READ-ONLY: close and open answer 403 read-only from the ENDPOINT
 before touching the graph -- it stays open -- reads still answer, and

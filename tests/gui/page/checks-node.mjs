@@ -441,6 +441,29 @@ export async function nodeChecks(h, ctx) {
         { nodes: await h.nodesDrawn(), marked: await marked(),
           notice: await text("#canvas-notice") });
 
+  // A kind coming in, over the limit: the scratch graph has none,
+  // so the node's answer is made to say 150.
+  await click("#canvas-clear");
+  await h.seed("volume", V118);
+  await h.stub(new RegExp(`/node/${V118}`), JSON.stringify({
+    ...b118, edges: b118.edges.map(
+      (e) => (e.direction === "in" && e.type === "cites"
+              ? { ...e, count: 150 } : e)) }));
+  await h.tap(V118);
+  const many = (await groupsOf("Volume 118")).find(
+    (g) => g.dir === "in" && g.type === "cites");
+  await h.release();
+  await click(`${groupSel("in", "cites")} .group-add`);
+  await until(async () => (await h.nodesDrawn()) === 2);
+  const inSaid = await until(
+    `document.getElementById("canvas-notice").textContent`);
+  check("3.4 a kind coming in says so with its arrow, in its head " +
+        "and in the status line",
+        !!many && many.head === "← cites 150" &&
+        many.add === "Add first 100" &&
+        inSaid === "Volume 118 ← cites: 1 of 150 edges shown",
+        { many, inSaid });
+
   await click("#canvas-clear");
   await h.seed("shelf", Central);
   await h.tap(Central);
