@@ -98,6 +98,17 @@ export async function addressChecks(h, ctx) {
         followed && (await selected()) === C &&
         (await value("performance.timeOrigin")) === origin0,
         { followed, sel: await selected() });
+  // What an address opened is in the walk's history (design 3.4),
+  // and the arrows add nothing to the browser's.
+  await click("#node-back");
+  await titleIs(name(20));
+  const backTo = await hash();
+  await click("#node-forward");
+  await titleIs(name(30));
+  check("3.6 3.4 a node opened by an address is in the walk's history",
+        backTo === `#graph=${G}&node=${B}` &&
+        (await hash()) === `#graph=${G}&node=${C}`,
+        { backTo, then: await hash() });
   // The two changes the driver typed are the only new entries.
   const length1 = await value("history.length");
   check("3.6 the page adds nothing to the browser's history",

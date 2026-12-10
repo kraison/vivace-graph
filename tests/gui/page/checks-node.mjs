@@ -534,4 +534,181 @@ export async function nodeChecks(h, ctx) {
         JSON.stringify(renamed) === JSON.stringify([
           "Volume 001 · 1901", "Volume 002 · 1902",
           "Volume 003 · 1903"]), renamed);
+
+  // === walking back and forward (design 3.4) =============================
+  const V1 = volumes["Volume 001"];
+  const arrowsOff = () => value(
+    `[document.getElementById("node-back").disabled,` +
+    `document.getElementById("node-forward").disabled]`);
+  const where = async () => ({
+    title: await text("#node-title"),
+    hash: await value("location.hash"),
+    selected: await selected(),
+    off: await arrowsOff(),
+  });
+  const at = (id) => `#graph=${G}&node=${id}`;
+
+  await h.fresh(ctx.rootUrl);
+  await h.pick(G);
+  await h.statsShown();
+  await h.seed("shelf", North);
+  await h.tap(North);
+  await groupsOf("North");
+  const alone = await arrowsOff();
+  await click(`${groupSel("out", "holds")} li[data-id="${V2}"]`);
+  await groupsOf("Volume 002");
+  const between = await cy("cy.edges()[0].id()");
+  await h.tap(between);
+  await titleIs("holds");
+  const s0 = await where();
+  await click("#node-back");
+  await groupsOf("Volume 002");
+  const s1 = await where();
+  await click("#node-back");
+  await groupsOf("North");
+  const s2 = await where();
+  await click("#node-forward");
+  await groupsOf("Volume 002");
+  await click("#node-forward");
+  await titleIs("holds");
+  const s3 = await where();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  check("3.4 two arrows walk back and forward through what was " +
+        "opened, a node or an edge",
+        same(alone, [true, true]) &&
+        same(s0, { title: "holds", hash: at(between),
+                   selected: between, off: [false, true] }) &&
+        same(s1, { title: "Volume 002", hash: at(V2), selected: V2,
+                   off: [false, false] }) &&
+        same(s2, { title: "North", hash: at(North), selected: North,
+                   off: [true, false] }) &&
+        same(s3, s0) &&
+        (await value(`[document.getElementById("node-back").title,` +
+                     `document.getElementById("node-forward").title]`))
+          .join("|") === "Back to the node before|Forward again",
+        { alone, s0, s1, s2, s3 });
+
+  // From the middle, a node opened forgets what was ahead.
+  await click("#node-back");
+  await groupsOf("Volume 002");
+  await click("#node-back");
+  await groupsOf("North");
+  await click(`${groupSel("out", "holds")} li[data-id="${V3}"]`);
+  await groupsOf("Volume 003");
+  const forgot = await where();
+  await click("#node-back");
+  await groupsOf("North");
+  const toNorth = await where();
+  check("3.4 opening a node from the middle of the history forgets " +
+        "what was ahead",
+        same(forgot.off, [false, true]) && forgot.title === "Volume 003" &&
+        same(toNorth.off, [true, false]) && toNorth.title === "North",
+        { forgot, toNorth });
+
+  // North is open, with Volume 003 ahead: a click on North adds
+  // nothing, so what is ahead is kept.
+  await click("#canvas-fit");
+  await h.tap(North);
+  await groupsOf("North");
+  await h.idle(300);
+  check("3.4 opening what is open adds nothing to the history",
+        same(await arrowsOff(), [true, false]), await arrowsOff());
+
+  // --- back to a node the canvas no longer has ---------------------------
+  await click("#node-forward");
+  await groupsOf("Volume 003");
+  await click("#canvas-fit");
+  await h.rightTap(North);
+  await until(async () => (await h.nodesDrawn()) === 2);
+  const stayed = await text("#node-title");
+  await click("#node-back");
+  await groupsOf("North");
+  const undrawn = {
+    stayed,
+    title: await text("#node-title"),
+    selected: await selected(),
+    drawn: await cy(`cy.getElementById(${JSON.stringify(North)}).length`),
+    buttons: await value(
+      `Array.from(document.querySelectorAll("#node-body ` +
+      `.node-actions button")).map(function(b){return b.textContent;})`),
+  };
+  await click("#node-show");
+  await until(async () => (await h.nodesDrawn()) === 3);
+  await until(`document.getElementById("node-remove") !== null`);
+  const shownNow = {
+    selected: await selected(),
+    buttons: await value(
+      `Array.from(document.querySelectorAll("#node-body ` +
+      `.node-actions button")).map(function(b){return b.textContent;})`),
+    title: await text("#node-title"),
+    off: await arrowsOff(),
+  };
+  check("3.4 back to a node no longer drawn opens it without " +
+        "drawing it, and Show on canvas draws it",
+        same(undrawn, { stayed: "Volume 003", title: "North",
+                        selected: "", drawn: 0,
+                        buttons: ["Expand", "Show on canvas"] }) &&
+        same(shownNow, { selected: North,
+                         buttons: ["Expand", "Remove"], title: "North",
+                         off: [true, false] }),
+        { undrawn, shownNow });
+
+  // --- two arrows pressed close together ---------------------------------
+  // North, Volume 001, North again: back twice with both answers
+  // held, and the first asked answered last.
+  await click(`${groupSel("out", "holds")} li[data-id="${V1}"]`);
+  await groupsOf("Volume 001");
+  await click(`${groupSel("in", "holds")} li[data-id="${North}"]`);
+  await groupsOf("North");
+  await h.hold(/\/node\//);
+  await click("#node-back");
+  await click("#node-back");
+  await until(() => h.heldCount() === 2);
+  await h.release({ reverse: true });
+  await h.idle(600);
+  const quick = await where();
+  check("3.4 back pressed twice quickly ends on the node asked last",
+        quick.title === "North" && quick.hash === at(North) &&
+        same(quick.off, [true, false]) &&
+        (await text("#node-kind")) === "shelf", quick);
+
+  // --- a node of the history that is gone --------------------------------
+  await h.stub(new RegExp(`/node/${V1}`),
+               JSON.stringify({ error: "unknown-node",
+                                message: `Unknown node ${V1}` }), 404);
+  await click("#node-forward");
+  const goneSaid = await until(
+    `(document.querySelector("#node-body .node-error")||{})` +
+    `.textContent`);
+  const goneAt = await where();
+  await click("#node-forward");
+  await groupsOf("North");
+  await h.release();
+  check("3.4 a node of the history that is gone shows the server's " +
+        "message, and the arrows still work",
+        goneSaid === `Unknown node ${V1}` &&
+        goneAt.title === `${V1.slice(0, 8)}…` &&
+        same(goneAt.off, [false, false]) &&
+        same(await arrowsOff(), [false, true]) &&
+        (await text("#node-title")) === "North",
+        { goneSaid, goneAt, then: await where() });
+
+  // --- another graph -----------------------------------------------------
+  const rosterRow = (g) => `li[data-graph="${g}"]`;
+  const badge = (g) => text(`${rosterRow(g)} .badge`);
+  await h.sidebar(true);
+  await click(`${rosterRow("drive-annex")} button`);
+  await until(async () => (await badge("drive-annex")) === "open");
+  await h.pick("drive-annex");
+  await h.search({ type: "folder" });
+  await click("#find-rows li.find-row");
+  await until(
+    `document.querySelector("#node-body .slots-table") !== null`);
+  const elsewhere = await where();
+  await h.sidebar(true);
+  await click(`${rosterRow("drive-annex")} button`);
+  await until(async () => (await badge("drive-annex")) === "closed");
+  check("R7 3.4 another graph empties the history",
+        /^(East|West)$/.test(elsewhere.title) &&
+        same(elsewhere.off, [true, true]), elsewhere);
 }

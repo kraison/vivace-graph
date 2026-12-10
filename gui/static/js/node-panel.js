@@ -9,6 +9,8 @@ import { edgeColor } from "./colors.js";
 import { valueCell } from "./values.js";
 import { edgeGroups } from "./edge-groups.js";
 
+const TRAIL_MOST = 200;     // the history keeps this many
+
 const fmt = (n) => Number(n).toLocaleString("en-US");
 
 function el(tag, className, text) {
@@ -58,21 +60,43 @@ const shortId = (id) => `${String(id).slice(0, 8)}…`;
 // ONREMOVE(id), ONSHOW(brief): the buttons.  ONWALK({from, node,
 // edge}): a neighbour was asked for; an edge's end comes with NODE
 // alone.  ONADDKIND: edge-groups.js.  GRAPHNAME() is the picked
-// graph.
-export function createNodePanel({ bodyEl, titleEl, kindEl,
-                                  graphName, namesParam = () => "",
-                                  isDrawn, addressOf, clip, onExpand,
-                                  onRemove, onShow, onWalk, onAddKind,
-                                  onOpened, onClosed }) {
+// graph.  BACKEL and FORWARDEL are the two arrows; ONREVISIT(id):
+// one was pressed, and the panel is on ID again.
+export function createNodePanel({ bodyEl, titleEl, kindEl, backEl,
+                                  forwardEl, graphName,
+                                  namesParam = () => "", isDrawn,
+                                  addressOf, clip, onExpand, onRemove,
+                                  onShow, onWalk, onAddKind,
+                                  onRevisit, onOpened, onClosed }) {
   // Same stale-token pattern as stats.js: a slow response for an
   // element the user has since clicked away from must not win.
   let requestToken = 0;
   // The id the panel is on, or null, and its answer once it came.
   let current = null;
   let shown = null;
+  // The walk's history (design 3.4): the ids opened, in order, and
+  // the place in them.  It outlives a dismissal; reset() empties it.
+  let trail = [];
+  let place = -1;
+
+  function arrows() {
+    backEl.disabled = place <= 0;
+    forwardEl.disabled = place >= trail.length - 1;
+  }
+
+  // ID is opened: it goes after the place, and what was ahead is
+  // forgotten.  Opening what the place is on adds nothing.
+  function visit(id) {
+    if (trail[place] === id) return;
+    trail = trail.slice(Math.max(0, place + 1 - TRAIL_MOST),
+                        place + 1);
+    trail.push(id);
+    place = trail.length - 1;
+  }
 
   function head(id, label, kind, color) {
     current = id;
+    arrows();
     titleEl.textContent = label;
     // The head shows three lines of a long name; hovering, all.
     titleEl.title = label;
@@ -182,12 +206,19 @@ export function createNodePanel({ bodyEl, titleEl, kindEl,
   }
 
   // The panel is on ID from now, its answer still to come.
-  function pending(id) {
+  function wait(id) {
     requestToken += 1;
     shown = null;
     head(id, shortId(id), "");
     bodyEl.textContent = "";
     return requestToken;
+  }
+
+  // The same for a node opened from outside (an address), whose
+  // answer the caller brings with showBody or showError.
+  function pending(id) {
+    visit(id);
+    return wait(id);
   }
 
   // An answer of the node route, already in hand.
@@ -209,11 +240,10 @@ export function createNodePanel({ bodyEl, titleEl, kindEl,
     bodyEl.appendChild(el("p", "node-error", message));
   }
 
-  async function show(graphName, id) {
-    if (!graphName) return;
-    const token = pending(id);
+  async function ask(graph, id) {
+    const token = wait(id);
     try {
-      const body = await api.node(graphName, id, namesParam());
+      const body = await api.node(graph, id, namesParam());
       if (token !== requestToken) return; // stale response, drop it
       showBody(body);
     } catch (err) {
@@ -221,6 +251,31 @@ export function createNodePanel({ bodyEl, titleEl, kindEl,
       showError(id, err.message);
     }
   }
+
+  // A node or an edge is opened: by a click, a row, a neighbour.
+  async function show(graph, id) {
+    if (!graph) return;
+    visit(id);
+    await ask(graph, id);
+  }
+
+  // An arrow: the place moves, and nothing is added.
+  function step(by) {
+    const id = trail[place + by];
+    if (id === undefined || !graphName()) return;
+    place += by;
+    ask(graphName(), id);
+    if (onRevisit) onRevisit(id);
+  }
+
+  function reset() {
+    trail = [];
+    place = -1;
+    arrows();
+  }
+
+  backEl.addEventListener("click", () => step(-1));
+  forwardEl.addEventListener("click", () => step(1));
 
   // Ask again for the node the panel is on (a change of "Named
   // by"), leaving what is shown until the answer comes.
@@ -247,5 +302,5 @@ export function createNodePanel({ bodyEl, titleEl, kindEl,
   }
 
   return { show, pending, showBody, showError, hide, refresh,
-           drawnChanged };
+           drawnChanged, reset };
 }

@@ -313,12 +313,12 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     if (ids.length > 0 && onDrawn) onDrawn();
   }
 
-  // What has the id ID, if it is drawn: alone selected, and
-  // centred in the clear part.
+  // What has the id ID is alone selected, and centred in the clear
+  // part; when it is not drawn, nothing is selected.
   function select(id) {
     const ele = cy.getElementById(id);
-    if (ele.length === 0) return;
     cy.elements().unselect();
+    if (ele.length === 0) return;
     ele.select();
     centre(ele);
   }

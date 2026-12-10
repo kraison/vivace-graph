@@ -409,6 +409,12 @@ export async function explorerChecks(h, ctx) {
 
   // --- an expansion that fits, and what it added -------------------------
   await h.seed("shelf", shelves.North);
+  // Opened first, so that its panel is there before the expansion,
+  // and brought to the middle of what is then clear: three
+  // neighbours fit around it there.
+  await h.tap(shelves.North);
+  await panelOn("North");
+  await click("#canvas-fit");
   const view0 = await cy(`[cy.zoom(),cy.pan().x,cy.pan().y]`);
   const north0 = await h.place(shelves.North);
   await h.doubleTap(shelves.North);

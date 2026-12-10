@@ -114,6 +114,8 @@ const nodePanel = createNodePanel({
   bodyEl: document.getElementById("node-body"),
   titleEl: document.getElementById("node-title"),
   kindEl: document.getElementById("node-kind"),
+  backEl: byId("node-back"),
+  forwardEl: byId("node-forward"),
   graphName: () => state.selected,
   namesParam,
   isDrawn: (id) => explorer.hasElement(id),
@@ -135,6 +137,8 @@ const nodePanel = createNodePanel({
   },
   onAddKind: ({ from, type, direction, count }) =>
     explorer.addKind(from, type, direction, count),
+  // An arrow: the canvas selects the node if it still has it.
+  onRevisit: (id) => explorer.select(id),
   onOpened: ({ id, label }) => {
     state.open = id;
     frame.setNode(label);
@@ -341,6 +345,7 @@ function selectGraph(name) {
   // nodes from another graph must never linger (GH #271).
   if (name !== state.selected) {
     nodePanel.hide();
+    nodePanel.reset();
     find.leave();
   }
   state.selected = name;
