@@ -239,5 +239,5 @@ in Playwright's cache.
   than a page: a group's 20, a kind's 100 (three requests at this
   server's step of 40) and an expansion's 100.
 - **CI does not run it:** the runners have no browser. It takes about
-  five minutes; run it before handing over a change under
+  two minutes; run it before handing over a change under
   `gui/static/`.

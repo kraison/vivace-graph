@@ -2916,7 +2916,7 @@ it fails when a function of the list has no check, and when the page
 logs an error. Its server reads 40 ids a step, not 10,000, so that
 its small graph takes a search several steps. It needs node 22
 and a Chromium headless shell (~CHROME~ names one; the default is
-Playwright's cache), takes about five minutes, and leaves
+Playwright's cache), takes about two minutes, and leaves
 screenshots in the directory given as its argument.
 ~DRIVE_ONLY=node,address~ runs the named groups of checks alone. CI does not run
 it: the runners have no browser. Run it before handing over a change
