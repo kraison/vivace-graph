@@ -985,9 +985,16 @@ mark {
 }
 
 .toast.by-hand {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.toast input {
+  min-width: 0;
+  max-width: 100%;
   font-family: var(--mono);
-  user-select: all;
-  cursor: pointer;
+  font-size: 12px;
 }
 
 .off-page {

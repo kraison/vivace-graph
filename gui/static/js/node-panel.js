@@ -9,8 +9,6 @@ import { edgeColor } from "./colors.js";
 import { valueCell } from "./values.js";
 import { edgeGroups } from "./edge-groups.js";
 
-const TRAIL_MOST = 200;     // the history keeps this many
-
 const fmt = (n) => Number(n).toLocaleString("en-US");
 
 function el(tag, className, text) {
@@ -88,8 +86,7 @@ export function createNodePanel({ bodyEl, titleEl, kindEl, backEl,
   // forgotten.  Opening what the place is on adds nothing.
   function visit(id) {
     if (trail[place] === id) return;
-    trail = trail.slice(Math.max(0, place + 1 - TRAIL_MOST),
-                        place + 1);
+    trail = trail.slice(0, place + 1);
     trail.push(id);
     place = trail.length - 1;
   }
@@ -132,6 +129,7 @@ export function createNodePanel({ bodyEl, titleEl, kindEl, backEl,
   // canvas" for one that is not.
   function vertexActions(node) {
     const actions = el("div", "node-actions");
+    actions.dataset.drawn = String(isDrawn(node.id));
     actions.appendChild(button(
       "Expand", "node-expand", () => onExpand(node.id),
       "Add its neighbours to the canvas, 100 edges at the most"));
@@ -289,12 +287,21 @@ export function createNodePanel({ bodyEl, titleEl, kindEl, backEl,
     }
   }
 
-  // The canvas gained or lost something: Remove and "Show on
-  // canvas" are looked at again.
+  // The canvas gained or lost something: when it gained or lost
+  // the open node, Remove and "Show on canvas" change places, and
+  // the keyboard stays on the button it was on, or on the one that
+  // took its place.
   function drawnChanged() {
     if (!shown || shown.from !== undefined) return;
     const old = bodyEl.querySelector(".node-actions");
-    if (old) old.replaceWith(vertexActions(shown));
+    if (!old || old.dataset.drawn === String(isDrawn(shown.id))) return;
+    const held = old.contains(document.activeElement)
+      ? document.activeElement.id : null;
+    const next = vertexActions(shown);
+    old.replaceWith(next);
+    if (held) {
+      (next.querySelector(`#${held}`) || next.lastElementChild).focus();
+    }
   }
 
   return { show, pending, showBody, showError, hide, refresh,

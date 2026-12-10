@@ -167,14 +167,23 @@ export async function nodeChecks(h, ctx) {
   await h.fresh(`${ctx.rootUrl}#graph=${G}&node=${V118}`);
   await titleIs("Volume 118");
   await click("#node-copy-id");
-  const byHand = await toastIs(V118);
+  const field = () => value(
+    `(function(){var t=document.getElementById("toast"),` +
+    `f=t.querySelector("input");return f&&!t.hidden?[f.value,` +
+    `document.activeElement===f,f.selectionStart,f.selectionEnd,` +
+    `f.readOnly]:null;}())`);
+  const byHand = await until(async () => await field(), 4000);
   await h.idle(2000);
-  const stays = await toast();
-  await click("#toast");
+  // A click on the text, as to select it, must leave it there.
+  await click("#toast input");
+  const stays = await field();
+  await click("#toast button");
   const dismissed = await toastGone();
-  check("3.4 where nothing can copy, the text is shown to be copied " +
-        "by hand until it is clicked",
-        !!byHand && stays === V118 && !!dismissed &&
+  check("3.4 where nothing can copy, the text is in a field, " +
+        "selected, for the person to copy, until it is dismissed",
+        JSON.stringify(byHand) ===
+          JSON.stringify([V118, true, 0, 32, true]) &&
+        !!stays && stays[0] === V118 && !!dismissed &&
         h.errors.length === errorsBefore,
         { byHand, stays, dismissed, errors: h.errors.slice(errorsBefore) });
   await undo();
@@ -665,16 +674,30 @@ export async function nodeChecks(h, ctx) {
       `.node-actions button")).map(function(b){return b.textContent;})`),
     title: await text("#node-title"),
     off: await arrowsOff(),
+    focus: await value("document.activeElement.id"),
   };
   check("3.4 back to a node no longer drawn opens it without " +
-        "drawing it, and Show on canvas draws it",
+        "drawing it, and Show on canvas draws it and leaves the " +
+        "keyboard on the button in its place",
         same(undrawn, { stayed: "Volume 003", title: "North",
                         selected: "", drawn: 0,
                         buttons: ["Expand", "Show on canvas"] }) &&
         same(shownNow, { selected: North,
                          buttons: ["Expand", "Remove"], title: "North",
-                         off: [true, false] }),
+                         off: [true, false], focus: "node-remove" }),
         { undrawn, shownNow });
+
+  // Expand by the keyboard: the canvas changes, the buttons do not.
+  const drawnBefore = await h.nodesDrawn();
+  await value(`document.getElementById("node-expand").focus()`);
+  await h.key("Enter", 13);
+  await until(async () => (await h.nodesDrawn()) > drawnBefore);
+  await h.idle(300);
+  check("3.4 the keyboard stays on Expand after it is pressed",
+        (await value("document.activeElement.id")) === "node-expand" &&
+        (await h.nodesDrawn()) === 4,
+        { focus: await value("document.activeElement.id"),
+          nodes: await h.nodesDrawn() });
 
   // --- two arrows pressed close together ---------------------------------
   // North, Volume 001, North again: back twice with both answers
