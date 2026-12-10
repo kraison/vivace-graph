@@ -13,6 +13,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **The GUI answered a stopped query as too expensive** (#603). A
+  query its host stopped through its control (`request-query-stop`)
+  was answered `400 query-too-expensive`, as one over its inference
+  budget is, by the workbench's Prolog endpoint and by the structured
+  builder's. Both now answer `400 query-stopped`, with the reason the
+  host gave in the message. A budget or deadline overrun answers as
+  before.
 - **A one-slot `def-unique` could not be read** (#598). It was
   enforced at commit, but `unique-lookup` signalled
   `query-precondition-error`, by the slot's name or a one-element list,

@@ -265,6 +265,26 @@ prefix answers *HOST-BODY* as text/plain."
             ,@body)
        (ignore-errors (clack:stop handler)))))
 
+(defmacro with-stopping-host ((&key (reason t) allow-prolog) &body body)
+  "Run BODY against MAKE-GUI-APP under a host that binds a query
+control around each request and stops it at once, giving REASON: what a
+host does to a query it will not let run on (GH #603)."
+  `(let* ((*gui-test-port* (free-tcp-port))
+          (gui (graph-db.gui:make-gui-app :allow-prolog ,allow-prolog))
+          (app (lambda (env)
+                 (let* ((control (make-query-control))
+                        (*query-control* control))
+                   (request-query-stop control ,reason)
+                   (funcall gui env))))
+          (handler (clack:clackup app :port *gui-test-port*
+                                      :address "127.0.0.1"
+                                      :debug nil :silent t)))
+     (unwind-protect
+          (progn
+            (sleep 0.3)                 ; let the listener bind
+            ,@body)
+       (ignore-errors (clack:stop handler)))))
+
 (defun gui-url (path)
   (coerce (format nil "http://127.0.0.1:~D~A" *gui-test-port* path)
           '(simple-array character (*))))
