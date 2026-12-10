@@ -24,6 +24,19 @@ Find's fold button, "0 of N", and the server's message in the list's
 place. W1 asks one `briefs` request. The table below is as the page
 stood before the rework.
 
+**Since its fourth and last unit (GH #582)** the inspector is the
+open node: I1 has the name and type as the title, the id with Copy id
+and Copy address, and under the slots the edges by kind and
+direction, each neighbour by name; I2's ends are names, each a way to
+that node, with eight digits of the id; I3 shows a list as its
+elements and nothing as "none"; I5 offers "Show on canvas" for a node
+not drawn; I7 closes the panel only when what it is on goes. Two
+arrows walk back and forward through what was opened. On the canvas
+C1's label is the node's name, C5 keeps the node expanded where it
+was and draws the view back when its neighbours are not all in view,
+and C6 says the true total. The table below is as the page stood
+before the rework.
+
 **What checks each.** The GUI suite (`tests/gui/gui-tests.lisp`)
 drives the routes over HTTP, so a function's route is checked. The
 page's own behaviour has no automated check: the suite reads the
