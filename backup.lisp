@@ -641,67 +641,83 @@ open again."
   (:documentation "Signalled by OPEN-GRAPH and MAKE-GRAPH, which delete
 nothing then (GH #570)."))
 
-(defun %finish-store-replacement (location)
+(defun %clear-store-replacement (store new old)
+  "Remove what a replacement of the STORE directory left beside and in it,
+which is there.  Returns true when it found any.  Signals, and deletes
+nothing, when the location holds what the replacement did not leave."
+  (let ((found nil))
+    (flet ((state (directory) (%replacement-state directory store))
+           (exists (directory) (uiop:directory-exists-p directory)))
+      (dolist (directory (list new old))
+        (when (and (exists directory) (%replacement-debris-p directory))
+          (%remove-replacement-debris directory)
+          (setf found t)))
+      (when (exists store)
+        ;; The old store moved aside goes only when the location holds
+        ;; the replacement, which carries its :COMPLETE marker until then.
+        (when (state old)
+          (unless (eq (state store) :complete)
+            (error 'store-replacement-cut-short
+                   :location store :replaced old))
+          (%delete-replacement-directory old)
+          (setf found t))
+        ;; A replacement that never took the location is abandoned.
+        (when (and (state new) (not (exists old)))
+          (%delete-replacement-directory new)
+          (setf found t))
+        ;; Only a marker naming this store: in a replacement being
+        ;; built, which MAKE-GRAPH opens, it names the store replaced.
+        (unless (or (exists new) (exists old))
+          (let ((marker (merge-pathnames +replacement-marker+ store))
+                (temp (merge-pathnames +replacement-marker-temp+ store)))
+            (when (and (probe-file marker) (state store))
+              (delete-file marker)
+              (setf found t))
+            (when (and (probe-file temp) (not (probe-file marker)))
+              (delete-file temp)
+              (setf found t))))))
+    found))
+
+(defun %finish-store-replacement (location &optional (clear-failed #'error))
   "Finish or undo a replacement of LOCATION's store that a crash cut short.
 Returns :RESTORED when it put the replacement in the empty location, T when
-it only cleared what was left, else NIL.  Signals, and deletes nothing,
-when the location holds what the replacement did not leave there."
-  (let ((store (%store-directory location)))
+it only cleared what was left, else NIL.  A failed restore signals; a
+failure while clearing goes to CLEAR-FAILED, a function of the condition,
+except STORE-REPLACEMENT-CUT-SHORT, which always signals."
+  (let ((store (ignore-errors (%store-directory location))))
     (when (or (null store)
               (and *replacing-store*
                    (equal (namestring store) (namestring *replacing-store*))))
       (return-from %finish-store-replacement nil))
     (let ((new (%replacement-sibling store ".replacement"))
           (old (%replacement-sibling store ".replaced"))
-          (found nil))
-      (flet ((state (directory) (%replacement-state directory store))
-             (exists (directory) (uiop:directory-exists-p directory)))
-        (dolist (directory (list new old))
-          (when (and (exists directory) (%replacement-debris-p directory))
-            (%remove-replacement-debris directory)
-            (setf found t)))
-        (when (and (not (exists store)) (eq (state new) :complete))
-          (%posix-rename (%directory-namestring-bare new)
-                         (%directory-namestring-bare store))
-          (setf found :restored))
-        (when (exists store)
-          ;; The old store moved aside goes only when the location holds
-          ;; the replacement, which carries its :COMPLETE marker until then.
-          (when (state old)
-            (unless (eq (state store) :complete)
-              (error 'store-replacement-cut-short
-                     :location store :replaced old))
-            (%delete-replacement-directory old)
-            (setf found (or found t)))
-          ;; A replacement that never took the location is abandoned.
-          (when (and (state new) (not (exists old)))
-            (%delete-replacement-directory new)
-            (setf found (or found t)))
-          ;; Only a marker naming this store: in a replacement being
-          ;; built, which MAKE-GRAPH opens, it names the store replaced.
-          (unless (or (exists new) (exists old))
-            (let ((marker (merge-pathnames +replacement-marker+ store))
-                  (temp (merge-pathnames +replacement-marker-temp+ store)))
-              (when (and (probe-file marker) (state store))
-                (delete-file marker)
-                (setf found (or found t)))
-              (when (and (probe-file temp) (not (probe-file marker)))
-                (delete-file temp)
-                (setf found (or found t))))))
-        found))))
+          (restored nil)
+          (cleared nil))
+      (when (and (not (uiop:directory-exists-p store))
+                 (eq (%replacement-state new store) :complete))
+        (%posix-rename (%directory-namestring-bare new)
+                       (%directory-namestring-bare store))
+        (setf restored t))
+      (block clear
+        (handler-bind ((error
+                         (lambda (condition)
+                           (unless (typep condition
+                                          'store-replacement-cut-short)
+                             (funcall clear-failed condition)
+                             (return-from clear)))))
+          (setf cleared (%clear-store-replacement store new old))))
+      (cond (restored :restored)
+            (cleared t)))))
 
 (defun %recover-store-replacement (location)
   "%FINISH-STORE-REPLACEMENT for OPEN-GRAPH and MAKE-GRAPH.  What it cannot
-clear is logged and left for the next open, and the open goes on; only
-STORE-REPLACEMENT-CUT-SHORT stops it."
-  (block recover
-    (handler-bind ((error (lambda (condition)
-                            (unless (typep condition
-                                           'store-replacement-cut-short)
-                              (log:warn "The replacement of the store at ~A ~
-was left as it is: ~A" location condition)
-                              (return-from recover nil)))))
-      (%finish-store-replacement location))))
+clear it logs and leaves for the next open, and the open goes on; a failed
+restore and STORE-REPLACEMENT-CUT-SHORT stop it."
+  (%finish-store-replacement
+   location
+   (lambda (condition)
+     (log:warn "The replacement of the store at ~A was left as it is: ~A"
+               location condition))))
 
 (defun %store-replacement-obstacles (location)
   "The directories beside LOCATION's store that a replacement would use and

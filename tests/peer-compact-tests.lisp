@@ -213,18 +213,23 @@ own with it, pushed since."
                (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))
         (ignore-errors (close-graph g :snapshot-p nil))))))
 
+(defmacro pcd-with-replacement-rename-failing (&body body)
+  "BODY with every rename of a replacement into its store's place failing."
+  (let ((rename (gensym "RENAME")))
+    `(let ((,rename (fdefinition 'graph-db::%posix-rename)))
+       (setf (fdefinition 'graph-db::%posix-rename)
+             (lambda (old new)
+               (if (alexandria:ends-with-subseq ".replacement" old)
+                   (error "the rename into the store's place failed")
+                   (funcall ,rename old new))))
+       (unwind-protect (progn ,@body)
+         (setf (fdefinition 'graph-db::%posix-rename) ,rename)))))
+
 (defun pcd-cut-short (graph)
   "COMPACT-DEVICE killed between its two renames.  => true when it was"
-  (let ((rename (fdefinition 'graph-db::%posix-rename)))
-    (setf (fdefinition 'graph-db::%posix-rename)
-          (lambda (old new)
-            (if (alexandria:ends-with-subseq ".replacement" old)
-                (error "killed between the renames")
-                (funcall rename old new))))
-    (unwind-protect
-         (handler-case (progn (graph-db::compact-device graph) nil)
-           (error () t))
-      (setf (fdefinition 'graph-db::%posix-rename) rename))))
+  (pcd-with-replacement-rename-failing
+    (handler-case (progn (graph-db::compact-device graph) nil)
+      (error () t))))
 
 (test a-compaction-cut-short-between-its-renames-is-finished-at-the-open
   "Killed with the old store moved aside and the new one not yet in its
@@ -525,3 +530,44 @@ recovery finds the directory the link names."
         (graph-db::%posix-unlink alias)
         (graph-db::%delete-contents starred)
         (graph-db::%posix-rmdir starred)))))
+
+(test make-graph-never-builds-over-a-store-put-back
+  "The open put the replacement back and then could not clear the old
+store: MAKE-GRAPH still refuses, rather than build over it."
+  (with-pv-device (g dir)
+    (let* ((kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75)))
+           (old (graph-db::%replacement-sibling dir ".replaced"))
+           (locked (concatenate 'string
+                                (graph-db::%directory-namestring-bare old)
+                                "/locked")))
+      (is-true (pcd-cut-short g))
+      (ensure-directories-exist (concatenate 'string locked "/file"))
+      (with-open-file (out (concatenate 'string locked "/file")
+                           :direction :output)
+        (write-line "x" out))
+      (pcd-chmod locked #o500)
+      (unwind-protect
+           ;; Its own refusal, before it touches anything: a later error
+           ;; came after it had reset the heap's allocation pointer.
+           (is (search "holds a store again"
+                       (handler-case (progn (pv-open #'make-graph dir) "")
+                         (error (c) (princ-to-string c)))))
+        (pcd-chmod locked #o700))
+      (setf g (pv-open #'open-graph dir))
+      (let ((*graph* g))
+        (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))))
+
+(test a-failed-restore-stops-the-open-and-make-graph
+  "Neither goes on at the empty location: MAKE-GRAPH would make another
+store there."
+  (with-pv-device (g dir)
+    (let ((kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))))
+      (is-true (pcd-cut-short g))
+      (pcd-with-replacement-rename-failing
+        (signals error (pv-open #'make-graph dir))
+        (signals error (pv-open #'open-graph dir)))
+      (is-false (probe-file (merge-pathnames "heap.dat" dir))
+                "nothing was made at the location")
+      (setf g (pv-open #'open-graph dir))
+      (let ((*graph* g))
+        (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))))
