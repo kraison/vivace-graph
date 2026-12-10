@@ -64,8 +64,8 @@ systems, the profiler, and the forward declarations by which lower core
 files call upper ones (`graph.lisp:3-22`, `transactions.lisp:3-11`),
 which is why the rows are a load order and not a strict dependency
 order. The add-ons write into the `graph-db` package and plug into the
-core through hooks: commit validators (`spacetime/membership.lisp:206`,
-`spacetime/temporal.lisp:118`) and after-commit hooks
+core through hooks: commit validators (`spacetime/membership.lisp:214`,
+`spacetime/temporal.lisp:129`) and after-commit hooks
 (`rules/forward.lisp:322`).
 
 *Drawn from:* `graph-db.asd:13-174` (core), `:185-199`, `:204-218`,
@@ -97,7 +97,7 @@ application's own listener, and the shared libraries loaded in-process
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
 `gui/server.lisp:10, 280-343`; `gui/static/js/api.js:22`;
 `transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-565`;
-`peer-streaming.lisp:18-44, 1076-1093, 2051-2178, 2187-2228`;
+`peer-streaming.lisp:18-44, 1076-1093, 2053-2180, 2189-2230`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
 311-325`; the manual, Chapters 8 (REST) and 9 (replication).
@@ -133,7 +133,7 @@ migration signal.
 | `schema.dat` | the cl-store'd schema | `def-vertex`, `def-edge`, runtime schema |
 | `views.dat` | per view: code, root, backend | view creation and deletion |
 | `spatial-indexes.dat` | per spatial index: owner, slot, root, precision | make-graph, close, rebuilds |
-| `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520) |
+| `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520); a plain graph in a peer's store removes `unique-indexes.dat` instead (#583) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
 | `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit; masters and peers log, and a killed one's next open completes its last log |
@@ -150,19 +150,19 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `graph.lisp:537-709, 943-1248, 1409-1548`;
+*Drawn from:* `graph.lisp:537-709, 974-1279, 1440-1579`;
 `allocator.lisp:3-8, 229-240`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;
 `index.lisp:708-728`; `count-index.lisp:616-640`;
-`unique-constraint.lisp:992-1022`; `spatial-registry.lisp:117-125`;
+`unique-constraint.lisp:997-1049`; `spatial-registry.lisp:117-125`;
 `transactions.lisp:1202-1226, 1688-1695, 2596-2635, 2678-2787,
 3342-3384, 3850-3856, 4058-4104`; `txn-log.lisp:7-86, 170-189`;
-`backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 353-393,
-1048-1079, 1201-1215, 1340`; `shadow-store.lisp:85-120, 305-307,
+`backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 354-395,
+1050-1081, 1203-1217, 1342`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:155-158,
-224-227, 508-511`; `peer-streaming.lisp:2282-2284`;
+224-227, 508-511`; `peer-streaming.lisp:2284-2286`;
 `peer-disclosure.lisp:3-63`;
 `globals.lisp:99-117, 147-154, 312-334, 344-375, 389-422`;
 `type-occupancy.lisp:30-36`; `runtime-schema.lisp:21-27`.
@@ -200,7 +200,7 @@ heads, not an entity of the model.
 396-462, 520-581, 643-690`; `spacetime/source.lisp:16-45, 199-279`;
 `spacetime/resolve.lisp:9-72`; `spacetime/link.lisp:41-143, 285-300`;
 `spacetime/register.lisp:297-313, 374-398`;
-`spacetime/membership.lisp:36-42, 83-102`; `rules/schema.lisp:6-60`;
+`spacetime/membership.lisp:44-50, 91-110`; `rules/schema.lisp:6-60`;
 `rules/compile.lisp:12-45, 278-309, 358-381`; `rules/run.lisp:102-141,
 514-573, 599-718, 728-827, 2247-2492`; `rules/facts.lisp:17-33, 65-73,
 1164-1187`; `rules/forward.lisp:15-50, 260-272`;
@@ -240,14 +240,14 @@ is recursive (`utilities.lisp:602-612`,
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:220-236, 265-323, 358-382, 424-565`;
-`peer-streaming.lisp:980, 1021, 1076-1093, 1467, 1581, 1825-1936,
-2051-2177, 2187-2228`; `rules/thresholds.lisp:217-312`;
+`peer-streaming.lisp:980, 1021, 1076-1093, 1467, 1583, 1827-1938,
+2053-2179, 2189-2230`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:329-343`; `gui/api.lisp:210-282`;
 `transactions.lisp:908-949, 1029-1047, 1246, 2063-2099, 2810-2815,
 3277-3280, 3393, 3458-3460, 3576, 3624-3627, 3656, 3910-3974,
 4054-4056, 4113-4118, 4157-4171`; `graph-class.lisp:108, 220, 306-325,
-464-471, 539-546`; `graph.lisp:707, 1195-1196, 1257-1258`;
+464-471, 539-546`; `graph.lisp:707, 1226-1227, 1288-1289`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-120, 220, 254, 542-545, 612-631, 687-729`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,

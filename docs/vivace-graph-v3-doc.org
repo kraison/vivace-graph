@@ -4005,7 +4005,13 @@ across verbatim after the replay — their keys are node ids, which survive
 it — and logs what it carried (vivace-graph#289). Before that fix the next
 ~open-graph :peer-role~ recreated each one empty, which reset the clock
 and forgot every applied op, silently and only at the next sync. A store
-without them carries nothing.
+without them carries nothing. The graph ~migrate-graph~ returns is a plain
+one, which keys a value unique by origin under one origin of its own; in
+a store holding ~node-origins.dat~ it removes its unique-index sidecar at
+close instead of saving it, as does any plain open of a peer's store, so
+the store's next open as a peer rebuilds those indexes with the real
+origins (#583). A store migrated before that fix wants one
+~regenerate-unique-indexes~ after its first open as a peer.
 
 *Copies and moves.* A path stored *inside* a persisted structure says where
 it was created, not where it now lives. The linear hash tables under
