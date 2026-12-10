@@ -835,6 +835,9 @@ is open (GH #180)."))
   (when (eq (%recover-store-replacement location) :restored)
     (error "MAKE-GRAPH: ~A holds a store again, put back after a crash; ~
 open it instead." location))
+  (when (%replacement-leftover-p location)
+    (error "MAKE-GRAPH: ~A is what a compaction of another store left; ~
+remove it, or make the graph elsewhere." location))
   ;; A .dirty under LOCATION means a live holder or a crashed store --
   ;; creating over either is wrong.  Refuse before any side effect
   ;; (GH #246); previously this surfaced as a raw FILE-ERROR after

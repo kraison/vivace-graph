@@ -548,10 +548,13 @@ store: MAKE-GRAPH still refuses, rather than build over it."
       (pcd-chmod locked #o500)
       (unwind-protect
            ;; Its own refusal, before it touches anything: a later error
-           ;; came after it had reset the heap's allocation pointer.
-           (is (search "holds a store again"
-                       (handler-case (progn (pv-open #'make-graph dir) "")
-                         (error (c) (princ-to-string c)))))
+           ;; came after it had reset the heap's allocation pointer.  The
+           ;; retry finds the store already back, and refuses all the same.
+           (dotimes (i 2)
+             (is (search "holds a store again"
+                         (handler-case (progn (pv-open #'make-graph dir) "")
+                           (error (c) (princ-to-string c))))
+                 "make-graph number ~D" (1+ i)))
         (pcd-chmod locked #o700))
       (setf g (pv-open #'open-graph dir))
       (let ((*graph* g))
@@ -641,3 +644,38 @@ may be the only copy, and MAKE-GRAPH would leave it beside an empty store."
              (pv-open #'make-graph dir))
         (pcd-chmod marker #o600))
       (is-false (probe-file (merge-pathnames "heap.dat" dir))))))
+
+(test an-open-sibling-is-never-deleted
+  "The old store, set aside by a cut-short compaction and opened there by an
+application, holds a .dirty: the open of the location leaves it."
+  (with-pv-device (g dir)
+    (let* ((kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75)))
+           (old (graph-db::%replacement-sibling dir ".replaced"))
+           (dirty (concatenate 'string
+                               (graph-db::%directory-namestring-bare old)
+                               "/.dirty")))
+      (is-true (pcd-cut-short g))
+      (with-open-file (out dirty :direction :output)
+        (write-line "open" out))
+      (setf g (pv-open #'open-graph dir))
+      (let ((*graph* g))
+        (is (equal "kept" (slot-value (lookup-vertex kept) 'title))))
+      (is-true (uiop:directory-exists-p old) "left, with its .dirty")
+      (close-graph g :snapshot-p nil)
+      (delete-file dirty)
+      (setf g (pv-open #'open-graph dir))
+      (is-false (uiop:directory-exists-p old) "gone once it was closed"))))
+
+(test make-graph-refuses-what-a-compaction-left
+  "A kill during the clear left the old store's directory holding only its
+marker; a store made there would be taken for it and deleted."
+  (with-pv-device (g dir)
+    (let ((old (graph-db::%replacement-sibling dir ".replaced")))
+      (ensure-directories-exist old)
+      (graph-db::%write-replacement-marker
+       old (graph-db::%store-directory dir) :replaced)
+      (is (search "what a compaction of another store left"
+                  (handler-case (progn (pv-open #'make-graph old) "")
+                    (error (c) (princ-to-string c)))))
+      (is-false (probe-file (merge-pathnames "heap.dat" old)))
+      (graph-db::%delete-replacement-directory old))))

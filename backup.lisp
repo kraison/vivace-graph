@@ -638,10 +638,13 @@ one named KEEP.  A link is unlinked, never followed."
 
 (defun %delete-replacement-directory (directory)
   "Delete DIRECTORY, its marker last, so that a kill part way leaves it
-marked or debris.  Never through a link."
+marked or debris.  Never through a link, nor while it holds a .dirty: a
+store open there, or not closed."
   (when (%link-p directory)
     (error "~A is a link, which no replacement's directory is." directory))
   (let ((bare (%directory-namestring-bare directory)))
+    (when (member ".dirty" (%posix-directory-names bare) :test #'string=)
+      (error "~A holds a .dirty: a store open there, or not closed." bare))
     (%delete-contents bare +replacement-marker+)
     (when (member +replacement-marker+ (%posix-directory-names bare)
                   :test #'string=)
@@ -675,6 +678,10 @@ nothing, when the location holds what the replacement did not leave."
         ;; The old store goes only when the location holds the replacement,
         ;; which carries its :COMPLETE marker until then.
         (when (and (state old) (eq (state store) :complete))
+          ;; The renames are on disk before the old store goes.
+          (%posix-fsync-directory
+           (%directory-namestring-bare
+            (uiop:pathname-parent-directory-pathname store)))
           (%delete-replacement-directory old)
           (setf found t))
         ;; A replacement that never took the location is abandoned.
@@ -708,12 +715,16 @@ except STORE-REPLACEMENT-CUT-SHORT, which always signals."
     (let ((new (%replacement-sibling store ".replacement"))
           (old (%replacement-sibling store ".replaced"))
           (restored nil)
+          (put-back nil)
           (cleared nil))
       (when (and (not (uiop:directory-exists-p store))
                  (eq (%replacement-state new store) :complete))
         (%posix-rename (%directory-namestring-bare new)
                        (%directory-namestring-bare store))
         (setf restored t))
+      ;; The location holds the replacement until the clear takes its
+      ;; marker: MAKE-GRAPH must refuse it on a retry too.
+      (setf put-back (eq (%replacement-state store store) :complete))
       ;; Before anything that can fail and warn: whether the location is
       ;; the replacement's to finish.
       (let ((old-claim (%replacement-claim old store))
@@ -735,7 +746,7 @@ except STORE-REPLACEMENT-CUT-SHORT, which always signals."
                              (funcall clear-failed condition)
                              (return-from clear)))))
           (setf cleared (%clear-store-replacement store new old))))
-      (cond (restored :restored)
+      (cond ((or restored put-back) :restored)
             (cleared t)))))
 
 (defun %recover-store-replacement (location)
@@ -747,6 +758,23 @@ restore and STORE-REPLACEMENT-CUT-SHORT stop it."
    (lambda (condition)
      (log:warn "The replacement of the store at ~A was left as it is: ~A"
                location condition))))
+
+(defun %replacement-leftover-p (location)
+  "True when LOCATION is a directory a replacement of another store left:
+it holds a marker naming that store, which no build here is making."
+  (let ((store (ignore-errors (%store-directory location))))
+    (when (and store (uiop:directory-exists-p store))
+      (let ((file (merge-pathnames +replacement-marker+ store)))
+        (when (probe-file file)
+          (let ((name (ignore-errors
+                       (with-open-file (in file)
+                         (with-standard-io-syntax
+                           (let ((*read-eval* nil))
+                             (first (read in))))))))
+            (and (not (equal name (%store-directory-name store)))
+                 (not (and *replacing-store*
+                           (equal name (%store-directory-name
+                                        *replacing-store*)))))))))))
 
 (defun %store-replacement-obstacles (location)
   "The directories beside LOCATION's store that a replacement would use and

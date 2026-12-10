@@ -150,7 +150,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `graph.lisp:537-709, 940-1245, 1406-1545`;
+*Drawn from:* `graph.lisp:537-709, 943-1248, 1409-1548`;
 `allocator.lisp:3-8, 229-240`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
@@ -247,7 +247,7 @@ is recursive (`utilities.lisp:602-612`,
 `transactions.lisp:908-949, 1029-1047, 1246, 2063-2099, 2810-2815,
 3277-3280, 3393, 3458-3460, 3576, 3624-3627, 3656, 3910-3974,
 4054-4056, 4113-4118, 4157-4171`; `graph-class.lisp:108, 220, 306-325,
-464-471, 539-546`; `graph.lisp:707, 1192-1193, 1254-1255`;
+464-471, 539-546`; `graph.lisp:707, 1195-1196, 1257-1258`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-120, 220, 254, 542-545, 612-631, 687-729`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,
