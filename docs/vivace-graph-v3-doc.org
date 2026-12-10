@@ -2873,8 +2873,8 @@ it from text. A slot's name is never broken inside a word.
 /Copy address/ copies the page's address for that node
 (~#graph=NAME&node=ID~). A page served over plain http, or a frame
 without the permission, has no clipboard to write: the older
-~execCommand~ is tried, and where that fails too the text itself is
-shown, to be copied by hand, until it is clicked.
+~execCommand~ is tried, and where that fails too the text is put in a
+field, selected, for the person's own copy, until it is dismissed.
 
 Under the slots the node's edges are grouped by kind: one group for
 each edge type in each direction, with an arrow for the direction,
