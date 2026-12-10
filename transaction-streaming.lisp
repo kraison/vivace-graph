@@ -391,6 +391,62 @@ included: whatever connects to the port decides those (GH #549)."
     usocket:host-unreachable-error usocket:network-down-error
     usocket:host-down-error usocket:timeout-error))
 
+;;; A connection whose far end vanishes without a FIN or a reset -- its host
+;;; lost power, a firewall dropped the state -- never becomes readable, so
+;;; a reader waits on it for good.  TCP keep-alive has the kernel probe an
+;;; idle connection and fail it when the probes go unanswered (GH #552).
+
+(defparameter *replication-keepalive* '(:idle 60 :interval 10 :count 5)
+  "Keep-alive on a slave's connection to its master and a device's to its
+hub: seconds idle before the first probe, seconds between probes, probes
+unanswered before the connection fails -- a vanished far end is noticed
+in IDLE + INTERVAL * COUNT seconds.  NIL leaves the platform's default,
+which on Linux waits about two hours (GH #552).")
+
+(defconstant +sol-socket+ #+darwin #xffff #-darwin 1)
+(defconstant +so-keepalive+ #+darwin #x8 #-darwin 9)
+(defconstant +ipproto-tcp+ 6)
+(defconstant +tcp-keepidle+ #+darwin #x10 #-darwin 4) ; TCP_KEEPALIVE
+(defconstant +tcp-keepintvl+ #+darwin #x101 #-darwin 5)
+(defconstant +tcp-keepcnt+ #+darwin #x102 #-darwin 6)
+
+(defun %socket-fd (socket)
+  "The file descriptor of the usocket SOCKET, or NIL on a Lisp where it
+is not known here."
+  (let ((s (usocket:socket socket)))
+    (declare (ignorable s))
+    #+(or sbcl ecl) (sb-bsd-sockets:socket-file-descriptor s)
+    #+ccl (ccl:socket-os-fd s)
+    #-(or sbcl ecl ccl) nil))
+
+(defun %setsockopt-int (fd level name value)
+  "setsockopt(2) of an int option.  => true when it took."
+  (cffi:with-foreign-object (v :int)
+    (setf (cffi:mem-ref v :int) value)
+    (zerop (cffi:foreign-funcall "setsockopt" :int fd :int level
+                                 :int name :pointer v
+                                 :uint32 (cffi:foreign-type-size :int)
+                                 :int))))
+
+;; NOTINLINE: a test counts the calls by swapping it (CLAUDE.md engine traps).
+(declaim (notinline %enable-keepalive))
+(defun %enable-keepalive (socket &optional (spec *replication-keepalive*))
+  "Turn TCP keep-alive on for the usocket SOCKET, with SPEC's times (see
+*REPLICATION-KEEPALIVE*); SPEC NIL keeps the platform's.  A refusal is
+logged, not signalled: the connection works without it (GH #552)."
+  (let ((fd (%socket-fd socket)))
+    (when (and fd spec #+(or linux darwin) t #-(or linux darwin) nil)
+      (unless (and (%setsockopt-int fd +sol-socket+ +so-keepalive+ 1)
+                   (%setsockopt-int fd +ipproto-tcp+ +tcp-keepidle+
+                                    (getf spec :idle))
+                   (%setsockopt-int fd +ipproto-tcp+ +tcp-keepintvl+
+                                    (getf spec :interval))
+                   (%setsockopt-int fd +ipproto-tcp+ +tcp-keepcnt+
+                                    (getf spec :count)))
+        (log:warn "TCP keep-alive not set on fd ~A: a far end that ~
+vanishes may not be noticed (GH #552)" fd))))
+  socket)
+
 (defun connect-slave-to-master (host port &key (attempts 10))
   "Connect to the master server for GRAPH. On successful network
 connection, authenticates and returns the socket. In the event of a
@@ -402,8 +458,9 @@ retryable network error, retries with an exponential retry timeout."
         (error "Failed to connect to master ~A:~A after ~A attempts"
                host port attempts))
       (handler-case
-          (let* ((socket (usocket:socket-connect host port
-                                                 :element-type '(unsigned-byte 8)))
+          (let* ((socket (%enable-keepalive
+                          (usocket:socket-connect
+                           host port :element-type '(unsigned-byte 8))))
                  (stream (usocket:socket-stream socket)))
             (unless (open-stream-p stream)
               (error "Unable to connect"))
@@ -476,9 +533,10 @@ repeat is signalled: a handshake that does not match, or a failed apply
            (progn
              (from-master
               (lambda ()
-                (setf socket (usocket:socket-connect
-                              (master-host graph) (replication-port graph)
-                              :element-type '(unsigned-byte 8)))
+                (setf socket (%enable-keepalive
+                              (usocket:socket-connect
+                               (master-host graph) (replication-port graph)
+                               :element-type '(unsigned-byte 8))))
                 (when (wait-for-master socket graph)
                   (initiate-master-session graph socket)
                   (log:info "Master session initiated"))))

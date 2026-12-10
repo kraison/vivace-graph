@@ -108,14 +108,42 @@ one's is held open until STUB is stopped."
                                  do (sleep 1/20))))))
                  (ignore-errors (usocket:socket-close socket))))))
 
-(defun %sv-start-stub (handshake sessions)
+(defun %sv-serve-keeping (stub handshake sessions)
+  "As %SV-SERVE, but every connection stays open, and silent after its
+session, until STUB is stopped: a master that vanished closes nothing
+(GH #552)."
+  (let ((open '()))
+    (unwind-protect
+         (loop until (%sv-stop stub)
+               when (usocket:wait-for-input (%sv-listener stub)
+                                            :timeout 1/5 :ready-only t)
+                 do (let ((socket (usocket:socket-accept
+                                   (%sv-listener stub)
+                                   :element-type '(unsigned-byte 8)))
+                          (at (get-internal-real-time)))
+                      (push socket open)
+                      (ignore-errors
+                       (graph-db::write-plist-packet handshake socket)
+                       (let ((auth (%sv-auth stub socket)))
+                         (push (cons at auth) (%sv-asked stub))
+                         (when (and (integerp auth) sessions)
+                           (funcall (pop sessions) socket))))))
+      (dolist (socket open)
+        (ignore-errors (usocket:socket-close socket))))))
+
+(defun %sv-start-stub (handshake sessions &key keep-open)
+  "A stub master on a port of its own, serving SESSIONS; with KEEP-OPEN
+it never closes a connection (%SV-SERVE-KEEPING)."
   (let ((stub (make-%sv-stub
                :listener (usocket:socket-listen
                           "127.0.0.1" 0 :reuse-address t
                           :element-type '(unsigned-byte 8)))))
     (setf (%sv-thread stub)
           (bordeaux-threads:make-thread
-           (lambda () (%sv-serve stub handshake sessions))
+           (lambda ()
+             (if keep-open
+                 (%sv-serve-keeping stub handshake sessions)
+                 (%sv-serve stub handshake sessions)))
            :name "stub master"))
     stub))
 
@@ -644,3 +672,133 @@ end a master run with --non-interactive, and closes its connection."
       (%sv-read-packet client)          ; the handshake
       (signals graph-db::eof-socket-error
         (%sv-read-packet client)))))
+
+;;; --- GH #552: a master that vanishes without closing ----------------------
+
+(defun %sv-getsockopt (fd level name)
+  "getsockopt(2) of an int option on FD."
+  (cffi:with-foreign-objects ((v :int) (len :uint32))
+    (setf (cffi:mem-ref len :uint32) (cffi:foreign-type-size :int))
+    (assert (zerop (cffi:foreign-funcall "getsockopt" :int fd :int level
+                                         :int name :pointer v :pointer len
+                                         :int)))
+    (cffi:mem-ref v :int)))
+
+(test a-replication-connection-probes-a-silent-far-end
+  "TCP keep-alive is on, with the times asked for, so a far end that
+vanishes without closing is noticed (GH #552)."
+  #-(or linux darwin) (skip "keep-alive times are set on Linux and macOS")
+  #+(or linux darwin)
+  (%sv-with-socket-pair (client server)
+    (is-true server)
+    (graph-db::%enable-keepalive client '(:idle 7 :interval 3 :count 4))
+    (let ((fd (graph-db::%socket-fd client)))
+      (is (plusp (%sv-getsockopt fd graph-db::+sol-socket+
+                                 graph-db::+so-keepalive+)))
+      (is (= 7 (%sv-getsockopt fd graph-db::+ipproto-tcp+
+                               graph-db::+tcp-keepidle+)))
+      (is (= 3 (%sv-getsockopt fd graph-db::+ipproto-tcp+
+                               graph-db::+tcp-keepintvl+)))
+      (is (= 4 (%sv-getsockopt fd graph-db::+ipproto-tcp+
+                               graph-db::+tcp-keepcnt+))))))
+
+(test a-slave-turns-keep-alive-on-when-it-connects
+  "The slave's own connection to its master gets keep-alive (GH #552)."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1))
+    (destructuring-bind ((id1 . tx1)) txs
+      (let* ((sockets '())
+             (original (fdefinition 'graph-db::%enable-keepalive)))
+        (setf (fdefinition 'graph-db::%enable-keepalive)
+              (lambda (socket &rest args)
+                (push socket sockets)
+                (apply original socket args)))
+        (unwind-protect
+             (%sv-with-slave (g stub ended-by)
+                 (handshake (lambda (s) (apply #'%sv-send s tx1)))
+               (is-true (%sv-reaches g id1))
+               (is (= 1 (length sockets))))
+          (setf (fdefinition 'graph-db::%enable-keepalive) original))))))
+
+(test a-device-connection-to-its-hub-probes-a-silent-far-end
+  "CONNECT-SLAVE-TO-MASTER, a device's connection to its hub for a sync,
+turns keep-alive on with *REPLICATION-KEEPALIVE*'s times (GH #552)."
+  #-(or linux darwin) (skip "keep-alive times are set on Linux and macOS")
+  #+(or linux darwin)
+  (let ((listener (usocket:socket-listen "127.0.0.1" 0
+                                         :element-type '(unsigned-byte 8))))
+    (unwind-protect
+         (let ((socket (graph-db::connect-slave-to-master
+                        "127.0.0.1" (usocket:get-local-port listener)
+                        :attempts 2)))
+           (unwind-protect
+                (let ((fd (graph-db::%socket-fd socket))
+                      (spec graph-db::*replication-keepalive*))
+                  (is (plusp (%sv-getsockopt fd graph-db::+sol-socket+
+                                             graph-db::+so-keepalive+)))
+                  (is (= (getf spec :idle)
+                         (%sv-getsockopt fd graph-db::+ipproto-tcp+
+                                         graph-db::+tcp-keepidle+))))
+             (usocket:socket-close socket)))
+      (usocket:socket-close listener))))
+
+(defun %sv-highest (g)
+  (graph-db::load-highest-transaction-id g))
+
+(defun %sv-nft (&rest args)
+  (uiop:run-program (cons "nft" args) :error-output :output))
+
+(test a-slave-notices-a-master-that-vanished
+  "Every packet between the slave and its master is dropped while the
+connection is idle, as when the master's host loses power: no FIN, no
+reset.  The slave notices by keep-alive, connects again once packets
+flow, and gets a transaction only the new connection carries.  Without
+keep-alive it would wait on the old one for good (GH #552).  Needs a
+network namespace in which nft may drop packets:
+tests/slave-keepalive.sh."
+  (if (not (equal (uiop:getenv "VG_NETNS") "1"))
+      (skip "needs a network namespace: tests/slave-keepalive.sh")
+      (multiple-value-bind (handshake txs) (%sv-recording '(1 1))
+        (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+          (let ((old graph-db::*replication-keepalive*))
+            (setf graph-db::*replication-keepalive*
+                  '(:idle 1 :interval 1 :count 2))
+            (unwind-protect
+                 (with-temp-directory (dir)
+                   (%sv-with-reconnect-delay (1)
+                     (%sv-catching (ended-by)
+                       (let* ((stub (%sv-start-stub
+                                     handshake
+                                     (list (lambda (s)
+                                             (apply #'%sv-send s tx1))
+                                           (lambda (s)
+                                             (apply #'%sv-send s tx2)))
+                                     :keep-open t))
+                              (port (format nil "~D" (%sv-port stub)))
+                              (g (%sv-make-slave dir (%sv-port stub)))
+                              (*graph* g))
+                         (unwind-protect
+                              (progn
+                                (is-true (%sv-reaches g id1))
+                                (%sv-nft "add" "table" "inet" "vg552")
+                                (%sv-nft "add" "chain" "inet" "vg552" "out"
+                                         (concatenate
+                                          'string "{ type filter hook "
+                                          "output priority 0 ; }"))
+                                (%sv-nft "add" "rule" "inet" "vg552" "out"
+                                         "tcp" "dport" port "drop")
+                                (%sv-nft "add" "rule" "inet" "vg552" "out"
+                                         "tcp" "sport" port "drop")
+                                (sleep 6)
+                                (%sv-nft "delete" "table" "inet" "vg552")
+                                (is-true (%sv-wait
+                                          (lambda () (= id2 (%sv-highest g)))
+                                          30)
+                                         "the slave connected again")
+                                (is (= 2 (length (%sv-asked stub))))
+                                (is (null (ended-by))))
+                           (ignore-errors
+                            (%sv-nft "delete" "table" "inet" "vg552"))
+                           (%sv-stop-stub stub)
+                           (close-graph g :snapshot-p nil)
+                           (collect-garbage))))))
+              (setf graph-db::*replication-keepalive* old)))))))

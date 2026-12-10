@@ -96,7 +96,7 @@ application's own listener, and the shared libraries loaded in-process
 
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
 `gui/server.lisp:10, 280-343`; `gui/static/js/api.js:22`;
-`transaction-streaming.lisp:15-19, 97-131, 304-323, 394-422, 461-565`;
+`transaction-streaming.lisp:15-19, 97-131, 304-323, 450-479, 518-623`;
 `peer-streaming.lisp:18-44, 1076-1093, 2053-2180, 2189-2230`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
@@ -239,7 +239,7 @@ is recursive (`utilities.lisp:602-612`,
 `rw-lock.lisp:260-267`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
-`transaction-streaming.lisp:220-236, 265-323, 358-382, 424-565`;
+`transaction-streaming.lisp:220-236, 265-323, 358-382, 481-623`;
 `peer-streaming.lisp:980, 1021, 1076-1093, 1467, 1583, 1827-1938,
 2053-2179, 2189-2230`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;

@@ -90,6 +90,15 @@ stores. `LK_TREE` names another checkout to load: on a release
 before 5.2.1 every round loses entries. Run it after a change to
 `linear-hash.lisp`.
 
+`tests/slave-keepalive.sh` runs the slave connection suite in a user
+network namespace (`unshare -rn`), where
+`a-slave-notices-a-master-that-vanished` drops every packet between a
+slave and its master with `nft`, as a master whose host lost power
+would, and checks that keep-alive ends the dead connection and the
+slave connects again (#552). Outside a namespace that test skips. It
+needs unprivileged user namespaces and `nft`, and takes under two
+minutes. Run it after a change to the slave's connection.
+
 ## Running on ECL and CCL
 
 Neither is release-gating (CLAUDE.md); both are run in dedicated
