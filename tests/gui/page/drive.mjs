@@ -200,13 +200,27 @@ h.named = async (type) => {
   }
 };
 
+// DRIVE_ONLY=node,address runs those groups alone, for a loop on
+// one file; what needs the whole run is then left out, and said.
+const groups = [
+  ["sidebar", sidebarChecks], ["explorer", explorerChecks],
+  ["node", nodeChecks], ["frame", frameChecks], ["find", findChecks],
+  ["address", addressChecks]];
+const only = (process.env.DRIVE_ONLY || "").split(",").filter(Boolean);
+const unknown = only.filter((n) => !groups.some(([name]) => name === n));
+
 try {
-  await sidebarChecks(h, ctx);
-  await explorerChecks(h, ctx);
-  await nodeChecks(h, ctx);
-  await frameChecks(h, ctx);
-  await findChecks(h, ctx);
-  await addressChecks(h, ctx);
+  if (unknown.length > 0) {
+    throw new Error(`DRIVE_ONLY names no group: ${unknown.join(", ")}`);
+  }
+  for (const [name, run] of groups) {
+    if (only.length === 0 || only.includes(name)) await run(h, ctx);
+  }
+  if (only.length > 0) {
+    console.log(`only ${only.join(", ")}: the checks of the whole ` +
+                "run (C14, every function has a check) are left out");
+    throw null;
+  }
 
   // --- C14: the page wrote nothing. -------------------------------------
   const wrote = h.requests.filter((r) =>
@@ -237,8 +251,10 @@ try {
         wanted.size >= 48 && missing.length === 0,
         { listed: wanted.size, missing });
 } catch (e) {
-  check("the driver ran to the end", false,
-        e && (e.stack || e.message || String(e)));
+  if (e !== null) {
+    check("the driver ran to the end", false,
+          e && (e.stack || e.message || String(e)));
+  }
 }
 console.log(`${h.checks.length} checks, ${h.failures()} failed`);
 h.close();

@@ -219,22 +219,16 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
       : clearCentre();
     const fresh = (nodes || []).filter(
       (n) => cy.getElementById(n.id).length === 0);
-    // The anchor, when it is new too, takes the middle of its ring.
-    const ring = fresh.filter((n) => n.id !== anchorId);
-    const put = (n, position) => cy.add({
-      group: "nodes",
-      classes: "fresh",
-      data: { id: n.id, type: n.type, name: n.name || shortId(n.id),
-              color: nodeColor(n.type) },
-      position,
-    });
-    if (ring.length < fresh.length) {
-      put(fresh.find((n) => n.id === anchorId), { ...center });
-    }
-    ring.forEach((n, i) => {
-      const angle = (2 * Math.PI * i) / ring.length;
-      put(n, { x: center.x + 90 * Math.cos(angle),
-               y: center.y + 90 * Math.sin(angle) });
+    fresh.forEach((n, i) => {
+      const angle = (2 * Math.PI * i) / fresh.length;
+      cy.add({
+        group: "nodes",
+        classes: "fresh",
+        data: { id: n.id, type: n.type, name: n.name || shortId(n.id),
+                color: nodeColor(n.type) },
+        position: { x: center.x + 90 * Math.cos(angle),
+                    y: center.y + 90 * Math.sin(angle) },
+      });
     });
     let added = fresh.length;
     for (const e of (edges || [])) {
