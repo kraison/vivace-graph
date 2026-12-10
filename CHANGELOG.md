@@ -31,6 +31,11 @@ between releases; cutting a release renames it to the new version and dates it.
   happens after a rollback to a release that lacked the constraint
   dropped it from the sidecar. A duplicate accepted before upgrading
   stays: `regenerate-unique-indexes` names it in the log.
+- **An `:index` slot added to a stored type was never built** (#600),
+  in the same way on disk when the store had a
+  `secondary-indexes.dat`: `index-lookup` missed the stored nodes.
+  The open now builds it, as it builds a missing `def-index`. A
+  geometry slot is left to the spatial index.
 
 ## [5.3.0] - 2026-12-10
 
