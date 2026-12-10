@@ -11,6 +11,8 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+## [5.3.0] - 2026-12-10
+
 ### Added
 
 - **The GUI's open node shows its edges by kind, and walks** (#582,

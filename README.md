@@ -29,6 +29,48 @@ The architecture in six hand-placed figures, each citing the files it was drawn 
 
 This manual was written by [Gwang-Jin Kim (@gwangjinkim)](https://github.com/gwangjinkim) — the project's first thorough documentation, and a great piece of work. Many thanks to him. It has been adopted here and is maintained alongside the code; newer chapters (such as Chapter 12 on MVCC) are maintainer additions written in his style.
 
+### Announcement, 2026-12-10 — VivaceGraph 5.3.0 (replication that keeps what was written)
+
+A minor release, 75 changes since 5.2.1, 57 of them fixes. Most are
+writes that replication lost or let go stale, and answers that came
+back wrong without an error. Every store that replicates should have
+it.
+
+- **Peer replication:**
+  - a device killed during or just after a sync, and a commit made
+    while a sync runs, are no longer lost;
+  - a node that leaves a device's scope goes from the device;
+  - merges keep the fields an edit did not touch;
+  - a refused push no longer tells the device about nodes it may not
+    see, and the device takes the hub's later edit of that field;
+  - `compact-device` removes what a purge left in a device's files.
+- **Master/slave:**
+  - a slave connects again when its connection ends (#549), and now
+    notices a master that vanished without closing it (#552);
+  - a transaction a killed master recovers reaches its slaves;
+  - a commit that cannot be logged is refused, not half-kept.
+- **The store:**
+  - `make-graph` over an existing store no longer overwrites it
+    (#587);
+  - views, indexes and counts order keys of mixed types, or equal in
+    value, consistently (#571, #576, #577);
+  - an index read through a subclass returns only that subclass's
+    nodes (#585).
+- **Queries:** `(= ?x ?x)` no longer compiles to a failure (#482).
+
+**Upgrading:** no storage-format or peer-protocol change; both are as
+in 5.2.1. Three things to do once:
+- Rebuild any view or index that may hold keys of mixed types, or a
+  map-reduce view with a NIL or T key: `regenerate-all-views`,
+  `regenerate-secondary-indexes`, `regenerate-unique-indexes` and
+  `rebuild-count-indexes`.
+- Upgrade a hub before its devices, then run
+  `(peer-sync graph :purge-unshipped t)` once on each device.
+- On a device store copied with `migrate-graph` before this release,
+  run `regenerate-unique-indexes` after its first open as a peer.
+
+See [`CHANGELOG.md`](CHANGELOG.md).
+
 ### Announcement, 2026-12-06 — VivaceGraph 5.2.1 (a kill during a split lost committed nodes)
 
 A patch release with one fix, and every store should have it. A
