@@ -1993,7 +1993,7 @@ or, for a slot you would rather not annotate on the class, with the standalone ~
   (def-index user email :social-app :canonicalize string-downcase)
 #+END_SRC
 
-Both forms produce the same index; ~def-index~ may even be evaluated before its graph exists (it is reconciled at open, like ~def-view~). A slot made ~:index~ or ~:unique~ on a type whose nodes are already stored is built at the next open from those nodes, as a new ~def-index~ or ~def-unique~ is (#599, #600). The same happens when an older release that lacked the declaration dropped the index from the store's sidecar. A duplicate already stored under a new ~:unique~ slot is logged, and the first node keeps the value; a value whose key cannot be built (its canonicalizer signals) is logged and left out, and the open goes on.
+Both forms produce the same index; ~def-index~ may even be evaluated before its graph exists (it is reconciled at open, like ~def-view~). A slot made ~:index~ or ~:unique~ on a type whose nodes are already stored is built at the next open from those nodes, as a new ~def-index~ or ~def-unique~ is (#599, #600); so is a geometry slot made ~:index~, whose index is the spatial one (#602). The same happens when an older release that lacked the declaration dropped the index from the store's sidecar. A duplicate already stored under a new ~:unique~ slot is logged, and the first node keeps the value; a value whose key cannot be built (its canonicalizer signals) is logged and left out, and the open goes on.
 
 Semantics:
 

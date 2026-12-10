@@ -11,6 +11,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+### Added
+
+- **Coverage reports** (#601). `tests/coverage.sh` runs a test system
+  under SBCL's sb-cover; `tests/coverage-report.py` prints its per-file
+  table, or the forms no test ran on the lines a branch changed. CI
+  publishes the main suite's report nightly. `tests/late-declaration-tests.lisp`
+  checks each kind of index declared on a type whose nodes are already
+  stored.
+
 ### Fixed
 
 - **A one-slot `def-unique` could not be read** (#598). It was
@@ -31,6 +40,14 @@ between releases; cutting a release renames it to the new version and dates it.
   happens after a rollback to a release that lacked the constraint
   dropped it from the sidecar. A duplicate accepted before upgrading
   stays: `regenerate-unique-indexes` names it in the log.
+- **A geometry `:index` slot added to a stored type was never built**
+  (#602), the spatial twin of #599 and #600: with a
+  `spatial-indexes.dat` present, the open built no index for it, and
+  spatial queries over that type returned nothing for its stored nodes.
+  The open now builds it, on disk and in memory, lazy included. An owner
+  with no stored node costs a read of its type index, and one whose
+  nodes hold no geometry gets an empty index, so the next open does not
+  scan it again.
 - **An `:index` slot added to a stored type was never built** (#600),
   in the same way on disk when the store had a
   `secondary-indexes.dat`: `index-lookup` missed the stored nodes.

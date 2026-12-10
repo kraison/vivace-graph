@@ -160,7 +160,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `transactions.lisp:1202-1226, 1688-1695, 2596-2635, 2678-2787,
 3342-3384, 3850-3856, 4058-4104`; `txn-log.lisp:7-86, 170-189`;
 `backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 354-395,
-1051-1082, 1206-1220, 1345`; `shadow-store.lisp:85-120, 305-307,
+1059-1090, 1214-1228, 1353`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:155-158,
 224-227, 508-511`; `peer-streaming.lisp:2284-2286`;
 `peer-disclosure.lisp:3-63`;
