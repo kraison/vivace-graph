@@ -80,7 +80,7 @@ export async function connect(port, shots) {
   function paused(p) {
     if (stubbed && stubbed.test(p.request.url)) {
       send("Fetch.fulfillRequest", {
-        requestId: p.requestId, responseCode: 200,
+        requestId: p.requestId, responseCode: stubbed.status,
         responseHeaders: [{ name: "Content-Type",
                             value: "application/json; charset=utf-8" }],
         body: Buffer.from(stubbed.body).toString("base64") });
@@ -327,8 +327,8 @@ export async function connect(port, shots) {
   const heldCount = () => (held ? held.ids.length : 0);
 
   // Answer every request whose address matches PATTERN with BODY.
-  async function stub(pattern, body) {
-    stubbed = { test: (url) => pattern.test(url), body };
+  async function stub(pattern, body, status = 200) {
+    stubbed = { test: (url) => pattern.test(url), body, status };
     await intercept();
   }
 

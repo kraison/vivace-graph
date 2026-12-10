@@ -108,6 +108,11 @@ export const api = {
     request(graphPath(name,
                       `neighborhood/${encodeURIComponent(id)}` +
                       query({ limit, names }))),
+  // One kind of a node's neighbours, a page at a time (design 5.3).
+  // SEARCH: { type, direction, limit, after, names }.
+  neighbors: (name, id, search) =>
+    request(graphPath(name, `neighbors/${encodeURIComponent(id)}` +
+                      query(search))),
   // Briefs for up to 100 ids; an id that is no vertex is left out.
   briefs: (name, ids, names) =>
     request(graphPath(name, `briefs${query({ ids: ids.join(","),

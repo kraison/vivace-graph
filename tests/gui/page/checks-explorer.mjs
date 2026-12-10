@@ -19,10 +19,17 @@ export async function explorerChecks(h, ctx) {
     `var k=tr.querySelector(".slot-name");` +
     `if(k){o[k.textContent]=tr.querySelector(".slot-value")` +
     `.textContent;}});return o;}())`);
-  const ids = () => value(
-    `Array.from(document.querySelectorAll(` +
-    `"#node-body .inspector-id")).map(function(p){` +
-    `return p.textContent;})`);
+  const idShown = () => text("#node-body .id-line code");
+  // Each slot's value as its parts: [tag, class, text] of each
+  // element in the cell; none for plain text.
+  const cells = () => value(
+    `(function(){var o={};document.querySelectorAll(` +
+    `"#node-body .slots-table tr").forEach(function(tr){` +
+    `var k=tr.querySelector(".slot-name"),` +
+    `v=tr.querySelector(".slot-value");` +
+    `if(k){o[k.textContent]=Array.from(v.children).map(function(c){` +
+    `return [c.tagName.toLowerCase(),c.className,c.textContent];});}` +
+    `});return o;}())`);
   const positions = () => cy(
     `cy.nodes().map(function(n){var p=n.position();` +
     `return [n.id(),p.x,p.y];})`);
@@ -69,9 +76,9 @@ export async function explorerChecks(h, ctx) {
     `cy.nodes().map(function(n){return [n.id(),n.style("label"),` +
     `n.style("background-color"),n.style("shape")];})`);
   const of = (id) => look.find((l) => l[0] === id) || [];
-  check("C1 a node is a disc in its type's colour with the type " +
+  check("C1 3.5 a node is a disc in its type's colour with its name " +
         "under it",
-        of(A)[1] === "volume" && of(shelves.North)[1] === "shelf" &&
+        of(A)[1] === nameOf[A] && of(shelves.North)[1] === "North" &&
         of(A)[2] === of(B)[2] && of(A)[2] !== of(shelves.North)[2] &&
         of(A)[3] === "ellipse", look);
   const legend = await value(
@@ -96,23 +103,32 @@ export async function explorerChecks(h, ctx) {
   await panelOn(nameOf[A]);
   const body = await h.api(`api/graphs/${G}/node/${A}`);
   const shown = await slots();
-  check("C4 I1 a click on a node shows it: its name and type, its " +
-        "whole id, its edge counts and every slot",
+  check("C4 I1 3.4 a click on a node shows it: its name and type, " +
+        "its whole id, its edge counts and every slot",
         await seen("#node-panel") &&
         (await text("#node-kind")) === "volume" &&
-        (await ids())[0] === `id ${A}` &&
-        (await text("#node-body .inspector-degrees")) ===
+        (await idShown()) === A &&
+        (await text("#node-body .node-degrees")) ===
           `in ${body.inEdgeCount} · out ${body.outEdgeCount}` &&
         body.inEdgeCount === 1 &&
         JSON.stringify(Object.keys(shown)) ===
           JSON.stringify(["title", "year", "state", "tags"]) &&
         shown.title === nameOf[A],
-        { shown, degrees: await text("#node-body .inspector-degrees") });
-  check("I3 a list is shown as JSON on one line, and nothing as null",
-        shown.tags === JSON.stringify(body.slots.tags) &&
-        /^\["drive","bay-\d"\]$/.test(shown.tags) &&
-        shown.year === "null" && /^:on-(loan|shelf)$/.test(shown.state),
-        shown);
+        { shown, degrees: await text("#node-body .node-degrees") });
+  const parts = await cells();
+  check("I3 3.4 a list is shown as its elements, a keyword in the " +
+        "code face, and nothing as none",
+        JSON.stringify(parts.tags.map((c) => c[2])) ===
+          JSON.stringify(body.slots.tags) &&
+        JSON.stringify(body.slots.tags) ===
+          JSON.stringify(["drive", "bay-5"]) &&
+        parts.tags.every((c) => c[0] === "span" &&
+                                /\bchip\b/.test(c[1])) &&
+        JSON.stringify(parts.year) ===
+          JSON.stringify([["span", "dim", "none"]]) &&
+        JSON.stringify(parts.state) ===
+          JSON.stringify([["code", "", ":on-loan"]]) &&
+        parts.title.length === 0, parts);
   await h.shot("wide-node");
 
   // --- a folded panel stays folded ---------------------------------------
@@ -136,7 +152,7 @@ export async function explorerChecks(h, ctx) {
   // --- Expand, and an edge -----------------------------------------------
   await h.tap(shelves.North);
   await panelOn("North");
-  await click("#node-body .inspector-actions button:first-child");
+  await click("#node-expand");
   await until(async () => (await h.nodesDrawn()) === 6);
   const v = [1, 2, 3].map((n) => volumes[`Volume 00${n}`]);
   check("I4 Expand adds the node's neighbourhood",
@@ -154,15 +170,26 @@ export async function explorerChecks(h, ctx) {
               `=== "edge"`);
   await until(`document.querySelector("#node-body .slots-table") ` +
               `!== null`);
-  const edgeIds = await ids();
-  check("C4 I2 a click on an edge shows it: its type, its id, the " +
-        "ids it runs from and to, and its slots",
+  // Each end: the word, the link's name, the type, the short id
+  // and what hovering it says.
+  const ends = await value(
+    `Array.from(document.querySelectorAll("#node-body .end"))` +
+    `.map(function(d){var l=d.querySelector(".link"),` +
+    `c=d.querySelector(".chip"),s=d.querySelector("code");` +
+    `return [d.firstChild.textContent.trim(),l&&l.textContent,` +
+    `c&&c.textContent,s.textContent,s.title];})`);
+  check("C4 I2 3.4 a click on an edge shows it: its type, its id, " +
+        "its ends by name with their types and short ids, its slots",
         (await text("#node-title")) === "holds" &&
-        JSON.stringify(edgeIds) === JSON.stringify(
-          [`id ${e1}`, `from ${shelves.North}`, `to ${v[0]}`]) &&
+        (await idShown()) === e1 &&
+        JSON.stringify(ends) === JSON.stringify([
+          ["from", "North", "shelf",
+           `${shelves.North.slice(0, 8)}…`, shelves.North],
+          ["to", "Volume 001", "volume",
+           `${v[0].slice(0, 8)}…`, v[0]]]) &&
         JSON.stringify(await slots()) ===
           JSON.stringify({ since: "2020" }),
-        { edgeIds, slots: await slots() });
+        { ends, slots: await slots() });
 
   const edgeLook = await cy(
     `cy.edges().map(function(e){return [e.style("line-color"),` +
@@ -212,10 +239,19 @@ export async function explorerChecks(h, ctx) {
         (await h.edgesDrawn()) === 4 &&
         moved.every((d) => Number.isFinite(d)),
         { line: await canvasLine(), moved });
-  check("C11 one layout pass settles the picture without scattering " +
-        "it or stacking nodes",
-        closest > 20 && Math.max(...moved) < 400,
-        { closest, moved });
+  // A pass rearranges what is drawn (a node went 405 px in a
+  // picture 270 px wide), so the bound is on the picture, not on
+  // how far a node went: seven nodes stay within 600 px each way,
+  // and the node the pass began from does not move.
+  const span = (k) => Math.max(...after.map((p) => p[k])) -
+    Math.min(...after.map((p) => p[k]));
+  const anchorMoved = moved[before.findIndex((p) => p[0] === v[0])];
+  check("C5 C11 one layout pass settles the picture without " +
+        "scattering it or stacking nodes, and the node expanded " +
+        "stays where it was",
+        closest > 20 && anchorMoved <= 1 &&
+        span(1) <= 600 && span(2) <= 600,
+        { closest, anchorMoved, wide: span(1), tall: span(2), moved });
 
   // --- removing ----------------------------------------------------------
   const e3 = await edgeTo(v[2]);
@@ -224,6 +260,10 @@ export async function explorerChecks(h, ctx) {
   const afterEdge = [await h.nodesDrawn(), await h.edgesDrawn()];
   await h.rightTap(v[1]);
   await until(async () => (await h.nodesDrawn()) === 6);
+  check("I7 3.4 removing something else leaves the panel on its node",
+        (await text("#node-title")) === "Volume 001" &&
+        !(await app("no-node")),
+        { title: await text("#node-title") });
   check("C7 a right click removes an edge alone, and a node with " +
         "its edges, from the view",
         JSON.stringify(afterEdge) === "[7,3]" &&
@@ -231,9 +271,12 @@ export async function explorerChecks(h, ctx) {
         (await canvasLine()) === "6 nodes · 2 edges",
         { afterEdge, line: await canvasLine() });
 
+  // The panel stayed open and may be over the node: bring the
+  // picture into the clear part before the click on it.
+  await click("#canvas-fit");
   await h.tap(B);
   await panelOn(nameOf[B]);
-  await click("#node-body .inspector-actions button:nth-child(2)");
+  await click("#node-remove");
   await closed();
   check("I5 Remove takes the node off the canvas and closes its panel",
         (await h.nodesDrawn()) === 5 &&
@@ -274,7 +317,7 @@ export async function explorerChecks(h, ctx) {
   await h.verb(G, "close");
   await h.tap(A);
   const refused = await until(
-    `(document.querySelector("#node-body .inspector-error")||{})` +
+    `(document.querySelector("#node-body .node-error")||{})` +
     `.textContent`);
   check("I6 the node's panel shows the server's message on an error",
         refused === `Graph ${G} is not open` && await seen("#node-panel"),
@@ -344,22 +387,87 @@ export async function explorerChecks(h, ctx) {
         (await h.nodesDrawn()) === 0 && (await h.edgesDrawn()) === 0,
         await canvasLine());
 
-  // --- a neighbourhood cut at the limit, and Fit -------------------------
-  await h.seed("shelf", shelves.Central);
-  await foldFind();
-  await h.doubleTap(shelves.Central);
-  await until(async () => (await h.edgesDrawn()) === 100, 15000);
-  const cut = await text("#canvas-notice");
-  check("C5 C6 a neighbourhood is cut at 100 edges, and the status " +
-        "line says so",
-        (await h.nodesDrawn()) === 101 &&
-        /truncated — showing 100 edges of more \(limit 100\)/.test(cut),
-        { cut, line: await canvasLine() });
-
   const outside = () => cy(
     `(function(){var w=cy.width(),h=cy.height();` +
     `return cy.nodes().filter(function(n){var p=n.renderedPosition();` +
     `return p.x<0||p.y<0||p.x>w||p.y>h;}).length;}())`);
+  const fresh = () => cy(
+    `cy.nodes(".fresh").map(function(n){return n.id();}).sort()`);
+
+  // --- a long name -------------------------------------------------------
+  const atlases = await h.named("atlas");
+  const longName = Object.keys(atlases).find((n) => n.length > 100);
+  await h.seed("atlas", atlases[longName]);
+  const long = await cy(
+    `(function(){var n=cy.getElementById(` +
+    `${JSON.stringify(atlases[longName])});return [n.style("label"),` +
+    `n.style("text-wrap"),n.boundingBox({includeLabels:true}).w];}())`);
+  check("C1 3.5 a long name is cut with an ellipsis at about 130 px",
+        long[0] === longName && long[1] === "ellipsis" &&
+        long[2] > 100 && long[2] <= 140, long);
+  await click("#canvas-clear");
+
+  // --- an expansion that fits, and what it added -------------------------
+  await h.seed("shelf", shelves.North);
+  // Opened first, so that its panel is there before the expansion,
+  // and brought to the middle of what is then clear: three
+  // neighbours fit around it there.
+  await h.tap(shelves.North);
+  await panelOn("North");
+  await click("#canvas-fit");
+  const view0 = await cy(`[cy.zoom(),cy.pan().x,cy.pan().y]`);
+  const north0 = await h.place(shelves.North);
+  await h.doubleTap(shelves.North);
+  await until(async () => (await h.nodesDrawn()) === 4);
+  const view1 = await cy(`[cy.zoom(),cy.pan().x,cy.pan().y]`);
+  const north1 = await h.place(shelves.North);
+  check("C5 3.5 an expansion that fits leaves the view, and the " +
+        "node, where they were",
+        view0[0] === 1 && JSON.stringify(view1) === JSON.stringify(view0) &&
+        near(north1.x, north0.x, 1) && near(north1.y, north0.y, 1) &&
+        (await outside()) === 0,
+        { view0, view1, north0, north1, out: await outside() });
+  const three = [1, 2, 3].map((n) => volumes[`Volume 00${n}`]).sort();
+  const marked = await fresh();
+  const ring = await cy(
+    `[cy.getElementById(${JSON.stringify(three[0])})` +
+    `.style("border-style"),cy.getElementById(` +
+    `${JSON.stringify(shelves.North)}).style("border-style")]`);
+  await h.read(A);
+  const markedThen = await fresh();
+  check("3.5 what an action added is marked until the next action",
+        JSON.stringify(marked) === JSON.stringify(three) &&
+        ring[0] === "dashed" && ring[1] === "solid" &&
+        JSON.stringify(markedThen) === JSON.stringify([A]),
+        { marked, ring, markedThen });
+  await click("#node-dismiss");
+  await closed();
+  await click("#canvas-clear");
+
+  // --- a neighbourhood cut at the limit, and Fit -------------------------
+  await h.seed("shelf", shelves.Central);
+  await foldFind();
+  // Drawn large first, so that a hundred neighbours cannot fit.
+  let at = await h.place(shelves.Central);
+  for (let i = 0; i < 40 && (await cy("cy.zoom()")) < 2; i += 1) {
+    await h.wheel(at.x, at.y, -400);
+    await h.idle(60);
+  }
+  const zoomed = await cy("cy.zoom()");
+  at = await h.place(shelves.Central);
+  await h.doubleTap(shelves.Central);
+  await until(async () => (await h.edgesDrawn()) === 100, 15000);
+  const cut = await text("#canvas-notice");
+  check("C5 C6 3.5 a neighbourhood is cut at 100 edges, and the " +
+        "status line says the true total",
+        (await h.nodesDrawn()) === 101 &&
+        cut === "Central: 100 of 120 edges shown",
+        { cut, line: await canvasLine() });
+  check("C5 3.5 the view draws back when the neighbours do not fit",
+        zoomed >= 2 && (await outside()) === 0 &&
+        (await cy("cy.zoom()")) < zoomed,
+        { zoomed, now: await cy("cy.zoom()"), out: await outside() });
+
   host = await h.box("#cy");
   // Zoomed in by the wheel until the view has lost more than ten:
   // how many notches that takes depends on the zoom it began at.

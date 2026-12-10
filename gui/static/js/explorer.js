@@ -9,25 +9,17 @@
 // vendor/VENDOR.md).
 
 import { api } from "./api.js";
+import { nodeColor, edgeColor } from "./colors.js";
 
-const NEIGHBORHOOD_LIMIT = 100; // truncation notices name it
+const NEIGHBORHOOD_LIMIT = 100; // edges one expansion may add
+const KIND_LIMIT = 100;         // edges of one kind added at a time
 const HANDOFF_LIMIT = 50;       // node ids one query handoff may seed
 const BRIEFS_LIMIT = 100;       // ids one briefs request may name
 
-// Deterministic type -> hue: djb2 over the type name, mod 360.
-// Stable across sessions by construction (no randomness, no state).
-// Hues moved once when type names went kebab on the wire (GH #277) --
-// the mapping is over whatever string the API sends, by design.
-export function typeHue(type) {
-  let h = 5381;
-  for (let i = 0; i < type.length; i += 1) {
-    h = ((h * 33) ^ type.charCodeAt(i)) >>> 0;
-  }
-  return h % 360;
-}
+const fmt = (n) => Number(n).toLocaleString("en-US");
 
-const nodeColor = (type) => `hsl(${typeHue(type)}, 55%, 50%)`;
-const edgeColor = (type) => `hsl(${typeHue(type)}, 45%, 55%)`;
+// Until a node has a name it is known by its id's first eight digits.
+const shortId = (id) => `${String(id).slice(0, 8)}…`;
 
 // The canvas's three fixed colours are the page's theme's (GH #554):
 // cytoscape takes no CSS, so they are read when the style is made,
@@ -38,23 +30,35 @@ function themeColor(name, fallback) {
   return value || fallback;
 }
 
+// A node's label is its name, cut at about 130 px; its type is its
+// colour (design 3.5).  What the last action added has a dashed ring.
 const cyStyle = () => [
   { selector: "node",
     style: {
       "background-color": "data(color)",
-      "label": "data(type)",
-      "color": themeColor("--text-dim", "#8b96a3"),
-      "font-size": "9px",
+      "label": "data(name)",
+      "color": themeColor("--text", "#d7dde4"),
+      "font-size": "10px",
       "text-valign": "bottom",
       "text-margin-y": 4,
+      "text-wrap": "ellipsis",
+      "text-max-width": "130px",
       "width": 26,
       "height": 26,
       "border-width": 1,
+      "border-style": "solid",
       "border-color": themeColor("--border", "#303a46"),
+    } },
+  { selector: "node.fresh",
+    style: {
+      "border-width": 2,
+      "border-style": "dashed",
+      "border-color": themeColor("--text", "#d7dde4"),
     } },
   { selector: "node:selected",
     style: {
       "border-width": 3,
+      "border-style": "solid",
       "border-color": themeColor("--accent", "#4fa3d1"),
     } },
   { selector: "edge",
@@ -81,6 +85,7 @@ const LAYOUT_OPTS = {
   numIter: 400,
   fit: false,
   padding: 40,
+  nodeDimensionsIncludeLabels: true,
 };
 
 // CLEARRECT gives the part of the canvas no panel covers, in the
@@ -168,13 +173,29 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
       y: r.y + r.h / 2 - (bb.y1 + bb.h / 2) * zoom } });
   }
 
+  // After an expansion from ID: when the node and its neighbours
+  // are not all in the clear part, as they are drawn now, the view
+  // draws back to show everything; otherwise it stays as it is
+  // (design 3.5).
+  function drawBack(id) {
+    const ele = cy.getElementById(id);
+    if (ele.length === 0) return;
+    const r = clearRect();
+    const bb = ele.closedNeighborhood().renderedBoundingBox(
+      { includeLabels: false });
+    if (bb.x1 < r.x || bb.x2 > r.x + r.w ||
+        bb.y1 < r.y || bb.y2 > r.y + r.h) {
+      fit();
+    }
+  }
+
   function clear() {
     generation += 1;
     cy.elements().remove();
     notice("");
     tooltipEl.hidden = true;
     refreshStatus();
-    // The inspector may still show a removed element (GH #271 m-1).
+    // The node's panel may still show a removed element (GH #271).
     if (onCleared) onCleared();
   }
 
@@ -188,8 +209,10 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   // Merge NODES/EDGES ({id, type, name} wire briefs) additively --
   // never resets the canvas.  New nodes start on a deterministic ring
   // around ANCHORID's position (or the middle of the clear part),
-  // then one cose pass settles the whole picture.
+  // then one cose pass settles the whole picture.  The nodes it adds
+  // are marked, and the marks of the action before go (design 3.5).
   function merge(nodes, edges, anchorId) {
+    cy.nodes(".fresh").removeClass("fresh");
     const anchor = anchorId && cy.getElementById(anchorId);
     const center = (anchor && anchor.length > 0)
       ? anchor.position()
@@ -200,7 +223,8 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
       const angle = (2 * Math.PI * i) / fresh.length;
       cy.add({
         group: "nodes",
-        data: { id: n.id, type: n.type, name: n.name || "",
+        classes: "fresh",
+        data: { id: n.id, type: n.type, name: n.name || shortId(n.id),
                 color: nodeColor(n.type) },
         position: { x: center.x + 90 * Math.cos(angle),
                     y: center.y + 90 * Math.sin(angle) },
@@ -222,9 +246,28 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     // Nothing new leaves the picture as it is: a node asked for
     // again is only selected and centred.
     if (added === 0) return;
-    if (cy.nodes().length > 1) cy.layout(LAYOUT_OPTS).run();
+    if (cy.nodes().length > 1) settle(anchor);
     if (cy.nodes().length === fresh.length) fit();
     refreshStatus();
+  }
+
+  const middle = (eles) => {
+    const bb = eles.boundingBox({ includeLabels: false });
+    return { x: bb.x1 + bb.w / 2, y: bb.y1 + bb.h / 2 };
+  };
+
+  // One cose pass over the whole picture.  cose packs the picture
+  // from the origin of its own space, wherever the view is, so the
+  // picture is then moved back: ANCHOR, or else the middle of what
+  // was drawn before, stays where it was (design 3.5, C5).
+  function settle(anchor) {
+    const held = (anchor && anchor.length > 0)
+      ? anchor : cy.nodes().not(".fresh");
+    const before = held.length > 0 ? middle(held) : null;
+    cy.layout(LAYOUT_OPTS).run();
+    if (!before) return;
+    const after = middle(held);
+    cy.nodes().shift({ x: before.x - after.x, y: before.y - after.y });
   }
 
   // Every node drawn, for Find's list of the canvas.
@@ -256,20 +299,69 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
       if (gen !== generation || renames.get(type) !== mine) return;
       for (const brief of (body.nodes || [])) {
         const ele = cy.getElementById(brief.id);
-        if (ele.length > 0) ele.data("name", brief.name);
+        if (ele.length > 0) {
+          ele.data("name", brief.name || shortId(brief.id));
+        }
       }
     }
     if (ids.length > 0 && onDrawn) onDrawn();
   }
 
-  // A node asked for by its brief (a row of Find): on the canvas,
-  // alone selected, and centred in the clear part.
-  function showNode(brief) {
-    merge([brief], [], null);
-    const ele = cy.getElementById(brief.id);
+  // What has the id ID is alone selected, and centred in the clear
+  // part; when it is not drawn, nothing is selected.
+  function select(id) {
+    const ele = cy.getElementById(id);
     cy.elements().unselect();
+    if (ele.length === 0) return;
     ele.select();
     centre(ele);
+  }
+
+  // A node asked for by its brief (a row of Find): on the canvas,
+  // selected and centred.
+  function showNode(brief) {
+    merge([brief], [], null);
+    select(brief.id);
+  }
+
+  // A neighbour walked to from the open node (design 3.4): both on
+  // the canvas with the edge between, the neighbour selected.
+  function walkTo(from, node, edge) {
+    merge([from, node], edge ? [edge] : [], from.id);
+    select(node.id);
+  }
+
+  // One kind of FROM's neighbours on the canvas (design 3.4, 5.8):
+  // 100 edges at the most, asked for in as many pages as that takes.
+  // COUNT is how many edges of the kind the node has, for the notice.
+  async function addKind(from, type, direction, count) {
+    if (!graphName) return;
+    const gen = generation;
+    const nodes = new Map();
+    const edges = [];
+    let after = "";
+    try {
+      while (edges.length < KIND_LIMIT) {
+        const body = await api.neighbors(graphName, from.id, {
+          type, direction, limit: KIND_LIMIT - edges.length, after,
+          names: namesParam() });
+        if (gen !== generation) return; // canvas cleared/switched
+        for (const n of (body.nodes || [])) nodes.set(n.id, n);
+        edges.push(...(body.edges || []));
+        if (!body.next) break;
+        after = body.next;
+      }
+    } catch (err) {
+      if (gen === generation) notice(err.message);
+      return;
+    }
+    merge([from, ...nodes.values()], edges, from.id);
+    drawBack(from.id);
+    const arrow = direction === "out" ? "→" : "←";
+    notice(count > edges.length
+           ? `${from.name} ${arrow} ${type}: ${fmt(edges.length)} of ` +
+             `${fmt(count)} edges shown`
+           : "");
   }
 
   // Find's "Add these N": on the canvas, then everything in view.
@@ -292,11 +384,12 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
                                           namesParam());
       if (gen !== generation) return; // canvas cleared/switched
       merge(body.nodes, body.edges, id);
+      drawBack(id);
+      // A cut expansion says the true total (design 3.5, C6).
       const shown = (body.edges || []).length;
       notice(body.truncated
-             ? `neighborhood of ${id.slice(0, 8)}… truncated — ` +
-               `showing ${shown} edge${shown === 1 ? "" : "s"} ` +
-               `of more (limit ${NEIGHBORHOOD_LIMIT})`
+             ? `${cy.getElementById(id).data("name")}: ${fmt(shown)} ` +
+               `of ${fmt(body.total)} edges shown`
              : "");
     } catch (err) {
       if (gen !== generation) return;
@@ -361,13 +454,15 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   }
 
   // View-local removal: cytoscape drops the node's connected edges
-  // with it, so nothing dangles.
+  // with it, so nothing dangles.  ONELEMENTREMOVED is told every id
+  // that went.
   function removeElement(id) {
     const ele = cy.getElementById(id);
     if (ele.length > 0) {
+      const gone = ele.union(ele.connectedEdges()).map((e) => e.id());
       ele.remove();
       refreshStatus();
-      if (onElementRemoved) onElementRemoved(id);
+      if (onElementRemoved) onElementRemoved(gone);
     }
   }
 
@@ -375,11 +470,19 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   fitBtn.addEventListener("click", fit);
 
   // Single click/tap = select and show; double = expand; right-click
-  // (cxttap) = view-local remove.
+  // (cxttap) = view-local remove.  cytoscape calls any two clicks
+  // within a quarter of a second a double click on the second one's
+  // target, so only two on the same node expand it.
+  let tapped = { id: null, before: null };
+  cy.on("tap", (ev) => {
+    const id = ev.target === cy ? null : ev.target.id();
+    tapped = { id, before: tapped.id };
+  });
   cy.on("tap", "node, edge", (ev) => {
     if (onElementSelect) onElementSelect(ev.target.id());
   });
   cy.on("dblclick dbltap", "node", (ev) => {
+    if (tapped.before !== ev.target.id()) return;
     expandNode(ev.target.id());
   });
   cy.on("cxttap", "node, edge", (ev) => {
@@ -406,5 +509,6 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
 
   return { setGraph, clear, showNode, addBriefs, drawn, rename,
            expandNode, removeElement, addNodes, reveal, fit, resize,
+           select, walkTo, addKind,
            hasElement: (id) => cy.getElementById(id).length > 0 };
 }

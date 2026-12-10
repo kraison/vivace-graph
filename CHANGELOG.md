@@ -13,6 +13,17 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **The GUI's open node shows its edges by kind, and walks** (#582,
+  the explorer's rework, #553). Under its slots a node has one group
+  for each edge type in each direction, with the count; a group lists
+  20 neighbours a request, each by name, and a click on one walks to
+  it: on the canvas with the edge between, selected and opened. A
+  group's "Add to canvas" puts that kind on the canvas by itself, 100
+  edges at the most. Two arrows at the panel's head walk back and
+  forward through what was opened. The id has "Copy id" and "Copy
+  address". An edge's ends are shown by name, each a way to its node.
+  A node the canvas does not have offers "Show on canvas".
+
 - **The GUI's Find searches the graph** (#581, the explorer's rework,
   #553). Find's panel has a form in place of a list of fifty nodes: a
   vertex type with its stored count, a slot (marked where an index
@@ -86,6 +97,17 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A node on the GUI's canvas is labelled with its name** (#582); it
+  was its type's name, which is now the colour alone, named in the
+  status bar. A cut expansion says the true total ("Central: 100 of
+  33,814 edges shown"), the view draws back when an expansion's
+  neighbours are not all in view, and what the last action added has
+  a dashed ring. The layout makes room for the labels.
+- **The GUI's open node shows a value as what it is** (#582): a list
+  as its elements, a keyword in the code face, an object as JSON,
+  nothing as "none". It showed a list as JSON and nothing as "null".
+  `inspector.js` is gone; `node-panel.js` takes its place.
+
 - **A row of the GUI's Find opens its node** (#581). It puts the node
   on the canvas, selects it and opens it to be read, and Find stays
   open where there is room; the old list's row seeded the canvas and
@@ -157,6 +179,19 @@ between releases; cutting a release renames it to the new version and dates it.
   subclass of the index's owner now signals `query-precondition-error`
   there instead of answering for the whole parent. Read those through
   the owner, or declare an index on the subclass.
+- **GUI: an expanded node no longer jumps** (#582). The layout packs
+  the picture from the origin of its own space after every pass,
+  wherever the view is, so a node expanded near the canvas's middle
+  could land off its edge. The picture is moved back after the pass.
+- **GUI: a slot's name is not broken inside a word** (#582). Beside a
+  long value in a narrow panel a name was broken a few letters a
+  line.
+- **GUI: the open node's panel closes only when what it is on is
+  removed** (#582). Removing anything from the canvas closed it.
+- **GUI: two quick clicks on two things no longer expand the second**
+  (#582). The canvas's library calls any two clicks within a quarter
+  of a second a double click.
+
 - **A device killed during or just after a sync** (#573) puts itself
   right at its next open. It writes `pull-pending.dat` before it applies
   what it pulls, and removes it once that is safe: on disk at a clean

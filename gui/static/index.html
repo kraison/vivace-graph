@@ -142,6 +142,15 @@
           <div id="node-grip" class="grip"
                title="Drag to make this wider or narrower"></div>
           <div class="panel-head">
+            <!-- Back and forward through what was opened (design
+                 3.4). -->
+            <button id="node-back" class="icon" type="button"
+                    title="Back to the node before"
+                    aria-label="Back to the node before"
+                    disabled>&#8592;</button>
+            <button id="node-forward" class="icon" type="button"
+                    title="Forward again" aria-label="Forward again"
+                    disabled>&#8594;</button>
             <h2 id="node-title"></h2>
             <span id="node-kind" class="chip"></span>
             <button id="node-fold" class="icon fold" type="button"
@@ -150,9 +159,11 @@
             <button id="node-dismiss" class="icon" type="button"
                     aria-label="Dismiss the node">&#215;</button>
           </div>
-          <!-- inspector.js renders here (GH #271). -->
+          <!-- node-panel.js renders here (GH #582). -->
           <div id="node-body" class="panel-body"></div>
         </section>
+        <!-- What a copy did (clip.js). -->
+        <div id="toast" class="toast" role="status" hidden></div>
         <div id="canvas-status" class="canvas-status">
           <span id="canvas-counts"></span>
           <span id="canvas-legend" class="canvas-legend"></span>

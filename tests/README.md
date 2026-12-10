@@ -175,13 +175,17 @@ systems; `tests/run-suite.sh` is for one FiveAM suite of `graph-db/test`.
 ## The GUI page's driver is outside the FiveAM matrix
 
 `tests/gui/run-page-drive.sh [SHOT-DIR]` clicks through the GUI's real
-page in a headless browser (GH #580, #581). The GUI suite drives the
+page in a headless browser (GH #580, #581, #582). The GUI suite drives the
 routes; this drives the page: `tests/gui/page/server.lisp` serves a
 scratch system of three graphs from SBCL, and `tests/gui/page/drive.mjs`
 (node 22, no package) speaks the DevTools protocol to a Chromium
 headless shell. Its checks are in `checks-sidebar.mjs`,
-`checks-explorer.mjs`, `checks-frame.mjs`, `checks-find.mjs` and
-`checks-address.mjs`, run in that order. It exits 0 when every check passed, 1 when one failed or the
+`checks-explorer.mjs`, `checks-node.mjs`, `checks-frame.mjs`,
+`checks-find.mjs` and `checks-address.mjs`, run in that order.
+`DRIVE_ONLY=node,address` runs the named groups alone (`sidebar`,
+`explorer`, `node`, `frame`, `find`, `address`), for a loop on one
+file; the checks of the whole run are then left out, and the run says
+so. It exits 0 when every check passed, 1 when one failed or the
 page logged an error, and 2 when node, SBCL or the browser is missing.
 `CHROME` names the browser; the default is the newest headless shell
 in Playwright's cache.
@@ -212,6 +216,28 @@ in Playwright's cache.
 - **Breaks are tried apart.** Two breaks in one run can hide each
   other: with the address's request sending no names, junk kept
   under `names` was never read, and the check for it passed.
+- **Two clicks may be a double click.** The canvas's library calls
+  any two clicks within a quarter of a second a double click, and the
+  driver's clicks are sometimes that close and sometimes not. The
+  page now asks that both be on the same node; the check for it
+  widens the quarter second, so that it does not pass by being slow.
+- **Ids differ from run to run,** and with them the order a
+  neighbourhood arrives in and the picture the layout makes. A bound
+  on how far a node moved passed for most orders and failed for one;
+  a check on the canvas bounds what does not depend on the order.
+- **A node near a panel's edge is not "in view".** A check that an
+  expansion leaves the view alone first puts its node in the middle
+  of the part no panel covers.
+- **Commit before breaking a line.** A break is undone by a checkout
+  from the last commit, which takes an uncommitted edit of the same
+  file with it.
+- **A break that fails no check** is a line to remove or a check to
+  write: a guard on a group's late answer went, because the answer
+  lands in a part of the page already thrown away.
+- **The library has one value that is an object** (a stamp's `ink`),
+  and Central's 120 edges of one kind are the node with more edges
+  than a page: a group's 20, a kind's 100 (three requests at this
+  server's step of 40) and an expansion's 100.
 - **CI does not run it:** the runners have no browser. It takes about
   two minutes; run it before handing over a change under
   `gui/static/`.

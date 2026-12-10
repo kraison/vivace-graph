@@ -2774,20 +2774,29 @@ vendored cytoscape.js, see ~gui/static/vendor/VENDOR.md~), selects it
 and opens it to be read.
 Double-clicking a node — or the Expand button in the node's panel —
 fetches its neighborhood and merges it *additively* into the canvas
-(Bloom-style: deduplicated by id, never a reset), settled by an
-incremental layout. A single click shows the node in its panel: its
-name and type, full id, slots, in/out edge counts for vertices; type,
-from/to and slots for edges. Right-click removes an element from the
-canvas only (a
-removed node takes its edges with it), and Clear empties it — both
-view-local; the explorer never mutates a graph. Node colors are
-derived deterministically from the type name, edges carry direction
-arrows and show their type on hover, and a status bar keeps a live
-node/edge count. When the server truncates a neighborhood (the page
-asks for 100 edges), the ~truncated~ flag surfaces as a notice naming
-the limit — the canvas never silently pretends to be complete.
+(Bloom-style: deduplicated by id, never a reset), settled by one
+layout pass that makes room for the labels. The node expanded stays
+where it was, and the view draws back to show everything only when
+that node and its neighbours are not all in the part of the canvas no
+panel covers. Two clicks are a double click only when both were on
+the same node. A single click selects a node or an edge and shows it
+in the node's panel (/The open node/, below). Right-click removes an
+element from the canvas only (a removed node takes its edges with
+it), and Clear empties it — both view-local; the explorer never
+mutates a graph.
+
+A node is labelled with its name, cut with an ellipsis at about
+130 px (GH #582; it was its type's name). Its colour is derived
+deterministically from its type's name, and the status bar names each
+colour drawn. Edges carry direction arrows and show their type on
+hover, and the status bar keeps a live node/edge count. What the last
+action put on the canvas has a dashed ring until the next one. When
+an expansion is cut (the page asks for 100 edges), the status bar
+says the true total, "Central: 100 of 33,814 edges shown", from the
+neighbourhood's ~total~ — the canvas never silently pretends to be
+complete, and the way to the rest is the open node's groups.
 Switching or closing the selected graph clears the canvas, closes the
-node's panel and resets Find.
+node's panel, empties its history and resets Find.
 
 *Find* (GH #581, the third unit of the rework; the design's sections
 3.3 and 4) has two lists under one panel.
@@ -2847,9 +2856,53 @@ request of the page that returns nodes carries the choices as
 ~names~. A choice is read by a node's own type, so it does not reach
 a subtype's nodes: a subtype is chosen for by picking it in Find.
 Where no slot names a type, the boxes say that each node is named by
-its first slot that holds text. A node on the canvas is still
-labelled with its type; its name is what the canvas's list shows,
-until the rework's last unit puts it under the node.
+its first slot that holds text. A node's label on the canvas is its
+name, so a change renames it there too.
+
+*The open node* (GH #582, the rework's last unit; the design's
+sections 3.4 and 3.5). The node's panel shows a vertex whole: its
+name and type as the title (a long name takes three lines of the
+head and is whole on hover); its id, with /Copy id/ and /Copy
+address/; how many edges come in and go out; Expand and Remove, or
+"Show on canvas" for a node the canvas does not have; and a table of
+every slot. A value is shown as what it is: a string as it is, a
+number as a number, a keyword in the code face, a list as its
+elements, an object as JSON, nothing as "none". The routes write a
+symbol that is no keyword as a plain string, so the page cannot tell
+it from text. A slot's name is never broken inside a word.
+
+/Copy address/ copies the page's address for that node
+(~#graph=NAME&node=ID~). A page served over plain http, or a frame
+without the permission, has no clipboard to write: the older
+~execCommand~ is tried, and where that fails too the text is put in a
+field, selected, for the person's own copy, until it is dismissed.
+
+Under the slots the node's edges are grouped by kind: one group for
+each edge type in each direction, with an arrow for the direction,
+the type and the count (~edges~ of ~GET node~). A group lists its
+neighbours 20 at a time through ~GET neighbors~, a row for each edge:
+the neighbour's name, its type and two of its slots, as a row of Find
+is. "Show 20 more of 100" asks the next page, so a node with 33,814
+edges of one kind costs a page of 20 to open. A click on a row walks
+to that neighbour: it is put on the canvas with the edge between,
+selected, and opened. A group's "Add to canvas" puts that kind on the
+canvas by itself, 100 edges at the most; over that the button reads
+"Add first 100" and the status bar says "Central → holds: 100 of 120
+edges shown".
+
+An edge has its type as the title, its id, and its two ends by name,
+each with its type and the first eight digits of its id (the whole id
+on hover), and each a way to that node. An end that is no longer a
+node is shown by its id alone.
+
+Two arrows at the panel's head walk back and forward through what was
+opened, nodes and edges alike, as a browser's do, and add nothing to
+the browser's own history. Opening from the middle forgets what was
+ahead; opening what is open adds nothing; a change of graph empties
+it. Walking back to a node the canvas no longer has opens it without
+drawing it. The panel closes when what it is on is removed from the
+canvas (an edge goes with its node), when the canvas is cleared and
+when the graph changes; removing something else leaves it.
 
 *The page's driver* (GH #580). ~tests/gui/run-page-drive.sh~ clicks
 through the real page in a headless browser: SBCL serves a scratch
@@ -2859,13 +2912,14 @@ Chromium headless shell over the DevTools protocol, with the mouse
 where each thing is drawn. It has a check for every function of
 ~docs/gui-explorer-functions.md~, each check's name beginning with
 the numbers it covers, and for the frame, the three sizes, the
-address, what the browser keeps, Find and "Named by"; it fails when a
-function of the list has no check, and when the page logs an error.
-Its server reads 40 ids a step, not 10,000, so that its small graph
-takes a search several steps. It needs node 22
+address, what the browser keeps, Find, "Named by" and the open node;
+it fails when a function of the list has no check, and when the page
+logs an error. Its server reads 40 ids a step, not 10,000, so that
+its small graph takes a search several steps. It needs node 22
 and a Chromium headless shell (~CHROME~ names one; the default is
 Playwright's cache), takes about two minutes, and leaves
-screenshots in the directory given as its argument. CI does not run
+screenshots in the directory given as its argument.
+~DRIVE_ONLY=node,address~ runs the named groups of checks alone. CI does not run
 it: the runners have no browser. Run it before handing over a change
 to anything under ~gui/static/~.
 
