@@ -555,6 +555,7 @@ out."
       ((or (eq x '?) (eq y '?)) (values t bindings))       ; 12
       ((not (and (prolog-equal x x1) (prolog-equal y y1))) ; deref
        (compile-unify x1 y1 bindings))
+      ((eq x1 y1) (values t bindings))                     ; X = X, #482
       ((find-anywhere x1 y1) (values nil bindings))        ; 11
       ((consp y1)                                          ; 7,10
        (values `(unify ,x1 ,(compile-arg y1 bindings))

@@ -168,6 +168,21 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A slave waited for good on a master that vanished** (#552). A
+  slave only reads from its connection, so a master whose host lost
+  power, or a firewall that dropped the connection's state, left it
+  waiting on a connection nothing would ever arrive on or close, and it
+  never fell into its reconnection (#549); a device's sync with such a
+  hub hung the same way. Both connections now have TCP keep-alive, by
+  default noticing a silent far end in about two minutes, and
+  `*replication-keepalive*` sets the times on Linux and macOS.
+  `tests/slave-keepalive.sh` drops every packet between a slave and
+  its master in a network namespace and checks the slave connects
+  again.
+- **`(= ?x ?x)` compiled to a failure** (#482). On a variable the
+  compiler already held, the occurs check found `?x` inside `?x`, and
+  the goal and every goal after it compiled to a constant failure, so
+  a query returned nothing. It now succeeds and binds nothing.
 - **A hub's refusal told a device about nodes it may not see** (#584).
   The rejection a device keeps carried the refusing condition's whole
   report: for a unique value, the id of the hub's node holding it; for

@@ -3641,7 +3641,7 @@ The communication protocol between master and slave is designed for efficiency a
     - A connection it cannot open, a read that fails, a packet it cannot decode and a transaction it cannot save (a full disk) are all treated this way, each with a warning in the log.
     - Two errors are not retried, because connecting again would only repeat them: a handshake that does not match (graph name, schema or protocol version) and a transaction that cannot be applied. Either is signalled in the slave's receiving thread and ends it. Reopen the slave once the cause is mended.
     - A master does not say why it refused a replication key: it logs the error and closes the connection, and the slave keeps trying.
-    - A slave notices a connection that is closed or reset. It does not notice a master that vanishes without either, such as a host that loses power (#552).
+    - A slave notices a connection that is closed or reset, and, by TCP keep-alive, one whose master vanished without either: a host that lost power, or a firewall that dropped the connection's state (#552). The kernel probes a connection idle for a minute every ten seconds and fails it after five unanswered probes, so a vanished master is noticed in about two minutes; ~*replication-keepalive*~ (a plist of ~:idle~, ~:interval~ and ~:count~, in seconds and probes) sets those times, on Linux and macOS. A device's connection to its hub for a sync has the same. ~nil~ leaves the platform's defaults, which on Linux notice after about two hours.
 
 *** Beyond master-slave: peer replication
 
