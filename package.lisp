@@ -461,6 +461,8 @@
            #:peer-rejection-at #:get-peer-rejections
            #:record-peer-rejection #:clear-peer-rejections
            #:make-merge-policy                  ; GH #566
+           #:compact-device #:device-not-compactable ; GH #570
+           #:store-replacement-cut-short ; GH #570
            #:drv-edge-type #:drv-end #:drv-reason #:drv-actual
            #:drv-expected #:drv-node-id #:drv-endpoint-id
            #:check-domain-range-constraints

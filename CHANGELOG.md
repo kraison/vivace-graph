@@ -31,7 +31,25 @@ between releases; cutting a release renames it to the new version and dates it.
 - **`allSlots` in the GUI's stats** (#581): each vertex type's entry
   lists the type's slots with its ancestors'. `slots` stays the
   type's own.
-
+- **`compact-device graph`** (#570) rewrites a peer device's store to
+  hold its live nodes and nothing else, and closes it. A purge took a node
+  out of every lookup and left its id and values in the device's files:
+  the freed blocks and old versions of the heap, unlinked index nodes,
+  the snapshot backups, the log of the device's own ops, and in memory
+  the image and journal. On disk it replays the live nodes into a fresh
+  store with `migrate-graph` and puts it in the old one's place; in memory
+  it writes the checkpoint and removes the logs of pushed ops. It refuses,
+  with `device-not-compactable`, while the device has an op to push. A
+  crash part way is finished or undone by the next `open-graph` or
+  `make-graph` of the location, from a marker in each directory the
+  replacement uses; a directory under those names without one is never
+  deleted, and the open signals `store-replacement-cut-short` rather
+  than finish over something put at the location meanwhile; what it
+  cannot remove it logs, and the open goes on. Through a link, the
+  directory it names is replaced; links inside are removed, never
+  followed. The application's `rejections.dat` is kept. The file system's
+  and the disk's own copies are outside the engine: encrypt the disk
+  where that matters.
 - **Replication and view-walk benchmarks** (#574):
   `tests/perf/replication-bench.lisp`. A master streaming to a slave,
   catching up and live; a device's syncs with its hub over a socket, from

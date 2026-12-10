@@ -831,6 +831,13 @@ is open (GH #180)."))
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (uiop:ensure-directory-pathname location)))
+  ;; A store replacement a crash cut short (GH #570): never build over it.
+  (when (eq (%recover-store-replacement location) :restored)
+    (error "MAKE-GRAPH: ~A holds a store again, put back after a crash; ~
+open it instead." location))
+  (when (%replacement-leftover-p location)
+    (error "MAKE-GRAPH: ~A is what a compaction of another store left; ~
+remove it, or make the graph elsewhere." location))
   ;; A .dirty under LOCATION means a live holder or a crashed store --
   ;; creating over either is wrong.  Refuse before any side effect
   ;; (GH #246); previously this surfaced as a raw FILE-ERROR after
@@ -1358,6 +1365,8 @@ accepting, as before)."
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (uiop:ensure-directory-pathname location)))
+  ;; A store replacement a crash cut short (GH #570).
+  (%recover-store-replacement location)
   (check-type if-not-closed (member :error :recover))
   ;; GH #224: STATE (%GRAPH-OPEN-STATE) is what %OPEN-GRAPH-1 updates
   ;; as it goes; DONE distinguishes a clean return from a non-local
