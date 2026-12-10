@@ -1,0 +1,58 @@
+;;;; graph-db perf report
+;;;; tag=ab574-after-r1 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
+
+;; slave-catchup                          OPS 2000  SECONDS 6.389  OPS/S 313  
+;; slave-live                             OPS 2000  SECONDS 4.331  OPS/S 462  
+;; peer-sync-first                        OPS 9001  SECONDS 23.149  OPS/S 389  
+;; peer-sync-idle                         OPS 20  SECONDS 4.265  OPS/S 5  
+;; peer-sync-changed                      OPS 451  SECONDS 0.271  OPS/S 1664  
+;; peer-sync-purge                        OPS 450  SECONDS 1.255  OPS/S 359  
+;; peer-push-edit                         OPS 450  SECONDS 0.631  OPS/S 713  
+;; peer-push-conflict                     OPS 450  SECONDS 0.65  OPS/S 692  
+;; peer-push-new                          OPS 500  SECONDS 0.916  OPS/S 546  
+;; view-insert-2-views                    OPS 50000  SECONDS 34.136  OPS/S 1465  
+;; view-walk-full                         OPS 250000  SECONDS 2.271  OPS/S 110080  
+;; view-walk-range-1pct                   OPS 859  SECONDS 1.0  OPS/S 859  
+;; view-walk-exit-10                      OPS 28  SECONDS 1.034  OPS/S 27  
+;; view-walk-count-10                     OPS 37458  SECONDS 1.0  OPS/S 37457  
+;; reduced-view-walk                      OPS 18  SECONDS 1.018  OPS/S 18  
+;; view-regenerate-map                    OPS 50000  SECONDS 3.215  OPS/S 15552  
+;; view-regenerate-reduce                 OPS 50000  SECONDS 21.456  OPS/S 2330  
+;; view-commit-1                          OPS 200  SECONDS 0.216  OPS/S 926  
+;; view-commit-1-while-walking            OPS 200  SECONDS 0.666  OPS/S 300  
+;; view-walks-while-committing            OPS 2  SECONDS 0.666  OPS/S 3  
+;; view-lookup                            OPS 20000  SECONDS 0.747  OPS/S 26773  
+;; peer-export-scope                      OPS 3601  SECONDS 0.242  OPS/S 14880  
+;; peer-apply                             OPS 3601  SECONDS 4.775  OPS/S 754  
+;; vector-insert                          OPS 5000  SECONDS 1.797  OPS/S 2782  
+;; vector-knn-k10                         OPS 200  SECONDS 1.497  OPS/S 134  
+;; vector-knn-k10-20k                     OPS 100  SECONDS 3.115  OPS/S 32  
+
+(:PERF-REPORT :TAG "ab574-after-r1" :IMPL "SBCL 2.6.6" :SCALE :NORMAL
+ :GENERATION 5 :HOST "linux-xen-1" :ENTRIES
+ (("slave-catchup" :OPS 2000 :SECONDS 6.389 :OPS/S 313)
+  ("slave-live" :OPS 2000 :SECONDS 4.331 :OPS/S 462)
+  ("peer-sync-first" :OPS 9001 :SECONDS 23.149 :OPS/S 389)
+  ("peer-sync-idle" :OPS 20 :SECONDS 4.265 :OPS/S 5)
+  ("peer-sync-changed" :OPS 451 :SECONDS 0.271 :OPS/S 1664)
+  ("peer-sync-purge" :OPS 450 :SECONDS 1.255 :OPS/S 359)
+  ("peer-push-edit" :OPS 450 :SECONDS 0.631 :OPS/S 713)
+  ("peer-push-conflict" :OPS 450 :SECONDS 0.65 :OPS/S 692)
+  ("peer-push-new" :OPS 500 :SECONDS 0.916 :OPS/S 546)
+  ("view-insert-2-views" :OPS 50000 :SECONDS 34.136 :OPS/S 1465)
+  ("view-walk-full" :OPS 250000 :SECONDS 2.271 :OPS/S 110080)
+  ("view-walk-range-1pct" :OPS 859 :SECONDS 1.0 :OPS/S 859)
+  ("view-walk-exit-10" :OPS 28 :SECONDS 1.034 :OPS/S 27)
+  ("view-walk-count-10" :OPS 37458 :SECONDS 1.0 :OPS/S 37457)
+  ("reduced-view-walk" :OPS 18 :SECONDS 1.018 :OPS/S 18)
+  ("view-regenerate-map" :OPS 50000 :SECONDS 3.215 :OPS/S 15552)
+  ("view-regenerate-reduce" :OPS 50000 :SECONDS 21.456 :OPS/S 2330)
+  ("view-commit-1" :OPS 200 :SECONDS 0.216 :OPS/S 926)
+  ("view-commit-1-while-walking" :OPS 200 :SECONDS 0.666 :OPS/S 300)
+  ("view-walks-while-committing" :OPS 2 :SECONDS 0.666 :OPS/S 3)
+  ("view-lookup" :OPS 20000 :SECONDS 0.747 :OPS/S 26773)
+  ("peer-export-scope" :OPS 3601 :SECONDS 0.242 :OPS/S 14880)
+  ("peer-apply" :OPS 3601 :SECONDS 4.775 :OPS/S 754)
+  ("vector-insert" :OPS 5000 :SECONDS 1.797 :OPS/S 2782)
+  ("vector-knn-k10" :OPS 200 :SECONDS 1.497 :OPS/S 134)
+  ("vector-knn-k10-20k" :OPS 100 :SECONDS 3.115 :OPS/S 32)))

@@ -150,3 +150,61 @@ deletes another applies all three write kinds atomically."
                                                         :vertex-type 'g-person))
                        #'string<)))
       (is (= 99 (slot-value (lookup-vertex keep-id) 'age))))))
+
+;;; ---------------------------------------------------------------------------
+;;; A body that leaves early on a later attempt (GH #563)
+;;; ---------------------------------------------------------------------------
+
+(defun %wp-set-age (g id age)
+  (let ((*graph* g))
+    (with-transaction ()
+      (let ((c (copy (lookup-vertex id))))
+        (setf (slot-value c 'age) age)
+        (save c)))))
+
+(defun %wp-after-conflict (g leave)
+  "Run a transaction whose first attempt loses to another thread's commit,
+and whose second makes a vertex and calls LEAVE.  => the names then in G,
+how many attempts there were, and how many commits told the hooks."
+  (let ((id (id (with-transaction () (make-g-person :name "held" :age 0))))
+        (attempts 0)
+        (told 0))
+    (let ((graph-db::*after-commit-hooks*
+            (list (lambda (tx) (declare (ignore tx)) (incf told)))))
+      (catch '%wp-left
+        (handler-case
+            (with-transaction ()
+              (incf attempts)
+              (make-g-person :name "made" :age attempts)
+              (when (= attempts 2)
+                (funcall leave))
+              (let ((c (copy (lookup-vertex id))))
+                (setf (slot-value c 'age) 1)
+                (save c))
+              (when (= attempts 1)
+                (bordeaux-threads:join-thread
+                 (bordeaux-threads:make-thread
+                  (lambda ()
+                    (let ((graph-db::*after-commit-hooks* '()))
+                      (%wp-set-age g id 7)))))))
+          (simple-error () nil))))
+    (values (sort (map-vertices (lambda (v) (slot-value v 'name)) g
+                                :collect-p t :vertex-type 'g-person)
+                  #'string<)
+            attempts told)))
+
+(test a-retried-body-that-leaves-early-leaves-nothing
+  "By an error or a throw, on an ordinary attempt and on the last one,
+which holds the manager's lock.  One that ends is committed, once."
+  (dolist (graph-db::*maximum-transaction-attempts* '(8 1))
+    (loop for (leave names told)
+            in (list (list (lambda () (error "no longer allowed"))
+                           '("held") 0)
+                     (list (lambda () (throw '%wp-left nil)) '("held") 0)
+                     (list (constantly nil) '("held" "made") 1))
+          do (with-test-graph (g)
+               (multiple-value-bind (found attempts hooks)
+                   (%wp-after-conflict g leave)
+                 (is (equal names found))
+                 (is (= 2 attempts))
+                 (is (= told hooks)))))))

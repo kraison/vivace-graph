@@ -389,11 +389,12 @@ def fig_disk():
           ["system-clock.lock  one owner (LOCK_EX)",
            "system-clock.dat  the 8-byte ceiling",
            "system-journal.log · restore-*.manifest"], "store")
-    f.box(C3, 330, W3, 112, "peer role only",
+    f.box(C3, 330, W3, 126, "peer role only",
           ["lamport.dat · pull-cursor.dat",
            "push-ack.dat · field-stamps.dat",
            "node-origins.dat · conflicts.dat",
-           "rejections.dat · applied-ops/ (lhash)"], "note")
+           "rejections.dat · applied-ops/ (lhash)",
+           "disclosed/  what a hub sent each device"], "note")
     f.box(C3, 474, W3, 70, "shadow generations",
           ["lease.dat inside the shadow copy; retired",
            "copies beside it: <live>-retired-<epoch>"], "note")
@@ -578,9 +579,9 @@ THREADS = [
         "mailbox message (:timeout 1) to the socket",
         "exits on :shutdown, the flag or a broken pipe; not joined"]),
     ("<name>-repl-slave-thread", "SLAVE", "live", [
-        "connects (10 tries, doubling backoff); reads a tx into",
-        "tx/*.txn and applies it once: no TM lock, no OCC",
-        "reconnects on EOF; stop: flag + join"]),
+        "connects; reads a tx into tx/*.txn and applies it once:",
+        "no TM lock, no OCC; when the connection ends, connects",
+        "again (1 s, doubling to 60); stop: flag + join"]),
     ("<name>-peer-hub · peer hub session", "HUB", "live", [
         "accept; per device: handshake, auth, a pull phase under",
         "with-read-snapshot, a push phase through with-transaction"]),

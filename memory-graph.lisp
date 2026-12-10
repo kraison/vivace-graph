@@ -276,6 +276,7 @@ applied-op-id dedup lhash (opened when MODE is :OPEN and it already exists)."
         (field-stamps graph) (load-field-stamps graph)
         (node-origins graph) (load-node-origins graph)   ; #6 :ORIGIN partitions
         (peer-conflicts graph) (load-peer-conflicts graph)
+        (peer-rejections graph) (load-peer-rejections graph)
         (applied-op-ids graph)
         (let ((loc (format nil "~A/applied-ops/" path)))
           (if (and (eq mode :open) (probe-file (format nil "~Astruct.dat" loc)))
@@ -310,6 +311,7 @@ Registers the graph and returns it."
   ;; from the durable journal, so there an unclean shutdown is recovered.
   (when (probe-file (format nil "~A.dirty" location))
     (error 'store-not-closed-cleanly-error :location location))
+  (%refuse-a-store-at location)               ; a closed store (GH #587)
   (ensure-directories-exist location)
   (let* ((path (pathname location))
          (graph (%make-empty-memory-graph
@@ -360,7 +362,8 @@ Registers the graph and returns it."
       (unless done
         ;; The marker is always ours here: a pre-existing one was
         ;; refused above (GH #250).
-        (%abort-memory-graph-open graph nil)))))
+        (%abort-memory-graph-open graph nil)
+        (%remove-made-store-files location)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Durability (design §7).  Three tiers, all reusing the existing journal:
@@ -1051,6 +1054,16 @@ RESTORE-VIEWS."
                          :defaults (persistent-transaction-directory graph))))
     (ignore-errors (delete-file f))))
 
+(defun %write-memory-checkpoint (graph)
+  "Write GRAPH's image.  A device's pull-pending marker comes up with it,
+under the manager lock so that no pulled write falls between the image and
+the marker (GH #573)."
+  (if (and (peer-graph-p graph) (eq (peer-role graph) :device))
+      (with-transaction-manager-lock ((transaction-manager graph))
+        (write-memory-image graph)
+        (clear-peer-pull-pending graph))
+      (write-memory-image graph)))
+
 (defun checkpoint-memory-graph (graph)
   "Persist GRAPH's current in-RAM state to its cl-store image now, then clear the
 superseded journal -- the same checkpoint CLOSE-GRAPH does, but callable at any
@@ -1059,11 +1072,11 @@ time.
 IMPORTANT for a peer DEVICE: pulled state is applied directly (APPLY-PEER-CREATE-
 WRITES) and is NOT journaled, so between opens it is durable ONLY through this
 image.  Call CHECKPOINT-MEMORY-GRAPH after a PEER-SYNC so the pulled subgraph
-survives a restart (or an unclean shutdown) without having to re-sync -- otherwise
-the next OPEN-MEMORY-GRAPH restores whatever the last image held (possibly empty)
-and the app re-cold-syncs.  Cheap: ~0.06 s / 0.2 MB for ~800 nodes."
+survives a restart (or an unclean shutdown) without having to re-sync --
+otherwise the next OPEN-MEMORY-GRAPH restores the last image, and the next
+PEER-SYNC is a full resync (GH #573).  Cheap: ~0.06 s / 0.2 MB for ~800 nodes."
   (check-type graph memory-graph-mixin)
-  (write-memory-image graph)
+  (%write-memory-checkpoint graph)
   (clear-memory-journal graph)
   graph)
 
@@ -1087,6 +1100,11 @@ caller's abort guard.  Returns GRAPH."
     (%write-dirty-marker path)
     (setf (gethash name *graphs*) graph)
     (%register-open-store graph)
+    ;; A peer's state, before the replay, as in OPEN-GRAPH (GH #555).
+    (when peer-role
+      (%init-memory-peer-slots graph :open path peer-role origin-id peer-host
+                               export-predicate device-registry merge-policy
+                               reference-classes peer-schema-version))
     ;; Restore the checkpoint, then replay the journal tail committed after it.
     ;; Recovery runs BEFORE the transaction-manager is installed (the reaper
     ;; tolerates the unbound slot); the retain hook keeps the journal.
@@ -1163,10 +1181,6 @@ caller's abort guard.  Returns GRAPH."
       (install-secondary-indexes graph)
       (rebuild-count-indexes graph)
       (install-count-indexes graph)))
-  (when peer-role
-    (%init-memory-peer-slots graph :open path peer-role origin-id peer-host
-                             export-predicate device-registry merge-policy
-                             reference-classes peer-schema-version))
   (setf (transaction-manager graph)
         (make-instance 'transaction-manager :graph graph))
   (ensure-directories-exist (persistent-transaction-directory graph))
@@ -1234,7 +1248,7 @@ as OPEN-GRAPH does (GH #176)."
 ;; so the graph is still fully recoverable on the next open (just not compacted).
 (defmethod close-graph :before ((graph memory-graph-mixin) &key (snapshot-p t))
   (when (and (graph-open-p graph) snapshot-p)
-    (write-memory-image graph)
+    (%write-memory-checkpoint graph)
     (clear-memory-journal graph)))
 
 ;;; ---------------------------------------------------------------------------

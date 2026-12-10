@@ -182,3 +182,69 @@ on the device and PUSH-ACK still advances past them."
         (is (= 1 (length rs)))
         (is (equalp opid (graph-db:peer-rejection-op-id (first rs))))
         (is (= seq (graph-db:peer-rejection-device-seq (first rs))))))))
+
+;;; What a device reads of a refusal (GH #584): the rule and what its op
+;;; carried, never the hub's nodes or counts.
+
+(test a-rejection-names-no-node-of-the-hubs
+  "A unique refusal tells the device the value is taken, not which hub
+node holds it: that node may be outside the device's scope."
+  (with-pu-hub (g)
+    (let* ((holder (with-transaction ()
+                     (make-pu-user :code "h1" :email "taken@x.com")))
+           (op (pu-authored-create g 'pu-user
+                                   '((:code . "d1") (:email . "taken@x.com"))
+                                   *pu-dev-origin*))
+           (rejection (nth-value 1 (graph-db::%rehome-or-reject g op 7)))
+           (message (graph-db:peer-rejection-message rejection)))
+      (is (search "taken@x.com" message))
+      (is (search "another node" message))
+      (is (not (search (graph-db::string-id (id holder)) message))))))
+
+(define-condition rj-hidden-refusal (graph-db:constraint-violation) ()
+  (:report "a hub-only secret"))
+
+(test a-refusal-text-carries-only-the-ops-own-data
+  "PEER-REFUSAL-TEXT drops what the hub alone knows: a cardinality
+count, an endpoint's class, and the whole report of a refusal it does
+not know."
+  (let ((id (make-array 16 :element-type '(unsigned-byte 8)
+                           :initial-element 1)))
+    (let ((text (graph-db:peer-refusal-text
+                 (make-condition 'graph-db:cardinality-violation
+                                 :class-name 'pu-user :edge-type 'pu-link
+                                 :direction :out :actual 98765 :min nil :max 3
+                                 :node-id id))))
+      (is (not (search "98765" text)))
+      (is (search "at most 3 out edges of type" text))
+      (is (search "PU-LINK" text)))
+    (let ((text (graph-db:peer-refusal-text
+                 (make-condition 'graph-db:domain-range-violation
+                                 :edge-type 'pu-link :end :to
+                                 :reason :wrong-type :actual 'rj-hub-class
+                                 :expected '(pu-user) :node-id id))))
+      (is (not (search "RJ-HUB-CLASS" text)))
+      (is (search "not one of" text))
+      (is (search "PU-USER" text)))
+    (let ((text (graph-db:peer-refusal-text
+                 (make-condition 'rj-hidden-refusal))))
+      (is (not (search "secret" text)))
+      (is (search "RJ-HIDDEN-REFUSAL" text)))))
+
+(test a-refusal-of-the-ops-own-data-reads-in-full
+  "A refusal whose report names only the op's own node, value or
+vector reaches the device whole."
+  (let ((id (make-array 16 :element-type '(unsigned-byte 8)
+                           :initial-element 2)))
+    (dolist (c (list (make-condition 'graph-db:value-constraint-violation
+                                     :class-name 'pu-user :slot-name 'note
+                                     :value "x" :expected '("y")
+                                     :reason :enum :node-id id)
+                     (make-condition 'graph-db:vector-dimension-violation
+                                     :slot 'embedding :owner 'pu-user
+                                     :actual 3 :expected 4)
+                     (make-condition 'graph-db:domain-range-violation
+                                     :edge-type 'pu-link :end :to
+                                     :reason :dangling :node-id id
+                                     :endpoint-id id)))
+      (is (string= (princ-to-string c) (graph-db:peer-refusal-text c))))))

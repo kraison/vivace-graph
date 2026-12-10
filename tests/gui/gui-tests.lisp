@@ -55,7 +55,11 @@ type -- pins the file layout index.html depends on (GH #270)."
       (asset "/js/api.js" "application/javascript")
       (asset "/js/roster.js" "application/javascript")
       (asset "/js/stats.js" "application/javascript")
-      (asset "/js/main.js" "application/javascript"))))
+      (asset "/js/main.js" "application/javascript")
+      ;; The frame's own modules (GH #580).
+      (asset "/js/prefs.js" "application/javascript")
+      (asset "/js/frame.js" "application/javascript")
+      (asset "/js/address.js" "application/javascript"))))
 
 (test static-explorer-assets-serve
   "The explorer's assets serve 200 with the right content types, and
@@ -76,7 +80,7 @@ the vendored cytoscape build is non-trivially large (GH #271)."
             "cytoscape.min.js is suspiciously small (~A bytes)"
             (length cyto)))
       (asset "/js/explorer.js" "application/javascript")
-      (asset "/js/inspector.js" "application/javascript"))))
+      (asset "/js/node-panel.js" "application/javascript"))))
 
 (test static-workbench-asset-serves
   "The query workbench's modules serve 200 as javascript (GH #278)."
@@ -343,6 +347,70 @@ schema summary for the known fixture."
           (is (find "gui-visited" (jref schema :edge-types)
                     :key (lambda (v) (jref v :name))
                     :test #'string=)))))))
+
+(defun stats-type-counts ()
+  "The fixture graph's per-type counts as two alists, vertices first."
+  (graph-db.gui::%per-type-counts (lookup-graph *gui-graph-name*)))
+
+(test stats-count-is-of-stored-nodes
+  "The per-type counts are the type index's entries: a node is counted
+from its commit, a deleted one until the store is compacted, and the
+types add up to the totals beside them (GH #546)."
+  (with-gui-fixture ()
+    (flet ((n (name alist) (or (cdr (assoc name alist :test #'string=)) 0))
+           (sum (alist) (reduce #'+ alist :key #'cdr)))
+      (let* ((graph (lookup-graph *gui-graph-name*))
+             (*graph* graph)
+             carol trip)
+        (with-transaction ()
+          (setq carol (make-gui-person :name "Carol"))
+          (setq trip (make-gui-visited :from carol
+                                       :to (getf *fixture* :paris)
+                                       :year 2024)))
+        (multiple-value-bind (v e) (stats-type-counts)
+          (is (= 3 (n "gui-person" v)))
+          (is (= 2 (n "gui-city" v)))
+          (is (= 4 (n "gui-visited" e)))
+          ;; A declared type with no node has no row.
+          (is (null (assoc "gui-zone3" v :test #'string=))))
+        (with-transaction ()
+          (mark-deleted (lookup-edge (id trip)))
+          (mark-deleted (lookup-vertex (id carol))))
+        (multiple-value-bind (v e) (stats-type-counts)
+          (is (= 3 (n "gui-person" v)))
+          (is (= 4 (n "gui-visited" e)))
+          (is (= (sum v) (graph-db::read-lhash-count
+                          (graph-db::vertex-table graph))))
+          (is (= (sum e) (graph-db::read-lhash-count
+                          (graph-db::edge-table graph)))))
+        (graph-db::compact-edges graph)
+        (graph-db::compact-vertices graph)
+        (multiple-value-bind (v e) (stats-type-counts)
+          (is (= 2 (n "gui-person" v)))
+          (is (= 3 (n "gui-visited" e))))))))
+
+(test stats-count-reads-no-node
+  "The per-type counts come from the type index: a pass over the
+vertices or the edges would take minutes on a large store (GH #546)."
+  (with-gui-fixture ()
+    (let ((vertices (fdefinition 'graph-db:map-vertices))
+          (edges (fdefinition 'graph-db:map-edges))
+          (passes 0))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'graph-db:map-vertices)
+                   (lambda (&rest args)
+                     (incf passes) (apply vertices args))
+                   (fdefinition 'graph-db:map-edges)
+                   (lambda (&rest args)
+                     (incf passes) (apply edges args)))
+             (multiple-value-bind (v e) (stats-type-counts)
+               (is (= 2 (cdr (assoc "gui-person" v :test #'string=))))
+               (is (= 3 (cdr (assoc "gui-visited" e
+                                    :test #'string=))))))
+        (setf (fdefinition 'graph-db:map-vertices) vertices
+              (fdefinition 'graph-db:map-edges) edges))
+      (is (zerop passes)))))
 
 (test on-disk-size-counts-files-in-nested-directories
   "The on-disk size walks the graph's whole tree: a file two directories
@@ -1401,6 +1469,10 @@ thing under test."
     "geo-distance/5"
     "geo-near/5"
     "geo-within/3"
+    "gui-cites/2"
+    "gui-cites/3"
+    "gui-quotes/2"
+    "gui-quotes/3"
     "gui-visited/2"
     "gui-visited/3"
     "if/2"
@@ -1448,9 +1520,11 @@ thing under test."
 line, sorted.  Reviewed means each was read and answered for BOTH
 questions the failure message asks: does it meta-call %SOLVE, and is
 its worst-case cost bounded by the graph or by the query's length.
-The two GUI-VISITED entries are the fixture schema's own edge functors,
-which DEF-EDGE installs into *PROLOG-GLOBAL-FUNCTORS* -- their presence
-is the record that a graph's edge predicates reach free text too.
+The GUI-VISITED, GUI-CITES and GUI-QUOTES entries are the fixture
+schemas' own edge functors (the last two an edge type and its subtype,
+GH #553), which DEF-EDGE installs into *PROLOG-GLOBAL-FUNCTORS* --
+their presence is the record that a graph's edge predicates reach free
+text too.
 
 Do not update this list to make the suite pass.  Read
 PROLOG-FUNCTOR-INVENTORY-IS-PINNED's failure message first.")
@@ -2369,6 +2443,102 @@ before anyone mounts the app."
       (let ((hits (%matches "[\"'`]/(?:api|css|js|vendor)/"
                             (%static-file file))))
         (is (null hits) "~A names site-root paths: ~S" file hits)))))
+
+(test frontend-sits-in-a-frame
+  "GH #554, read out of the sources: the second tab is the Workbench's;
+every colour the dark theme names has its light one; the canvas names
+a colour only as a fallback of the theme's; a roster of one open graph
+is picked without a click."
+  (let* ((index (%static-file "index.html"))
+         (css (%static-file "css/gui.css"))
+         (explorer (%static-file "js/explorer.js"))
+         (main (%static-file "js/main.js"))
+         (light (search "prefers-color-scheme: light" css)))
+    (is (search ">Workbench</button>" index))
+    (is (null (search ">Query</button>" index)))
+    (is (not (null light)) "gui.css has no light theme")
+    (when light
+      (let ((dark-names (%matches "--[a-z-]+(?=: #)" (subseq css 0 light)))
+            (light-names (%matches "--[a-z-]+(?=: #)"
+                                   (subseq css light))))
+        (is (>= (length dark-names) 12))
+        (dolist (name dark-names)
+          (is (member name light-names :test #'string=)
+              "~A has no light colour" name))))
+    ;; A colour in the canvas's code is the second argument of
+    ;; themeColor, or none.
+    (is (null (%matches "(?<!\", )\"#[0-9a-fA-F]{6}\"" explorer)))
+    (is (search "matchMedia(\"(prefers-color-scheme: light)\")"
+                explorer))
+    (is (search "graphs.length === 1 && graphs[0].open" main))))
+
+(defun %frontend-scripts ()
+  "Each of the page's own scripts as (name . text), vendor files not
+among them."
+  (let ((root (asdf:system-relative-pathname :graph-db/gui
+                                             "gui/static/")))
+    (mapcar (lambda (p)
+              (let ((name (format nil "~A.js" (pathname-name p))))
+                (cons name
+                      (%static-file (format nil "js/~A" name)))))
+            (directory (merge-pathnames "js/*.js" root)))))
+
+(test frontend-keeps-state-in-one-place
+  "GH #580, read out of the sources (design 3.6, 3.7): what the
+browser keeps is prefs.js's alone, but for the workbench's splitter;
+the address is a fragment only address.js writes, with replaceState,
+so the page adds nothing to the history; and the frame's elements
+are in the page."
+  (let ((index (%static-file "index.html")))
+    (dolist (id '("app" "graph-button" "sidebar" "scrim" "seg"
+                  "find-panel" "find-tab" "node-panel" "node-tab"
+                  "node-grip" "canvas-fit" "canvas-legend"))
+      (is (search (format nil "id=\"~A\"" id) index)
+          "index.html has no element ~A" id)))
+  (dolist (script (%frontend-scripts))
+    (destructuring-bind (name . text) script
+      (unless (member name '("prefs.js" "wb-splitter.js")
+                      :test #'string=)
+        (is (null (search "localStorage" text))
+            "~A names localStorage" name))
+      (unless (string= name "address.js")
+        (is (null (search "replaceState" text))
+            "~A calls replaceState" name))
+      (is (null (search "pushState" text))
+          "~A calls pushState" name)
+      (is (null (%matches
+                 "location\\.(?:hash|href|search)\\s*=(?!=)" text))
+          "~A assigns to the page's address" name)))
+  (is (search "replaceState" (%static-file "js/address.js"))))
+
+(test frontend-find-is-in-the-page
+  "GH #581, read out of the sources: Find's elements are in the
+page and the old list's are in no file of it."
+  (let ((index (%static-file "index.html")))
+    (dolist (id '("find-in-graph" "find-on-canvas" "find-form"
+                  "find-type" "find-slot" "find-op" "find-value"
+                  "find-go" "find-hint" "find-named" "canvas-form"
+                  "canvas-filter" "find-rows" "find-foot"))
+      (is (search (format nil "id=\"~A\"" id) index)
+          "index.html has no element ~A" id))
+    (is (null (search "pick-list" index))))
+  (dolist (script (%frontend-scripts))
+    (is (null (search "pick-list" (cdr script)))
+        "~A names the old list" (car script))))
+
+(test frontend-open-node-is-in-the-page
+  "GH #582, read out of the sources: the open node's arrows and the
+line that says what a copy did are in the page, the panel's script is
+loaded, and the inspector's is named in no file of it."
+  (let ((index (%static-file "index.html")))
+    (dolist (id '("node-back" "node-forward" "node-title" "node-body"
+                  "toast"))
+      (is (search (format nil "id=\"~A\"" id) index)
+          "index.html has no element ~A" id)))
+  (is (search "\"./node-panel.js\"" (%static-file "js/main.js")))
+  (dolist (script (%frontend-scripts))
+    (is (null (search "inspector.js" (cdr script)))
+        "~A names the inspector's script" (car script))))
 
 (test read-only-refuses-the-management-verbs
   "READ-ONLY: close and open answer 403 read-only from the ENDPOINT

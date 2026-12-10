@@ -71,12 +71,16 @@ application's own config; graph-db does not read an ini file itself.")
 
 (defvar *graph* nil)
 
-;; Three specials read by files that compile before the files that own
+;; Specials read or bound by files that compile before the files that own
 ;; them (GH #439; the #92 trap: a LET of an undeclared special is lexical
 ;; and silently inert).  tests/check-build-warnings.sh fails the build on
 ;; the undefined-variable warning that announces the next one.
 (defvar *transaction* nil
   "The transaction open on this thread, or NIL (transactions.lisp).")
+
+(defvar *read-snapshots* nil
+  "Graph -> read-only snapshot transaction, or NIL.  Read-only snapshots are
+per graph and may compose; read-write transactions are not (GH #53).")
 
 (defvar *snapshot-reads-p* t
   "When true, transactional LOOKUP-OBJECT resolves the version visible at the
@@ -554,6 +558,14 @@ that add their own write-set delta -- so those read committed state
 write against the same schema is refused again, however often it is retried.
 Transient failures (conflicts, I/O) are never subclasses (GH #151)."))
 
+(defgeneric peer-refusal-text (condition)
+  (:documentation "CONDITION's report as a string a peer device whose op
+it refused may read: the rule, and what the op itself carried, never
+another node's id or the hub's data (GH #584).  The default names the
+condition's type only; specialize it for a refusal of your own.")
+  (:method ((c constraint-violation))
+    (format nil "~A refused the op." (type-of c))))
+
 (define-condition vector-dimension-violation (constraint-violation)
   ((slot :initarg :slot :reader vdv-slot)
    (owner :initarg :owner :reader vdv-owner)
@@ -564,6 +576,9 @@ Transient failures (conflicts, I/O) are never subclasses (GH #151)."))
 not match established segment dimension ~D"
                      (vdv-slot c) (vdv-owner c) (vdv-actual c)
                      (vdv-expected c)))))
+
+(defmethod peer-refusal-text ((c vector-dimension-violation))
+  (princ-to-string c))                  ; the op's own vector and slot
 
 ;;; A precondition the query layer checked deliberately and the CALLER
 ;;; failed (GH #286): an unindexed slot, an unscoped spatial class, a wrong

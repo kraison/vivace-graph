@@ -54,7 +54,9 @@ branch printed each (key . value) pair as Lisp text."
   (typecase v
     (null (%maybe nil))
     ((eql t) (%bool t))
-    ((or string number keyword symbol) v)
+    ((or string number) v)
+    ;; As stored, not camel case (design 5.5, GH #553).
+    (symbol (%value-text v))
     (cons (cond ((%alist-p v)
                  (%obj (mapcar (lambda (e)
                                  (cons (if (stringp (car e))
@@ -285,6 +287,11 @@ close cannot unmap the store mid-read (GH #269)."
                       (format nil "Graph ~A is not open"
                               (param ,params :name)))))))
 
+;; Defined in names.lisp and walk.lisp, loaded after this file (GH #553).
+(declaim (ftype (function (t t) t)
+                %request-names %node-name %edge-kind-counts)
+         (ftype (function (t &key (:chosen t) (:more t)) t) %vertex-brief))
+
 ;; SCHEMA-TYPE-NAMES moved to GRAPH-DB.QUERY (GH #322); called
 ;; qualified below.
 
@@ -294,24 +301,39 @@ close cannot unmap the store mid-read (GH #269)."
 query author types them as the engine spells them (GH #277)."
   (string-downcase (symbol-name symbol)))
 
+(defun %type-index-counts (graph parent index)
+  "Alist of (wire-type-name . count) for PARENT's (:vertex or :edge)
+types in GRAPH: the entries of each type's list in INDEX.  No node is
+read (GH #546).  A type with no entry is left out; type 0 is the
+generic node.  Trap: a deleted node keeps its entry until the store
+is compacted, as it keeps its place in the table's count."
+  (let ((acc '()))
+    (flet ((tally (type-id name)
+             (let ((list (graph-db::get-type-index-list index type-id))
+                   (n 0))
+               (when list
+                 (graph-db::map-index-list
+                  (lambda (id) (declare (ignore id)) (incf n)) list))
+               (when (plusp n)
+                 ;; String keys: cl-json emits them verbatim (GH #277).
+                 (push (cons (%wire-symbol name) n) acc)))))
+      (tally 0 (if (eq parent :vertex) 'graph-db:vertex 'graph-db:edge))
+      (let ((types (gethash parent (graph-db::schema-type-table
+                                    (graph-db::schema graph)))))
+        (when types
+          (maphash (lambda (key meta)
+                     (when (and (integerp key) (plusp key))
+                       (tally key (graph-db::node-type-name meta))))
+                   types))))
+    (sort acc #'string< :key #'car)))
+
 (defun %per-type-counts (graph)
-  "(values vertex-alist edge-alist) of (wire-type-name . count), one
-sweep of each table."
-  (let ((v (make-hash-table :test 'eq))
-        (e (make-hash-table :test 'eq)))
-    (graph-db:map-vertices
-     (lambda (x) (incf (gethash (class-name (class-of x)) v 0))) graph)
-    (graph-db:map-edges
-     (lambda (x) (incf (gethash (class-name (class-of x)) e 0))) graph)
-    (flet ((as-alist (table)
-             ;; Keys here are type names, not protocol -- string keys
-             ;; so cl-json emits them verbatim (GH #277).
-             (let ((acc '()))
-               (maphash (lambda (k n)
-                          (push (cons (%wire-symbol k) n) acc))
-                        table)
-               (sort acc #'string< :key #'car))))
-      (values (as-alist v) (as-alist e)))))
+  "(values vertex-alist edge-alist) of (wire-type-name . count), from
+the type indexes: stored nodes, as %TYPE-INDEX-COUNTS says."
+  (values (%type-index-counts graph :vertex
+                              (graph-db::vertex-index graph))
+          (%type-index-counts graph :edge
+                              (graph-db::edge-index graph))))
 
 (defun %on-disk-size (graph)
   "Total bytes of the files under GRAPH's directory, at any depth;
@@ -335,24 +357,65 @@ unreadable files count zero."
                                size))))))
     (values allocated apparent)))
 
-(defun %schema-summary (graph parent)
-  "[{name, slots:[...]}] for PARENT's node types."
+(defun %stored-with-subtypes (graph type-name counts)
+  "TYPE-NAME's stored count with its subtypes', from COUNTS, the
+alist %TYPE-INDEX-COUNTS made: no list is walked again (design 5.6)."
+  (let ((sum 0))
+    (dolist (tid (graph-db::resolve-node-type-ids
+                  type-name :vertex :graph graph)
+                 sum)
+      (let ((meta (graph-db::lookup-node-type-by-id
+                   tid :vertex :graph graph)))
+        (when meta
+          (incf sum (or (cdr (assoc (%wire-symbol
+                                     (graph-db::node-type-name meta))
+                                    counts :test #'string=))
+                        0)))))))
+
+(defun %schema-summary (graph parent &optional counts)
+  "[{name, slots:[...]}] for PARENT's node types; a vertex type also
+says what serves it, what names it and, from COUNTS, how many are
+stored (design 5.6)."
   (mapcar (lambda (type-name)
-            (let ((meta (graph-db::lookup-node-type-by-name
-                         (intern (symbol-name type-name) :keyword)
-                         parent :graph graph)))
+            (let* ((meta (graph-db::lookup-node-type-by-name
+                          (intern (symbol-name type-name) :keyword)
+                          parent :graph graph))
+                   (class (and (eq parent :vertex) (find-class type-name nil)))
+                   (base (list (cons :name (%wire-symbol type-name))
+                               (cons :slots
+                                     (%arr
+                                      (mapcar (lambda (slot-def)
+                                                (%wire-symbol
+                                                 (if (consp slot-def)
+                                                     (first slot-def)
+                                                     slot-def)))
+                                              (and meta
+                                                   (graph-db::node-type-slots
+                                                    meta))))))))
               (%obj
-               (list (cons :name (%wire-symbol type-name))
-                     (cons :slots
-                           (%arr
-                            (mapcar (lambda (slot-def)
-                                      (%wire-symbol
-                                       (if (consp slot-def)
-                                           (first slot-def)
-                                           slot-def)))
-                                    (and meta
-                                         (graph-db::node-type-slots
-                                          meta)))))))))
+               (if (eq parent :vertex)
+                   (let ((ns (and class (%naming-slots class nil))))
+                     (append
+                      base
+                      (list (cons :stored
+                                  (%stored-with-subtypes
+                                   graph type-name counts))
+                            (cons :served
+                                  (%obj (and class
+                                             (%served-slots graph class))))
+                            (cons :named-by
+                                  (%arr (if (or (null ns)
+                                                (eq ns :first-text))
+                                            '()
+                                            (mapcar #'%wire-symbol ns))))
+                            ;; Inherited slots included (GH #581).
+                            (cons :all-slots
+                                  (%arr
+                                   (mapcar #'%wire-symbol
+                                           (and class
+                                                (%class-slot-names
+                                                 class))))))))
+                   base))))
           (graph-db.query:schema-type-names graph parent)))
 
 (defun %index-inventory (graph)
@@ -417,7 +480,8 @@ unreadable files count zero."
              (cons :schema
                    (%obj
                     (list (cons :vertex-types
-                                (%arr (%schema-summary graph :vertex)))
+                                (%arr (%schema-summary
+                                       graph :vertex v-counts)))
                           (cons :edge-types
                                 (%arr (%schema-summary
                                        graph :edge)))))))))))
@@ -448,51 +512,11 @@ unreadable files count zero."
     (if (and n (plusp n)) n default)))
 
 (defun %resolve-vertex-type (graph wire-type)
-  "WIRE-TYPE (the engine's own kebab spelling) as a vertex class symbol
-of GRAPH, or NIL.  Interned directly -- the old camel-case round trip
-was not bijective (GH #277)."
-  (let ((meta (handler-case
-                  (graph-db::lookup-node-type-by-name
-                   (intern (string-upcase wire-type) :keyword)
-                   :vertex :graph graph)
-                (error () nil))))
-    (and meta (graph-db::node-type-name meta))))
-
-(defun %vertex-brief (v)
-  (list (cons :id (graph-db:string-id v))
-        (cons :type (%wire-symbol (class-name (class-of v))))))
-
-(def-gui-handler api-graph-nodes (params)
-  (with-gui-graph (graph params)
-    (let ((wire-type (param params "type"))
-          (limit (%parse-limit params *default-node-limit*)))
-      (if (null wire-type)
-          (gui-error 400 "missing-type"
-                     "The \"type\" query parameter is required")
-          (let ((type (%resolve-vertex-type graph wire-type)))
-            (if (null type)
-                (gui-error 404 "unknown-type"
-                           (format nil "Unknown vertex type ~A"
-                                   wire-type))
-                ;; Echo the canonical spelling, not the raw parameter:
-                ;; the response's type must be re-usable as ?type=.
-                (let ((nodes '()) (count 0) (truncated nil)
-                      (canonical (%wire-symbol type)))
-                  (block sample
-                    (graph-db:map-vertices
-                     (lambda (v)
-                       (when (>= count limit)
-                         (setq truncated t)
-                         (return-from sample))
-                       (push (%vertex-brief v) nodes)
-                       (incf count))
-                     graph :vertex-type type))
-                  (%json-response
-                   (list (cons :type canonical)
-                         (cons :nodes
-                               (%arr (mapcar #'%obj
-                                             (nreverse nodes))))
-                         (cons :truncated (%bool truncated)))))))))))
+  "WIRE-TYPE (the engine's own kebab spelling, GH #277) as a vertex
+class symbol of GRAPH, or NIL.  Found among the schema's names: what a
+request sends is never interned (GH #553)."
+  (find wire-type (graph-db.query:schema-type-names graph :vertex)
+        :key #'symbol-name :test #'string-equal))
 
 (defun %parse-node-id (string)
   "STRING as a 16-byte id array, or NIL when malformed.  Wire ids are
@@ -525,36 +549,64 @@ are domain identifiers a query author types, not protocol (GH #277)."
           ;; LOOKUP-VERTEX can return a cached EDGE for an edge id.
           ;; Branch on the object's class, never on which lookup
           ;; found it (GH #271).
-          (let ((v (graph-db:lookup-vertex id :graph graph)))
+          (let ((v (graph-db:lookup-vertex id :graph graph))
+                (chosen (%request-names params graph)))
             (cond
-              ((typep v 'graph-db::vertex)
-               (%json-response
-                (list (cons :id (graph-db:string-id v))
-                      (cons :type
-                            (%wire-symbol (class-name (class-of v))))
-                      (cons :slots (%obj (%node-slots-alist v)))
-                      (cons :in-edge-count
-                            (length (graph-db:incoming-edges
-                                     v :graph graph)))
-                      (cons :out-edge-count
-                            (length (graph-db:outgoing-edges
-                                     v :graph graph))))))
+              ((and (typep v 'graph-db::vertex)
+                    (not (graph-db::deleted-p v)))
+               (let* ((kinds (%edge-kind-counts graph v))
+                      (out-sum 0)
+                      (in-sum 0)
+                      (edge-objs '()))
+                 (dolist (entry kinds)
+                   (destructuring-bind (dir sym count) entry
+                     (if (eq dir :out)
+                         (incf out-sum count)
+                         (incf in-sum count))
+                     (push (%obj
+                            (list (cons :direction
+                                        (if (eq dir :out) "out" "in"))
+                                  (cons :type (%wire-symbol sym))
+                                  (cons :count count)))
+                           edge-objs)))
+                 (%json-response
+                  (list (cons :id (graph-db:string-id v))
+                        (cons :type
+                              (%wire-symbol (class-name (class-of v))))
+                        (cons :name (%node-name v chosen))
+                        (cons :slots (%obj (%node-slots-alist v)))
+                        (cons :edges (%arr (nreverse edge-objs)))
+                        (cons :in-edge-count in-sum)
+                        (cons :out-edge-count out-sum)))))
               (t
                (let ((e (if (typep v 'graph-db::edge)
                             v
                             (graph-db:lookup-edge id :graph graph))))
-                 (if (typep e 'graph-db::edge)
-                     (%json-response
-                      (list (cons :id (graph-db:string-id e))
-                            (cons :type
-                                  (%wire-symbol
-                                   (class-name (class-of e))))
-                            (cons :from (graph-db:string-id
-                                         (graph-db::from e)))
-                            (cons :to (graph-db:string-id
-                                       (graph-db::to e)))
-                            (cons :slots
-                                  (%obj (%node-slots-alist e)))))
+                 (if (and (typep e 'graph-db::edge)
+                          (not (graph-db::deleted-p e)))
+                     (let* ((fv (graph-db:lookup-vertex
+                                 (graph-db::from e) :graph graph))
+                            (tv (graph-db:lookup-vertex
+                                 (graph-db::to e) :graph graph))
+                            (fb (when (and (typep fv 'graph-db::vertex)
+                                           (not (graph-db::deleted-p fv)))
+                                  (%obj (%vertex-brief fv :chosen chosen))))
+                            (tb (when (and (typep tv 'graph-db::vertex)
+                                           (not (graph-db::deleted-p tv)))
+                                  (%obj (%vertex-brief tv :chosen chosen)))))
+                       (%json-response
+                        (list (cons :id (graph-db:string-id e))
+                              (cons :type
+                                    (%wire-symbol
+                                     (class-name (class-of e))))
+                              (cons :from (graph-db:string-id
+                                           (graph-db::from e)))
+                              (cons :to (graph-db:string-id
+                                         (graph-db::to e)))
+                              (cons :from-node (%maybe fb))
+                              (cons :to-node (%maybe tb))
+                              (cons :slots
+                                    (%obj (%node-slots-alist e))))))
                      (gui-error 404 "unknown-node"
                                 (format nil "Unknown node ~A"
                                         (param params :id))))))))))))
@@ -715,18 +767,28 @@ Prolog endpoint (GH #278, #279, #322)."
                   (gui-error 404 "unknown-node"
                              (format nil "Unknown node ~A"
                                      (param params :id)))
-                  (let* ((out (graph-db:outgoing-edges
-                               center :graph graph))
-                         (in (graph-db:incoming-edges
-                              center :graph graph))
-                         (all (append out in))
-                         (truncated (> (length all) limit))
-                         (edges (if truncated
-                                    (subseq all 0 limit)
-                                    all))
+                  (let* ((kinds (%edge-kind-counts graph center))
+                         (total (reduce #'+ kinds :key #'third
+                                        :initial-value 0))
+                         (truncated (> total limit))
+                         (edges '())
+                         (taken 0)
+                         (chosen (%request-names params graph))
                          (nodes (make-hash-table :test 'equal)))
+                    (block collect-edges
+                      (dolist (dir '(:out :in))
+                        (when (>= taken limit)
+                          (return-from collect-edges))
+                        (graph-db:map-edges
+                         (lambda (e)
+                           (push e edges)
+                           (incf taken)
+                           (when (>= taken limit)
+                             (return-from collect-edges)))
+                         graph :vertex center :direction dir)))
+                    (setq edges (nreverse edges))
                     (setf (gethash (graph-db:string-id center) nodes)
-                          (%vertex-brief center))
+                          (%vertex-brief center :chosen chosen))
                     (dolist (e edges)
                       (dolist (end (list (graph-db::from e)
                                          (graph-db::to e)))
@@ -734,9 +796,9 @@ Prolog endpoint (GH #278, #279, #322)."
                           (unless (gethash sid nodes)
                             (let ((v (graph-db:lookup-vertex
                                       end :graph graph)))
-                              (when v
+                              (when (typep v 'graph-db::vertex)
                                 (setf (gethash sid nodes)
-                                      (%vertex-brief v))))))))
+                                      (%vertex-brief v :chosen chosen))))))))
                     (let ((node-list '()))
                       (maphash (lambda (k v)
                                  (declare (ignore k))
@@ -768,4 +830,5 @@ Prolog endpoint (GH #278, #279, #322)."
                                           (graph-db:string-id
                                            (graph-db::to e))))))
                                 edges)))
+                        (cons :total total)
                         (cons :truncated (%bool truncated)))))))))))))

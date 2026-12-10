@@ -511,3 +511,19 @@ EXTENT-SEXP-START-KEY data the identity tuple canonicalises."
         (is (eq :state ons))
         (is (string= "a" okey))
         (is (equal (extent-sexp-start-key (claim-extent-sexp c)) start))))))
+
+(test an-overlap-refusal-tells-a-device-no-hub-claim-id
+  "What a device reads of an overlap refusal names its own claim's tuple,
+never the ids of the hub's overlapping claims (GH #584)."
+  (let* ((hub-id (make-array 16 :element-type '(unsigned-byte 8)
+                                :initial-element 171))
+         (c (make-condition 'graph-db.spacetime::extent-disjointness-violation
+                            :claim-class 'tt-claim
+                            :subject-namespace :region :subject-key "r1"
+                            :relation "in-state"
+                            :conflicting-ids (list hub-id)))
+         (text (graph-db:peer-refusal-text c)))
+    (is (search (graph-db::string-id hub-id) (princ-to-string c)))
+    (is (not (search (graph-db::string-id hub-id) text)))
+    (is (search "\"r1\"" text))
+    (is (search "overlapping validity" text))))

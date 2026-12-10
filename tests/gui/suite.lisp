@@ -125,6 +125,91 @@ graph and clock (globals, not LET -- see the file header)."
                                           :if-does-not-exist :ignore))))))
 
 ;;; ---------------------------------------------------------------------
+;;; Second fixture: find / search (GH #553, design 5.1)
+;;; ---------------------------------------------------------------------
+
+(defparameter *gui-find-graph-name* :gui-find-graph)
+
+(eval-when (:load-toplevel :execute)
+  (setf (gethash *gui-find-graph-name*
+                 graph-db::*schema-node-metadata*)
+        nil))
+
+(def-vertex gui-doc ()
+  ((title :type string :index t) (lang) (code :unique t)
+   (pages) (shelf))
+  :gui-find-graph)
+(def-vertex gui-report (gui-doc) ((author)) :gui-find-graph)
+(def-vertex gui-note () ((body)) :gui-find-graph)
+(def-index gui-doc lang :gui-find-graph)
+(def-index gui-doc pages :gui-find-graph)
+;; No node of it in the fixture: its index is declared, never built.
+(def-vertex gui-empty () ((word :index t)) :gui-find-graph)
+;; A canonicalizing index, and a unique slot.
+(def-vertex gui-tag ()
+  ((word :index string-downcase) (num :index princ-to-string)
+   (key :unique t))
+  :gui-find-graph)
+
+(defun populate-find-fixture (graph)
+  (let ((*graph* graph)
+        (langs #("en" "fr" "cy"))
+        docs reports notes edge)
+    (with-transaction ()
+      (dotimes (i 30)
+        (push (make-gui-doc :title (format nil "Doc ~2,'0D" i)
+                            :lang (aref langs (mod i 3))
+                            :code (format nil "C-~2,'0D" i)
+                            :pages i
+                            :shelf (mod i 5))
+              docs))
+      (dotimes (i 6)
+        (push (make-gui-report :title (format nil "Report ~D" i)
+                               :lang "en"
+                               :code (format nil "R-~D" i)
+                               :pages (+ 100 i)
+                               :shelf 9
+                               :author "Ada")
+              reports))
+      (dolist (b '("café au lait" "a&b" "50%" ("alpha" "beta")))
+        (push (make-gui-note :body b) notes))
+      (setq edge (make-edge :generic (first docs) (second docs)
+                            1.0d0 nil :graph graph)))
+    (list :graph graph
+          :location (namestring (graph-db::location graph))
+          :docs (nreverse docs)
+          :reports (nreverse reports)
+          :notes (nreverse notes)
+          :edge edge)))
+
+(defmacro with-find-fixture ((&key empty) &body body)
+  "Open a system clock, build a populated :GUI-FIND-GRAPH (or empty
+when EMPTY is true), run BODY, then tear down graph and clock (GH #553,
+design 5.1)."
+  `(let ((dir (graph-db-test-scratch:make-scratch-directory
+               "graph-db-find")))
+     (setf graph-db::*system-clock*
+           (graph-db::open-system-clock graph-db::*system-directory*))
+     (let ((graph (make-graph *gui-find-graph-name* (namestring dir)
+                              :buffer-pool-size 1000)))
+       (unwind-protect
+            (let ((*fixture* ,(if empty
+                                  '(list :graph graph
+                                         :location (namestring
+                                                    (graph-db::location graph)))
+                                  '(populate-find-fixture graph))))
+              ,@body)
+         (let ((live (lookup-graph *gui-find-graph-name*)))
+           (when live
+             (ignore-errors (close-graph live :snapshot-p nil))))
+         (ignore-errors
+          (graph-db::close-system-clock graph-db::*system-clock*))
+         (setf graph-db::*system-clock* nil)
+         (ignore-errors
+          (uiop:delete-directory-tree dir :validate t
+                                          :if-does-not-exist :ignore))))))
+
+;;; ---------------------------------------------------------------------
 ;;; HTTP plumbing
 ;;; ---------------------------------------------------------------------
 
@@ -136,7 +221,7 @@ graph and clock (globals, not LET -- see the file header)."
     (unwind-protect (usocket:get-local-port s)
       (usocket:socket-close s))))
 
-(defmacro with-gui-server ((&key allow-prolog read-only) &body body)
+(defmacro with-gui-server ((&key allow-prolog read-only names) &body body)
   "Run BODY against a GUI on a fresh ephemeral port.  ALLOW-PROLOG
 opens the free-text Prolog endpoint; the default NIL is the shipped
 default, and the suite proves the flag in both states (GH #279).
@@ -146,7 +231,8 @@ READ-ONLY refuses the open/close verbs (GH #384)."
           (progn
             (start-gui :port *gui-test-port* :bind "127.0.0.1"
                        :allow-prolog ,allow-prolog
-                       :read-only ,read-only)
+                       :read-only ,read-only
+                       ,@(when names `(:names ,names)))
             (sleep 0.3)                 ; let the listener bind
             ,@body)
        (ignore-errors (stop-gui)))))
@@ -180,7 +266,8 @@ prefix answers *HOST-BODY* as text/plain."
        (ignore-errors (clack:stop handler)))))
 
 (defun gui-url (path)
-  (format nil "http://127.0.0.1:~D~A" *gui-test-port* path))
+  (coerce (format nil "http://127.0.0.1:~D~A" *gui-test-port* path)
+          '(simple-array character (*))))
 
 (defun gui-request (path &key (method :get) preserve-uri content
                              (content-type "application/json")

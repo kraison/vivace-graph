@@ -33,6 +33,14 @@
              (mdv-name c) (mdv-subject-namespace c) (mdv-subject-key c)
              (length (mdv-members c)) (mdv-members c)))))
 
+(defmethod graph-db:peer-refusal-text
+    ((c membership-disjointness-violation))
+  ;; Not MEMBERS: the hub's claims, maybe outside the device's scope
+  ;; (GH #584).
+  (format nil "Membership disjointness ~S violated: subject (~S ~S) ~
+would be left with more than one live membership claim."
+          (mdv-name c) (mdv-subject-namespace c) (mdv-subject-key c)))
+
 (defvar *membership-disjointness-metadata* (make-hash-table)
   "graph-name (symbol) -> list of MEMBERSHIP-DISJOINTNESS-SPECs.")
 

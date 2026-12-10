@@ -34,8 +34,17 @@ mkdir -p "$REPL_MASTER_DIR" "$REPL_SLAVE_DIR"
 echo "Replication test: lisp='$LISP_CMD' port=$PORT work=$WORK"
 
 # Master runs in the background; it commits TX1, waits for the slave to connect,
-# then streams TX2/TX3 live, and finally exits when the slave signals done.
-$LISP_CMD "$HERE/master.lisp" > "$WORK/master.out" 2>&1 &
+# then streams TX2/TX3 live, closes and reopens, and ends itself with status 9
+# inside a commit.  A second one recovers and exits when the slave signals done.
+{
+  $LISP_CMD "$HERE/master.lisp"
+  code=$?
+  if [ "$code" -eq 9 ]; then
+    REPL_MASTER_RECOVER=1 $LISP_CMD "$HERE/master.lisp"
+    code=$?
+  fi
+  exit "$code"
+} > "$WORK/master.out" 2>&1 &
 MPID=$!
 
 # Slave runs in the foreground; it waits for the master's "ready" flag itself.

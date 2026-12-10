@@ -1,7 +1,7 @@
 ;;;; Multi-device peer-replication test -- DEVICE process (role via REPL_DEVICE_ID).
 ;;;;
 ;;;; Two copies run (REPL_DEVICE_ID = "a" scope "alpha", "b" scope "bravo").  Each
-;;;; opens an empty device graph and verifies, across four hub-driven phases, that
+;;;; opens an empty device graph and verifies, across seven hub-driven phases, that
 ;;;; it holds EXACTLY its authority-scoped closed subgraph:
 ;;;;
 ;;;; P1 seed -- scope isolation + overlap: A holds inspection-a/fa1/fa2 (+
@@ -11,6 +11,9 @@
 ;;;;   P2 update   -- the overlap item fs1's status propagates to BOTH devices.
 ;;;;   P3 re-task  -- fa1 alpha->bravo: A PURGES fa1; B still cannot see it.
 ;;;;   P4 re-enter -- fa1 bravo->alpha: A re-gains fa1 (PT-2); B unchanged.
+;;;;   P5 enter    -- a new item, and a second edit of fs1.
+;;;;   P6 merge    -- A and the hub edit fs1 and its edge at once (GH #566).
+;;;;   P7 clear    -- A clears a field of fs1.
 ;;;;
 ;;;; Exits 0 only if every check passes.
 
@@ -110,7 +113,11 @@
                    (set= (got want) (equal got (sort (copy-list want) #'string<)))
                    (expect-items (want phase)
                      (check (set= (item-names) want)
-                            "~A: items = ~S (got ~S)" phase want (item-names)))
+                            "~A: items = ~S (got ~S)" phase want (item-names))
+                     ;; GH #567
+                     (check (set= (found-items g) want)
+                            "~A: vector search finds them (got ~S)"
+                            phase (found-items g)))
                    (expect-vcount (n phase)
                      (check (= n (vcount)) "~A: ~D vertices (got ~D)" phase n (vcount))))
 
@@ -187,7 +194,34 @@
                 (progn
                   (expect-items '("Item-B1" "Item-S1" "Item-S2") "p5")
                   (expect-vcount 6 "p5")))
-            (done-flag "p5"))
+            (done-flag "p5")
+
+            ;; ---- P6: A and the hub edit at once, different fields (GH #566) --
+            (flet ((expect-shared (want phase)
+                     (let ((got (shared-item-state g)))
+                       (check (equalp want got)
+                              "~A: item and edge = ~S (got ~S)"
+                              phase want got))))
+              (unless (wait-flag (if a-p "p6-ready" "p6-merged"))
+                (check nil "hub never readied p6"))
+              (when a-p
+                (edit-shared-item g 'note "dev-a"
+                                  (lambda (e)
+                                    (setf (slot-value e 'checked) "dev-a"
+                                          (weight e) 2.5))))
+              (peer-sync g)
+              (expect-shared '("hub" "dev-a" "hub" "dev-a" 2.5) "p6")
+              (check (null (get-peer-conflicts g)) "p6: no conflict")
+              (done-flag "p6")
+
+              ;; ---- P7: A clears a field ----
+              (unless (wait-flag (if a-p "p7-ready" "p7-merged"))
+                (check nil "hub never readied p7"))
+              (when a-p
+                (edit-shared-item g 'note :unbound #'identity))
+              (peer-sync g)
+              (expect-shared '("hub" nil "hub" "dev-a" 2.5) "p7")
+              (done-flag "p7")))
           (close-graph g :snapshot-p nil)))
       (if (zerop *fails*)
           (progn (format t "~&DEVICE[~A]: PASS~%" *id*) (finish-output) (dexit 0))
@@ -196,5 +230,6 @@
   (error (c)
     (format t "~&DEVICE[~A] ERROR: ~A~%" *id* c) (finish-output)
     (ignore-errors (done-flag "p1") (done-flag "p2") (done-flag "p3")
-                   (done-flag "p4") (done-flag "p5"))
+                   (done-flag "p4") (done-flag "p5")
+                   (done-flag "p6") (done-flag "p7"))
     (dexit 1)))

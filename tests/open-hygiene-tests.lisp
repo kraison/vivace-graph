@@ -1496,3 +1496,106 @@ committed."
                             (%oh-entries g)))
               (close-graph g :snapshot-p nil))))
         (collect-garbage)))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #587: MAKE-GRAPH and MAKE-MEMORY-GRAPH refuse a location that holds a
+;;; store, before they write anything; a cleanly closed store has no .dirty,
+;;; so #246's refusal never fired and the make reset the heap's allocation.
+;;; ---------------------------------------------------------------------------
+
+(defun %oh-closed-store (path label)
+  "A cleanly closed disk store at PATH holding one OH-THING, LABEL."
+  (let ((g (make-graph :oh-graph path :buffer-pool-size 1000)))
+    (let ((*graph* g))
+      (with-transaction () (make-oh-thing :label label)))
+    (close-graph g)))
+
+(test make-graph-refuses-a-closed-store-and-leaves-it-whole
+  "MAKE-GRAPH over a cleanly closed store signals before writing: the
+store opens afterwards with its node, and a new node lands beside it,
+not over it."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-closed-store path "first")
+      (signals store-already-exists-error
+        (make-graph :oh-graph path :buffer-pool-size 1000
+                                   :recovery-policy :derivable))
+      (is (not (probe-file (merge-pathnames "policy.dat" dir)))
+          "the refused make must not have written policy.dat")
+      (is (null (graph-db:lookup-graph :oh-graph)))
+      (let ((g (open-graph :oh-graph path :buffer-pool-size 1000)))
+        (unwind-protect
+             (let ((*graph* g))
+               (with-transaction () (make-oh-thing :label "second"))
+               (is (equal '("first" "second") (%oh-labels g))))
+          (close-graph g :snapshot-p nil))))
+    (collect-garbage)))
+
+(test make-memory-graph-refuses-a-closed-memory-store
+  "MAKE-MEMORY-GRAPH over a cleanly closed memory store signals, and the
+store reopens with its node."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir))
+          id)
+      (let ((g (graph-db::make-memory-graph :oh-mem-graph path)))
+        (let ((*graph* g))
+          (with-transaction ()
+            (setq id (id (make-oh-mem-thing :label "kept")))))
+        (close-graph g))
+      (signals store-already-exists-error
+        (graph-db::make-memory-graph :oh-mem-graph path))
+      (is (null (graph-db:lookup-graph :oh-mem-graph)))
+      (let ((g (graph-db::open-memory-graph :oh-mem-graph path)))
+        (unwind-protect
+             (let ((*graph* g))
+               (is (string= "kept" (slot-value (lookup-vertex id) 'label))))
+          (close-graph g :snapshot-p nil))))
+    (collect-garbage)))
+
+(defun %oh-store-refused-p (thunk)
+  "True when THUNK signals STORE-ALREADY-EXISTS-ERROR."
+  (handler-case (progn (funcall thunk) nil)
+    (store-already-exists-error () t)))
+
+(test making-a-graph-refuses-any-file-a-store-keeps
+  "A location holding any one file that only a store writes -- heap.dat,
+schema.dat or graph.img -- is refused by both makes; another file is
+not in the way."
+  (dolist (name '("heap.dat" "schema.dat" "graph.img"))
+    (with-temp-directory (dir)
+      (let ((path (namestring dir)))
+        (with-open-file (out (merge-pathnames name dir) :direction :output)
+          (write-string "x" out))
+        (is (%oh-store-refused-p
+             (lambda ()
+               (make-graph :oh-graph path :buffer-pool-size 1000)))
+            "MAKE-GRAPH must refuse a location holding ~A" name)
+        (is (%oh-store-refused-p
+             (lambda () (graph-db::make-memory-graph :oh-mem-graph path)))
+            "MAKE-MEMORY-GRAPH must refuse a location holding ~A" name)
+        (dolist (g (list (graph-db:lookup-graph :oh-graph)
+                         (graph-db:lookup-graph :oh-mem-graph)))
+          (when g (ignore-errors (close-graph g :snapshot-p nil)))))
+      (collect-garbage)))
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (with-open-file (out (merge-pathnames "notes.txt" dir)
+                           :direction :output)
+        (write-string "x" out))
+      (let ((g (make-graph :oh-graph path :buffer-pool-size 1000)))
+        (is (not (null g)))
+        (close-graph g :snapshot-p nil)))
+    (collect-garbage)))
+
+(test an-aborted-make-graph-leaves-the-location-to-a-retry
+  "A MAKE-GRAPH aborted after it wrote heap.dat removes the store files
+it wrote, so the retried make is not refused (GH #587)."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)))
+      (%oh-with-injected-failure 'graph-db::make-vertex-table
+        (signals error (make-graph :oh-graph path :buffer-pool-size 1000)))
+      (is (not (probe-file (merge-pathnames "heap.dat" dir))))
+      (let ((g (make-graph :oh-graph path :buffer-pool-size 1000)))
+        (is (graph-db::graph-open-p g))
+        (close-graph g :snapshot-p nil)))
+    (collect-garbage)))

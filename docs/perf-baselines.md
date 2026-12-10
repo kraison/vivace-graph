@@ -443,8 +443,34 @@ GH #255.)
   out as soon as it could be. Measured instead, by turns against
   5.2.0's code, 200,000 inserts, 200,000 reads and 20,000 removals
   of one table: inserts and reads inside the runs' spread, a removal
-  about 6% slower. The check follows the release and is reported on
-  #544.
+  about 6% slower.
+  - **The check, after the release:** the whole suite at normal
+    scale, 5.2.0 (90e4b27) and 5.2.1 (8e4d143) by turns, four rounds
+    on `linux-xeon-1`, SBCL 2.6.6, 2026-12-06, each 5.2.1 report
+    checked against the 5.2.0 report of its round. Not against the
+    blessed baseline: that is `linux-xen-1`'s, which was busy all
+    day, and #540 is open on it.
+  - Three rounds were quiet (load 1 to 3 but for one run's first
+    minute) and one was not (another
+    program took 8 to 14 cores during both of its runs; 30 rows
+    failed, across every area). Over the quiet three, taking each
+    release's best: of 78 rows timed above five milliseconds, the
+    median moved 0.8% in 5.2.1's favour, the worst 14.3% against
+    it, and none passed the 15% tolerance. No row failed in all
+    three. `insert-vertices`, `insert-edges` and `delete-vertices`
+    are within 2%.
+  - Seven rows are timed at one to four milliseconds, and the
+    clock steps by one. Six of them failed or doubled in one round
+    or another: `scan-committed`, `clock-attach`, `k-hop-3-select`,
+    `k-hop-3-predicate`, `aggregate-count-predicate` and
+    `aggregate-count-findall`. `aggregate-count-predicate` read 2 ms for
+    5.2.1 in all three quiet rounds and 1 ms for 5.2.0 in two; its
+    case run alone six times a side read 1 or 2 ms on both, four
+    and two for 5.2.0, three and three for 5.2.1. The clock, not
+    the code.
+  - The quietest round is kept:
+    `results/gate-5.2.1-ab-5.2.0-linux-xeon-1-90e4b27.report` and
+    `results/gate-5.2.1-ab-5.2.1-linux-xeon-1-8e4d143.report`.
 - **#537, the transaction id written at the commit point.** The
   commit benches alone (`bench-commit-overhead`,
   `bench-multigraph-commit`, `bench-system-clock`), normal scale,
@@ -502,3 +528,37 @@ GH #255.)
   as an eighth argument, so the rule was refused and `run-perf`
   stopped there with no report; no release ritual had run it whole
   since. Fixed at dc9f970: 20 runs in 9.4 s.
+
+- **The replication and view fixes of 7 to 9 December, measured after
+  them** (`run-replication-bench`, GH #574). The benches were written
+  after the fixes, so the "before" is `f76d66a` with the bench file
+  added. Both sides at normal scale by turns, three rounds, `linux-xen-1`,
+  SBCL 2.6.6, 2026-12-09, from fresh worktrees, with `bench-view`,
+  `bench-peer-replication` and `bench-vector-search` alongside. The
+  machine had a load of 6 to 10 of 30 cores from other work, and in
+  rounds 2 and 3 a test run of this session's. Medians of three, per
+  second:
+
+  | cell | before | after | |
+  |---|---:|---:|---:|
+  | `slave-catchup`, `slave-live` | 296, 469 | 309, 471 | within spread |
+  | `peer-sync-first`, `-idle`, `-changed`, `-purge` | 376, 4.8, 1,640, 338 | 388, 4.7, 1,555, 356 | within spread |
+  | `peer-push-edit`, `-conflict`, `-new` | 733, 632, 561 | 715, 692, 541 | within spread |
+  | `view-walk-full` (entries) | 97,924 | 107,435 | 1.10 |
+  | `view-walk-range-1pct` | 623 | 802 | 1.29 |
+  | `view-walk-exit-10` | 37,945 | 27.1 | 0.0007 |
+  | `view-walk-count-10` | 38,708 | 39,340 | 1.02 |
+  | `view-commit-1-while-walking` | 1 in 30 s | 315 | |
+
+  The rest, the existing benches' included, are within the runs'
+  spread. Leaving a walk early without `:count` now reads its whole
+  range first (#568): a walk of 50,000 entries that stops at ten takes
+  37 ms where it took 26 µs, and with `:count 10` it costs what it did.
+  Before #568 the walker held the view's lock to its end, and a commit's
+  view update, which does not wait in the lock's queue (#575), got in
+  once in 30 s. An idle sync, with 4,501 vertices and 4,500 edges in scope, takes 0.2 s on
+  both. With hub and device editing different fields of the same 450
+  nodes and no merge policy, the hub kept both edits of 0 before and of
+  all 450 after (#566). Round 1, the one with no other run of this
+  session's, is kept: `results/replication-574-before-linux-xen-1-f76d66a.report`
+  and `results/replication-574-after-linux-xen-1-3cece49.report`.

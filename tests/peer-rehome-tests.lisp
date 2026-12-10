@@ -268,3 +268,192 @@ one out of the same source SURFACES a multiplicity conflict and both edges are
           (is (equalp aid (graph-db::peer-conflict-node-id c)) "keyed on the FIND")
           (is (equalp bid (graph-db::peer-conflict-kept-value c)) "kept = existing type target")
           (is (equalp cid (graph-db::peer-conflict-loser-value c)) "loser = new type target"))))))
+
+;;; --- GH #560: the merge starts from a node nobody has read -----------------
+
+;;; A node's data is deserialized when a slot is first read.  The tests
+;;; above, and peer-merge-apply-tests', merge into nodes made a moment
+;;; before, which are cached with their data.
+
+(defun %ma-forget (g)
+  "Leave G's nodes as a garbage collection or an open does: not cached."
+  (clrhash (graph-db::cache g)))
+
+(defun %ma-unread-merge (g merge)
+  "Make a person on the peer G, then MERGE, called on G and the op, an edit
+of its age by another peer, with no node cached.  => its name and age."
+  (let* ((person (with-transaction () (make-g-person :name "Ann" :age 5)))
+         (op (make-authored-op person
+                               '((:name . "Ann") (:age . 5))
+                               '((:name . "Ann") (:age . 9))
+                               10 *merge-hub-origin*)))
+    (%ma-forget g)
+    (is-true (funcall merge g op))
+    (let ((merged (lookup-vertex (id person))))
+      (list (slot-value merged 'name) (slot-value merged 'age)))))
+
+(test a-hub-keeps-the-fields-of-a-node-it-has-not-read
+  (with-rehome-hub (g)
+    (is (equal '("Ann" 9)
+               (%ma-unread-merge g #'graph-db::rehome-authored-op)))))
+
+(test a-device-keeps-the-fields-of-a-node-it-has-not-read
+  (with-merge-device (g)
+    (is (equal '("Ann" 9)
+               (%ma-unread-merge g #'graph-db::apply-peer-authored-op)))))
+
+(test a-safety-field-nobody-has-read-is-compared-with-its-value
+  "A release of it is refused, and the conflict shows what was kept."
+  (with-rehome-hub (g)
+    (let* ((person (with-transaction ()
+                     (make-g-person :name "DANGER" :age 5)))
+           (op (make-authored-op person
+                                 '((:name . "DANGER") (:age . 5))
+                                 '((:name . "SAFE") (:age . 5))
+                                 10 *merge-hub-origin*)))
+      (%ma-forget g)
+      (graph-db::rehome-authored-op g op)
+      (let ((merged (lookup-vertex (id person)))
+            (conflicts (graph-db::get-peer-conflicts g)))
+        (is (equal '("DANGER" 5) (list (slot-value merged 'name)
+                                       (slot-value merged 'age))))
+        (is (equal '("DANGER")
+                   (mapcar #'graph-db::peer-conflict-kept-value
+                           conflicts)))))))
+
+(test a-reopened-peer-keeps-the-fields-of-a-node-it-has-not-read
+  "On disk, in memory, and in memory with each node read when it is first
+touched."
+  (dolist (backend '(:disk :memory :lazy))
+    (with-temp-directory (dir)
+      (let* ((path (namestring dir))
+             (args (list* :peer-role :hub :origin-id *rehome-hub-origin*
+                          :replication-port 0 :replication-key "k"
+                          :merge-policy *apply-policy*
+                          (ecase backend
+                            (:disk '(:buffer-pool-size 1000))
+                            (:memory '())
+                            (:lazy '(:lazy t)))))
+             (id nil) (op nil))
+        (flet ((call-with-hub (open fun)
+                 (let* ((g (apply open *integration-graph-name* path args))
+                        (*graph* g))
+                   (unwind-protect (funcall fun g)
+                     (close-graph g)))))
+          (call-with-hub (if (eq backend :disk)
+                             #'make-graph
+                             #'graph-db::make-memory-graph)
+                         (lambda (g)
+                           (declare (ignore g))
+                           (let ((person (with-transaction ()
+                                           (make-g-person :name "Ann"
+                                                          :age 5))))
+                             (setf id (id person)
+                                   op (make-authored-op
+                                       person
+                                       '((:name . "Ann") (:age . 5))
+                                       '((:name . "Ann") (:age . 9))
+                                       10 *merge-hub-origin*)))))
+          (call-with-hub (if (eq backend :disk)
+                             #'open-graph
+                             #'graph-db::open-memory-graph)
+                         (lambda (g)
+                           (graph-db::rehome-authored-op g op)
+                           (let ((merged (lookup-vertex id)))
+                             (is (equal '("Ann" 9)
+                                        (list (slot-value merged 'name)
+                                              (slot-value merged 'age)))
+                                 "~A" backend)))))))))
+
+(test a-peers-own-edit-stamps-only-what-it-changed
+  "The stamps come from the version before the edit, read here for it."
+  (with-rehome-hub (g)
+    (let ((id (id (with-transaction ()
+                    (make-g-person :name "Ann" :age 5)))))
+      (%ma-forget g)
+      (with-transaction ()
+        (let ((person (copy (lookup-vertex id))))
+          (setf (slot-value person 'age) 6)
+          (save person)))
+      (is (= 1 (graph-db::node-field-stamp g id :name)))
+      (is (= 2 (graph-db::node-field-stamp g id :age))))))
+
+;;; --- What an after-commit hook writes during a re-home (GH #562) -----------
+
+(test a-hooks-commit-during-a-rehome-is-the-hubs-own
+  "A device has applied the author's op, and drops another of its op-id.
+The hook edits a field the op changed: the later stamp is the hook's."
+  (with-rehome-hub (g)
+    (let* ((vid (id (with-transaction ()
+                      (make-g-person :name "SAFE" :age 5))))
+           (op (make-authored-op (lookup-vertex vid)
+                                 '((:name . "SAFE") (:age . 5))
+                                 '((:name . "SAFE") (:age . 9))
+                                 10 *merge-hub-origin*))
+           (op-id (graph-db::peer-op-op-id op))
+           (origin nil)
+           (graph-db::*after-commit-hooks*
+             (list (lambda (tx)
+                     (declare (ignore tx))
+                     (unless origin
+                       (setf origin (graph-db::%current-authoring-origin g))
+                       (with-transaction ()
+                         (let ((v (copy (lookup-vertex vid))))
+                           (setf (slot-value v 'age) 20)
+                           (save v))))))))
+      (is-true (graph-db::rehome-authored-op g op))
+      (is (= 20 (slot-value (lookup-vertex vid) 'age)))
+      (is (equalp *rehome-hub-origin* origin))
+      (let ((feed (feed-op-ids g)))
+        (is (= 3 (length feed)))
+        (is (= 1 (count op-id feed :test #'equalp)))
+        (is (equalp op-id (second feed))))
+      (multiple-value-bind (lamport stamped-by)
+          (graph-db::node-field-stamp g vid :age)
+        (is (= 11 lamport))
+        (is (equalp *rehome-hub-origin* stamped-by))))))
+
+(test a-rehomed-op-stamps-a-field-it-agrees-on
+  "The hub has the value already: nothing is written, and the later stamp
+counts, on each node of the op."
+  (with-rehome-hub (g)
+    (let* ((people (with-transaction ()
+                     (list (make-g-person :name "SAFE" :age 9)
+                           (make-g-person :name "SAFE" :age 9))))
+           (ops (loop for person in people
+                      collect (make-authored-op
+                               person
+                               '((:name . "SAFE") (:age . 5))
+                               '((:name . "SAFE") (:age . 9))
+                               10 *merge-hub-origin*)))
+           (op (first ops)))
+      (setf (graph-db::peer-op-writes op)
+            (loop for each in ops
+                  append (graph-db::peer-op-writes each)))
+      (is-true (graph-db::rehome-authored-op g op))
+      (dolist (person people)
+        (is (= 10 (graph-db::node-field-stamp g (id person) :age)))
+        (is (= 1 (graph-db::node-field-stamp g (id person) :name)))))))
+
+(test a-refused-delete-leaves-the-stamps
+  "The node is still there, and its fields must not lose to an older edit.
+The delete that is committed drops them."
+  (with-rehome-hub (g)
+    (let* ((person (with-transaction () (make-g-person :name "SAFE" :age 9)))
+           (id (id person))
+           (op (graph-db::make-peer-op
+                :kind :authored :op-id (graph-db::gen-op-id)
+                :origin *merge-hub-origin* :lamport 10 :tx-id 50
+                :writes (list (make-instance 'graph-db::tx-delete
+                                             :node (copy person)
+                                             :old-node person)))))
+      (let ((graph-db::*commit-validators*
+              (cons (lambda (tx graph)
+                      (declare (ignore tx graph))
+                      (error "refused"))
+                    graph-db::*commit-validators*)))
+        (signals simple-error (graph-db::rehome-authored-op g op)))
+      (is-false (deleted-p (lookup-vertex id)))
+      (is (= 1 (graph-db::node-field-stamp g id :age)))
+      (is-true (graph-db::rehome-authored-op g op))
+      (is (null (graph-db::node-field-stamps g id))))))

@@ -52,6 +52,11 @@
                      (ucv-class-name c) (ucv-slot-name c) (ucv-value c)
                      (string-id (ucv-existing-id c))))))
 
+(defmethod peer-refusal-text ((c unique-constraint-violation))
+  ;; Not the holder: it may be outside the device's scope (GH #584).
+  (format nil "Unique constraint on ~S.~S violated: value ~S is already ~
+held by another node." (ucv-class-name c) (ucv-slot-name c) (ucv-value c)))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Spec resolution: :UNIQUE <spec> -> (values TEST CANONICALIZER)
 ;;; ---------------------------------------------------------------------------
@@ -138,10 +143,12 @@ codec as a view; REDUCE-COMP-LESSP order)."
                    :comparison 'reduce-comp-lessp))
 
 (defun uix-lookup (uix key)
-  "The id currently holding canonical KEY in UIX, or NIL."
+  "The id currently holding canonical KEY in UIX, or NIL.  A memory
+graph's table is keyed by KEY-HASH-FORM: two keys equal in value are one
+(GH #577)."
   (let ((tbl (unique-index-table uix)))
     (if tbl
-        (gethash key tbl)
+        (gethash (key-hash-form key) tbl)
         (let* ((cur (make-range-cursor (unique-index-skip-list uix)
                                        (list key +null-key+) (list key +max-key+)))
                (node (cursor-next cur)))
@@ -151,7 +158,7 @@ codec as a view; REDUCE-COMP-LESSP order)."
   "Claim canonical KEY for node ID."
   (let ((tbl (unique-index-table uix)))
     (if tbl
-        (setf (gethash key tbl) id)
+        (setf (gethash (key-hash-form key) tbl) id)
         ;; The id lives in the composite key's second slot (read back by UIX-LOOKUP);
         ;; the skip-list VALUE is unused -- store NIL, not the raw id byte array (which
         ;; SERIALIZE cannot round-trip).
@@ -161,7 +168,9 @@ codec as a view; REDUCE-COMP-LESSP order)."
   "Release node ID's claim on canonical KEY (only)."
   (let ((tbl (unique-index-table uix)))
     (if tbl
-        (when (equalp (gethash key tbl) id) (remhash key tbl))
+        (let ((form (key-hash-form key)))
+          (when (equalp (gethash form tbl) id)
+            (remhash form tbl)))
         ;; the composite (key id) is specific to this node -- removes only its entry
         (remove-from-skip-list (unique-index-skip-list uix) (list key id)))))
 
@@ -693,7 +702,7 @@ null-exempt case).  Shared by VALIDATE-UNIQUE-CONSTRAINTS's single-slot
         (error 'unique-constraint-violation
                :class-name owner-name :slot-name slot-designator
                :value raw-value :existing-id holder)))
-    (let* ((ik (list owner-name slot-designator key))
+    (let* ((ik (list owner-name slot-designator (key-hash-form key)))
            (claimant (gethash ik intra)))
       (when (and claimant (not (equalp claimant node-id)))
         (error 'unique-constraint-violation
@@ -896,6 +905,20 @@ removes it."
         (map-vertices #'index-node graph)
         (map-edges #'index-node graph)))))
 
+(defun drop-unique-indexes (graph)
+  "Free every on-disk unique index of GRAPH and forget it.  Trap: until a
+rebuild, nothing enforces a unique constraint, and a close then saves an
+empty sidecar that a reopen trusts."
+  (when (unique-indexes graph)
+    (maphash (lambda (k uix)
+               (declare (ignore k))
+               (let ((sl (unique-index-skip-list uix)))
+                 (when (and sl (view-index-p sl))
+                   (delete-view-index sl))))     ; free the old heap pages
+             (unique-indexes graph))
+    (clrhash (unique-indexes graph)))
+  graph)
+
 (defun regenerate-unique-indexes (graph)
   "Drop every on-disk unique index and rebuild it using GRAPH's CURRENT index
 backend (its INDEX-BACKEND slot -- see MAKE-GRAPH / OPEN-GRAPH :INDEX-BACKEND).
@@ -905,14 +928,7 @@ parallel of REGENERATE-ALL-VIEWS / REBUILD-SPATIAL-INDEX).  Unlike REBUILD-UNIQU
 INDEXES, which reuses whatever index is already present, this frees the old backing
 stores first so the rebuild creates fresh ones on the new backend, then persists
 the new backend tags to the sidecar."
-  (when (unique-indexes graph)
-    (maphash (lambda (k uix)
-               (declare (ignore k))
-               (let ((sl (unique-index-skip-list uix)))
-                 (when (and sl (view-index-p sl))
-                   (delete-view-index sl))))     ; free the old heap pages
-             (unique-indexes graph))
-    (clrhash (unique-indexes graph)))            ; %UNIQUE-INDEX-FOR now recreates fresh
+  (drop-unique-indexes graph)            ; %UNIQUE-INDEX-FOR now recreates fresh
   (rebuild-unique-indexes graph)                 ; repopulate on the current backend
   (save-unique-index-roots graph)                ; persist new backend tags
   graph)
@@ -972,7 +988,9 @@ slot field; rebuilding it from live nodes." owner)
         (when uix
           (dolist (p pairs)
             (destructuring-bind (key id) p
-              (setf (gethash key (unique-index-table uix)) id)))))))
+              ;; An image from before GH #577 has the keys as written.
+              (setf (gethash (key-hash-form key) (unique-index-table uix))
+                    id)))))))
   (setf *memory-image-unique-loaded* t))
 
 ;;; ---------------------------------------------------------------------------
@@ -993,22 +1011,42 @@ slot field; rebuilding it from live nodes." owner)
 backend).  SLOT is a bare symbol for a single-slot (:UNIQUE) index or a list
 for a multi-slot (DEF-UNIQUE) one -- RESTORE dispatches on that shape (GH
 #107).  No-op with no heap (memory) or no unique indexes.  Called at
-CLOSE-GRAPH."
+CLOSE-GRAPH.  A plain graph in a peer's store removes the sidecar
+instead, as %PLAIN-IN-A-PEER-STORE-P says (GH #583)."
   (when (and (indexes graph) (unique-indexes graph))
-    (let ((roots '()))
-      (maphash (lambda (k uix)
-                 (declare (ignore k))
-                 (when (unique-index-skip-list uix)
-                   (push (list (unique-index-owner-name uix)
-                               (or (unique-index-slot-names uix)
-                                   (unique-index-slot-name uix))
-                               (unique-index-spec uix) (unique-index-scope uix)
-                               (view-index-address (unique-index-skip-list uix))
-                               ;; backend tag -> reopen with the right opener
-                               (view-index-backend-tag (unique-index-skip-list uix)))
-                         roots)))
-               (unique-indexes graph))
-      (%atomic-cl-store roots (unique-index-root-file (location graph))))))
+    (if (%plain-in-a-peer-store-p graph)
+        (let ((file (unique-index-root-file (location graph))))
+          (when (probe-file file) (delete-file file)))
+        (%save-unique-index-roots graph))))
+
+(defun %plain-in-a-peer-store-p (graph)
+  "True when GRAPH, not a peer, is open on a store holding a peer's
+node-origins.dat, as MIGRATE-GRAPH's result is.  It keyed every
+:ORIGIN-scoped value under one origin of its own (%NODE-ORIGIN), so
+the next peer open must rebuild its unique indexes (GH #583)."
+  (and (null (node-origins graph))
+       (probe-file (merge-pathnames "node-origins.dat"
+                                    (uiop:ensure-directory-pathname
+                                     (location graph))))))
+
+(defun %save-unique-index-roots (graph)
+  "Write GRAPH's unique index roots to their sidecar (SAVE-UNIQUE-INDEX-
+ROOTS)."
+  (let ((roots '()))
+    (maphash (lambda (k uix)
+               (declare (ignore k))
+               (when (unique-index-skip-list uix)
+                 (push (list (unique-index-owner-name uix)
+                             (or (unique-index-slot-names uix)
+                                 (unique-index-slot-name uix))
+                             (unique-index-spec uix) (unique-index-scope uix)
+                             (view-index-address (unique-index-skip-list uix))
+                             ;; backend tag -> reopen with the right opener
+                             (view-index-backend-tag
+                              (unique-index-skip-list uix)))
+                       roots)))
+             (unique-indexes graph))
+    (%atomic-cl-store roots (unique-index-root-file (location graph)))))
 
 (defun restore-unique-index-roots (graph)
   "Reopen the on-disk unique indexes from the sidecar -- no node scan.  Returns T if a

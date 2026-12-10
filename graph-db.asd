@@ -15,7 +15,7 @@
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
   :license "MIT with an X11-style advertising clause; see LICENSE"
-  :version "5.2.1"
+  :version "5.3.0"
   :depends-on (:bordeaux-threads
                :alexandria
                :iterate
@@ -25,7 +25,6 @@
                :split-sequence
                #+sbcl :sb-concurrency
                #+(or ccl lispworks) :closer-mop
-               #+(or ccl lispworks) :trivial-timeout
                :cl-store
                ;; No :cl-fad: directory listing and walking is UIOP's, which
                ;; ships with ASDF (GH #461).
@@ -177,7 +176,8 @@
 ;; REPLICATION: core + the usocket network transport, but NO HTTP server.  This is
 ;; the master/slave + hub/peer replication layer -- transaction-streaming (usocket
 ;; framing + master/slave packet primitives), peer-merge (the pure per-field Branch B
-;; conflict resolver), and peer-streaming (hub/device pull+push transport).  It drops
+;; conflict resolver), peer-disclosure (what a hub sent each device), and
+;; peer-streaming (hub/device pull+push transport).  It drops
 ;; :hunchentoot :ningle :clack, so it is loadable under ECL and is the target for the
 ;; offline Android field device (which must replicate but cannot run the HTTP stack).
 ;; graph-db/core has already compiled+loaded all engine files, so these need no
@@ -186,7 +186,7 @@
   :name "VivaceGraph (replication transport)"
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.2.1"
+  :version "5.3.0"
   :depends-on (:graph-db/core
                :usocket)
   :serial t
@@ -194,6 +194,8 @@
                ;; peer replication Branch B: the pure per-field conflict resolver
                ;; (loaded before the transport that will call it).
                (:file "peer-merge")
+               ;; what a hub has sent each device, and has to purge (GH #569).
+               (:file "peer-disclosure")
                ;; peer replication transport (hub/device pull); needs usocket and
                ;; the master/slave packet primitives in transaction-streaming.
                (:file "peer-streaming")))
@@ -207,7 +209,7 @@
 web-free.  docs/guarded-query.md; GH #322."
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.2.1"
+  :version "5.3.0"
   :depends-on (:graph-db/core
                :cl-json)
   :pathname "query/"
@@ -224,7 +226,7 @@ web-free.  docs/guarded-query.md; GH #322."
 directly, web-free (GH #322)."
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.2.1"
+  :version "5.3.0"
   :depends-on (:graph-db/query :graph-db/test-scratch :fiveam)
   :pathname "tests/query/"
   :serial t
@@ -242,7 +244,7 @@ directly, web-free (GH #322)."
 docs/rules.md; GH #304."
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.2.1"
+  :version "5.3.0"
   :depends-on (:graph-db/spacetime :graph-db/query)
   :pathname "rules/"
   :serial t
@@ -286,7 +288,7 @@ docs/rules.md; GH #304."
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
   :license "MIT with an X11-style advertising clause; see LICENSE"
-  :version "5.2.1"
+  :version "5.3.0"
   :depends-on (:graph-db/replication
                :graph-db/query
                :cl-json
@@ -319,16 +321,20 @@ docs/rules.md; GH #304."
 and read-only neighborhood exploration."
   :maintainer "Kevin Raison"
   :author "Kevin Raison <last name @ chatsubo dot net>"
-  :version "5.2.1"
+  :version "5.3.0"
   ;; :flexi-streams is not new to the image (rest.lisp uses it, and
   ;; hunchentoot pulls it in) -- declared because api.lisp now decodes
   ;; a POST body's octets itself for the query endpoint (GH #278).
+  ;; :md5 is already in the image; find.lisp hashes search cursors with it.
   :depends-on (:graph-db :ningle :clack :cl-json :lack-component
-               :flexi-streams)
+               :flexi-streams :md5)
   :pathname "gui/"
   :serial t
   :components ((:file "package")
                (:file "api")
+               (:file "names")
+               (:file "find")
+               (:file "walk")
                ;; The free-text Prolog surface and its read guard (GH
                ;; #279).  After "api" (it reuses the error contract, the
                ;; graph resolution macro and the query envelope), before
@@ -352,7 +358,10 @@ and read-only neighborhood exploration."
   :serial t
   :components ((:file "package")
                (:file "suite")
-               (:file "gui-tests"))
+               (:file "gui-tests")
+               (:file "names-tests")
+               (:file "find-tests")
+               (:file "walk-tests"))
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/gui-test
                                               :run-gui-tests)
@@ -460,7 +469,10 @@ and read-only neighborhood exploration."
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
-               (:file "prolog-bench"))
+               (:file "prolog-bench")
+               ;; replication, peer syncs and view walks, with a child
+               ;; image for the second end (GH #574)
+               (:file "replication-bench"))
   :perform (test-op (op c)
                     (uiop:symbol-call :graph-db/perf-test :run-perf)))
 
@@ -739,10 +751,13 @@ cl-temporal-extent."
                (:file "peer-merge-apply-tests")
                (:file "peer-rehome-tests")
                (:file "peer-conflict-tests")
+               (:file "peer-default-merge-tests") ; GH #566
                (:file "peer-type-table-tests")
                (:file "peer-wire-v2-tests")
                (:file "peer-scope-tests")
                (:file "view-tests")
+               (:file "view-walk-tests")       ; GH #568
+               (:file "view-lock-tests")       ; GH #575
                (:file "query-tests")
                (:file "prolog-mutation-tests")
                (:file "prolog-functor-tests")
@@ -779,11 +794,16 @@ cl-temporal-extent."
                (:file "memory-graph-tests")
                (:file "unique-constraint-tests")
                (:file "index-tests")
+               (:file "key-order-tests")     ; GH #571
                (:file "count-index-tests")   ; GH #361
+               (:file "subclass-index-tests") ; GH #585
                (:file "count-journal-tests") ; GH #521
                (:file "count-rebuild-tests") ; GH #538
                (:file "bplus-recovery-tests") ; GH #528
                (:file "replicated-apply-tests") ; GH #504
+               (:file "slave-connection-tests") ; GH #547, #549
+               (:file "recovered-log-tests") ; GH #551, #556
+               (:file "mailbox-tests") ; GH #557
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140
                (:file "index-prolog-tests")        ; GH #102
@@ -793,8 +813,16 @@ cl-temporal-extent."
                (:file "evaluator-tests")            ; GH #301
                (:file "disjointness-tests")         ; GH #157
                (:file "peer-unique-tests")
+               (:file "peer-recovery-tests") ; GH #555
                (:file "peer-rejection-tests")           ; GH #151
+               (:file "peer-unpushed-tests")   ; GH #564
+               (:file "peer-clock-tests")      ; GH #565
+               (:file "peer-disclosure-tests") ; GH #569
                (:file "peer-index-tests")
+               (:file "peer-vector-tests")     ; GH #567
+               (:file "peer-purged-commit-tests") ; GH #572
+               (:file "peer-cut-pull-tests")   ; GH #573
+               (:file "peer-compact-tests")    ; GH #570
                (:file "open-hygiene-tests")    ; GH #222, #224
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340

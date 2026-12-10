@@ -33,6 +33,14 @@ REPL_LISP_CMD="ccl --load" tests/replication/run-replication-test.sh
 - **Live**: after the slave connects, the master commits an update and a delete;
   the slave converges to exactly 1 live vertex named `Alice2` with the edge gone
   (deleting an endpoint removes the incident edge).
+- **Reconnect** (#549): the master closes its graph, opens it again, commits
+  one vertex while it is not listening and one once it is; both reach the
+  slave, which is not restarted. The cases one process can pause or cut are
+  in `tests/slave-connection-tests.lisp`.
+- **Killed** (#551): the master ends with half of a commit in its replication
+  log, and a second process recovers the store; that commit and the next reach
+  the slave. The other points of a kill are in
+  `tests/recovered-log-tests.lisp`.
 
 ## Files
 
@@ -40,6 +48,6 @@ REPL_LISP_CMD="ccl --load" tests/replication/run-replication-test.sh
   both processes so their schema-digests match for the handshake).
 - `master.lisp` — master process: commits the scenario, coordinates via flag
   files under a work dir.
-- `slave.lisp` — slave process: connects, verifies both phases, exits non-zero
+- `slave.lisp` — slave process: connects, verifies each phase, exits non-zero
   on any failed check.
 - `run-replication-test.sh` — orchestrator (launches both, reports PASS/FAIL).

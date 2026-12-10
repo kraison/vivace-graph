@@ -295,9 +295,11 @@ deliberately not done here."
                           from the vertices, which are authoritative.  This scans ~
                           every ~A node and can take a while on a large corpus."
                          path owner-name)
-                   (rebuild-vector-segment graph owner-name slot)))))
+                   (rebuild-vector-segment-as-it-was graph owner-name
+                                                     slot seg)))))
           ((%vector-segment-owner-has-nodes-p graph owner-name)
-           (let ((seg (rebuild-vector-segment graph owner-name slot)))
+           (let ((seg (rebuild-vector-segment-as-it-was graph owner-name
+                                                        slot nil)))
              (when seg
                (warn "vector segment file ~A was missing at open; rebuilt ~D ~
                       entries from the vertices, which are authoritative."
@@ -686,8 +688,6 @@ condition unchanged."
         (attach-to-system-clock graph system-clock))
       (ensure-directories-exist (persistent-transaction-directory graph))
       (init-replication-log graph)
-      (start-replication graph :package package)
-      (setf (graph-open-p graph) t)
       ;; Build the DEF-UNIQUE constraints registered for this graph, as
       ;; OPEN-GRAPH does.  A fresh graph has no nodes, so this registers empty
       ;; indexes rather than scanning -- but registration is what lets an
@@ -701,7 +701,34 @@ condition unchanged."
         ;; counts into it instead of marking the maps stale and the first
         ;; count query pays no scan.
         (install-count-indexes graph))
+      ;; After the builds above, as in OPEN-GRAPH: what a slave was sent
+      ;; during them could be counted by their scan and by its own apply
+      ;; (GH #550).
+      (start-replication graph :package package)
+      (setf (graph-open-p graph) t)
       graph)))
+
+(alexandria:define-constant +store-files+
+    '("heap.dat" "schema.dat" "graph.img") :test #'equal
+  :documentation "Files only a store writes: a disk store's heap and
+schema, a memory store's schema and image (GH #587).")
+
+(defun %refuse-a-store-at (location)
+  "Signal STORE-ALREADY-EXISTS-ERROR when directory LOCATION holds any of
++STORE-FILES+.  For the makes, before they write anything (GH #587)."
+  (when (some (lambda (name)
+                (probe-file (concatenate 'string location name)))
+              +store-files+)
+    (error 'store-already-exists-error :location location)))
+
+(defun %remove-made-store-files (location)
+  "Delete the +STORE-FILES+ under LOCATION, for a make that aborted
+before it made a store: %REFUSE-A-STORE-AT found none, so the make
+wrote them.  A retried make then runs (GH #587)."
+  (dolist (name +store-files+)
+    (let ((file (concatenate 'string location name)))
+      (when (probe-file file)
+        (ignore-errors (delete-file file))))))
 
 (defun make-graph (name location &key master-p slave-p master-host
                                    replication-port replication-key package
@@ -793,7 +820,8 @@ signalled when it is NIL -- there is deliberately no per-graph fallback.
 A .dirty marker file is written on creation; always CLOSE-GRAPH to flush data
 to disk and remove it.  If LOCATION already holds a .dirty marker (a live
 holder, or a crashed store), STORE-NOT-CLOSED-CLEANLY-ERROR is signalled
-before anything is created (GH #246)."
+before anything is created (GH #246); if it holds a closed store's files,
+STORE-ALREADY-EXISTS-ERROR (GH #587)."
   ;; Type-ids come from the system's registry, which lives in
   ;; *SYSTEM-DIRECTORY*; refuse rather than mint ids no peer agrees with
   ;; (GH #186).
@@ -826,12 +854,22 @@ is open (GH #180)."))
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (uiop:ensure-directory-pathname location)))
+  ;; A store replacement a crash cut short (GH #570): never build over it.
+  (when (eq (%recover-store-replacement location) :restored)
+    (error "MAKE-GRAPH: ~A holds a store again, put back after a crash; ~
+open it instead." location))
+  (when (%replacement-leftover-p location)
+    (error "MAKE-GRAPH: ~A is what a compaction of another store left; ~
+remove it, or make the graph elsewhere." location))
   ;; A .dirty under LOCATION means a live holder or a crashed store --
   ;; creating over either is wrong.  Refuse before any side effect
   ;; (GH #246); previously this surfaced as a raw FILE-ERROR after
   ;; heap/table/index files had already been created.
   (when (probe-file (format nil "~A.dirty" location))
     (error 'store-not-closed-cleanly-error :location location))
+  ;; A cleanly closed store has no .dirty: building over it reset its
+  ;; heap's allocation, and the next open wrote over its nodes (GH #587).
+  (%refuse-a-store-at location)
   ;; GH #224: STATE (%GRAPH-OPEN-STATE) is what %MAKE-GRAPH-1 updates
   ;; as it goes; DONE distinguishes a clean return from a non-local
   ;; exit.  The original condition always propagates unchanged.
@@ -868,7 +906,12 @@ is open (GH #180)."))
                            :system-clock system-clock
                            :recovery-policy recovery-policy)
           (setf done t))
-      (unless done (%abort-graph-open state)))))
+      (unless done
+        (%abort-graph-open state)
+        ;; Aborted before the graph existed, the files are no store yet.
+        ;; Past that, the store is whole and OPEN-GRAPH opens it (#224).
+        (unless (%gos-graph state)
+          (%remove-made-store-files location))))))
 
 (define-condition recovery-policy-mismatch-warning (warning)
   ;; A named class rather than a bare STRING WARN, so a caller (or a test)
@@ -1109,6 +1152,39 @@ policy.dat's ~S; the file wins."
         ;; real data against this (possibly pre-existing) store's heap;
         ;; %ABORT-GRAPH-OPEN must not delete .dirty past this point.
         (setf (%gos-mutated state) t)
+        ;; A peer's state, before the replay: that puts an op the feed
+        ;; lacks in the feed, records it as applied, and gives a node it
+        ;; creates to its author (GH #555).
+        (when peer-role
+          (setf (peer-role graph) peer-role
+                (origin-id graph) origin-id
+                (peer-host graph) peer-host
+                (export-predicate graph) export-predicate
+                (merge-policy graph) merge-policy
+                (device-registry graph) device-registry
+                (reference-classes graph) reference-classes
+                (peer-schema-version graph) peer-schema-version
+                ;; B1/PT-8: recover the durable Lamport clock (monotonic
+                ;; across restarts -- a reset would lose LWW races on
+                ;; post-restart writes).
+                (lamport-counter graph) (load-lamport-counter graph)
+                ;; B2b: recover per-field Lamport stamps (v1 in-memory snapshot).
+                (field-stamps graph) (load-field-stamps graph)
+                ;; #6: recover the :ORIGIN-scope per-node origin partitions.
+                (node-origins graph) (load-node-origins graph)
+                ;; B3: recover the durable conflict records for the review
+                ;; surface.
+                (peer-conflicts graph) (load-peer-conflicts graph)
+                ;; GH #151: refused pushes, durable on both roles.
+                (peer-rejections graph) (load-peer-rejections graph)
+                ;; WP-3: open the applied-op-id index (create it if this
+                ;; peer-graph predates the index, so reopening an older graph
+                ;; upgrades cleanly).
+                (applied-op-ids graph)
+                (let ((loc (format nil "~A/applied-ops/" path)))
+                  (if (probe-file (format nil "~Astruct.dat" loc))
+                      (open-lhash loc)
+                      (make-lhash :location loc :buckets 8)))))
         ;; The unique and ordered indexes are reopened BEFORE the replay
         ;; below: a replayed write is applied to the registry's indexes,
         ;; and with the registry still empty it went into fresh ones that
@@ -1179,11 +1255,7 @@ policy.dat's ~S; the file wins."
                                  (load-peer-pull-cursor graph)
                                  0))))
               (setf (replication-log-file tm)
-                    (make-pathname :name (format nil "replication-~16,'0X"
-                                                 (tx-id-counter tm))
-                                   :type "log"
-                                   :defaults
-                                   (persistent-transaction-directory graph)))))
+                    (replication-log-pathname graph (tx-id-counter tm)))))
           ;; The spatial index restored above came from a sidecar written at the
           ;; last CLEAN close -- it predates the writes just replayed, and its
           ;; histogram cannot be repaired by replay, because replay's idempotent
@@ -1207,33 +1279,6 @@ policy.dat's ~S; the file wins."
           (finish-count-recovery graph count-scan-p)))
       (when slave-p
         (setf (master-host graph) master-host))
-      (when peer-role
-        (setf (peer-role graph) peer-role
-              (origin-id graph) origin-id
-              (peer-host graph) peer-host
-              (export-predicate graph) export-predicate
-              (merge-policy graph) merge-policy
-              (device-registry graph) device-registry
-              (reference-classes graph) reference-classes
-              (peer-schema-version graph) peer-schema-version
-              ;; B1/PT-8: recover the durable Lamport clock (monotonic across
-              ;; restarts -- a reset would lose LWW races on post-restart writes).
-              (lamport-counter graph) (load-lamport-counter graph)
-              ;; B2b: recover per-field Lamport stamps (v1 in-memory snapshot).
-              (field-stamps graph) (load-field-stamps graph)
-              ;; #6: recover the :ORIGIN-scope per-node origin partitions.
-              (node-origins graph) (load-node-origins graph)
-              ;; B3: recover the durable conflict records for the review surface.
-              (peer-conflicts graph) (load-peer-conflicts graph)
-              ;; GH #151: refused pushes, durable on both roles.
-              (peer-rejections graph) (load-peer-rejections graph)
-              ;; WP-3: open the applied-op-id index (create it if this peer-graph
-              ;; predates the index, so reopening an older graph upgrades cleanly).
-              (applied-op-ids graph)
-              (let ((loc (format nil "~A/applied-ops/" path)))
-                (if (probe-file (format nil "~Astruct.dat" loc))
-                    (open-lhash loc)
-                    (make-lhash :location loc :buckets 8)))))
       ;; TRANSACTION-MANAGER is already installed -- see above, before the
       ;; *GRAPHS* registration (GH #170, I4).
       (when system-clock
@@ -1351,6 +1396,8 @@ accepting, as before)."
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (uiop:ensure-directory-pathname location)))
+  ;; A store replacement a crash cut short (GH #570).
+  (%recover-store-replacement location)
   (check-type if-not-closed (member :error :recover))
   ;; GH #224: STATE (%GRAPH-OPEN-STATE) is what %OPEN-GRAPH-1 updates
   ;; as it goes; DONE distinguishes a clean return from a non-local
@@ -1552,6 +1599,10 @@ a snapshot failure does NOT abort the close (GH #120)."
   (ignore-errors (persist-peer-conflicts graph))
   ;; GH #151: refused pushes.
   (ignore-errors (persist-peer-rejections graph))
+  ;; A disk device's pull is safe now, sidecars and all; a memory device's
+  ;; is with its checkpoint (GH #573).
+  (unless (memory-graph-p graph)
+    (clear-peer-pull-pending graph))
   (when (and (slot-boundp graph 'applied-op-ids)
              (lhash-p (applied-op-ids graph)))
     (close-lhash (applied-op-ids graph))

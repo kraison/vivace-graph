@@ -15,13 +15,20 @@ and #531 change no figure; every cited line is as of d296c58), and
 against the #537 branch, 2026-12-04 (#537: a commit writes its id into
 the journal file's header under the lock, before the rename, and
 keeps the file's descriptor from the prepare to the end of the commit;
-#538 changes no figure; every cited line is as of that branch). Each
-figure names the files it rests on. The figures
-are SVG files drawn by `docs/architecture/figures.py`, with every box
-placed by hand, using the shared helpers in `svgfig.py` (vendored from
-the diagrams skill). When a change alters what a figure shows, edit that
-figure's function, run `python3 docs/architecture/figures.py`, look at
-the result, and update this page's date and commit.
+#538 changes no figure; every cited line is as of that branch), and
+against 5.2.1 (8e4d143), 2026-12-06 (#543: a table's `config.dat`
+holds the journal of the split or removal under way, in the disk
+table; no figure changed; the lines cited in `linear-hash.lisp` are
+as of that tag), and against the #549 branch, 2026-12-07 (#549: a slave
+that loses its master connects again, in the thread figure; #547 and
+#550 change no figure; the lines cited in `transaction-streaming.lisp`
+and `graph.lisp` are as of that branch). Each figure names the files it
+rests on. The figures are SVG files drawn by
+`docs/architecture/figures.py`, with every box placed by hand, using the
+shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
+change alters what a figure shows, edit that figure's function, run
+`python3 docs/architecture/figures.py`, look at the result, and update
+this page's date and commit.
 
 VivaceGraph is a graph database in Common Lisp: an object model over
 memory-mapped files, ACID transactions with multi-version storage, a
@@ -57,11 +64,11 @@ systems, the profiler, and the forward declarations by which lower core
 files call upper ones (`graph.lisp:3-22`, `transactions.lisp:3-11`),
 which is why the rows are a load order and not a strict dependency
 order. The add-ons write into the `graph-db` package and plug into the
-core through hooks: commit validators (`spacetime/membership.lisp:206`,
-`spacetime/temporal.lisp:118`) and after-commit hooks
+core through hooks: commit validators (`spacetime/membership.lisp:214`,
+`spacetime/temporal.lisp:129`) and after-commit hooks
 (`rules/forward.lisp:322`).
 
-*Drawn from:* `graph-db.asd:13-175` (core), `:185-199`, `:204-218`,
+*Drawn from:* `graph-db.asd:13-174` (core), `:185-199`, `:204-218`,
 `:239-253`, `:284-306`, `:316-337`, `:504-532`, `:563-572`,
 `:599-626`; `geos/geos-ffi.lisp:50-95`; the manual, Part II.
 
@@ -88,9 +95,9 @@ application's own listener, and the shared libraries loaded in-process
 (libc through CFFI, `libgeos_c` for the GEOS add-on).
 
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
-`gui/server.lisp:10, 272-337`; `gui/static/js/api.js:22`;
-`transaction-streaming.lisp:15-19, 97-131, 299-318, 387-415, 478-513`;
-`peer-streaming.lisp:18-44, 1045-1062, 1687-1735, 1744-1782`;
+`gui/server.lisp:10, 280-343`; `gui/static/js/api.js:22`;
+`transaction-streaming.lisp:15-19, 97-131, 304-323, 450-479, 518-623`;
+`peer-streaming.lisp:18-44, 1076-1093, 2053-2180, 2189-2230`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
 311-325`; the manual, Chapters 8 (REST) and 9 (replication).
@@ -126,35 +133,38 @@ migration signal.
 | `schema.dat` | the cl-store'd schema | `def-vertex`, `def-edge`, runtime schema |
 | `views.dat` | per view: code, root, backend | view creation and deletion |
 | `spatial-indexes.dat` | per spatial index: owner, slot, root, precision | make-graph, close, rebuilds |
-| `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520) |
+| `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520); a plain graph in a peer's store removes `unique-indexes.dat` instead (#583) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
-| `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit; masters and peers log |
+| `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit; masters and peers log, and a killed one's next open completes its last log |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
 | `transaction-id.dat` | the highest committed id | commits |
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` |
 | `policy.dat` | the recovery policy | only with `:recovery-policy` |
-| peer sidecars, `applied-ops/` | Lamport counters, stamps, conflicts, rejections | the peer roles |
+| peer sidecars, `applied-ops/`, `disclosed/` | Lamport counters, stamps, conflicts, rejections; on a hub, what each device was sent (#569) | the peer roles |
+| `pull-pending.dat`, `resync-needed.dat` | on a device, a pull not yet safe, and in memory a pull lost; an open that finds the first repairs the device (#573) | a device's pull and open |
+| `replacement.dat` | the store a replacement is of, and how far it got; also in `<dir>.replacement/` and `<dir>.replaced/` beside the directory, while `compact-device` replaces it | `compact-device`; an open or `make-graph` finishes or undoes a replacement a crash cut short (#570) |
 
 Outside the directory, `*system-directory*` holds `type-registry.log`,
 `store-registry.log` and its `.lock`, `edge-occupancy.dat` and
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `graph.lisp:535-704, 931-1207, 1393-1532`;
+*Drawn from:* `graph.lisp:537-709, 974-1279, 1440-1579`;
 `allocator.lisp:3-8, 229-240`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;
-`index.lisp:707-727`; `count-index.lisp:614-638`;
-`unique-constraint.lisp:979-1009`; `spatial-registry.lisp:117-125`;
-`transactions.lisp:1193-1217, 1679-1686, 2570-2615, 2656-2723,
-3245-3263, 3699-3705, 3891-3929`; `txn-log.lisp:7-86, 170-189`;
-`backup.lisp:215-247, 331-365`; `memory-graph.lisp:204, 352-392,
-1047-1068, 1189-1203, 1328`; `shadow-store.lisp:85-120, 305-307,
-514`; `system-restore.lisp:606-609`; `peer-merge.lisp:134-137,
-204-207, 400-403`; `peer-streaming.lisp:1836-1838`;
-`globals.lisp:95-113, 143-150, 308-330, 340-371, 385-418`;
+`index.lisp:708-728`; `count-index.lisp:616-640`;
+`unique-constraint.lisp:997-1049`; `spatial-registry.lisp:117-125`;
+`transactions.lisp:1202-1226, 1688-1695, 2596-2635, 2678-2787,
+3342-3384, 3850-3856, 4058-4104`; `txn-log.lisp:7-86, 170-189`;
+`backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 354-395,
+1050-1081, 1203-1217, 1342`; `shadow-store.lisp:85-120, 305-307,
+514`; `system-restore.lisp:606-609`; `peer-merge.lisp:155-158,
+224-227, 508-511`; `peer-streaming.lisp:2284-2286`;
+`peer-disclosure.lisp:3-63`;
+`globals.lisp:99-117, 147-154, 312-334, 344-375, 389-422`;
 `type-occupancy.lisp:30-36`; `runtime-schema.lisp:21-27`.
 
 ## The claim model
@@ -190,7 +200,7 @@ heads, not an entity of the model.
 396-462, 520-581, 643-690`; `spacetime/source.lisp:16-45, 199-279`;
 `spacetime/resolve.lisp:9-72`; `spacetime/link.lisp:41-143, 285-300`;
 `spacetime/register.lisp:297-313, 374-398`;
-`spacetime/membership.lisp:36-42, 83-102`; `rules/schema.lisp:6-60`;
+`spacetime/membership.lisp:44-50, 91-110`; `rules/schema.lisp:6-60`;
 `rules/compile.lisp:12-45, 278-309, 358-381`; `rules/run.lisp:102-141,
 514-573, 599-718, 728-827, 2247-2492`; `rules/facts.lisp:17-33, 65-73,
 1164-1187`; `rules/forward.lisp:15-50, 260-272`;
@@ -215,30 +225,36 @@ when, and the lock domains](architecture/threads.svg)
 Teal: a thread of this process. The lock column is the order the
 commit path takes them, outermost first: the transaction-manager lock
 is a recursive mutex, one per store, and the retry fallback holds it
-for a whole body. The per-class read-write locks the schema creates are
-taken by nothing. Not drawn: CCL's short-lived "Timed Process" threads
-under every `receive-message` poll, log4cl's watcher thread (started
-only by an application's appender), and the per-implementation
-differences in what is recursive (`utilities.lisp:513-523`,
-`rw-lock.lisp:252-259`, `linear-hash.lisp:337-340`).
+for a whole body. Nothing may wait for the manager's lock with a view's
+held: a view walk lets go of it before it calls its function, and a
+rebuild of a view takes the manager's first (#568). A commit waits in
+each view group lock's queue, in class-name order, and while it waits
+no new reader gets in; it used to try without waiting and sleep, and
+readers could keep it out (#575). The per-class
+read-write locks the schema creates are taken by nothing. Not drawn:
+CCL's short-lived "Timed Process" threads under every
+`receive-message` poll, log4cl's watcher thread (started only by an
+application's appender), and the per-implementation differences in what
+is recursive (`utilities.lisp:602-612`,
+`rw-lock.lisp:260-267`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
-`transaction-streaming.lisp:219-235, 271-318, 367-470, 478-513`;
-`peer-streaming.lisp:955, 992, 1045-1062, 1326, 1420, 1482-1563,
-1691-1734, 1744-1782`; `rules/thresholds.lisp:217-312`;
+`transaction-streaming.lisp:220-236, 265-323, 358-382, 481-623`;
+`peer-streaming.lisp:980, 1021, 1076-1093, 1467, 1583, 1827-1938,
+2053-2179, 2189-2230`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
-`rest.lisp:760-764`; `gui/server.lisp:321-337`; `gui/api.lisp:208-280`;
-`transactions.lisp:899-940, 1020-1038, 1237, 2052-2088, 2746-2751,
-2894, 3176-3179, 3309-3311, 3425, 3473-3476, 3505, 3751-3815,
-3887-3889, 3938-3943, 3982-3996`; `graph-class.lisp:108, 220, 306-325,
-448-455, 521-528`; `graph.lisp:689, 1150-1151, 1243-1244`;
+`rest.lisp:760-764`; `gui/server.lisp:329-343`; `gui/api.lisp:210-282`;
+`transactions.lisp:908-949, 1029-1047, 1246, 2063-2099, 2810-2815,
+3277-3280, 3393, 3458-3460, 3576, 3624-3627, 3656, 3910-3974,
+4054-4056, 4113-4118, 4157-4171`; `graph-class.lisp:108, 220, 306-325,
+464-471, 539-546`; `graph.lisp:707, 1226-1227, 1288-1289`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
-98-132, 232, 266, 554-557, 626, 774, 777, 1160-1165`;
+98-120, 220, 254, 542-545, 612-631, 687-729`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,
-97-161`; `rw-lock.lisp:183-191, 252-259`; `utilities.lisp:513-523,
-556-640`; `mailbox.lisp:10-45`; `spatial-query.lisp:464, 554`;
+97-161`; `rw-lock.lisp:191-199, 260-267`; `utilities.lisp:602-612,
+645-708`; `mailbox.lisp:13-44`; `spatial-query.lisp:464, 554`;
 `spacetime/link.lisp:285-298, 336`; `query/compiled-cache.lisp:193-221`;
-`globals.lisp:78-84`.
+`globals.lisp:78-88`.
 
 ## A commit
 
@@ -249,7 +265,9 @@ visible at its start epoch, and serializes its writes to a temporary
 journal file. Under the transaction-manager lock it is validated
 against every transaction committed since it started, given its epoch,
 which is written into the journal file's header, made durable by one
-rename, applied, and handed to the slave sessions.
+rename, applied, and handed to the slave sessions. A master or a peer
+logs it after the rename; if it cannot, it undoes the rename, and the
+commit fails.
 After the lock come the bookkeeping and the after-commit hooks, which
 is where forward rules run.
 
@@ -265,17 +283,17 @@ machinery: it registers a transaction one epoch above the one asked
 for, pins the reaper floor, and resolves each read along the archived
 heads; `docs/time-travel.md` gives the semantics and the refusals. Not
 drawn: `tx-overlay`, the `:committing` count that keeps the lagging
-version a concurrent committer may still need, and the Lamport and
-field-stamp steps a peer adds to the journal write.
+version a concurrent committer may still need, and the Lamport,
+conflict and field-stamp steps a peer adds to the journal write.
 
-*Drawn from:* `transactions.lisp:19-51, 151-155, 269-288, 338-415,
-443-480, 490-526, 601-611, 680-779, 881-940, 977-1038, 1087-1138,
-2050-2088, 2518-2525, 2606-2615, 2816-2932, 2975-2981, 3112-3147, 3176-3179,
-3284-3329, 3359-3394, 3409-3427, 3488-3534, 3553-3695, 3699-3843,
-3887-3929`; `globals.lisp:78-84, 537-545`; `graph-class.lisp:488-498`;
+*Drawn from:* `transactions.lisp:19-48, 148-152, 266-285, 335-412,
+440-477, 487-523, 610-620, 689-788, 890-949, 986-1047, 1096-1147,
+2061-2099, 2543-2550, 2626-2635, 2933-3033, 3076-3082, 3213-3248, 3277-3280,
+3432-3480, 3510-3545, 3560-3578, 3639-3685, 3704-3846, 3850-4002,
+4054-4104`; `globals.lisp:78-88, 541-549`; `graph-class.lisp:506-516`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
-424-426, 612-615`; `prologc.lisp:1789-1799`;
-`transaction-streaming.lisp:229-235`; `docs/time-travel.md:27-63`.
+424-426, 612-615`; `prologc.lisp:1790-1800`;
+`transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.
 
 Where the other docs disagreed with the code these figures were drawn
 from: #503, fixed at fc37a4e.

@@ -159,6 +159,15 @@ caller must not report 'another process holds this' for EBADF or ENOLCK."
 (defun %posix-close (fd)
   (cffi:foreign-funcall "close" :int fd :int))
 
+(defun %posix-fsync-directory (path)
+  "fsync(2) on the directory at PATH: what was renamed or created in it is
+on disk before what follows."
+  (let ((fd (%posix-open (%native-path path) +o-rdonly+)))
+    (unwind-protect
+         (when (minusp (cffi:foreign-funcall "fsync" :int fd :int))
+           (error "posix fsync failed: ~A (errno ~A)" path (%errno)))
+      (%posix-close fd))))
+
 (defun %posix-lseek (fd offset whence)
   (let ((r (cffi:foreign-funcall "lseek" :int fd :long offset :int whence :long)))
     (when (minusp r)
@@ -192,10 +201,16 @@ signals."
              fd count offset))
     r))
 
-;; A commit writes its .txn file through these (GH #537); tests swap
-;; them, so NOTINLINE as in mmap.lisp.
+;; A commit writes its .txn file and its log entry through these (GH
+;; #537, #556); tests swap them, so NOTINLINE as in mmap.lisp.
 (declaim (notinline %posix-write %posix-write-octets
-                   %posix-pwrite-octets))
+                   %posix-pwrite-octets %posix-ftruncate))
+
+(defun %posix-ftruncate (fd length)
+  "ftruncate(2): make the file of FD LENGTH bytes long, or signal."
+  (unless (zerop (cffi:foreign-funcall "ftruncate" :int fd :long length
+                                       :int))
+    (error "posix ftruncate failed for fd ~D (length ~D)" fd length)))
 
 (defun %posix-write-octets (fd octets)
   "Write the whole of the simple octet vector OCTETS to FD at its file
@@ -232,6 +247,8 @@ Signals an error if lseek or write fails (e.g. ENOSPC)."
 (defun %posix-fchmod (fd mode)
   (cffi:foreign-funcall "fchmod" :int fd :unsigned-int mode :int))
 
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %posix-rename))
 (defun %posix-rename (old new)
   "rename(2): atomic, overwrites an existing target (POSIX).  Used for txn files."
   (let ((r (cffi:foreign-funcall "rename"
@@ -241,6 +258,83 @@ Signals an error if lseek or write fails (e.g. ENOSPC)."
     (when (minusp r)
       (error "posix rename failed: ~A -> ~A" old new))
     r))
+
+(defun %native-path (path)
+  "PATH as the OS reads it: a string as it is, a pathname natively, so that
+a * or [ in a name is a character, not a wildcard."
+  (if (stringp path) path (uiop:native-namestring path)))
+
+(defun %posix-readlink (path)
+  "The target of the symbolic link at PATH, a string, or NIL when PATH is no
+link.  A dangling link still has one."
+  (cffi:with-foreign-pointer (buffer 4096)
+    (let ((n (cffi:foreign-funcall "readlink"
+                                   :string (%native-path path)
+                                   :pointer buffer
+                                   :unsigned-long 4096
+                                   :long)))
+      (when (plusp n)
+        (cffi:foreign-string-to-lisp buffer :count n)))))
+
+(defun %posix-realpath (path)
+  "realpath(3): PATH with every link and . or .. resolved, a native string,
+or NIL when it does not exist."
+  (let ((resolved (cffi:foreign-funcall "realpath"
+                                        :string (%native-path path)
+                                        :pointer (cffi:null-pointer)
+                                        :pointer)))
+    (unless (cffi:null-pointer-p resolved)
+      (unwind-protect (cffi:foreign-string-to-lisp resolved)
+        (cffi:foreign-funcall "free" :pointer resolved :void)))))
+
+(defun %posix-unlink (path)
+  "unlink(2): removes the file or link at PATH itself, never what a link
+points to."
+  (when (minusp (cffi:foreign-funcall "unlink" :string (%native-path path)
+                                      :int))
+    (error "posix unlink failed: ~A (errno ~A)" path (%errno))))
+
+(defun %posix-rmdir (path)
+  "rmdir(2): removes the empty directory at PATH."
+  (when (minusp (cffi:foreign-funcall "rmdir" :string (%native-path path)
+                                      :int))
+    (error "posix rmdir failed: ~A (errno ~A)" path (%errno))))
+
+;; Where struct dirent keeps d_name: glibc and Bionic on 64 bits; 64-bit
+;; Darwin; and x86-64 Darwin, whose unsuffixed readdir has 32-bit inodes.
+(defconstant +dirent-name-offset+
+  #+graph-db-posix-linux 19
+  #+(and (not graph-db-posix-linux) x86-64) 8
+  #+(and (not graph-db-posix-linux) (not x86-64)) 21)
+
+(defun %posix-directory-p (path)
+  "True when PATH is a directory, or a link to one."
+  (let ((dir (cffi:foreign-funcall "opendir" :string (%native-path path)
+                                   :pointer)))
+    (unless (cffi:null-pointer-p dir)
+      (cffi:foreign-funcall "closedir" :pointer dir :int)
+      t)))
+
+(defun %posix-directory-names (path)
+  "Every name in the directory at PATH but . and .., read with readdir(3):
+dangling links, link loops and dotfiles too, which CL:DIRECTORY and UIOP
+leave out on some implementations."
+  (let ((dir (cffi:foreign-funcall "opendir" :string (%native-path path)
+                                   :pointer)))
+    (when (cffi:null-pointer-p dir)
+      (error "posix opendir failed: ~A (errno ~A)" path (%errno)))
+    (unwind-protect
+         (loop with names = '()
+               for entry = (cffi:foreign-funcall "readdir" :pointer dir
+                                                 :pointer)
+               until (cffi:null-pointer-p entry)
+               do (let ((name (cffi:foreign-string-to-lisp
+                               (cffi:inc-pointer entry
+                                                 +dirent-name-offset+))))
+                    (unless (member name '("." "..") :test #'string=)
+                      (push name names)))
+               finally (return (nreverse names)))
+      (cffi:foreign-funcall "closedir" :pointer dir :int))))
 
 (defun %posix-mmap (addr length prot flags fd offset)
   "mmap(2).  ADDR is a foreign pointer (or null-pointer).  Returns the mapping

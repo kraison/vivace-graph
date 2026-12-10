@@ -42,9 +42,6 @@ thread-local, so a concurrent thread still sees the refusal.  Checked
 only by PIN-READ-EPOCH: CLOSE-GRAPH's snapshot path (BACKUP via
 MAP-VERTICES/MAP-EDGES) takes read pins, never a transaction, so
 CREATE-TRANSACTION has no matching bypass (GH #170).")
-(defvar *read-snapshots* nil
-  "Graph -> read-only snapshot transaction, or NIL.  Read-only snapshots are
-per graph and may compose; read-write transactions are not (GH #53).")
 (defvar *end-of-transaction-action* '%commit)
 (defparameter *maximum-transaction-attempts* 8
   "The number of times a transaction is retried after failing
@@ -583,6 +580,18 @@ inside the transaction, mutate the copy, then SAVE it."
     :documentation "A transaction-id is assigned from the transaction
     manager tx-id-counter only after a transaction has been
     validated.")
+   (tx-conflicts
+    :initform '()
+    :accessor tx-conflicts
+    :documentation "The PEER-CONFLICTs a hub's merge surfaced in this
+    transaction, recorded just before it is committed (GH #558).")
+   (tx-stamps
+    :initform '()
+    :accessor tx-stamps
+    :documentation "The field stamps of a hub's merge in this transaction,
+    each (NODE-ID SLOT LAMPORT ORIGIN), or (NODE-ID) to drop a deleted
+    node's.  Set as it is committed: after that a newer commit may have
+    stamped the field (GH #562).")
    (bytes-components
     :initarg :bytes-components
     :initform '()
@@ -1952,12 +1961,14 @@ process is out of address space."
             (let ((seg (gethash key (vector-segments graph))))
               (when seg (segment-remove seg (id new-node)))))))))
 
+(defun %vector-unindex-node (graph node)
+  "Take NODE out of every vector segment of GRAPH."
+  (dolist (slot (node-vector-index-slots (class-of node)))
+    (let ((seg (gethash (%segment-key node slot) (vector-segments graph))))
+      (when seg (segment-remove seg (id node))))))
+
 (defmethod apply-tx-write-to-vector-segments ((write tx-delete) graph)
-  (let* ((node (node write)))
-    (dolist (slot (node-vector-index-slots (class-of node)))
-      (let* ((key (%segment-key node slot))
-             (seg (gethash key (vector-segments graph))))
-        (when seg (segment-remove seg (id node)))))))
+  (%vector-unindex-node graph (node write)))
 
 (defgeneric apply-tx-writes-to-vector-segments (writes graph)
   (:method (writes graph)
@@ -2123,6 +2134,11 @@ With no FILTER, returns WRITES unchanged."
    (writes
     :initarg :writes
     :accessor writes)
+   (op
+    :initform nil
+    :accessor tx-op
+    :documentation "From a peer's .txn file, the identity of the op in
+    it: (OP-ID ORIGIN LAMPORT).")
    (graph
     :initarg :graph
     :accessor graph)))
@@ -2172,6 +2188,13 @@ With no FILTER, returns WRITES unchanged."
   (let ((vector (make-tx-header-vector)))
     (values (serialize-tx-header tx vector 0 id))))
 
+(defun past-end-p (stream size)
+  "True when STREAM, if it is a file's, has fewer than SIZE octets left.
+Asked only of a SIZE large enough to matter: a damaged file can hold any."
+  (and (> size 65536)
+       (typep stream 'file-stream)
+       (> size (- (file-length stream) (file-position stream)))))
+
 (defun read-uint64-sized-vector (stream)
   (let ((size-vector (make-byte-vector 8)))
     (let ((last-position (read-sequence size-vector stream)))
@@ -2179,14 +2202,16 @@ With no FILTER, returns WRITES unchanged."
         (return-from read-uint64-sized-vector nil))
       (unless (= 8 last-position)
         (error "Could not read size information from ~A" stream))
-      (let* ((size (deserialize-uint64 size-vector 0))
-             (vector (make-byte-vector size)))
-        (setf last-position (read-sequence vector stream :start 8))
-        (unless (= last-position size)
-          (error "Could not read to ~D  (got ~D) bytes from ~A"
-                 size last-position stream))
-        (replace vector size-vector)
-        vector))))
+      (let ((size (deserialize-uint64 size-vector 0)))
+        (when (past-end-p stream (- size 8))
+          (error "A packet of ~D bytes is not all in ~A" size stream))
+        (let ((vector (make-byte-vector size)))
+          (setf last-position (read-sequence vector stream :start 8))
+          (unless (= last-position size)
+            (error "Could not read to ~D  (got ~D) bytes from ~A"
+                   size last-position stream))
+          (replace vector size-vector)
+          vector)))))
 
 
 ;;; Serializing tx-writes
@@ -2565,6 +2590,7 @@ left in the stream."
                                      (write-count tx-header)
                                      i)
                collect node))
+      (setf (tx-op tx-header) (read-op-identity stream))
       tx-header)))
 
 (defgeneric persistent-transaction-directory (graph)
@@ -2595,13 +2621,7 @@ no-op as FINALIZE-TX-PERSISTENCE (GH #170 Task 4).")
       (persist-tx transaction
                   (transaction-temporary-pathname transaction)
                   (transaction-pathname transaction))
-      (let* ((transaction-manager (transaction-manager transaction))
-             (stream (replication-log transaction-manager))
-             (lock (replication-log-lock transaction-manager)))
-        (with-recursive-lock-held (lock)
-          (write-sequence (bytes transaction)
-                          (replication-log (transaction-manager transaction)))
-          (finish-output stream))))))
+      (log-transaction transaction (bytes transaction)))))
 
 (defun transaction-prepare-pathname (transaction)
   "A unique per-attempt temp pathname, keyed by SEQUENCE-NUMBER (the
@@ -2643,9 +2663,11 @@ Stable across re-homing -- the hub never re-mints it (design §3 #2)."
   "Bound to (OP-ID ORIGIN LAMPORT) while a hub re-homes a device-pushed authored op
 through a journaling transaction (peer-streaming REHOME-AUTHORED-OP, Branch B).  It
 tells FINALIZE-TX-PERSISTENCE to preserve the ORIGINAL op identity on the
-re-journaled feed entry (design §5) instead of minting a fresh one, and to skip the
-whole-diff field stamping (the re-home caller applies the merge's per-field stamps,
-which the diff would stamp with the wrong lamport for a field the local copy won).")
+re-journaled feed entry (design §5) instead of minting a fresh one, and to set
+the merge's per-field stamps, TX-STAMPS, in place of the whole diff's, which
+would stamp a field the local copy won with the wrong lamport.  NIL in an
+after-commit hook: what a hook commits is the hub's own (GH #562).
+Bound too while a peer's recovery replays a .txn file, to the op in it.")
 
 ;;; Durable Lamport clock (PT-8).  The counter must be monotonic ACROSS restarts:
 ;;; if it reset to 0 after a crash, a replica's post-restart authored ops would get
@@ -2711,6 +2733,48 @@ which the diff would stamp with the wrong lamport for a field the local copy won
             (if (= 8 (read-sequence serialized stream)) (deserialize-uint64 serialized 0) 0))
           0))))
 
+;;; A pull under way (GH #573).  A device applies what it pulls in steps and
+;;; journals none of it, while the cursor and the applied op-ids are written at
+;;; once.  A kill between the steps leaves its views and indexes behind its heap
+;;; on disk; in memory, everything pulled since the last checkpoint is gone.
+;;; The marker goes down before a pulled write is applied, and comes up once
+;;; that is safe: on disk at a clean close, which writes the sidecars too, in
+;;; memory with the next checkpoint.  A pulled write that failed part way
+;;; keeps it down for good.  An open that finds it repairs the device
+;;; (REPAIR-CUT-PULL, peer-streaming.lisp).
+
+(defun peer-pull-pending-file (graph)
+  (make-pathname :name "pull-pending" :type "dat" :defaults (location graph)))
+
+(defun peer-resync-needed-file (graph)
+  "Present when an in-memory device lost what it had pulled: its next
+PEER-SYNC is a full resync."
+  (make-pathname :name "resync-needed" :type "dat" :defaults (location graph)))
+
+(defun %touch-file (path)
+  (with-open-file (stream path :direction :output :if-exists :supersede
+                               :if-does-not-exist :create)
+    (declare (ignore stream)))
+  path)
+
+(defun note-peer-pull-pending (graph)
+  "Put the pull-pending marker down for the device GRAPH, before a pulled write
+is applied.  The caller holds the manager lock."
+  (when (and (peer-graph-p graph)
+             (eq (peer-role graph) :device)
+             (not (pull-pending-p graph)))
+    (%touch-file (peer-pull-pending-file graph))
+    (setf (pull-pending-p graph) t)))
+
+(defun clear-peer-pull-pending (graph)
+  "Take the pull-pending marker up: what GRAPH pulled is safe.  Not while a
+pulled write that failed part way has left GRAPH to repair."
+  (when (and (peer-graph-p graph) (not (pull-damaged-p graph)))
+    (let ((file (peer-pull-pending-file graph)))
+      (when (probe-file file)
+        (delete-file file)))
+    (setf (pull-pending-p graph) nil)))
+
 ;;; Device push-ack (Branch B): the highest of the device's OWN feed-seqs that the
 ;;; hub has confirmed it re-homed.  The push feed's lower bound -- the device streams
 ;;; its own authored ops with feed-seq > push-ack.  Its own durable scalar (device
@@ -2743,7 +2807,7 @@ which the diff would stamp with the wrong lamport for a field the local copy won
 
 (defun peer-next-lamport (graph)
   "Advance and return GRAPH's Lamport clock, persisting the new value (PT-8).
-Called under the replication-log lock while journaling an authored op; the
+Called under the manager lock, before an authored op's .txn is renamed; the
 lamport-lock (innermost) makes the read-modify-write atomic against a concurrent
 PEER-OBSERVE-LAMPORT on another thread."
   (with-recursive-lock-held ((lamport-lock graph))
@@ -2779,8 +2843,9 @@ PEER-ENQUEUE-WRITE, peer-streaming.lisp) -- so it can never interleave with
 a local CREATE-TRANSACTION on this store.  Without a clock it falls back to
 the manager's own counter under its lock.  Idempotent + monotonic; a
 NIL/zero EPOCH is a no-op.  The durable side is the pull-cursor, which the
-barrier advances to the pull frontier T (>= every applied epoch) and which
-TX-ID-COUNTER is re-seeded from on open."
+barrier advances to the pull frontier T (>= every applied epoch), and until
+then the watermark of PERSIST-HIGHEST-TRANSACTION-ID, which each shipped node
+moves (GH #564): TX-ID-COUNTER is re-seeded from both on open."
   (when (and epoch (> epoch 0) (typep graph 'peer-graph))
     (let* ((tm (transaction-manager graph))
            (clock (tm-clock tm)))
@@ -2812,6 +2877,67 @@ op-class).  Asserts the packet's type byte."
             (subseq vector (+ i 16) (+ i 32))
             (deserialize-uint64 vector (+ i 32))
             (aref vector (+ i 40)))))
+
+(defun join-octets (&rest vectors)
+  (apply #'concatenate '(simple-array (unsigned-byte 8) (*)) vectors))
+
+(defun mint-op-identity (graph)
+  "The identity, (OP-ID ORIGIN LAMPORT), of an op authored on the peer
+GRAPH, past every stamp GRAPH has made or seen."
+  (list (gen-op-id)
+        (or (origin-id graph) +peer-null-origin+)
+        (peer-next-lamport graph)))
+
+(defun commit-op-identity (graph)
+  "The identity of the op the current commit puts in the peer GRAPH's
+feed: the author's for one a hub re-homes (B2d-2, design §5), so that
+device E pulls it as the author's op and the author dedups its own
+bounce-back; a new one otherwise.  GRAPH's clock is past its stamp."
+  (cond (*peer-rehome-op*
+         (peer-observe-lamport graph (third *peer-rehome-op*))
+         *peer-rehome-op*)
+        (t (mint-op-identity graph))))
+
+(defun op-identity-packet (op)
+  "The peer-meta packet of the authored OP, (OP-ID ORIGIN LAMPORT)."
+  (destructuring-bind (op-id origin lamport) op
+    (serialize-peer-meta origin op-id lamport +peer-op-authored+)))
+
+(defun read-op-identity (stream)
+  "The identity at STREAM, after the writes of a .txn file, or NIL when
+there is none, or a part: ADD-OP-IDENTITY was killed."
+  (let ((packet (make-byte-vector +peer-meta-packet-size+)))
+    (when (= (read-sequence packet stream) +peer-meta-packet-size+)
+      (multiple-value-bind (origin op-id lamport)
+          (deserialize-peer-meta packet)
+        (list op-id origin lamport)))))
+
+(defun record-committed-op (transaction graph op)
+  "Note that the peer GRAPH has applied OP, TRANSACTION's, so that a
+re-homed bounce-back is deduped (design §6).  An op authored here stamps
+each field it changed with (lamport . origin), the basis a later
+concurrent edit is compared with (B2b); a re-homed one has the stamps
+of its merge."
+  (destructuring-bind (op-id origin lamport) op
+    (record-applied-op graph op-id lamport)
+    (if *peer-rehome-op*
+        (loop for (id slot lamport origin) in (tx-stamps transaction)
+              do (if slot
+                     (set-node-field-stamp graph id slot lamport origin)
+                     (remove-node-field-stamps graph id)))
+        (dolist (w (writes transaction))
+          (dolist (slot (authored-changed-slots w))
+            (set-node-field-stamp graph (id (node w)) slot
+                                  lamport origin))))))
+
+(defun withdraw-transaction-file (transaction)
+  "Undo the rename that committed TRANSACTION, which could not be logged."
+  (let ((file (transaction-pathname transaction)))
+    (handler-case (delete-file file)
+      (error (c)
+        (log:error "Transaction ~D was refused, but ~A cannot be removed ~
+(~A): the next open will apply it"
+                   (transaction-id transaction) file c)))))
 
 (defun prepare-tx-persistence (transaction)
   "Serialize TRANSACTION into its BYTES slot and write them to a temp file.
@@ -2860,8 +2986,13 @@ key and the header says the same from the moment the name exists: a file a
 killed process leaves carries its id (#422, #537).  A failed write of the id
 signals before the rename, so the transaction is not committed.  Master graphs
 additionally patch the real id into the in-memory bytes and append them to the
-replication log in commit order for downstream slaves (replication reads these
-patched bytes, never the .txn files).
+replication log in commit order for downstream slaves.  The file and the log
+entry hold the same octets: see LOG-RECOVERED-TRANSACTIONS (GH #551).  A peer's
+entry starts with the op's identity, which its file has after the writes, from
+before the rename (GH #555).  The conflicts of a re-homed op are on disk before
+the rename: once it is committed, its merge does not run again (GH #558).  When
+the append fails, or is left, the rename is undone: the transaction is not
+committed (GH #556).
 
 WAL-suppressed (GH #170 Task 4): when (GRAPH TRANSACTION)'s WAL-SUPPRESSED-P
 is set, this whole body is skipped -- no rename (PREPARE-TX-PERSISTENCE wrote
@@ -2869,67 +3000,37 @@ no TMP file to rename), no replication-log entry.  Checked on the transaction's
 own GRAPH, a per-graph slot, never a dynamic variable -- a special would leak
 suppression onto any OTHER graph committing on the same thread."
   (unless (wal-suppressed-p (graph transaction))
-    ;; Use POSIX rename(2) (atomic; replaces an existing target) rather
-    ;; than cl:rename-file: CCL's signals "File exists" on an existing
-    ;; target (intermittently crashed concurrent-stress), and ECL 26.5.5
-    ;; does too (GH #313 — an earlier version of this comment claimed
-    ;; ECL overwrites; it does not).
-    (let ((id-bytes (make-byte-vector 8)))
+    (let* ((tm (transaction-manager transaction))
+           (gr (graph tm))
+           (op (when (peer-graph-p gr) (commit-op-identity gr)))
+           (packet (when op (op-identity-packet op)))
+           (id-bytes (make-byte-vector 8)))
       (serialize-uint64 id-bytes (transaction-id transaction) 0)
-      (%posix-pwrite-octets fd id-bytes +tx-header-id-offset+))
-    (%posix-rename (namestring tmp)
-                   (namestring (transaction-pathname transaction)))
-    (let ((tm (transaction-manager transaction)))
+      (%posix-pwrite-octets fd id-bytes +tx-header-id-offset+)
+      (when op
+        (%posix-pwrite-octets fd packet (length (bytes transaction)))
+        (record-peer-conflicts gr (tx-conflicts transaction)))
+      ;; Use POSIX rename(2) (atomic; replaces an existing target) rather
+      ;; than cl:rename-file: CCL's signals "File exists" on an existing
+      ;; target (intermittently crashed concurrent-stress), and ECL 26.5.5
+      ;; does too (GH #313 — an earlier version of this comment claimed
+      ;; ECL overwrites; it does not).
+      (%posix-rename (namestring tmp)
+                     (namestring (transaction-pathname transaction)))
       ;; peer-replication WP-2: generalized from MASTER-GRAPH-P so a
       ;; peer-graph also journals its own committed writes (a device's
       ;; push feed / a hub's pull feed).  The patched-in transaction-id
       ;; is the per-origin feed sequence (design §3 #3).
-      (when (journals-own-feed-p (graph tm))
+      (when (journals-own-feed-p gr)
         (serialize-uint64 (bytes transaction)
                           (transaction-id transaction)
                           +tx-header-id-offset+)
-        (let ((repl-stream (replication-log tm))
-              (lock (replication-log-lock tm))
-              (gr (graph tm)))
-          (with-recursive-lock-held (lock)
-            ;; peer-replication WP-0: a peer-graph prefixes the feed
-            ;; entry with a peer-meta packet (op identity + lamport),
-            ;; then records that it has applied its own authored op so
-            ;; a re-homed bounce-back is deduped (design §6).  A master
-            ;; journals plain tx bytes, unchanged.
-            (when (peer-graph-p gr)
-              (if *peer-rehome-op*
-                  ;; B2d-2: a hub re-home preserves the ORIGINAL op's
-                  ;; identity on the feed entry (design §5) so device E
-                  ;; pulls it as the author's op and the author dedups
-                  ;; its own bounce-back; the re-home caller applies
-                  ;; the merge's per-field stamps, so finalize does not
-                  ;; stamp here.
-                  (destructuring-bind (rop-id rorigin rlamport) *peer-rehome-op*
-                    (write-sequence
-                     (serialize-peer-meta
-                      rorigin rop-id rlamport +peer-op-authored+)
-                     repl-stream)
-                    (record-applied-op gr rop-id rlamport))
-                  (let ((op-id (gen-op-id))
-                        (lamport (peer-next-lamport gr))
-                        (origin (or (origin-id gr) +peer-null-origin+)))
-                    (write-sequence
-                     (serialize-peer-meta
-                      origin op-id lamport +peer-op-authored+)
-                     repl-stream)
-                    (record-applied-op gr op-id lamport)
-                    ;; B2b: stamp every field this locally-authored op
-                    ;; changed with (lamport . origin) -- the LWW basis
-                    ;; a later concurrent edit from another replica
-                    ;; compares against.
-                    (dolist (w (writes transaction))
-                      (let ((nid (id (node w))))
-                        (dolist (slot (authored-changed-slots w))
-                          (set-node-field-stamp
-                           gr nid slot lamport origin)))))))
-            (write-sequence (bytes transaction) repl-stream)
-            (finish-output repl-stream)))))))
+        (log-transaction transaction
+                         (if op
+                             (join-octets packet (bytes transaction))
+                             (bytes transaction)))
+        (when op
+          (record-committed-op transaction gr op))))))
 
 ;;; Locking for object sets
 
@@ -3184,8 +3285,16 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
    (replication-log
     :initarg :replication-log
     :accessor replication-log
-    :documentation "An open stream appending to the replication log
-    file."
+    :documentation "The descriptor of the open replication log, or NIL."
+    :initform nil)
+   (replication-log-size
+    :accessor replication-log-size
+    :documentation "Where the log's last whole transaction ends, and the
+    next one goes."
+    :initform 0)
+   (replication-log-torn-p
+    :accessor replication-log-torn-p
+    :documentation "True while part of a transaction may follow that."
     :initform nil)
    (replication-log-lock
     :initarg :replication-log-lock
@@ -3230,6 +3339,12 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
             (hash-table-count (transactions transaction-manager))
             (sequence-number transaction-manager))))
 
+(defun replication-log-pathname (graph start-id)
+  "GRAPH's replication log whose first transaction is START-ID or later."
+  (make-pathname :name (format nil "replication-~16,'0X" start-id)
+                 :type "log"
+                 :defaults (persistent-transaction-directory graph)))
+
 (defmethod initialize-instance :after ((instance transaction-manager)
                                        &key &allow-other-keys)
   (let* ((graph (graph instance))
@@ -3243,34 +3358,67 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
                                      0)))))
     (setf (tx-id-counter instance) tx-id-counter)
     (setf (replication-log-file instance)
-          (make-pathname :name (format nil "replication-~16,'0X"
-                                       tx-id-counter)
-                         :type "log"
-                         :defaults (persistent-transaction-directory graph)))))
+          (replication-log-pathname graph tx-id-counter))))
 
 (defmethod replication-log-file ((graph graph))
   (replication-log-file (transaction-manager graph)))
 
 (defgeneric init-replication-log (graph)
   (:method (graph)
-    (let* ((transaction-manager (transaction-manager graph))
-           (file (replication-log-file transaction-manager))
-           (stream (open file
-                         :direction :output
-                         :element-type '(unsigned-byte 8)
-                         :if-exists :append
-                         :if-does-not-exist :create
-                         #+ccl :sharing #+ccl :lock)))
-      (setf (replication-log (transaction-manager graph)) stream))))
+    (let* ((tm (transaction-manager graph))
+           (file (replication-log-file tm)))
+      (setf (replication-log tm)
+            (%posix-open file (logior +o-creat+ +o-wronly+)))
+      ;; An open finds a log of this name only when nothing was committed
+      ;; since one started it.  Part of a transaction in it was refused,
+      ;; and could not be removed then (GH #556).
+      (with-open-file (stream file :element-type '(unsigned-byte 8))
+        (let ((size (replication-log-end stream)))
+          (setf (replication-log-size tm) size)
+          (when (< size (file-length stream))
+            (mend-replication-log tm)))))))
+
+(defun mend-replication-log (tm)
+  "Cut the part of a transaction off the end of TM's replication log."
+  (%posix-ftruncate (replication-log tm) (replication-log-size tm))
+  (setf (replication-log-torn-p tm) nil))
+
+(defun log-transaction (transaction octets)
+  "Append OCTETS, the log entry of TRANSACTION, whose .txn file has its
+name, to the replication log.  When that fails, or is left, undo both:
+the log is cut back, then the file is removed.  The manager lock is held
+and nothing is applied, so TRANSACTION is not committed (GH #556).  A log
+that cannot be cut back takes no entry until it can."
+  (let ((tm (transaction-manager transaction)))
+    (with-recursive-lock-held ((replication-log-lock tm))
+      (let ((size (replication-log-size tm))
+            (logged-p nil))
+        (unwind-protect
+             (progn
+               (when (replication-log-torn-p tm)
+                 (mend-replication-log tm))
+               (setf (replication-log-torn-p tm) t)
+               (%posix-pwrite-octets (replication-log tm) octets size)
+               (setf (replication-log-size tm) (+ size (length octets))
+                     (replication-log-torn-p tm) nil
+                     logged-p t))
+          (unless logged-p
+            (setf (replication-log-size tm) size
+                  (replication-log-torn-p tm) t)
+            (handler-case (mend-replication-log tm)
+              (error (c)
+                (log:error "~A has part of a transaction at its end: ~A"
+                           (replication-log-file tm) c)))
+            (withdraw-transaction-file transaction)))))))
 
 (defgeneric close-replication-log (graph)
   (:method (graph)
-    (let* ((transaction-manager (transaction-manager graph))
-           (stream (replication-log transaction-manager)))
-      (when (and (streamp stream)
-                 (open-stream-p stream))
-        (close stream)
-        (setf (replication-log transaction-manager) nil)))))
+    (let ((tm (transaction-manager graph)))
+      (when (replication-log tm)
+        (when (replication-log-torn-p tm)
+          (ignore-errors (mend-replication-log tm)))
+        (%posix-close (replication-log tm))
+        (setf (replication-log tm) nil)))))
 
 (defgeneric call-with-transaction-manager-lock (fun transaction-manager)
   (:method (fun transaction-manager)
@@ -3282,11 +3430,12 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
                                        ,transaction-manager))
 
 (defmethod call-with-transaction (fun transaction-manager)
-  (let ((completed nil)
-        (committed-tx nil)
+  (let ((committed-tx nil)
         (attempt-count 0))
     (flet ((call-transaction-fun ()
-             (let ((*transaction* (create-transaction transaction-manager)))
+             (let ((*transaction* (create-transaction transaction-manager))
+                   ;; This attempt's: one before it may have ended (GH #563).
+                   (completed nil))
                (unwind-protect
                     (prog1
                         (funcall fun)
@@ -3316,8 +3465,10 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
         ;; *AFTER-COMMIT-HOOKS*: here, after the loop, so the
         ;; retry-exhausted path's manager lock is released too.
         (when committed-tx
-          (dolist (hook *after-commit-hooks*)
-            (funcall hook committed-tx)))))))
+          ;; A hook's commits are not the re-homed op (GH #562).
+          (let ((*peer-rehome-op* nil))
+            (dolist (hook *after-commit-hooks*)
+              (funcall hook committed-tx))))))))
 
 (defgeneric add-transaction (transaction transaction-manager)
   (:method (transaction transaction-manager)
@@ -3712,25 +3863,33 @@ a memory graph, the graphs WITH-AS-OF refuses for the same reason
 (defun validate-live-heads (tx graph)
   "Signal STALE-REVISION-ERROR when an update's or delete's OLD-NODE is not
 GRAPH's live head for that id, which the apply would archive over the real
-head (GH #355).  The safety net behind %TRANSACTION-PRE-IMAGE: runs after
-OCC validation under the manager lock, so a mismatch cannot be a
-concurrent commit, and no public path reaches it.  An id with no head yet
-\(a node created and deleted in this transaction) is left alone."
+head (GH #355), or when the id has no head, which a sync's purge leaves
+(GH #572).  The safety net behind %TRANSACTION-PRE-IMAGE: runs after OCC
+validation under the manager lock, before anything is journaled, so a
+mismatch cannot be a concurrent commit.  Only an id that TX itself creates
+may have no head yet."
   (dolist (write (writes tx))
     (when (typep write 'tx-update)
       (let* ((old (old-node write))
              (head (let ((*graph* graph))
                      (lookup-node (tx-write-table write graph)
                                   (id old) graph))))
-        (when (and (node-p head)
-                   (or (/= (revision head) (revision old))
-                       (/= (commit-epoch head) (commit-epoch old))))
-          (error 'stale-revision-error
-                 :instance (string-id old)
-                 :stale-revision (revision old)
-                 :stale-epoch (commit-epoch old)
-                 :current-revision (revision head)
-                 :current-epoch (commit-epoch head)))))))
+        (cond ((node-p head)
+               (when (or (/= (revision head) (revision old))
+                         (/= (commit-epoch head) (commit-epoch old)))
+                 (error 'stale-revision-error
+                        :instance (string-id old)
+                        :stale-revision (revision old)
+                        :stale-epoch (commit-epoch old)
+                        :current-revision (revision head)
+                        :current-epoch (commit-epoch head))))
+              ((not (nth-value 1 (gethash (id old)
+                                          (table (create-set tx)))))
+               (error 'stale-revision-error
+                      :instance (string-id old)
+                      :stale-revision (revision old)
+                      :stale-epoch (commit-epoch old)
+                      :current-revision nil)))))))
 
 (defmethod %commit ((tx tx))
   (when (eql (state tx) :active)
@@ -3867,7 +4026,14 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
     :accessor transaction-id)
    (writes
     :initarg :writes
-    :accessor writes)))
+    :accessor writes)
+   (op
+    :initarg :op
+    :initform nil
+    :reader tx-op)))
+
+(defun transaction-file-id (file)
+  (parse-integer (pathname-name file) :radix 16))
 
 (defun load-recovery-transaction (file)
   ;; The filename (~16,'0X hex, set by the rename in
@@ -3876,13 +4042,14 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
   ;; between the two (#422, the 2026-11-04 txn-header-id spec).
   (let* ((tx-header (load-tx-file file))
          (header-id (transaction-id tx-header))
-         (filename-id (parse-integer (pathname-name file) :radix 16)))
+         (filename-id (transaction-file-id file)))
     (unless (or (zerop header-id) (= header-id filename-id))
       (error 'transaction-file-id-mismatch
              :file file :header-id header-id :filename-id filename-id))
     (make-instance 'recovery-transaction
                    :transaction-id filename-id
-                   :writes (writes tx-header))))
+                   :writes (writes tx-header)
+                   :op (tx-op tx-header))))
 
 (defmethod call-with-transaction-lock ((transaction recovery-transaction) fun)
   ;; No locking during recovery
@@ -3906,6 +4073,9 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
   "Replay one logged transaction of GRAPH and consume its file.  Only
 the newest file's count work can be in doubt (GH #521, design C3)."
   (let* ((transaction (load-recovery-transaction transaction-file))
+         (op (tx-op transaction))
+         ;; A node it creates is its author's (GH #555).
+         (*peer-rehome-op* op)
          (*add-to-indexes-unless-present-p* t)
          ;; Nothing else writes during a replay, so a half-spliced
          ;; skip-list node is a killed writer's (GH #527).
@@ -3914,6 +4084,9 @@ the newest file's count work can be in doubt (GH #521, design C3)."
            (count-replay-mode graph (transaction-id transaction)
                               newest-p)))
     (apply-transaction transaction graph)
+    (when (and op (peer-graph-p graph)
+               (not (op-applied-p graph (first op))))
+      (record-applied-op graph (first op) (third op)))
     ;; A memory-graph keeps its journal until a clean-close checkpoint
     ;; clears it, so replay must not consume the tail (a crash between
     ;; open and the next checkpoint would otherwise lose it).
@@ -3924,6 +4097,8 @@ the newest file's count work can be in doubt (GH #521, design C3)."
   (:method (graph)
     (let* ((files (recovery-transaction-files graph))
            (newest (car (last files))))
+      (when (and files (journals-own-feed-p graph))
+        (log-recovered-transactions graph files))
       (dolist (transaction-file files)
         (%recover-transaction-file graph transaction-file
                                    (eq transaction-file newest))))))

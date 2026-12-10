@@ -9,6 +9,525 @@ format bumps), MINOR for backward-compatible features, PATCH for backward-compat
 fixes. The `## [Unreleased]` section accumulates changes on the `experiment` branch
 between releases; cutting a release renames it to the new version and dates it.
 
+## [5.3.0] - 2026-12-10
+
+### Added
+
+- **The GUI's open node shows its edges by kind, and walks** (#582,
+  the explorer's rework, #553). Under its slots a node has one group
+  for each edge type in each direction, with the count; a group lists
+  20 neighbours a request, each by name, and a click on one walks to
+  it: on the canvas with the edge between, selected and opened. A
+  group's "Add to canvas" puts that kind on the canvas by itself, 100
+  edges at the most. Two arrows at the panel's head walk back and
+  forward through what was opened. The id has "Copy id" and "Copy
+  address". An edge's ends are shown by name, each a way to its node.
+  A node the canvas does not have offers "Show on canvas".
+
+- **The GUI's Find searches the graph** (#581, the explorer's rework,
+  #553). Find's panel has a form in place of a list of fifty nodes: a
+  vertex type with its stored count, a slot (marked where an index
+  serves it), "starts with", "contains" or "is", and a value or a
+  node's id. A line says what the search will do before it is run: a
+  list as stored, an id looked up directly, an index, or a read of the
+  type a step at a time. The foot says how far the search got and
+  offers More, Read on, and "Add these N to canvas". A row is the
+  node's name with two more slots, or with the slot that matched. A
+  second list, "On the canvas", is every node drawn, by name,
+  filtered as it is typed in.
+- **"Named by" in the GUI** (#581): a person chooses, for a type, the
+  slots its nodes are named by. The choice is kept in the browser for
+  the graph, sent with every request that returns nodes, and renames
+  Find's list, the canvas's nodes and the open node at once.
+- **`allSlots` in the GUI's stats** (#581): each vertex type's entry
+  lists the type's slots with its ancestors'. `slots` stays the
+  type's own.
+- **`compact-device graph`** (#570) rewrites a peer device's store to
+  hold its live nodes and nothing else, and closes it. A purge took a node
+  out of every lookup and left its id and values in the device's files:
+  the freed blocks and old versions of the heap, unlinked index nodes,
+  the snapshot backups, the log of the device's own ops, and in memory
+  the image and journal. On disk it replays the live nodes into a fresh
+  store with `migrate-graph` and puts it in the old one's place; in memory
+  it writes the checkpoint and removes the logs of pushed ops. It refuses,
+  with `device-not-compactable`, while the device has an op to push. A
+  crash part way is finished or undone by the next `open-graph` or
+  `make-graph` of the location, from a marker in each directory the
+  replacement uses; a directory under those names without one is never
+  deleted, and the open signals `store-replacement-cut-short` rather
+  than finish over something put at the location meanwhile; what it
+  cannot remove it logs, and the open goes on. Through a link, the
+  directory it names is replaced; links inside are removed, never
+  followed. The application's `rejections.dat` is kept. The file system's
+  and the disk's own copies are outside the engine: encrypt the disk
+  where that matters.
+- **Replication and view-walk benchmarks** (#574):
+  `tests/perf/replication-bench.lisp`. A master streaming to a slave,
+  catching up and live; a device's syncs with its hub over a socket, from
+  the first to pushes that merge; and view walks, rebuilds, and commits
+  while another thread walks. The second end of a replication bench runs
+  in a child image. `run-replication-bench`, or `tests/perf/run-bench.sh`
+  with a bench's name.
+- **The GUI explorer's read routes** (#553). Every node a route
+  returns has a `name` made of its own values: the slots a request's
+  `names` gives, else `:names` on `start-gui` or `make-gui-app`, else
+  the first of `name`, `title`, `label`, else the first slot holding
+  text. `nodes` pages through a type with a `next` to go on from,
+  finds a node by its id, and searches a slot or every slot: through
+  an ordered index or a unique constraint where one serves, otherwise
+  by reading the type a bounded step at a time, saying how many ids it
+  has looked up. `node` counts a vertex's edges
+  by type and direction, `neighbors` pages one such kind, `briefs`
+  names a batch of ids, and `neighborhood` says its true `total`. The
+  stats report each vertex type's stored count with its subtypes in
+  `stored`, its index-served slots in `served` and its default naming
+  slots in `namedBy`; capabilities report the
+  read's step as `readStep`. The page is unchanged and uses none of
+  it yet.
+- **`regenerate-vector-segments graph`** (#567) builds every vector
+  segment again from the nodes.
+- **`enable-forward-rules graph :on-step fn`** (#561): an application
+  hears each forward step's reports as it happens. `fn`, a function of
+  the graph and the run's `rule-report`s -- one per rule that ran,
+  derived and refused alike -- is called after each queued delta's
+  rules, outside the step's transactions, on the thread that ran the
+  step, and once for the opt-in's own `run-rules`. A signal from it is
+  logged and the step goes on, so the commit is unaffected; enabling
+  again replaces it, and NIL removes it.
+
+### Changed
+
+- **A node on the GUI's canvas is labelled with its name** (#582); it
+  was its type's name, which is now the colour alone, named in the
+  status bar. A cut expansion says the true total ("Central: 100 of
+  33,814 edges shown"), the view draws back when an expansion's
+  neighbours are not all in view, and what the last action added has
+  a dashed ring. The layout makes room for the labels.
+- **The GUI's open node shows a value as what it is** (#582): a list
+  as its elements, a keyword in the code face, an object as JSON,
+  nothing as "none". It showed a list as JSON and nothing as "null".
+  `inspector.js` is gone; `node-panel.js` takes its place.
+
+- **A row of the GUI's Find opens its node** (#581). It puts the node
+  on the canvas, selects it and opens it to be read, and Find stays
+  open where there is room; the old list's row seeded the canvas and
+  closed the list. A vertex type's row in the stats sets Find's type.
+  The workbench's "Send N nodes to canvas" asks one `briefs` request
+  in place of a `node` request for each id. Clear leaves Find's
+  search as it is.
+
+- **The GUI's page has a new frame** (#580, the explorer's rework,
+  #553). A bar holds a button with the picked graph's name and the
+  two tabs; the roster and stats are behind that button, folded once
+  an open graph is picked. The list of a type's nodes and the open
+  node are panels over the canvas that fold to tabs, so the canvas
+  keeps the whole main region; a click on the canvas now leaves a
+  folded node panel folded. The status line is under the canvas and
+  gains a dot and name for each type drawn, and Fit. The page works
+  at 900 by 520 px and at 400 px wide: under 1,000 px one panel shows
+  at a time and the sidebar is a drawer, under 620 px Find, the
+  canvas and the node take turns. Sizes are measured on the page's
+  own box, so a frame behaves as its size says. The page has an
+  address, `#graph=NAME&node=ID`, read on load and when it changes
+  and kept current without adding to the browser's history. The
+  browser keeps what was folded and the node panel's width.
+  `tests/gui/run-page-drive.sh` drives the page in a headless
+  browser, with a check for every function of
+  `docs/gui-explorer-functions.md`.
+
+- **Symbol values in the GUI's node route** (#553) use their stored
+  spelling. A keyword previously returned in camel case as `"netHost"`
+  now reads `":net-host"`.
+
+- **The GUI in another page's frame** (#554). The second tab reads
+  "Workbench", where it read "Query": a page that embeds the GUI may
+  have a query page of its own. The page is light where the system's
+  setting is light, the canvas included; it was always dark. A roster
+  of one open graph opens on it, with no pick.
+
+- **A walk of a view reads its entries before it calls the function**
+  (#568), for `map-view` and `map-reduced-view`. The function runs with
+  no lock held, so what it does no longer keeps commits waiting. A walk
+  that is left early, by a `return-from` for example, has read the whole
+  range by then: give `:count` to stop early. `:write-p` is accepted and
+  ignored.
+- **`regenerate-view` and a `def-view` that builds its index wait for a
+  commit that is under way,** and commits and new snapshots wait for
+  them (#568). Before, only commits of the view's type did, and then
+  everything behind them.
+- **Peers merge field by field without a merge policy** (#566). A hub or
+  a device opened without `:merge-policy` took an incoming edit as the
+  whole node. When a hub and a device had edited different fields of a
+  node, each ended with the other's edit and without its own, and
+  nothing was recorded. Now only the fields the author changed are taken
+  over, and for a field that both changed the later edit wins on both
+  sides. There is no setting for the old way. `make-merge-policy` is
+  exported, and the manual says what a policy is for (Chapter 16,
+  "Conflict resolution"). **Edits already lost do not come back.** **A
+  device in another language has to merge in the same way.**
+
+### Fixed
+
+- **A slave waited for good on a master that vanished** (#552). A
+  slave only reads from its connection, so a master whose host lost
+  power, or a firewall that dropped the connection's state, left it
+  waiting on a connection nothing would ever arrive on or close, and it
+  never fell into its reconnection (#549); a device's sync with such a
+  hub hung the same way. Both connections now have TCP keep-alive, by
+  default noticing a silent far end in about two minutes, and
+  `*replication-keepalive*` sets the times on Linux and macOS.
+  `tests/slave-keepalive.sh` drops every packet between a slave and
+  its master in a network namespace and checks the slave connects
+  again.
+- **`(= ?x ?x)` compiled to a failure** (#482). On a variable the
+  compiler already held, the occurs check found `?x` inside `?x`, and
+  the goal and every goal after it compiled to a constant failure, so
+  a query returned nothing. It now succeeds and binds nothing.
+- **A hub's refusal told a device about nodes it may not see** (#584).
+  The rejection a device keeps carried the refusing condition's whole
+  report: for a unique value, the id of the hub's node holding it; for
+  an overlapping temporal claim or a membership, the hub's claims; for a
+  cardinality or domain/range rule, the hub's count of edges or the
+  endpoint's class. The message is now `peer-refusal-text`, which says
+  the rule and what the op itself carried. A refusal it does not know
+  reads as its type alone; an application specializes it for its own.
+  The hub's log keeps the full report.
+- **A migrated device's values unique by origin stopped colliding**
+  (#583). `migrate-graph` replays into a plain graph, which keyed every
+  such value under one origin of its own and saved that index; the
+  first open as the device restored it and keyed new values by their
+  real origin, so the two never met and a duplicate committed. A plain
+  graph in a store with `node-origins.dat` now removes that sidecar
+  instead of saving it, and the next peer open rebuilds the index. A
+  store migrated before wants one `regenerate-unique-indexes` after
+  its first open as a peer.
+- **`make-graph` over a cleanly closed store corrupted it** (#587). With
+  no `.dirty` there, #246's refusal never fired: the make reset the
+  heap's allocation pointer and then failed, and the next open of the
+  store wrote new nodes over old ones. `make-graph` and
+  `make-memory-graph` now refuse a location holding `heap.dat`,
+  `schema.dat` or `graph.img` with `store-already-exists-error`, before
+  writing anything; `make-memory-graph` used to start a fresh store
+  there and orphan the old one's image and journal. A make that fails
+  before it has built a store removes those files, so a retry runs.
+- **An index read through a subclass returned its siblings' nodes**
+  (#585). An index declared on a parent type holds every subclass's
+  nodes, and `index-lookup`, `index-range`, `map-index`,
+  `find-by-slot` and `find-slot-range` named with one subclass returned
+  the others' too. They now keep the class asked for and its own
+  subclasses; the walk still reads every match of the parent's index.
+  `index-count`, `map-index-prefixes`, `count-index-lookup` and
+  `map-count-index` read entries or counts, which carry no type, so a
+  subclass of the index's owner now signals `query-precondition-error`
+  there instead of answering for the whole parent. Read those through
+  the owner, or declare an index on the subclass.
+- **GUI: an expanded node no longer jumps** (#582). The layout packs
+  the picture from the origin of its own space after every pass,
+  wherever the view is, so a node expanded near the canvas's middle
+  could land off its edge. The picture is moved back after the pass.
+- **GUI: a slot's name is not broken inside a word** (#582). Beside a
+  long value in a narrow panel a name was broken a few letters a
+  line.
+- **GUI: the open node's panel closes only when what it is on is
+  removed** (#582). Removing anything from the canvas closed it.
+- **GUI: two quick clicks on two things no longer expand the second**
+  (#582). The canvas's library calls any two clicks within a quarter
+  of a second a double click.
+
+- **A device killed during or just after a sync** (#573) puts itself
+  right at its next open. It writes `pull-pending.dat` before it applies
+  what it pulls, and removes it once that is safe: on disk at a clean
+  close, which also writes the sidecars, in memory with the next
+  checkpoint; a pulled write that failed part way leaves it in place. An
+  open that finds the file builds the views and indexes again from the
+  nodes, where they could keep entries of a replaced version. In memory,
+  what was pulled since the last checkpoint was lost for good, the cursor
+  being past it; now the next `peer-sync` is a full resync that purges
+  what the hub does not ship, until one ends with no node deferred. A
+  purge stopped part way is finished. **A disk device killed after a sync
+  and before a clean close rebuilds its views and indexes at the next
+  open.** A device left so by an earlier release needs a full resync,
+  and on disk the `regenerate-` functions of the manual's Chapter 16.
+- **A device's commit of a node a sync purged meanwhile** (#572) is
+  refused with `stale-revision-error`, and nothing is journaled. It
+  failed after it was journaled, and each open then replayed it and
+  failed the same way, so the store could not be opened. A store left
+  so is opened again by moving that commit's `.txn` file out of `tx/`
+  and opening with `:if-not-closed :recover` (manual, Chapter 16).
+- **Views and indexes with keys of mixed types** (#571). `less-than`
+  put NIL and T both before and after other symbols, timestamps and
+  UUIDs, and a number and a list each before the other; `greater-than`
+  agreed with neither. A view or index with such keys was in no order:
+  a lookup by key missed nodes, a map-reduce view with a NIL or T key
+  could count wrong, and a commit to one could hang for good. Keys now
+  have one order: NIL, then T, numbers, lists, timestamps, UUIDs, other
+  symbols and strings. Pairs that had an order keep it. **Once after
+  upgrading**, a store whose views or indexes may hold such keys, any
+  map-reduce view with a NIL or T key among them, rebuilds them:
+  `regenerate-all-views`, `regenerate-secondary-indexes`,
+  `regenerate-unique-indexes` and `rebuild-count-indexes`, each with
+  the graph.
+- **Keys equal in value** (#576). Two timestamps of one moment, two
+  UUID objects of one value, and `1` and `1.0` are now one key, where
+  they were neither equal nor before each other: a key read back from an
+  index is a new object, and `equal` compared these by identity. A view
+  keyed by such keys missed its nodes by key and counted each node as a
+  group of its own, and on the B+ tree a walk over them never ended,
+  until the heap ran out. Symbols of one name in two packages are
+  ordered by package, and characters, which signalled, sort after the
+  other symbols and before strings. Count indexes compare them so too.
+  The same one-time rebuild as for #571 puts a store right.
+- **Counts and unique values equal in value** (#577). Where they tallied
+  keys in hash tables, which compare a timestamp or a UUID object by
+  identity and `1` apart from `1.0`, they kept such keys apart: the
+  count index inside a transaction and in its rebuild, the check of a
+  transaction's own writes against each other for a unique value, and a
+  memory graph's unique indexes. Two nodes of one unique moment could both
+  commit. They now key by a form of the key in which keys equal in value
+  are equal, and a memory graph's image written before is read so.
+- **A commit gets past threads that read its type's views** (#575). A
+  commit's view update tried each view's lock without waiting, and slept
+  a millisecond longer after each miss, while it held the transaction
+  manager's lock, so every other commit waited too. Threads reading a
+  view in a loop could keep it out for minutes: two paging with
+  `map-view :count`, or before #568 one walking the whole view. It now
+  waits in the lock's queue, as it always did on CCL, and holds off new
+  readers while it waits. A writer of the read-write lock that was
+  interrupted while readers drained stayed its writer, so every later
+  reader waited for good; it now gives the lock back.
+- **Vector search on a device finds what the device holds** (#567).
+  Nodes that a hub sent were not in the device's vector segments, and
+  nodes that it purged stayed in them, with their vectors, also after a
+  reopen. A device now also follows a hub that changes the width of its
+  vectors. **Run `(regenerate-vector-segments graph)` once on each
+  device** that has synced and has a `:vector-index` slot.
+- **A vector that is removed is overwritten in the segment's file**
+  (#567). It stayed there until another took its place.
+- **A store whose vectors have several widths opens after a kill**
+  (#567), or without its segment file. The segment is built again at the
+  width it had, or at one that a node has, and the others are left out
+  with a warning in the log. One such vector ended the open with an
+  error.
+- **A purge on a device waits for a commit that is under way** (#567).
+  It could take a node between the commit's write of it and its entries
+  in the views and indexes, which then stayed.
+- **A field that is cleared on one peer is cleared on the others**
+  (#566). With a merge policy set, `slot-makunbound` on a hub or a
+  device did not reach the other side.
+- **A change of case reaches the other peers** (#566). With a merge
+  policy set, an edit from "bob" to "Bob" counted as none.
+- **A merge leaves the timestamps that an edit did not touch** (#566).
+  With a merge policy set, an edit of any field brought the author's
+  value of every timestamp in the node with it, over a later edit here.
+- **A device whose edit lost gets the value that won** (#566). It could
+  keep its own for good, when the winning edit had set the field to the
+  value that the hub had already. The hub now ships it the node at its
+  next sync.
+- **Edits of different fields of an edge both stay** (#566), and a hub
+  takes an edge's weight from a device. The edge was overwritten as a
+  whole, with a merge policy or without, except for the weight, which
+  the hub left as it was or at 1.0.
+- **A device with a merge policy no longer prints a warning for each
+  edit it pulls** (#566), that no transaction is in progress.
+- **A view walk whose function opens a snapshot or a transaction no
+  longer hangs** (#568). `map-view` and `map-reduced-view` called it
+  with the view locked. When another thread committed a node of that
+  type at the same time, each waited for the other, and from then on no
+  commit to the graph got through. A snapshot is opened by
+  `with-read-snapshot` and by a `select` with `:snapshot t` or `:as-of`.
+  The function can now also save the nodes it is called with, which hung
+  the thread unless `:write-p` was given (#12). `def-view` on an open
+  graph, with a `:map` function that opens a snapshot, hung in the same
+  way.
+- **A view that is rebuilt while a commit is under way counts its nodes
+  once** (#568). The rebuild could count a node that the commit then
+  counted again, and the total of a map-reduce view stayed wrong.
+  **Regenerate a map-reduce view that was defined or regenerated while
+  other threads were committing.**
+- **A rebuild inside a snapshot or a transaction is of what is committed
+  now** (#568). It read the nodes as they were when that began, and put
+  values back into the view that a commit had replaced since.
+- **`invoke-graph-view` does not hang with a rebuild of the same view**
+  (#568) that starts at the same time.
+- **`map-view` with `:include-deleted-p t` returns the entries** (#568).
+  It returned none at all, since the first version.
+- **An edit on a device while a pull writes the same node leaves no old
+  entry** (#568) in the device's views and indexes, and is stamped past
+  the value it replaces.
+- **A retried transaction whose body fails commits nothing** (#563). A
+  transaction that loses a conflict with another thread's commit is run
+  again. When its body then left early, by an error, a `return-from` or
+  a `throw`, what it had written up to there was committed, though the
+  caller got the error. A body that checks something another thread
+  changes, and signals when it does not hold, is the likely case. The
+  fault is as old as transactions here (2014), and is in 4.0.0 and
+  5.2.1.
+- **A peer's merge keeps the fields of a node it has not read** (#560).
+  A hub or a device opened with a `:merge-policy` erased every field
+  that an edit from another peer did not change, unless the node had
+  been read since it was last loaded: after a restart, or once a garbage
+  collection had taken it out of the cache. A safety field was erased
+  too, and an edit to one was compared with nothing instead of with its
+  value. The code is as old as merge policies; 4.0.0 and 5.2.1 were
+  tried and have this. **Check a store that has run such a peer for
+  nodes with missing fields.** The values are in a snapshot or a backup
+  from before the edit.
+- **A node that leaves a device's scope goes from the device, also after
+  a hub restart** (#569). A hub purged what it knew the device to hold,
+  from a list that was in memory and started empty each time the device
+  was registered. A node that left the scope before a restart and the
+  next sync stayed on the device for good. So did what a narrower scope
+  left out, when the device was registered again to set it, and a node
+  whose acknowledgement was lost. The hub now keeps what it has sent to
+  each device on disk, in `disclosed/`, and purges by that. **Upgrade a
+  hub before its devices:** with #564's fix a device leaves some nodes
+  unacknowledged, and an older hub does not purge those. **A device can
+  still have such nodes from before:** run
+  `(peer-sync graph :purge-unshipped t)` once on each (the manual, "What
+  a hub takes back"). A purge also takes the node's stamps and its
+  conflict records.
+- **A device's edit of a node it was shipped wins over the hub's older
+  value** (#565). Last-writer-wins compares Lamport stamps, and a device
+  did not move its clock when it was shipped a node. Its edit could then
+  be stamped below the value it replaced: the hub kept its own, and
+  recorded neither a conflict nor a rejection, while the device showed
+  the edit. A new device was open to this until it had pulled enough
+  edits, and any device for a node that had just entered its scope. The
+  hub now sends its clock with each node, in the packet's Lamport field,
+  which had the node's epoch and which no device read. **An edit already
+  lost is only on the device that made it,** and only until the hub next
+  ships the node, which it does after a restart. **A device in another
+  language has to take up that field.**
+- **A device takes the hub's edit of a field it had a refused edit of**
+  (#565). When a hub rejected a device's op, its clock did not pass the
+  op's stamp, and the device could refuse the hub's next edits of the
+  field as older than its own.
+- **A sync does not hide a device's unpushed edits** (#564). A sync
+  pulls before it pushes, and a node the hub shipped whole was written
+  over the device's copy with the edits in it. The hub then got the
+  edits, but the device went on showing the older values. It took no
+  more than to make a node on a device, sync, edit it and sync; the
+  first sync after a hub restart and a full resync did it too. Without
+  a merge policy the device's next edit of the node carried the older
+  values back, and the hub lost the edit as well. The device now keeps
+  its copy, pushes, and pulls once more in the same `peer-sync`, which
+  ends with what the hub made of the two. **Changed with it:** such a
+  sync makes two connections, and five at most; the result has a third
+  list, `:deferred`, of nodes edited during each of them. The wire is
+  unchanged, and **a device in another language has to do the same**
+  (the manual, "A node shipped over the device's own edits").
+- **A node shipped again replaces the device's copy in its views and
+  indexes** (#564). It was added beside the entries of the copy: a view
+  could list it under an old key, a map-reduce view counted it twice
+  even when nothing had changed, and its old unique value stayed taken.
+  Every node is shipped again after a hub restart. **Regenerate the
+  views and indexes of each device once** (the same section).
+- **A commit on a device while a sync runs is not lost** (#564), when it
+  is made on another thread just as the pull writes the same node.
+- **The nodes of a pull that was cut can be edited after a restart**
+  (#564). A transaction on the device did not see them until the next
+  sync.
+- **What a hook or a forward rule edits on a hub reaches the devices**
+  (#562). An after-commit hook that ran after a device's op committed
+  under that op's id. A device that had applied the op, its author
+  included, took the hook's transaction for the same op and dropped it:
+  it got the nodes the hook created or deleted, and not its edits of
+  nodes the device held. A forward rule with `:drain :commit` runs in
+  such a hook. The fields such an edit changed had the device's stamp
+  or an older one, and a node the hook created counted as the device's
+  under a unique constraint with `:scope :origin`. All three are now
+  the hub's own. **Edits already missed are not sent again:** on each
+  device run `(peer-sync graph :full-resync t)` (the manual, "Hooks and
+  forward rules on a hub").
+- **A delete that a hub refuses leaves the node's stamps** (#562). The
+  hub dropped them while it tried the op. The node stayed without them,
+  and its fields lost to the next edit from a device, however old.
+- **A killed hub keeps the conflicts of the op it was applying** (#558).
+  A hub committed a device's op first and recorded the conflicts of its
+  merge afterwards. Killed in between, it never recorded them: the
+  device pushed the op again and the hub dropped it as applied, so the
+  change the merge had set aside was neither applied nor shown to
+  anyone. The conflicts are now on disk before the op is committed, and
+  an op whose conflicts cannot be written is not committed. A device
+  lost them too, when its policy took the incoming value and surfaced
+  the one it replaced; it now records them before it applies the op.
+  **Changed with it:** the hub's other commits wait while the conflicts
+  are written, about 10 ms with 1,000 of them held, so clear the
+  resolved ones (`graph-db::clear-resolved-peer-conflicts`).
+- **A peer killed while it writes its conflicts, rejections, stamps or
+  node origins** keeps the file it had (#558). Each was written in
+  place, and a kill left a part of it, which the next open could not
+  read. A conflict or a rejection whose write failed was also held in
+  memory only, and so was never written by a later attempt.
+- **The GUI's stats answer on a large store** (#546). The per-type
+  counts read every node of the graph to learn its class: on a store
+  of about a million vertices the stats pane got no answer in 100
+  seconds, the builder had no schema, and the page asked twice at
+  each pick, so a few picks used up the browser's six connections.
+  The counts now come from the type index, with no node read, and
+  the page asks once a pick. **Changed with it:** a per-type count is
+  of stored nodes, so a deleted node is counted until the store is
+  compacted, as the totals beside it always were; the pane says so
+  under "Counts by type".
+- **A slave reconnects to its master** (#549). When the connection
+  ended, between two transactions or inside one, the slave's receiving
+  thread died and replication stopped until the slave was restarted;
+  a Lisp run with its debugger disabled exited. The manual promised
+  otherwise. It now connects again and resumes from the last
+  transaction it applied, after a wait of a second that doubles up to
+  a minute while nothing arrives. **Changed with it:** a slave whose
+  master is down no longer gives up after about eight and a half
+  minutes, and closing one no longer waits for that. A handshake that
+  does not match and a transaction that cannot be applied still end
+  the thread with an error.
+- **A slave killed while it received a transaction** can receive it
+  again (#549). The file it left made every later attempt fail.
+- **A master survives a failed handshake** (#549). A connection to its
+  replication port that closed early, or had the wrong key, was an
+  unhandled error, which ended a master run with its debugger disabled.
+- **A slave that connects during a commit is sent whole transactions**
+  (#547). It could be sent the part of one that the master had appended
+  to its log so far, and then all of it again.
+- **A new slave counts each transaction once** (#550). `make-graph`
+  started to receive before it built the count indexes, so what arrived
+  in between could be counted twice.
+- **A transaction a killed master recovers reaches its slaves** (#551).
+  A master killed between making a commit durable and logging it for
+  its slaves recovered the commit when it was next opened, and never
+  sent it. The open now writes it to the log first. One that such a
+  master recovered before this release is still missing from its
+  slaves, and nothing in the log shows it: to be sure of a slave, make
+  it again.
+- **An op a killed peer recovers is in its feed** (#555). A device or a
+  hub killed between making a commit durable and putting it in its feed
+  recovered the commit when it was next opened and never offered it: a
+  device's edit stayed on that device. The op's identity is now in its
+  `.txn` file before the commit, and the next open puts the op in the
+  feed under it, once. An op lost this way before this release stays
+  lost. With it: a hub killed while it took in a device's op no longer
+  takes it in again under a second sequence number, and a node such an
+  op created is still its author's to a `:scope :origin` constraint.
+- **An in-memory peer keeps its refused pushes** (#555). Its open did
+  not load them, and its next close wrote an empty list over them.
+- **A commit that cannot be logged is refused** (#556). When a master
+  or a peer could not append a commit to its replication log, because
+  the disk filled up for instance, the caller got the error, but the
+  transaction was already durable: the next open applied it, after
+  newer ones, and the log could not be read past the part that was
+  written. Such a commit now leaves nothing behind, in the store or in
+  the log, and can be tried again. A log that an older release left in
+  that state no longer makes a master allocate what a damaged size asks
+  for: it says that the log ends part way through a transaction.
+- **CCL: a commit no longer waits for a connected slave** (#557). On
+  CCL the thread that served a slave held a lock while it waited, and
+  the master needed that lock to hand it a commit: with one idle slave
+  connected, a commit took from a second to a minute. Closing a peer
+  device could take minutes, and each such thread used a whole core.
+  graph-db no longer depends on trivial-timeout.
+- **A slave connects faster to a master with a long log** (#549). The
+  master seeked past each transaction the slave already had, 32
+  seconds for a million of them. It now reads past them, in about one.
+
 ## [5.2.1] - 2026-12-06
 
 ### Fixed

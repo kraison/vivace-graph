@@ -364,6 +364,14 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                     :documentation "Hub role: app-owned registry keyed by device
                     ORIGIN-ID, holding clearance scope + per-device cursors/manifest.
                     The engine only reads it.")
+   (disclosures :accessor disclosures
+                :initform (make-hash-table :test 'equalp)
+                :documentation "Hub role: device ORIGIN-ID -> DISCLOSURE, the
+                nodes the device was sent and has not said it purged.  On disk,
+                unlike the manifest, and not tied to a registration
+                (peer-disclosure.lisp, GH #569).")
+   (disclosures-lock :accessor disclosures-lock
+                     :initform (make-recursive-lock "disclosures"))
    (lamport-counter :accessor lamport-counter :initarg :lamport-counter :initform 0
                     :documentation "Durable, monotonic logical clock for conflict
                     ordering (Branch B).  Advanced on every authored op and to
@@ -374,6 +382,14 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                  :documentation "Serializes LAMPORT-COUNTER read-modify-write across
                  the minter (local authoring) and the observer (received ops), which
                  on a hub run on different threads.  Always innermost.")
+   (pull-pending-p :accessor pull-pending-p :initform nil
+                   :documentation "Device role: whether this image has put
+                   down the pull-pending marker since it was last cleared
+                   (GH #573).")
+   (pull-damaged-p :accessor pull-damaged-p :initform nil
+                   :documentation "Device role: a pulled write failed part
+                   way, so the marker stays down until an open repairs the
+                   device (GH #573).")
    (field-stamps :accessor field-stamps :initarg :field-stamps :initform nil
                  :documentation "Branch B per-field Lamport stamps (B2b): node-id ->
                  alist (slot . (lamport . origin)), the (lamport,origin) of the op
@@ -389,8 +405,8 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                  :documentation "Branch B: the app-supplied MERGE-POLICY (field-bucket
                  + safety-merge), consulted when an applied authored op diverges from
                  a locally-held node.  Mirrors EXPORT-PREDICATE -- domain (bucketing +
-                 safety semantics) in the app, mechanism in the engine.  NIL = no
-                 merge (an incoming edit just overwrites, i.e. Branch A behaviour).")
+                 safety semantics) in the app, mechanism in the engine.
+                 NIL = each field goes by its later edit (GH #566).")
    (reference-classes :accessor reference-classes :initarg :reference-classes :initform nil
                       :documentation "Hub role: a list of vertex-type names shipped to EVERY
                       device by CLASS -- global reference data (a shared parts
@@ -468,6 +484,8 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
 ;; The fallback lives here, in core, not with the rest of the peer code: it is in
 ;; GRAPH-DB/REPLICATION, which a core-only consumer (GRAPH-DB/ALGORITHMS) never loads.
 (defmethod node-origins ((graph graph)) nil)
+;; PEER-PURGE-NODE takes any graph, and drops the node's stamps (GH #569).
+(defmethod field-stamps ((graph graph)) nil)
 
 (defgeneric graph-p (thing)
   (:method ((graph graph)) graph)

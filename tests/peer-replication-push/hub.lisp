@@ -11,6 +11,12 @@
 ;;;; The hub then verifies its own merged state (it is the process that re-homes; the
 ;;;; device can't read the hub graph, and the loser's own copy stays SAFE until B3).
 ;;;;
+;;;; Later the device makes a record of its own and edits it before three
+;;;; syncs that ship it (GH #564).  Before one of them the hub registers the
+;;;; device again, as it does when it is restarted: it then knows of nothing
+;;;; that the device holds.  A record it has just withdrawn must go all the
+;;;; same (GH #569).
+;;;;
 ;;;; Two OS processes over a loopback socket (peer replication can't share one image).
 
 (require :asdf)
@@ -93,12 +99,20 @@
                           :replication-port port
                           :replication-key "peer-secret"
                           :export-predicate #'push-disclosable
+                          :reference-classes '(pf-record)
                           :merge-policy (push-merge-policy)
                           :buffer-pool-size 1000)))
       (let ((*graph* g) rec)
         (with-transaction ()
-          (setq rec (make-pf-record :name "Rec-1" :note "hub-note"
+          (setq rec (make-pf-record :name "Rec-1" :note "draft"
                                    :alert "DANGER" :disclosable 1)))
+        ;; The note's stamp is then far past a new device's clock, which has
+        ;; to take it up with the node: its edit comes after these (GH #565).
+        (dolist (note '("1" "2" "3" "4" "5" "6" "7" "8" "9" "hub-note"))
+          (with-transaction ()
+            (let ((v (copy (lookup-vertex (id rec)))))
+              (setf (slot-value v 'note) note)
+              (save v))))
         (format t "~&HUB: committed Rec-1 (alert DANGER, note hub-note)~%")
         (finish-output)
         (register-peer-device g :origin-id *device-origin*
@@ -127,12 +141,50 @@
               (check (equal "SAFE" (peer-conflict-loser-value c))
                      "conflict loser-value is the SAFE release (got ~S)"
                      (peer-conflict-loser-value c)))))
-        (if (zerop *fails*)
-            (progn (write-flag "hub-verified") (format t "~&HUB: PASS~%"))
-            (progn (write-flag "hub-verified") (format t "~&HUB: FAIL (~D)~%" *fails*)))
-        (finish-output)
+        ;; A hook that edits what the device renames: the device must get
+        ;; the edit, though it authored the op the hook ran after (GH #562).
+        (push (lambda (tx)
+                (declare (ignore tx))
+                (let ((f (lookup-vertex (id rec) :graph g)))
+                  (when (equal "by-device" (slot-value f 'name))
+                    (with-transaction (:graph g)
+                      (let ((v (copy f)))
+                        (setf (slot-value v 'name) "by-hook")
+                        (save v))))))
+              *after-commit-hooks*)
+        (with-transaction ()
+          (make-pf-record :name "withdrawn" :note "n" :alert "SAFE"
+                          :disclosable 1))
+        (write-flag "hub-verified")
+
+        (unless (wait-flag "forget-device")
+          (check nil "the device never came to its third edit"))
+        (with-transaction ()
+          (let ((v (copy (find "withdrawn"
+                               (map-vertices #'identity g :collect-p t
+                                             :vertex-type 'pf-record)
+                               :key (lambda (v) (slot-value v 'name))
+                               :test #'equal))))
+            (setf (slot-value v 'disclosable) 0)
+            (save v)))
+        (register-peer-device g :origin-id *device-origin*
+                                :roots (list (id rec)) :scope :main)
+        (write-flag "device-forgotten")
 
         (wait-flag "device-done")
+        (let ((made (find "made-by-device"
+                          (map-vertices #'identity g :collect-p t
+                                                     :vertex-type 'pf-record)
+                          :key (lambda (v) (slot-value v 'name))
+                          :test #'equal)))
+          (check (and made (equal "third" (slot-value made 'note)))
+                 "the device's edits of its own record are here (got ~S)"
+                 (and made (slot-value made 'note))))
+        (let ((name (slot-value (lookup-vertex (id rec) :graph g) 'name)))
+          (check (equal "by-hook" name)
+                 "the hook ran after the device's rename (got ~S)" name))
+        (format t "~&HUB: ~:[FAIL (~D)~;PASS~]~%" (zerop *fails*) *fails*)
+        (finish-output)
         (close-graph g :snapshot-p nil)
         (format t "~&HUB: closed~%") (finish-output)
         (hexit (if (zerop *fails*) 0 1))))

@@ -136,6 +136,8 @@
            #:store-not-closed-location
            #:store-closed-cleanly-p
            #:dirty-marker-already-gone-warning
+           #:store-already-exists-error                  ; GH #587
+           #:store-already-exists-location
            #:dirty-marker-already-gone-location
            ;; edge store-occupancy sidecar (GH #167)
            #:edge-type-stores
@@ -209,6 +211,7 @@
            ;; Vector segments (dense-vector index + cosine kNN query layer).
            #:vector-search
            #:rebuild-vector-segment-batched
+           #:regenerate-vector-segments         ; GH #567
            #:segment-scan
            #:segment-score-subset
            #:segment-closed                     ; GH #54
@@ -454,11 +457,15 @@
            #:domain-range-violation
            ;; deterministic refusals + refused peer pushes (GH #151)
            #:constraint-violation #:vector-dimension-violation
+           #:peer-refusal-text                         ; GH #584
            #:peer-rejection #:peer-rejection-op-id #:peer-rejection-origin
            #:peer-rejection-lamport #:peer-rejection-device-seq
            #:peer-rejection-condition #:peer-rejection-message
            #:peer-rejection-at #:get-peer-rejections
            #:record-peer-rejection #:clear-peer-rejections
+           #:make-merge-policy                  ; GH #566
+           #:compact-device #:device-not-compactable ; GH #570
+           #:store-replacement-cut-short ; GH #570
            #:drv-edge-type #:drv-end #:drv-reason #:drv-actual
            #:drv-expected #:drv-node-id #:drv-endpoint-id
            #:check-domain-range-constraints

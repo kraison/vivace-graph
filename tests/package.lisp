@@ -206,6 +206,7 @@
                 #:segment-clean-shutdown-p
                 #:rebuild-vector-segment
                 #:rebuild-vector-segment-batched
+                #:regenerate-vector-segments
                 #:%id-less-p
                 #:%score-before-p
                 #:%make-topk
@@ -235,6 +236,7 @@
                 #:store-closed-cleanly-p
                 #:dirty-marker-already-gone-warning
                 #:dirty-marker-already-gone-location
+                #:store-already-exists-error                 ; GH #587
                 #:store-registry-conflict
                 #:store-registry-conflict-reason
                 #:frozen-graph-cannot-replicate

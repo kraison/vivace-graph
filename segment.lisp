@@ -626,7 +626,7 @@ an edge-owned segment always rebuilds empty (GH #57)."
       (map-edges fn graph :edge-type owner-name)
       (map-vertices fn graph :vertex-type owner-name)))
 
-(defun rebuild-vector-segment (graph owner-name slot-name)
+(defun rebuild-vector-segment (graph owner-name slot-name &key dimension)
   "Rebuild the (OWNER-NAME, SLOT-NAME) segment from live nodes: drop any current
 segment/file, create a fresh one whose dimension comes from the first conforming
 vector and whose capacity is (MAX 1024 LIVE-COUNT) -- the corpus size, but never
@@ -635,6 +635,10 @@ conforming value.  Registers and returns the fresh segment, or NIL if no
 live node has a conforming vector (in which case no segment is created at all).
 Run when quiescent (at open, before writes) -- it mutates outside the
 transaction path, like rebuild-spatial-indexes.
+
+With DIMENSION, vectors of another length are left out, and counted in a log
+message; T is the length of the first that is found.  Without it one of another
+length ends the rebuild with an error.
 
 OWNER-NAME must be the segment's OWNER -- the declaring class returned by
 %VECTOR-INDEX-SLOT-OWNER-NAME / %SEGMENT-KEY (transactions.lisp), not
@@ -708,19 +712,27 @@ traffic -- at open, before writes, like rebuild-spatial-indexes."
     ;; impossible above 131,072 entries; the relocation saving is a side effect,
     ;; not the justification.  Both passes use the identical predicate, so the
     ;; count cannot undershoot the puts.
-    (let ((dimension nil)
-          (live-count 0))
+    (let ((some-only-p dimension)
+          (dimension (and (integerp dimension) dimension))
+          (live-count 0)
+          (left-out 0))
       (%sweep-vector-index-owner
        (lambda (node)
          (unless (deleted-p node)
            (let ((v (%node-segment-value node slot-name)))
-             (when v
-               (unless dimension (setf dimension (length v)))
-               (incf live-count)))))
+             (cond ((null v))
+                   ((and some-only-p dimension (/= dimension (length v)))
+                    (incf left-out))
+                   (t
+                    (unless dimension (setf dimension (length v)))
+                    (incf live-count))))))
        graph owner-name)
+      (when (plusp left-out)
+        (log:warn "~A.~A: ~D vector~:P of another length than ~D left out"
+                  owner-name slot-name left-out dimension))
       ;; No conforming vector anywhere: no segment at all, as before; the
       ;; old one, if any, goes away.
-      (if (null dimension)
+      (if (zerop live-count)
           (progn
             (remhash key table)
             (when old (close-vector-segment old))
@@ -740,7 +752,8 @@ traffic -- at open, before writes, like rebuild-spatial-indexes."
              (lambda (node)
                (unless (deleted-p node)
                  (let ((v (%node-segment-value node slot-name)))
-                   (when v
+                   (when (and v (or (not some-only-p)
+                                    (= dimension (length v))))
                      (segment-put fresh (id node) v)))))
              graph owner-name)
             (close-vector-segment fresh)
@@ -751,6 +764,31 @@ traffic -- at open, before writes, like rebuild-spatial-indexes."
               (setf (gethash key table) seg)
               (when old (close-vector-segment old))
               seg))))))
+
+(defun rebuild-vector-segment-as-it-was (graph owner-name slot-name segment)
+  "REBUILD-VECTOR-SEGMENT at the width of SEGMENT, the one it replaces, or NIL,
+and when no node has that, at one that a node has.  A device can hold several
+widths for a while, when its hub has changed to another (GH #567)."
+  (or (and segment
+           (rebuild-vector-segment graph owner-name slot-name
+                                   :dimension (segment-dimension segment)))
+      (rebuild-vector-segment graph owner-name slot-name :dimension t)))
+
+(defun regenerate-vector-segments (graph)
+  "Build every vector segment of GRAPH again from its nodes.  Returns how many
+vectors they hold.  Commits to GRAPH wait until it is done.  For a device that
+synced with an engine that left its segments out (GH #567)."
+  (call-with-transaction-manager-lock
+   (lambda ()
+     ;; As committed now, whatever is open around this.
+     (let ((*transaction* nil)
+           (*read-snapshots* nil))
+       (loop for (owner . slot) in (all-vector-segment-owner-keys graph)
+             for old = (gethash (cons owner slot) (vector-segments graph))
+             for new = (rebuild-vector-segment-as-it-was graph owner slot old)
+             when new
+               sum (segment-live-count new))))
+   (transaction-manager graph)))
 
 (define-condition vector-segment-in-use (error)
   ((owner :initarg :owner :reader vector-segment-in-use-owner)
@@ -1000,7 +1038,8 @@ UUID-ARRAY-EQUAL but no less-than, so this is it: first differing byte wins."
   "Remove ID from the segment, pushing its slot onto the free list.  Returns T
 if ID was present, NIL otherwise.  A freed slot's id-array cell is marked with
 +FREE-SLOT-MARKER+ (first 8 bytes) and the previous free-head (second 8 bytes),
-threading the free list; its vector-block bytes are left as-is (unreachable).
+threading the free list.  Its vector is zeroed: a device must not keep one of a
+node the hub has purged, or had cleared before (GH #567).
 
 Takes the segment's WRITE lock: mutations are exclusive against concurrent
 scans."
@@ -1009,7 +1048,10 @@ scans."
       (if (null slot)
           nil
           (let ((mmap (segment-mmap segment))
-                (old-head (%seg-free-head segment)))
+                (old-head (%seg-free-head segment))
+                (width (* 4 (segment-dimension segment))))
+            (set-bytes mmap (make-byte-vector width)
+                       (%seg-vec-offset segment slot) width)
             (serialize-uint64 mmap +free-slot-marker+ (%seg-id-offset slot))
             (serialize-uint64 mmap old-head (+ (%seg-id-offset slot) 8))
             (serialize-uint64 mmap slot 48)      ; free-head := slot

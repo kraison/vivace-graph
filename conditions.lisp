@@ -109,6 +109,16 @@ Run recovery -- the procedure is: delete ~A and reopen; OPEN-GRAPH ~
 then runs recovery itself.  A caller that knows no live process holds ~
 the store may instead reopen with :IF-NOT-CLOSED :RECOVER." dirty dirty)))))
 
+;; A store's files under LOCATION: MAKE-GRAPH and MAKE-MEMORY-GRAPH
+;; refuse rather than build over it (GH #587).
+(define-condition store-already-exists-error (error)
+  ((location :initarg :location
+             :reader store-already-exists-location))
+  (:report (lambda (error stream)
+             (format stream "~A already holds a store; open it with ~
+OPEN-GRAPH (OPEN-MEMORY-GRAPH for a memory graph), or make the graph ~
+elsewhere." (store-already-exists-location error)))))
+
 (define-condition dirty-marker-already-gone-warning (warning)
   ;; Named, not a bare string WARN, so a caller or test can HANDLER-BIND
   ;; on it specifically (GH #246; convention per GH #170's
@@ -196,16 +206,23 @@ registry's ids on the wire while shipping the store's.  Reconcile it first ~
    (stale-epoch :initarg :stale-epoch :initform nil))
   (:documentation "A write whose old node is not the live head: a copy of
 an as-of result, a history entry, or a head held across a later commit
-(GH #355).  Signalled at commit, before anything is applied; not retried.")
+(GH #355); or of a node no longer there, as after a sync purged it, when
+CURRENT-REVISION is NIL (GH #572).  Signalled at commit, before anything is
+journaled; not retried.")
   (:report (lambda (error stream)
              (with-slots (instance current-revision stale-revision
                           current-epoch stale-epoch)
                  error
-               (format stream "Attempt to update ~A from stale revision ~A ~
-(epoch ~A); the live head is revision ~A (epoch ~A).  Copy the LIVE node ~
-and set its slots from what you read."
-                       instance stale-revision stale-epoch
-                       current-revision current-epoch)))))
+               (if current-revision
+                   (format stream "Attempt to update ~A from stale ~
+revision ~A (epoch ~A); the live head is revision ~A (epoch ~A).  Copy the ~
+LIVE node and set its slots from what you read."
+                           instance stale-revision stale-epoch
+                           current-revision current-epoch)
+                   (format stream "Attempt to update ~A from revision ~A ~
+(epoch ~A), which is no longer in the graph: a sync purged it, or it was ~
+removed."
+                           instance stale-revision stale-epoch))))))
 
 (define-condition duplicate-key-error (error)
   ((instance :initarg :instance)

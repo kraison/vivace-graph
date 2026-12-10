@@ -29,7 +29,7 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, 218 `.lisp` files across `tests/`
+**There IS an automated test framework** — FiveAM, 241 `.lisp` files across `tests/`
 and its subdirectories, in thirteen test systems (`graph-db/test`,
 `/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
 `/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
@@ -43,6 +43,11 @@ and its subdirectories, in thirteen test systems (`graph-db/test`,
 (asdf:test-system :graph-db/acid-test)
 (asdf:test-system :graph-db/stress-test)
 ```
+
+The GUI's page has a driver of its own, outside FiveAM and outside CI:
+`tests/gui/run-page-drive.sh` clicks through the real page in a
+headless browser (`tests/README.md`). Run it before handing over a
+change under `gui/static/`.
 
 **The runners pass `--dynamic-space-size 16384` (CI: 12288); the main suite no longer
 needs it.** It passes at 1024 and at 4096, with 0.12 GiB in use after a collection at most
@@ -209,7 +214,8 @@ every `/wrap` (the `diagrams` skill). The short version:
   `cardinality.lisp`, `domain-range.lisp`, `disjointness.lisp`).
 - **Everything else is an add-on, loaded on request:**
   `graph-db/replication` (the socket transport, `transaction-streaming.lisp`
-  and `peer-streaming.lisp`, with `peer-merge.lisp`), `/query` (the guarded
+  and `peer-streaming.lisp`, with `peer-merge.lisp` and
+  `peer-disclosure.lisp`), `/query` (the guarded
   DSL and the compiled-query cache), `/spacetime` (claims), `/rules`
   (forward rules over claims), `/algorithms`, `/geos`, `/gui`
   (`start-gui`/`stop-gui`, GH #269), and `graph-db` itself: the core plus

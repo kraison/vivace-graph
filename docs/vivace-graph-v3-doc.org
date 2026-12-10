@@ -400,8 +400,8 @@ The root of a VivaceGraph database is a directory you specify. Inside this direc
 
 A ~:vector-index~ slot adds a ~vseg-<owner>-<slot>.dat~ segment; a peer
 role adds its sidecars (~lamport.dat~, ~pull-cursor.dat~, ~push-ack.dat~,
-~field-stamps.dat~, ~node-origins.dat~, ~conflicts.dat~, ~rejections.dat~
-and the ~applied-ops/~ table); ~policy.dat~ appears only with
+~field-stamps.dat~, ~node-origins.dat~, ~conflicts.dat~, ~rejections.dat~,
+the ~applied-ops/~ table and, on a hub, ~disclosed/~); ~policy.dat~ appears only with
 ~:recovery-policy~. The registries every graph of a system shares live
 outside the graph directory, in ~*system-directory*~ (Chapter 17).
 =docs/architecture.md= draws the same directory with what points where.
@@ -580,7 +580,7 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 - *On Shutdown:* When you call ~close-graph~, all files are safely synced to disk, and only then is the ~.dirty~ file deleted.
 - *On Next Startup:* When you next call ~open-graph~, it first checks for the existence of the ~.dirty~ file.
   - If the file is *not* present, it means the last session was closed cleanly. The graph opens normally.
-  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. Each file's header carries its transaction-id, written under the commit lock just before the rename that gives the file its name, so a file a killed process leaves carries it too (#537; before 5.2.0 it was written after the lock, and such a file had 0). Recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). A header of 0 is accepted: a file left by a crash under an older release has it. ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246).
+  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. Each file's header carries its transaction-id, written under the commit lock just before the rename that gives the file its name, so a file a killed process leaves carries it too (#537; before 5.2.0 it was written after the lock, and such a file had 0). Recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). A header of 0 is accepted: a file left by a crash under an older release has it. ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246). A cleanly closed store has no ~.dirty~, so ~make-graph~ and ~make-memory-graph~ also refuse a location holding one of the files only a store writes (~heap.dat~, ~schema.dat~ or ~graph.img~) with ~store-already-exists-error~, whose ~store-already-exists-location~ reader names it (#587). Before that, ~make-graph~ over a closed store reset its heap's allocation before failing, and the next open wrote over the store's nodes. A make that fails before it has built a store removes those files again, so a retry runs; a disk make that fails later leaves a whole, empty store, which ~open-graph~ opens (GH #224).
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
 
@@ -816,7 +816,7 @@ When ~with-transaction~ reaches its end and is ready to commit, it performs a cr
 Specifically, the transaction manager checks if the current transaction's *write-set* intersects with the *read-set* or *write-set* of any other transaction that has committed since the current one began.
 
 - *Success:* If there are no intersections, the transaction is valid. It is assigned a new transaction ID, and its changes are written permanently to disk.
-- *Failure:* If there is an intersection (e.g., another process changed Alice's username right after we read it but before we committed our change), a `validation-conflict` error is signaled. The ~with-transaction~ macro catches this error, rolls back all changes, and *automatically retries the entire block of code from the beginning*.
+- *Failure:* If there is an intersection (e.g., another process changed Alice's username right after we read it but before we committed our change), a `validation-conflict` error is signaled. The ~with-transaction~ macro catches this error, rolls back all changes, and *automatically retries the entire block of code from the beginning*. A body that leaves early, by an error, a ~return-from~ or a ~throw~, commits nothing, whichever attempt it is on (#563).
 
 This optimistic approach avoids taking heavyweight locks during the transaction's execution, allowing for very high read performance. In the rare case of a conflict, the work is simply and safely retried.
 
@@ -968,7 +968,7 @@ A read-write lock enforces a simple but powerful rule:
 VivaceGraph uses locks to protect critical, shared data structures:
 - *The Transaction Manager:* a recursive mutex (the manager's ~lock~ slot in ~transactions.lisp~), not a read-write lock, serializes transaction-id assignment and the commit itself; commit is the only critical section, so nothing reads under it.
 - *Hash Table Buckets:* each on-disk linear hash table keeps a vector of per-bucket mutexes for writes, and read-write locks on its count, split and overflow state (~linear-hash.lisp~).
-- *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index.
+- *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index. It comes after the transaction manager's: a commit updates the views with the manager's lock held, so code that holds a view's lock must not open a snapshot or a transaction. ~map-view~ and ~map-reduced-view~ therefore let go of it before they call their function (#568).  A commit waits in the lock's queue, and holds off new readers while it waits, so readers cannot keep it out (#575).
 
 The per-class read-write locks that ~schema.lisp~ creates for each node type have macros (~with-write-locked-class~ / ~with-read-locked-class~) but no caller; nothing takes them (GH #503). The public API for the locks themselves is the ~with-read-lock~ and ~with-write-lock~ macros. As an application developer, you will rarely, if ever, need them directly: the transaction system and the view manager handle the necessary locking for you. Their existence is key to understanding how VivaceGraph guarantees thread safety at the lowest levels of the storage engine; =docs/architecture.md= draws every thread and lock of a running process.
 
@@ -1749,7 +1749,7 @@ The most common use for a view is to create a simple secondary index on a node p
 - *`(<class-name> <graph-name>)`*: Specifies which node type this view applies to.
 - *`lambda (node-instance)`*: A function that receives an instance of your node class.
 - *`yield (key) (value)`*: The core of the map function. You call `yield` to create an entry in the index.
-  - The `key` is the value you want to be able to search for (e.g., a username, an email address, a timestamp).
+  - The `key` is the value you want to be able to search for (e.g., a username, an email address, a timestamp).  Keys of different types may share a view, in one order: ~NIL~, then ~T~, numbers, lists (element by element), timestamps, UUIDs, other symbols by name and then package, characters, and strings (GH #571, #576).  Keys equal in value are one key, though they are different objects: two timestamps of one moment, two UUIDs of one value, ~1~ and ~1.0~.  A key of ~NIL~ cannot be looked up with ~:key~, which takes ~NIL~ for no key at all; walk the view for it, or yield something else.
   - The `value` is typically `nil` for simple indexes, as the index automatically stores the node's ID.
 
 **** Example: Indexing Usernames and Post Timestamps
@@ -1894,6 +1894,23 @@ You can also use ~invoke-graph-view~ on a reduce view by passing the `:group-p t
   ;;=> ((:KEY . "<bob's-id>") (:ID) (:VALUE . 2))
 #+END_SRC
 
+**** What the Function of a Walk May Do
+
+~map-view~ and ~map-reduced-view~ read the entries of the range first, and then call your function on each with no lock held (#568). So it may query, open a snapshot or a transaction, and save or delete nodes, also of the type it walks:
+
+#+BEGIN_SRC lisp
+  (map-view (lambda (username id _)
+              (with-transaction ()
+                (let ((user (copy (lookup-vertex id))))
+                  (setf (slot-value user 'username) (string-downcase username))
+                  (save user))))
+            'user 'user-by-username)
+#+END_SRC
+
+- The walk goes over the entries as they were when it began. What is committed meanwhile, by the function or by another thread, neither adds an entry nor moves one. A node that is deleted before its turn is left out.
+- To stop early, give ~:count~. A function that leaves the walk saves the calls that were to come, but the range has been read by then. Reading 50,000 entries took 0.04 to 0.2 seconds; the calls look up each node, and took over 2 seconds (SBCL, Linux x86-64).
+- ~:write-p~, which a function that saved nodes of the walked type used to need (#12), is ignored.
+
 Views are the cornerstone of building high-performance VivaceGraph applications. They provide a flexible and powerful mechanism for both secondary indexing and real-time data aggregation.
 
 *** Unique constraints (~:unique~)
@@ -1981,6 +1998,7 @@ Both forms produce the same index; ~def-index~ may even be evaluated before its 
 Semantics:
 
 - *Scope* — an index on a class covers that class *and its subclasses* (a subtype IS-A), rooted at the class you name. So an index on ~user.email~ also indexes an ~admin~ subclass; ~(def-index user email …)~ indexes the ~user~ subtree even if ~email~ is declared on a parent.
+- *Reading through a subclass* — a read that names a subclass of the index's owner uses the owner's index and keeps that subclass's nodes: ~index-lookup~, ~index-range~, ~map-index~ and the Prolog predicates drop the owner's other subclasses (#585). That walks every match of the owner's index, so declare an index on a subclass that is a small part of its parent. ~index-count~, ~map-index-prefixes~ and a count index's ~count-index-lookup~ and ~map-count-index~ read entries or counts, which carry no type, so through a subclass of the owner they signal ~query-precondition-error~: read them through the owner, or declare the index on the subclass.
 - *Any slot is indexable* — a declared ~:type~ is *not* required. The type is a *hint*: with it, the index validates values and advertises ordered/range support; without it, the index is equality-first and range scans are meaningful only for homogeneous (mutually comparable) values, exactly the contract untyped slots carry everywhere in VivaceGraph.
 - *NULL-exempt* — a node whose indexed slot is ~nil~/unbound is not indexed (like ~:unique~; also keeps the index proportional to nodes that actually have the value). Ordered iteration therefore omits value-less nodes.
 - *Collation* — an optional canonicalizer (a 1-arg function: a symbol, ~#'fn~, or a lambda; e.g. ~string-downcase~) transforms the value before keying, for case-insensitive or normalized indexes. A canonicalized index orders by the canonical form, so you get case-insensitive lookup at the cost of original-case ordering from that same index. *Descending* order is a query-time concern (reverse the result), not a separate index.
@@ -2029,7 +2047,7 @@ Three *generating* predicates put the indexes in front of the query language, wh
 
 ⚠ These *generate* — they bind ~?node~ once per hit. That is a different shape from ~geo-within/3~, which *filters* already-bound arguments; ~find-within/3~ is the right analogue, and ~?node~ comes first for the same reason it does there. Without them, a query over an indexed slot had to generate candidates with ~is-a/2~ — every instance of the class — and filter one at a time with ~node-slot-value/3~, which is a filter and not a lookup. That is O(instances) against an O(log n) index the graph was already maintaining on every commit.
 
-- ~?class~ may name a *subclass* of the class the index is declared on; it resolves to the owning index, the same owner-resolution the write path does.
+- ~?class~ may name a *subclass* of the class the index is declared on; it resolves to the owning index, the same owner-resolution the write path does, and yields that subclass's nodes only (#585).
 - Either range bound may be ~nil~ *or left unbound* for an open-ended range — the same convention ~map-index~ uses, so the caller need not know which spelling is the sentinel.
 - An **unindexed slot signals**, inherited from the Lisp layer rather than re-decided. Silence would make "no index" indistinguishable from "no matching rows", and a scan fallback would make the predicate's cost unpredictable. A *declared but not yet built* index is a different case and correctly yields nothing.
 - ~find-slot-range~ streams through ~map-index~, so a query that cuts early does not materialise the whole range first.
@@ -2252,6 +2270,14 @@ Because maintenance is on the apply path, nodes written *before* you added the ~
 #+END_SRC
 
 It is *resumable by construction*: the segment itself records which ids it holds, so an interrupted run followed by a clean ~close-graph~ simply leaves a partial segment that the next call finishes. There is no progress file, deliberately — a marker that can disagree with the segment is worse than no marker. ~:batch-size~ is the *cadence* at which ~:progress-fn~ is called (with ~done~ = inserted+skipped and ~seen~ = conforming nodes encountered *in this run*), not a memory buffer; each vector is written as it is met. Over a real corpus this takes minutes, so pass a ~:progress-fn~ — a silent migration looks hung. You may name either the declaring class or any subclass; both resolve to the one owner segment. Serialize migrations of a given segment at the call site — do not run two at once against the same ~(owner, slot)~.
+
+To build every segment of a graph again from its nodes, for what is missing and for what should not be there, call ~(regenerate-vector-segments *graph*)~. It returns the number of vectors, and commits wait until it is done.
+
+**** On a device
+
+A device of peer replication (Chapter 16) keeps its segments up to what the hub sends and purges (#567). A purge overwrites the node's vector in the file, as every removal does.
+
+When the hub changes to another width, as above, the device follows without a reset of its own. The first vector of the new width that it is sent has it build the segment again, with the nodes of that width. Those that still have one of the old width come in as the hub's edits of them arrive, and so does one whose vector was edited on the device later than on the hub. Until then a search finds the first alone, and a query has to have the new width.
 
 **** Concurrency
 
@@ -2671,37 +2697,233 @@ open/close management verbs — to everything that can reach that
 network: bind only to interfaces whose peers you trust. Auth is a
 later-version item per the design.
 
-The page served at ~/~ (GH #270) is the cockpit frame: a roster pane
+The page served at ~/~ (GH #270) has a roster pane
 listing every known store (open/closed badge, recorded location) with
 per-graph Open/Close buttons and a manual Refresh — engine errors,
 including the dirty-store 409 report, surface verbatim in a
 dismissible error strip — and a stats pane for the selected graph
 (totals, per-type counts, views, indexes, on-disk size, schema).
-Nothing polls; the panes re-render from each server response.
+Nothing polls; the panes re-render from each server response. The
+counts are of stored nodes, read from the type index with no node
+read: a deleted node is counted, in its type and in the total, until
+the store is compacted, and the pane says so under its counts
+(GH #546). The page asks for a graph's stats
+once at a pick, and the stats pane and the builder share the answer.
 
-The main region is tabbed (GH #278): *Explorer* and *Query*.
+The main region is tabbed (GH #278): *Explorer* and *Workbench* (the
+second was labelled Query until GH #554).
+
+*The page's frame* (GH #580, the second unit of the explorer's rework,
+GH #553; design:
+~docs/superpowers/specs/2026-12-09-gui-explorer-rework-design.md~).
+A bar across the top holds a button with the picked graph's name and
+the two tabs. The roster and the stats are a sidebar behind that
+button. It opens whenever no open graph is picked. With an open graph
+picked it is folded, unless the person asked for it as a column
+beside the main region, which the browser remembers. In a page under
+1,000 px wide it is a drawer over the page instead, and a click
+outside it, a pick, or a click on a type's row folds it.
+
+The canvas has the whole main region, with a status line under it:
+the counts, a dot and a name for each type drawn, the notice, Fit and
+Clear. Two panels float over it, *Find* at the left (a search of the
+graph, below) and the open node at the right, and each
+folds to a tab. A click on the canvas selects a node and shows it in
+its panel, but leaves a folded panel folded, its tab taking the new
+name: the canvas's room is the person's to give. Centring a node and
+Fit use the part of the canvas no panel covers. The node panel's left
+edge drags its width, 280 px at the least.
+
+The page has three sizes, measured on its own box and not the window,
+so it behaves in another page's frame as that frame's size says:
+
+| The page                          | Find and the open node                         |
+|-----------------------------------+------------------------------------------------|
+| a main region of 1,000 px or more | both may be open                               |
+| less, down to a page of 620 px    | one at a time: opening one folds the other     |
+| a page under 620 px               | Find, the canvas and the node take turns at    |
+|                                   | the whole region, by a switch under the bar    |
+
+Under 480 px of height the bar and the panels' heads tighten. A
+narrower page hides what it has no room for and changes none of the
+person's choices: with room again, both panels are back.
+
+*The page's address* is ~#graph=NAME&node=ID~ after wherever the page
+is served, both parts optional. On load, and when the fragment
+changes while the page is open, the page picks the graph and, with a
+node, puts it on the canvas, selects it and opens it to be read; an
+edge's id opens the edge with its two ends. A part that is absent
+changes nothing. A graph that is not open, or an id of no node, shows
+the server's message where the stats or the node would be. As the
+person opens nodes and picks graphs the page keeps its address
+current with ~history.replaceState~, never adding to the browser's
+history, so an embedding page's Back button is not filled with the
+explorer's steps. An embedding page may set the frame's fragment to
+point it at a node and read it back to learn where the person is.
+
+*Kept in the browser:* one ~localStorage~ item, ~vivace-gui~: whether
+the sidebar, Find and the node's panel are folded, the node panel's
+width, and the slots a person chose to name each type by, for each
+graph ("Named by", below). The page works with no storage at all, and
+with junk in it. (The workbench's splitter keeps an item of its own.)
 
 The Explorer tab (GH #271) is the read-only neighborhood explorer.
-Clicking a vertex-type row in the stats pane fetches that type's
-bounded node sample and shows a pick-list; picking a node seeds the
-canvas (a vendored cytoscape.js, see ~gui/static/vendor/VENDOR.md~).
-Double-clicking a node — or the inspector's Expand button — fetches
-its neighborhood and merges it *additively* into the canvas
-(Bloom-style: deduplicated by id, never a reset), settled by an
-incremental layout. Single-click opens the inspector dock: type, full
-id, slots, in/out edge counts for vertices; type, from/to and slots
-for edges. Right-click removes an element from the canvas only (a
-removed node takes its edges with it), and Clear empties it — both
-view-local; the explorer never mutates a graph. Node colors are
-derived deterministically from the type name, edges carry direction
-arrows and show their type on hover, and a status bar keeps a live
-node/edge count. When the server truncates a sample or neighborhood
-(default limits 50 and 100), the ~truncated~ flag surfaces as a
-notice naming the limit — the canvas never silently pretends to be
-complete. Switching or closing the selected graph clears canvas and
-inspector.
+Clicking a vertex-type row in the stats pane sets Find's type and
+lists the type's nodes; a row of Find puts its node on the canvas (a
+vendored cytoscape.js, see ~gui/static/vendor/VENDOR.md~), selects it
+and opens it to be read.
+Double-clicking a node — or the Expand button in the node's panel —
+fetches its neighborhood and merges it *additively* into the canvas
+(Bloom-style: deduplicated by id, never a reset), settled by one
+layout pass that makes room for the labels. The node expanded stays
+where it was, and the view draws back to show everything only when
+that node and its neighbours are not all in the part of the canvas no
+panel covers. Two clicks are a double click only when both were on
+the same node. A single click selects a node or an edge and shows it
+in the node's panel (/The open node/, below). Right-click removes an
+element from the canvas only (a removed node takes its edges with
+it), and Clear empties it — both view-local; the explorer never
+mutates a graph.
 
-The Query tab (GH #278) is the query workbench: a builder for the
+A node is labelled with its name, cut with an ellipsis at about
+130 px (GH #582; it was its type's name). Its colour is derived
+deterministically from its type's name, and the status bar names each
+colour drawn. Edges carry direction arrows and show their type on
+hover, and the status bar keeps a live node/edge count. What the last
+action put on the canvas has a dashed ring until the next one. When
+an expansion is cut (the page asks for 100 edges), the status bar
+says the true total, "Central: 100 of 33,814 edges shown", from the
+neighbourhood's ~total~ — the canvas never silently pretends to be
+complete, and the way to the rest is the open node's groups.
+Switching or closing the selected graph clears the canvas, closes the
+node's panel, empties its history and resets Find.
+
+*Find* (GH #581, the third unit of the rework; the design's sections
+3.3 and 4) has two lists under one panel.
+
+/In the graph/ is a search: a type (every vertex type with its stored
+count), a slot ("any slot", or one of the type's, its ancestors'
+among them, marked ~(index)~ or ~(unique)~ where an index serves it),
+how to match ("starts with", "contains", "is"), and a value. With a
+graph picked it lists the first vertex type at once. The Find button,
+Enter in the value, and a change of the type run a search; a change
+of the type keeps the value. A line under the form says what a search
+will do before it is run:
+
+| What is asked                              | The line                                                      |
+|--------------------------------------------+---------------------------------------------------------------|
+| no value                                   | No value: lists the type's nodes as stored.                   |
+| a value of 32 hex digits                   | That is a node's id: it is looked up directly.                |
+| a served slot, by "is", or by "starts      | SLOT has an index: found at once.                             |
+| with" where the index is ordered           |                                                               |
+| anything else                              | No index serves this: it reads the type's nodes, N at a time. |
+
+N is the server's read step (~readStep~ of ~GET api/capabilities~).
+The stats cannot say that an ordered index canonicalizes its keys,
+and such an index serves "is" but not "starts with": when the answer
+says the search was served another way, the line follows the answer.
+
+A row is the node's name; then the slot that matched and its value
+with the match marked, or, with no value asked, the node's next two
+slots. A row of a subtype, and a node found by its id, carry their
+type. A row puts its node on the canvas, selects it, and opens it to
+be read; Find stays open where there is room, gives its place to the
+node's panel in a narrower page, and gives the node the turn in a
+narrow one. The foot says how far the search got and offers the next
+step: "50 of 412,306" and More for a list; "50 by the index on
+title" and More, then "1,204 found by the index on title"; "Read
+10,000 of 412,306 · 37 found" and Read on, then "Read all 412,306 ·
+211 found"; "1 node has this id". An index gives no total until its walk ends. "Add these
+N to canvas" puts the first rows shown on the canvas, 50 at the most.
+A search that fails shows the server's message in the list's place.
+Clear leaves the search as it is.
+
+/On the canvas/ lists every node drawn, by name with its type, in the
+order of the names, and a box filters the list as it is typed in. A
+row selects its node, centres it and opens it, and leaves the picture
+as it was.
+
+*Named by.* A node's name is made by the server from its type's
+naming slots (the routes, below; ~:names~ gives a mounting program's
+defaults). Under Find's form, "Named by" shows the slots that name the type picked there, and opens them
+as tick boxes: the person's choice for the type in this browser,
+else the type's default. Ticking adds a slot at the end of the name,
+and "Use the default" forgets the choice. A change is kept at once
+and renames everything on the page: Find's list is asked for again,
+the open node is asked for again, and the canvas's nodes of the type
+are named again through ~GET briefs~, a hundred ids a request. Every
+request of the page that returns nodes carries the choices as
+~names~. A choice is read by a node's own type, so it does not reach
+a subtype's nodes: a subtype is chosen for by picking it in Find.
+Where no slot names a type, the boxes say that each node is named by
+its first slot that holds text. A node's label on the canvas is its
+name, so a change renames it there too.
+
+*The open node* (GH #582, the rework's last unit; the design's
+sections 3.4 and 3.5). The node's panel shows a vertex whole: its
+name and type as the title (a long name takes three lines of the
+head and is whole on hover); its id, with /Copy id/ and /Copy
+address/; how many edges come in and go out; Expand and Remove, or
+"Show on canvas" for a node the canvas does not have; and a table of
+every slot. A value is shown as what it is: a string as it is, a
+number as a number, a keyword in the code face, a list as its
+elements, an object as JSON, nothing as "none". The routes write a
+symbol that is no keyword as a plain string, so the page cannot tell
+it from text. A slot's name is never broken inside a word.
+
+/Copy address/ copies the page's address for that node
+(~#graph=NAME&node=ID~). A page served over plain http, or a frame
+without the permission, has no clipboard to write: the older
+~execCommand~ is tried, and where that fails too the text is put in a
+field, selected, for the person's own copy, until it is dismissed.
+
+Under the slots the node's edges are grouped by kind: one group for
+each edge type in each direction, with an arrow for the direction,
+the type and the count (~edges~ of ~GET node~). A group lists its
+neighbours 20 at a time through ~GET neighbors~, a row for each edge:
+the neighbour's name, its type and two of its slots, as a row of Find
+is. "Show 20 more of 100" asks the next page, so a node with 33,814
+edges of one kind costs a page of 20 to open. A click on a row walks
+to that neighbour: it is put on the canvas with the edge between,
+selected, and opened. A group's "Add to canvas" puts that kind on the
+canvas by itself, 100 edges at the most; over that the button reads
+"Add first 100" and the status bar says "Central → holds: 100 of 120
+edges shown".
+
+An edge has its type as the title, its id, and its two ends by name,
+each with its type and the first eight digits of its id (the whole id
+on hover), and each a way to that node. An end that is no longer a
+node is shown by its id alone.
+
+Two arrows at the panel's head walk back and forward through what was
+opened, nodes and edges alike, as a browser's do, and add nothing to
+the browser's own history. Opening from the middle forgets what was
+ahead; opening what is open adds nothing; a change of graph empties
+it. Walking back to a node the canvas no longer has opens it without
+drawing it. The panel closes when what it is on is removed from the
+canvas (an edge goes with its node), when the canvas is cleared and
+when the graph changes; removing something else leaves it.
+
+*The page's driver* (GH #580). ~tests/gui/run-page-drive.sh~ clicks
+through the real page in a headless browser: SBCL serves a scratch
+system of three graphs (one open, one closed, one not closed
+cleanly), at ~/~ and read-only under a prefix, and node drives a
+Chromium headless shell over the DevTools protocol, with the mouse
+where each thing is drawn. It has a check for every function of
+~docs/gui-explorer-functions.md~, each check's name beginning with
+the numbers it covers, and for the frame, the three sizes, the
+address, what the browser keeps, Find, "Named by" and the open node;
+it fails when a function of the list has no check, and when the page
+logs an error. Its server reads 40 ids a step, not 10,000, so that
+its small graph takes a search several steps. It needs node 22
+and a Chromium headless shell (~CHROME~ names one; the default is
+Playwright's cache), takes about two minutes, and leaves
+screenshots in the directory given as its argument.
+~DRIVE_ONLY=node,address~ runs the named groups of checks alone. CI does not run
+it: the runners have no browser. Run it before handing over a change
+to anything under ~gui/static/~.
+
+The Workbench tab (GH #278) is the query workbench: a builder for the
 structured ~match~ / ~where~ / ~select~ DSL, a results table, and a
 handoff back to the canvas. It is *schema-driven* — vertex and edge
 types and their slot names come from the selected graph's own
@@ -2853,16 +3075,17 @@ URL. Keyword arguments:
   runs (vivace-graph#386); ~/api/capabilities~ reports ~readOnly~ so
   the roster drops its open/close verbs. The open and close handlers
   keep their own refusal as a second layer.
+- ~:names~ — default naming slots for each vertex type, as a list of
+  ~(type slot ...)~ entries using the class and slot symbols.
 
-~start-gui~ takes the same ~:allow-prolog~ and ~:read-only~ and passes
-them through. Localhost remains the security boundary of the
-standalone server; under a mount the host supplies identity in front
-of it.
+~start-gui~ passes ~:allow-prolog~, ~:read-only~ and ~:names~ through.
+Localhost remains the security boundary of the standalone server;
+under a mount the host supplies identity in front of it.
 
 **** Free-text Prolog (opt-in, GH #279)
 
 The builder above reads no user text at all. A second surface inside
-the Query tab — a *Prolog* sub-tab beside *Builder* — does, and it is
+the Workbench tab — a *Prolog* sub-tab beside *Builder* — does, and it is
 therefore off unless asked for:
 
 #+BEGIN_SRC lisp
@@ -2881,10 +3104,11 @@ per-graph):
 
 #+BEGIN_SRC js
   // GET /api/capabilities  (flag off)
-  { "allowProlog": false, "prolog": null }
+  { "allowProlog": false, "readOnly": false, "readStep": 10000,
+    "prolog": null }
 
   // GET /api/capabilities  (flag on)
-  { "allowProlog": true,
+  { "allowProlog": true, "readOnly": false, "readStep": 10000,
     "prolog": { "maxQueryLength": 4096, "maxDepth": 32,
                 "functors": ["!", "/=", "<", "=", "is-a",
                              "node-slot-value", "not", "..."] } }
@@ -3156,9 +3380,11 @@ name at request time, so a graph closed mid-session yields a clean
 | ~/api/graphs/:name/close~                  | POST   | Close; a not-open graph is a 409                                 |
 | ~/api/graphs/:name/stats~                  | GET    | Vertex/edge totals, per-type counts, view + index inventories, on-disk size, schema summary |
 | ~/api/graphs/:name/types~                  | GET    | Vertex/edge type inventory                                       |
-| ~/api/graphs/:name/nodes?type=X&limit=N~   | GET    | Bounded node sample (default limit 50)                           |
+| ~/api/graphs/:name/nodes~                  | GET    | List, look up or search vertices |
 | ~/api/graphs/:name/node/:id~               | GET    | Node inspection: type, slots as a JSON object, in/out edge counts |
-| ~/api/graphs/:name/neighborhood/:id?limit=N~ | GET  | One-round-trip ~{nodes, edges, truncated}~ batch, both directions, under a read snapshot (default limit 100) |
+| ~/api/graphs/:name/neighbors/:id~          | GET    | Page through one edge type in one direction |
+| ~/api/graphs/:name/briefs~                 | GET    | Named briefs for vertex ids |
+| ~/api/graphs/:name/neighborhood/:id~       | GET    | Both directions in one read snapshot |
 | ~/api/graphs/:name/query~                  | POST   | Run a structured ~{match, where, select, limit}~ query (the shared DSL in ~query-dsl.lisp~); answers ~{columns, rows, rowCount, limit, truncated}~ |
 
 Node ids on the wire are the engine's 32-hex-character ~string-id~
@@ -3169,6 +3395,117 @@ backtrace; details go to the log4cl log. The two management verbs
 serialize through one lock. Tests: ~(asdf:test-system
 :graph-db/gui-test)~ drives the whole surface over real HTTP.
 
+**** Explorer read routes (GH #553)
+
+Every vertex brief carries ~id~, ~type~ and ~name~. The routes below
+use the request's ~names~ parameter first. Its form is
+~type:slot,slot;type:slot~, with slots in display order. Unknown types
+and slots are ignored. Next come the type's ~:names~ defaults on
+~start-gui~ or ~make-gui-app~. Otherwise the server chooses the first
+slot the type defines among ~name~, ~title~ and ~label~, in that
+order. If it defines none, the server uses the first slot holding
+nonempty text in this node, in slot definition order. Nonempty parts
+are joined with “ · ”. An empty result becomes the first eight
+characters of the id followed by an ellipsis.
+
+~GET nodes~ takes ~type~, ~slot~, ~op~ (~starts~ by default,
+~contains~ or ~is~), ~value~, ~limit~ (default 50, capped at 200),
+~after~ and ~names~. The answer's ~how~ says which lookup served it.
+
+- ~list~ walks the type index when ~value~ is absent or empty,
+  skipping deleted vertices.
+- ~id~ looks up a 32-hex-character ~value~ directly. A hit carries
+  the vertex's own type regardless of ~type~. A miss gives empty
+  ~nodes~. All other lookups require a vertex ~type~.
+- ~index~ uses an ordered index on the type or an ancestor whose
+  first slot is ~slot~. It serves ~is~, and serves ~starts~ on a
+  string if that slot has no canonicalizer. A graph-wide unique
+  constraint on the single slot also serves ~is~. An origin-scoped
+  constraint cannot serve this lookup. An index matches as declared.
+- ~read~ walks the type index for any other search. It compares the
+  printed value ignoring case, testing individual list elements.
+  With ~slot~ omitted it tries all slots of the vertex's own type.
+
+The answer gives ~type~ and ~nodes~. Each brief has a ~more~ object
+with up to two slots, the first outside its naming slots. Index and
+read hits also carry ~match~ with the matching ~slot~ and ~value~.
+Only an index answer has ~indexedBy~, the slot that served it.
+
+For lists and reads, a page ends at ~limit~ hits or a step's worth
+of ids, whichever comes first. ~*read-step*~ defaults to 10,000 and
+~GET /api/capabilities~ reports its current value as ~readStep~.
+An ordered index walk also stops at the step. For a list or read,
+~read~ counts every id looked up across pages, live node or not.
+Index answers also carry ~read~; an id answer does not. No answer
+says how many the type has stored: counting walks every id of the
+type, and the stats already hold it as ~stored~ (below).
+
+When ~truncated~ is true, send ~next~ as ~after~ on the same lookup.
+Even a plain list can have fewer rows than ~limit~, or none, and
+still have a ~next~. The last page omits ~next~. Errors are 400
+~missing-type~, ~unknown-slot~, ~bad-op~ or ~malformed-after~, and
+404 ~unknown-type~.
+
+#+BEGIN_SRC js
+  // GET /api/graphs/demo/nodes?type=gui-person&op=contains&value=LIC
+  { "type": "gui-person", "how": "read", "read": 2,
+    "nodes": [{ "id": "5087bb0000000000000000000000c001",
+                "type": "gui-person", "name": "Alice",
+                "more": { "age": 34, "home-city": "Paris" },
+                "match": { "slot": "name", "value": "Alice" } }],
+    "truncated": false }
+#+END_SRC
+
+~GET node/:id~ gives a vertex's ~name~ and ~edges~, one entry per
+~direction~ (~out~ or ~in~) and edge ~type~ with a live ~count~.
+~outEdgeCount~ and ~inEdgeCount~ sum those counts. Counting reads
+each edge because a deleted edge stays in the adjacency index until
+compaction. For an edge, ~from~ and ~to~ are ids and ~fromNode~ and
+~toNode~ are named endpoint briefs, or null for a missing endpoint.
+
+~GET neighbors/:id~ requires an edge ~type~ and ~direction~ (~out~
+or ~in~). It takes ~limit~ (default 20, capped at 100), ~after~ and
+~names~. Each page reads at most a step of adjacency entries. It
+returns ~edges~ with ~id~, ~type~, ~from~ and ~to~, and ~nodes~ with
+one brief per distinct far endpoint on the page, including ~more~.
+Use the ~next~ cursor as ~after~ for the next page. The count for
+this direction and type comes from ~GET node/:id~. Errors are 400
+~malformed-id~, ~missing-type~, ~bad-direction~ or ~malformed-after~,
+and 404 ~unknown-type~ or ~unknown-node~.
+
+~GET briefs~ takes comma-separated ~ids~ (up to 100) and optional
+~names~. Its ~nodes~ array gives briefs for live vertices in request
+order, skipping ids that resolve to no live vertex. Errors are 400
+~missing-ids~, ~too-many-ids~ or ~malformed-id~.
+
+~GET neighborhood/:id~ takes ~names~ and ~limit~ (default 100
+edges). Its ~nodes~ includes named briefs for the center and the
+returned endpoints. Alongside ~edges~ it gives ~total~, the sum of
+live edge counts in both directions before the limit, and
+~truncated~, true when ~total~ exceeds the limit.
+
+In ~GET stats~, each ~schema.vertexTypes~ entry has ~stored~, the
+count of stored vertices of the type and its subtypes (deleted ones
+included until compaction, as ~vertexCountsByType~ is), and a ~served~
+object mapping searchable index slots to ~ordered~ or ~unique~,
+including inherited indexes. Its ~namedBy~ array gives the default
+naming slots for that type and is empty when the rule chooses the
+first slot holding text on each node. Its ~allSlots~ array is the
+type's slots with its ancestors', in the class's order: the slots a
+search's ~slot~ may name and a name may be made of. ~slots~ beside it
+is the type's own, as before (GH #581).
+
+What these cost, on a scratch store of 400,000 nodes of one type and
+twenty nodes of 20,000 edges each (~tests/perf/run-gui-routes-bench.sh~;
+SBCL, a 30-core Linux x86-64 server, the store reopened before
+measuring, 2026-12-09, GH #579): a list page of 50, 10 ms; an index
+search of 50 hits, 10 to 13 ms; one step of a read, 10,000 ids not
+read before, 0.6 s, and 0.8 s from a place three quarters into the
+type; ~node~ for a vertex with 20,000 edges, 78 ms; a ~neighbors~ page
+of 20 from it, 7 ms; ~briefs~ for 100 ids, 11 to 13 ms; the stats, 0.5 s.
+The read's step is set from these so that a step answers in under a
+second.
+
 **** Naming on the wire
 
 Two vocabularies share one JSON body, and the split is deliberate
@@ -3178,9 +3515,13 @@ camelCase, produced automatically by cl-json's keyword encoding:
 entities* — vertex and edge types, slot names, view names and classes,
 index owners and slots — are domain identifiers a query author types,
 and ship exactly as the engine spells them: lowercase kebab,
-~gui-person~, ~gui-visited~, ~home-city~. The one place a *key*
-follows the value rule is the node inspector's ~slots~ object, whose
-keys are slot names.
+~gui-person~, ~gui-visited~, ~home-city~. Objects keyed by slot name,
+including ~slots~, ~more~ and ~served~, use the slot's spelling.
+
+A symbol among a node's values is written in its stored spelling,
+lowercase, with a leading colon for a keyword (such as ~":net-host"~).
+This applies to the node's slots and to ~more~ and ~match~.
+Workbench result rows keep the query encoder's spelling (GH #578).
 
 #+BEGIN_SRC js
   // GET /api/graphs/demo/stats  (excerpt)
@@ -3200,12 +3541,11 @@ keys are slot names.
 
 A type name the API emits is therefore accepted verbatim by ~?type=~:
 the round trip is exact for every type name the standard reader
-produces (~?type=~ upcases and interns, so case does not matter). A
-type deliberately defined with a pipe-quoted mixed-case symbol —
-~|weird Name|~ — is the one exception, and always was. It was worse
-before: names were camelized out and ~camel-case-to-lisp~-d back, a
-transform that loses consecutive capitals and digits (~HTTP-URL~,
-~FOO-BAR2~) for *ordinary* names. The rule is the GUI's alone;
+produces. The server looks up the type among the graph's schema names
+ignoring case. Previously, names were camelized out and converted
+back by ~camel-case-to-lisp~, a transform that loses consecutive
+capitals and digits (~HTTP-URL~, ~FOO-BAR2~) for *ordinary* names.
+The rule is the GUI's alone;
 ~rest.lisp~ keeps its own JSON conventions.
 
 ** Chapter 10: Replication and High Availability (~replication.lisp~)
@@ -3287,13 +3627,21 @@ The communication protocol between master and slave is designed for efficiency a
 2.  *Catching Up:* The master receives the slave's last known transaction ID. It then uses the function ~applicable-replication-logs~ to find all on-disk transaction log files that contain transactions committed after that point.
     - It begins with the first relevant log file and streams only the necessary transactions (those with a higher ID).
     - It then streams all subsequent log files in their entirety.
-    - Each transaction is sent as a self-contained binary packet over the socket.
-
+    - Each transaction is sent as a header packet followed by one packet for each write, and only once all of it is in the log. One the master is still appending reaches the slave through the session's mailbox instead (#547).
+    - A master killed in a commit, after the transaction is durable and before all of it is in the log, recovers the transaction when it is next opened. That open first writes to the log what is missing there, so every slave is sent the transaction, once (#551).
+    - A commit that cannot be written to the log, because the disk is full for instance, is refused: the caller gets the error, and neither the store nor the log keeps anything of it (#556). If its ~.txn~ file cannot be removed either, an error in the Lisp log says that the next open will apply it.
+    - Open a killed master with ~:master-p t~. Any other open recovers the transaction without logging it, as it logs nothing else it commits, and no slave is sent it.
+    - A log that ends part way through a transaction, with a later log after it, was left by a master recovered under release 5.2.1 or older, or without ~:master-p~. The master sends nothing past it, so as not to drop that transaction, and logs an error each time a slave asks; that slave has to be made again.
     - A transaction the master commits /while/ the slave catches up is in the log it is streaming and in the session's mailbox as well, so the slave is sent it twice. The slave applies a transaction only when its id is above the highest it has applied (~apply-replicated-transaction~), which drops the second copy: an apply is not idempotent, and a create applied twice was counted twice (#504).
 
 3.  *Real-Time Replication:* Once the slave is fully caught up with the historical logs, the master keeps the connection open. Whenever a new transaction is committed on the master, the `replicate-transaction` method is called, which immediately broadcasts the serialized transaction packet to all connected slaves.
 
-4.  *Reconnection:* The connection between master and slave can be interrupted at any time (e.g., due to a network partition). The slave is designed to handle this gracefully. Upon detecting a disconnection, it will automatically enter a retry loop, attempting to reconnect to the master with an exponential backoff. Once reconnected, the handshake process starts over, and the slave will request all transactions it missed while it was disconnected, ensuring it eventually regains full consistency with the master.
+4.  *Reconnection:* The connection between master and slave can end at any time, between two transactions or inside one. The slave then connects again and asks for everything after the last transaction it applied; one that arrived in part is not applied, and is sent again whole (#549).
+    - It waits a second before it connects again (~*slave-reconnect-delay*~), and twice as long each time a connection brings no transaction, up to a minute (~*slave-reconnect-max-delay*~). It does not give up, so a slave may be started before its master. Closing the slave's graph ends the wait; an attempt to connect that is under way is finished first.
+    - A connection it cannot open, a read that fails, a packet it cannot decode and a transaction it cannot save (a full disk) are all treated this way, each with a warning in the log.
+    - Two errors are not retried, because connecting again would only repeat them: a handshake that does not match (graph name, schema or protocol version) and a transaction that cannot be applied. Either is signalled in the slave's receiving thread and ends it. Reopen the slave once the cause is mended.
+    - A master does not say why it refused a replication key: it logs the error and closes the connection, and the slave keeps trying.
+    - A slave notices a connection that is closed or reset, and, by TCP keep-alive, one whose master vanished without either: a host that lost power, or a firewall that dropped the connection's state (#552). The kernel probes a connection idle for a minute every ten seconds and fails it after five unanswered probes, so a vanished master is noticed in about two minutes; ~*replication-keepalive*~ (a plist of ~:idle~, ~:interval~ and ~:count~, in seconds and probes) sets those times, on Linux and macOS. A device's connection to its hub for a sync has the same. ~nil~ leaves the platform's defaults, which on Linux notice after about two hours.
 
 *** Beyond master-slave: peer replication
 
@@ -3700,16 +4048,24 @@ This is a materially better rollback story than some earlier on-disk format
 changes, whose rollback needs replaying a full snapshot rather than a plain
 repoint at the old directory.
 
-*Peer-replicating stores.* A store opened with ~:peer-role~ keeps six
+*Peer-replicating stores.* A store opened with ~:peer-role~ keeps these
 things beside the graph that no snapshot contains: ~lamport.dat~ (the
 Lamport clock), ~applied-ops/~ (the applied-op index that makes a replayed
-op idempotent), ~field-stamps.dat~, ~node-origins.dat~, ~conflicts.dat~
-and ~rejections.dat~ (refused pushes, vivace-graph#151). ~migrate-graph~ copies whichever of these the source has
+op idempotent), ~field-stamps.dat~, ~node-origins.dat~, ~conflicts.dat~,
+~rejections.dat~ (refused pushes, vivace-graph#151), a device's
+~pull-cursor.dat~ and ~push-ack.dat~, and a hub's ~disclosed/~ (what each
+device was sent, vivace-graph#569). ~migrate-graph~ copies whichever of these the source has
 across verbatim after the replay — their keys are node ids, which survive
 it — and logs what it carried (vivace-graph#289). Before that fix the next
 ~open-graph :peer-role~ recreated each one empty, which reset the clock
 and forgot every applied op, silently and only at the next sync. A store
-without them carries nothing.
+without them carries nothing. The graph ~migrate-graph~ returns is a plain
+one, which keys a value unique by origin under one origin of its own; in
+a store holding ~node-origins.dat~ it removes its unique-index sidecar at
+close instead of saving it, as does any plain open of a peer's store, so
+the store's next open as a peer rebuilds those indexes with the real
+origins (#583). A store migrated before that fix wants one
+~regenerate-unique-indexes~ after its first open as a peer.
 
 *Copies and moves.* A path stored *inside* a persisted structure says where
 it was created, not where it now lives. The linear hash tables under
@@ -4270,11 +4626,11 @@ Because the graph model, `with-transaction`, OCC validation, and the Prolog engi
 Having no heap, an in-memory graph's durable record is the same write-ahead transaction journal (the ~.txn~ files) the on-disk engine produces — here *retained* rather than folded into a heap. Each entry's header carries its own id, written before the rename that commits it (#537), and recovery refuses an entry whose header id disagrees with its filename (~transaction-file-id-mismatch~, #422). On top of the journal it keeps a *checkpoint image*: a single file (~graph.img~) written at each clean ~close-graph~ that captures the whole graph — the node tables *and* the derived structures (indexes, spatial grid, views). Opening restores that image in one read, then replays any journal entries committed after it.
 
 - *Clean close* → the image is written and the journal cleared; the next open restores the image quickly.
-- *Crash* (no clean close) → the retained journal replays on the next open. An in-memory graph *opened* over a ~.dirty~ marker tolerates it: it always rebuilds from its durable journal + image, so an unclean shutdown is *recovered*, not an error (contrast Chapter 3). *Creating* one there is different: ~make-memory-graph~ refuses a location carrying ~.dirty~ with ~store-not-closed-cleanly-error~, exactly as ~make-graph~ does — creating over a live or crashed store would silently orphan its journal and image (vivace-graph#250). A consequence worth stating: because ~.dirty~ is superseded blindly, a memory graph deliberately provides *no cross-process exclusion* — nothing stops a second process from opening the same directory — so where that matters, exclusion is the application's responsibility (GH #246).
+- *Crash* (no clean close) → the retained journal replays on the next open. An in-memory graph *opened* over a ~.dirty~ marker tolerates it: it always rebuilds from its durable journal + image, so an unclean shutdown is *recovered*, not an error (contrast Chapter 3). *Creating* one there is different: ~make-memory-graph~ refuses a location carrying ~.dirty~ with ~store-not-closed-cleanly-error~, exactly as ~make-graph~ does — creating over a live or crashed store would silently orphan its journal and image (vivace-graph#250) — and a closed store's location with ~store-already-exists-error~ (#587). A consequence worth stating: because ~.dirty~ is superseded blindly, a memory graph deliberately provides *no cross-process exclusion* — nothing stops a second process from opening the same directory — so where that matters, exclusion is the application's responsibility (GH #246).
 
 Persisting the derived structures in the image — rather than rebuilding them on open — is what keeps open fast; rebuilding aggregate (reduce) views in particular is expensive.
 
-You may force a checkpoint at any time with ~checkpoint-memory-graph~, which writes the image and clears the journal *now*, without closing. This matters for a *peer device* (Chapter 16): pulled state is applied directly and is not journaled, so it is durable only through the image. Call ~checkpoint-memory-graph~ after a ~peer-sync~ so a restart need not re-sync the pulled subgraph.
+You may force a checkpoint at any time with ~checkpoint-memory-graph~, which writes the image and clears the journal *now*, without closing. This matters for a *peer device* (Chapter 16): pulled state is applied directly and is not journaled, so it is durable only through the image. Call ~checkpoint-memory-graph~ after a ~peer-sync~ so a restart need not re-sync the pulled subgraph: without it, the device's next ~peer-sync~ after a restart is a full resync (#573).
 
 *** Eager vs. lazy: the open-latency trade-off
 
@@ -4362,7 +4718,7 @@ The master-slave replication of Chapter 10 assumes always-connected, read-only r
 
 - *Star topology.* One *hub* and many *devices*. Devices sync only with the hub, never peer-to-peer. Every sync cursor is a single scalar per directed feed — there are no vector clocks anywhere.
 - *Bidirectional.* A device *pulls* the authority-scoped subset it is allowed to see, and *pushes* the changes it authored while offline. The hub is the single linearization point.
-- *Authority-scoped, fail-closed.* Each device receives only the *closed subgraph* it is cleared for. A vertex ships only if it is disclosable to that device; an edge ships only if *both* of its endpoints are — otherwise it is omitted entirely. VivaceGraph never ships a read-only stub, because a stub would leak the very existence and id of undisclosed work. When a node enters a device's scope it ships as a create; when it leaves, the hub sends a *purge*.
+- *Authority-scoped, fail-closed.* Each device receives only the *closed subgraph* it is cleared for. A vertex ships only if it is disclosable to that device; an edge ships only if *both* of its endpoints are — otherwise it is omitted entirely. VivaceGraph never ships a read-only stub, because a stub would leak the very existence and id of undisclosed work. When a node enters a device's scope it ships as a create; when it leaves, the hub sends a *purge* ("What a hub takes back", below).
 
 *** Four identities
 
@@ -4371,7 +4727,7 @@ Peer replication is careful to keep four distinct identities apart — conflatin
 1. *Node UUID* — the identity of the thing (vertex or edge). The idempotency key for state-sync.
 2. *Original-op id* — the identity of an authored change *event*; minted by the authoring replica and stable across re-homing. It is the dedup key, so an op a device authored, which later bounces back to it through the hub feed, is recognized and not re-applied.
 3. *Per-origin feed sequence* — a position in a directed feed (the existing per-graph ~tx-id~). It drives the resumable pull cursor. Re-homing re-assigns it.
-4. *Lamport stamp* — the conflict order for per-field last-writer-wins. It travels with the field value and *survives* re-homing.
+4. *Lamport stamp* — the conflict order for per-field last-writer-wins. It travels with the field value and *survives* re-homing. A peer's clock is past the stamp of every value it has: it takes up the stamp of each op it applies, and the hub's clock with each node it is shipped.
 
 Identity 2 answers "have I already applied this event?"; identity 4 answers "which of two conflicting values wins?" — different jobs, never the same field.
 
@@ -4384,9 +4740,120 @@ The feed carries two kinds of traffic, with different rules:
 
 *** Conflict resolution
 
-When two replicas edit the same node, the hub re-homes the device's authored op and resolves it per field by Lamport-ordered last-writer-wins, with an app-supplied *merge policy* for safety-bearing fields. A rejected change is not silently dropped — it surfaces as a *conflict record* the application can inspect. Safety-critical fields resolve by *semantics, not clock*: for example, a hazard *release* loses to a hazard *assertion* regardless of which carries the later timestamp.
+When two replicas edit the same node, each merges the other's edit into what it has, field by field: the hub when it re-homes a device's op, and the device when it pulls the hub's. Only the fields the author changed are looked at, so edits of different fields both stay. Where both changed one field, the edit with the later Lamport stamp wins on both sides, and the other is gone without a record. No setup is needed for this (#566).
+
+- A field the author *cleared*, with ~slot-makunbound~, is a change like any other, and so is a change of case.
+- An *edge* is merged in the same way, and its ~weight~ counts as a field.
+- A device whose edit lost on the hub is shipped the node as the hub has it, at its next sync.
+
+**** A merge policy
+
+Last-writer-wins is not right for every field. A *merge policy* gives a field of a vertex another rule:
+
+#+BEGIN_SRC lisp
+  (defun my-field-bucket (type slot)        ; SLOT is a keyword
+    (declare (ignore type))
+    (case slot
+      (:hazard-status :safety)
+      (:boundary :geometry)
+      (t :lww)))
+
+  (defun my-safety-merge (slot local incoming local-newer-p)
+    "=> the value to keep, and whether to record the other as a conflict."
+    (declare (ignore slot))
+    (flet ((released-p (value) (equal value "released")))
+      (cond ((and (released-p incoming) (not (released-p local)))
+             (values local t))              ; a release needs a person
+            ((and (released-p local) (not (released-p incoming)))
+             (values incoming nil))         ; a hazard is taken at once
+            (t (values (if local-newer-p local incoming) nil)))))
+
+  (make-merge-policy :field-bucket #'my-field-bucket
+                     :safety-merge #'my-safety-merge)
+#+END_SRC
+
+Give it to ~make-graph~ and ~open-graph~ as ~:merge-policy~, the same on the hub and on every device. The buckets are:
+
+- ~:lww~ :: last-writer-wins, the default.
+- ~:safety~ :: ~:safety-merge~ decides, by *semantics, not clock*: above, a hazard *release* loses to a hazard *assertion* whichever is later.
+- ~:geometry~ :: the local value stays, and the incoming one is recorded as a conflict.
+
+~:edge-bucket~ is a function of an edge type, for the *removal* of edges. With ~:safety-edge~, an edge that a device removes and that is still live on the hub stays, with a conflict record. With ~:safety-surface-edge~, a second edge of the type from one vertex is recorded; both stay. Everything else, ~:structural~, is removed. The fields of an edge always go by last-writer-wins.
+
+A value that is set aside by ~:safety~ or ~:geometry~ is not dropped: ~graph-db::get-peer-conflicts~ lists these *conflict records*, with both values, for the application to show.
+
+**** Before this was the default
+
+Up to release 5.2.1 a peer without a ~:merge-policy~ did not merge. An incoming edit overwrote the whole node, so a hub and a device that had edited different fields each lost its own edit, with no record (#566). A peer with a policy did not take over a field that was cleared or changed in case only, and took the author's value of every timestamp in the node, edited or not. The fields of an edge were overwritten with or without a policy, and a hub did not take an edge's weight from a device. Edits lost in this way do not come back with an upgrade.
+
+A hub that is upgraded merges what its devices push, also from older ones. An older device still overwrites its own edit when it pulls; it has the merged node after a full resync, or once the hub has been restarted. A device in another language has to merge the same way: take the fields whose value differs between the op's new version and its old one, and for each compare the op's (Lamport, origin) with those of the last edit it has of the field. Compare the values as they are, case included.
+
+**** Clocks and unique values
+
+Up to release 5.2.1 a device did not take up the hub's clock with a node it was shipped, so its edit of such a node could be stamped below the value it replaced (#565). The hub then kept its own value and recorded nothing, while the device showed the edit. Such an edit is only on the device that made it, and only until the hub ships the node again, which it does after a restart. A device in another language has to take up the Lamport field of a shipped node's peer-meta packet, as it does that of an authored op.
 
 The merge above is *per field of the same node* (keyed by UUID). Unique-slot constraints (Chapter 8) are a different axis — two *different* nodes claiming one value — and are handled by *scope*. A ~:scope :origin~ constraint partitions by authoring device, so it never collides across devices and each device enforces it locally against everything it holds; this is the recommended choice under peer replication. A value that must be unique across the *whole* fleet (~:scope :local~/~:hub~) needs the hub to arbitrate colliding claims — that arbiter is not yet built (issue #51).
+
+*** A node shipped over the device's own edits
+
+A sync pulls first and pushes after. The hub ships a node whole when it does not count it among those the device holds. That is the case for:
+
+- a node that has entered the device's scope;
+- a node the device made;
+- every node after the hub was restarted, for the hub keeps that list in memory, unless the application gives it to ~register-peer-device~ as ~:manifest~;
+- every node in a full resync, ~(peer-sync graph :full-resync t)~.
+
+The device may have an edit of such a node that the hub has not had yet. It then keeps its own copy, does not acknowledge the hub's, and pushes as usual. The hub ships again what was not acknowledged, so ~peer-sync~ connects once more and gets what the hub made of the two (#564). When the edit has taken the node out of the device's scope, what it gets is a purge. A sync that meets no such node is one connection. In a full resync the device acknowledges nothing until it has kept no node of its own, and so pulls the whole scope a second time.
+
+~peer-sync~ connects at most five times (~graph-db::*peer-sync-sessions*~). When a node was edited on the device during each of these pulls, its id is in the result under ~:deferred~. The next plain sync takes it; a full resync has to be run again.
+
+A device in another language has to do the same, with the wire as it is: it neither applies a shipped node that it has an unpushed op on, nor lists it under ~:created~ in its ack, and it syncs again after its push.
+
+An application may commit on a device while a sync runs. A transaction that had read a node before the pull wrote it ends with ~stale-revision-error~ and commits nothing: run it again. So does one that edits or deletes a node the pull purged; run again, it no longer finds the node (GH #572). Up to this fix such a commit failed after it was journaled, and the store could not be opened again: with the store closed, move that commit's ~.txn~ file out of ~tx/~ (the others are commits still to be replayed), and open it with ~:if-not-closed :recover~.
+
+Up to release 5.2.1 the hub's copy hid such an edit on the device. A full resync shows what the hub has. A shipped node was also added to the device's views and indexes beside the entries of the copy it replaced, so a view could list a node under an old key, a map-reduce view counted it twice, and a unique value stayed taken. Regenerate them once on each device:
+
+#+BEGIN_SRC lisp
+  (regenerate-all-views graph)
+  (regenerate-unique-indexes graph)
+  (regenerate-secondary-indexes graph)
+  (regenerate-spatial-indexes graph)
+  (regenerate-vector-segments graph)
+#+END_SRC
+
+The last is for vector search (Chapter 8). Up to 5.2.1 a device did not find the nodes it was sent, and went on finding those that were purged (#567).
+
+*** What a hub takes back
+
+A hub keeps a list of the nodes each device was sent and has not said it purged, in ~disclosed/~, a file for each device (#569). Each pull purges what is on the list and not in the device's scope now. A node goes on the list before it is sent, and off it when the device has acknowledged the purge. So a node that leaves the scope goes from the device at its next sync, also when the hub was restarted in between, when the device was registered again with a narrower scope, or when the connection ended before the device had acknowledged the node. A full resync purges as well.
+
+This is not the list of what the device is *known* to hold, the manifest, which says what a pull need not ship. That one is in memory, and starts empty whenever the device is registered, or as the application gives it in ~:manifest~. A device that was wiped is therefore shipped its whole scope once it is registered again, or with a full resync.
+
+Unregistering a device leaves its list, for when it is registered again. To drop it for good, remove the file while the hub is closed.
+
+Upgrade a hub before its devices. A device newer than 5.2.1 does not acknowledge a node that it has an edit to push of ("A node shipped over the device's own edits"), and an older hub does not purge what was not acknowledged.
+
+Up to release 5.2.1 a hub purged by the manifest, and a device could keep a node it may no longer see. A hub that is upgraded does not know of such nodes. To get rid of them, run this once on each device:
+
+#+BEGIN_SRC lisp
+  (peer-sync graph :purge-unshipped t)
+#+END_SRC
+
+It is a full resync that then purges every node the hub did not ship. That includes nodes the device made that are not in its scope; the hub has those. A node with an edit still to be pushed stays.
+
+A purge takes the node out of every table and index, with its stamps and conflict records, so that nothing on the device finds it. Its id and values are still in the device's files: in the freed blocks and old versions of ~heap.dat~, in unlinked index nodes, whose keys are field values, in the snapshot backups under ~txn-log/~, and, for a node the device made or edited, in its log of ops under ~tx/~; in memory, in the image until the next checkpoint and in the journal. ~compact-device~ takes all of these away (#570):
+
+#+BEGIN_SRC lisp
+  (compact-device graph)   ; closes GRAPH; open it again with your arguments
+#+END_SRC
+
+On disk it closes the device and replays its live nodes into a fresh store beside it, with ~migrate-graph~, which carries the peer sidecars and keeps node and type ids, and puts the fresh store in the old one's place; the device's transaction ids go on from the old store's, so its later ops are still pushed. In memory it writes the checkpoint, which writes the image whole and clears the journal, and removes the logs of the ops it has pushed. It signals ~device-not-compactable~, and leaves the device as it was, while the device has an op it has not pushed (sync first), while a pulled write that failed has left it to repair (open it again first), or while a directory it would use is someone else's. Nothing else may use the device meanwhile. Run it after a sync that purged, or before a device leaves your hands.
+
+On disk the fresh store is built in ~<location>.replacement~ beside the device's directory, and the old one is moved to ~<location>.replaced~ before it is deleted. Each holds a ~replacement.dat~ naming the store. If the process dies part way, the next ~open-graph~ (or ~make-graph~) of the location finishes or undoes the replacement from the markers alone: the device is then the old store or the compacted one, whole. If something else has been put at the location meanwhile, or the location is empty and the replacement beside it is not whole or cannot be read, the open (and ~make-graph~) signals ~store-replacement-cut-short~ and deletes nothing; move what is there aside, or put the old store back, and open again. If it cannot put the replacement back, the open signals. What it cannot remove afterwards (a permission, say) it logs as a warning and leaves for the next open, and the open goes on; ~compact-device~ refuses while it is there, for it still holds the old store. A directory with one of those names and no such marker is never deleted, unless it is empty, and ~compact-device~ refuses while one is there. Through a symbolic link, the directory the link names is the one replaced, and the link still reaches it; a link inside the store is removed with it, never followed, and a link under one of those names is in the way. A directory that holds a ~.dirty~ (a store open there) is never deleted, the renames are on disk (the parent directory is synced) before the old store is deleted, and ~make-graph~ refuses a location the replacement put back, or a directory one left. As with every open, no other process may use the store meanwhile (#518): one that opens the device while it is compacted can take the replacement for an abandoned one. The device's unique indexes are rebuilt at its first open after a compaction, so that values unique by origin are keyed by their origins again (#583).
+
+The application's record of refused ops, ~rejections.dat~, is kept. A rejection's message can quote the device's own value, never a node of the hub's (#584); call ~clear-peer-rejections~ once they have been dealt with.
+
+What the file system and the disk keep of a file that was overwritten or removed is outside the engine. A journaling file system, a copy-on-write one and a flash disk's wear levelling can all keep old blocks: encrypt the disk where that matters.
 
 *** Refused pushes: rejected ops
 
@@ -4422,6 +4889,49 @@ Rejections are durable on both sides (~rejections.dat~, beside the graph,
 carried by ~migrate-graph~ with the other peer sidecars) and idempotent by
 op-id, so a device that re-streams before it has read the ack records the
 op once.
+
+A rejection's message is ~peer-refusal-text~ of the condition, not its
+report: the rule, and what the op itself carried, never what the hub
+alone holds (#584). A unique refusal says the value is held by another
+node, without naming it, for that node may be outside the device's
+scope. A cardinality refusal leaves out the count of edges, a
+domain/range refusal the endpoint's class, and the spacetime overlap and
+membership refusals the hub's claims. A refusal of the application's
+own, a ~constraint-violation~ subclass, reads as its type alone unless
+the application specializes ~peer-refusal-text~. The hub's log keeps the
+full report.
+
+*** A peer that is killed
+
+A peer's commit is durable once its ~.txn~ file has its name, and the op goes into the peer's feed after that. The file holds the op's identity (its id, origin and Lamport stamp) as well as its writes, so a peer killed in between can finish the job: its next open puts the op in the feed under that identity, records it as applied, and then replays it (#555). A device pushes such an op at its next ~peer-sync~. A hub offers it to its devices, and recognizes it when the device that authored it, having had no answer, pushes it again.
+
+A hub writes the conflicts of an op to ~conflicts.dat~ just before it commits the op, so a hub killed at any point has them once it has the op (#558). Killed between the two, or refused the commit by a full disk, it has the conflicts and not the op; the device pushes the op again, and that adds no second record of them. If the hub then refuses the op, the conflicts stay beside the rejection. A device records the conflicts of an op it pulls before it applies the op, for the same reason. The whole file is written each time, while the hub's other commits wait: about 10 ms with 1,000 conflicts held. ~graph-db::clear-resolved-peer-conflicts~ drops the resolved ones.
+
+~conflicts.dat~, ~rejections.dat~, ~field-stamps.dat~ and ~node-origins.dat~ are each written beside the old file, as ~<name>.dat.tmp~, and renamed over it, so a kill leaves the old file or the new one.
+
+The per-field stamps and the origins of nodes are written when a peer is closed, so a kill loses those made since it was opened. A field without a stamp loses to the next edit that has one.
+
+A device applies what it pulls in steps, and journals none of it: the node to the heap, then the views and indexes, then the cursor and the op's id. Before the first step it writes ~pull-pending.dat~ beside its store, and removes it once what it pulled is safe: a device on disk at a clean ~close-graph~, which also writes the sidecars such as the spatial index's histogram; one in memory when it next writes its checkpoint. A pulled write that fails part way, with an error rather than a kill, leaves the file in place through closes and checkpoints. An open that finds the file puts the device right (#573):
+
+- A purge writes the ids it is to remove to ~purge-pending.dat~ first; one stopped part way can leave a node in its table and out of its type index, and the open purges those ids again.
+- Its views and indexes, and the sidecars of a device on disk, may not agree with its nodes: the open builds them again from the nodes, and logs a warning that it does. What it builds is safe at the next clean close or checkpoint, so the marker stays until then, and an open before it repairs again. On disk the hub sends again what the cursor has not passed, and applying an op again changes nothing.
+- In memory, what was pulled since the last checkpoint is gone, while the cursor and the applied op-ids say it is here, and a node the hub has purged since may be back from that checkpoint. The open writes ~resync-needed.dat~, and the next ~peer-sync~ is a full resync that also purges what the hub does not ship, unless it has an edit to push (~:purge-unshipped~, #569). The device's own commits are in its journal. The file goes once a sync ends with no node deferred, since a deferred node holds back that purge.
+
+A device on disk that is killed after a sync and before a clean close rebuilds its views and indexes at the next open, which takes as long as building them.
+
+Up to this fix, a device killed during a sync could keep wrong entries in its views and indexes, and one in memory killed before its checkpoint missed what it had pulled for good. A device left so by an earlier release is put right by a full resync and, on disk, the functions under "A node shipped over the device's own edits".
+
+*** Hooks and forward rules on a hub
+
+An after-commit hook (Chapter 5) also runs when a hub has applied a device's op, and so does a forward rule with ~:drain :commit~. What it commits there is the hub's own op, with its own id and stamps. Every device that holds the nodes pulls it, the author of the first op included (#562).
+
+Up to release 5.2.1 such a commit went out under the id of the device's op, and a device that had applied that op dropped it. It got the nodes the hook had created or deleted, and not the hook's edits of nodes it already held. A hub that is upgraded does not send those again. To get them, run a full resync on the device:
+
+#+BEGIN_SRC lisp
+  (peer-sync graph :full-resync t)   ; every node in its scope, as it is now
+#+END_SRC
+
+A device that is itself on 5.2.1 or older needs a plain ~(peer-sync graph)~ first, or the full resync hides its unpushed edits (#564).
 
 *** Setting up a hub and a device
 
@@ -7299,7 +7809,7 @@ A top-level ~(not C)~, ~(not (and C T ...))~ or ~(not (if C T))~, with C one ~cl
 
 In a sequenced rule a loss threshold no longer retracts: the claim stays current, its end is the flip instant, and its timer is not scheduled, while a gain timer still derives at its instant. Timers fire strictly after their instant, and ~claim-valid-now/1~ is recorded as a gain on the start and a loss on the end, so a production over a derived relation hears ~:added~ when a run starts and ~:lost~ when it ends with no write. A ~:stated~ rule is evaluated as written in every pass and its plain pass spares its ended runs; a ~now~ comparison left in such a body stays a test, so state the period instead. ~docs/rules.md~ ("Validity of a derived claim") has the details, including the open-only filter trap.
 
-Since #456 a store can also opt in to *forward evaluation*: after ~(graph-db.rules:enable-forward-rules graph)~, every commit's claim writes become a weighted delta and the rules that read what changed run from it, in the committing thread, after the commit returns (the ~*after-commit-hooks*~ seam of Chapter 5) -- or, with ~:drain :caller~, on a thread the application chooses and wakes through ~:on-queue~ (#467). A positive delta derives through the fixpoint machinery seeded with the new claims; a retraction or deletion finds the derivations it supported through provenance and re-derives them with their heads bound; a recursive stratum that lost a premise re-runs in full. For a merging rule a step does not reconcile the delta's own solutions: it collects the base tuples they name, and the tuples whose lost claims cite a changed premise, and re-derives each with its head bound -- the *tuple reconcile* -- keeping, constructing or retracting every claim the producer holds for it, at a cost that grows with the tuple's derivations rather than the store. A run's identity carries its start, so one extended forwards keeps its claim while one extended backwards, or two runs merged, retract one claim and construct or extend another; a kept claim whose extent the reconcile changes is noted as a change, so a rule in a later stratum that reads it follows in the same step. Concurrent commits queue their deltas on one per-graph queue that the running step drains, so a commit never waits on another's derivation. ~now/1~ and ~instant-offset/3~ let a body state a threshold against the evaluation instant, and an enabled store schedules its own re-evaluation at the flip instant. *Productions* (~def-production~, or a stored ~production~ record) add an action to a body: a match derives a durable ~firing~ claim keyed by the premises' identities and the action runs from a salience-ordered agenda with ~:added~ and ~:lost~ events. ~forward-rules-status~ reports the queue, the timers, any failure and the last step's elapsed time; a step reads in proportion to what it touches, never the touched rule's whole derivation (#457); ~run-rules~ remains the repair and must report nothing to do after any step.
+Since #456 a store can also opt in to *forward evaluation*: after ~(graph-db.rules:enable-forward-rules graph)~, every commit's claim writes become a weighted delta and the rules that read what changed run from it, in the committing thread, after the commit returns (the ~*after-commit-hooks*~ seam of Chapter 5) -- or, with ~:drain :caller~, on a thread the application chooses and wakes through ~:on-queue~ (#467). Since #561, ~:on-step~ takes a function of ~(graph reports)~ called after each queued delta's rules have run, on the thread that ran the step, with one ~rule-report~ for every rule that ran, derived and refused alike, and once for the opt-in's own ~run-rules~; a signal from it is logged and the step goes on. A positive delta derives through the fixpoint machinery seeded with the new claims; a retraction or deletion finds the derivations it supported through provenance and re-derives them with their heads bound; a recursive stratum that lost a premise re-runs in full. For a merging rule a step does not reconcile the delta's own solutions: it collects the base tuples they name, and the tuples whose lost claims cite a changed premise, and re-derives each with its head bound -- the *tuple reconcile* -- keeping, constructing or retracting every claim the producer holds for it, at a cost that grows with the tuple's derivations rather than the store. A run's identity carries its start, so one extended forwards keeps its claim while one extended backwards, or two runs merged, retract one claim and construct or extend another; a kept claim whose extent the reconcile changes is noted as a change, so a rule in a later stratum that reads it follows in the same step. Concurrent commits queue their deltas on one per-graph queue that the running step drains, so a commit never waits on another's derivation. ~now/1~ and ~instant-offset/3~ let a body state a threshold against the evaluation instant, and an enabled store schedules its own re-evaluation at the flip instant. *Productions* (~def-production~, or a stored ~production~ record) add an action to a body: a match derives a durable ~firing~ claim keyed by the premises' identities and the action runs from a salience-ordered agenda with ~:added~ and ~:lost~ events. ~forward-rules-status~ reports the queue, the timers, any failure and the last step's elapsed time; a step reads in proportion to what it touches, never the touched rule's whole derivation (#457); ~run-rules~ remains the repair and must report nothing to do after any step.
 
 ** Chapter 19: Measuring Performance
 
@@ -7402,7 +7912,7 @@ This chapter provides a categorized reference for the most important exported sy
 
 **** Graph Management
 - ~make-graph (name location &key index-backend ... )~ ::
-  Creates a new, empty graph database at the specified ~location~. The ~name~ must be a keyword and should match the graph name used in your schema definitions. A ~location~ already carrying a ~.dirty~ marker is refused upfront with ~store-not-closed-cleanly-error~, before anything is created (GH #246). ~:index-backend~ (~:skip-list~, the default, or ~:bplus-tree~) selects the ordered-index engine for this graph's views/unique/spatial indexes; it defaults to the global ~*index-backend*~. Returns a `graph` object. See Chapter 3, "Ordered indexes and pluggable backends."
+  Creates a new, empty graph database at the specified ~location~. The ~name~ must be a keyword and should match the graph name used in your schema definitions. A ~location~ already carrying a ~.dirty~ marker is refused upfront with ~store-not-closed-cleanly-error~, before anything is created (GH #246), and one holding a closed store's files with ~store-already-exists-error~ (#587): open those with ~open-graph~. ~:index-backend~ (~:skip-list~, the default, or ~:bplus-tree~) selects the ordered-index engine for this graph's views/unique/spatial indexes; it defaults to the global ~*index-backend*~. Returns a `graph` object. See Chapter 3, "Ordered indexes and pluggable backends."
 
 - ~open-graph (name location &key index-backend initial-accepting-state ... )~ ::
   Opens an existing graph database from ~location~. Fails with ~store-not-closed-cleanly-error~ if the database was not closed cleanly (i.e., if the ~.dirty~ file exists); delete the marker and reopen — ~open-graph~ then runs recovery itself (GH #246), which fails with ~transaction-file-id-mismatch~ on a ~tx/*.txn~ file whose header id disagrees with its filename (#422). ~:index-backend~ governs only *new* indexes created after open; each existing index reopens on the backend it was written with (its persisted tag). ~:initial-accepting-state~ (default ~t~, GH #170) is the state the graph is left in once this call returns — used by ~shadow-store~'s reopen to come back ~:read-only~. The transaction manager itself always starts at ~:opening~ (review round 3), before the graph is registered anywhere, for the duration of ~open-graph~'s own internal rebuild/recovery steps; it flips to ~:initial-accepting-state~ only at the very end, once the graph is fully open. Returns a `graph` object. ~:gc-heap-p~ says when the on-disk heap is collected, a walk of every node: ~:recovery~ (the default) only on an open that recovers transactions, ~t~ on every open, ~nil~ never (GH #510); it runs after the log is replayed (GH #524).
@@ -7497,16 +8007,19 @@ This chapter provides a categorized reference for the most important exported sy
   The primary function for querying a view. Use the `:key` argument for point lookups or `:start-key` and `:end-key` for range scans. Use `:group-p t` to query the aggregated results of a reduce view.
 
 - ~map-view (function class-name view-name &key ... )~ ::
-  A lower-level function to iterate over the results of a map-only view and apply a function to each result.
+  A lower-level function to iterate over the results of a map-only view and apply a function to each result.  The entries are read first, and the function may query and commit (Chapter 8, "What the Function of a Walk May Do").  ~:count~ and ~:skip~ page, and ~:include-deleted-p t~ keeps the entries of deleted nodes.
 
 - ~map-reduced-view (function class-name view-name &key ... )~ ::
-  Iterates over the aggregated results of a map-reduce view.
+  Iterates over the aggregated results of a map-reduce view.  The function may query and commit, as with ~map-view~.
 
 - ~regenerate-view (graph class-name view-name)~ ::
-  Force-rebuilds one view's index from scratch (delete + full rescan).  Rarely needed by hand — ~def-view~ rebuilds automatically when its definition changes — but available as the single-view force hammer.
+  Force-rebuilds one view's index from scratch (delete + full rescan).  Rarely needed by hand — ~def-view~ rebuilds automatically when its definition changes — but available as the single-view force hammer.  It waits for a commit that is under way, and commits and new snapshots wait for it.
 
 - ~regenerate-all-views (graph)~ ::
   Force-rebuilds every view in the graph.  ~open-graph~ (and ~open-memory-graph~) accept ~:regenerate-views t~ to run this at open time.  Also the views half of an index-backend migration: after reopening with a new ~:index-backend~, this rebuilds every view on the current backend (see Chapter 3).
+
+- ~regenerate-vector-segments (graph)~ ::
+  Builds every vector segment again from the nodes and returns the number of vectors.  Commits wait for it.  Needed once on a device that synced with release 5.2.1 or older (Chapter 16).
 
 - ~regenerate-unique-indexes (graph)~ ::
   Drops and rebuilds every ~:unique~ constraint index on the graph's *current* index backend, re-persisting each index's backend tag.  The unique-index half of an in-place skip-list→B+ tree migration (paired with ~regenerate-all-views~ and ~regenerate-spatial-indexes~; see Chapter 3).
@@ -7515,9 +8028,9 @@ This chapter provides a categorized reference for the most important exported sy
 - ~def-index (owner-class slot graph-name &key canonicalize)~ ::
   Declares an ordered secondary index on ~owner-class.slot~ (spanning subclasses) in ~graph-name~; declarative and idempotent like ~def-view~.  The slot-option form ~(slot :index t | <canonicalizer>)~ is equivalent for a single slot.  ~:canonicalize~ is an optional 1-arg function applied before keying (e.g. ~string-downcase~).
 - ~index-lookup (graph class slot value &key (collect-p t))~ ::
-  The nodes of ~class~ (and subclasses) whose ~slot~ equals ~value~, via the ordered index (equality).  Resolves nodes in ~graph~.  A declared-but-empty index returns an empty result; an unindexed slot signals an error.
+  The nodes of ~class~ (and subclasses) whose ~slot~ equals ~value~, via the ordered index (equality).  Resolves nodes in ~graph~.  A declared-but-empty index returns an empty result; an unindexed slot signals an error.  Through a subclass of the index's owner, the owner's other subclasses' nodes are dropped (#585).
 - ~index-range (graph class slot &key start end)~ / ~map-index (function graph class slot &key start end)~ ::
-  The nodes whose ~slot~ is in ~[start,end]~ (inclusive; open-ended when ~nil~), in ascending value order — collected, or streamed to ~function~.  On a multi-slot index a bound is a tuple; a short tuple is a prefix bound at either end, so a short ~end~ includes its extensions (GH #413).
+  The nodes of ~class~ (and subclasses) whose ~slot~ is in ~[start,end]~ (inclusive; open-ended when ~nil~), in ascending value order — collected, or streamed to ~function~.  On a multi-slot index a bound is a tuple; a short tuple is a prefix bound at either end, so a short ~end~ includes its extensions (GH #413).
 - ~regenerate-secondary-indexes (graph)~ ::
   Drops and rebuilds every ordered index on the graph's *current* index backend — the ~:index~/~def-index~ half of an in-place backend migration (paired with ~regenerate-all-views~, ~regenerate-unique-indexes~, ~regenerate-spatial-indexes~; see Chapter 3).
 
@@ -7576,8 +8089,17 @@ This chapter provides a categorized reference for the most important exported sy
 - ~make-graph / make-memory-graph (... :peer-role :device :origin-id id :peer-host host :replication-port p :replication-key k)~ ::
   Constructs a *device* peer graph bound to a hub. ~:origin-id~ is the opaque, hub-minted 16-byte device identity.
 
-- ~peer-sync (graph)~ ::
-  On a device, reconciles with the hub: pulls the current authority-scoped subgraph (creates for nodes that entered scope, purges for nodes that left) and pushes the ops authored locally since the last sync.
+- ~peer-refusal-text (condition)~ ::
+  The message a hub sends a device whose op ~condition~, a ~constraint-violation~, refused: the rule and what the op carried, never another node's id or the hub's data.  The default names the condition's type only; specialize it for a refusal of your own.  Chapter 16 (#584).
+
+- ~compact-device (graph)~ ::
+  Rewrites the store of the peer device ~graph~ to hold its live nodes and nothing else, so that nothing of a purged node is left in its files, and closes it; open it again with your own arguments.  Returns its location.  Signals ~device-not-compactable~, leaving ~graph~ as it was, while the device has an op to push, a failed pulled write to repair, or someone else's directory where it would build.  A crash part way is finished or undone by the next ~open-graph~.  Keeps ~rejections.dat~.  Chapter 16, "What a hub takes back" (#570).
+
+- ~store-replacement-cut-short~ ::
+  The condition ~open-graph~ and ~make-graph~ signal, deleting nothing, when a compaction a crash cut short has moved the old store aside and the location does not hold its whole replacement: something else is there, or it is empty and the replacement is unfinished or unreadable (Chapter 16, "What a hub takes back").
+
+- ~peer-sync (graph &key full-resync purge-unshipped)~ ::
+  On a device, reconciles with the hub: pulls the current authority-scoped subgraph (creates for nodes that entered scope, purges for nodes that left) and pushes the ops authored locally since the last sync. With ~:full-resync~ the hub ships the whole scope as it is now, and with ~:purge-unshipped~ the device then purges every other node (Chapter 16, "What a hub takes back"). Returns a plist of lists of node ids: ~:created~, ~:purged~, and ~:deferred~ for nodes whose state on the hub is still to come (Chapter 16, "A node shipped over the device's own edits").
 
 **** Backup & Recovery
 - ~snapshot (graph &key ... )~ ::

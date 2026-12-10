@@ -144,11 +144,11 @@ graph.")
                      '%index-value-lessp
                      :head-key (list +min-sentinel+)
                      :tail-key (list +max-sentinel+)
-                     :key-equal 'equal
+                     :key-equal 'key-equal
                      :key-serializer 'serialize
                      :key-deserializer 'deserialize))
   (:method ((graph memory-graph-mixin))
-    (make-mem-skip-list :key-equal 'equal
+    (make-mem-skip-list :key-equal 'key-equal
                         :key-comparison '%index-value-lessp
                         :value-equal 'equal
                         :head-key (list +min-sentinel+) :head-value nil
@@ -158,7 +158,7 @@ graph.")
 (defun %open-count-skip-list (graph address backend)
   "Reopen a persisted count map at ADDRESS (Task 4's restore)."
   (open-heap-index backend :address address :heap (indexes graph)
-                   :comparison '%index-value-lessp :key-equal 'equal
+                   :comparison '%index-value-lessp :key-equal 'key-equal
                    :key-serializer 'serialize
                    :key-deserializer 'deserialize))
 
@@ -237,7 +237,8 @@ their maps and goes on; about 280 bytes a key on SBCL (GH #538, design
 F6).")
 
 ;; One root owner's build: TABLES maps each fresh COUNT-INDEX to an
-;; EQUAL table of key -> (all . current), WRITTEN lists the maps that
+;; EQUAL table of the key's KEY-HASH-FORM -> (key all . current) (GH
+;; #577), WRITTEN lists the maps that
 ;; hold keys already, KEYS counts the keys now in TABLES.
 (defstruct (count-build (:constructor %make-count-build))
   (tables (make-hash-table :test 'eq))
@@ -250,11 +251,12 @@ walks.  COMPONENTS is kept, as the key's tail."
   (let* ((build *count-tally*)
          (table (gethash cix (count-build-tables build)))
          (key (cons (length components) components))
-         (pair (gethash key table)))
-    (if pair
-        (progn (incf (car pair) d-all)
-               (incf (cdr pair) d-current))
-        (progn (setf (gethash key table) (cons d-all d-current))
+         (form (key-hash-form key))
+         (entry (gethash form table)))
+    (if entry
+        (progn (incf (cadr entry) d-all)
+               (incf (cddr entry) d-current))
+        (progn (setf (gethash form table) (list* key d-all d-current))
                (incf (count-build-keys build))))))
 
 (defun %count-adjust (cix components d-all d-current)
@@ -448,26 +450,26 @@ skip list is then written greatest key first with no search, another
 backend by adds, least key first.  Otherwise each pair is an
 adjustment, as a commit makes (design F4, F6)."
   (let ((sl (count-index-skip-list cix))
-        (current-p (count-index-current-p cix)))
-    (flet ((value (key)
-             (let ((pair (gethash key table)))
-               (cons (car pair) (and current-p (cdr pair)))))
-           (keys (lessp)
-             (sort (loop for key being the hash-keys of table
-                         collect key)
-                   lessp)))
+        (current-p (count-index-current-p cix))
+        ;; Each (key all . current).
+        (entries (loop for entry being the hash-values of table
+                       collect entry)))
+    (flet ((value (entry)
+             (cons (cadr entry) (and current-p (cddr entry))))
+           (sorted (lessp)
+             (sort entries lessp :key #'car)))
       (cond ((not fresh-p)
-             (maphash (lambda (key pair)
-                        (%count-adjust cix (rest key)
-                                       (car pair) (cdr pair)))
-                      table))
+             (dolist (entry entries)
+               (%count-adjust cix (rest (car entry))
+                              (cadr entry) (cddr entry))))
             ((skip-list-p sl)
-             (dolist (key (keys (lambda (a b)
-                                  (%index-value-lessp b a))))
-               (push-first-in-fresh-skip-list sl key (value key))))
+             (dolist (entry (sorted (lambda (a b)
+                                      (%index-value-lessp b a))))
+               (push-first-in-fresh-skip-list sl (car entry)
+                                              (value entry))))
             (t
-             (dolist (key (keys #'%index-value-lessp))
-               (add-to-skip-list sl key (value key))))))))
+             (dolist (entry (sorted #'%index-value-lessp))
+               (add-to-skip-list sl (car entry) (value entry))))))))
 
 (defun %flush-count-tally (build)
   "Write BUILD's tallies to their maps and empty them."
@@ -771,6 +773,21 @@ declared."
                                    class-name slot-name
                                    (graph-name graph)))))))
 
+(defun %require-own-count-index (graph class-name slot-name)
+  "Refuse CLASS-NAME when the count index on CLASS-NAME.SLOT-NAME is an
+ancestor's: a count carries no type to keep to it (GH #585)."
+  (let ((class (find-class class-name nil))
+        (slot-names (%normalize-slots slot-name)))
+    (when (and class (class-finalized-p class))
+      (%refuse-an-ancestors-index
+       class-name
+       (loop for s in (%registered-count-index-specs graph)
+             for owner = (count-index-spec-owner-name s)
+             when (and (equal (count-index-spec-slot-names s) slot-names)
+                       (subtypep class-name owner))
+               collect owner)
+       "count index" slot-names))))
+
 (defun %count-query-key (cix value &optional list-p)
   "VALUE -- a value or a component list of at most CIX's arity -- as a
 canonical prefix, NIL mapped to +NULL-COMPONENT+; NIL for a full-arity
@@ -794,7 +811,8 @@ Signals on more than the arity."
 (defun overlay-count-delta (ov cix depth prefix)
   "What the open transaction's writes add to CIX at DEPTH under PREFIX
 \(a canonical component list, NIL for every entry): an EQUAL table,
-components -> (D-ALL . D-CURRENT), the apply pass's arithmetic
+the components' KEY-HASH-FORM -> (COMPONENTS D-ALL . D-CURRENT), so that
+components equal in value are one entry (GH #577); the apply pass's arithmetic
 \(APPLY-TX-WRITE-TO-COUNT-INDEXES) run over OVERLAY-WRITES write for
 write.  Bounded by the write set (GH #411; spacetime's #361 delta,
 made general)."
@@ -804,13 +822,14 @@ made general)."
              (when (typep node owner)
                (let ((tuple (%count-tuple cix node)))
                  (when (and tuple
-                            (every #'equal prefix tuple))
+                            (every #'key-equal prefix tuple))
                    (let* ((comps (subseq tuple 0 depth))
-                          (cell (or (gethash comps delta)
-                                    (setf (gethash comps delta)
-                                          (cons 0 0)))))
-                     (incf (car cell) d-all)
-                     (incf (cdr cell) d-current)))))))
+                          (form (key-hash-form comps))
+                          (cell (or (gethash form delta)
+                                    (setf (gethash form delta)
+                                          (list* comps 0 0)))))
+                     (incf (cadr cell) d-all)
+                     (incf (cddr cell) d-current)))))))
       (dolist (w (overlay-writes ov) delta)
         ;; The new version arrives, the old one leaves, and a deleted
         ;; new version only leaves.
@@ -829,9 +848,12 @@ has no CURRENT-P; a declared-but-unbuilt index answers 0 0, having no
 map to ask.  Inside an open transaction the pair is what it will
 commit: the committed pair plus OVERLAY-COUNT-DELTA (GH #411).  Signals
 QUERY-PRECONDITION-ERROR when none is declared.  Trap: live at commit
-granularity; a re-apply is repaired by a rebuild first (GH #361)."
+granularity; a re-apply is repaired by a rebuild first (GH #361).
+CLASS-NAME must own the index: a subclass of its owner signals
+QUERY-PRECONDITION-ERROR, a count carrying no type (GH #585)."
   (let ((*graph* graph))
     (%count-refresh graph)
+    (%require-own-count-index graph class-name slot-name)
     (let ((cix (%require-count-index graph class-name slot-name)))
       (if (null cix)
           (values 0 0)
@@ -847,9 +869,10 @@ granularity; a re-apply is repaired by a rebuild first (GH #361)."
                               (count-index-skip-list cix)
                               (cons (length key) key)))
                        (v (and node (%sn-value node)))
-                       (d (and ov (gethash key (overlay-count-delta
-                                                ov cix (length key)
-                                                key)))))
+                       (d (and ov (cdr (gethash (key-hash-form key)
+                                                (overlay-count-delta
+                                                 ov cix (length key)
+                                                 key))))))
                   (values (+ (if v (car v) 0) (if d (car d) 0))
                           (and (count-index-current-p cix)
                                (+ (if v (or (cdr v) 0) 0)
@@ -866,9 +889,11 @@ declared, or on a DEPTH or PREFIX beyond the arity.  Inside an open
 transaction the entries are those it will commit: OVERLAY-COUNT-DELTA
 adjusts each committed pair, drops one whose ALL falls to 0 and merges
 in a new entry at its place in the order (GH #411).  Trap: not an
-atomic snapshot, live at commit granularity (GH #361)."
+atomic snapshot, live at commit granularity (GH #361).  CLASS-NAME
+must own the index, as in COUNT-INDEX-LOOKUP (GH #585)."
   (let ((*graph* graph))
     (%count-refresh graph)
+    (%require-own-count-index graph class-name slot-name)
     (let ((cix (%require-count-index graph class-name slot-name)))
       (when cix
         ;; PREFIX is a component list at every arity (GH #361): the
@@ -896,7 +921,9 @@ depth ~D" (length pre) depth)))
                    (pending
                      (and ov
                           (let ((out '()))
-                            (maphash (lambda (k d) (push (cons k d) out))
+                            (maphash (lambda (form entry)
+                                       (declare (ignore form))
+                                       (push entry out))
                                      (overlay-count-delta ov cix depth pre))
                             (sort out #'%index-value-lessp :key #'car)))))
               (labels ((emit (comps all cur)
@@ -920,7 +947,8 @@ depth ~D" (length pre) depth)))
                                 (d (progn
                                      (emit-own-before k)
                                      (and pending
-                                          (equal (car (first pending)) k)
+                                          (key-equal (car (first pending))
+                                                     k)
                                           (cdr (pop pending))))))
                            (emit k (+ (car v) (if d (car d) 0))
                                  (+ (or (cdr v) 0) (if d (cdr d) 0)))))

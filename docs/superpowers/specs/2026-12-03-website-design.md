@@ -331,6 +331,11 @@ are recorded in the infra repository's notes for that host. The
 builder prepares both, and the change to the live virtual host is
 applied on Kevin's go-ahead (Claude's call).
 
+The same command then writes the engine's GitHub wiki Home from a
+template in the site's repository and pushes it when it changed, so
+the wiki names the release the site was built from and points to the
+site (**Kevin**, 2026-12-09, kraison/vivace-graph-site#9).
+
 On chatsubolabs.com, two edits in WordPress: a menu link to the site,
 and the VivaceGraph card in Selected Work rewritten to describe v5 and
 link to the site. These need the WordPress admin, so Kevin makes them;
