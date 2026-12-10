@@ -1,13 +1,26 @@
-// What the browser keeps for the page (design 3.7, GH #580): one
-// localStorage item.  The page works without it: storage may throw
-// (a private window, a frame without storage) or hold junk.
+// What the browser keeps for the page (design 3.7, GH #580, #581):
+// one localStorage item.  The page works without it: storage may
+// throw (a private window, a frame without storage) or hold junk.
 
 const KEY = "vivace-gui";
 
 // side: the sidebar as a column; null until the person chooses.
-const DEFAULTS = { side: null, find: true, node: true, nodeWidth: 360 };
+// names: graph -> type -> the slots a person names it by (names.js).
+const DEFAULTS = { side: null, find: true, node: true, nodeWidth: 360,
+                   names: {} };
+
+const plain = (v) =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+
+function soundNames(value) {
+  return plain(value) && Object.values(value).every((types) =>
+    plain(types) && Object.values(types).every((slots) =>
+      Array.isArray(slots) &&
+      slots.every((slot) => typeof slot === "string")));
+}
 
 function sound(key, value) {
+  if (key === "names") return soundNames(value);
   if (key === "side") return value === null || typeof value === "boolean";
   if (key === "nodeWidth") return Number.isFinite(value) && value > 0;
   return typeof value === "boolean";

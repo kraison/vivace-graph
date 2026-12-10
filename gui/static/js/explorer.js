@@ -1,6 +1,7 @@
-// Explorer canvas (GH #271): cytoscape mount, type-sample entry ramp,
-// Bloom-style additive expansion, view-local remove/clear.  Strictly
-// read-only -- no mutation endpoint is ever called.
+// Explorer canvas (GH #271): cytoscape mount, Bloom-style additive
+// expansion, view-local remove/clear.  Find's rows seed it (find.js,
+// GH #581).  Strictly read-only -- no mutation endpoint is ever
+// called.
 //
 // cytoscape's UMD build is not an ES module; index.html loads it with
 // a classic <script> tag and this file reads window.cytoscape -- the
@@ -9,9 +10,9 @@
 
 import { api } from "./api.js";
 
-const SAMPLE_LIMIT = 50;        // /nodes default, made explicit so
-const NEIGHBORHOOD_LIMIT = 100; // truncation notices can name it
+const NEIGHBORHOOD_LIMIT = 100; // truncation notices name it
 const HANDOFF_LIMIT = 50;       // node ids one query handoff may seed
+const BRIEFS_LIMIT = 100;       // ids one briefs request may name
 
 // Deterministic type -> hue: djb2 over the type name, mod 360.
 // Stable across sessions by construction (no randomness, no state).
@@ -82,25 +83,27 @@ const LAYOUT_OPTS = {
   padding: 40,
 };
 
-const FIND_RESTING =
-  "Click a vertex type in the stats to list its nodes.";
-
 // CLEARRECT gives the part of the canvas no panel covers, in the
 // canvas's own pixels (frame.js): centring and Fit use it (design
-// 3.2).  The list of a type's nodes renders inside Find's panel;
-// showing and folding that panel is the frame's (GH #580).
+// 3.2).
+// NAMESPARAM gives the person's naming choices for the picked graph;
+// every request that returns nodes sends it, and a node on the
+// canvas carries its name (design 4, GH #581).  ONDRAWN() is told
+// whenever the nodes drawn, or a name among them, change.
 export function createExplorer({ hostEl, placeholderEl, countsEl,
                                  legendEl, noticeEl, clearBtn, fitBtn,
-                                 pickTitle, pickNotice, pickItems,
                                  tooltipEl, clearRect,
+                                 namesParam = () => "",
                                  onElementSelect, onElementRemoved,
-                                 onCleared, onPicked }) {
+                                 onCleared, onDrawn }) {
   let graphName = null;
   // Bumped on clear/switch: a late response from the old graph (or a
   // cleared canvas) must never merge into the new one.
   let generation = 0;
-  let sampleToken = 0;
   let lastExpand = { id: null, at: 0 };
+  // The latest rename asked for each type: an earlier one's answers
+  // are dropped.
+  const renames = new Map();
 
   const cy = window.cytoscape({
     container: hostEl,
@@ -116,6 +119,7 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     countsEl.textContent = `${n} node${n === 1 ? "" : "s"} · ` +
       `${e} edge${e === 1 ? "" : "s"}`;
     placeholderEl.hidden = n > 0;
+    if (onDrawn) onDrawn();
     // A dot and a name for each type drawn (design 3.1).
     const types = [...new Set(cy.nodes().map((x) => x.data("type")))];
     legendEl.textContent = "";
@@ -132,13 +136,6 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
 
   function notice(text) {
     noticeEl.textContent = text || "";
-  }
-
-  function resetPickList() {
-    sampleToken += 1;
-    pickTitle.textContent = "Find";
-    pickNotice.textContent = FIND_RESTING;
-    pickItems.textContent = "";
   }
 
   // The middle of the clear part, as a place in the graph's space.
@@ -174,7 +171,6 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   function clear() {
     generation += 1;
     cy.elements().remove();
-    resetPickList();
     notice("");
     tooltipEl.hidden = true;
     refreshStatus();
@@ -189,7 +185,7 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     }
   }
 
-  // Merge NODES/EDGES ({id, type, ...} wire briefs) additively --
+  // Merge NODES/EDGES ({id, type, name} wire briefs) additively --
   // never resets the canvas.  New nodes start on a deterministic ring
   // around ANCHORID's position (or the middle of the clear part),
   // then one cose pass settles the whole picture.
@@ -204,11 +200,13 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
       const angle = (2 * Math.PI * i) / fresh.length;
       cy.add({
         group: "nodes",
-        data: { id: n.id, type: n.type, color: nodeColor(n.type) },
+        data: { id: n.id, type: n.type, name: n.name || "",
+                color: nodeColor(n.type) },
         position: { x: center.x + 90 * Math.cos(angle),
                     y: center.y + 90 * Math.sin(angle) },
       });
     });
+    let added = fresh.length;
     for (const e of (edges || [])) {
       if (cy.getElementById(e.id).length === 0 &&
           cy.getElementById(e.from).length > 0 &&
@@ -218,16 +216,66 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
           data: { id: e.id, type: e.type, source: e.from,
                   target: e.to, color: edgeColor(e.type) },
         });
+        added += 1;
       }
     }
+    // Nothing new leaves the picture as it is: a node asked for
+    // again is only selected and centred.
+    if (added === 0) return;
     if (cy.nodes().length > 1) cy.layout(LAYOUT_OPTS).run();
     if (cy.nodes().length === fresh.length) fit();
     refreshStatus();
   }
 
-  function seedNode(brief) {
+  // Every node drawn, for Find's list of the canvas.
+  function drawn() {
+    return cy.nodes().map((n) => ({ id: n.id(), type: n.data("type"),
+                                    name: n.data("name") }));
+  }
+
+  // A change of "Named by" for TYPE (design 4): the canvas's nodes
+  // of exactly that type are named again through the briefs route,
+  // a hundred ids a request.
+  async function rename(type) {
+    if (!graphName) return;
+    const gen = generation;
+    const mine = (renames.get(type) || 0) + 1;
+    renames.set(type, mine);
+    const ids = cy.nodes().filter((n) => n.data("type") === type)
+      .map((n) => n.id());
+    for (let i = 0; i < ids.length; i += BRIEFS_LIMIT) {
+      let body;
+      try {
+        body = await api.briefs(graphName,
+                                ids.slice(i, i + BRIEFS_LIMIT),
+                                namesParam());
+      } catch {
+        return;
+      }
+      // The canvas cleared or switched, or a later change of names.
+      if (gen !== generation || renames.get(type) !== mine) return;
+      for (const brief of (body.nodes || [])) {
+        const ele = cy.getElementById(brief.id);
+        if (ele.length > 0) ele.data("name", brief.name);
+      }
+    }
+    if (ids.length > 0 && onDrawn) onDrawn();
+  }
+
+  // A node asked for by its brief (a row of Find): on the canvas,
+  // alone selected, and centred in the clear part.
+  function showNode(brief) {
     merge([brief], [], null);
-    centre(cy.getElementById(brief.id));
+    const ele = cy.getElementById(brief.id);
+    cy.elements().unselect();
+    ele.select();
+    centre(ele);
+  }
+
+  // Find's "Add these N": on the canvas, then everything in view.
+  function addBriefs(briefs) {
+    merge(briefs, [], null);
+    fit();
   }
 
   async function expandNode(id) {
@@ -240,7 +288,8 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     const gen = generation;
     try {
       const body = await api.neighborhood(graphName, id,
-                                          NEIGHBORHOOD_LIMIT);
+                                          NEIGHBORHOOD_LIMIT,
+                                          namesParam());
       if (gen !== generation) return; // canvas cleared/switched
       merge(body.nodes, body.edges, id);
       const shown = (body.edges || []).length;
@@ -256,20 +305,19 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   }
 
   // Query-result handoff (GH #278): seed or additively merge the nodes
-  // a workbench row named by id.  Each id is resolved through /node/:id
-  // for its type (the canvas needs it for label and color); an edge id
-  // is skipped -- the canvas seeds vertices only.  Edges between the
-  // seeded nodes appear on expansion, as they do for any other seed.
+  // a workbench row named by id.  One briefs request gives each its
+  // type and name (design 5.7); an id that is no vertex of this graph
+  // is left out of the answer -- the canvas seeds vertices only.
+  // Edges between the seeded nodes appear on expansion, as they do
+  // for any other seed.
   async function addNodes(ids) {
     if (!graphName || !ids || ids.length === 0) return;
     const gen = generation;
     const wanted = ids.slice(0, HANDOFF_LIMIT);
-    const bodies = await Promise.all(
-      wanted.map((id) => api.node(graphName, id).catch(() => null)));
+    const body = await api.briefs(graphName, wanted, namesParam())
+      .catch(() => ({ nodes: [] }));
     if (gen !== generation) return; // canvas cleared/switched
-    const briefs = bodies
-      .filter((b) => b && b.from === undefined)
-      .map((b) => ({ id: b.id, type: b.type }));
+    const briefs = body.nodes || [];
     merge(briefs, [], null);
     const missed = wanted.length - briefs.length;
     notice([
@@ -289,14 +337,15 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
   async function reveal(id, still) {
     if (!graphName) return null;
     const gen = generation;
-    const body = await api.node(graphName, id);
+    const body = await api.node(graphName, id, namesParam());
     if (gen !== generation || (still && !still())) return null;
     if (body.from !== undefined) {
       merge([body.fromNode, body.toNode].filter(Boolean),
             [{ id: body.id, type: body.type,
                from: body.from, to: body.to }], null);
     } else {
-      merge([{ id: body.id, type: body.type }], [], null);
+      merge([{ id: body.id, type: body.type, name: body.name }],
+            [], null);
     }
     const ele = cy.getElementById(body.id);
     cy.elements().unselect();
@@ -319,51 +368,6 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
       ele.remove();
       refreshStatus();
       if (onElementRemoved) onElementRemoved(id);
-    }
-  }
-
-  async function showTypeSample(type) {
-    if (!graphName) return;
-    const gen = generation;
-    const token = ++sampleToken;
-    const stale = () => gen !== generation || token !== sampleToken;
-    pickTitle.textContent = `Pick a ${type} node`;
-    pickItems.textContent = "";
-    pickNotice.textContent = "loading…";
-    try {
-      const body = await api.nodes(graphName, type, SAMPLE_LIMIT);
-      if (stale()) return;
-      pickItems.textContent = "";
-      pickNotice.textContent = body.truncated
-        ? `showing ${body.nodes.length} of more ` +
-          `(limit ${SAMPLE_LIMIT})`
-        : `${body.nodes.length} node${
-            body.nodes.length === 1 ? "" : "s"}`;
-      if (body.nodes.length === 0) {
-        pickNotice.textContent = "no nodes of this type";
-        return;
-      }
-      for (const n of body.nodes) {
-        const li = document.createElement("li");
-        const id = document.createElement("span");
-        id.className = "pick-id";
-        id.textContent = n.id;
-        const ty = document.createElement("span");
-        ty.className = "pick-type";
-        ty.textContent = n.type;
-        li.append(id, ty);
-        li.addEventListener("click", () => {
-          // Find folds first, so the node is centred in what is
-          // then clear.
-          if (onPicked) onPicked();
-          seedNode(n);
-        });
-        pickItems.appendChild(li);
-      }
-    } catch (err) {
-      if (stale()) return;
-      pickItems.textContent = "";
-      pickNotice.textContent = err.message;
     }
   }
 
@@ -398,10 +402,9 @@ export function createExplorer({ hostEl, placeholderEl, countsEl,
     tooltipEl.hidden = true;
   });
 
-  resetPickList();
   refreshStatus();
 
-  return { setGraph, clear, showTypeSample, expandNode,
-           removeElement, addNodes, reveal, fit, resize,
+  return { setGraph, clear, showNode, addBriefs, drawn, rename,
+           expandNode, removeElement, addNodes, reveal, fit, resize,
            hasElement: (id) => cy.getElementById(id).length > 0 };
 }

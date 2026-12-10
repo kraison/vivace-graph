@@ -32,6 +32,17 @@
    (tags))
   :drive-library)
 
+(def-vertex atlas (volume)
+  ((scale)
+   (plate :unique t)
+   (region :index string-downcase))
+  :drive-library)
+
+(def-vertex stamp ()
+  ((ink)
+   (mark :type string))
+  :drive-library)
+
 (def-vertex reader ()
   ((name :type string))
   :drive-library)
@@ -64,10 +75,14 @@
 
 (defparameter *no-node-id* "0123456789abcdef0123456789abcdef")
 
+;; A read's step small enough that the library's 130 nodes take
+;; several (design 5.1; the server's own is 10,000).
+(defparameter *drive-read-step* 40)
+
 (defun populate-library (graph)
   "Fill GRAPH: 3 shelves; 120 volumes, every tenth without a year;
-Central holds them all and North three; three cites; one reader,
-deleted."
+4 atlases; 2 stamps; Central holds them all and North three; three
+cites; one reader, deleted."
   (let ((*graph* graph)
         (volumes '()))
     (define-drive-views)
@@ -88,6 +103,21 @@ deleted."
                         :since (+ 2000 (mod n 20)))
             (when (<= n 3)
               (make-holds :from north :to v :since 2020))))
+        (loop for i from 1 to 4
+              for region in '("North" "north" "East" "West")
+              for year from 2001
+              do (make-atlas
+                  :title (if (= i 4)
+                             (format nil "Atlas 04~A"
+                                     (make-string
+                                      200 :initial-element #\x))
+                             (format nil "Atlas ~2,'0D" i))
+                  :plate (format nil "P-~D" i)
+                  :region region
+                  :scale i
+                  :year year))
+        (make-stamp :mark "Round")
+        (make-stamp :mark "Square")
         ;; The first three volumes cite one another, in a ring.
         (let ((a (first volumes))
               (b (second volumes))
@@ -187,10 +217,14 @@ standard input to close."
           graph-db::*system-clock*
           (graph-db::open-system-clock system))
     (let ((root-port (free-tcp-port))
+          (step graph-db.gui::*read-step*)
           mounted-port
           mounted)
       (unwind-protect
            (progn
+             ;; Set, not bound: the listeners' threads read the
+             ;; global value.
+             (setf graph-db.gui::*read-step* *drive-read-step*)
              (make-library stores)
              (make-annex stores)
              (make-damaged stores)
@@ -207,6 +241,7 @@ standard input to close."
                      (return))))
         (ignore-errors (graph-db.gui:stop-gui))
         (when mounted (ignore-errors (clack:stop mounted)))
+        (setf graph-db.gui::*read-step* step)
         (dolist (name '(:drive-library :drive-annex :drive-damaged))
           (let ((graph (lookup-graph name)))
             (when (and graph (graph-db::graph-open-p graph))

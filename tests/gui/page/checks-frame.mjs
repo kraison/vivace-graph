@@ -48,7 +48,8 @@ export async function frameChecks(h, ctx) {
   // Boxes that would scroll sideways.
   const sideways = () => value(
     `Array.from(document.querySelectorAll(".top, .sidebar, .panel, ` +
-    `.panel-body, .pick-list-items, .canvas-status, .seg"))` +
+    `.panel-body, .find-form, .find-rows, .find-foot, ` +
+    `.canvas-status, .seg"))` +
     `.filter(function(e){return e.clientWidth>0&&` +
     `e.scrollWidth>e.clientWidth+1;}).map(function(e){` +
     `return e.className+" "+e.scrollWidth+">"+e.clientWidth;})`);
@@ -93,12 +94,8 @@ export async function frameChecks(h, ctx) {
   const volumes = await h.named("volume");
   const nameOf = {};
   for (const [name, id] of Object.entries(volumes)) nameOf[id] = name;
-  const listedIds = async () => value(
-    `Array.from(document.querySelectorAll(` +
-    `"#pick-list-items .pick-id")).map(function(e){` +
-    `return e.textContent;})`);
-  await h.listType("volume");
-  const [A, B, C] = await listedIds();
+  const [A, B, C] = ["Volume 041", "Volume 042", "Volume 043"]
+    .map((name) => volumes[name]);
   await h.seed("volume", A);
   await h.seed("volume", B);
 
@@ -253,12 +250,13 @@ export async function frameChecks(h, ctx) {
   await until(() => h.sidebarOpen());
   await click('tr[data-type="shelf"]');
   const byType = await until(async () => !(await h.sidebarOpen()));
-  await until(`document.querySelectorAll("#pick-list-items li")` +
+  await until(`document.querySelectorAll("#find-rows li.find-row")` +
               `.length === 3`);
   check("S3 3.1 a type's row folds the drawer and lists the type " +
         "in Find",
         !!byType && await seen("#find-panel") &&
-        (await count("#pick-list-items li")) === 3 &&
+        (await count("#find-rows li.find-row")) === 3 &&
+        (await h.foot()) === "3 of 3" &&
         !(await seen("#node-panel")));
   await fits("900 by 520");
 
@@ -305,17 +303,18 @@ export async function frameChecks(h, ctx) {
   await until(() => h.sidebarOpen());
   await h.shot("narrow-drawer");
   await click('tr[data-type="shelf"]');
-  await until(`document.querySelectorAll("#pick-list-items li")` +
+  await until(`document.querySelectorAll("#find-rows li.find-row")` +
               `.length === 3 && document.getElementById(` +
-              `"pick-list-title").textContent === "Pick a shelf node"`);
+              `"find-type").value === "shelf"`);
   const listTurn = await turns();
   const drawnBefore = await h.nodesDrawn();
-  await click("#pick-list-items li");
+  await click("#find-rows li.find-row");
   await until(async () => (await h.nodesDrawn()) === drawnBefore + 1);
+  // Asked to read, the node takes the turn (design 3.3).
   check("P3 3.2 narrow, a type's row gives Find the turn and a row " +
-        "of the list gives it to the canvas",
+        "of the list gives it to the node",
         listTurn === "true,true,false" &&
-        (await turns()) === "false,true,false",
+        (await turns()) === "false,true,true",
         { listTurn, now: await turns() });
   await fits("400 by 760");
 

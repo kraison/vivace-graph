@@ -2511,6 +2511,21 @@ are in the page."
           "~A assigns to the page's address" name)))
   (is (search "replaceState" (%static-file "js/address.js"))))
 
+(test frontend-find-is-in-the-page
+  "GH #581, read out of the sources: Find's elements are in the
+page and the old list's are in no file of it."
+  (let ((index (%static-file "index.html")))
+    (dolist (id '("find-in-graph" "find-on-canvas" "find-form"
+                  "find-type" "find-slot" "find-op" "find-value"
+                  "find-go" "find-hint" "find-named" "canvas-form"
+                  "canvas-filter" "find-rows" "find-foot"))
+      (is (search (format nil "id=\"~A\"" id) index)
+          "index.html has no element ~A" id))
+    (is (null (search "pick-list" index))))
+  (dolist (script (%frontend-scripts))
+    (is (null (search "pick-list" (cdr script)))
+        "~A names the old list" (car script))))
+
 (test read-only-refuses-the-management-verbs
   "READ-ONLY: close and open answer 403 read-only from the ENDPOINT
 before touching the graph -- it stays open -- reads still answer, and

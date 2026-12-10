@@ -13,6 +13,25 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **The GUI's Find searches the graph** (#581, the explorer's rework,
+  #553). Find's panel has a form in place of a list of fifty nodes: a
+  vertex type with its stored count, a slot (marked where an index
+  serves it), "starts with", "contains" or "is", and a value or a
+  node's id. A line says what the search will do before it is run: a
+  list as stored, an id looked up directly, an index, or a read of the
+  type a step at a time. The foot says how far the search got and
+  offers More, Read on, and "Add these N to canvas". A row is the
+  node's name with two more slots, or with the slot that matched. A
+  second list, "On the canvas", is every node drawn, by name,
+  filtered as it is typed in.
+- **"Named by" in the GUI** (#581): a person chooses, for a type, the
+  slots its nodes are named by. The choice is kept in the browser for
+  the graph, sent with every request that returns nodes, and renames
+  Find's list, the canvas's nodes and the open node at once.
+- **`allSlots` in the GUI's stats** (#581): each vertex type's entry
+  lists the type's slots with its ancestors'. `slots` stays the
+  type's own.
+
 - **Replication and view-walk benchmarks** (#574):
   `tests/perf/replication-bench.lisp`. A master streaming to a slave,
   catching up and live; a device's syncs with its hub over a socket, from
@@ -48,6 +67,14 @@ between releases; cutting a release renames it to the new version and dates it.
   again replaces it, and NIL removes it.
 
 ### Changed
+
+- **A row of the GUI's Find opens its node** (#581). It puts the node
+  on the canvas, selects it and opens it to be read, and Find stays
+  open where there is room; the old list's row seeded the canvas and
+  closed the list. A vertex type's row in the stats sets Find's type.
+  The workbench's "Send N nodes to canvas" asks one `briefs` request
+  in place of a `node` request for each id. Clear leaves Find's
+  search as it is.
 
 - **The GUI's page has a new frame** (#580, the explorer's rework,
   #553). A bar holds a button with the picked graph's name and the

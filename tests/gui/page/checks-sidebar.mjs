@@ -77,11 +77,12 @@ export async function sidebarChecks(h, ctx) {
     `return b.querySelector(".stat-label").textContent===` +
     `${JSON.stringify(label)};});` +
     `return s?s.querySelector(".stat-value").textContent:null;}())`);
-  // 3 shelves, 120 volumes and the deleted reader; 123 holds, 3 cites.
+  // 3 shelves, 120 volumes, 4 atlases, 2 stamps and the deleted reader;
+  // 123 holds, 3 cites.
   const totals = [await stat("vertices"), await stat("edges"),
                   await stat("on disk")];
   check("S1 the totals",
-        totals[0] === "124" && totals[1] === "126" &&
+        totals[0] === "130" && totals[1] === "126" &&
         /^[\d.]+ (B|KiB|MiB|GiB)$/.test(totals[2] || ""), totals);
 
   const kinds = await value(
@@ -94,8 +95,9 @@ export async function sidebarChecks(h, ctx) {
   check("S2 counts by type, V and E marked, with the note on deleted " +
         "nodes",
         JSON.stringify(kinds) === JSON.stringify([
-          "edge E cites 3", "edge E holds 123", "vertex V reader 1",
-          "vertex V shelf 3", "vertex V volume 120"]) &&
+          "edge E cites 3", "edge E holds 123", "vertex V atlas 4",
+          "vertex V reader 1", "vertex V shelf 3", "vertex V stamp 2",
+          "vertex V volume 120"]) &&
         /deleted nodes/.test(note || "") && /compacted/.test(note || ""),
         { kinds, note });
 
@@ -122,19 +124,22 @@ export async function sidebarChecks(h, ctx) {
 
   // --- a type's row ------------------------------------------------------
   await click("#tab-query");
-  await h.listType("volume");
+  await h.findType("volume");
+  const typeIs = () => value(
+    `document.getElementById("find-type").value`);
   check("S3 a vertex type's row lists its nodes and shows the Explorer",
-        (await count("#pick-list-items li")) === 50 &&
+        (await typeIs()) === "volume" &&
+        (await count("#find-rows li.find-row")) === 40 &&
         await seen("#find-panel") && await seen("#explorer-view") &&
         !(await seen("#workbench-view")),
-        await text("#pick-list-notice"));
+        await h.foot());
 
   let mark = h.requests.length;
   await click('tr[data-type="holds"]');
   await h.idle(400);
   check("S4 an edge type's row does nothing",
-        (await text("#pick-list-title")) === "Pick a volume node" &&
-        (await count("#pick-list-items li")) === 50 &&
+        (await typeIs()) === "volume" &&
+        (await count("#find-rows li.find-row")) === 40 &&
         h.asked(/\/nodes\?/, mark).length === 0,
         h.asked(/\/nodes\?/, mark));
 
@@ -144,7 +149,7 @@ export async function sidebarChecks(h, ctx) {
   await click("#wb-add-vertex");
   const builderRows = await count("#wb-match .wb-row");
   await click("#tab-explorer");
-  await click("#pick-list-items li");
+  await click("#find-rows li.find-row");
   await until(async () => (await h.nodesDrawn()) === 1);
   const drawn = await h.cy("cy.nodes()[0].id()");
   await h.tap(drawn);
@@ -166,6 +171,11 @@ export async function sidebarChecks(h, ctx) {
     `.indexOf("drive-annex is not open") >= 0`);
   check("S8 a closed graph shows the server's message",
         !!closedSaid, await text("#stats-body"));
+  check("3.3 with a closed graph picked Find says to pick an open one",
+        (await text("#find-rows .find-note")) ===
+          "Pick an open graph to find its nodes." &&
+        (await count("#find-type option")) === 0,
+        await text("#find-rows"));
   check("3.1 with a closed graph picked the sidebar is open",
         await h.sidebarOpen() && await seen("#sidebar"));
 

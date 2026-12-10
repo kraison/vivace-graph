@@ -100,7 +100,10 @@ function schemaItem(t) {
   return li;
 }
 
-export function createStatsPane({ bodyEl, onTypeSelect }) {
+// ONSTATS(name, stats) is told each answer rendered, and null for
+// no graph or an error: Find reads its types from it and asks for
+// no stats of its own (S9, GH #581).
+export function createStatsPane({ bodyEl, onTypeSelect, onStats }) {
   // Monotonic token: a slow response for a graph the user has since
   // navigated away from must not overwrite the newer render.
   let requestToken = 0;
@@ -158,10 +161,12 @@ export function createStatsPane({ bodyEl, onTypeSelect }) {
     const token = ++requestToken;
     if (!name) {
       showPlaceholder("Select a graph.");
+      if (onStats) onStats(null, null);
       return;
     }
+    let stats = null;
     try {
-      const stats = await api.stats(name);
+      stats = await api.stats(name);
       if (token !== requestToken) return; // stale response, drop it
       renderStats(stats);
     } catch (err) {
@@ -169,6 +174,7 @@ export function createStatsPane({ bodyEl, onTypeSelect }) {
       // 404 "Graph X is not open", etc. -- the API's message, as-is.
       showErrorMessage(err.message);
     }
+    if (onStats) onStats(name, stats);
   }
 
   return {
