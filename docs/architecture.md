@@ -150,17 +150,17 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `graph.lisp:537-709, 974-1279, 1440-1579`;
+*Drawn from:* `graph.lisp:537-709, 974-1281, 1442-1581`;
 `allocator.lisp:3-8, 229-240`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;
 `index.lisp:708-728`; `count-index.lisp:616-640`;
-`unique-constraint.lisp:997-1049`; `spatial-registry.lisp:117-125`;
+`unique-constraint.lisp:1062-1114`; `spatial-registry.lisp:117-125`;
 `transactions.lisp:1202-1226, 1688-1695, 2596-2635, 2678-2787,
 3342-3384, 3850-3856, 4058-4104`; `txn-log.lisp:7-86, 170-189`;
 `backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 354-395,
-1050-1081, 1203-1217, 1342`; `shadow-store.lisp:85-120, 305-307,
+1051-1082, 1206-1220, 1345`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:155-158,
 224-227, 508-511`; `peer-streaming.lisp:2284-2286`;
 `peer-disclosure.lisp:3-63`;
@@ -247,7 +247,7 @@ is recursive (`utilities.lisp:602-612`,
 `transactions.lisp:908-949, 1029-1047, 1246, 2063-2099, 2810-2815,
 3277-3280, 3393, 3458-3460, 3576, 3624-3627, 3656, 3910-3974,
 4054-4056, 4113-4118, 4157-4171`; `graph-class.lisp:108, 220, 306-325,
-464-471, 539-546`; `graph.lisp:707, 1226-1227, 1288-1289`;
+464-471, 539-546`; `graph.lisp:707, 1228-1229, 1290-1291`;
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-120, 220, 254, 542-545, 612-631, 687-729`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,

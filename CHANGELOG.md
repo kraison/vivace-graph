@@ -18,6 +18,19 @@ between releases; cutting a release renames it to the new version and dates it.
   `query-precondition-error`, by the slot's name or a one-element list,
   because a one-slot read looked only at `:unique` slot options. It now
   falls back to the `def-unique` tuple.
+- **A `:unique` slot added to a stored type was never built** (#599).
+  When the store already had a `unique-indexes.dat`, the open restored
+  it and skipped the rebuild, and nothing built the new slot's index:
+  `unique-lookup` missed the stored nodes and a duplicate committed. A
+  memory graph whose image carried its unique indexes did the same. The
+  open now builds a missing `:unique` slot index from its owner's
+  nodes, as it builds a missing `def-unique`, on disk and in memory. A
+  duplicate already stored is logged and the first kept, and a value
+  whose key cannot be built is logged and left out, so the open goes
+  on. The same
+  happens after a rollback to a release that lacked the constraint
+  dropped it from the sidecar. A duplicate accepted before upgrading
+  stays: `regenerate-unique-indexes` names it in the log.
 
 ## [5.3.0] - 2026-12-10
 

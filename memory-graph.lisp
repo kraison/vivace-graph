@@ -412,7 +412,8 @@ structurally instead of regenerating them.")
 (declaim (ftype (function (t) t) %dump-unique-indexes rebuild-unique-indexes
                                  rebuild-secondary-indexes
                                  install-secondary-indexes
-                                 install-unique-tuple-constraints)
+                                 install-unique-tuple-constraints
+                                 install-unique-slot-constraints)
          (ftype (function (t t) t) %load-unique-indexes))
 (defvar *memory-image-unique-loaded* nil
   "Bound NIL by OPEN-MEMORY-GRAPH; set T by the image restore when the unique-index
@@ -1160,6 +1161,8 @@ caller's abort guard.  Returns GRAPH."
     ;; INDEXES above already makes.  A normal reopen restores every constraint
     ;; from the image, so this is a no-op there.  Scans per owner type, so an
     ;; unrelated class's blobs stay unmaterialized either way (GH #107).
+    ;; A :UNIQUE slot the image lacks, likewise (GH #599).
+    (install-unique-slot-constraints graph)
     (install-unique-tuple-constraints graph)
     ;; General ordered indexes: rebuild-on-open on the memory backend (image
     ;; persistence is a follow-up, mirroring unique's v1).  REBUILD covers the

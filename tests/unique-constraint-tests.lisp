@@ -733,3 +733,185 @@ the transaction's own (GH #598)."
         (let ((b (make-uq-widget :code "b")))
           (is (equalp (id b)
                       (id (unique-lookup g 'uq-widget 'code "b")))))))))
+
+;;;; A :UNIQUE slot declared after its type's nodes were stored (GH #599).
+
+(defun %uq-define-gadget (name unique &optional (kind :vertex))
+  "Define NAME, a vertex (or with KIND :EDGE an edge) with a SERIAL slot,
+its :UNIQUE spec UNIQUE (T, or a canonicalizer) when it is not NIL: a
+program's two releases, one before the constraint and one after."
+  (eval `(,(if (eq kind :edge) 'def-edge 'def-vertex) ,name ()
+           ((serial :initarg :serial
+                    ,@(when unique `(:unique ,unique))))
+           :graph-db-unique-test)))
+
+(defun %uq-make-gadget (name serial &optional (kind :vertex))
+  "A NAME with SERIAL; an edge between two fresh UQ-USERs for :EDGE."
+  (let ((make (intern (format nil "MAKE-~A" (symbol-name name))
+                      :graph-db/test)))
+    (if (eq kind :edge)
+        (funcall make
+                 :from (make-uq-user :uname (format nil "f-~A" (gensym))
+                                     :email (format nil "~A@f" (gensym)))
+                 :to (make-uq-user :uname (format nil "t-~A" (gensym))
+                                   :email (format nil "~A@t" (gensym)))
+                 :serial serial)
+        (funcall make :serial serial))))
+
+(defun %uq-gadget-store (path name memory &optional (kind :vertex))
+  "A closed store at PATH holding a UQ-USER, so that it has unique
+indexes to restore, and a NAME with serial \"s1\", NAME not yet unique."
+  (%uq-define-gadget name nil kind)
+  (let ((g (if memory
+               (graph-db::make-memory-graph *uq-graph-name* path)
+               (make-graph *uq-graph-name* path :buffer-pool-size 1000))))
+    (let ((*graph* g))
+      (with-transaction ()
+        (make-uq-user :uname "root" :email "root@x.com")
+        (%uq-make-gadget name "s1" kind)))
+    (close-graph g :snapshot-p memory)))
+
+(defmacro %uq-recording-slot-builds ((built) &body body)
+  "Run BODY with (BUILT) the owners of the :UNIQUE slot indexes built in
+it, latest first; (SETF (BUILT) NIL) forgets them."
+  (let ((log (gensym "LOG")) (original (gensym "ORIGINAL")))
+    `(let ((,log (list nil))
+           (,original (fdefinition 'graph-db::%build-unique-slot-index)))
+       (setf (fdefinition 'graph-db::%build-unique-slot-index)
+             (lambda (g d) (push (second d) (first ,log))
+               (funcall ,original g d)))
+       (unwind-protect
+            (flet ((,built () (first ,log))
+                   ((setf ,built) (v) (setf (first ,log) v)))
+              ,@body)
+         (setf (fdefinition 'graph-db::%build-unique-slot-index)
+               ,original)))))
+
+(defun %uq-check-late-unique (g name &optional (kind :vertex))
+  "The stored s1 is found through the new constraint, and a second s1
+is refused."
+  (let ((*graph* g))
+    (is-true (unique-lookup g name 'serial "s1")
+             "the open built the new constraint from the stored node")
+    (signals unique-constraint-violation
+      (with-transaction () (%uq-make-gadget name "s1" kind)))))
+
+(defun %uq-late-unique-on-disk (kind)
+  "A NAME of KIND stored, made unique, reopened twice: the first open
+builds the missing index, the second restores every one and builds
+none."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir))
+          (name (uq-fresh-class-name "UQ-GADGET-")))
+      (%uq-gadget-store path name nil kind)
+      (is (probe-file (graph-db::unique-index-root-file path)))
+      (%uq-define-gadget name t kind)
+      (%uq-recording-slot-builds (built)
+        (let ((g (open-graph *uq-graph-name* path :buffer-pool-size 1000)))
+          (unwind-protect
+               (progn (is (member name (built)) "the new index was built")
+                      (is (find name (cl-store:restore
+                                      (graph-db::unique-index-root-file
+                                       path))
+                                :key #'first)
+                          "its root is in the sidecar before the close")
+                      (%uq-check-late-unique g name kind))
+            (ignore-errors (close-graph g))))
+        (setf (built) nil)
+        (let ((g (open-graph *uq-graph-name* path :buffer-pool-size 1000)))
+          (unwind-protect
+               (progn (is (null (built)) "a reopen restored all, built none")
+                      (is-true (unique-lookup g name 'serial "s1")))
+            (ignore-errors (close-graph g))
+            (collect-garbage)))))))
+
+(test open-builds-a-unique-slot-added-to-a-stored-type
+  "A :UNIQUE slot added to a type whose nodes are stored is built at the
+open from those nodes, though the store's unique sidecar names other
+indexes and not this one; the next reopen restores it (GH #599)."
+  (%uq-late-unique-on-disk :vertex))
+
+(test open-builds-a-unique-slot-added-to-a-stored-edge-type
+  "The same for an edge type (GH #599)."
+  (%uq-late-unique-on-disk :edge))
+
+(test a-memory-open-builds-a-unique-slot-added-to-a-stored-type
+  "The same on a memory graph whose image carries its unique indexes
+(GH #599)."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir))
+          (name (uq-fresh-class-name "UQ-MGADGET-")))
+      (%uq-gadget-store path name t)
+      (%uq-define-gadget name t)
+      (let ((g (graph-db::open-memory-graph *uq-graph-name* path)))
+        (unwind-protect (%uq-check-late-unique g name)
+          (ignore-errors (close-graph g :snapshot-p nil))
+          (collect-garbage))))))
+
+(defun %uq-late-store (path name serials)
+  "A closed disk store at PATH holding a UQ-USER and one NAME for each
+of SERIALS, NAME not yet unique."
+  (%uq-define-gadget name nil)
+  (let ((g (make-graph *uq-graph-name* path :buffer-pool-size 1000)))
+    (let ((*graph* g))
+      (with-transaction ()
+        (make-uq-user :uname "root" :email "root@x.com")
+        (dolist (serial serials) (%uq-make-gadget name serial))))
+    (close-graph g :snapshot-p nil)))
+
+(test a-late-unique-slot-is-built-around-what-it-cannot-take
+  "Building a new :UNIQUE slot at the open keeps the first of a value
+already stored twice, leaves out a null and a value its canonicalizer
+refuses, and the open goes on (GH #599)."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir))
+          (name (uq-fresh-class-name "UQ-TOLERANT-")))
+      (%uq-late-store path name '("s1" "s1" nil "boom" "s2"))
+      (%uq-define-gadget name 'uq-boom-canon)
+      (let ((g (open-graph *uq-graph-name* path :buffer-pool-size 1000)))
+        (unwind-protect
+             (let ((*graph* g))
+               (is (= 2 (uq-index-size g name 'serial))
+                   "s1 once and s2: not the duplicate, the null or boom")
+               (is-true (unique-lookup g name 'serial "s1"))
+               (signals unique-constraint-violation
+                 (with-transaction () (%uq-make-gadget name "s1"))))
+          (ignore-errors (close-graph g))
+          (collect-garbage))))))
+
+(test a-late-unique-slot-build-cut-short-leaves-no-index
+  "A scan that fails part way leaves no half-built index and no root in
+the sidecar, and the next open builds it whole (GH #599)."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir))
+          (name (uq-fresh-class-name "UQ-CUT-")))
+      (%uq-late-store path name '("s1" "s2"))
+      (%uq-define-gadget name t)
+      (let ((original (fdefinition 'graph-db:map-vertices)))
+        (setf (fdefinition 'graph-db:map-vertices)
+              (lambda (fn graph &rest args &key vertex-type &allow-other-keys)
+                (if (eq vertex-type name)
+                    (apply original
+                           (let ((n 0))
+                             (lambda (node)
+                               (when (= 2 (incf n))
+                                 (error "injected: the scan is cut short"))
+                               (funcall fn node)))
+                           graph args)
+                    (apply original fn graph args))))
+        (unwind-protect
+             (signals error
+               (open-graph *uq-graph-name* path :buffer-pool-size 1000))
+          (setf (fdefinition 'graph-db:map-vertices) original)))
+      (is (not (find name (cl-store:restore
+                           (graph-db::unique-index-root-file path))
+                     :key #'first))
+          "no root of a half-built index was saved")
+      (let ((g (open-graph *uq-graph-name* path :buffer-pool-size 1000
+                                                 :if-not-closed :recover)))
+        (unwind-protect
+             (let ((*graph* g))
+               (is (= 2 (uq-index-size g name 'serial)))
+               (is-true (unique-lookup g name 'serial "s2")))
+          (ignore-errors (close-graph g))
+          (collect-garbage))))))
