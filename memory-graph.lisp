@@ -311,6 +311,7 @@ Registers the graph and returns it."
   ;; from the durable journal, so there an unclean shutdown is recovered.
   (when (probe-file (format nil "~A.dirty" location))
     (error 'store-not-closed-cleanly-error :location location))
+  (%refuse-a-store-at location)               ; a closed store (GH #587)
   (ensure-directories-exist location)
   (let* ((path (pathname location))
          (graph (%make-empty-memory-graph
@@ -361,7 +362,8 @@ Registers the graph and returns it."
       (unless done
         ;; The marker is always ours here: a pre-existing one was
         ;; refused above (GH #250).
-        (%abort-memory-graph-open graph nil)))))
+        (%abort-memory-graph-open graph nil)
+        (%remove-made-store-files location)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Durability (design §7).  Three tiers, all reusing the existing journal:

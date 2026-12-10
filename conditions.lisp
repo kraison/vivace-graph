@@ -109,6 +109,16 @@ Run recovery -- the procedure is: delete ~A and reopen; OPEN-GRAPH ~
 then runs recovery itself.  A caller that knows no live process holds ~
 the store may instead reopen with :IF-NOT-CLOSED :RECOVER." dirty dirty)))))
 
+;; A store's files under LOCATION: MAKE-GRAPH and MAKE-MEMORY-GRAPH
+;; refuse rather than build over it (GH #587).
+(define-condition store-already-exists-error (error)
+  ((location :initarg :location
+             :reader store-already-exists-location))
+  (:report (lambda (error stream)
+             (format stream "~A already holds a store; open it with ~
+OPEN-GRAPH (OPEN-MEMORY-GRAPH for a memory graph), or make the graph ~
+elsewhere." (store-already-exists-location error)))))
+
 (define-condition dirty-marker-already-gone-warning (warning)
   ;; Named, not a bare string WARN, so a caller or test can HANDLER-BIND
   ;; on it specifically (GH #246; convention per GH #170's

@@ -136,6 +136,8 @@
            #:store-not-closed-location
            #:store-closed-cleanly-p
            #:dirty-marker-already-gone-warning
+           #:store-already-exists-error                  ; GH #587
+           #:store-already-exists-location
            #:dirty-marker-already-gone-location
            ;; edge store-occupancy sidecar (GH #167)
            #:edge-type-stores
