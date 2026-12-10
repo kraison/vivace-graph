@@ -587,8 +587,9 @@ outright."
       (make-ix-employee :name "e" :age 30 :title "boss"))
     ;; querying via the parent class sees both
     (is (equal '("e" "p") (ix-names (index-lookup g 'ix-person 'age 30))))
-    ;; querying via the subclass sees the subclass instance (rooted at ancestor)
-    (is (member "e" (mapcar #'ix-name (index-lookup g 'ix-employee 'age 30)) :test #'string=))))
+    ;; querying via the subclass sees the subclass instance (rooted at
+    ;; ancestor), and only it (GH #585)
+    (is (equal '("e") (ix-names (index-lookup g 'ix-employee 'age 30))))))
 
 ;;; --- reopen (on-disk sidecar) -----------------------------------------------
 

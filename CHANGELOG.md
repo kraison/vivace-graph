@@ -146,6 +146,17 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **An index read through a subclass returned its siblings' nodes**
+  (#585). An index declared on a parent type holds every subclass's
+  nodes, and `index-lookup`, `index-range`, `map-index`,
+  `find-by-slot` and `find-slot-range` named with one subclass returned
+  the others' too. They now keep the class asked for and its own
+  subclasses; the walk still reads every match of the parent's index.
+  `index-count`, `map-index-prefixes`, `count-index-lookup` and
+  `map-count-index` read entries or counts, which carry no type, so a
+  subclass of the index's owner now signals `query-precondition-error`
+  there instead of answering for the whole parent. Read those through
+  the owner, or declare an index on the subclass.
 - **A device killed during or just after a sync** (#573) puts itself
   right at its next open. It writes `pull-pending.dat` before it applies
   what it pulls, and removes it once that is safe: on disk at a clean

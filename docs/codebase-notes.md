@@ -54,7 +54,9 @@ unless `:include-subclasses-p` is nil.
 
 **A lookup by an indexed slot.** `graph-db:index-lookup` takes the graph,
 the class, the slot and the value, and returns the matching vertices.
-`graph-db:def-index` declares the index.
+`graph-db:def-index` declares the index. Through a subclass of the
+index's owner it walks every match of the owner's index and keeps the
+subclass's (#585): give a small subclass an index of its own.
 
 **A lookup by a unique value.** `graph-db:unique-lookup` takes the graph,
 the class, the slot or slot list and the value, and returns the holder
