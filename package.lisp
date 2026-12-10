@@ -136,6 +136,8 @@
            #:store-not-closed-location
            #:store-closed-cleanly-p
            #:dirty-marker-already-gone-warning
+           #:store-already-exists-error                  ; GH #587
+           #:store-already-exists-location
            #:dirty-marker-already-gone-location
            ;; edge store-occupancy sidecar (GH #167)
            #:edge-type-stores
@@ -455,6 +457,7 @@
            #:domain-range-violation
            ;; deterministic refusals + refused peer pushes (GH #151)
            #:constraint-violation #:vector-dimension-violation
+           #:peer-refusal-text                         ; GH #584
            #:peer-rejection #:peer-rejection-op-id #:peer-rejection-origin
            #:peer-rejection-lamport #:peer-rejection-device-seq
            #:peer-rejection-condition #:peer-rejection-message

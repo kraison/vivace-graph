@@ -56,6 +56,9 @@
                 (string-id (vcv-node-id c))
                 (vcv-expected c) (vcv-value c)))))))
 
+(defmethod peer-refusal-text ((c value-constraint-violation))
+  (princ-to-string c))           ; the op's own node, value and the rule
+
 (defvar *schema-value-constraint-metadata* (make-hash-table)
   "graph-name (symbol) -> list of VALUE-CONSTRAINT-SPECs (newest first).")
 

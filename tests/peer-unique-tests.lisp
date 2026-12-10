@@ -220,3 +220,52 @@ still compute the right key on a reopened graph)."
                  (let ((v (copy (lookup-vertex vid)))) (setf (pu-code v) "k2") (save v)))
                (finishes (with-transaction () (make-pu-user :code "k1" :email "reuse@x.com"))))
           (close-graph g :snapshot-p nil))))))
+
+(test a-migrated-device-store-refuses-a-value-unique-by-origin
+  "MIGRATE-GRAPH replays a device's store into a plain graph, which keys
+an :ORIGIN-scoped value under one origin of its own.  Its close leaves
+no such sidecar, so the store's first open as the device rebuilds the
+index with the real origins and refuses the same value again (GH #583)."
+  (with-temp-directory (root)
+    (let ((old-dir (namestring (merge-pathnames "pu-old/" root)))
+          (new-dir (namestring (merge-pathnames "pu-new/" root))))
+      (flet ((device (dir make)
+               (funcall (if make #'make-graph #'open-graph)
+                        *pu-graph-name* dir
+                        :peer-role :device :origin-id *pu-dev-origin*
+                        :peer-host "localhost" :replication-port 0
+                        :buffer-pool-size 1000)))
+        (let ((g (device old-dir t)))
+          (let ((*graph* g))
+            (with-transaction () (make-pu-user :code "same")))
+          (close-graph g :snapshot-p nil))
+        ;; The first close writes node-origins.dat; the second finds it.
+        (close-graph (device old-dir nil) :snapshot-p nil)
+        (is (probe-file (graph-db::unique-index-root-file old-dir))
+            "a device's own close keeps its unique sidecar")
+        (let ((g (graph-db::migrate-graph
+                  *pu-graph-name* old-dir new-dir
+                  :package :graph-db/test
+                  :snapshot-file (namestring
+                                  (merge-pathnames "pu.snapshot" root)))))
+          (close-graph g :snapshot-p nil))
+        (let ((g (device new-dir nil)))
+          (unwind-protect
+               (let ((*graph* g))
+                 (signals graph-db:unique-constraint-violation
+                   (with-transaction () (make-pu-user :code "same")))
+                 (is (= 1 (length (map-vertices #'identity g
+                                                :collect-p t
+                                                :vertex-type 'pu-user)))))
+            (close-graph g :snapshot-p nil)))))))
+
+(test a-plain-store-keeps-its-unique-sidecar
+  "A plain store, with no peer's node-origins.dat, saves its unique
+sidecar at close as before (GH #583)."
+  (with-temp-directory (dir)
+    (let ((g (make-graph *pu-graph-name* (namestring dir)
+                         :buffer-pool-size 1000)))
+      (let ((*graph* g))
+        (with-transaction () (make-pu-user :code "plain")))
+      (close-graph g :snapshot-p nil))
+    (is (probe-file (graph-db::unique-index-root-file (namestring dir))))))

@@ -580,7 +580,7 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 - *On Shutdown:* When you call ~close-graph~, all files are safely synced to disk, and only then is the ~.dirty~ file deleted.
 - *On Next Startup:* When you next call ~open-graph~, it first checks for the existence of the ~.dirty~ file.
   - If the file is *not* present, it means the last session was closed cleanly. The graph opens normally.
-  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. Each file's header carries its transaction-id, written under the commit lock just before the rename that gives the file its name, so a file a killed process leaves carries it too (#537; before 5.2.0 it was written after the lock, and such a file had 0). Recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). A header of 0 is accepted: a file left by a crash under an older release has it. ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246).
+  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. Each file's header carries its transaction-id, written under the commit lock just before the rename that gives the file its name, so a file a killed process leaves carries it too (#537; before 5.2.0 it was written after the lock, and such a file had 0). Recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). A header of 0 is accepted: a file left by a crash under an older release has it. ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246). A cleanly closed store has no ~.dirty~, so ~make-graph~ and ~make-memory-graph~ also refuse a location holding one of the files only a store writes (~heap.dat~, ~schema.dat~ or ~graph.img~) with ~store-already-exists-error~, whose ~store-already-exists-location~ reader names it (#587). Before that, ~make-graph~ over a closed store reset its heap's allocation before failing, and the next open wrote over the store's nodes. A make that fails before it has built a store removes those files again, so a retry runs; a disk make that fails later leaves a whole, empty store, which ~open-graph~ opens (GH #224).
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
 
@@ -4059,7 +4059,13 @@ across verbatim after the replay — their keys are node ids, which survive
 it — and logs what it carried (vivace-graph#289). Before that fix the next
 ~open-graph :peer-role~ recreated each one empty, which reset the clock
 and forgot every applied op, silently and only at the next sync. A store
-without them carries nothing.
+without them carries nothing. The graph ~migrate-graph~ returns is a plain
+one, which keys a value unique by origin under one origin of its own; in
+a store holding ~node-origins.dat~ it removes its unique-index sidecar at
+close instead of saving it, as does any plain open of a peer's store, so
+the store's next open as a peer rebuilds those indexes with the real
+origins (#583). A store migrated before that fix wants one
+~regenerate-unique-indexes~ after its first open as a peer.
 
 *Copies and moves.* A path stored *inside* a persisted structure says where
 it was created, not where it now lives. The linear hash tables under
@@ -4620,7 +4626,7 @@ Because the graph model, `with-transaction`, OCC validation, and the Prolog engi
 Having no heap, an in-memory graph's durable record is the same write-ahead transaction journal (the ~.txn~ files) the on-disk engine produces — here *retained* rather than folded into a heap. Each entry's header carries its own id, written before the rename that commits it (#537), and recovery refuses an entry whose header id disagrees with its filename (~transaction-file-id-mismatch~, #422). On top of the journal it keeps a *checkpoint image*: a single file (~graph.img~) written at each clean ~close-graph~ that captures the whole graph — the node tables *and* the derived structures (indexes, spatial grid, views). Opening restores that image in one read, then replays any journal entries committed after it.
 
 - *Clean close* → the image is written and the journal cleared; the next open restores the image quickly.
-- *Crash* (no clean close) → the retained journal replays on the next open. An in-memory graph *opened* over a ~.dirty~ marker tolerates it: it always rebuilds from its durable journal + image, so an unclean shutdown is *recovered*, not an error (contrast Chapter 3). *Creating* one there is different: ~make-memory-graph~ refuses a location carrying ~.dirty~ with ~store-not-closed-cleanly-error~, exactly as ~make-graph~ does — creating over a live or crashed store would silently orphan its journal and image (vivace-graph#250). A consequence worth stating: because ~.dirty~ is superseded blindly, a memory graph deliberately provides *no cross-process exclusion* — nothing stops a second process from opening the same directory — so where that matters, exclusion is the application's responsibility (GH #246).
+- *Crash* (no clean close) → the retained journal replays on the next open. An in-memory graph *opened* over a ~.dirty~ marker tolerates it: it always rebuilds from its durable journal + image, so an unclean shutdown is *recovered*, not an error (contrast Chapter 3). *Creating* one there is different: ~make-memory-graph~ refuses a location carrying ~.dirty~ with ~store-not-closed-cleanly-error~, exactly as ~make-graph~ does — creating over a live or crashed store would silently orphan its journal and image (vivace-graph#250) — and a closed store's location with ~store-already-exists-error~ (#587). A consequence worth stating: because ~.dirty~ is superseded blindly, a memory graph deliberately provides *no cross-process exclusion* — nothing stops a second process from opening the same directory — so where that matters, exclusion is the application's responsibility (GH #246).
 
 Persisting the derived structures in the image — rather than rebuilding them on open — is what keeps open fast; rebuilding aggregate (reduce) views in particular is expensive.
 
@@ -4845,7 +4851,7 @@ On disk it closes the device and replays its live nodes into a fresh store besid
 
 On disk the fresh store is built in ~<location>.replacement~ beside the device's directory, and the old one is moved to ~<location>.replaced~ before it is deleted. Each holds a ~replacement.dat~ naming the store. If the process dies part way, the next ~open-graph~ (or ~make-graph~) of the location finishes or undoes the replacement from the markers alone: the device is then the old store or the compacted one, whole. If something else has been put at the location meanwhile, or the location is empty and the replacement beside it is not whole or cannot be read, the open (and ~make-graph~) signals ~store-replacement-cut-short~ and deletes nothing; move what is there aside, or put the old store back, and open again. If it cannot put the replacement back, the open signals. What it cannot remove afterwards (a permission, say) it logs as a warning and leaves for the next open, and the open goes on; ~compact-device~ refuses while it is there, for it still holds the old store. A directory with one of those names and no such marker is never deleted, unless it is empty, and ~compact-device~ refuses while one is there. Through a symbolic link, the directory the link names is the one replaced, and the link still reaches it; a link inside the store is removed with it, never followed, and a link under one of those names is in the way. A directory that holds a ~.dirty~ (a store open there) is never deleted, the renames are on disk (the parent directory is synced) before the old store is deleted, and ~make-graph~ refuses a location the replacement put back, or a directory one left. As with every open, no other process may use the store meanwhile (#518): one that opens the device while it is compacted can take the replacement for an abandoned one. The device's unique indexes are rebuilt at its first open after a compaction, so that values unique by origin are keyed by their origins again (#583).
 
-The application's record of refused ops, ~rejections.dat~, is kept. A rejection's message can quote a value, and for a unique value it names the node that holds it (#584): call ~clear-peer-rejections~ once they have been dealt with.
+The application's record of refused ops, ~rejections.dat~, is kept. A rejection's message can quote the device's own value, never a node of the hub's (#584); call ~clear-peer-rejections~ once they have been dealt with.
 
 What the file system and the disk keep of a file that was overwritten or removed is outside the engine. A journaling file system, a copy-on-write one and a flash disk's wear levelling can all keep old blocks: encrypt the disk where that matters.
 
@@ -4883,6 +4889,17 @@ Rejections are durable on both sides (~rejections.dat~, beside the graph,
 carried by ~migrate-graph~ with the other peer sidecars) and idempotent by
 op-id, so a device that re-streams before it has read the ack records the
 op once.
+
+A rejection's message is ~peer-refusal-text~ of the condition, not its
+report: the rule, and what the op itself carried, never what the hub
+alone holds (#584). A unique refusal says the value is held by another
+node, without naming it, for that node may be outside the device's
+scope. A cardinality refusal leaves out the count of edges, a
+domain/range refusal the endpoint's class, and the spacetime overlap and
+membership refusals the hub's claims. A refusal of the application's
+own, a ~constraint-violation~ subclass, reads as its type alone unless
+the application specializes ~peer-refusal-text~. The hub's log keeps the
+full report.
 
 *** A peer that is killed
 
@@ -7895,7 +7912,7 @@ This chapter provides a categorized reference for the most important exported sy
 
 **** Graph Management
 - ~make-graph (name location &key index-backend ... )~ ::
-  Creates a new, empty graph database at the specified ~location~. The ~name~ must be a keyword and should match the graph name used in your schema definitions. A ~location~ already carrying a ~.dirty~ marker is refused upfront with ~store-not-closed-cleanly-error~, before anything is created (GH #246). ~:index-backend~ (~:skip-list~, the default, or ~:bplus-tree~) selects the ordered-index engine for this graph's views/unique/spatial indexes; it defaults to the global ~*index-backend*~. Returns a `graph` object. See Chapter 3, "Ordered indexes and pluggable backends."
+  Creates a new, empty graph database at the specified ~location~. The ~name~ must be a keyword and should match the graph name used in your schema definitions. A ~location~ already carrying a ~.dirty~ marker is refused upfront with ~store-not-closed-cleanly-error~, before anything is created (GH #246), and one holding a closed store's files with ~store-already-exists-error~ (#587): open those with ~open-graph~. ~:index-backend~ (~:skip-list~, the default, or ~:bplus-tree~) selects the ordered-index engine for this graph's views/unique/spatial indexes; it defaults to the global ~*index-backend*~. Returns a `graph` object. See Chapter 3, "Ordered indexes and pluggable backends."
 
 - ~open-graph (name location &key index-backend initial-accepting-state ... )~ ::
   Opens an existing graph database from ~location~. Fails with ~store-not-closed-cleanly-error~ if the database was not closed cleanly (i.e., if the ~.dirty~ file exists); delete the marker and reopen — ~open-graph~ then runs recovery itself (GH #246), which fails with ~transaction-file-id-mismatch~ on a ~tx/*.txn~ file whose header id disagrees with its filename (#422). ~:index-backend~ governs only *new* indexes created after open; each existing index reopens on the backend it was written with (its persisted tag). ~:initial-accepting-state~ (default ~t~, GH #170) is the state the graph is left in once this call returns — used by ~shadow-store~'s reopen to come back ~:read-only~. The transaction manager itself always starts at ~:opening~ (review round 3), before the graph is registered anywhere, for the duration of ~open-graph~'s own internal rebuild/recovery steps; it flips to ~:initial-accepting-state~ only at the very end, once the graph is fully open. Returns a `graph` object. ~:gc-heap-p~ says when the on-disk heap is collected, a walk of every node: ~:recovery~ (the default) only on an open that recovers transactions, ~t~ on every open, ~nil~ never (GH #510); it runs after the log is replayed (GH #524).
@@ -8071,6 +8088,9 @@ This chapter provides a categorized reference for the most important exported sy
 
 - ~make-graph / make-memory-graph (... :peer-role :device :origin-id id :peer-host host :replication-port p :replication-key k)~ ::
   Constructs a *device* peer graph bound to a hub. ~:origin-id~ is the opaque, hub-minted 16-byte device identity.
+
+- ~peer-refusal-text (condition)~ ::
+  The message a hub sends a device whose op ~condition~, a ~constraint-violation~, refused: the rule and what the op carried, never another node's id or the hub's data.  The default names the condition's type only; specialize it for a refusal of your own.  Chapter 16 (#584).
 
 - ~compact-device (graph)~ ::
   Rewrites the store of the peer device ~graph~ to hold its live nodes and nothing else, so that nothing of a purged node is left in its files, and closes it; open it again with your own arguments.  Returns its location.  Signals ~device-not-compactable~, leaving ~graph~ as it was, while the device has an op to push, a failed pulled write to repair, or someone else's directory where it would build.  A crash part way is finished or undone by the next ~open-graph~.  Keeps ~rejections.dat~.  Chapter 16, "What a hub takes back" (#570).

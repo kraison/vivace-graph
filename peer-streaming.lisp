@@ -1509,7 +1509,9 @@ below the op so the device re-streams it (GH #151).  Returns
                         :lamport (peer-op-lamport op)
                         :device-seq device-seq
                         :condition (%condition-name-string c)
-                        :message (peer-portable-string (princ-to-string c)))))
+                        ;; What the device may read (GH #584).
+                        :message (peer-portable-string
+                                  (peer-refusal-text c)))))
         (record-peer-rejection graph rejection)
         ;; The device keeps its value, and the stamp.  The hub's next edit of
         ;; the field has to be past that, or the device refuses it (GH #565).
@@ -1517,7 +1519,7 @@ below the op so the device re-streams it (GH #151).  Returns
         (log:warn "peer push: refused op ~A (device-seq ~A) from ~A: ~A"
                   (peer-id->hex (peer-op-op-id op)) device-seq
                   (peer-id->hex (peer-op-origin op))
-                  (peer-rejection-message rejection))
+                  c)
         (values nil rejection)))))
 
 (defun ship-again (graph device ids)

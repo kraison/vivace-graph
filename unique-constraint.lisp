@@ -52,6 +52,11 @@
                      (ucv-class-name c) (ucv-slot-name c) (ucv-value c)
                      (string-id (ucv-existing-id c))))))
 
+(defmethod peer-refusal-text ((c unique-constraint-violation))
+  ;; Not the holder: it may be outside the device's scope (GH #584).
+  (format nil "Unique constraint on ~S.~S violated: value ~S is already ~
+held by another node." (ucv-class-name c) (ucv-slot-name c) (ucv-value c)))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Spec resolution: :UNIQUE <spec> -> (values TEST CANONICALIZER)
 ;;; ---------------------------------------------------------------------------
@@ -1006,22 +1011,42 @@ slot field; rebuilding it from live nodes." owner)
 backend).  SLOT is a bare symbol for a single-slot (:UNIQUE) index or a list
 for a multi-slot (DEF-UNIQUE) one -- RESTORE dispatches on that shape (GH
 #107).  No-op with no heap (memory) or no unique indexes.  Called at
-CLOSE-GRAPH."
+CLOSE-GRAPH.  A plain graph in a peer's store removes the sidecar
+instead, as %PLAIN-IN-A-PEER-STORE-P says (GH #583)."
   (when (and (indexes graph) (unique-indexes graph))
-    (let ((roots '()))
-      (maphash (lambda (k uix)
-                 (declare (ignore k))
-                 (when (unique-index-skip-list uix)
-                   (push (list (unique-index-owner-name uix)
-                               (or (unique-index-slot-names uix)
-                                   (unique-index-slot-name uix))
-                               (unique-index-spec uix) (unique-index-scope uix)
-                               (view-index-address (unique-index-skip-list uix))
-                               ;; backend tag -> reopen with the right opener
-                               (view-index-backend-tag (unique-index-skip-list uix)))
-                         roots)))
-               (unique-indexes graph))
-      (%atomic-cl-store roots (unique-index-root-file (location graph))))))
+    (if (%plain-in-a-peer-store-p graph)
+        (let ((file (unique-index-root-file (location graph))))
+          (when (probe-file file) (delete-file file)))
+        (%save-unique-index-roots graph))))
+
+(defun %plain-in-a-peer-store-p (graph)
+  "True when GRAPH, not a peer, is open on a store holding a peer's
+node-origins.dat, as MIGRATE-GRAPH's result is.  It keyed every
+:ORIGIN-scoped value under one origin of its own (%NODE-ORIGIN), so
+the next peer open must rebuild its unique indexes (GH #583)."
+  (and (null (node-origins graph))
+       (probe-file (merge-pathnames "node-origins.dat"
+                                    (uiop:ensure-directory-pathname
+                                     (location graph))))))
+
+(defun %save-unique-index-roots (graph)
+  "Write GRAPH's unique index roots to their sidecar (SAVE-UNIQUE-INDEX-
+ROOTS)."
+  (let ((roots '()))
+    (maphash (lambda (k uix)
+               (declare (ignore k))
+               (when (unique-index-skip-list uix)
+                 (push (list (unique-index-owner-name uix)
+                             (or (unique-index-slot-names uix)
+                                 (unique-index-slot-name uix))
+                             (unique-index-spec uix) (unique-index-scope uix)
+                             (view-index-address (unique-index-skip-list uix))
+                             ;; backend tag -> reopen with the right opener
+                             (view-index-backend-tag
+                              (unique-index-skip-list uix)))
+                       roots)))
+             (unique-indexes graph))
+    (%atomic-cl-store roots (unique-index-root-file (location graph)))))
 
 (defun restore-unique-index-roots (graph)
   "Reopen the on-disk unique indexes from the sidecar -- no node scan.  Returns T if a

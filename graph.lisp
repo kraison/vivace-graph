@@ -708,6 +708,28 @@ condition unchanged."
       (setf (graph-open-p graph) t)
       graph)))
 
+(alexandria:define-constant +store-files+
+    '("heap.dat" "schema.dat" "graph.img") :test #'equal
+  :documentation "Files only a store writes: a disk store's heap and
+schema, a memory store's schema and image (GH #587).")
+
+(defun %refuse-a-store-at (location)
+  "Signal STORE-ALREADY-EXISTS-ERROR when directory LOCATION holds any of
++STORE-FILES+.  For the makes, before they write anything (GH #587)."
+  (when (some (lambda (name)
+                (probe-file (concatenate 'string location name)))
+              +store-files+)
+    (error 'store-already-exists-error :location location)))
+
+(defun %remove-made-store-files (location)
+  "Delete the +STORE-FILES+ under LOCATION, for a make that aborted
+before it made a store: %REFUSE-A-STORE-AT found none, so the make
+wrote them.  A retried make then runs (GH #587)."
+  (dolist (name +store-files+)
+    (let ((file (concatenate 'string location name)))
+      (when (probe-file file)
+        (ignore-errors (delete-file file))))))
+
 (defun make-graph (name location &key master-p slave-p master-host
                                    replication-port replication-key package
                                    replay-txn-dir (buffer-pool-p t)
@@ -798,7 +820,8 @@ signalled when it is NIL -- there is deliberately no per-graph fallback.
 A .dirty marker file is written on creation; always CLOSE-GRAPH to flush data
 to disk and remove it.  If LOCATION already holds a .dirty marker (a live
 holder, or a crashed store), STORE-NOT-CLOSED-CLEANLY-ERROR is signalled
-before anything is created (GH #246)."
+before anything is created (GH #246); if it holds a closed store's files,
+STORE-ALREADY-EXISTS-ERROR (GH #587)."
   ;; Type-ids come from the system's registry, which lives in
   ;; *SYSTEM-DIRECTORY*; refuse rather than mint ids no peer agrees with
   ;; (GH #186).
@@ -844,6 +867,9 @@ remove it, or make the graph elsewhere." location))
   ;; heap/table/index files had already been created.
   (when (probe-file (format nil "~A.dirty" location))
     (error 'store-not-closed-cleanly-error :location location))
+  ;; A cleanly closed store has no .dirty: building over it reset its
+  ;; heap's allocation, and the next open wrote over its nodes (GH #587).
+  (%refuse-a-store-at location)
   ;; GH #224: STATE (%GRAPH-OPEN-STATE) is what %MAKE-GRAPH-1 updates
   ;; as it goes; DONE distinguishes a clean return from a non-local
   ;; exit.  The original condition always propagates unchanged.
@@ -880,7 +906,12 @@ remove it, or make the graph elsewhere." location))
                            :system-clock system-clock
                            :recovery-policy recovery-policy)
           (setf done t))
-      (unless done (%abort-graph-open state)))))
+      (unless done
+        (%abort-graph-open state)
+        ;; Aborted before the graph existed, the files are no store yet.
+        ;; Past that, the store is whole and OPEN-GRAPH opens it (#224).
+        (unless (%gos-graph state)
+          (%remove-made-store-files location))))))
 
 (define-condition recovery-policy-mismatch-warning (warning)
   ;; A named class rather than a bare STRING WARN, so a caller (or a test)

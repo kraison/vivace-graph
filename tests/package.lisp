@@ -236,6 +236,7 @@
                 #:store-closed-cleanly-p
                 #:dirty-marker-already-gone-warning
                 #:dirty-marker-already-gone-location
+                #:store-already-exists-error                 ; GH #587
                 #:store-registry-conflict
                 #:store-registry-conflict-reason
                 #:frozen-graph-cannot-replicate

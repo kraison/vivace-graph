@@ -30,6 +30,15 @@
              (cdv-actual c) (cdv-direction c) (cdv-edge-type c)
              (cdv-min c) (and (cdv-min c) (cdv-max c)) (cdv-max c)))))
 
+(defmethod peer-refusal-text ((c cardinality-violation))
+  ;; Not ACTUAL: it counts edges the device may not see (GH #584).
+  (format nil "Cardinality constraint on ~S violated by node ~A: ~
+~@[at least ~D~]~@[~* and ~]~@[at most ~D~] ~(~A~) edges of type ~S ~
+allowed."
+          (cdv-class-name c) (string-id (cdv-node-id c))
+          (cdv-min c) (and (cdv-min c) (cdv-max c)) (cdv-max c)
+          (cdv-direction c) (cdv-edge-type c)))
+
 (defvar *schema-cardinality-metadata* (make-hash-table)
   "graph-name (symbol) -> list of CARDINALITY-SPECs (newest first).")
 

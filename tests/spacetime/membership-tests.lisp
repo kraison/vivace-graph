@@ -217,3 +217,16 @@ them together, so only the audit can."
       (is (plusp checked))
       (is (= 1 specs)))
     (%mb-clear)))
+
+(test a-membership-refusal-tells-a-device-no-hub-member
+  "What a device reads of a membership refusal names the subject, never
+the hub's membership claims it would collide with (GH #584)."
+  (let* ((c (make-condition
+             'graph-db.spacetime::membership-disjointness-violation
+             :name 'one-zone :subject-namespace :site :subject-key "s1"
+             :members (list "hub-only-zone" "device-zone")))
+         (text (graph-db:peer-refusal-text c)))
+    (is (search "hub-only-zone" (princ-to-string c)))
+    (is (not (search "hub-only-zone" text)))
+    (is (search "\"s1\"" text))
+    (is (search "ONE-ZONE" text))))

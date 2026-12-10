@@ -168,6 +168,33 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A hub's refusal told a device about nodes it may not see** (#584).
+  The rejection a device keeps carried the refusing condition's whole
+  report: for a unique value, the id of the hub's node holding it; for
+  an overlapping temporal claim or a membership, the hub's claims; for a
+  cardinality or domain/range rule, the hub's count of edges or the
+  endpoint's class. The message is now `peer-refusal-text`, which says
+  the rule and what the op itself carried. A refusal it does not know
+  reads as its type alone; an application specializes it for its own.
+  The hub's log keeps the full report.
+- **A migrated device's values unique by origin stopped colliding**
+  (#583). `migrate-graph` replays into a plain graph, which keyed every
+  such value under one origin of its own and saved that index; the
+  first open as the device restored it and keyed new values by their
+  real origin, so the two never met and a duplicate committed. A plain
+  graph in a store with `node-origins.dat` now removes that sidecar
+  instead of saving it, and the next peer open rebuilds the index. A
+  store migrated before wants one `regenerate-unique-indexes` after
+  its first open as a peer.
+- **`make-graph` over a cleanly closed store corrupted it** (#587). With
+  no `.dirty` there, #246's refusal never fired: the make reset the
+  heap's allocation pointer and then failed, and the next open of the
+  store wrote new nodes over old ones. `make-graph` and
+  `make-memory-graph` now refuse a location holding `heap.dat`,
+  `schema.dat` or `graph.img` with `store-already-exists-error`, before
+  writing anything; `make-memory-graph` used to start a fresh store
+  there and orphan the old one's image and journal. A make that fails
+  before it has built a store removes those files, so a retry runs.
 - **An index read through a subclass returned its siblings' nodes**
   (#585). An index declared on a parent type holds every subclass's
   nodes, and `index-lookup`, `index-range`, `map-index`,

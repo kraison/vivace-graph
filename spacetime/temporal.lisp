@@ -37,6 +37,17 @@
              (length (edv-conflicting-ids c))
              (mapcar #'graph-db::string-id (edv-conflicting-ids c))))))
 
+(defmethod graph-db:peer-refusal-text
+    ((c extent-disjointness-violation))
+  ;; Not CONFLICTING-IDS: the hub's claims (GH #584).
+  (format nil "Temporal family ~S: (~S ~S) ~S~@[ ~S~] would have live ~
+claims with overlapping validity."
+          (edv-claim-class c)
+          (edv-subject-namespace c) (edv-subject-key c)
+          (edv-relation c)
+          (and (edv-object-namespace c)
+               (list (edv-object-namespace c) (edv-object-key c)))))
+
 (defun %temporal-families ()
   (loop for f being the hash-values of *claim-families*
         when (claim-family-temporal-p f) collect f))
