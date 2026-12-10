@@ -571,3 +571,73 @@ store there."
       (setf g (pv-open #'open-graph dir))
       (let ((*graph* g))
         (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))))
+
+(test a-foreign-store-at-a-cut-short-location-is-never-built-over
+  "Another store was moved to the empty location, and the replacement beside
+it cannot be read: the check that the location is the replacement's comes
+before anything that can fail."
+  (with-pv-device (g dir)
+    (pv-ship g (gen-id) (pv-data "a" 0.25 0.75))
+    (is-true (pcd-cut-short g))
+    (with-temp-directory (temp)
+      (let* ((other (namestring temp))
+             (b (pv-open #'make-graph other))
+             (new (graph-db::%directory-namestring-bare
+                   (graph-db::%replacement-sibling dir ".replacement"))))
+        (let ((*graph* b))
+          (pv-ship b (gen-id) (pv-data "b" 0.25 0.75)))
+        (close-graph b :snapshot-p nil)
+        (graph-db::%posix-rename (string-right-trim "/" other)
+                                 (string-right-trim "/" dir))
+        (pcd-chmod new #o000)
+        (unwind-protect
+             (signals graph-db:store-replacement-cut-short
+               (pv-open #'make-graph dir))
+          (pcd-chmod new #o700)
+          ;; Back as it was, for the fixture to remove.
+          (ensure-directories-exist temp))))))
+
+(test make-graph-refuses-a-location-an-unfinished-replacement-owns
+  "The old store is aside and the replacement is not marked whole, or its
+marker cannot be read: MAKE-GRAPH would put an empty store there."
+  (with-pv-device (g dir)
+    (let* ((kept (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75)))
+           (new (graph-db::%replacement-sibling dir ".replacement"))
+           (marker (concatenate 'string
+                                (graph-db::%directory-namestring-bare new)
+                                "/replacement.dat"))
+           (store (graph-db::%store-directory dir)))
+      (is-true (pcd-cut-short g))
+      (graph-db::%write-replacement-marker new store :building)
+      (signals graph-db:store-replacement-cut-short
+        (pv-open #'make-graph dir))
+      (graph-db::%write-replacement-marker new store :complete)
+      (pcd-chmod marker #o000)
+      (unwind-protect
+           (signals graph-db:store-replacement-cut-short
+             (pv-open #'make-graph dir))
+        (pcd-chmod marker #o600))
+      (is-false (probe-file (merge-pathnames "heap.dat" dir)))
+      (setf g (pv-open #'open-graph dir))
+      (let ((*graph* g))
+        (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))))
+
+(test make-graph-refuses-a-location-whose-old-store-it-cannot-read
+  "The replacement is gone and the old store's marker cannot be read: it
+may be the only copy, and MAKE-GRAPH would leave it beside an empty store."
+  (with-pv-device (g dir)
+    (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))
+    (is-true (pcd-cut-short g))
+    (graph-db::%delete-replacement-directory
+     (graph-db::%replacement-sibling dir ".replacement"))
+    (let ((marker (concatenate
+                   'string
+                   (graph-db::%directory-namestring-bare
+                    (graph-db::%replacement-sibling dir ".replaced"))
+                   "/replacement.dat")))
+      (pcd-chmod marker #o000)
+      (unwind-protect
+           (signals graph-db:store-replacement-cut-short
+             (pv-open #'make-graph dir))
+        (pcd-chmod marker #o600))
+      (is-false (probe-file (merge-pathnames "heap.dat" dir))))))

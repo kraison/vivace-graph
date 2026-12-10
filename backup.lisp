@@ -587,6 +587,25 @@ when it holds none for that store.  A link is never a replacement's."
                (when (equal name (%store-directory-name store))
                  state)))))))))
 
+(defun %replacement-claim (directory store)
+  "What DIRECTORY says of a replacement of STORE: its marker's state when
+the marker names STORE, :UNREADABLE when it holds a marker, or may, that
+cannot be read, else NIL (absent, a link, or another store's marker)."
+  (when (and (not (%link-p directory)) (uiop:directory-exists-p directory))
+    (handler-case
+        (when (member +replacement-marker+
+                      (%posix-directory-names
+                       (%directory-namestring-bare directory))
+                      :test #'string=)
+          (with-open-file (in (merge-pathnames +replacement-marker+
+                                               directory))
+            (with-standard-io-syntax
+              (let ((*read-eval* nil))
+                (destructuring-bind (name state) (read in)
+                  (when (equal name (%store-directory-name store))
+                    state))))))
+      (error () :unreadable))))
+
 (defun %replacement-debris-p (directory)
   "True when DIRECTORY holds nothing but, at most, a marker being written:
 what a kill leaves before a marker is whole or after it is deleted."
@@ -633,11 +652,11 @@ marked or debris.  Never through a link."
   ((location :initarg :location :reader store-replacement-location)
    (replaced :initarg :replaced :reader store-replacement-replaced))
   (:report (lambda (condition stream)
-             (format stream "~A holds a store that a replacement cut short ~
-by a crash moved aside, and ~A is not its replacement: move ~:*~A aside and ~
-open again."
-                     (store-replacement-replaced condition)
-                     (store-replacement-location condition))))
+             (format stream "A compaction of the store at ~A was cut short ~
+and left ~A, and the location does not hold the replacement it made: move ~
+what is at the location aside, or put ~:*~A back there, and open again."
+                     (store-replacement-location condition)
+                     (store-replacement-replaced condition))))
   (:documentation "Signalled by OPEN-GRAPH and MAKE-GRAPH, which delete
 nothing then (GH #570)."))
 
@@ -653,12 +672,9 @@ nothing, when the location holds what the replacement did not leave."
           (%remove-replacement-debris directory)
           (setf found t)))
       (when (exists store)
-        ;; The old store moved aside goes only when the location holds
-        ;; the replacement, which carries its :COMPLETE marker until then.
-        (when (state old)
-          (unless (eq (state store) :complete)
-            (error 'store-replacement-cut-short
-                   :location store :replaced old))
+        ;; The old store goes only when the location holds the replacement,
+        ;; which carries its :COMPLETE marker until then.
+        (when (and (state old) (eq (state store) :complete))
           (%delete-replacement-directory old)
           (setf found t))
         ;; A replacement that never took the location is abandoned.
@@ -698,6 +714,19 @@ except STORE-REPLACEMENT-CUT-SHORT, which always signals."
         (%posix-rename (%directory-namestring-bare new)
                        (%directory-namestring-bare store))
         (setf restored t))
+      ;; Before anything that can fail and warn: whether the location is
+      ;; the replacement's to finish.
+      (let ((old-claim (%replacement-claim old store))
+            (new-claim (%replacement-claim new store)))
+        (cond ((uiop:directory-exists-p store)
+               (when (and old-claim (not (eq old-claim :unreadable))
+                          (not (eq (%replacement-state store store)
+                                   :complete)))
+                 (error 'store-replacement-cut-short
+                        :location store :replaced old)))
+              ((or old-claim new-claim)
+               (error 'store-replacement-cut-short
+                      :location store :replaced (if old-claim old new)))))
       (block clear
         (handler-bind ((error
                          (lambda (condition)
