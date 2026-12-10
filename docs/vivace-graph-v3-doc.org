@@ -1947,7 +1947,7 @@ Handle a violation like any other condition (readers ~ucv-class-name~, ~ucv-slot
               (ucv-value c) (ucv-existing-id c))))
 #+END_SRC
 
-Read the constraint's index with ~unique-lookup~: the live node holding a value, or ~nil~ (GH #415). The canonicalizer applies to the probe, a null probe is nothing's value, and the holder may be of any class under the constraint's owner, since a parent's constraint is one index across its subclasses. A ~def-unique~ tuple is probed by its component list (see "Multi-slot (tuple) indexes and unique constraints" below). Inside a transaction the answer is what it will commit (Chapter 5, "What a transaction sees"). An undeclared slot signals ~query-precondition-error~.
+Read the constraint's index with ~unique-lookup~: the live node holding a value, or ~nil~ (GH #415). The canonicalizer applies to the probe, a null probe is nothing's value, and the holder may be of any class under the constraint's owner, since a parent's constraint is one index across its subclasses. A ~def-unique~ tuple is probed by its component list (see "Multi-slot (tuple) indexes and unique constraints" below); a one-slot ~def-unique~ is probed by the slot's name and its value, or by a one-element list of each, as a ~:unique~ slot is (#598). Inside a transaction the answer is what it will commit (Chapter 5, "What a transaction sees"). An undeclared slot signals ~query-precondition-error~.
 
 #+BEGIN_SRC lisp
   (unique-lookup *graph* 'user 'username "alice")         ; the holder, or NIL
@@ -1993,7 +1993,7 @@ or, for a slot you would rather not annotate on the class, with the standalone ~
   (def-index user email :social-app :canonicalize string-downcase)
 #+END_SRC
 
-Both forms produce the same index; ~def-index~ may even be evaluated before its graph exists (it is reconciled at open, like ~def-view~).
+Both forms produce the same index; ~def-index~ may even be evaluated before its graph exists (it is reconciled at open, like ~def-view~). A slot made ~:index~ or ~:unique~ on a type whose nodes are already stored is built at the next open from those nodes, as a new ~def-index~ or ~def-unique~ is (#599, #600). The same happens when an older release that lacked the declaration dropped the index from the store's sidecar. A duplicate already stored under a new ~:unique~ slot is logged, and the first node keeps the value; a value whose key cannot be built (its canonicalizer signals) is logged and left out, and the open goes on.
 
 Semantics:
 

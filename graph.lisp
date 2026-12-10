@@ -4,7 +4,7 @@
 ;; OPEN-GRAPH / CLOSE-GRAPH hooks below compile without forward-reference warnings.
 (declaim (ftype (function (t) t)
                 rebuild-unique-indexes save-unique-index-roots restore-unique-index-roots
-                install-unique-tuple-constraints
+                install-unique-tuple-constraints install-unique-slot-constraints
                 rebuild-secondary-indexes save-secondary-index-roots
                 restore-secondary-index-roots install-secondary-indexes
                 ;; spatial-query.lisp / spatial-registry.lisp (both load later)
@@ -1204,7 +1204,9 @@ policy.dat's ~S; the file wins."
         ;; Build any def-index'd index not covered by the sidecar (declared before
         ;; this graph existed, or added since the last close); no-op otherwise.
         (install-secondary-indexes graph)
-        ;; Same for a def-unique'd multi-slot constraint (GH #107).
+        ;; Same for a :unique slot the sidecar lacks (GH #599), and for a
+        ;; def-unique'd constraint (GH #107).
+        (install-unique-slot-constraints graph)
         (install-unique-tuple-constraints graph)
         ;; A non-empty WAL tail means this open is a CRASH RECOVERY: the .txn files
         ;; RECOVER-TRANSACTIONS is about to replay were durable but never cleanly

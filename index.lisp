@@ -890,6 +890,8 @@ be dropped outright, and %REQUIRE-INDEX reads that as \"declared, empty\"
 ;;; DEF-INDEX build + open-time install (Phase 2, mirror INSTALL-VIEWS)
 ;;; ---------------------------------------------------------------------------
 
+;; NOTINLINE: a test counts the builds by swapping it (CLAUDE.md traps).
+(declaim (notinline %build-index-for-spec))
 (defun %build-index-for-spec (graph spec)
   "Create and fully populate the ordered index for a DEF-INDEX SPEC by scanning
 OWNER's nodes (and subclasses).  SLOT-NAMES is passed through whole --
@@ -924,11 +926,27 @@ after an unclean close the index's root is still known (GH #520)."
       (prog1 (%build-index-for-spec graph spec)
         (save-secondary-index-roots graph)))))
 
+(defun %indexed-slot-specs (graph)
+  "An INDEX-SPEC for each ordered :INDEX slot of GRAPH's node types; a
+geometry slot's index is the spatial one (GH #600)."
+  (loop for name in (all-node-types graph)
+        for class = (ignore-errors (find-class name nil))
+        when (and class (class-finalized-p class))
+          append (loop with geometry = (node-geometry-index-slots class)
+                       for (slot owner spec) in (class-indexed-slots class)
+                       unless (member slot geometry)
+                         collect (make-index-spec :owner-name owner
+                                                  :slot-names (list slot)
+                                                  :canonicalize spec))))
+
 (defun install-secondary-indexes (graph)
   "Phase 2 (mirror INSTALL-VIEWS): build any DEF-INDEX registered for GRAPH that is
 missing from its registry -- one defined before the graph opened, or added since the
-last close.  Scans only for the missing, so a normal reopen (sidecar restored all)
-does no work.  Called at open right after the restore-or-rebuild."
+last close -- and any :INDEX slot missing so, one made an index since the
+last close (GH #600).  Scans only for the missing, so a normal reopen (sidecar
+restored all) does no work.  Called at open right after the restore-or-rebuild."
+  (dolist (spec (%indexed-slot-specs graph))
+    (%ensure-index-built graph spec))
   (dolist (spec (%registered-index-specs graph))
     (%ensure-index-built graph spec)))
 
