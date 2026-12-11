@@ -45,6 +45,17 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`open-lhash` returned a table it could not open** (#612). A wrong
+  magic byte in one of a table's three files, or an armed journal
+  naming bytes past a file's end, was caught inside the open and
+  logged at debug level, and the table came back with its files
+  unmapped. Its first read then failed with an unrelated `TYPE-ERROR`,
+  and `open-graph` over such a table opened, wrote `.dirty`, and could
+  not close. The open now releases what it mapped and signals the
+  error, so `open-graph` refuses before it writes anything. A missing
+  `table.dat` was reported as `MUNMAP-FILE` called on NIL; the error
+  now names the file.
+
 - **A snapshot record the restore does not know stopped it with a bare
   `CASE-FAILURE`** (#610). Its clause meant to log the record and skip
   it, but in an `ecase` `otherwise` is a key, not a catch-all, so the

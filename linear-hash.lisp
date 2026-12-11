@@ -397,10 +397,12 @@ not where it now lives -- and DELETE-LHASH trusts it for a write (GH #143)."
                   #+ccl (make-lock)
                   #+ecl (mp:make-lock :recursive t))))
       (error (c)
-        (log:debug "Cannot open lhash: ~S" c)
-        (munmap-file (%lhash-config lhash))
-        (munmap-file (%lhash-table lhash))
-        (munmap-file (%lhash-overflow lhash))))
+        ;; Release what was mapped, then refuse (GH #612).
+        (dolist (file (list (%lhash-config lhash) (%lhash-table lhash)
+                            (%lhash-overflow lhash)))
+          (when (and (mapped-file-p file) (m-pointer file))
+            (munmap-file file)))
+        (error c)))
     lhash))
 
 (defun close-lhash (lhash)

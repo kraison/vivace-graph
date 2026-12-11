@@ -1,6 +1,7 @@
 ;;;; The linear hash's paths the main suite never took (GH #604): the
 ;;;; key comparisons, the files' growth, misses and updates, errors
-;;;; that must reach the caller, and a refusal at make.
+;;;; that must reach the caller, and refusals at make and at open
+;;;; (#612).
 
 (in-package #:graph-db/test)
 
@@ -8,10 +9,35 @@
 
 (defconstant +lp-mib+ (* 1024 1024))
 
+(defun %lp-poke (dir file offset byte)
+  "Write BYTE at OFFSET of the table file FILE under DIR."
+  (with-open-file (s (merge-pathnames file dir) :direction :io
+                                                :if-exists :overwrite
+                                                :element-type
+                                                '(unsigned-byte 8))
+    (file-position s offset)
+    (write-byte byte s)))
+
+(defun %lp-peek (dir file offset)
+  (with-open-file (s (merge-pathnames file dir)
+                     :element-type '(unsigned-byte 8))
+    (file-position s offset)
+    (read-byte s)))
+
+(defun %lp-poke-u64 (dir file offset n)
+  (dotimes (i 8)
+    (%lp-poke dir file (+ offset i) (ldb (byte 8 (* 8 i)) n))))
+
 (defun %lp-error-text (thunk)
   "The text of the error THUNK signals, or NIL."
   (handler-case (progn (funcall thunk) nil)
     (error (c) (princ-to-string c))))
+
+(defun %lp-fd-count ()
+  "This process's open fds, as %OH-FD-COUNT counts them (Linux)."
+  (length (directory "/proc/self/fd/*"
+                     #+ccl :follow-links #-ccl :resolve-symlinks
+                     nil)))
 
 (defun %lp-bucket-keys (h bucket n &key (level 0))
   "N keys, each an LHASH-TEST-KEY, that H puts in BUCKET at LEVEL."
@@ -277,3 +303,81 @@ stops them with a throw, this with an error."
     (loop for i below 20 do (lhash-insert h (lhash-test-key i) i))
     (let ((got (map-lhash #'cdr h :collect-p t)))
       (is (equal (loop for i below 20 collect i) (sort got #'<))))))
+
+;;; Open: a table it cannot trust is refused, by name (GH #612).
+
+(test an-open-refuses-a-damaged-table-by-name
+  (flet ((made (dir)
+           (let ((h (make-lhash :location dir :buckets 4)))
+             (lhash-insert h (lhash-test-key 1) 7)
+             (close-lhash h)))
+         (opens (dir)
+           (let ((h (open-lhash dir)))
+             (unwind-protect (eql 7 (lhash-get h (lhash-test-key 1)))
+               (close-lhash h)))))
+    (dolist (file '("table.dat" "config.dat" "overflow.dat"))
+      (with-temp-directory (dir)
+        (made dir)
+        (let ((magic (%lp-peek dir file 0))
+              (fds (%lp-fd-count)))
+          (declare (ignorable fds))
+          (%lp-poke dir file 0 0)
+          (dotimes (i 5)
+            (is (search file (or (%lp-error-text
+                                  (lambda () (open-lhash dir)))
+                                 ""))
+                "a wrong magic byte in ~A is not refused by name" file))
+          #+linux (is (<= (%lp-fd-count) fds))
+          (%lp-poke dir file 0 magic)
+          (is-true (opens dir)))))
+    ;; An armed journal naming bytes past table.dat's end (GH #543):
+    ;; refused, and left armed: an open that refuses writes nothing.
+    (with-temp-directory (dir)
+      (made dir)
+      (let ((at (+ graph-db::+lhash-journal-offset+
+                   graph-db::+lhash-journal-header-bytes+)))
+        (%lp-poke-u64 dir "config.dat"
+                      (1+ graph-db::+lhash-journal-offset+) 1)
+        (%lp-poke dir "config.dat" at 0)
+        (%lp-poke-u64 dir "config.dat" (+ at 1) (* 2000 +lp-mib+))
+        (%lp-poke-u64 dir "config.dat" (+ at 9) 16)
+        (%lp-poke dir "config.dat" graph-db::+lhash-journal-offset+ 1))
+      (is (search "journal"
+                  (or (%lp-error-text (lambda () (open-lhash dir))) "")))
+      (is (= 1 (%lp-peek dir "config.dat"
+                         graph-db::+lhash-journal-offset+)))
+      (%lp-poke dir "config.dat" graph-db::+lhash-journal-offset+ 0)
+      (is-true (opens dir)))
+    (with-temp-directory (dir)
+      (made dir)
+      (delete-file (merge-pathnames "table.dat" dir))
+      (is (search "table.dat"
+                  (or (%lp-error-text (lambda () (open-lhash dir)))
+                      ""))))))
+
+(test an-open-graph-refuses-a-damaged-table-and-writes-nothing
+  "Each of a graph's five tables: the open names table.dat, leaves no
+.dirty and no registered graph, and opens once the byte is put back."
+  (dolist (table '("vertex" "edge" "ve-index-in" "ve-index-out"
+                   "vev-index"))
+    (with-temp-directory (dir)
+      (let* ((path (namestring dir))
+             (sub (format nil "~A/~A/" path table)))
+        (close-graph (make-graph :lp-graph path :buffer-pool-size 1000)
+                     :snapshot-p nil)
+        (%lp-poke sub "table.dat" 0 0)
+        (let ((got (handler-case
+                       (open-graph :lp-graph path :buffer-pool-size 1000)
+                     (error (c) (princ-to-string c)))))
+          (unless (stringp got)
+            (ignore-errors (close-graph got :snapshot-p nil)))
+          (is-true (and (stringp got) (search "table.dat" got))
+                   "a damaged ~A table is not refused by name: ~A"
+                   table got))
+        (is (null (probe-file (format nil "~A/.dirty" path)))
+            "a refused open left .dirty (~A)" table)
+        (is (null (graph-db:lookup-graph :lp-graph)))
+        (%lp-poke sub "table.dat" 0 graph-db::+lhash-magic-byte+)
+        (let ((g (open-graph :lp-graph path :buffer-pool-size 1000)))
+          (close-graph g :snapshot-p nil))))
+    (collect-garbage)))
