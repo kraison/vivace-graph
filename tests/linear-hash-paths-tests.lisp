@@ -1,7 +1,7 @@
 ;;;; The linear hash's paths the main suite never took (GH #604): the
-;;;; key comparisons, the files' growth, misses and updates, errors
-;;;; that must reach the caller, and refusals at make and at open
-;;;; (#612).
+;;;; key comparisons, the files' growth, misses and updates (#613),
+;;;; errors that must reach the caller, and refusals at make and at
+;;;; open (#612).
 
 (in-package #:graph-db/test)
 
@@ -245,6 +245,27 @@ reach it, and a key in the bucket itself (GH #613's twins)."
           (custom near 10)
           (is (eql 10 (lhash-get h near)))
           (is (= 3 (read-lhash-count h))))))))
+
+(test a-failed-update-writes-nothing
+  "GH #613: an update of a key that is not there, in a full bucket with
+no overflow, chained a new overflow bucket before it failed."
+  (dolist (how '(:update :custom-update))
+    (with-temp-lhash (h :buckets 4 :bucket-size 2)
+      (destructuring-bind (a b absent) (%lp-bucket-keys h 0 3)
+        (lhash-insert h a 1)
+        (lhash-insert h b 2)
+        (let ((pointer (graph-db::read-lhash-next-overflow-pointer h)))
+          (signals nonexistent-key-error
+            (ecase how
+              (:update (lhash-update h absent 3))
+              (:custom-update
+               (graph-db::lhash-custom-update
+                h (lambda (file offset) (declare (ignore file offset)))
+                absent))))
+          (is (= pointer (graph-db::read-lhash-next-overflow-pointer h))
+              "a failed ~A acquired an overflow bucket" how)
+          (is (zerop (%lp-chain h 0))
+              "a failed ~A chained an overflow bucket" how))))))
 
 (defun %lp-unreadable-value (file offset)
   (declare (ignore file offset))

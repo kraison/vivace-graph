@@ -598,8 +598,10 @@ from -- never the one recorded at creation (GH #143)."
          (return-from update-in-bucket t))
         (t (incf offset (+ (%lhash-key-bytes lhash)
                            (%lhash-value-bytes lhash))))))
-    (let ((overflow-pointer (get-overflow-offset lhash file begin-offset)))
-      ;;(log:debug "ADDING TO OVERFLOW AT ~X" overflow-pointer)
+    ;; Follow the chain, never lengthen it (GH #613).
+    (let ((overflow-pointer (read-overflow-offset lhash file begin-offset)))
+      (when (= 0 overflow-pointer)
+        (error 'nonexistent-key-error :key key :instance lhash))
       (update-in-bucket lhash (%lhash-overflow lhash) overflow-pointer key value))))
 
 (defun custom-update-in-bucket (lhash file offset update-fn key)
@@ -621,8 +623,10 @@ from -- never the one recorded at creation (GH #143)."
          (return-from custom-update-in-bucket t))
         (t (incf offset (+ (%lhash-key-bytes lhash)
                            (%lhash-value-bytes lhash))))))
-    (let ((overflow-pointer (get-overflow-offset lhash file begin-offset)))
-      ;;(log:debug "ADDING TO OVERFLOW AT ~X" overflow-pointer)
+    ;; Follow the chain, never lengthen it (GH #613).
+    (let ((overflow-pointer (read-overflow-offset lhash file begin-offset)))
+      (when (= 0 overflow-pointer)
+        (error 'nonexistent-key-error :key key :instance lhash))
       (custom-update-in-bucket lhash (%lhash-overflow lhash)
                                overflow-pointer update-fn key))))
 

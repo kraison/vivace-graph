@@ -56,6 +56,12 @@ between releases; cutting a release renames it to the new version and dates it.
   `table.dat` was reported as `MUNMAP-FILE` called on NIL; the error
   now names the file.
 
+- **A failed update of a missing key chained a new overflow bucket**
+  (#613). `lhash-update` and `lhash-custom-update` of a key not in the
+  table, in a full bucket with no overflow, acquired an overflow bucket
+  and linked it in before they signalled `nonexistent-key-error`. They
+  now follow the chain without lengthening it.
+
 - **A snapshot record the restore does not know stopped it with a bare
   `CASE-FAILURE`** (#610). Its clause meant to log the record and skip
   it, but in an `ecase` `otherwise` is a key, not a catch-all, so the
