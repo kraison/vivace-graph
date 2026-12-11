@@ -29,6 +29,19 @@ The architecture in six hand-placed figures, each citing the files it was drawn 
 
 This manual was written by [Gwang-Jin Kim (@gwangjinkim)](https://github.com/gwangjinkim) — the project's first thorough documentation, and a great piece of work. Many thanks to him. It has been adopted here and is maintained alongside the code; newer chapters (such as Chapter 12 on MVCC) are maintainer additions written in his style.
 
+### Announcement, 2026-12-11 — VivaceGraph 5.3.1 (an index declared on stored nodes)
+
+A patch release, four fixes, and every store should have it. A
+`:unique` slot, an `:index` slot or a geometry `:index` slot declared
+on a type whose nodes were already stored was built only for nodes
+written after it: lookups and spatial queries missed the stored nodes,
+and a duplicate could commit under the new constraint (#599, #600,
+#602). The next open now builds it from the stored nodes, on disk and
+in memory. A one-slot `def-unique` can now be read by `unique-lookup`
+(#598). No storage-format or peer-protocol change. A duplicate
+accepted before upgrading stays: `regenerate-unique-indexes` names it
+in the log. See [`CHANGELOG.md`](CHANGELOG.md).
+
 ### Announcement, 2026-12-10 — VivaceGraph 5.3.0 (replication that keeps what was written)
 
 A minor release, 75 changes since 5.2.1, 57 of them fixes. Most are

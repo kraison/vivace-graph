@@ -11,14 +11,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+## [5.3.1] - 2026-12-11
+
 ### Added
 
 - **Coverage reports** (#601). `tests/coverage.sh` runs a test system
   under SBCL's sb-cover; `tests/coverage-report.py` prints its per-file
   table, or the forms no test ran on the lines a branch changed. CI
-  publishes the main suite's report nightly. `tests/late-declaration-tests.lisp`
-  checks each kind of index declared on a type whose nodes are already
-  stored.
+  publishes the main, query, spacetime and rules suites' reports
+  nightly. `tests/late-declaration-tests.lisp` checks each kind of index
+  declared on a type whose nodes are already stored.
 
 ### Fixed
 
