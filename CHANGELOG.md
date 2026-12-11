@@ -19,7 +19,30 @@ between releases; cutting a release renames it to the new version and dates it.
   `set-buffer-pool-size`, and a stopped pool, with a graph opened
   `:buffer-pool-p nil` working without it.
 
+- **Snapshot-restore tests** (#604).
+  `tests/transaction-restore-tests.lisp` covers the restore paths no
+  test took: a `#V` literal under `*read-suppress*`, a malformed one,
+  and one whose elements need coercing; an id value that is not an id;
+  a record without an `:id`; and a slave made with `:replay-txn-dir`,
+  which restores before its transaction manager exists.
+
 ### Fixed
+
+- **A snapshot record the restore does not know stopped it with a bare
+  `CASE-FAILURE`** (#610). Its clause meant to log the record and skip
+  it, but in an `ecase` `otherwise` is a key, not a catch-all, so the
+  clause never ran. The restore still stops there, because a skip would
+  lose the record's data. The error now names the record's kind and the
+  snapshot file.
+
+- **A slave made with `:replay-txn-dir` and no `:package` failed after
+  it had written the store** (#611). The restore bound `*package*` to
+  NIL, and the `.dirty` marker it left made the corrected retry fail
+  with `store-not-closed-cleanly-error`. `make-graph` now refuses such
+  a call, or one whose `:package` names no package, before it creates
+  anything. The `make-graph` docstring now documents `:package`.
+  `replay` and `migrate-graph` given a package name that names no
+  package now get an error that says so, not a `TYPE-ERROR`.
 
 - **The buffer pool's forced GC failed on CCL** (#607). With
   `*allow-force-gc-p*` set and free memory under

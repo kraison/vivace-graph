@@ -760,6 +760,8 @@ Keyword arguments:
   :REPLICATION-PORT, :REPLICATION-KEY, :MASTER-HOST, :REPLAY-TXN-DIR
                           replication configuration (see Chapter 10 of the
                           manual).
+  :PACKAGE                with :REPLAY-TXN-DIR, required: the package the
+                          snapshot's symbols are read in.
   :BUFFER-POOL-P          whether to start the shared node buffer pool (default T).
   :BUFFER-POOL-SIZE       buffer pool size (default 100000).
   :VERTEX-BUCKETS / :EDGE-BUCKETS
@@ -838,6 +840,11 @@ STORE-ALREADY-EXISTS-ERROR (GH #587)."
 would mint ids from the store's local counter before the clock ~
 attaches.  Create the clocked graph first, then replay into it once it ~
 is open (GH #180)."))
+  ;; Here, before anything is written: a make that fails in the replay
+  ;; leaves .dirty, and the corrected retry is refused (GH #611).
+  (when (and replay-txn-dir (not (find-package package)))
+    (error "MAKE-GRAPH: :REPLAY-TXN-DIR needs :PACKAGE, the package the ~
+snapshot's symbols are read in; ~S names none (GH #611)." package))
   (when (and (or slave-p master-p) (not replication-port))
     (error ":REPLICATION-PORT is required for master and slave graphs"))
   (when (and slave-p (not master-host))
