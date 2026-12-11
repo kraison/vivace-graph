@@ -72,6 +72,8 @@ pathname and its `graph-db.rules` package are unchanged.
 (claim-relation ?c ?r)      (claim-rule-version ?c ?v)
 (instant< ?a ?b) (instant> ?a ?b) (instant<= ?a ?b) (instant>= ?a ?b)
 (instant= ?a ?b)
+(number< ?a ?b) (number> ?a ?b) (number<= ?a ?b) (number>= ?a ?b)
+(number= ?a ?b)                   ; core predicates, usable anywhere
 (instant-offset ?x duration ?y)   (now ?t)      ; rule bodies only
 (point-distance ?a ?b ?d)         (point-within ?a ?b ?r)   ; core
 ```
@@ -96,6 +98,7 @@ pathname and its `graph-db.rules` package are unchanged.
 | `claim-relation/2` | the relation |
 | `claim-rule-version/2` | the rule version, or NIL |
 | `instant</2` and friends | order two instants by value (GH #388) |
+| `number</2` and friends | order two numbers by value, each a number or a string that spells one (GH #609) |
 | `instant-offset/3` | `?y` is `?x` plus an ISO-8601 duration of weeks, days, hours, minutes and seconds (`P1W`, `P2DT3H`, `PT90S`); months and years are refused (#456) |
 | `now/1` | the evaluation instant, one per `run-rules` call and per forward step; a rule body's functor only, refused in free text (#456) |
 | `point-distance/3`, `point-within/3` | the Euclidean distance between two points, and whether it is at most a radius; the core's, pure tests over bound values; "Points" below (#506) |
@@ -216,6 +219,16 @@ guard the schema's own canonical symbol is what reaches the goal.
   plain `</2` on two strings is lexical (GH #387) and right only when
   both sides share one spelling. An unbound or NIL side fails; a
   malformed one signals as `claim-valid-at/2` does.
+- `number</2`, `number>/2`, `number<=/2`, `number>=/2`, `number=/2`
+  compare two numbers **by value**, each a number or a string that
+  spells one: an optional `-`, ASCII digits, and optionally a `.` and
+  more digits. A store that keeps a number as a string (a claim's
+  object key is one) gets `"1000"` below `"400"` from the plain `</2`.
+  The comparison is exact: no float, no reader, and `"2.50"` equals
+  `"2.5"`. A side that is unbound or spells no number **fails**, and
+  unlike a malformed instant signals nothing, so one stray value
+  leaves its row out. They are core predicates (GH #609): a plain
+  `select` has them without this add-on.
 - `claim-producer/2` with `?c` **unbound** -- not bound to NIL, which
   is a bound non-node and simply fails -- and `?p` a producer name
   generates from the producer index of **every** claim family in the

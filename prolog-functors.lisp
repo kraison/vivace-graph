@@ -128,6 +128,70 @@ derives from this, single source)."
   (when (%ordered-p #'<= #'string<= (var-deref ?arg1) (var-deref ?arg2))
     (funcall cont)))
 
+;;; NUMBER</2 and friends compare two numbers by value, each a number
+;;; or a string that spells one, where </2 on two strings is lexical
+;;; (GH #609).  A side that is neither fails the goal: one stray value
+;;; in a store leaves its row out, it does not refuse the query.
+
+(defparameter *spelled-number-max-length* 4096
+  "The longest string NUMBER</2 and its kin read as a number.  Reading
+N digits is N bignum steps that %TICK cannot preempt, so the length is
+bounded; a longer string is no number.")
+
+(defun %spelled-digits (string start end)
+  "The integer STRING spells in ASCII digits from START below END, or
+NIL when that stretch is empty or holds anything else.  DIGIT-CHAR-P
+would take the digits of other scripts."
+  (and (< start end)
+       (loop with value = 0
+             for i from start below end
+             for code = (char-code (char string i))
+             unless (<= 48 code 57) return nil
+             do (setf value (+ (* value 10) (- code 48)))
+             finally (return value))))
+
+(defun %spelled-number (x)
+  "X's exact value as a rational, or NIL: a real number, or a string of
+an optional -, one or more ASCII digits and optionally a . and one or
+more ASCII digits.  No exponent, no other sign, no spaces; no reader
+and no float is used."
+  (cond ((rationalp x) x)
+        ((floatp x) (ignore-errors (rational x)))
+        ((and (stringp x) (<= (length x) *spelled-number-max-length*))
+         (let* ((end (length x))
+                (start (if (and (plusp end) (char= #\- (char x 0))) 1 0))
+                (dot (position #\. x :start start))
+                (whole (%spelled-digits x start (or dot end)))
+                (fraction (if dot (%spelled-digits x (1+ dot) end) 0)))
+           (and whole fraction
+                (let ((value (if dot
+                                 (+ whole (/ fraction
+                                             (expt 10 (- end dot 1))))
+                                 whole)))
+                  (if (= start 1) (- value) value)))))
+        (t nil)))
+
+(defmacro %def-number-compare (name op doc)
+  `(def-global-prolog-functor ,name (?arg1 ?arg2 cont)
+     ,doc
+     (let ((a (%spelled-number (var-deref ?arg1)))
+           (b (%spelled-number (var-deref ?arg2))))
+       (when (and a b (,op a b))
+         (funcall cont)))))
+
+(%def-number-compare number</2 <
+  "True when number ?ARG1 is less than ?ARG2, each a number or a string
+that spells one (GH #609).")
+(%def-number-compare number>/2 >
+  "True when number ?ARG1 is greater than ?ARG2 (GH #609).")
+(%def-number-compare number<=/2 <=
+  "True when number ?ARG1 is not greater than ?ARG2 (GH #609).")
+(%def-number-compare number>=/2 >=
+  "True when number ?ARG1 is not less than ?ARG2 (GH #609).")
+(%def-number-compare number=/2 =
+  "True when ?ARG1 and ?ARG2 spell the same number, whatever their
+spelling: \"2.50\" and \"2.5\" (GH #609).")
+
 (def-global-prolog-functor numberp/1 (x cont)
   (when (numberp (var-deref x))
     (funcall cont)))
