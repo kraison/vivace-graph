@@ -27,7 +27,13 @@
     (unless (%cover-own-system-p dependency)
       (ql:quickload (asdf:component-name dependency) :silent t)))
   (proclaim '(optimize sb-cover:store-coverage-data))
-  (asdf:load-system system)
+  ;; ours compiled in this image every time: a defining form is marked
+  ;; while its file compiles, and a cached FASL's load marks none of it
+  ;; (vivace-graph#606)
+  (asdf:load-system system
+                    :force (mapcar #'asdf:component-name
+                                   (remove-if-not #'%cover-own-system-p
+                                                  plan)))
   (proclaim '(optimize (sb-cover:store-coverage-data 0)))
   (format t "~&COVER: ~A loaded, instrumented, from ~A~%" name
           (asdf:system-source-directory :graph-db))

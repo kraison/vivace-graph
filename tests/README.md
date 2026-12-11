@@ -105,24 +105,50 @@ minutes. Run it after a change to the slave's connection.
 by default, in a fresh SBCL under `sb-cover`, and writes a report to
 `$COVER_DIR/<system>/` (default `${TMPDIR:-/tmp}/graph-db-coverage/`),
 its index `cover-index.html`. Only graph-db's own systems are
-instrumented: their dependencies load first, uninstrumented. The
-instrumented FASLs live in a cache of their own (`$COVER_CACHE`,
+instrumented: their dependencies load first, uninstrumented. Ours are
+compiled afresh in every run, since a defining form is marked while
+its file compiles and a cached FASL's load marks none of it (GH #606).
+The instrumented FASLs live in a cache of their own (`$COVER_CACHE`,
 default `~/.cache/graph-db-coverage`), so the checkout's ordinary
 build never loads them. As with that build, run one coverage run of a
 checkout at a time. The main suite takes about 47 minutes under
 instrumentation on the CI host, against about 36 without it (measured
 once, under load, 2026-12-10; GH #601).
 
-`tests/coverage-report.py` reads a report, from the checkout it
-measured:
+`tests/coverage-report.py` reads a report, or a directory of them
+such as `$COVER_DIR` after a run of several systems, from the checkout
+they measured:
 
 - `summary DIR` prints each engine file's expressions and branches run,
   the worst branch coverage first (`--all` adds the test files).
 - `changed DIR BASE` lists, on the lines this checkout changed since it
   left BASE, committed or not, the forms no test ran and the branches
-  taken one way or none, and exits 1 when it lists any. `--forms`
-  widens each change to its whole top-level form. Read it before a
-  handoff: each line gets a test, or a reason (CLAUDE.md).
+  taken one way or none, and exits 1 when it lists any. A directory of
+  reports is read together: a form any suite ran counts as run.
+  `--forms` widens each change to its whole top-level form. Read it
+  before a handoff: each line gets a test, or a reason (CLAUDE.md).
+
+Some "not run" marks are not read, because sb-cover sets them whether
+or not a test used the form (GH #606):
+
+- in a top-level form other than a function definition (`defun`,
+  `defmethod`, `def-global-prolog-functor`,
+  `def-prolog-compiler-macro`, `def-gui-handler`), any outside the
+  body of a closure in it: the form ran when its file loaded (a
+  `defclass`, `defstruct`, `define-condition`, `deftype`, a variable's
+  definition, `cffi:defcfun`, `def-vertex`). A closure's body, a
+  `lambda`'s, a `:method`'s or a top-level `flet`'s local function's,
+  is read: it runs when called;
+- in a `defmacro`, any: a macro used only in its own file is expanded
+  by a definition made while that file compiles, with no marks;
+- in a lambda list, any but on a default that calls a function: a
+  binding spec or a constant default, `(key :error)`, reads not run
+  though a call that omits the key used it.
+
+So a macro, a slot's initform or a constant default is tested through
+the code that uses it. A branch mark's text is the part of its form
+no inner mark covers, so it may be a comment or a piece of a string:
+read the form around it.
 
 Two things it lists that are not gaps:
 
