@@ -1,7 +1,7 @@
 ;;;; transaction-restore.lisp's paths the main suite never took (GH #604):
 ;;;; the #V reader's edge cases, ENSURE-ID-ARRAY's pass-through, a record
-;;;; without an id, and a slave made from a replay directory.  The
-;;;; snapshot round trips are in backup-tests.lisp.
+;;;; without an id, a slave made from a replay directory, and the refusal
+;;;; of #610.  The snapshot round trips are in backup-tests.lisp.
 
 (in-package #:graph-db/test)
 
@@ -111,6 +111,27 @@ as it went in."
             (when people
               (is (string= "Anon" (slot-value (first people) 'name)))
               (is (typep (id (first people)) 'graph-db::id-array)))))))))
+
+(test an-unknown-snapshot-record-stops-the-restore-by-name
+  "GH #610: the record and the file are named.  The ECASE's OTHERWISE
+clause was a key, not a catch-all, so this was a bare CASE-FAILURE."
+  (with-temp-directory (snaps)
+    (with-temp-directory (dir)
+      (let ((file (namestring (merge-pathnames "snap-610" snaps))))
+        (%tr-write-snapshot
+         file
+         "(:V G-PERSON ((:NAME . \"Kept\")) :REVISION 0)"
+         "(:MYSTERY 1 2)")
+        (%tr-with-graph (g dir)
+          (let ((msg (%tr-error-text
+                      (lambda ()
+                        (graph-db::recreate-graph
+                         g file :package-name :graph-db/test)))))
+            (is-true msg "the restore did not stop")
+            (when msg
+              (is (search "GH #610" msg) "not the #610 refusal: ~A" msg)
+              (is (search "MYSTERY" msg))
+              (is (search "snap-610" msg)))))))))
 
 ;;; --- A slave made from a replay directory ----------------------------------
 

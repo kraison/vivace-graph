@@ -28,6 +28,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A snapshot record the restore does not know stopped it with a bare
+  `CASE-FAILURE`** (#610). Its clause meant to log the record and skip
+  it, but in an `ecase` `otherwise` is a key, not a catch-all, so the
+  clause never ran. The restore still stops there, because a skip would
+  lose the record's data. The error now names the record's kind and the
+  snapshot file.
+
 - **The buffer pool's forced GC failed on CCL** (#607). With
   `*allow-force-gc-p*` set and free memory under
   `*free-memory-low-water-mark*`, the monitor called an undefined `gc`,

@@ -156,7 +156,7 @@ a plain SIMPLE-VECTOR.  Re-snapshot after restoring to get the types back."
         (dolist (plist plists)
           (when (zerop (mod (incf count) 1000))
             (log:info "~A RESTORED ~A NODES" (current-thread) count))
-          (ecase (car plist)
+          (case (car plist)
             ;; The format markers (GH #127): content-free to the replay.
             ((:snapshot-header :snapshot-complete))
             (:v
@@ -165,9 +165,13 @@ a plain SIMPLE-VECTOR.  Re-snapshot after restoring to get the types back."
             (:e
              ;; (TYPE FROM TO WEIGHT DATA :ID id :REVISION n :DELETED-P p)
              (apply 'make-edge (fix-restore-node-args (rest plist) '(1 2))))
+            ;; Early snapshots wrote it (cdb1786); it carries no node.
             (:last-txn-id)
+            ;; Stop, not skip: a skip loses the record (GH #610, #127).
             (otherwise
-             (log:error "RESTORE: Unknown input: ~S" plist))))
+             (error "RESTORE: ~A holds a record of kind ~S, which this ~
+version cannot restore; the batches before it stay restored (GH #610)."
+                    snapshot-file (car plist)))))
         (apply-transaction *transaction* graph)))
     (when tx-id
       (persist-highest-transaction-id tx-id graph))
