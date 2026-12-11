@@ -1,0 +1,149 @@
+;;;; transaction-restore.lisp's paths the main suite never took (GH #604):
+;;;; the #V reader's edge cases, ENSURE-ID-ARRAY's pass-through, a record
+;;;; without an id, and a slave made from a replay directory.  The
+;;;; snapshot round trips are in backup-tests.lisp.
+
+(in-package #:graph-db/test)
+
+(def-suite transaction-restore-suite
+  :description "Restoring a snapshot: the reader, records, the slave path."
+  :in graph-db-suite)
+
+(in-suite transaction-restore-suite)
+
+(defun %tr-read (text)
+  "Read TEXT as RECREATE-GRAPH reads a snapshot."
+  (let ((*readtable* graph-db::*restore-readtable*)
+        (*package* (find-package :graph-db/test)))
+    (read-from-string text)))
+
+(defun %tr-error-text (thunk)
+  "The report of the error THUNK signals, or NIL when it returns."
+  (handler-case (progn (funcall thunk) nil)
+    (error (e) (princ-to-string e))))
+
+(defun %tr-write-snapshot (file &rest lines)
+  "Write FILE as a snapshot: the header, LINES, then the trailer."
+  (with-open-file (out file :direction :output :if-exists :supersede)
+    (write-line graph-db::+snapshot-header-line+ out)
+    (dolist (line lines)
+      (write-line line out))
+    (format out "(:SNAPSHOT-COMPLETE :COUNT ~D)~%" (length lines))))
+
+(defmacro %tr-with-graph ((g dir) &body body)
+  "A fresh integration graph in DIR, closed however BODY exits."
+  `(let ((,g (make-graph *integration-graph-name* (namestring ,dir)
+                         :buffer-pool-size 1000)))
+     (unwind-protect (let ((*graph* ,g)) ,@body)
+       (ignore-errors (close-graph ,g :snapshot-p nil))
+       (collect-garbage))))
+
+(defun %tr-vertices (g)
+  (let ((vertices '()))
+    (map-vertices (lambda (v) (push v vertices)) g)
+    vertices))
+
+(defun %tr-snapshot-source (dir)
+  "Make a graph in DIR holding two people and an edge, snapshot it and
+close it.  => (A-ID B-ID E-ID)."
+  (let (ids)
+    (%tr-with-graph (g dir)
+      (with-transaction ()
+        (let* ((a (make-g-person :name "Ada" :age 36))
+               (b (make-g-person :name "Bo" :age 7))
+               (e (make-g-knows :from a :to b :since 2020)))
+          (setf ids (list (id a) (id b) (id e)))))
+      (graph-db:snapshot g))
+    ids))
+
+(defun %tr-make-slave (dir port &rest args)
+  "Make a slave graph in DIR of a master at PORT; ARGS go to MAKE-GRAPH.
+No clock: #180 refuses a replay under one."
+  (apply #'make-graph *integration-graph-name* (namestring dir)
+         :slave-p t :master-host "127.0.0.1" :replication-port port
+         :replication-key "k" :buffer-pool-size 1000 :system-clock nil
+         args))
+
+;;; --- The #V reader ---------------------------------------------------------
+
+(test a-v-literal-under-read-suppress-reads-as-nothing
+  "#+ and #- read the form they skip with *READ-SUPPRESS* bound, and a
+reader macro then returns NIL (CLHS 2.4.8.3), a malformed one included."
+  (is (equal '(7) (%tr-read "(#+(or) #V(single-float 1.0) 7)")))
+  (is (equal '(7) (%tr-read "(#+(or) #V 5 7)"))))
+
+(test a-malformed-v-literal-is-refused
+  "A #V without a (TYPE ELEMENTS...) list is an error, not a vector."
+  (dolist (text '("#V5" "#V single-float" "#V()"))
+    (let ((msg (%tr-error-text (lambda () (%tr-read text)))))
+      (is-true (and msg (search "Malformed #V" msg))
+               "~A read without the refusal: ~S" text msg))))
+
+(test a-v-literal-coerces-each-element-to-its-type
+  "An element not already of the literal's type is coerced to it."
+  (let ((v (%tr-read "#V(double-float 1 1/2)")))
+    (is (typep v '(simple-array double-float (2))) "read ~S" v)
+    (is (eql 1d0 (aref v 0)))
+    (is (eql 0.5d0 (aref v 1)))))
+
+;;; --- Records ---------------------------------------------------------------
+
+(test ensure-id-array-passes-a-non-id-through
+  "Only a non-empty vector of octets is an id: anything else comes back
+as it went in."
+  (dolist (value (list nil 42 :id "ab" (vector) (vector 1 256)
+                       (vector -1) (vector 1.0)))
+    (is (eq value (graph-db::ensure-id-array value))
+        "~S was changed" value)))
+
+(test a-record-without-an-id-restores-under-a-fresh-id
+  "MAKE-VERTEX mints the id when a record carries no :ID."
+  (with-temp-directory (snaps)
+    (with-temp-directory (dir)
+      (let ((file (namestring (merge-pathnames "snap-no-id" snaps))))
+        (%tr-write-snapshot
+         file
+         "(:V G-PERSON ((:NAME . \"Anon\") (:AGE . 3)) :REVISION 0)")
+        (%tr-with-graph (g dir)
+          (graph-db::recreate-graph g file :package-name :graph-db/test)
+          (let ((people (%tr-vertices g)))
+            (is (= 1 (length people)))
+            (when people
+              (is (string= "Anon" (slot-value (first people) 'name)))
+              (is (typep (id (first people)) 'graph-db::id-array)))))))))
+
+;;; --- A slave made from a replay directory ----------------------------------
+
+(test a-slave-made-with-a-replay-dir-restores-the-snapshot
+  "The twin of REPLAY into an open graph: MAKE-GRAPH :SLAVE-P
+:REPLAY-TXN-DIR restores before the transaction manager exists, so each
+batch takes its id from the store's own counter (GH #168).  The master
+is a listener that never answers."
+  (with-temp-directory (src)
+    (with-temp-directory (dst)
+      (destructuring-bind (a-id b-id e-id) (%tr-snapshot-source src)
+        (let* ((listener (usocket:socket-listen "127.0.0.1" 0))
+               (g (let ((graph-db::*restore-objects-per-transaction* 2))
+                    (%tr-make-slave
+                     dst (usocket:get-local-port listener)
+                     :package :graph-db/test
+                     :replay-txn-dir
+                     (namestring (merge-pathnames "txn-log/" src))))))
+          (unwind-protect
+               (let ((*graph* g)
+                     (graph-db::*cache-enabled* nil))
+                 (is (typep g 'graph-db::slave-graph))
+                 (let ((a (lookup-vertex a-id))
+                       (b (lookup-vertex b-id))
+                       (e (lookup-edge e-id)))
+                   (is (string= "Ada" (and a (slot-value a 'name))))
+                   (is (string= "Bo" (and b (slot-value b 'name))))
+                   (is-true e "the edge was not restored")
+                   (when e
+                     (is (equalp a-id (from e)))
+                     (is (equalp b-id (to e)))))
+                 ;; Header, three nodes and trailer, two to a batch.
+                 (is (= 3 (graph-db::load-highest-transaction-id g))))
+            (close-graph g :snapshot-p nil)
+            (usocket:socket-close listener)
+            (collect-garbage)))))))

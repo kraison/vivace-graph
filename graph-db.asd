@@ -774,6 +774,7 @@ cl-temporal-extent."
                (:file "reopen-tests")
                (:file "map-vertices-untyped-tests") ; GH #219
                (:file "backup-tests")
+               (:file "transaction-restore-tests") ; GH #604
                (:file "mvcc-tests")
                (:file "system-clock-tests")       ; GH #168
                (:file "type-registry-tests")      ; GH #186

@@ -19,6 +19,13 @@ between releases; cutting a release renames it to the new version and dates it.
   `set-buffer-pool-size`, and a stopped pool, with a graph opened
   `:buffer-pool-p nil` working without it.
 
+- **Snapshot-restore tests** (#604).
+  `tests/transaction-restore-tests.lisp` covers the restore paths no
+  test took: a `#V` literal under `*read-suppress*`, a malformed one,
+  and one whose elements need coercing; an id value that is not an id;
+  a record without an `:id`; and a slave made with `:replay-txn-dir`,
+  which restores before its transaction manager exists.
+
 ### Fixed
 
 - **The buffer pool's forced GC failed on CCL** (#607). With
