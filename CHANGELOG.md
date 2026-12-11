@@ -21,6 +21,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **The buffer pool's forced GC failed on CCL** (#607). With
+  `*allow-force-gc-p*` set and free memory under
+  `*free-memory-low-water-mark*`, the monitor called an undefined `gc`,
+  and its thread stopped refilling the pool. It now calls `ccl:gc`. On
+  LispWorks, `free-memory` returned NIL and the same comparison failed;
+  it now answers "plenty", as on ECL, so the forced GC never runs there.
+
 - **Coverage reports listed code the tests ran** (#606).
   `tests/coverage-report.py changed` listed as not run some forms that
   sb-cover marks whether or not a test used them: load-time forms,

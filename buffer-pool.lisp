@@ -62,7 +62,7 @@
           (log:warn "VG forcing a full GC, ~A bytes dynamic space available"
                     free-memory)
           #+sbcl (sb-ext:gc :full t)
-          #+ccl (gc)
+          #+ccl (ccl:gc)
           #+lispworks(hcl:gc-generation 2)
           )
         (let ((stats (dump-buffer-pool-stats))
