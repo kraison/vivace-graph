@@ -714,6 +714,7 @@ cl-temporal-extent."
                (:file "spatial-index-tests")
                (:file "segment-tests")
                (:file "linear-hash-tests")
+               (:file "linear-hash-paths-tests") ; GH #604
                (:file "skip-list-tests")
                (:file "buffer-pool-tests")   ; GH #604
                (:file "bplus-tree-tests")    ; GH #404, #405

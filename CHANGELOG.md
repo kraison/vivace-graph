@@ -22,6 +22,14 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Linear-hash tests** (#604). `tests/linear-hash-paths-tests.lisp`
+  covers the paths no test took: each pair of key forms
+  `uuid-array-equal` compares, a make over a table, a table made past
+  1000 MiB, a split and an overflow bucket past the end of their file,
+  a miss in a full bucket, an update of a key in an overflow bucket by
+  both forms of update, an error inside a split, a removal or a read,
+  and `map-lhash :collect-p`.
+
 - **Buffer-pool tests** (#604). `tests/buffer-pool-tests.lisp` covers
   what a suite that starts the pool once never reaches: a second start,
   the monitor's refill and its forced GC, misses and their counters,
