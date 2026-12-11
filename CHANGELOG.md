@@ -13,6 +13,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **Coverage reports listed code the tests ran** (#606).
+  `tests/coverage-report.py changed` listed as not run some forms that
+  sb-cover marks whether or not a test used them: load-time forms,
+  defining forms, and a parameter's binding spec or constant default.
+  It also took a docstring line opening with a parenthesis for the
+  start of a form. It now reads a directory of reports together and
+  runs from any directory, and `tests/coverage.sh` compiles graph-db's
+  own systems in every run, so a second run of an unchanged tree reads
+  as the first did.
+
 - **The GUI answered a stopped query as too expensive** (#603). A
   query its host stopped through its control (`request-query-stop`)
   was answered `400 query-too-expensive`, as one over its inference
