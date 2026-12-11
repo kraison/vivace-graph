@@ -628,6 +628,25 @@ compares correctly against the functors' long one -- which a lexical
     (is (null (select-flat (?x) (= ?x 1)
                                 (instant< nil "2026-01-01T00:00:00Z"))))))
 
+(test the-number-comparisons-are-open-to-guarded-text
+  "NUMBER</2 and its kin call no goal, so free text may say them
+\(GH #609); a side that is no number answers no row, and is not the
+ill-typed refusal a malformed instant is."
+  (with-rules-graph (g)
+    (seed g)
+    (flet ((rows (text)
+             (nth-value 1 (graph-db.query:run-guarded-prolog text g))))
+      (is (equal '(("1000"))
+                 (rows "(= ?x \"1000\") (number> ?x \"400\")")))
+      (is (null (rows "(= ?x \"45\") (number> ?x \"400\")")))
+      (is (equal '(("45"))
+                 (rows "(= ?x \"45\") (number< ?x \"400\")")))
+      (is (equal '(("2.50"))
+                 (rows "(= ?x \"2.50\") (number= ?x \"2.5\")
+                        (number<= ?x \"2.5\") (number>= ?x \"2.5\")")))
+      (is (null (rows "(= ?x \"many\") (number> ?x \"400\")")))
+      (is (null (rows "(= ?x \"1000\") (number> ?x \"lots\")"))))))
+
 (test a-malformed-instant-is-an-error-a-caller-can-see
   "GH #388 reverses GH #330's silent failure: a string that does not
 parse, or a non-string, signals QUERY-PRECONDITION-ERROR, which the

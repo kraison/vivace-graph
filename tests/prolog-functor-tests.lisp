@@ -54,6 +54,126 @@ string against a number fails rather than signalling."
     (is (equal '(5) (select-flat (?x) (= ?x 5) (>= ?x 5) (<= ?x 5))))
     (is (null         (select-flat (?x) (= ?x 5) (> ?x 5))))))
 
+;;; number</2 and its kin (GH #609): two numbers by value, each a
+;;; number or a string that spells one.
+
+(defmacro number-goal-holds-p (functor a b)
+  "True when the goal (FUNCTOR A B) holds."
+  `(and (select-flat (?x) (= ?x 1) (,functor ,a ,b)) t))
+
+(defmacro each-number-goal-fails-p (a b)
+  "True when none of the five holds of A and B, either way round."
+  `(notany #'identity
+           (list ,@(loop for functor in '(number< number<= number>
+                                          number>= number=)
+                         append `((number-goal-holds-p ,functor ,a ,b)
+                                  (number-goal-holds-p ,functor ,b
+                                                       ,a))))))
+
+(test number-comparison-functors-order-by-value
+  "Where </2 on two strings is lexical: \"1000\" sorts before \"400\"."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is-true  (number-goal-holds-p number>  "1000" "400"))
+    (is-false (number-goal-holds-p number<  "1000" "400"))
+    (is-false (number-goal-holds-p number>  "45" "400"))
+    (is-true  (number-goal-holds-p number<  "45" "400"))
+    (is-true  (number-goal-holds-p number<  "-5" "3"))
+    (is-true  (number-goal-holds-p number>  "-5" "-7"))
+    (is-true  (number-goal-holds-p number>  "0.5" "0.25"))
+    (is-false (number-goal-holds-p number<  "0.5" "0.25"))
+    (is-true  (number-goal-holds-p number<  "2.25" "2.5"))
+    ;; Equal by value, whatever the spelling.
+    (is-true  (number-goal-holds-p number=  "2.50" "2.5"))
+    (is-true  (number-goal-holds-p number=  "0450" "450"))
+    (is-true  (number-goal-holds-p number=  "-0" "0"))
+    (is-true  (number-goal-holds-p number<= "2.5" "2.50"))
+    (is-true  (number-goal-holds-p number>= "2.5" "2.50"))
+    (is-false (number-goal-holds-p number<  "2.5" "2.50"))
+    (is-false (number-goal-holds-p number>  "2.5" "2.50"))
+    (is-false (number-goal-holds-p number=  "2.5" "2.51"))
+    (is-false (number-goal-holds-p number=  "3" "2"))
+    (is-false (number-goal-holds-p number=  "2" "3"))
+    (is-true  (number-goal-holds-p number<= "2" "3"))
+    (is-false (number-goal-holds-p number>= "2" "3"))
+    ;; A number on either side, exactly: no float is compared.
+    (is-true  (number-goal-holds-p number>  1000 "400"))
+    (is-true  (number-goal-holds-p number<  "45" 400))
+    (is-true  (number-goal-holds-p number<  3 4))
+    (is-true  (number-goal-holds-p number=  5/2 "2.5"))
+    (is-true  (number-goal-holds-p number>  2.5 "2.25"))
+    (is-true  (number-goal-holds-p
+               number>
+               "0.3000000000000000000000000000000000000001" "0.3"))
+    ;; A bound variable is its value.
+    (is (equal '("1000")
+               (select-flat (?v) (= ?v "1000") (number> ?v "400"))))
+    (is (null (select-flat (?v) (= ?v "45") (number> ?v "400"))))))
+
+(test number-comparison-functors-read-long-numbers
+  "A thousand digits are compared digit for digit: no float, no reader."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is-true (number-goal-holds-p
+              number>
+              #.(make-string 1000 :initial-element #\9)
+              #.(make-string 999 :initial-element #\9)))
+    (is-true (number-goal-holds-p
+              number=
+              #.(make-string 1000 :initial-element #\7)
+              #.(make-string 1000 :initial-element #\7)))
+    (is-true (number-goal-holds-p
+              number<
+              #.(concatenate 'string "1."
+                             (make-string 999 :initial-element #\0) "1")
+              #.(concatenate 'string "1."
+                             (make-string 999 :initial-element #\0)
+                             "2")))))
+
+(test number-comparison-functors-read-no-string-past-their-bound
+  "Reading N digits is N steps nothing can interrupt, so a string past
+*SPELLED-NUMBER-MAX-LENGTH* is no number; one at the bound is."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (= 4096 graph-db::*spelled-number-max-length*))
+    (is-true (number-goal-holds-p
+              number=
+              #.(make-string 4096 :initial-element #\1)
+              #.(make-string 4096 :initial-element #\1)))
+    (is-true (each-number-goal-fails-p
+              #.(make-string 4097 :initial-element #\1) "1"))))
+
+(test number-comparison-functors-fail-on-what-is-no-number
+  "A side that spells no number fails the goal and signals nothing:
+one stray value leaves its row out."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is-true (each-number-goal-fails-p "abc" "1"))
+    (is-true (each-number-goal-fails-p "" "1"))
+    (is-true (each-number-goal-fails-p "1e3" "1"))
+    (is-true (each-number-goal-fails-p "1." "1"))
+    (is-true (each-number-goal-fails-p ".5" "1"))
+    (is-true (each-number-goal-fails-p "-" "1"))
+    (is-true (each-number-goal-fails-p "--1" "1"))
+    (is-true (each-number-goal-fails-p "+1" "1"))
+    (is-true (each-number-goal-fails-p "1 " "1"))
+    (is-true (each-number-goal-fails-p " 1" "1"))
+    (is-true (each-number-goal-fails-p "1,5" "1"))
+    (is-true (each-number-goal-fails-p "1.2.3" "1"))
+    (is-true (each-number-goal-fails-p "1/2" "1"))
+    (is-true (each-number-goal-fails-p "#x10" "1"))
+    ;; Digits of another script are no digits here.
+    (is-true (each-number-goal-fails-p
+              #.(coerce (list (code-char #x661) (code-char #x662))
+                        'string)
+              "1"))
+    (is-true (each-number-goal-fails-p :one "1"))
+    (is-true (each-number-goal-fails-p nil "1"))
+    (is-true (each-number-goal-fails-p "abc" "abc"))
+    ;; An unbound side fails; it is not bound.
+    (is (null (select-flat (?x) (= ?x "1") (number< ?u ?x))))
+    (is (null (select-flat (?x) (= ?x "1") (number= ?x ?u))))))
+
 (test is-evaluates-arithmetic
   "is/2 unifies a var with the value of a Lisp arithmetic expression."
   (with-test-graph (g)

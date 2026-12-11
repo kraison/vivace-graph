@@ -680,6 +680,36 @@ gain has not matched, a loss that holds through it has (GH #535)."
         (is-true (run-rules-is-quiet g))
         (is (= 3 (length (fired))))))))
 
+(defparameter *heavy-load-body*
+  "(claim ?p rt-claim \"host\" ?h \"load\" \"count\" ?n)
+   (claim-current ?p) (number> ?n \"400\")")
+
+(defun commit-load (g host load)
+  "HOST's load is LOAD, a string, in its own transaction."
+  (with-transaction ((graph-db::transaction-manager g))
+    (make-rt-claim-binary :graph g :subject-namespace :host
+                          :subject-key host :relation "load"
+                          :object-namespace :count :object-key load
+                          :producer "scan-t" :standing :observed)))
+
+(test a-production-reads-a-number-held-as-a-string-by-value
+  "NUMBER>/2 in a body (GH #609): 1000 is over 400 and 45 is not, where
+>/2 on the two strings says the opposite; a value that is no number is
+left out and the step still runs."
+  (with-rules-graph (g)
+    (let ((*fired* '()))
+      (with-production ("heavy-load" :version "1" :family rt-claim
+                                     :body *heavy-load-body*
+                                     :action (note-firing "heavy-load"))
+        (graph-db.rules:enable-forward-rules g)
+        (commit-load g "h1" "1000")
+        (commit-load g "h2" "45")
+        (commit-load g "h3" "many")
+        (commit-load g "h4" "400.5")
+        (is (equal '(:added :added) (mapcar #'second (fired))))
+        (is (= 2 (length (firings g "heavy-load"))))
+        (is-true (run-rules-is-quiet g))))))
+
 (test a-production-survives-a-premise-being-swept-and-re-derived
   "The instantiation key is the premises' identity keys, so a premise
 deleted and written again is the same instantiation: the firing claim

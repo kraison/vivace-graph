@@ -13,6 +13,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **`number</2`, `number<=/2`, `number>/2`, `number>=/2` and
+  `number=/2`** (#609): two numbers ordered by value, each a number or
+  a string that spells one (an optional `-`, digits, an optional
+  fraction). `</2` on two strings is lexical, so a store that keeps
+  its numbers as strings had `"1000"` below `"400"`. The comparison is
+  exact, with no float and no reader; a side that is unbound or spells
+  no number fails the goal and signals nothing. In the core beside
+  `</2`, classed as tests for a forward rule, open to guarded text.
+
 - **Buffer-pool tests** (#604). `tests/buffer-pool-tests.lisp` covers
   what a suite that starts the pool once never reaches: a second start,
   the monitor's refill and its forced GC, misses and their counters,
