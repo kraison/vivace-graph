@@ -11,7 +11,22 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+### Added
+
+- **Buffer-pool tests** (#604). `tests/buffer-pool-tests.lisp` covers
+  what a suite that starts the pool once never reaches: a second start,
+  the monitor's refill and its forced GC, misses and their counters,
+  `set-buffer-pool-size`, and a stopped pool, with a graph opened
+  `:buffer-pool-p nil` working without it.
+
 ### Fixed
+
+- **The buffer pool's forced GC failed on CCL** (#607). With
+  `*allow-force-gc-p*` set and free memory under
+  `*free-memory-low-water-mark*`, the monitor called an undefined `gc`,
+  and its thread stopped refilling the pool. It now calls `ccl:gc`. On
+  LispWorks, `free-memory` returned NIL and the same comparison failed;
+  it now answers "plenty", as on ECL, so the forced GC never runs there.
 
 - **Coverage reports listed code the tests ran** (#606).
   `tests/coverage-report.py changed` listed as not run some forms that
@@ -30,6 +45,13 @@ between releases; cutting a release renames it to the new version and dates it.
   builder's. Both now answer `400 query-stopped`, with the reason the
   host gave in the message. A budget or deadline overrun answers as
   before.
+
+### Removed
+
+- **`release-buffer`** (#604). It returned a byte vector to the buffer
+  pool, and nothing has called it since the initial import: the engine
+  takes buffers with `get-buffer` and never gives them back. It was not
+  exported.
 
 ## [5.3.1] - 2026-12-11
 

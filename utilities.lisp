@@ -232,12 +232,12 @@ characters.~@:>" string (length string)))
 (defun free-memory ()
   #+sbcl
   (- (sb-kernel::dynamic-space-size) (sb-kernel:dynamic-usage))
-  ;; TODO: LispWorks
   #+ccl
   (ccl::%freebytes)
   ;; ECL has no cheap free-memory query; report "plenty" so the optional
   ;; force-GC path (guarded by *allow-force-gc-p*, off by default) never trips.
-  #+ecl
+  ;; LispWorks: no query written yet; NIL broke that comparison (#607).
+  #+(or ecl lispworks)
   most-positive-fixnum)
 
 (defun djb-hash (seq)
