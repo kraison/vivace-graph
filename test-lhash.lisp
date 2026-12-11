@@ -7,7 +7,6 @@
      make-mpointer
      make-byte-vector
      get-buffer
-     release-buffer
      extend-mapped-file
      set-lhash-next-split
      read-lhash-next-split
@@ -41,7 +40,6 @@
      make-mpointer
      make-byte-vector
      get-buffer
-     release-buffer
      extend-mapped-file
      set-lhash-next-split
      read-lhash-next-split

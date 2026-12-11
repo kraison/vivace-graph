@@ -484,23 +484,6 @@ INIT-BUFFER-POOL."
         (buffer-incf-stat size)
         (make-byte-vector size))))
 
-(defun release-buffer (buffer)
-  (when (buffer-pool-running-p)
-    (let ((size (length buffer)))
-      (dotimes (i size)
-        (setf (aref buffer i) 0))
-      #+ecl
-      (mp:with-lock (*buffer-pool-lock*)
-        (push buffer (first (gethash size *buffer-pool*))))
-      #+ccl
-      (ccl:with-lock-grabbed (*buffer-pool-lock*)
-        (push buffer (first (gethash size *buffer-pool*))))
-      #+lispworks
-      (sys:atomic-push buffer (car (gethash size *buffer-pool*)))
-      #+sbcl
-      (sb-ext:atomic-push buffer (first (gethash size *buffer-pool*)))
-      nil)))
-
 (defun get-vertex-buffer ()
   (or (and (buffer-pool-running-p)
            #+ecl

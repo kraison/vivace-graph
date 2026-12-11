@@ -31,6 +31,13 @@ between releases; cutting a release renames it to the new version and dates it.
   host gave in the message. A budget or deadline overrun answers as
   before.
 
+### Removed
+
+- **`release-buffer`** (#604). It returned a byte vector to the buffer
+  pool, and nothing has called it since the initial import: the engine
+  takes buffers with `get-buffer` and never gives them back. It was not
+  exported.
+
 ## [5.3.1] - 2026-12-11
 
 ### Added
