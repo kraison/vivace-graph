@@ -105,6 +105,11 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Removed
 
+- **`read-bucket-as-bytes`** (#604). It read a linear-hash bucket's
+  records as raw bytes, and nothing has called it since the initial
+  import; a comment in the removal path named it as an idea. It was
+  not exported.
+
 - **`release-buffer`** (#604). It returned a byte vector to the buffer
   pool, and nothing has called it since the initial import: the engine
   takes buffers with `get-buffer` and never gives them back. It was not

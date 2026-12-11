@@ -522,22 +522,6 @@ from -- never the one recorded at creation (GH #143)."
           pointer)
         pointer)))
 
-(defun read-bucket-as-bytes (lhash file offset)
-  (let ((bytes-list nil) (begin-offset offset)
-        (record-len (+ (%lhash-key-bytes lhash) (%lhash-value-bytes lhash))))
-    (dotimes (i (%lhash-bucket-size lhash))
-      (let ((bytes (get-bytes file offset record-len)))
-        (if (every #'zerop bytes)
-            (return-from read-bucket-as-bytes bytes-list)
-            (push bytes bytes-list))
-        (incf offset record-len)))
-    (let ((overflow-offset (read-overflow-offset lhash file begin-offset)))
-      (if (= 0 overflow-offset)
-          bytes-list
-          (nconc bytes-list
-                 (read-bucket-as-bytes
-                  lhash (%lhash-overflow lhash) overflow-offset))))))
-
 (defun read-bucket (lhash file offset)
   (let ((pairs nil) (begin-offset offset))
     (dotimes (i (%lhash-bucket-size lhash))
@@ -786,7 +770,7 @@ non-local exit part way leaves them as they were (GH #543)."
 
 (defun remove-from-bucket (lhash file offset key)
   ;; FIXME: this is really expensive, but it at least makes inserts fast and
-  ;; requires no bookkeeping bytes.  Use read-bucket-as-bytes for reorg?
+  ;; requires no bookkeeping bytes.
   (let ((pairs (read-bucket lhash file offset))
         (test (%lhash-test lhash)))
     (when (find-if (lambda (pair) (funcall test (car pair) key)) pairs)
