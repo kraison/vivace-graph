@@ -11,6 +11,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ## [Unreleased]
 
+### Added
+
+- **Buffer-pool tests** (#604). `tests/buffer-pool-tests.lisp` covers
+  what a suite that starts the pool once never reaches: a second start,
+  the monitor's refill and its forced GC, misses and their counters,
+  `set-buffer-pool-size`, and a stopped pool, with a graph opened
+  `:buffer-pool-p nil` working without it.
+
 ### Fixed
 
 - **Coverage reports listed code the tests ran** (#606).
