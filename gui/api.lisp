@@ -82,6 +82,20 @@ branch printed each (key . value) pair as Lisp text."
   (%json-response (list (cons :error code) (cons :message message))
                   :status status))
 
+(defun resource-error-response (condition)
+  "The answer for a PROLOG-RESOURCE-ERROR: 400 query-stopped when the
+query's host stopped it through its control, with the reason given, else
+400 query-too-expensive (GH #603).  Trap: the reason is read from
+*QUERY-CONTROL*, so call it where the host's binding still holds."
+  (if (graph-db:query-stopped-p condition)
+      (let* ((control graph-db:*query-control*)
+             (why (and control (graph-db:query-control-stop control))))
+        (gui-error 400 "query-stopped"
+                   (format nil "Query was stopped~@[: ~A~]"
+                           (and (stringp why) why))))
+      (gui-error 400 "query-too-expensive"
+                 "Query exceeded its resource limits")))
+
 (defmacro def-gui-handler (name (params) &body body)
   "Define ningle handler NAME with the GUI error contract wrapped
 around BODY.  A dirty store surfaces its report verbatim as a 409; any
@@ -739,9 +753,7 @@ Prolog endpoint (GH #278, #279, #322)."
              (gui-error 400 "bad-query"
                         (graph-db::query-param-error-reason c)))
            (graph-db:prolog-resource-error (c)
-             (declare (ignore c))
-             (gui-error 400 "query-too-expensive"
-                        "Query exceeded its resource limits"))
+             (resource-error-response c))
            (graph-db:prolog-permission-error (c)
              (declare (ignore c))
              (gui-error 403 "forbidden-operation"

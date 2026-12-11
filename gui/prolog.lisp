@@ -113,9 +113,7 @@ server; start the GUI with :ALLOW-PROLOG T to enable it"))
                  (gui-error 400 "bad-query"
                             (graph-db::query-param-error-reason c)))
                (graph-db:prolog-resource-error (c)
-                 (declare (ignore c))
-                 (gui-error 400 "query-too-expensive"
-                            "Query exceeded its resource limits"))
+                 (resource-error-response c))
                (graph-db:prolog-permission-error (c)
                  (declare (ignore c))
                  (gui-error 403 "forbidden-operation"

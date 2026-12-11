@@ -3290,6 +3290,11 @@ passes, and ~:effects nil~ stops it at run time. ~(nl)~, ~(write ?p)~,
 ~(lisp ?r ?x)~ and ~(retract ?p)~ are each a ~403
 forbidden-operation~. A runaway query (~(repeat) (fail) …~) hits the
 inference budget and is a ~400 query-too-expensive~ — not a hang.
+A query its host stopped through its control (~request-query-stop~,
+vivace-graph#519) is a ~400 query-stopped~ instead, with the reason
+the host gave in its message, so that the person who sent it is not
+told to send a cheaper one (vivace-graph#603). The structured
+builder's endpoint answers both the same way.
 
 Guard refusals are ~400 refused-query~ with the reason verbatim, which
 names the offending token. Past the guard, a query's *shape* is the

@@ -1278,6 +1278,40 @@ so the answer is fast; the plumbing is the same at the default."
                               (jref json :error)))))
           (setf graph-db::*query-default-max-inferences* saved))))))
 
+(test prolog-stopped-through-its-control-says-so
+  "A query its host stopped answers 400 query-stopped with the host's
+reason, not as one over its limits (GH #603)."
+  (with-gui-fixture ()
+    (with-stopping-host (:reason "by the operator" :allow-prolog t)
+      (multiple-value-bind (json status)
+          (run-prolog "(is-a ?p gui-person)")
+        (is (= 400 status))
+        (is (string= "query-stopped" (jref json :error)))
+        (is (string= "Query was stopped: by the operator"
+                     (jref json :message)))))
+    ;; A stop that gives no reason.
+    (with-stopping-host (:allow-prolog t)
+      (multiple-value-bind (json status)
+          (run-prolog "(is-a ?p gui-person)")
+        (is (= 400 status))
+        (is (string= "query-stopped" (jref json :error)))
+        (is (string= "Query was stopped" (jref json :message)))))))
+
+(test query-stopped-through-its-control-says-so
+  "The structured query's endpoint says the same (GH #603)."
+  (with-gui-fixture ()
+    (with-stopping-host (:reason "by the operator")
+      (multiple-value-bind (json status)
+          (run-query
+           "{\"match\":[{\"vertex\":\"?p\",\"type\":\"gui-person\"}],
+             \"where\":[{\"slot\":\"?p\",\"name\":\"name\",
+                         \"bind\":\"?n\"}],
+             \"select\":[\"?n\"],\"limit\":10}")
+        (is (= 400 status))
+        (is (string= "query-stopped" (jref json :error)))
+        (is (string= "Query was stopped: by the operator"
+                     (jref json :message)))))))
+
 (test prolog-error-contract
   "Malformed JSON, a non-object body, a missing \"query\" and a closed
 graph each answer the GUI's own {error, message}."
