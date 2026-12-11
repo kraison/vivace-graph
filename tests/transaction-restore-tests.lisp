@@ -1,7 +1,7 @@
 ;;;; transaction-restore.lisp's paths the main suite never took (GH #604):
 ;;;; the #V reader's edge cases, ENSURE-ID-ARRAY's pass-through, a record
-;;;; without an id, a slave made from a replay directory, and the refusal
-;;;; of #610.  The snapshot round trips are in backup-tests.lisp.
+;;;; without an id, a slave made from a replay directory, and the refusals
+;;;; of #610 and #611.  The snapshot round trips are in backup-tests.lisp.
 
 (in-package #:graph-db/test)
 
@@ -133,6 +133,23 @@ clause was a key, not a catch-all, so this was a bare CASE-FAILURE."
               (is (search "MYSTERY" msg))
               (is (search "snap-610" msg)))))))))
 
+;;; --- The package the symbols are read in (GH #611) -------------------------
+
+(test a-restore-into-a-missing-package-is-refused
+  "GH #611: RECREATE-GRAPH's own check, which REPLAY and MIGRATE-GRAPH
+reach.  It was a TYPE-ERROR binding *PACKAGE*."
+  (with-temp-directory (src)
+    (with-temp-directory (dir)
+      (%tr-snapshot-source src)
+      (%tr-with-graph (g dir)
+        (let ((msg (%tr-error-text
+                    (lambda ()
+                      (graph-db:replay g (merge-pathnames "txn-log/" src)
+                                       :no-such-package-611)))))
+          (is-true (and msg (search "GH #611" msg))
+                   "not the #611 refusal: ~A" msg)
+          (is (null (%tr-vertices g))))))))
+
 ;;; --- A slave made from a replay directory ----------------------------------
 
 (test a-slave-made-with-a-replay-dir-restores-the-snapshot
@@ -168,3 +185,35 @@ is a listener that never answers."
             (close-graph g :snapshot-p nil)
             (usocket:socket-close listener)
             (collect-garbage)))))))
+
+(test a-slave-replay-without-a-package-is-refused-before-it-writes
+  "GH #611: the make failed after it wrote the store, so the corrected
+retry met .dirty and was refused."
+  (with-temp-directory (src)
+    (with-temp-directory (root)
+      (%tr-snapshot-source src)
+      (let ((listener (usocket:socket-listen "127.0.0.1" 0))
+            (loc (merge-pathnames "slave/" root))
+            (txn-dir (namestring (merge-pathnames "txn-log/" src))))
+        (unwind-protect
+             (let ((port (usocket:get-local-port listener)))
+               (dolist (package '(nil :no-such-package-611))
+                 (let ((msg (%tr-error-text
+                             (lambda ()
+                               (%tr-make-slave loc port
+                                               :package package
+                                               :replay-txn-dir txn-dir)))))
+                   (is-true (and msg (search "GH #611" msg))
+                            ":PACKAGE ~S: not the #611 refusal: ~A"
+                            package msg)
+                   (is-false (probe-file loc)
+                             ":PACKAGE ~S: the directory was made"
+                             package)))
+               (let ((g (%tr-make-slave loc port
+                                        :package :graph-db/test
+                                        :replay-txn-dir txn-dir)))
+                 (unwind-protect
+                      (is (= 2 (length (%tr-vertices g))))
+                   (close-graph g :snapshot-p nil))))
+          (usocket:socket-close listener)
+          (collect-garbage))))))

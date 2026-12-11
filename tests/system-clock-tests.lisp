@@ -1028,7 +1028,7 @@ journal) is the only public way to attach."
 or via *SYSTEM-CLOCK*) must refuse BEFORE any side effect -- replay
 would mint ids from the local counter before the clock attaches.  The
 same call without a clock proceeds past this check (it then fails on
-the missing :REPLICATION-PORT, a different, non-#180 error)."
+the missing :PACKAGE, a different, non-#180 error: GH #611)."
   (with-clock-system-dir ()
     (with-temp-directory (cdir)
       (with-temp-directory (gdir)
@@ -1061,7 +1061,7 @@ the missing :REPLICATION-PORT, a different, non-#180 error)."
                                  nil)
                         (error (e)
                           (and (search "GH #180" (format nil "~A" e)) t)))))
-                   ;; No clock: sails past #180, fails later on ports.
+                   ;; No clock: sails past #180, fails on #611's check.
                    (let ((*system-clock* nil))
                      (is-false
                       (handler-case

@@ -5884,7 +5884,9 @@ before any directory is created: replay would run before the
 transaction manager and the attach exist, minting local ids from zero
 and leaving the restored store holding epochs the clock already issued
 to other stores. Create the clocked graph first, then replay into it
-once it is open (GH #180).
+once it is open (GH #180). The same call needs ~:package~, the package
+the snapshot's symbols are read in: without one, or with a name no
+package has, it is refused at the same point (GH #611).
 
 *** Cross-process exclusion
 
@@ -8110,8 +8112,8 @@ This chapter provides a categorized reference for the most important exported sy
 - ~snapshot (graph &key ... )~ ::
   The primary, safe command for creating a full, consistent backup of the graph. Performs an integrity check by default.
 
-- ~replay (graph snapshot-dir &key package-name)~ ::
-  Restores a graph from snapshot files located in ~snapshot-dir~ into a new, empty graph. Automatically finds the latest snapshot and rebuilds all views.
+- ~replay (graph txn-dir package-name &key check-integrity-p)~ ::
+  Restores a graph from snapshot files located in ~txn-dir~ into a new, empty graph. Automatically finds the latest snapshot and rebuilds all views. The snapshot's symbols are read in ~package-name~; a name no package has is refused (GH #611), and so is a record the restore does not know, by its kind and the file (GH #610).
 
 - ~migrate-graph (name old-location new-location &key package include-deleted-p renumber-p)~ ::
   Migrates a v1 or v2 graph at ~old-location~ to the current (v3) format at ~new-location~, returning ~(values new-graph unified)~. A logical snapshot-and-replay; the original is left untouched. ~:renumber-p nil~ (default) preserves the source's type-ids; ~:renumber-p t~ takes them from the system registry instead and returns the names whose several ids it unified. See Chapter 12.

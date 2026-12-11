@@ -35,6 +35,15 @@ between releases; cutting a release renames it to the new version and dates it.
   lose the record's data. The error now names the record's kind and the
   snapshot file.
 
+- **A slave made with `:replay-txn-dir` and no `:package` failed after
+  it had written the store** (#611). The restore bound `*package*` to
+  NIL, and the `.dirty` marker it left made the corrected retry fail
+  with `store-not-closed-cleanly-error`. `make-graph` now refuses such
+  a call, or one whose `:package` names no package, before it creates
+  anything. The `make-graph` docstring now documents `:package`.
+  `replay` and `migrate-graph` given a package name that names no
+  package now get an error that says so, not a `TYPE-ERROR`.
+
 - **The buffer pool's forced GC failed on CCL** (#607). With
   `*allow-force-gc-p*` set and free memory under
   `*free-memory-low-water-mark*`, the monitor called an undefined `gc`,

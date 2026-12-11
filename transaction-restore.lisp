@@ -135,7 +135,9 @@ as bare #(...): their ids, and an edge's FROM / TO, are repaired here by
 ENSURE-ID-ARRAY, but the element type of a node's own vector-valued SLOTS was
 never recorded in those files and cannot be recovered -- such a slot restores as
 a plain SIMPLE-VECTOR.  Re-snapshot after restoring to get the types back."
-  (let* ((*package* (find-package package-name))
+  (let* ((*package* (or (find-package package-name)
+                        (error "RESTORE: no package ~S to read the ~
+symbols of ~A in (GH #611)." package-name snapshot-file)))
          (*readtable* *restore-readtable*)
          (*graph* graph)
          (count 0)
