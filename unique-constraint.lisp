@@ -560,6 +560,68 @@ went through VALIDATE-UNIQUE-CONSTRAINTS (GH #107)."
   (dolist (spec (%registered-unique-tuple-specs graph))
     (%ensure-unique-tuple-built graph spec)))
 
+;;; A :UNIQUE slot the open did not restore (GH #599): one declared since
+;;; the store was last closed, or one an older release dropped from the
+;;; sidecar.  Built from the owner's nodes, as a DEF-UNIQUE is above.
+
+(defun %unique-slot-descriptors (graph)
+  "Each :UNIQUE slot descriptor, (SLOT OWNER SPEC SCOPE), of GRAPH's node
+types; an inherited slot once for each class that has it."
+  (loop for name in (all-node-types graph)
+        for class = (ignore-errors (find-class name nil))
+        when (and class (class-finalized-p class))
+          append (class-unique-slots class)))
+
+;; NOTINLINE: a test counts the builds by swapping it (CLAUDE.md traps).
+(declaim (notinline %build-unique-slot-index))
+(defun %build-unique-slot-index (graph descriptor)
+  "Create the :UNIQUE slot index for DESCRIPTOR, new, and fill it from
+the owner's live nodes, tolerantly, as %BUILD-UNIQUE-TUPLE-FOR-SPEC does
+at an open: a duplicate is logged and the first node kept, a node whose
+key cannot be built is logged and skipped.  A scan cut short leaves no
+index behind, so the next open tries again (GH #599)."
+  (destructuring-bind (slot owner spec scope) descriptor
+    (declare (ignore spec scope))
+    (let ((uix (%unique-index-for graph descriptor))
+          (*graph* graph)
+          (done nil))
+      (flet ((index-node (node)
+               (let ((key (handler-case
+                              (%unique-key uix (slot-value node slot)
+                                           node graph)
+                            (error (e)
+                              (log:warn "unique-index ~S.~S: skipping ~A, ~
+key build failed: ~A" owner slot (string-id (id node)) e)
+                              nil))))
+                 (when key
+                   (let ((existing (uix-lookup uix key)))
+                     (if existing
+                         (log:warn "unique-index ~S.~S: pre-existing ~
+duplicate key ~S (~A / ~A); keeping first" owner slot key
+                                   (string-id existing)
+                                   (string-id (id node)))
+                         (uix-put uix key (id node))))))))
+        (unwind-protect
+             (progn
+               (if (subtypep owner 'edge)
+                   (map-edges #'index-node graph :edge-type owner)
+                   (map-vertices #'index-node graph :vertex-type owner))
+               (setf done t))
+          (unless done
+            (%unregister-unique-tuple-index graph owner slot))))
+      uix)))
+
+(defun install-unique-slot-constraints (graph)
+  "At open, after the unique indexes are restored or rebuilt: build each
+:UNIQUE slot index GRAPH's types declare and its registry lacks, and
+write the sidecar.  A normal reopen restored every one, and does no work
+(GH #599)."
+  (dolist (d (%unique-slot-descriptors graph))
+    (let ((reg (unique-indexes graph)))
+      (unless (and reg (gethash (cons (second d) (first d)) reg))
+        (%build-unique-slot-index graph d)
+        (save-unique-index-roots graph)))))
+
 (defmacro def-unique (owner-class slots graph-name
                       &key canonicalize scope name)
   "Declare a MULTI-SLOT uniqueness constraint on OWNER-CLASS's SLOTS tuple in
@@ -753,14 +815,17 @@ journaled.  Checks both the single-slot (:UNIQUE) and multi-slot
   "The UNIQUE-INDEX a read of CLASS-NAME.SLOT-NAMES probes.  A DEF-UNIQUE
 tuple declared but not built (GH #129) gets a transient one -- owner,
 slots, canonicalizers, scope, no store -- so the transaction's own
-writes still answer (GH #416).  Signals QUERY-PRECONDITION-ERROR when
+writes still answer (GH #416).  One slot name is a :UNIQUE slot's, else
+a one-slot DEF-UNIQUE's (GH #598).  Signals QUERY-PRECONDITION-ERROR when
 nothing declares the constraint."
   (let ((class (ignore-errors (find-class class-name nil))))
     (or (and class
-             (if (= 1 (length slot-names))
-                 (let ((d (find (first slot-names)
-                                (class-unique-slots class) :key #'first)))
-                   (and d (%unique-index-for graph d)))
+             (or (and (= 1 (length slot-names))
+                      (let ((d (find (first slot-names)
+                                     (class-unique-slots class)
+                                     :key #'first)))
+                        (and d (%unique-index-for graph d))))
+                 ;; A DEF-UNIQUE tuple, a one-slot one included (GH #598).
                  (let ((d (find slot-names
                                 (class-unique-tuple-specs class graph)
                                 :key #'first :test #'equal)))

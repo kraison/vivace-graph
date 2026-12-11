@@ -471,6 +471,28 @@ GH #255.)
   - The quietest round is kept:
     `results/gate-5.2.1-ab-5.2.0-linux-xeon-1-90e4b27.report` and
     `results/gate-5.2.1-ab-5.2.1-linux-xeon-1-8e4d143.report`.
+- **5.3.0's check, after the release** (#597): the whole suite at
+  normal scale, 5.2.1 (8e4d143) and 5.3.0 (839d5f0) by turns, four
+  rounds on `linux-xeon-1`, SBCL 2.6.6, 2026-12-10, each 5.3.0 report
+  checked against the 5.2.1 report of its round, on Kevin's word: the
+  baseline machine, `linux-xen-1`, was busy with other tests all day.
+  - Three rounds were quiet, at loads of 1.3 to 2.6. In the fourth,
+    5.2.1's run started at 8.8, and that round is set aside.
+  - Over the quiet three, taking each release's best: of 78 rows timed
+    above five milliseconds, the median moved 0.8% against 5.3.0 and
+    the worst 14.3% (`key-page-last-500`, 42 to 48 ms). None passed
+    the 15% tolerance, and no row failed in all three rounds.
+    `insert-vertices`, `insert-edges` and `delete-vertices` are within
+    2%.
+  - One row leaned the same way in every round: `key-page-first-500`,
+    49, 49 and 51 ms on 5.2.1 against 58, 54 and 59 ms on 5.3.0, about
+    10% on the best of each. It is not explained here; the one key
+    order of #571 and #576 is a guess, not a measurement.
+  - The seven rows under five milliseconds flapped as before, the
+    clock stepping by one.
+  - The quietest round is kept:
+    `results/gate-5.3.0-ab-5.2.1-linux-xeon-1-8e4d143.report` and
+    `results/gate-5.3.0-ab-5.3.0-linux-xeon-1-839d5f0.report`.
 - **#537, the transaction id written at the commit point.** The
   commit benches alone (`bench-commit-overhead`,
   `bench-multigraph-commit`, `bench-system-clock`), normal scale,

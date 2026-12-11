@@ -1619,3 +1619,88 @@ and the committed view both answer as expected."
       (is (equal '("after") (ix-names (index-lookup g 'ix-person 'name
                                                     "after")))
           "outside the snapshot the update is visible"))))
+
+;;; --- An :INDEX slot declared after its type's nodes were stored (GH #600)
+
+(defun %ix-define-late (name indexed-p &optional (kind :vertex))
+  "Define NAME, a vertex (or with KIND :EDGE an edge) with a SERIAL slot,
+:INDEX T when INDEXED-P: a program's two releases (GH #600)."
+  (eval `(,(if (eq kind :edge) 'def-edge 'def-vertex) ,name ()
+           ((serial :initarg :serial ,@(when indexed-p '(:index t))))
+           :graph-db-index-test)))
+
+(defmacro %ix-recording-builds ((built) &body body)
+  "Run BODY with (BUILT) the owners of the ordered indexes built in it,
+latest first; (SETF (BUILT) NIL) forgets them."
+  (let ((log (gensym "LOG")) (original (gensym "ORIGINAL")))
+    `(let ((,log (list nil))
+           (,original (fdefinition 'graph-db::%build-index-for-spec)))
+       (setf (fdefinition 'graph-db::%build-index-for-spec)
+             (lambda (g s)
+               (push (graph-db::index-spec-owner-name s) (first ,log))
+               (funcall ,original g s)))
+       (unwind-protect
+            (flet ((,built () (first ,log))
+                   ((setf ,built) (v) (setf (first ,log) v)))
+              ,@body)
+         (setf (fdefinition 'graph-db::%build-index-for-spec) ,original)))))
+
+(defun %ix-late-index (kind)
+  "A NAME of KIND stored, made :INDEX, reopened twice: the first open
+builds the missing index, the second restores every one and builds none.
+A geometry slot gets no ordered index there: it is the spatial
+index's."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (name (intern (symbol-name (gensym "IX-LATE-")) :graph-db/test))
+           (place (intern (symbol-name (gensym "IX-PLACE-")) :graph-db/test))
+           (make (intern (format nil "MAKE-~A" (symbol-name name))
+                         :graph-db/test)))
+      (eval `(def-vertex ,place () ((spot :type geometry :index t))
+               :graph-db-index-test))
+      (%ix-define-late name nil kind)
+      (let ((g (make-graph *ix-graph-name* path :buffer-pool-size 1000)))
+        (let ((*graph* g))
+          (with-transaction ()
+            (let ((a (make-ix-person :name "root" :age 1)))
+              (if (eq kind :edge)
+                  (funcall make :from a
+                                :to (make-ix-person :name "b" :age 2)
+                                :serial "s1")
+                  (funcall make :serial "s1")))))
+        (close-graph g))
+      (is (probe-file (graph-db::secondary-index-root-file path)))
+      (%ix-define-late name t kind)
+      (%ix-recording-builds (built)
+        (let ((g (open-graph *ix-graph-name* path :buffer-pool-size 1000)))
+          (unwind-protect
+               (let ((*graph* g))
+                 (is (member name (built)) "the new index was built")
+                 (is (find name (cl-store:restore
+                                 (graph-db::secondary-index-root-file path))
+                           :key #'first)
+                     "its root is in the sidecar before the close")
+                 (is (= 1 (length (index-lookup g name 'serial "s1")))
+                     "the open built the new index from the stored node")
+                 (is (null (graph-db::%secondary-index-lookup
+                            g place '(spot)))
+                     "a geometry slot has no ordered index"))
+            (ignore-errors (close-graph g))))
+        (setf (built) nil)
+        (let ((g (open-graph *ix-graph-name* path :buffer-pool-size 1000)))
+          (unwind-protect
+               (let ((*graph* g))
+                 (is (null (built)) "a reopen restored all, built none")
+                 (is (= 1 (length (index-lookup g name 'serial "s1")))))
+            (ignore-errors (close-graph g))
+            (collect-garbage)))))))
+
+(test open-builds-an-index-slot-added-to-a-stored-type
+  "An :INDEX slot added to a type whose nodes are stored is built at the
+open from those nodes, though the store's secondary-index sidecar names
+other indexes and not this one; the next reopen restores it (GH #600)."
+  (%ix-late-index :vertex))
+
+(test open-builds-an-index-slot-added-to-a-stored-edge-type
+  "The same for an edge type (GH #600)."
+  (%ix-late-index :edge))

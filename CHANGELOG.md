@@ -9,6 +9,51 @@ format bumps), MINOR for backward-compatible features, PATCH for backward-compat
 fixes. The `## [Unreleased]` section accumulates changes on the `experiment` branch
 between releases; cutting a release renames it to the new version and dates it.
 
+## [5.3.1] - 2026-12-11
+
+### Added
+
+- **Coverage reports** (#601). `tests/coverage.sh` runs a test system
+  under SBCL's sb-cover; `tests/coverage-report.py` prints its per-file
+  table, or the forms no test ran on the lines a branch changed. CI
+  publishes the main, query, spacetime and rules suites' reports
+  nightly. `tests/late-declaration-tests.lisp` checks each kind of index
+  declared on a type whose nodes are already stored.
+
+### Fixed
+
+- **A one-slot `def-unique` could not be read** (#598). It was
+  enforced at commit, but `unique-lookup` signalled
+  `query-precondition-error`, by the slot's name or a one-element list,
+  because a one-slot read looked only at `:unique` slot options. It now
+  falls back to the `def-unique` tuple.
+- **A `:unique` slot added to a stored type was never built** (#599).
+  When the store already had a `unique-indexes.dat`, the open restored
+  it and skipped the rebuild, and nothing built the new slot's index:
+  `unique-lookup` missed the stored nodes and a duplicate committed. A
+  memory graph whose image carried its unique indexes did the same. The
+  open now builds a missing `:unique` slot index from its owner's
+  nodes, as it builds a missing `def-unique`, on disk and in memory. A
+  duplicate already stored is logged and the first kept, and a value
+  whose key cannot be built is logged and left out, so the open goes
+  on. The same
+  happens after a rollback to a release that lacked the constraint
+  dropped it from the sidecar. A duplicate accepted before upgrading
+  stays: `regenerate-unique-indexes` names it in the log.
+- **A geometry `:index` slot added to a stored type was never built**
+  (#602), the spatial twin of #599 and #600: with a
+  `spatial-indexes.dat` present, the open built no index for it, and
+  spatial queries over that type returned nothing for its stored nodes.
+  The open now builds it, on disk and in memory, lazy included. An owner
+  with no stored node costs a read of its type index, and one whose
+  nodes hold no geometry gets an empty index, so the next open does not
+  scan it again.
+- **An `:index` slot added to a stored type was never built** (#600),
+  in the same way on disk when the store had a
+  `secondary-indexes.dat`: `index-lookup` missed the stored nodes.
+  The open now builds it, as it builds a missing `def-index`. A
+  geometry slot is left to the spatial index.
+
 ## [5.3.0] - 2026-12-10
 
 ### Added

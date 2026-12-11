@@ -424,10 +424,12 @@ method." name (graph-name graph))))))
 
 (defun install-spatial-indexes (graph)
   "Rebuild any of GRAPH's spatial indexes whose PERSISTED precision no longer
-matches the one its slot option DECLARES.  The mirror of
-INSTALL-SECONDARY-INDEXES / INSTALL-VIEWS, called at open right after the
-restore-or-rebuild.  It creates nothing: indexes are still created lazily, at the
-first geometry-valued write, declared precision or not.
+matches the one its slot option DECLARES, and build any declared index the
+restore did not bring back whose owner has stored nodes: one declared since
+the last close (GH #602).  The mirror of INSTALL-SECONDARY-INDEXES /
+INSTALL-VIEWS, called at open right after the restore-or-rebuild.  For an
+owner with no stored node it creates nothing: that index is still created
+lazily, at the first geometry-valued write.
 
 The rebuild is not optional and is not deferred to the user, unlike DEF-INDEX's
 changed-canonicalizer contract: an index holding cells at two precisions
@@ -445,7 +447,58 @@ the keyword would silently re-grid every index in it."
       (log:info "Spatial index ~S.~S declares precision ~D but was written at ~
                  ~D; rebuilding that index." owner slot now was)
       (regenerate-spatial-index graph owner slot)))
+  ;; A spatial index declared since the last close, over nodes already
+  ;; stored, is built from them (GH #602).
+  (let ((missing (%missing-spatial-indexes graph)))
+    (dolist (key missing)
+      (log:info "Spatial index ~S.~S is declared but not built; building it ~
+                 from the stored nodes." (car key) (cdr key))
+      (regenerate-spatial-index graph (car key) (cdr key)))
+    (%create-missing-spatial-indexes graph missing))
   nil)
+
+(defun %spatial-owner-has-nodes-p (graph owner-name)
+  "True when OWNER-NAME's vertex or edge type index holds an entry,
+subclasses included: a build's scan of OWNER-NAME could visit a node.
+Reads the type index only, as %VECTOR-SEGMENT-OWNER-HAS-NODES-P does."
+  (flet ((holds (kind index)
+           (dolist (type-id (resolve-node-type-ids owner-name kind
+                                                   :graph graph) nil)
+             (let ((il (get-type-index-list index type-id)))
+               (when il
+                 (map-index-list (lambda (id)
+                                   (declare (ignore id))
+                                   (return-from %spatial-owner-has-nodes-p t))
+                                 il))))))
+    (or (holds :vertex (vertex-index graph))
+        (holds :edge (edge-index graph)))))
+
+(defun %missing-spatial-indexes (graph)
+  "Each spatial index key, (OWNER . SLOT), that GRAPH's node types declare
+and its registry lacks, whose owner has stored nodes: one declared since
+the last close (GH #602).  An owner with no node costs a type-index
+read, nothing more."
+  (let ((keys '()))
+    (dolist (name (all-node-types graph))
+      (let ((class (ignore-errors (find-class name nil))))
+        (when (and class (class-finalized-p class))
+          (dolist (key (class-spatial-index-keys class graph))
+            (pushnew key keys :test #'equal)))))
+    (remove-if (lambda (key)
+                 (or (gethash key (spatial-indexes graph))
+                     (not (%spatial-owner-has-nodes-p graph (car key)))))
+               (nreverse keys))))
+
+(defun %create-missing-spatial-indexes (graph keys)
+  "Create, empty, each of KEYS still missing after a build: its owner's
+nodes hold no geometry yet.  Recorded in the sidecar, so the next open
+does not scan the owner again (GH #602)."
+  (let ((created nil))
+    (dolist (key keys)
+      (unless (gethash key (spatial-indexes graph))
+        (%spatial-index-for graph (car key) (cdr key))
+        (setf created t)))
+    (when created (save-spatial-index-roots graph))))
 
 (defun %stale-spatial-indexes (graph)
   "GRAPH's spatial indexes whose persisted precision differs from the one

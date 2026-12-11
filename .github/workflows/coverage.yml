@@ -1,0 +1,62 @@
+# The main suite, and the query, spacetime and rules suites, under SBCL's
+# sb-cover (GH #601): which forms and branches no test runs.  A report
+# for each, in the run's artifact, and each one's per-file table in the
+# run's summary.  Nightly on experiment, and on demand on any
+# branch; not on every push, where it would double the serial runner's
+# wait (docs/ci.md, "Coverage").  A schedule runs this file as master
+# holds it.
+name: coverage
+on:
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'experiment' || github.ref }}
+      - name: cl-temporal-extent at master head
+        # As test.yml: this runner's own copy, refreshed per run.
+        run: |
+          mkdir -p ~/ci-deps-vivace-graph
+          d=~/ci-deps-vivace-graph/cl-temporal-extent
+          if [ -d $d/.git ]; then
+            git -C $d fetch -q origin
+            git -C $d checkout -qf origin/master
+          else
+            git clone -q -b master \
+              https://github.com/kraison/cl-temporal-extent $d
+          fi
+      - name: suites under sb-cover
+        run: |
+          COVER_DIR="$RUNNER_TEMP/coverage" \
+          COVER_CACHE="$HOME/.cache/graph-db-coverage-ci" \
+          COVER_EXTRA_REGISTRY="$HOME/ci-deps-vivace-graph/cl-temporal-extent/:" \
+            tests/coverage.sh graph-db graph-db/query-test \
+              graph-db/spacetime-test graph-db/rules-test
+      - name: summary
+        if: always()
+        run: |
+          for dir in "$RUNNER_TEMP"/coverage/*/; do
+            [ -f "$dir/cover-index.html" ] || continue
+            {
+              echo "### $(basename "$dir"), $(git rev-parse --short HEAD)"
+              echo '```'
+              python3 tests/coverage-report.py summary "$dir"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report
+          path: ${{ runner.temp }}/coverage
+          retention-days: 30

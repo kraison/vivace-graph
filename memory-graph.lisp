@@ -412,7 +412,8 @@ structurally instead of regenerating them.")
 (declaim (ftype (function (t) t) %dump-unique-indexes rebuild-unique-indexes
                                  rebuild-secondary-indexes
                                  install-secondary-indexes
-                                 install-unique-tuple-constraints)
+                                 install-unique-tuple-constraints
+                                 install-unique-slot-constraints)
          (ftype (function (t t) t) %load-unique-indexes))
 (defvar *memory-image-unique-loaded* nil
   "Bound NIL by OPEN-MEMORY-GRAPH; set T by the image restore when the unique-index
@@ -799,6 +800,8 @@ worth the MAKE-INSTANCE cost while migrating a v5 image's spatial index (GH #65)
          t)))
 
 (declaim (ftype (function () t) %forget-spatial-class-memos))
+;; NOTINLINE: a test counts the rebuilds by swapping it (CLAUDE.md traps).
+(declaim (notinline %rebuild-memory-spatial-indexes-from-nodes))
 (defun %rebuild-memory-spatial-indexes-from-nodes (graph)
   "Rebuild GRAPH's per-(owner . slot) spatial indexes by visiting every node --
 the v5 migration path (GH #65).  v5's writer emitted its spatial section EMPTY
@@ -840,19 +843,25 @@ only that fraction -- fault-on-access survives for everything else."
 (defun %install-memory-spatial-indexes (graph)
   "The memory backend's INSTALL-SPATIAL-INDEXES (GH #66): when a restored
 spatial index's persisted precision differs from the one its slot option
-declares, re-grid through the lazy-aware rebuild of GH #65, which
-materializes only the geometry-bearing classes' nodes.  The rebuild
+declares, or a declared one the image lacks has stored nodes (GH #602),
+re-grid through the lazy-aware rebuild of GH #65, which materializes only
+the geometry-bearing classes' nodes.  The rebuild
 re-creates every index at its declared precision, so one stale index
 costs the whole spatial rebuild; until #66 a memory index reopened at
 its persisted precision and over-covered at the old grid."
-  (let ((stale (%stale-spatial-indexes graph)))
+  (let ((stale (%stale-spatial-indexes graph))
+        (missing (%missing-spatial-indexes graph)))
     (when stale
       (dolist (s stale)
         (destructuring-bind (owner slot was now) s
           (log:info "Memory spatial index ~S.~S declares precision ~D but ~
                      was written at ~D; rebuilding the spatial indexes."
-                    owner slot now was)))
-      (%rebuild-memory-spatial-indexes-from-nodes graph))))
+                    owner slot now was))))
+    ;; A spatial index declared since the image was written, over nodes
+    ;; already stored, is built with the rest (GH #602).
+    (when (or stale missing)
+      (%rebuild-memory-spatial-indexes-from-nodes graph)
+      (%create-missing-spatial-indexes graph missing))))
 
 (defun restore-memory-image-native (graph file)
   "Restore a VG-native image, v5 through v9.  When GRAPH is LAZY, node tables
@@ -1160,6 +1169,8 @@ caller's abort guard.  Returns GRAPH."
     ;; INDEXES above already makes.  A normal reopen restores every constraint
     ;; from the image, so this is a no-op there.  Scans per owner type, so an
     ;; unrelated class's blobs stay unmaterialized either way (GH #107).
+    ;; A :UNIQUE slot the image lacks, likewise (GH #599).
+    (install-unique-slot-constraints graph)
     (install-unique-tuple-constraints graph)
     ;; General ordered indexes: rebuild-on-open on the memory backend (image
     ;; persistence is a follow-up, mirroring unique's v1).  REBUILD covers the
