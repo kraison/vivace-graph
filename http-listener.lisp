@@ -4,12 +4,14 @@
 (in-package :graph-db)
 
 (defun start-http-listener (app &key (port 5000) (address "127.0.0.1")
-                                  (debug t) silent)
+                                  debug silent)
   "Serve the clack APP through Hunchentoot on ADDRESS:PORT as
-CLACK:CLACKUP does, with its defaults, and return the started acceptor.
-Unlike CLACKUP it binds in the caller: it returns once the socket
-listens, and a bind error (USOCKET:ADDRESS-IN-USE-ERROR for a taken
-port) signals here (GH #614).  Stop it with STOP-HTTP-LISTENER."
+CLACK:CLACKUP does, and return the started acceptor.  Unlike CLACKUP it
+binds in the caller: it returns once the socket listens, and a bind
+error (USOCKET:ADDRESS-IN-USE-ERROR for a taken port) signals here (GH
+#614).  DEBUG defaults to NIL, not CLACKUP's T: a handler's error then
+answers 500 instead of entering the debugger in its worker thread (GH
+#618).  Stop it with STOP-HTTP-LISTENER."
   (clack.handler.hunchentoot::initialize)
   (let ((acceptor
           (make-instance 'clack.handler.hunchentoot::clack-acceptor
