@@ -102,14 +102,6 @@
        (null (lock-writer rw-lock))
        (empty-queue-p (lock-writer-queue rw-lock))))
 
-(defun next-in-queue-p (rw-lock thread)
-  (with-recursive-lock-held ((lock-lock rw-lock))
-    (%next-in-queue-p rw-lock thread)))
-
-(defun lock-unused-p (rw-lock)
-  (with-recursive-lock-held ((lock-lock rw-lock))
-    (%lock-unused-p rw-lock)))
-
 ;;; ---------------------------------------------------------------------------
 ;;; Per-impl wakeup / wait primitives (caller holds lock-lock unless noted).
 ;;; ---------------------------------------------------------------------------

@@ -142,6 +142,12 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Removed
 
+- **`next-in-queue-p` and `lock-unused-p`** (#604). They asked a
+  read-write lock whether a thread was first among its writers, and
+  whether it was idle, taking the lock's mutex around the internal
+  checks the lock itself uses. Nothing has called either since the
+  initial import, and neither was exported.
+
 - **`read-bucket-as-bytes`** (#604). It read a linear-hash bucket's
   records as raw bytes, and nothing has called it since the initial
   import; a comment in the removal path named it as an idea. It was
