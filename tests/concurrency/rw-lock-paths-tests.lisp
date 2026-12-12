@@ -17,6 +17,14 @@
           return value
         do (sleep 0.005)))
 
+(defun %rp-thread (fn)
+  "A thread running FN.  An error ends it with (:ERROR text), failing
+its test: unhandled, it would end a --non-interactive run."
+  (bt:make-thread
+   (lambda ()
+     (handler-case (funcall fn)
+       (error (c) (list :error (princ-to-string c)))))))
+
 (defun %rp-queued (lock)
   "How many writers hold or wait for LOCK."
   (graph-db::queue-length (graph-db::lock-writer-queue lock)))
@@ -51,7 +59,7 @@ holder's lock as it was."
         (holder nil))
     (is (search "don't own" (%rp-error-text (release-write-lock lock))))
     (is (null (lock-writer lock)))
-    (setf holder (bt:make-thread
+    (setf holder (%rp-thread
                   (lambda ()
                     (with-write-lock (lock)
                       (bt:signal-semaphore held)
@@ -79,15 +87,15 @@ reader leaves (GH #575's twin, with a writer queued)."
         (reader nil)
         (w1 nil)
         (w2 nil))
-    (setf reader (bt:make-thread
+    (setf reader (%rp-thread
                   (lambda ()
                     (with-read-lock (lock)
                       (bt:signal-semaphore have-read)
                       (bt:wait-on-semaphore leave)))))
     (bt:wait-on-semaphore have-read)
-    (setf w1 (bt:make-thread (lambda () (acquire-write-lock lock))))
+    (setf w1 (%rp-thread (lambda () (acquire-write-lock lock))))
     (is-true (%rp-wait-until (lambda () (lock-writer lock))))
-    (setf w2 (bt:make-thread
+    (setf w2 (%rp-thread
               (lambda () (with-write-lock (lock) :second))))
     (is-true (%rp-wait-until (lambda () (= 2 (%rp-queued lock)))))
     (sleep 0.05)                        ; W2 parks on its waker
@@ -117,13 +125,13 @@ cleanly, and the writer takes the lock only when both have left."
              (lambda ()
                (handler-case (funcall fn)
                  (error (c) (push (princ-to-string c) failures))))))
-      (setf other (bt:make-thread
+      (setf other (%rp-thread
                    (noting-failures
                     (lambda ()
                       (with-read-lock (lock)
                         (bt:signal-semaphore have-read)
                         (bt:wait-on-semaphore leave))))))
-      (setf upgrader (bt:make-thread
+      (setf upgrader (%rp-thread
                       (noting-failures
                        (lambda ()
                          (with-read-lock (lock)
@@ -134,7 +142,7 @@ cleanly, and the writer takes the lock only when both have left."
                                :upgraded)))))))
       (bt:wait-on-semaphore have-read)
       (bt:wait-on-semaphore have-read)
-      (setf writer (bt:make-thread
+      (setf writer (%rp-thread
                     (noting-failures
                      (lambda () (with-write-lock (lock) (setf wrote t))))))
       (is-true (%rp-wait-until (lambda () (lock-writer lock))))
@@ -172,14 +180,14 @@ still takes the idle lock (GH #615)."
          (leave (bt:make-semaphore))
          (inside (bt:make-semaphore))
          (proceed (bt:make-semaphore))
-         (reader (bt:make-thread
+         (reader (%rp-thread
                   (lambda ()
                     (with-read-lock (lock)
                       (bt:signal-semaphore have-read)
                       (bt:wait-on-semaphore leave)))))
          (writer nil))
     (bt:wait-on-semaphore have-read)
-    (setf writer (bt:make-thread
+    (setf writer (%rp-thread
                   (lambda () (catch 'unwind (acquire-write-lock lock)))))
     (is-true (%rp-wait-until (lambda () (lock-writer lock))))
     (sleep 0.05)                        ; it waits for the reader
@@ -233,7 +241,7 @@ count never driven below zero (GH #616)."
         (have-read (bt:make-semaphore))
         (leave (bt:make-semaphore))
         (other nil))
-    (setf other (bt:make-thread
+    (setf other (%rp-thread
                  (lambda ()
                    (with-read-lock (lock)
                      (bt:signal-semaphore have-read)
@@ -270,7 +278,7 @@ writer never hold the lock at once (GH #617)."
         (seen :not-yet)
         (upgrader nil)
         (writer nil))
-    (setf upgrader (bt:make-thread
+    (setf upgrader (%rp-thread
                     (lambda ()
                       (with-read-lock (lock)
                         (bt:signal-semaphore have-read)
@@ -280,7 +288,7 @@ writer never hold the lock at once (GH #617)."
                         (setf seen (list (lock-writer lock)
                                          (lock-readers lock)))))))
     (bt:wait-on-semaphore have-read)
-    (setf writer (bt:make-thread
+    (setf writer (%rp-thread
                   (lambda ()
                     (with-write-lock (lock)
                       (bt:signal-semaphore w-in)
