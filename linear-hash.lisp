@@ -397,10 +397,12 @@ not where it now lives -- and DELETE-LHASH trusts it for a write (GH #143)."
                   #+ccl (make-lock)
                   #+ecl (mp:make-lock :recursive t))))
       (error (c)
-        (log:debug "Cannot open lhash: ~S" c)
-        (munmap-file (%lhash-config lhash))
-        (munmap-file (%lhash-table lhash))
-        (munmap-file (%lhash-overflow lhash))))
+        ;; Release what was mapped, then refuse (GH #612).
+        (dolist (file (list (%lhash-config lhash) (%lhash-table lhash)
+                            (%lhash-overflow lhash)))
+          (when (and (mapped-file-p file) (m-pointer file))
+            (munmap-file file)))
+        (error c)))
     lhash))
 
 (defun close-lhash (lhash)
@@ -520,22 +522,6 @@ from -- never the one recorded at creation (GH #143)."
           pointer)
         pointer)))
 
-(defun read-bucket-as-bytes (lhash file offset)
-  (let ((bytes-list nil) (begin-offset offset)
-        (record-len (+ (%lhash-key-bytes lhash) (%lhash-value-bytes lhash))))
-    (dotimes (i (%lhash-bucket-size lhash))
-      (let ((bytes (get-bytes file offset record-len)))
-        (if (every #'zerop bytes)
-            (return-from read-bucket-as-bytes bytes-list)
-            (push bytes bytes-list))
-        (incf offset record-len)))
-    (let ((overflow-offset (read-overflow-offset lhash file begin-offset)))
-      (if (= 0 overflow-offset)
-          bytes-list
-          (nconc bytes-list
-                 (read-bucket-as-bytes
-                  lhash (%lhash-overflow lhash) overflow-offset))))))
-
 (defun read-bucket (lhash file offset)
   (let ((pairs nil) (begin-offset offset))
     (dotimes (i (%lhash-bucket-size lhash))
@@ -596,8 +582,10 @@ from -- never the one recorded at creation (GH #143)."
          (return-from update-in-bucket t))
         (t (incf offset (+ (%lhash-key-bytes lhash)
                            (%lhash-value-bytes lhash))))))
-    (let ((overflow-pointer (get-overflow-offset lhash file begin-offset)))
-      ;;(log:debug "ADDING TO OVERFLOW AT ~X" overflow-pointer)
+    ;; Follow the chain, never lengthen it (GH #613).
+    (let ((overflow-pointer (read-overflow-offset lhash file begin-offset)))
+      (when (= 0 overflow-pointer)
+        (error 'nonexistent-key-error :key key :instance lhash))
       (update-in-bucket lhash (%lhash-overflow lhash) overflow-pointer key value))))
 
 (defun custom-update-in-bucket (lhash file offset update-fn key)
@@ -619,8 +607,10 @@ from -- never the one recorded at creation (GH #143)."
          (return-from custom-update-in-bucket t))
         (t (incf offset (+ (%lhash-key-bytes lhash)
                            (%lhash-value-bytes lhash))))))
-    (let ((overflow-pointer (get-overflow-offset lhash file begin-offset)))
-      ;;(log:debug "ADDING TO OVERFLOW AT ~X" overflow-pointer)
+    ;; Follow the chain, never lengthen it (GH #613).
+    (let ((overflow-pointer (read-overflow-offset lhash file begin-offset)))
+      (when (= 0 overflow-pointer)
+        (error 'nonexistent-key-error :key key :instance lhash))
       (custom-update-in-bucket lhash (%lhash-overflow lhash)
                                overflow-pointer update-fn key))))
 
@@ -780,7 +770,7 @@ non-local exit part way leaves them as they were (GH #543)."
 
 (defun remove-from-bucket (lhash file offset key)
   ;; FIXME: this is really expensive, but it at least makes inserts fast and
-  ;; requires no bookkeeping bytes.  Use read-bucket-as-bytes for reorg?
+  ;; requires no bookkeeping bytes.
   (let ((pairs (read-bucket lhash file offset))
         (test (%lhash-test lhash)))
     (when (find-if (lambda (pair) (funcall test (car pair) key)) pairs)

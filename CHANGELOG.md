@@ -22,6 +22,14 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Linear-hash tests** (#604). `tests/linear-hash-paths-tests.lisp`
+  covers the paths no test took: each pair of key forms
+  `uuid-array-equal` compares, a make over a table, a table made past
+  1000 MiB, a split and an overflow bucket past the end of their file,
+  a miss in a full bucket, an update of a key in an overflow bucket by
+  both forms of update, an error inside a split, a removal or a read,
+  and `map-lhash :collect-p`.
+
 - **Buffer-pool tests** (#604). `tests/buffer-pool-tests.lisp` covers
   what a suite that starts the pool once never reaches: a second start,
   the monitor's refill and its forced GC, misses and their counters,
@@ -36,6 +44,23 @@ between releases; cutting a release renames it to the new version and dates it.
   which restores before its transaction manager exists.
 
 ### Fixed
+
+- **`open-lhash` returned a table it could not open** (#612). A wrong
+  magic byte in one of a table's three files, or an armed journal
+  naming bytes past a file's end, was caught inside the open and
+  logged at debug level, and the table came back with its files
+  unmapped. Its first read then failed with an unrelated `TYPE-ERROR`,
+  and `open-graph` over such a table opened, wrote `.dirty`, and could
+  not close. The open now releases what it mapped and signals the
+  error, so `open-graph` refuses before it writes anything. A missing
+  `table.dat` was reported as `MUNMAP-FILE` called on NIL; the error
+  now names the file.
+
+- **A failed update of a missing key chained a new overflow bucket**
+  (#613). `lhash-update` and `lhash-custom-update` of a key not in the
+  table, in a full bucket with no overflow, acquired an overflow bucket
+  and linked it in before they signalled `nonexistent-key-error`. They
+  now follow the chain without lengthening it.
 
 - **A snapshot record the restore does not know stopped it with a bare
   `CASE-FAILURE`** (#610). Its clause meant to log the record and skip
@@ -79,6 +104,11 @@ between releases; cutting a release renames it to the new version and dates it.
   before.
 
 ### Removed
+
+- **`read-bucket-as-bytes`** (#604). It read a linear-hash bucket's
+  records as raw bytes, and nothing has called it since the initial
+  import; a comment in the removal path named it as an idea. It was
+  not exported.
 
 - **`release-buffer`** (#604). It returned a byte vector to the buffer
   pool, and nothing has called it since the initial import: the engine
