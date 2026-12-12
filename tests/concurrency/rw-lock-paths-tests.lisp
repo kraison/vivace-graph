@@ -200,3 +200,59 @@ still takes the idle lock (GH #615)."
     (let ((got (acquire-write-lock lock :wait-p nil)))
       (is (rw-lock-p got))
       (when got (release-write-lock lock)))))
+
+#+(or sbcl lispworks ecl)
+(test the-only-reader-upgrades-without-waiting
+  "A try-upgrade, :wait-p nil :reading-p t, takes the lock from its
+only reader and gives the read lock back on release, by the function
+and by WITH-WRITE-LOCK, leaving no drain signal (GH #616)."
+  (let* ((lock (make-rw-lock))
+         (base (%rp-drain-signals lock)))
+    (acquire-read-lock lock)
+    (let ((got (acquire-write-lock lock :wait-p nil :reading-p t)))
+      (is (rw-lock-p got))
+      (is (eq (bt:current-thread) (lock-writer lock)))
+      (is (zerop (lock-readers lock)))
+      (when got (release-write-lock lock :reading-p t)))
+    (is (= 1 (lock-readers lock)))
+    (is (null (lock-writer lock)))
+    (is (eq :upgraded
+            (ignore-errors
+             (with-write-lock (lock :reading-p t :wait-p nil) :upgraded))))
+    (is (= 1 (lock-readers lock)))
+    (release-read-lock lock)
+    (is (zerop (lock-readers lock)))
+    (is (= base (%rp-drain-signals lock)))))
+
+#+(or sbcl lispworks ecl)
+(test a-try-upgrade-is-refused-beside-another-reader
+  "A try-upgrade is refused while another reader holds the lock, and
+one passing :reading-p t with no read lock is refused too, the reader
+count never driven below zero (GH #616)."
+  (let ((lock (make-rw-lock))
+        (have-read (bt:make-semaphore))
+        (leave (bt:make-semaphore))
+        (other nil))
+    (setf other (bt:make-thread
+                 (lambda ()
+                   (with-read-lock (lock)
+                     (bt:signal-semaphore have-read)
+                     (bt:wait-on-semaphore leave)))))
+    (bt:wait-on-semaphore have-read)
+    (acquire-read-lock lock)
+    (unwind-protect
+         (progn
+           (is (null (acquire-write-lock lock :wait-p nil :reading-p t)))
+           (is (= 2 (lock-readers lock)))
+           (is (null (lock-writer lock)))
+           (is (zerop (%rp-queued lock))))
+      (release-read-lock lock)
+      (bt:signal-semaphore leave)
+      (%join-thread-with-timeout other))
+    (is (zerop (lock-readers lock))))
+  (let* ((lock (make-rw-lock))
+         (got (acquire-write-lock lock :wait-p nil :reading-p t)))
+    (is (null got))
+    (is (zerop (lock-readers lock)))
+    (is (null (lock-writer lock)))
+    (when got (release-write-lock lock))))

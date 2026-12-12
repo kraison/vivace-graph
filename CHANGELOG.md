@@ -63,6 +63,14 @@ between releases; cutting a release renames it to the new version and dates it.
   The try no longer reads the count. No engine code tries without
   waiting since #575.
 
+- **A non-blocking upgrade from a read lock never succeeded** (#616).
+  `acquire-write-lock :wait-p nil :reading-p t` asked for no readers
+  before it gave up the caller's own read lock, so it returned NIL
+  even to the lock's only reader. A caller passing `:reading-p t`
+  without a read lock took the lock and drove the reader count to -1.
+  The try now counts the caller's read lock: it takes the lock when
+  that is the only one, and refuses a caller with none.
+
 - **`open-lhash` returned a table it could not open** (#612). A wrong
   magic byte in one of a table's three files, or an armed journal
   naming bytes past a file's end, was caught inside the open and

@@ -94,10 +94,11 @@
   (and (not (empty-queue-p (lock-writer-queue rw-lock)))
        (eq thread (ww-thread (queue-front (lock-writer-queue rw-lock))))))
 
-(defun %lock-unused-p (rw-lock)
-  ;; Callers must already hold (lock-lock rw-lock).  Not the drain
+(defun %lock-unused-p (rw-lock &optional reading-p)
+  ;; Callers must already hold (lock-lock rw-lock).  READING-P: the
+  ;; caller's own read lock is the one reader (GH #616).  Not the drain
   ;; semaphore's count: a writer can leave a signal there (GH #615).
-  (and (= 0 (lock-readers rw-lock))
+  (and (= (if reading-p 1 0) (lock-readers rw-lock))
        (null (lock-writer rw-lock))
        (empty-queue-p (lock-writer-queue rw-lock))))
 
@@ -259,13 +260,14 @@ leaves the signal meant for it (GH #575)."
                 (enqueue (lock-writer-queue rw-lock) my-entry))
                ;; Non-blocking try (:wait-p nil): take it iff the lock is idle.
                (t
-                (if (%lock-unused-p rw-lock)
+                (if (%lock-unused-p rw-lock reading-p)
                     (progn
+                      (when reading-p
+                        ;; Before we are the writer: no drain signal.
+                        (%decrement-readers rw-lock))
                       (enqueue (lock-writer-queue rw-lock)
                                (make-writer-wait :thread self))
                       (setf (lock-writer rw-lock) self)
-                      (when reading-p
-                        (%decrement-readers rw-lock))
                       (setf acquired-p t)
                       (return-from acquire-write-lock rw-lock))
                     (return-from acquire-write-lock nil)))))
