@@ -28,17 +28,13 @@ already stopped."
            (is-false (stop-gui)))
       (ignore-errors (stop-gui)))))
 
-;; :CONNECTION-TIMEOUT NIL: a refused connect then fails at once; with
-;; drakma's default it reads as a timeout after 20 s (GH #614).
 (test start-gui-listens-before-it-returns
   "A request sent the moment START-GUI returns is answered (GH #614)."
   (let ((*gui-test-port* (free-tcp-port)))
     (unwind-protect
          (progn
            (start-gui :port *gui-test-port* :bind "127.0.0.1")
-           (is (eql 200 (nth-value 1 (drakma:http-request
-                                      (gui-url "/")
-                                      :connection-timeout nil)))))
+           (is (eql 200 (gui-status-at-once "/"))))
       (ignore-errors (stop-gui)))))
 
 (test start-gui-listens-only-on-its-bind-address
@@ -66,9 +62,7 @@ leaves the GUI stopped, so a later START-GUI starts (GH #614)."
            (is-false (stop-gui))
            (let ((*gui-test-port* (free-tcp-port)))
              (start-gui :port *gui-test-port* :bind "127.0.0.1")
-             (is (eql 200 (nth-value 1 (drakma:http-request
-                                        (gui-url "/")
-                                        :connection-timeout nil))))))
+             (is (eql 200 (gui-status-at-once "/")))))
       (ignore-errors (stop-gui))
       (usocket:socket-close holder))))
 

@@ -95,17 +95,24 @@ returns 4xx/5xx without signaling, so the status is always available."
         do (sleep 0.05)
         finally (return value)))
 
-;; :CONNECTION-TIMEOUT NIL: a refused connect then fails at once; with
-;; drakma's default it reads as a timeout after 20 s (GH #614).
+(defun %rest-status-at-once (path)
+  "The status of a GET of PATH, sent with no connect timeout, so a
+refused connect fails at once (GH #614).  Drakma takes
+:CONNECTION-TIMEOUT only on the Lisps named; elsewhere its connect
+blocks, which a refusal also ends at once."
+  (nth-value 1 (apply #'drakma:http-request (http-url path)
+                      #+(or abcl clisp lispworks mcl openmcl sbcl)
+                      '(:connection-timeout nil)
+                      #-(or abcl clisp lispworks mcl openmcl sbcl)
+                      '())))
+
 (test start-rest-listens-before-it-returns
   "A request sent the moment START-REST returns is answered (GH #614)."
   (let ((*http-test-port* (free-tcp-port)))
     (unwind-protect
          (progn
            (graph-db:start-rest *http-test-port*)
-           (is (integerp (nth-value 1 (drakma:http-request
-                                       (http-url "/")
-                                       :connection-timeout nil)))))
+           (is (integerp (%rest-status-at-once "/"))))
       (ignore-errors (graph-db:stop-rest)))))
 
 (test start-rest-listens-only-on-loopback

@@ -282,6 +282,17 @@ host does to a query it will not let run on (GH #603)."
   (coerce (format nil "http://127.0.0.1:~D~A" *gui-test-port* path)
           '(simple-array character (*))))
 
+(defun gui-status-at-once (path)
+  "The status of a GET of PATH, sent with no connect timeout, so a
+refused connect fails at once (GH #614).  Drakma takes
+:CONNECTION-TIMEOUT only on the Lisps named; elsewhere its connect
+blocks, which a refusal also ends at once."
+  (nth-value 1 (apply #'drakma:http-request (gui-url path)
+                      #+(or abcl clisp lispworks mcl openmcl sbcl)
+                      '(:connection-timeout nil)
+                      #-(or abcl clisp lispworks mcl openmcl sbcl)
+                      '())))
+
 (defun gui-request (path &key (method :get) preserve-uri content
                              (content-type "application/json")
                              headers (redirect t))
