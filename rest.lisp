@@ -757,8 +757,8 @@ A malformed query or a resource-bound breach is a 400, a forbidden effect a 403.
                      (list (cons :error "malformed JSON request body"))))
                   (call-rest-pattern-query dsl params)))))
 
-    (setq *clack-app* (clack:clackup *rest-app* :port port))))
+    (setq *clack-app* (start-http-listener *rest-app* :port port))))
 
 (defun stop-rest (&optional (app *clack-app*))
-  (clack:stop app)
+  (stop-http-listener app)
   (setq *rest-app* nil))

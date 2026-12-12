@@ -2541,14 +2541,15 @@ The REST server is not started by default when you open a graph. You must start 
     (start-rest 9090)
   #+END_SRC
   
-  The ~start-rest~ function returns a handle to the running server instance. You should save this handle if you intend to stop the server later.
+  ~start-rest~ returns once the server listens, so a request sent at
+  once is answered. A port already in use signals
+  ~usocket:address-in-use-error~ in the caller (GH #614). It returns
+  the ningle application it serves; the server's handle is kept in
+  ~*clack-app*~.
 
 - To stop the server:
   #+BEGIN_SRC lisp
-    ;; Assuming *server-handle* was saved from the call to start-rest.
-    (defvar *server-handle* (start-rest))
-    ;; ... later ...
-    (stop-rest *server-handle*)
+    (stop-rest)      ; stops the server in *clack-app*
   #+END_SRC
 
 *** Authentication
@@ -2693,7 +2694,10 @@ handlers call engine internals directly rather than proxying REST.
   (graph-db.gui:stop-gui)
 #+END_SRC
 
-Both calls are idempotent. The GUI binds loopback by default —
+Both calls are idempotent. ~start-gui~ returns once its server
+listens; a port already in use signals ~usocket:address-in-use-error~
+in the caller and leaves the GUI stopped (GH #614). The GUI binds
+loopback by default —
 localhost is the v1 security boundary. Binding a non-loopback address
 via ~:bind~ (e.g. a private VPN/tailnet address such as a Tailscale
 ~100.x~ address) serves the *unauthenticated* API — including the
@@ -8301,10 +8305,14 @@ This chapter provides a categorized reference for the most important exported sy
 
 **** REST API
 - ~start-rest ( &optional port)~ ::
-  Starts the REST API server on the given ~port~ (defaults to 8080).
+  Starts the REST API server on the given ~port~ (defaults to 8080) and
+  returns once it listens; a port in use signals
+  ~usocket:address-in-use-error~ here (GH #614). Returns the ningle
+  application; the server's handle goes in ~*clack-app*~.
 
 - ~stop-rest ( &optional server-handle)~ ::
-  Stops the REST API server.
+  Stops the server ~server-handle~ names, by default ~*clack-app*~: one
+  ~start-rest~ started, or a handler from ~clack:clackup~.
 
 - ~add-rest-user (username password)~ ::
   Creates a new user account for authenticating with the REST API, via ~htpasswd -i~ (httpd 2.4). Signals an error when htpasswd fails or an argument cannot be stored.

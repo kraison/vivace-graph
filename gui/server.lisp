@@ -307,8 +307,10 @@ Both are bound around each request, so an outer binding of
 default -- localhost is the v1 security boundary).  A non-loopback
 BIND serves the UNAUTHENTICATED API and open/close verbs to that
 network: bind only interfaces whose peers you trust.  Returns the
-clack handler.  Idempotent: a second call while running returns the
-running handler unchanged.
+server's handle once it listens; a bind error (a taken port:
+USOCKET:ADDRESS-IN-USE-ERROR) signals here and leaves the GUI stopped
+(GH #614).  Idempotent: a second call while running returns the
+running handle unchanged.
 
 ALLOW-PROLOG (default NIL) opens POST /api/graphs/:name/prolog, which
 accepts a free-text Prolog query.  Everything that text can name is
@@ -320,24 +322,25 @@ for.  READ-ONLY refuses the open/close verbs.  Both are MAKE-GUI-APP's
 and, START-GUI being idempotent, take effect only when it actually
 starts a server: restart to change them."
   (or *gui-handler*
-      (let ((app (make-gui-app :allow-prolog allow-prolog
-                               :read-only read-only
-                               :names names)))
-        (setq *gui-app* app)
-        (setq *gui-port* port)
-        (setq *gui-handler*
-              ;; :debug nil -- a handler bug must never put a backtrace
-              ;; in the browser; api.lisp logs details via log4cl.
-              (clack:clackup app :port port :address bind
-                             :debug nil :silent t)))))
+      (let* ((app (make-gui-app :allow-prolog allow-prolog
+                                :read-only read-only
+                                :names names))
+             ;; :debug nil -- a handler bug must never put a backtrace
+             ;; in the browser; api.lisp logs details via log4cl.
+             (handler (graph-db::start-http-listener
+                       app :port port :address bind
+                           :debug nil :silent t)))
+        (setq *gui-app* app
+              *gui-port* port
+              *gui-handler* handler))))
 
 (defun stop-gui ()
   "Stop the GUI server.  Idempotent: a no-op when not running.
 Returns T when a server was stopped, NIL otherwise.  The handle is
-nulled only after CLACK:STOP returns -- if the stop signals, the
-handle survives so a retry can still stop it."
+nulled only after the stop returns -- if it signals, the handle
+survives so a retry can still stop it."
   (let ((handler *gui-handler*))
     (when handler
-      (clack:stop handler)
+      (graph-db::stop-http-listener handler)
       (setq *gui-handler* nil *gui-app* nil)
       t)))

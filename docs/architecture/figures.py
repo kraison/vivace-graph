@@ -130,8 +130,8 @@ def fig_layers():
            "start-gui, make-gui-app; the cockpit",
            "+ ningle, clack, cl-json"], "live")
     f.box(B_X, core_row(2), B_W, ROW_H, "graph-db  (the full system)",
-          ["rest.lisp: start-rest, def-rest-procedure,",
-           "def-query, add-rest-user",
+          ["rest, http-listener: start-rest,",
+           "def-rest-procedure, def-query, add-rest-user",
            "= core + replication + query + REST",
            "+ hunchentoot, ningle, clack"], "live")
 
@@ -593,10 +593,10 @@ THREADS = [
         "started by the first threshold timer, not by enable-",
         "forward-rules; condition-wait to the earliest instant;",
         "fires forward-step here unless :drain :caller; joined"]),
-    ("clack-handler-hunchentoot", "HTTP", "live", [
-        "only after start-rest or start-gui: a listener thread,",
-        "then one hunchentoot-worker per connection (the default",
-        "taskmaster); stop-rest, stop-gui"]),
+    ("hunchentoot-listener-<address>:<port>", "HTTP", "live", [
+        "only after start-rest or start-gui, which bind in the",
+        "caller; then one hunchentoot-worker per connection (the",
+        "default taskmaster); stop-rest and stop-gui join it"]),
 ]
 
 LOCKS = [
@@ -692,7 +692,7 @@ def fig_threads():
     f.edge([(PX + PW, rows["hooks"]), (GAP - 12, rows["hooks"]),
             (GAP - 12, t[0] + 30), (TX, t[0] + 30)])
     f.label(GAP - 6, t[0] + 24, "a timer", "start")
-    t = tops["clack-handler-hunchentoot"]
+    t = tops["hunchentoot-listener-<address>:<port>"]
     f.edge([(TX, t[0] + 30), (PX + PW, t[0] + 30)])
     f.label(GAP, t[0] + 24, "a request", "middle")
     t = tops["server listener for <name>"]

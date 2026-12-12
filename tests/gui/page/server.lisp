@@ -200,8 +200,8 @@ the suite's WITH-MOUNTED-GUI arranges it."
          (app (lack:builder
                (:mount "/gui" (graph-db.gui:make-gui-app :read-only t))
                host)))
-    (clack:clackup app :port port :address "127.0.0.1"
-                       :debug nil :silent t)))
+    (graph-db::start-http-listener app :port port :address "127.0.0.1"
+                                       :debug nil :silent t)))
 
 (defun serve (root)
   "Build the three graphs under ROOT, serve them, and wait for
@@ -242,7 +242,8 @@ standard input to close."
                              :eof)
                      (return))))
         (ignore-errors (graph-db.gui:stop-gui))
-        (when mounted (ignore-errors (clack:stop mounted)))
+        (when mounted
+          (ignore-errors (graph-db::stop-http-listener mounted)))
         (setf graph-db.gui::*read-step* step)
         (dolist (name '(:drive-library :drive-annex :drive-damaged))
           (let ((graph (lookup-graph name)))

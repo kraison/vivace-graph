@@ -22,7 +22,12 @@ table; no figure changed; the lines cited in `linear-hash.lisp` are
 as of that tag), and against the #549 branch, 2026-12-07 (#549: a slave
 that loses its master connects again, in the thread figure; #547 and
 #550 change no figure; the lines cited in `transaction-streaming.lisp`
-and `graph.lisp` are as of that branch). Each figure names the files it
+and `graph.lisp` are as of that branch), and against the #614 branch,
+2026-12-12 (#614: `start-rest` and `start-gui` bind in the caller, so
+the HTTP thread is Hunchentoot's own listener, in the thread figure,
+and `http-listener.lisp` joins `rest.lisp` in the layers figure; the
+lines cited in `rest.lisp`, `gui/server.lisp` and `http-listener.lisp`
+are as of that branch). Each figure names the files it
 rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -68,9 +73,9 @@ core through hooks: commit validators (`spacetime/membership.lisp:214`,
 `spacetime/temporal.lisp:129`) and after-commit hooks
 (`rules/forward.lisp:322`).
 
-*Drawn from:* `graph-db.asd:13-174` (core), `:185-199`, `:204-218`,
-`:239-253`, `:284-306`, `:316-337`, `:504-532`, `:563-572`,
-`:599-626`; `geos/geos-ffi.lisp:50-95`; the manual, Part II.
+*Drawn from:* `graph-db.asd:13-174` (core), `:185-201`, `:206-221`,
+`:241-256`, `:286-312`, `:321-347`, `:520-535`, `:579-588`,
+`:615-642`; `geos/geos-ffi.lisp:50-95`; the manual, Part II.
 
 ## The process and what it talks to
 
@@ -95,7 +100,7 @@ application's own listener, and the shared libraries loaded in-process
 (libc through CFFI, `libgeos_c` for the GEOS add-on).
 
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
-`gui/server.lisp:10, 280-343`; `gui/static/js/api.js:22`;
+`gui/server.lisp:10, 280-346`; `gui/static/js/api.js:22`;
 `transaction-streaming.lisp:15-19, 97-131, 304-323, 450-479, 518-623`;
 `peer-streaming.lisp:18-44, 1076-1093, 2053-2180, 2189-2230`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
@@ -243,7 +248,8 @@ is recursive (`utilities.lisp:602-612`,
 `peer-streaming.lisp:980, 1021, 1076-1093, 1467, 1583, 1827-1938,
 2053-2179, 2189-2230`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
-`rest.lisp:760-764`; `gui/server.lisp:329-343`; `gui/api.lisp:210-282`;
+`rest.lisp:760-764`; `gui/server.lisp:330-346`; `http-listener.lisp:6-35`;
+`gui/api.lisp:210-282`;
 `transactions.lisp:908-949, 1029-1047, 1246, 2063-2099, 2810-2815,
 3277-3280, 3393, 3458-3460, 3576, 3624-3627, 3656, 3910-3974,
 4054-4056, 4113-4118, 4157-4171`; `graph-class.lisp:108, 220, 306-325,

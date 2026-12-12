@@ -233,7 +233,6 @@ READ-ONLY refuses the open/close verbs (GH #384)."
                        :allow-prolog ,allow-prolog
                        :read-only ,read-only
                        ,@(when names `(:names ,names)))
-            (sleep 0.3)                 ; let the listener bind
             ,@body)
        (ignore-errors (stop-gui)))))
 
@@ -244,7 +243,7 @@ READ-ONLY refuses the open/close verbs (GH #384)."
                             &body body)
   "Run BODY against MAKE-GUI-APP mounted at PREFIX under a one-line
 host application on a fresh ephemeral port -- the arrangement of GH
-#384, through the same clackup START-GUI uses.  Everything outside the
+#384, through the same listener START-GUI uses.  Everything outside the
 prefix answers *HOST-BODY* as text/plain."
   `(let* ((*gui-test-port* (free-tcp-port))
           (host (lambda (env)
@@ -256,14 +255,11 @@ prefix answers *HOST-BODY* as text/plain."
                                  :allow-prolog ,allow-prolog
                                  :read-only ,read-only))
                 host))
-          (handler (clack:clackup app :port *gui-test-port*
-                                      :address "127.0.0.1"
-                                      :debug nil :silent t)))
-     (unwind-protect
-          (progn
-            (sleep 0.3)                 ; let the listener bind
-            ,@body)
-       (ignore-errors (clack:stop handler)))))
+          (handler (graph-db::start-http-listener
+                    app :port *gui-test-port* :address "127.0.0.1"
+                        :debug nil :silent t)))
+     (unwind-protect (progn ,@body)
+       (ignore-errors (graph-db::stop-http-listener handler)))))
 
 (defmacro with-stopping-host ((&key (reason t) allow-prolog) &body body)
   "Run BODY against MAKE-GUI-APP under a host that binds a query
@@ -276,18 +272,26 @@ host does to a query it will not let run on (GH #603)."
                         (*query-control* control))
                    (request-query-stop control ,reason)
                    (funcall gui env))))
-          (handler (clack:clackup app :port *gui-test-port*
-                                      :address "127.0.0.1"
-                                      :debug nil :silent t)))
-     (unwind-protect
-          (progn
-            (sleep 0.3)                 ; let the listener bind
-            ,@body)
-       (ignore-errors (clack:stop handler)))))
+          (handler (graph-db::start-http-listener
+                    app :port *gui-test-port* :address "127.0.0.1"
+                        :debug nil :silent t)))
+     (unwind-protect (progn ,@body)
+       (ignore-errors (graph-db::stop-http-listener handler)))))
 
 (defun gui-url (path)
   (coerce (format nil "http://127.0.0.1:~D~A" *gui-test-port* path)
           '(simple-array character (*))))
+
+(defun gui-status-at-once (path)
+  "The status of a GET of PATH, sent with no connect timeout, so a
+refused connect fails at once (GH #614).  Drakma takes
+:CONNECTION-TIMEOUT only on the Lisps named; elsewhere its connect
+blocks, which a refusal also ends at once."
+  (nth-value 1 (apply #'drakma:http-request (gui-url path)
+                      #+(or abcl clisp lispworks mcl openmcl sbcl)
+                      '(:connection-timeout nil)
+                      #-(or abcl clisp lispworks mcl openmcl sbcl)
+                      '())))
 
 (defun gui-request (path &key (method :get) preserve-uri content
                              (content-type "application/json")
