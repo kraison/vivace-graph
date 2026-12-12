@@ -25,6 +25,7 @@ its test: unhandled, it would end a --non-interactive run."
      (handler-case (funcall fn)
        (error (c) (list :error (princ-to-string c)))))))
 
+#+(or sbcl lispworks ecl)
 (defun %rp-queued (lock)
   "How many writers hold or wait for LOCK."
   (graph-db::queue-length (graph-db::lock-writer-queue lock)))
@@ -163,6 +164,7 @@ cleanly, and the writer takes the lock only when both have left."
       (is (null (lock-writer lock)))
       (is (zerop (lock-readers lock))))))
 
+#+(or sbcl lispworks ecl)
 (defun %rp-drain-signals (lock)
   "The count on LOCK's drain semaphore."
   (#+sbcl sb-thread:semaphore-count
