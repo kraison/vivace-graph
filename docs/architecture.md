@@ -236,7 +236,7 @@ CCL's short-lived "Timed Process" threads under every
 `receive-message` poll, log4cl's watcher thread (started only by an
 application's appender), and the per-implementation differences in what
 is recursive (`utilities.lisp:602-612`,
-`rw-lock.lisp:260-267`, `linear-hash.lisp:337-340`).
+`rw-lock.lisp:237-244`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:220-236, 265-323, 358-382, 481-623`;
@@ -251,7 +251,7 @@ is recursive (`utilities.lisp:602-612`,
 `gc.lisp:152-173`; `schema.lisp:61-69, 104-107`; `views.lisp:14,
 98-120, 220, 254, 542-545, 612-631, 687-729`;
 `linear-hash.lisp:252-255, 337-340, 449-469`; `type-index.lisp:13-57,
-97-161`; `rw-lock.lisp:191-199, 260-267`; `utilities.lisp:602-612,
+97-161`; `rw-lock.lisp:180-188, 245-252`; `utilities.lisp:602-612,
 645-708`; `mailbox.lisp:13-44`; `spatial-query.lisp:464, 554`;
 `spacetime/link.lisp:285-298, 336`; `query/compiled-cache.lisp:193-221`;
 `globals.lisp:78-88`.

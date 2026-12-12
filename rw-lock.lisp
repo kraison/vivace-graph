@@ -94,24 +94,13 @@
   (and (not (empty-queue-p (lock-writer-queue rw-lock)))
        (eq thread (ww-thread (queue-front (lock-writer-queue rw-lock))))))
 
-(defun %lock-unused-p (rw-lock)
-  ;; Callers must already hold (lock-lock rw-lock).
-  (and (= 0 (lock-readers rw-lock))
-       (= #+sbcl 0 #+lispworks 1 #+ecl 0
-          (#+sbcl sb-thread:semaphore-count
-           #+lispworks mp:semaphore-count
-           #+ecl mp:semaphore-count
-           (lock-semaphore rw-lock)))
+(defun %lock-unused-p (rw-lock &optional reading-p)
+  ;; Callers must already hold (lock-lock rw-lock).  READING-P: the
+  ;; caller's own read lock is the one reader (GH #616).  Not the drain
+  ;; semaphore's count: a writer can leave a signal there (GH #615).
+  (and (= (if reading-p 1 0) (lock-readers rw-lock))
        (null (lock-writer rw-lock))
        (empty-queue-p (lock-writer-queue rw-lock))))
-
-(defun next-in-queue-p (rw-lock thread)
-  (with-recursive-lock-held ((lock-lock rw-lock))
-    (%next-in-queue-p rw-lock thread)))
-
-(defun lock-unused-p (rw-lock)
-  (with-recursive-lock-held ((lock-lock rw-lock))
-    (%lock-unused-p rw-lock)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Per-impl wakeup / wait primitives (caller holds lock-lock unless noted).
@@ -263,13 +252,14 @@ leaves the signal meant for it (GH #575)."
                 (enqueue (lock-writer-queue rw-lock) my-entry))
                ;; Non-blocking try (:wait-p nil): take it iff the lock is idle.
                (t
-                (if (%lock-unused-p rw-lock)
+                (if (%lock-unused-p rw-lock reading-p)
                     (progn
+                      (when reading-p
+                        ;; Before we are the writer: no drain signal.
+                        (%decrement-readers rw-lock))
                       (enqueue (lock-writer-queue rw-lock)
                                (make-writer-wait :thread self))
                       (setf (lock-writer rw-lock) self)
-                      (when reading-p
-                        (%decrement-readers rw-lock))
                       (setf acquired-p t)
                       (return-from acquire-write-lock rw-lock))
                     (return-from acquire-write-lock nil)))))
@@ -312,21 +302,28 @@ leaves the signal meant for it (GH #575)."
       ;; Fix for #74: If acquire unwinds without completing, clean up queue & hand off signal
       (unless acquired-p
         (when my-entry
-          (with-recursive-lock-held ((lock-lock rw-lock))
-            (let ((was-front (%next-in-queue-p rw-lock self)))
-              (queue-remove (lock-writer-queue rw-lock) my-entry)
-              ;; Unwound as the active writer, while readers drained: give
-              ;; the lock back, or every later reader waits for a writer
-              ;; that is gone (GH #575).
-              (when (eq (lock-writer rw-lock) self)
-                (setf (lock-writer rw-lock) nil))
-              (when reading-p
-                ;; Restore read lock if upgrade failed/unwound
-                (incf (lock-readers rw-lock)))
-              (when was-front
-                (if (empty-queue-p (lock-writer-queue rw-lock))
-                    (%wake-all-readers rw-lock)
-                    (%wake-next-writer rw-lock))))))))))
+          (let ((read-later nil))
+            (with-recursive-lock-held ((lock-lock rw-lock))
+              (let ((was-front (%next-in-queue-p rw-lock self)))
+                (queue-remove (lock-writer-queue rw-lock) my-entry)
+                ;; Unwound as the active writer, while readers drained:
+                ;; give the lock back, or every later reader waits for a
+                ;; writer that is gone (GH #575).
+                (when (eq (lock-writer rw-lock) self)
+                  (setf (lock-writer rw-lock) nil))
+                (when reading-p
+                  ;; Give back the read lock the upgrade gave up: at once
+                  ;; while other readers hold any writer off, else as a
+                  ;; reader takes one (GH #617).
+                  (if (plusp (lock-readers rw-lock))
+                      (incf (lock-readers rw-lock))
+                      (setf read-later t)))
+                (when was-front
+                  (if (empty-queue-p (lock-writer-queue rw-lock))
+                      (%wake-all-readers rw-lock)
+                      (%wake-next-writer rw-lock)))))
+            (when read-later
+              (acquire-read-lock rw-lock))))))))
 
 (defmacro with-write-lock ((rw-lock &key reading-p (wait-p t)) &body body)
   (let ((lock-var (gensym "LOCK"))

@@ -8319,8 +8319,12 @@ This chapter provides a categorized reference for the most important exported sy
 - ~with-read-lock ((lock) &body body)~ ::
   Executes the body of code after acquiring a read lock.
 
-- ~with-write-lock ((lock) &body body)~ ::
+- ~with-write-lock ((lock &key reading-p (wait-p t)) &body body)~ ::
   Executes the body of code after acquiring an exclusive write lock.
+  ~:reading-p t~ upgrades a read lock the caller holds, and gives it
+  back on release. ~:wait-p nil~ takes the lock only if it is free (a
+  caller's own read lock with ~:reading-p t~), and otherwise signals
+  without running the body.
 
 **** Graph Algorithms (optional ~graph-db/algorithms~ add-on)
 See Chapter 14. All are read-only over a consistent snapshot; "node" arguments

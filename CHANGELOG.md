@@ -22,6 +22,15 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Read-write lock tests** (#604).
+  `tests/concurrency/rw-lock-paths-tests.lisp` covers the paths no test
+  took: printing a lock, a release by a thread that does not hold the
+  write lock, a writer aborted at the front with another queued behind
+  it, and an upgrade aborted behind a writer that still waits for a
+  reader. `rw-lock-macro-does-not-release-unacquired-lock` called
+  `acquire-write-lock`, never the macro it names; it now runs
+  `with-write-lock :wait-p nil` against a held lock.
+
 - **Linear-hash tests** (#604). `tests/linear-hash-paths-tests.lisp`
   covers the paths no test took: each pair of key forms
   `uuid-array-equal` compares, a make over a table, a table made past
@@ -44,6 +53,34 @@ between releases; cutting a release renames it to the new version and dates it.
   which restores before its transaction manager exists.
 
 ### Fixed
+
+- **A read-write lock's non-blocking try refused an idle lock** (#615).
+  `acquire-write-lock :wait-p nil` took the lock only when its drain
+  semaphore's count was 0. A writer that stops waiting for readers can
+  leave a reader's signal there: when the last reader leaves just as
+  the writer becomes active, or as the writer unwinds. Until a later
+  writer waited for readers, every try on the idle lock returned NIL.
+  The try no longer reads the count. No engine code tries without
+  waiting since #575.
+
+- **A non-blocking upgrade from a read lock never succeeded** (#616).
+  `acquire-write-lock :wait-p nil :reading-p t` asked for no readers
+  before it gave up the caller's own read lock, so it returned NIL
+  even to the lock's only reader. A caller passing `:reading-p t`
+  without a read lock took the lock and drove the reader count to -1.
+  The try now counts the caller's read lock: it takes the lock when
+  that is the only one, and refuses a caller with none.
+
+- **An unwound upgrade read while another thread wrote** (#617). An
+  upgrade (`with-write-lock :reading-p t` inside `with-read-lock`)
+  gives up its read lock when it queues. Unwound while still queued,
+  by an interrupt, a timeout or a destroyed thread, it took the read
+  lock back at once, even when its own was the last read lock and the
+  writer ahead of it had begun writing. A caller that caught the
+  unwind inside its `with-read-lock` then read alongside that writer.
+  It now takes the read lock back at once only while readers still
+  hold the writer off, and otherwise waits for the writer's release,
+  as a reader does.
 
 - **`open-lhash` returned a table it could not open** (#612). A wrong
   magic byte in one of a table's three files, or an armed journal
@@ -104,6 +141,12 @@ between releases; cutting a release renames it to the new version and dates it.
   before.
 
 ### Removed
+
+- **`next-in-queue-p` and `lock-unused-p`** (#604). They asked a
+  read-write lock whether a thread was first among its writers, and
+  whether it was idle, taking the lock's mutex around the internal
+  checks the lock itself uses. Nothing has called either since the
+  initial import, and neither was exported.
 
 - **`read-bucket-as-bytes`** (#604). It read a linear-hash bucket's
   records as raw bytes, and nothing has called it since the initial

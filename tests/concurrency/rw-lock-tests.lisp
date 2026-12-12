@@ -326,24 +326,30 @@ stayed the writer, and every later reader waited for good."
 
 #+(or sbcl lispworks ecl)
 (test rw-lock-macro-does-not-release-unacquired-lock
-  "with-read-lock and with-write-lock do not release the lock if acquisition failed."
+  "with-write-lock :wait-p nil on a lock another writer holds signals
+\"Unable to get rw-lock\" without running its body or releasing that
+writer's lock (it called acquire-write-lock, not the macro, GH #604).
+with-read-lock has no such case: acquire-read-lock waits."
   (let ((lock (make-rw-lock))
         (held (bt:make-semaphore))
         (release (bt:make-semaphore))
-        (holder nil))
+        (holder nil)
+        (entered nil))
     (setf holder (bt:make-thread
                   (lambda ()
                     (with-write-lock (lock)
                       (bt:signal-semaphore held)
                       (bt:wait-on-semaphore release)))))
     (bt:wait-on-semaphore held)
-    ;; Attempting non-blocking write lock when another thread holds it:
-    ;; acquire-write-lock returns NIL. with-write-lock should signal "Unable to get rw-lock"
-    ;; without calling release-write-lock (which would raise "Cannot release lock I don't own!").
-    (handler-case
-        (acquire-write-lock lock :wait-p nil)
-      (error (c)
-        (is (typep c 'error))))
+    ;; A release here would signal "Cannot release lock I don't own!"
+    ;; in place of the refusal.
+    (is (search "Unable to get rw-lock"
+                (handler-case (progn (with-write-lock (lock :wait-p nil)
+                                       (setf entered t))
+                                     "")
+                  (error (c) (princ-to-string c)))))
+    (is-false entered)
+    (is (eq holder (lock-writer lock)))
     (bt:signal-semaphore release)
     (%join-thread-with-timeout holder)
     (is (null (lock-writer lock)))))
