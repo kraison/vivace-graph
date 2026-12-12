@@ -27,9 +27,12 @@ port) signals here (GH #614).  Stop it with STOP-HTTP-LISTENER."
 
 (defun stop-http-listener (listener)
   "Stop LISTENER, from START-HTTP-LISTENER or CLACK:CLACKUP: a host may
-keep CLACKUP's handler in *CLACK-APP* for STOP-REST (GH #614).
-Returns T."
+keep CLACKUP's handler in *CLACK-APP* for STOP-REST (GH #614).  A
+stopped one is left alone.  Returns T."
   (if (typep listener 'hunchentoot:acceptor)
-      (hunchentoot:stop listener)
+      ;; A second stop joins the listener thread again: on CCL that
+      ;; blocks for good (GH #433).
+      (when (hunchentoot:started-p listener)
+        (hunchentoot:stop listener))
       (clack:stop listener))
   t)

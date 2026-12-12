@@ -130,6 +130,19 @@ returns 4xx/5xx without signaling, so the status is always available."
            (graph-db:start-rest (usocket:get-local-port holder)))
       (usocket:socket-close holder))))
 
+(test stop-rest-stops-what-start-rest-started
+  "STOP-REST closes the port START-REST opened, and a second STOP-REST
+does nothing (GH #614)."
+  (let ((port (free-tcp-port)))
+    (unwind-protect
+         (progn
+           (graph-db:start-rest port)
+           (is-true (%rest-port-accepts-p port))
+           (graph-db:stop-rest)
+           (is-false (%rest-port-accepts-p port))
+           (finishes (graph-db:stop-rest)))
+      (ignore-errors (graph-db:stop-rest)))))
+
 (test stop-rest-stops-a-clackup-handler
   "STOP-REST still stops a handler from CLACK:CLACKUP, which a host
 that serves its own app may store in *CLACK-APP* (GH #614)."
