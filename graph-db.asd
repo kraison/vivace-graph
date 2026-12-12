@@ -383,6 +383,7 @@ and read-only neighborhood exploration."
                (:file "suite")
                (:file "helpers")
                (:file "rw-lock-tests")
+               (:file "rw-lock-paths-tests") ; GH #604
                (:file "transaction-tests")
                (:file "data-structure-tests")
                (:file "graph-ops-tests")

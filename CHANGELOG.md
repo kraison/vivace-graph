@@ -22,6 +22,15 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Read-write lock tests** (#604).
+  `tests/concurrency/rw-lock-paths-tests.lisp` covers the paths no test
+  took: printing a lock, a release by a thread that does not hold the
+  write lock, a writer aborted at the front with another queued behind
+  it, and an upgrade aborted behind a writer that still waits for a
+  reader. `rw-lock-macro-does-not-release-unacquired-lock` called
+  `acquire-write-lock`, never the macro it names; it now runs
+  `with-write-lock :wait-p nil` against a held lock.
+
 - **Linear-hash tests** (#604). `tests/linear-hash-paths-tests.lisp`
   covers the paths no test took: each pair of key forms
   `uuid-array-equal` compares, a make over a table, a table made past
