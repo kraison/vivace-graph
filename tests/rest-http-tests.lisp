@@ -48,7 +48,6 @@ accept USER/PASS, run BODY, then stop the server and restore auth."
               (setf (symbol-function 'graph-db::auth-rest-user)
                     (lambda (u p) (and (string= u ,user) (string= p ,pass))))
               (graph-db:start-rest *http-test-port*)
-              (sleep 0.3)               ; let the listener bind the port
               ,@body)
          (ignore-errors (graph-db:stop-rest))
          (setf (symbol-function 'graph-db::auth-rest-user) ,saved)))))
@@ -79,6 +78,74 @@ returns 4xx/5xx without signaling, so the status is always available."
 
 (defun auth-params (&rest extra)
   (append '(("username" . "u") ("password" . "p")) extra))
+
+(defun %rest-port-accepts-p (port)
+  "True when a TCP connect to loopback PORT is accepted now."
+  (handler-case
+      (progn (usocket:socket-close (usocket:socket-connect "127.0.0.1" port))
+             t)
+    (usocket:connection-refused-error () nil)))
+
+(defun %rest-wait-until (thunk &optional (seconds 10))
+  "Poll THUNK every 50 ms for up to SECONDS; its last value."
+  (loop with end = (+ (get-internal-real-time)
+                      (* seconds internal-time-units-per-second))
+        for value = (funcall thunk)
+        until (or value (> (get-internal-real-time) end))
+        do (sleep 0.05)
+        finally (return value)))
+
+;; :CONNECTION-TIMEOUT NIL: a refused connect then fails at once; with
+;; drakma's default it reads as a timeout after 20 s (GH #614).
+(test start-rest-listens-before-it-returns
+  "A request sent the moment START-REST returns is answered (GH #614)."
+  (let ((*http-test-port* (free-tcp-port)))
+    (unwind-protect
+         (progn
+           (graph-db:start-rest *http-test-port*)
+           (is (integerp (nth-value 1 (drakma:http-request
+                                       (http-url "/")
+                                       :connection-timeout nil)))))
+      (ignore-errors (graph-db:stop-rest)))))
+
+(test start-rest-listens-only-on-loopback
+  "START-REST's socket is bound to loopback, not to every interface
+(GH #614)."
+  (let ((*http-test-port* (free-tcp-port)))
+    (unwind-protect
+         (progn
+           (graph-db:start-rest *http-test-port*)
+           (is (equalp #(127 0 0 1)
+                       (usocket:get-local-address
+                        (hunchentoot::acceptor-listen-socket
+                         graph-db::*clack-app*)))))
+      (ignore-errors (graph-db:stop-rest)))))
+
+(test start-rest-on-a-taken-port-signals
+  "START-REST on a port another socket holds signals in the caller
+(GH #614)."
+  (let ((holder (usocket:socket-listen "127.0.0.1" 0)))
+    (unwind-protect
+         (signals usocket:address-in-use-error
+           (graph-db:start-rest (usocket:get-local-port holder)))
+      (usocket:socket-close holder))))
+
+(test stop-rest-stops-a-clackup-handler
+  "STOP-REST still stops a handler from CLACK:CLACKUP, which a host
+that serves its own app may store in *CLACK-APP* (GH #614)."
+  (let* ((port (free-tcp-port))
+         (handler (clack:clackup (lambda (env)
+                                   (declare (ignore env))
+                                   '(200 () ("ok")))
+                                 :port port :debug nil :silent t)))
+    (unwind-protect
+         (progn
+           (is-true (%rest-wait-until
+                     (lambda () (%rest-port-accepts-p port))))
+           (graph-db:stop-rest handler)
+           (is-true (%rest-wait-until
+                     (lambda () (not (%rest-port-accepts-p port))))))
+      (ignore-errors (clack:stop handler)))))
 
 (test http-get-graph-returns-schema
   "GET /graph/<g> returns the schema JSON over HTTP."

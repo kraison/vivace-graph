@@ -54,6 +54,20 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`start-gui` and `start-rest` returned before their server listened**
+  (#614). `clack:clackup` binds in a thread of its own, so a request
+  sent at once was refused, and a taken port's error was signalled in
+  that thread: the call returned as if it had started, and a second
+  `start-gui` returned the dead handle. Both now bind in the caller
+  through Hunchentoot, as clack serves an app, and return once the
+  socket listens; a taken port signals `usocket:address-in-use-error`
+  in the caller and leaves the GUI stopped. `stop-rest` still stops a
+  handler from `clack:clackup` that a host keeps in `*clack-app*`. The
+  test fixtures no longer sleep 0.3 s for the listener; CI's GUI step
+  lost five tests to it, each after a 20-second connect timeout. The
+  manual said `start-rest` returns the server's handle: it returns the
+  ningle app, and `stop-rest` stops `*clack-app*` by default.
+
 - **A read-write lock's non-blocking try refused an idle lock** (#615).
   `acquire-write-lock :wait-p nil` took the lock only when its drain
   semaphore's count was 0. A writer that stops waiting for readers can

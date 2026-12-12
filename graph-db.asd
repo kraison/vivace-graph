@@ -301,11 +301,14 @@ docs/rules.md; GH #304."
                ;; some Quicklisp dists (e.g. clack + a newer lack) and silently
                ;; leave the handler unregistered -> ":HUNCHENTOOT is unknown handler."
                :clack-handler-hunchentoot
+               ;; http-listener.lisp builds the app as clackup does.
+               :lack
                ;; No :trivial-shell: rest.lisp runs htpasswd and openssl
                ;; with UIOP, as argument lists, never through /bin/sh (GH #461).
                :usocket)
   :serial t
-  :components ((:file "rest"))
+  :components ((:file "http-listener") ; GH #614
+               (:file "rest"))
   :in-order-to ((test-op (test-op :graph-db/test))))
 
 ;; OPTIONAL GUI cockpit backend (GH #269, design doc
