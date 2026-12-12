@@ -313,9 +313,9 @@ leaves the signal meant for it (GH #575)."
                   (setf (lock-writer rw-lock) nil))
                 (when reading-p
                   ;; Give back the read lock the upgrade gave up: at once
-                  ;; unless a writer may be writing (GH #617).
-                  (if (or (null (lock-writer rw-lock))
-                          (plusp (lock-readers rw-lock)))
+                  ;; while other readers hold any writer off, else as a
+                  ;; reader takes one (GH #617).
+                  (if (plusp (lock-readers rw-lock))
                       (incf (lock-readers rw-lock))
                       (setf read-later t)))
                 (when was-front
