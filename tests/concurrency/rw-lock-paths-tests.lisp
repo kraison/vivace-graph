@@ -154,3 +154,49 @@ cleanly, and the writer takes the lock only when both have left."
       (is (null failures) "~{~A~^; ~}" failures)
       (is (null (lock-writer lock)))
       (is (zerop (lock-readers lock))))))
+
+(defun %rp-drain-signals (lock)
+  "The count on LOCK's drain semaphore."
+  (#+sbcl sb-thread:semaphore-count
+   #+(or lispworks ecl) mp:semaphore-count
+   (graph-db::lock-semaphore lock)))
+
+#+(or sbcl lispworks ecl)
+(test a-drain-signal-left-on-an-idle-lock-does-not-refuse-the-try
+  "A writer unwound while it waits for a reader to drain, after that
+reader's signal, leaves the signal on the lock.  A try with :wait-p nil
+still takes the idle lock (GH #615)."
+  (let* ((lock (make-rw-lock))
+         (base (%rp-drain-signals lock))
+         (have-read (bt:make-semaphore))
+         (leave (bt:make-semaphore))
+         (inside (bt:make-semaphore))
+         (proceed (bt:make-semaphore))
+         (reader (bt:make-thread
+                  (lambda ()
+                    (with-read-lock (lock)
+                      (bt:signal-semaphore have-read)
+                      (bt:wait-on-semaphore leave)))))
+         (writer nil))
+    (bt:wait-on-semaphore have-read)
+    (setf writer (bt:make-thread
+                  (lambda () (catch 'unwind (acquire-write-lock lock)))))
+    (is-true (%rp-wait-until (lambda () (lock-writer lock))))
+    (sleep 0.05)                        ; it waits for the reader
+    (bt:interrupt-thread writer
+                         (lambda ()
+                           (bt:signal-semaphore inside)
+                           (bt:wait-on-semaphore proceed)
+                           (throw 'unwind nil)))
+    (bt:wait-on-semaphore inside)
+    (bt:signal-semaphore leave)         ; its signal finds no one waiting
+    (%join-thread-with-timeout reader)
+    (bt:signal-semaphore proceed)
+    (%join-thread-with-timeout writer)
+    (is (= (1+ base) (%rp-drain-signals lock)))
+    (is (null (lock-writer lock)))
+    (is (zerop (lock-readers lock)))
+    (is (zerop (%rp-queued lock)))
+    (let ((got (acquire-write-lock lock :wait-p nil)))
+      (is (rw-lock-p got))
+      (when got (release-write-lock lock)))))

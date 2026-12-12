@@ -54,6 +54,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A read-write lock's non-blocking try refused an idle lock** (#615).
+  `acquire-write-lock :wait-p nil` took the lock only when its drain
+  semaphore's count was 0. A writer that stops waiting for readers can
+  leave a reader's signal there: when the last reader leaves just as
+  the writer becomes active, or as the writer unwinds. Until a later
+  writer waited for readers, every try on the idle lock returned NIL.
+  The try no longer reads the count. No engine code tries without
+  waiting since #575.
+
 - **`open-lhash` returned a table it could not open** (#612). A wrong
   magic byte in one of a table's three files, or an armed journal
   naming bytes past a file's end, was caught inside the open and

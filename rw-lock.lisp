@@ -95,13 +95,9 @@
        (eq thread (ww-thread (queue-front (lock-writer-queue rw-lock))))))
 
 (defun %lock-unused-p (rw-lock)
-  ;; Callers must already hold (lock-lock rw-lock).
+  ;; Callers must already hold (lock-lock rw-lock).  Not the drain
+  ;; semaphore's count: a writer can leave a signal there (GH #615).
   (and (= 0 (lock-readers rw-lock))
-       (= #+sbcl 0 #+lispworks 1 #+ecl 0
-          (#+sbcl sb-thread:semaphore-count
-           #+lispworks mp:semaphore-count
-           #+ecl mp:semaphore-count
-           (lock-semaphore rw-lock)))
        (null (lock-writer rw-lock))
        (empty-queue-p (lock-writer-queue rw-lock))))
 
