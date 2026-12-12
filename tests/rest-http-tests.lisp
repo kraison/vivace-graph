@@ -192,6 +192,57 @@ that serves its own app may store in *CLACK-APP* (GH #614)."
             (is (= 200 s2))
             (is (string= "Alice" (cdr (assoc :name j2))))))))))
 
+;; A procedure that signals, as a handler with a bug would (GH #618).
+(def-rest-procedure :fail-on-purpose (reason)
+  (error "GH #618: a REST procedure failing on purpose for a test~@[: ~A~]"
+         reason))
+
+(defun %rest-answer-within (seconds thunk)
+  "THUNK's values as a list when it returns within SECONDS, else
+(:NO-ANSWER).  It runs in a thread of its own, left behind when a
+request never answers, and sees this thread's *HTTP-TEST-PORT* (GH
+#618)."
+  (let* ((none (list :no-answer))
+         (answer none))
+    (bt:make-thread
+     (lambda ()
+       (setf answer (handler-case (multiple-value-list (funcall thunk))
+                      (error (e) (list :error (type-of e))))))
+     :initial-bindings (acons '*http-test-port* *http-test-port*
+                              bt:*default-special-bindings*))
+    (%rest-wait-until (lambda () (not (eq answer none))) seconds)
+    answer))
+
+(test a-rest-procedure-that-signals-answers-500
+  "A procedure whose body signals answers 500, and the server goes on
+serving (GH #618)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (with-http-rest ()
+      (is (eql 500 (second (%rest-answer-within
+                            5 (lambda ()
+                                (http-json (graph-path
+                                            "/procedure/failOnPurpose")
+                                           :method :post
+                                           :parameters (auth-params)))))))
+      (is (eql 200 (second (%rest-answer-within
+                            5 (lambda ()
+                                (http-json (graph-path "")
+                                           :parameters (auth-params))))))))))
+
+(test a-rest-route-that-signals-answers-500
+  "Any route on *REST-APP* that signals answers 500, and the server
+goes on serving (GH #618)."
+  (with-http-rest ()
+    (setf (ningle:route graph-db::*rest-app* "/fail-on-purpose")
+          (lambda (params)
+            (declare (ignore params))
+            (error "GH #618: a REST route failing on purpose for a test")))
+    (is (eql 500 (second (%rest-answer-within
+                          5 (lambda () (http-json "/fail-on-purpose"))))))
+    (is (integerp (second (%rest-answer-within
+                           5 (lambda () (http-json "/"))))))))
+
 (test http-procedure-echo
   "POST /graph/<g>/procedure/echo runs a def-rest-procedure over HTTP."
   (with-test-graph (g)

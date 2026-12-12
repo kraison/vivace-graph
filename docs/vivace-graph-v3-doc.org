@@ -2545,7 +2545,8 @@ The REST server is not started by default when you open a graph. You must start 
   once is answered. A port already in use signals
   ~usocket:address-in-use-error~ in the caller (GH #614). It returns
   the ningle application it serves; the server's handle is kept in
-  ~*clack-app*~.
+  ~*clack-app*~. A handler that signals answers 500, and its error and
+  backtrace are printed to ~*error-output*~ (GH #618).
 
 - To stop the server:
   #+BEGIN_SRC lisp
@@ -8308,7 +8309,8 @@ This chapter provides a categorized reference for the most important exported sy
   Starts the REST API server on the given ~port~ (defaults to 8080) and
   returns once it listens; a port in use signals
   ~usocket:address-in-use-error~ here (GH #614). Returns the ningle
-  application; the server's handle goes in ~*clack-app*~.
+  application; the server's handle goes in ~*clack-app*~. A handler
+  that signals answers 500 (GH #618).
 
 - ~stop-rest ( &optional server-handle)~ ::
   Stops the server ~server-handle~ names, by default ~*clack-app*~: one

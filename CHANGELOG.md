@@ -54,6 +54,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A REST handler that signalled never answered** (#618). `start-rest`
+  served in clack's debug mode, its default, so Hunchentoot handed a
+  handler's error to the debugger in the worker thread. In an
+  interactive image the worker waited there and the request got no
+  answer; under `--non-interactive` the image ended. Any
+  `def-rest-procedure` body that signals took this path. `start-rest`
+  now serves with `:debug nil`: the request answers 500, and the error
+  and its backtrace go to `*error-output*`. A REST handler's error no
+  longer offers the debugger.
+
 - **`start-gui` and `start-rest` returned before their server listened**
   (#614). `clack:clackup` binds in a thread of its own, so a request
   sent at once was refused, and a taken port's error was signalled in
