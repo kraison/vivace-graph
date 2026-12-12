@@ -256,3 +256,48 @@ count never driven below zero (GH #616)."
     (is (zerop (lock-readers lock)))
     (is (null (lock-writer lock)))
     (when got (release-write-lock lock))))
+
+#+(or sbcl lispworks ecl)
+(test an-aborted-upgrade-waits-out-a-writer-that-writes
+  "An upgrade aborted while it waits behind a writer that is writing
+gets its read lock back only when that writer releases: a reader and a
+writer never hold the lock at once (GH #617)."
+  (let ((lock (make-rw-lock))
+        (have-read (bt:make-semaphore))
+        (upgrade (bt:make-semaphore))
+        (w-in (bt:make-semaphore))
+        (w-out (bt:make-semaphore))
+        (seen :not-yet)
+        (upgrader nil)
+        (writer nil))
+    (setf upgrader (bt:make-thread
+                    (lambda ()
+                      (with-read-lock (lock)
+                        (bt:signal-semaphore have-read)
+                        (bt:wait-on-semaphore upgrade)
+                        (catch 'abort-upgrade
+                          (with-write-lock (lock :reading-p t) :upgraded))
+                        (setf seen (list (lock-writer lock)
+                                         (lock-readers lock)))))))
+    (bt:wait-on-semaphore have-read)
+    (setf writer (bt:make-thread
+                  (lambda ()
+                    (with-write-lock (lock)
+                      (bt:signal-semaphore w-in)
+                      (bt:wait-on-semaphore w-out)))))
+    (is-true (%rp-wait-until (lambda () (lock-writer lock))))
+    (bt:signal-semaphore upgrade)       ; the writer stops waiting
+    (bt:wait-on-semaphore w-in)
+    (is-true (%rp-wait-until (lambda () (= 2 (%rp-queued lock)))))
+    (sleep 0.05)                        ; the upgrade parks
+    (bt:interrupt-thread upgrader
+                         (lambda () (throw 'abort-upgrade nil)))
+    (sleep 0.2)
+    (is (eq :not-yet seen) "a reader while the writer wrote: ~S" seen)
+    (is (zerop (lock-readers lock)))
+    (bt:signal-semaphore w-out)
+    (%join-thread-with-timeout writer)
+    (%join-thread-with-timeout upgrader)
+    (is (equal '(nil 1) seen))
+    (is (null (lock-writer lock)))
+    (is (zerop (lock-readers lock)))))

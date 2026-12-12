@@ -71,6 +71,17 @@ between releases; cutting a release renames it to the new version and dates it.
   The try now counts the caller's read lock: it takes the lock when
   that is the only one, and refuses a caller with none.
 
+- **An unwound upgrade read while another thread wrote** (#617). An
+  upgrade (`with-write-lock :reading-p t` inside `with-read-lock`)
+  gives up its read lock when it queues. Unwound while still queued,
+  by an interrupt, a timeout or a destroyed thread, it took the read
+  lock back at once, even when its own was the last read lock and the
+  writer ahead of it had begun writing. A caller that caught the
+  unwind inside its `with-read-lock` then read alongside that writer.
+  It now takes the read lock back at once only while readers still
+  hold the writer off, and otherwise waits for the writer's release,
+  as a reader does.
+
 - **`open-lhash` returned a table it could not open** (#612). A wrong
   magic byte in one of a table's three files, or an armed journal
   naming bytes past a file's end, was caught inside the open and
