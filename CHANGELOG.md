@@ -190,6 +190,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Removed
 
+- **Six unused methods on a mapped file, and two types** (#604):
+  `incf-uint64`, `decf-uint64`, `serialize-uint32`,
+  `deserialize-uint32`, `serialize-uint40` and `deserialize-uint40`,
+  with the types `uint32` and `uint40`. Nothing has called them since
+  the initial import. The skip list's counters live on its heap, whose
+  own `incf-uint64` and `decf-uint64` stay; the only other caller,
+  `pmem.lisp`, is a file no system builds. None was exported.
+
 - **`filtered-backup`** (#604). It wrote the scope a device may hold in
   the backup format, for a device to seed from with `recreate-graph`.
   Nothing has called it since the peer-replication work added it: a
