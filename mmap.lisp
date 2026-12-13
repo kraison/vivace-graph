@@ -40,29 +40,41 @@
 ;;; cheap backstop.  Plain incf (a racy count is fine for a diagnostic).
 (defparameter *mmap-segv-retries* 0)
 
+(defparameter *mmap-fault-retries* 3
+  "How many times a write that faulted is tried again before its fault
+signals in the caller (GH #619).")
+
+;; The condition each Lisp signals for a memory fault.
+(deftype mmap-fault ()
+  #+sbcl 'sb-kernel::memory-fault-error
+  #+ccl 'ccl::invalid-memory-access
+  #+ecl 'ext:segmentation-violation
+  #-(or sbcl ccl ecl) 'nil)
+
+(defmacro with-mmap-fault-retries ((mf) &body body)
+  "BODY, tried again when it faults, *MMAP-FAULT-RETRIES* times at most;
+then the fault signals here.  A fault that persists is a write outside
+the mapping, which no retry mends (GH #619)."
+  (let ((tries (gensym "TRIES"))
+        (c (gensym "C")))
+    `(let ((,tries 0))
+       (loop
+         (handler-case (return (progn ,@body))
+           (mmap-fault (,c)
+             (when (>= ,tries *mmap-fault-retries*)
+               (error ,c))
+             (incf ,tries)
+             (incf *mmap-segv-retries*)
+             (log:error "SEGV: GOT ~A in ~A; retrying." ,c ,mf)))))))
+
 (defstruct mpointer mmap loc)
 
 (defmethod mapped-file-length ((mapped-file mapped-file))
   (%posix-file-size-fd (m-fd mapped-file)))
 
 (defmethod set-byte :around (mf offset byte)
-  (handler-case
-      (call-next-method)
-    #+sbcl
-    (sb-kernel::memory-fault-error (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-byte mf offset byte))
-    #+ccl
-    (CCL::INVALID-MEMORY-ACCESS (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-byte mf offset byte))
-    #+ecl
-    (ext:segmentation-violation (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-byte mf offset byte))))
+  (declare (ignorable offset byte))
+  (with-mmap-fault-retries (mf) (call-next-method)))
 
 ;; One 64-bit store (GH #527).  SERIALIZE-UINT64 writes a word a byte at
 ;; a time, and a process killed between two of those bytes leaves a
@@ -77,23 +89,8 @@
 as one store; returns WORD."))
 
 (defmethod set-word :around (mf offset word)
-  (handler-case
-      (call-next-method)
-    #+sbcl
-    (sb-kernel::memory-fault-error (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-word mf offset word))
-    #+ccl
-    (CCL::INVALID-MEMORY-ACCESS (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-word mf offset word))
-    #+ecl
-    (ext:segmentation-violation (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-word mf offset word))))
+  (declare (ignorable offset word))
+  (with-mmap-fault-retries (mf) (call-next-method)))
 
 (defmethod set-word ((mapped-file mapped-file) offset word)
   (declare (type word offset word))
@@ -153,23 +150,8 @@ as one store; returns WORD."))
     vec))
 
 (defmethod set-bytes :around (mf vec offset length)
-  (handler-case
-      (call-next-method)
-    #+sbcl
-    (sb-kernel::memory-fault-error (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-bytes mf vec offset length))
-    #+ccl
-    (CCL::INVALID-MEMORY-ACCESS (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-bytes mf vec offset length))
-    #+ecl
-    (ext:segmentation-violation (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-bytes mf vec offset length))))
+  (declare (ignorable vec offset length))
+  (with-mmap-fault-retries (mf) (call-next-method)))
 
 (defmethod set-bytes ((mapped-file mapped-file) vec offset length)
   (declare (type word offset length))

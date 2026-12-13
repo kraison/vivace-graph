@@ -239,8 +239,10 @@ every `/wrap` (the `diagrams` skill). The short version:
   `vertex.lisp`, `map-edges` and `outgoing-edges` in `edge.lisp`, the
   walker in `traverse.lisp`. `interface.lisp` is the write API (`save`,
   `mark-deleted`, `copy`).
-- **`mmap.lisp`'s SEGV-retry `:around` methods** are on `set-byte` and
-  `set-bytes`; `get-byte` is plain.
+- **`mmap.lisp`'s SEGV-retry `:around` methods** are on `set-byte`,
+  `set-word` and `set-bytes`, and try a faulting write again at most
+  `*mmap-fault-retries*` times before the fault signals (#619);
+  `get-byte` is plain.
 
 ### On-disk layout
 

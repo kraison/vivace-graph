@@ -68,6 +68,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A write that faulted on a mapped file was retried forever** (#619).
+  `set-byte`, `set-word` and `set-bytes` retried a memory fault with
+  no bound, so a fault that recurs, such as a write past the end of
+  the mapping, spun at full CPU and never returned: one probe faulted
+  1.6 million times at one address in 300 s. A faulting write is now
+  tried again `*mmap-fault-retries*` times (3), and then its fault
+  signals in the caller. The retry was the backstop for the remap
+  race; since the base address stopped moving, a fault does not clear
+  by itself.
+
 - **A REST handler that signalled never answered** (#618). `start-rest`
   served in clack's debug mode, its default, so Hunchentoot handed a
   handler's error to the debugger in the worker thread. In an

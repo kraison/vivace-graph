@@ -1,6 +1,7 @@
 ;;;; mmap.lisp's paths the main suite never took (GH #604): a refused
 ;;;; open, the reservation's ceiling, the reservation calls that find
-;;;; nothing to do, and a failed munmap.
+;;;; nothing to do, a failed munmap, and the bounded retry of a write
+;;;; that faults (#619).
 
 (in-package #:graph-db/test)
 
@@ -94,3 +95,95 @@ warns; it never signals (GH #604)."
   ;; elsewhere, where a foreign call may pass NIL as a null pointer.
   #+sbcl
   (is (equal '(-1 t) (%mp-munmap-outcome nil))))
+
+;;; A write that faults (GH #619).  The fault is injected: a stand-in
+;;; whose writes signal this Lisp's memory-fault condition, which the
+;;; :AROUND methods on SET-BYTE, SET-WORD and SET-BYTES catch for any
+;;; argument.  A real write past the mapping faults the same way.
+
+(defclass mp-faulting-file ()
+  ((faults :initarg :faults :accessor mp-faults
+           :documentation "How many writes fault before one succeeds;
+NIL for every one.")
+   (attempts :initform 0 :accessor mp-attempts)))
+
+(defun %mp-fault ()
+  "The condition this Lisp signals for a memory fault."
+  #+sbcl (make-condition 'sb-kernel::memory-fault-error :address 4096)
+  #+ccl (make-condition 'ccl::invalid-memory-access :address 4096
+                                                     :write-p t)
+  #+ecl (make-condition 'ext:segmentation-violation)
+  #-(or sbcl ccl ecl) (make-condition 'storage-condition))
+
+(defun %mp-write (file)
+  "One write to FILE: a fault until its FAULTS run out."
+  (incf (mp-attempts file))
+  (let ((faults (mp-faults file)))
+    (when (or (null faults) (<= (mp-attempts file) faults))
+      (error (%mp-fault)))
+    :written))
+
+(defmethod graph-db::set-byte ((file mp-faulting-file) offset byte)
+  (declare (ignore offset byte))
+  (%mp-write file))
+
+(defmethod graph-db::set-word ((file mp-faulting-file) offset word)
+  (declare (ignore offset word))
+  (%mp-write file))
+
+(defmethod graph-db::set-bytes ((file mp-faulting-file) vec offset length)
+  (declare (ignore vec offset length))
+  (%mp-write file))
+
+(defparameter *mp-writers*
+  (list (cons 'graph-db::set-byte
+              (lambda (f) (graph-db::set-byte f 0 1)))
+        (cons 'graph-db::set-word
+              (lambda (f) (graph-db::set-word f 0 1)))
+        (cons 'graph-db::set-bytes
+              (lambda (f)
+                (graph-db::set-bytes f (graph-db::make-byte-vector 1) 0 1))))
+  "Each writer with an :AROUND retry, and a call of it.")
+
+(defun %mp-outcome (thunk &optional (seconds 10))
+  "What THUNK did, run in a thread of its own: (:RETURNED value),
+(:SIGNALLED type), or (:NO-ANSWER) when it has not finished in SECONDS
+and is destroyed.  A write that retried for ever would hang the suite."
+  (let* ((none (list :no-answer))
+         (outcome none)
+         (thread (bt:make-thread
+                  (lambda ()
+                    (setf outcome
+                          (handler-case (list :returned (funcall thunk))
+                            (serious-condition (c)
+                              (list :signalled (type-of c)))))))))
+    (loop repeat (* 20 seconds)
+          while (eq outcome none)
+          do (sleep 0.05))
+    (when (eq outcome none)
+      (ignore-errors (bt:destroy-thread thread)))
+    outcome))
+
+(test a-write-that-keeps-faulting-signals-after-the-retries
+  "A write whose every attempt faults is tried *MMAP-FAULT-RETRIES*
+times more, then its fault signals in the caller (GH #619)."
+  (dolist (writer *mp-writers*)
+    (let ((file (make-instance 'mp-faulting-file :faults nil))
+          (before graph-db::*mmap-segv-retries*))
+      (is (equal (list :signalled (type-of (%mp-fault)))
+                 (%mp-outcome (lambda () (funcall (cdr writer) file))))
+          "~A did not signal its fault" (car writer))
+      (is (= (1+ graph-db::*mmap-fault-retries*) (mp-attempts file))
+          "~A tried ~D times" (car writer) (mp-attempts file))
+      (is (= graph-db::*mmap-fault-retries*
+             (- graph-db::*mmap-segv-retries* before))))))
+
+(test a-write-whose-fault-clears-is-retried
+  "A write that faults and then succeeds returns its value: the retry
+the backstop is for (GH #619)."
+  (dolist (writer *mp-writers*)
+    (let ((file (make-instance 'mp-faulting-file :faults 2)))
+      (is (equal '(:returned :written)
+                 (%mp-outcome (lambda () (funcall (cdr writer) file))))
+          "~A did not return" (car writer))
+      (is (= 3 (mp-attempts file))))))
