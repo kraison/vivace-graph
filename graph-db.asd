@@ -717,6 +717,7 @@ cl-temporal-extent."
                (:file "allocator-tests")
                (:file "spatial-index-tests")
                (:file "segment-tests")
+               (:file "mmap-paths-tests")    ; GH #604
                (:file "linear-hash-tests")
                (:file "linear-hash-paths-tests") ; GH #604
                (:file "skip-list-tests")

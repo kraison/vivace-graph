@@ -22,6 +22,13 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Memory-mapped file tests** (#604). `tests/mmap-paths-tests.lisp`
+  covers the paths no test took: `mmap-file` refusing a missing file
+  without `:create-p`, growth refused past the reservation,
+  `sync-region` over the whole file, the reservation calls that find
+  nothing to do, and a munmap that fails, which warns and never
+  signals.
+
 - **Peer scope tests** (#604). `tests/peer-scope-tests.lisp` covers
   the ways of `scope-node-set` no test took: a graph that is not a
   peer graph, a root given as a vertex, a refused vertex reached twice
