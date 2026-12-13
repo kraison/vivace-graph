@@ -22,6 +22,13 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Peer scope tests** (#604). `tests/peer-scope-tests.lisp` covers
+  the ways of `scope-node-set` no test took: a graph that is not a
+  peer graph, a root given as a vertex, a refused vertex reached twice
+  (the predicate is asked once), and an edge whose far vertex a
+  device's purge took. It also tests `reconcile-manifest`, which only
+  a consuming application's tests called.
+
 - **Read-write lock tests** (#604).
   `tests/concurrency/rw-lock-paths-tests.lisp` covers the paths no test
   took: printing a lock, a release by a thread that does not hold the
@@ -165,6 +172,11 @@ between releases; cutting a release renames it to the new version and dates it.
   before.
 
 ### Removed
+
+- **`filtered-backup`** (#604). It wrote the scope a device may hold in
+  the backup format, for a device to seed from with `recreate-graph`.
+  Nothing has called it since the peer-replication work added it: a
+  device is seeded by a pull with a full resync. It was not exported.
 
 - **`next-in-queue-p` and `lock-unused-p`** (#604). They asked a
   read-write lock whether a thread was first among its writers, and
