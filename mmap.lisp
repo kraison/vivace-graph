@@ -3,8 +3,6 @@
 #+lispworks(deftype word () '(unsigned-byte 64))
 #+ecl(deftype word () '(unsigned-byte 64))
 (cffi:defctype size :unsigned-int)
-(deftype uint32 () '(integer 0 4294967295))
-(deftype uint40 () '(integer 0 1099511627775))
 (deftype uint64 () '(integer 0 18446744073709551615))
 
 (defstruct (mapped-file
@@ -40,29 +38,41 @@
 ;;; cheap backstop.  Plain incf (a racy count is fine for a diagnostic).
 (defparameter *mmap-segv-retries* 0)
 
+(defparameter *mmap-fault-retries* 3
+  "How many times a write that faulted is tried again before its fault
+signals in the caller (GH #619).")
+
+;; The condition each Lisp signals for a memory fault.
+(deftype mmap-fault ()
+  #+sbcl 'sb-kernel::memory-fault-error
+  #+ccl 'ccl::invalid-memory-access
+  #+ecl 'ext:segmentation-violation
+  #-(or sbcl ccl ecl) 'nil)
+
+(defmacro with-mmap-fault-retries ((mf) &body body)
+  "BODY, tried again when it faults, *MMAP-FAULT-RETRIES* times at most;
+then the fault signals here.  A fault that persists is a write outside
+the mapping, which no retry mends (GH #619)."
+  (let ((tries (gensym "TRIES"))
+        (c (gensym "C")))
+    `(let ((,tries 0))
+       (loop
+         (handler-case (return (progn ,@body))
+           (mmap-fault (,c)
+             (when (>= ,tries *mmap-fault-retries*)
+               (error ,c))
+             (incf ,tries)
+             (incf *mmap-segv-retries*)
+             (log:error "SEGV: GOT ~A in ~A; retrying." ,c ,mf)))))))
+
 (defstruct mpointer mmap loc)
 
 (defmethod mapped-file-length ((mapped-file mapped-file))
   (%posix-file-size-fd (m-fd mapped-file)))
 
 (defmethod set-byte :around (mf offset byte)
-  (handler-case
-      (call-next-method)
-    #+sbcl
-    (sb-kernel::memory-fault-error (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-byte mf offset byte))
-    #+ccl
-    (CCL::INVALID-MEMORY-ACCESS (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-byte mf offset byte))
-    #+ecl
-    (ext:segmentation-violation (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-byte mf offset byte))))
+  (declare (ignorable offset byte))
+  (with-mmap-fault-retries (mf) (call-next-method)))
 
 ;; One 64-bit store (GH #527).  SERIALIZE-UINT64 writes a word a byte at
 ;; a time, and a process killed between two of those bytes leaves a
@@ -77,23 +87,8 @@
 as one store; returns WORD."))
 
 (defmethod set-word :around (mf offset word)
-  (handler-case
-      (call-next-method)
-    #+sbcl
-    (sb-kernel::memory-fault-error (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-word mf offset word))
-    #+ccl
-    (CCL::INVALID-MEMORY-ACCESS (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-word mf offset word))
-    #+ecl
-    (ext:segmentation-violation (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-word mf offset word))))
+  (declare (ignorable offset word))
+  (with-mmap-fault-retries (mf) (call-next-method)))
 
 (defmethod set-word ((mapped-file mapped-file) offset word)
   (declare (type word offset word))
@@ -153,23 +148,8 @@ as one store; returns WORD."))
     vec))
 
 (defmethod set-bytes :around (mf vec offset length)
-  (handler-case
-      (call-next-method)
-    #+sbcl
-    (sb-kernel::memory-fault-error (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-bytes mf vec offset length))
-    #+ccl
-    (CCL::INVALID-MEMORY-ACCESS (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-bytes mf vec offset length))
-    #+ecl
-    (ext:segmentation-violation (c)
-      (incf *mmap-segv-retries*)
-      (log:error "SEGV: GOT ~A in ~A; retrying." c mf)
-      (set-bytes mf vec offset length))))
+  (declare (ignorable vec offset length))
+  (with-mmap-fault-retries (mf) (call-next-method)))
 
 (defmethod set-bytes ((mapped-file mapped-file) vec offset length)
   (declare (type word offset length))
@@ -609,19 +589,6 @@ usable at its current reservation."
       (setq int (dpb (aref array (+ i offset)) (byte 8 (* i 8)) int)))
     int))
 
-(defmethod incf-uint64 ((mf mapped-file) offset)
-  (declare (type word offset))
-  (let ((int (deserialize-uint64 mf offset)))
-    (incf int)
-    (serialize-uint64 mf int offset)
-    int))
-
-(defmethod decf-uint64 ((mf mapped-file) offset)
-  (declare (type word offset))
-  (let ((int (deserialize-uint64 mf offset)))
-    (serialize-uint64 mf (decf int) offset)
-    int))
-
 (defmethod serialize-pointer ((mf mapped-file) pointer offset)
   ;;(log:debug "SERIALIZING POINTER ~A TO ADDR ~A" pointer offset)
   (serialize-uint64 mf pointer offset))
@@ -629,35 +596,3 @@ usable at its current reservation."
 (defmethod deserialize-pointer ((mf mapped-file) offset)
   ;;(log:debug "DESERIALIZING POINTER AT ADDR ~A" offset)
   (deserialize-uint64 mf offset))
-
-(defmethod serialize-uint32 ((mf mapped-file) int offset)
-  (declare (type uint32 int))
-  (declare (type word offset))
-  (dotimes (i 4)
-    (set-byte mf offset (ldb (byte 8 (* i 8)) int))
-    (incf offset))
-  offset)
-
-(defmethod deserialize-uint32 ((mf mapped-file) offset)
-  (declare (type word offset))
-  (let ((int 0))
-    (declare (type uint32 int))
-    (dotimes (i 4)
-      (setq int (dpb (get-byte mf (+ i offset)) (byte 8 (* i 8)) int)))
-    int))
-
-(defmethod serialize-uint40 ((mf mapped-file) int offset)
-  (declare (type uint40 int))
-  (declare (type word offset))
-  (dotimes (i 5)
-    (set-byte mf offset (ldb (byte 8 (* i 8)) int))
-    (incf offset))
-  offset)
-
-(defmethod deserialize-uint40 ((mf mapped-file) offset)
-  (declare (type word offset))
-  (let ((int 0))
-    (declare (type uint40 int))
-    (dotimes (i 5)
-      (setq int (dpb (get-byte mf (+ i offset)) (byte 8 (* i 8)) int)))
-    int))

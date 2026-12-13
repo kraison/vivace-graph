@@ -22,6 +22,13 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Memory-mapped file tests** (#604). `tests/mmap-paths-tests.lisp`
+  covers the paths no test took: `mmap-file` refusing a missing file
+  without `:create-p`, growth refused past the reservation,
+  `sync-region` over the whole file, the reservation calls that find
+  nothing to do, and a munmap that fails, which warns and never
+  signals.
+
 - **Peer scope tests** (#604). `tests/peer-scope-tests.lisp` covers
   the ways of `scope-node-set` no test took: a graph that is not a
   peer graph, a root given as a vertex, a refused vertex reached twice
@@ -60,6 +67,16 @@ between releases; cutting a release renames it to the new version and dates it.
   which restores before its transaction manager exists.
 
 ### Fixed
+
+- **A write that faulted on a mapped file was retried forever** (#619).
+  `set-byte`, `set-word` and `set-bytes` retried a memory fault with
+  no bound, so a fault that recurs, such as a write past the end of
+  the mapping, spun at full CPU and never returned: one probe faulted
+  1.6 million times at one address in 300 s. A faulting write is now
+  tried again `*mmap-fault-retries*` times (3), and then its fault
+  signals in the caller. The retry was the backstop for the remap
+  race; since the base address stopped moving, a fault does not clear
+  by itself.
 
 - **A REST handler that signalled never answered** (#618). `start-rest`
   served in clack's debug mode, its default, so Hunchentoot handed a
@@ -172,6 +189,14 @@ between releases; cutting a release renames it to the new version and dates it.
   before.
 
 ### Removed
+
+- **Six unused methods on a mapped file, and two types** (#604):
+  `incf-uint64`, `decf-uint64`, `serialize-uint32`,
+  `deserialize-uint32`, `serialize-uint40` and `deserialize-uint40`,
+  with the types `uint32` and `uint40`. Nothing has called them since
+  the initial import. The skip list's counters live on its heap, whose
+  own `incf-uint64` and `decf-uint64` stay; the only other caller,
+  `pmem.lisp`, is a file no system builds. None was exported.
 
 - **`filtered-backup`** (#604). It wrote the scope a device may hold in
   the backup format, for a device to seed from with `recreate-graph`.
