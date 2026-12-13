@@ -119,21 +119,3 @@ stored manifest only on the device's ack, so a dropped purge re-emits."
       (maphash (lambda (id node) (unless (gethash id mset) (push node creates))) scope)
       (map nil (lambda (id) (unless (gethash id scope) (push id purges))) manifest)
       (values creates purges))))
-
-(defun filtered-backup (graph roots device-scope stream
-                        &key edge-types include-deleted-p)
-  "Write the closed authority-scoped subgraph to STREAM in the BACKUP plist format
-(a device seeds it via RECREATE-GRAPH).  Returns the number of nodes written.
-Tombstoned nodes are skipped unless INCLUDE-DELETED-P."
-  (multiple-value-bind (vset eset)
-      (scope-node-set graph roots device-scope :edge-types edge-types)
-    (let ((count 0))
-      (flet ((dump (id node)
-               (declare (ignore id))
-               (when (or include-deleted-p (not (deleted-p node)))
-                 (maybe-init-node-data node :graph graph)
-                 (backup node stream :include-deleted-p include-deleted-p)
-                 (incf count))))
-        (maphash #'dump vset)
-        (maphash #'dump eset))
-      count)))
