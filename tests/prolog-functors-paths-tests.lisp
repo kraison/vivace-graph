@@ -715,3 +715,20 @@ passes it; it signalled a Lisp TYPE-ERROR before (GH #624)."
   (with-test-graph (g)
     (declare (ignore g))
     (is (equal '(:ok) (select-flat (?r) (= ?x 3) (unique ?x) (= ?r :ok))))))
+
+(test top-level-query-prints-solutions-and-asks-for-more
+  "?- prints each solution's bindings, or Yes when the query has no
+variables, and reads ; for the next solution and . to stop; it
+signalled UNBOUND-VARIABLE after every query (GH #627)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (let ((out (with-input-from-string (*standard-input* ";.")
+                 (with-output-to-string (*standard-output*)
+                   (graph-db:?- (or (= ?x 1) (= ?x 2) (= ?x 3)))))))
+      (is (search "= 1" out))
+      (is (search "= 2" out))
+      (is (not (search "= 3" out))))
+    (let ((out (with-input-from-string (*standard-input* ".")
+                 (with-output-to-string (*standard-output*)
+                   (graph-db:?- (= 1 1))))))
+      (is (search "Yes" out)))))

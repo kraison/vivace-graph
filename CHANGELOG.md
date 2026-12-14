@@ -81,6 +81,11 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`?-` signalled `UNBOUND-VARIABLE` after every query** (#627). Its
+  cleanup evaluated the query's gensym as a variable, so the answers
+  printed and then the debugger opened, since 2016 (1b31da5). The
+  gensym is now quoted.
+
 - **`unique/1` given a literal signalled a Lisp `TYPE-ERROR`** (#624).
   It read its argument's variable name before dereferencing it, and
   `(= ?x 3) (unique ?x)` hands it the literal 3, since `=` binds `?x`

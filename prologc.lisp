@@ -1387,7 +1387,8 @@ published in one slot write, and FN reinstalled through
                 (format t "~&No.~%")))
          (progn
            (delete-functor functor)
-           (release-prolog-symbol ,top-level-query)))
+           ;; the gensym itself, not a variable of the expansion (GH #627)
+           (release-prolog-symbol ',top-level-query)))
        (values))))
 
 #|
