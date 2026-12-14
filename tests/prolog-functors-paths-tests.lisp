@@ -659,3 +659,29 @@ taken."
                                   (or (= ?y 1) (= ?y 2))))
                         (call ?g))))
     (is (null (select-flat (?x) (= ?g (if (fail) (= ?x 1))) (call ?g))))))
+
+(test outgoing-edges-4-reads-a-type-with-neither-end-bound
+  "With an edge type and neither end bound, outgoing-edges/4 answers
+every edge of the type with both ends, compiled or meta-called; it
+signalled no-applicable-method before (GH #622)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (pfp-people)
+    (let ((want '(("A" "B") ("C" "B"))))
+      (is (equal want (pfp-names
+                       (select (:flat nil) (?a ?b)
+                         (outgoing-edges ?a g-knows ?e ?b)))))
+      (is (equal want (pfp-names
+                       (select (:flat nil) (?a ?b)
+                         (= ?g (outgoing-edges ?a g-knows ?e ?b))
+                         (call ?g)))))
+      ;; a bound edge of another type, and a self-loop, neither of
+      ;; which exists
+      (let ((likes (first (select-flat (?e) (g-likes ?x ?y)
+                                       (outgoing-edges ?x g-likes ?e ?y)))))
+        (with-pfp-params (:likes likes)
+          (is (null (select-flat (?b) (param ?e :likes)
+                                 (outgoing-edges ?a g-knows ?e ?b))))))
+      (is (null (select-flat (?e) (outgoing-edges ?a g-knows ?e ?a))))
+      ;; with the type unbound too there is nothing to read by
+      (is (null (select-flat (?e) (outgoing-edges ?a ?t ?e ?b)))))))

@@ -881,6 +881,7 @@ a vertex" functor))))
                         (undo-bindings old-trail)))
                     *graph* :vertex to :direction :in :edge-type edge-type))
         ((symbolp edge-type)
+         ;; Neither end is a vertex: every edge of the type (GH #622).
          (map-edges (lambda (edge)
                       (let ((old-trail (fill-pointer *trail*)))
                         (when (unify edge-var edge)
@@ -889,7 +890,7 @@ a vertex" functor))))
                             (when (and (unify from v1) (unify to v2))
                               (funcall cont))))
                         (undo-bindings old-trail)))
-                    *graph* :vertex from :direction :out :edge-type edge-type))))
+                    *graph* :edge-type edge-type))))
 
 (def-global-prolog-functor invoke-view/4 (class-name view-name key node cont)
   ;; FIXME: does it make more sense to return the key/value or the key/node?

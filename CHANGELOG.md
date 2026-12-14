@@ -81,6 +81,11 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`outgoing-edges/4` with neither end bound signalled
+  no-applicable-method** (#622). Its arm for an edge type and no
+  bound end passed the unbound `from` to `map-edges` as a vertex. It
+  now reads every edge of the type and binds both ends.
+
 - **`(if Test Then)` took every solution of Test when run by its
   runtime functor** (#621). The compiled form commits to Test's first
   solution, as ISO's soft cut does; `if/2` ran Then once for each.
