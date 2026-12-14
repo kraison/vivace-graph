@@ -188,26 +188,40 @@ specialised on `P`, so it fires for an edge claim too.
 ### 5.2 Declaring a link relation
 
 ```lisp
-(def-claim-link has-installed fact
-  :relation "has-installed"
+(def-claim-link fact has-installed
   :slots ((first-seen) (last-seen) (times-seen)))
 ```
 
 This defines `has-installed` as an edge class under `fact-link`, in
-the family's store, and records in the family that the relation
-`"has-installed"` is written as that class. The relation's own
-properties are the class's slots. A run-time twin takes the same
-arguments, as `create-edge-type` twins `def-edge`.
+the family's store. The relation's own properties are the class's
+slots. A run-time twin takes the same arguments, as
+`create-edge-type` twins `def-edge`.
+
+**The class is named by the relation.** The relation
+`"has-installed"` is written as the class `has-installed`, interned
+in the package of the family's parent. So whether a relation is a
+link is read from the class hierarchy: it is one when a subclass of
+the family's link class bears its name. Nothing else records it.
+
+That is what lets a link declared at run time survive a restart. The
+schema manifest restores the class under `fact-link`, as it restores
+any run-time edge type, and the relation is a link again with no
+record of its own to restore.
+
+Two families in one package cannot both declare a link relation of
+one name; the second declaration is refused.
+
+A link declaration is not withdrawn in this unit. Removing the form
+from the source leaves the type in the store's schema, and the open
+then fails for a missing class, as it does for any type.
 
 One edge class per relation, not one for the family. The engine's
 adjacency index is keyed by node and edge type, so "this node's edges
 of this relation" is answered without reading its other edges.
 
-`def-edge` also defines `has-installed/2` and `has-installed/3`. For
-a link class these are redefined to answer **current claims only**,
-as `related/3` does. Left as generated they would answer retracted
-claims as if they held. They are classed with `related/3` in the
-rules layer's table of functors a standing query may read.
+`def-edge` also defines `has-installed/2` and `has-installed/3`. What
+they answer, and what every other walk along a link edge sees, is
+§5.9.
 
 ### 5.3 Writing
 
@@ -230,8 +244,8 @@ The rules layer builds its writes through this constructor, in place
 of interning `MAKE-<class>`. A derived link whose end has no node is
 a refusal in the run's report, under a tag of its own.
 
-`MAKE-P-BINARY` called directly with a link relation is refused, so
-there is one way in.
+`MAKE-P-BINARY` called directly with a link relation is refused at
+commit (§5.4), so there is one way in.
 
 An end in another store is allowed where the caller passes its node:
 an edge may end at a tagged id of another store, as now.
@@ -239,12 +253,23 @@ an edge may end at a tagged id of another store, as now.
 ### 5.4 One representation per relation
 
 The representation is decided by declaration, never by what resolved
-at write time. Declaring a link relation while vertex claims of that
-relation exist in an open store is refused. So is withdrawing one
-while its edges exist.
+at write time. A declaration cannot see a store that is not open yet,
+so the rule is kept at commit, on every write path, as the standing
+vocabulary is:
+
+- **A binary vertex claim whose relation names a link class of its
+  family is refused.**
+- **A link edge whose `relation` slot is not its class's relation is
+  refused.**
+- **The first edge of a link class in a store is refused if the
+  store already holds claims of that relation.** They can only be
+  vertex claims, and the relation's count index answers in one read.
+  A store's first edge of a class is the moment the engine adopts the
+  type into that store, so the check runs once per relation per
+  store.
 
 The binary identity constraint sits on `P-OBJECT`, so the engine
-itself refuses a vertex claim and an edge claim of one identity.
+itself also refuses a vertex claim and an edge claim of one identity.
 
 ### 5.5 Reading
 
@@ -436,8 +461,13 @@ with link claims cannot be deleted.
   only.**
 - **A vertex with link claims cannot be deleted,** including claims
   that are no longer current.
-- **Declaring a link relation over existing vertex claims is
-  refused,** not converted.
+- **A link relation over existing vertex claims is refused** at its
+  first edge in that store, not converted.
+- **A link class is named by its relation,** in the family's package,
+  and that name is the only record that the relation is a link. The
+  goal a query writes is then the relation's own name:
+  `(has-installed ?host ?package)`.
+- **No withdrawal of a link declaration** in this unit.
 - **The endpoint names stay on the edge** in this unit.
 - **`subject-of` and `object-of` are left as they are** for vertex
   claims. Whether a consumer links its value claims to their subject
@@ -456,8 +486,6 @@ with link claims cannot be deleted.
   family scan, and whether the scan takes `:collect-p` as
   `map-vertices` does. A node that leaves the scan must be
   materialised first, as today's scans do.
-- Whether a link class checks at commit that its `relation` slot is
-  the relation it was declared for.
 - The typed conditions' names, and the rules layer's refusal tag.
 - How the delete guard finds a vertex's link edges without
   instantiating them.
@@ -473,9 +501,11 @@ with link claims cannot be deleted.
 - A rule whose head is a link relation writes an edge; a rule whose
   body reads one matches it; its derivation resolves; a production
   fires on it.
-- A store written at bc12d06 opens after its family adopts the form,
-  reads its old claims by subject and by object, and refuses an edge
-  claim that duplicates an old claim's identity.
+- A store written at bc12d06 opens after its family adopts the form
+  and reads its old claims by subject and by object. A link relation
+  declared over a relation the store already holds is refused at its
+  first edge. An edge written below the constructor with an old
+  claim's identity tuple is refused by the identity constraint.
 - The spacetime, rules, query and main suites pass.
 - The three ways are on record from one bench, before and after, and
   each case where edges are slower has an engine issue.
