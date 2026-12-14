@@ -22,6 +22,19 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Prolog functor tests** (#604). `tests/prolog-functors-paths-tests.lisp`
+  covers the paths of `prolog-functors.lisp` no suite took. Most were
+  runtime functors that only a meta-call or a variable goal reaches,
+  since a compiled goal goes through a compiler macro: `once/1`,
+  `forall/2`, `not/1`, `if/3`, and `%solve` on each kind of goal. Also
+  the failing arm of each test functor; `read/1`, `write/1` and `nl/0`;
+  bagof's `^`; setof's standard order of terms across every kind;
+  `select/2`'s projections, `:limit 0` and a flat callback; and the
+  graph functors from each end: `outgoing-edges` and `incoming-edges`
+  at every arity, the view functors, `weight/2`, `is-a/2` with a bound
+  vertex, `retract`, the geo and point functors, and an edge type's
+  own functors.
+
 - **Memory-mapped file tests** (#604). `tests/mmap-paths-tests.lisp`
   covers the paths no test took: `mmap-file` refusing a missing file
   without `:create-p`, growth refused past the reservation,

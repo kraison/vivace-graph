@@ -1,0 +1,635 @@
+;;;; prolog-functors.lisp's paths no suite took (GH #604): the runtime
+;;;; functors a meta-call or a variable goal reaches, the failing arm of
+;;;; each test functor, and the graph functors' bindings.
+
+(in-package #:graph-db/test)
+
+(def-suite prolog-functors-paths-suite
+  :description "prolog-functors.lisp: meta-calls, failing arms, bindings."
+  :in graph-db-suite)
+
+(in-suite prolog-functors-paths-suite)
+
+(defvar *pfp-value* nil
+  "A special variable the lisp/2 and lispp/1 tests read and set.")
+
+(defun pfp-people ()
+  "Persons A, B and C, A knows B (weight 2.5), C knows B, A likes B.
+Returns the three persons."
+  (let (a b c)
+    (with-transaction ()
+      (setq a (make-g-person :name "A")
+            b (make-g-person :name "B")
+            c (make-g-person :name "C"))
+      (make-g-knows :from a :to b :weight 2.5)
+      (make-g-knows :from c :to b)
+      (make-g-likes :from a :to b))
+    (values a b c)))
+
+(defmacro with-pfp-params ((&rest plist) &body body)
+  "BODY with *QUERY-PARAMS* holding PLIST's pairs, for PARAM/2 to bind
+a query variable to a Lisp value at run time."
+  `(let ((graph-db::*query-params*
+           (list ,@(loop for (k v) on plist by #'cddr
+                         collect `(cons ,k ,v)))))
+     ,@body))
+
+(defun pfp-name (x)
+  "X's name when it is a node, else X."
+  (if (graph-db::node-p x) (slot-value x 'name) x))
+
+(defun pfp-names (rows)
+  "ROWS with every node replaced by its name, sorted."
+  (sort (mapcar (lambda (row)
+                  (if (listp row) (mapcar #'pfp-name row) (pfp-name row)))
+                rows)
+        #'string< :key (lambda (x) (format nil "~S" x))))
+
+(defun pfp-holds-p (goal)
+  "True when GOAL holds: a query built at run time, as
+NUMBER-GOAL-HOLDS-P builds one, for a goal per argument position."
+  (and (eval `(select-flat (?r) ,goal (= ?r :ok))) t))
+
+(defun pfp-infinity ()
+  "A double-float infinity, or NIL where this Lisp makes none plainly."
+  #+sbcl sb-ext:double-float-positive-infinity
+  #+ccl (let ((big most-positive-double-float)) (* big 2)) ; traps off
+  #-(or sbcl ccl) nil)
+
+(defun pfp-error-ball (thunk)
+  "The ball of the PROLOG-ERROR THUNK signals, or :NO-ERROR."
+  (handler-case (progn (funcall thunk) :no-error)
+    (graph-db:prolog-error (c) (graph-db:prolog-error-ball c))))
+
+;;; ---------------------------------------------------------------------
+;;; The plain functors' failing arms
+;;; ---------------------------------------------------------------------
+
+(test cost-unbounded-names-read-a-symbol-without-an-arity
+  "A classified symbol with no /ARITY is named whole (GH #604)."
+  (unwind-protect
+       (progn
+         (graph-db:declare-functor-cost-unbounded 'pfp-no-arity)
+         (is (member "PFP-NO-ARITY" (graph-db:cost-unbounded-predicate-names)
+                     :test #'string=)))
+    (remhash 'pfp-no-arity graph-db::*cost-unbounded-functors*)))
+
+(test io-functors-use-the-standard-streams
+  "read/1 unifies the next form of *STANDARD-INPUT*, failing when it
+does not unify; write/1 and nl/0 print to *STANDARD-OUTPUT*."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (with-input-from-string (*standard-input* "42 43")
+      (is (equal '(42) (select-flat (?x) (read ?x))))
+      (is (null (select-flat (?r) (read 7) (= ?r :ok)))))
+    (is (string= (format nil "hi~%")
+                 (with-output-to-string (*standard-output*)
+                   (select-flat (?r) (write "hi") (nl) (= ?r :ok)))))))
+
+(test runtime-test-functors-fail-where-their-test-fails
+  "=/2 meta-called, >=/2 and atom/1 each fail when their test does
+not hold, and atom/1 holds of an atom."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (null (select-flat (?r) (= ?g (= 1 2)) (call ?g) (= ?r :ok))))
+    (is (null (select-flat (?x) (= ?x 1) (>= ?x 2))))
+    (is (null (select-flat (?r) (lisp ?x (list 1 2)) (atom ?x) (= ?r :ok))))
+    (is (equal '(:ok) (select-flat (?r) (lisp ?x 1) (atom ?x) (= ?r :ok))))))
+
+(test not-in-list-tests-node-membership
+  "not-in-list/2 holds of a node missing from a list of nodes, and
+fails for one in it."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (multiple-value-bind (a b c) (pfp-people)
+      (with-pfp-params (:a a :c c :l (list a b))
+        (is (null (select-flat (?r) (param ?a :a) (param ?l :l)
+                               (not-in-list ?a ?l) (= ?r :ok))))
+        (is (equal '(:ok) (select-flat (?r) (param ?c :c) (param ?l :l)
+                                       (not-in-list ?c ?l) (= ?r :ok))))))))
+
+(test lisp-escapes-take-each-kind-of-form
+  "lisp/2 on a form, a special variable and a constant, failing when
+?RESULT does not unify; lispp/1 on each, the value discarded."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (let ((*pfp-value* 5))
+      (is (null (select-flat (?r) (lisp 6 (+ 2 3)) (= ?r :ok))))
+      (is (equal '(5) (select-flat (?x) (lisp ?x *pfp-value*))))
+      (is (null (select-flat (?r) (lisp 6 *pfp-value*) (= ?r :ok))))
+      (is (equal '(42) (select-flat (?x) (lisp ?x 42))))
+      (is (null (select-flat (?r) (lisp 6 42) (= ?r :ok))))
+      (is (equal '(:ok) (select-flat (?r) (lispp (setf *pfp-value* 7))
+                                     (= ?r :ok))))
+      (is (= 7 *pfp-value*))
+      (is (equal '(:ok) (select-flat (?r) (lispp *pfp-value*) (= ?r :ok))))
+      (is (equal '(:ok) (select-flat (?r) (lispp 42) (= ?r :ok)))))))
+
+(test regex-param-and-is-fail-where-they-cannot-hold
+  "regex-match/2 fails on a non-string; param/2 on a missing key; is/2
+on an unbound expression and on a result that does not unify."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (null (select-flat (?r) (regex-match 42 "x42") (= ?r :ok))))
+    (is (null (select-flat (?r) (regex-match "4" 42) (= ?r :ok))))
+    (with-pfp-params (:a 1)
+      (is (equal '(1) (select-flat (?x) (param ?x :a))))
+      (is (null (select-flat (?x) (param ?x :b)))))
+    (is (null (select-flat (?r) (is ?x (+ ?y 1)) (= ?r :ok))))
+    (is (null (select-flat (?r) (is 6 (+ 2 3)) (= ?r :ok))))
+    (is (equal '(5) (select-flat (?x) (is ?x (+ 2 3)))))))
+
+(test valid-date-p-takes-a-date-string-only
+  "valid-date-p/1 holds of a date string, bound at run time or not, and
+fails on a bad month or a non-string."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (equal '(:ok) (select-flat (?r) (lisp ?d "2026-08-28")
+                                   (valid-date-p ?d) (= ?r :ok))))
+    (is (null (select-flat (?r) (valid-date-p "2026-13-28") (= ?r :ok))))
+    (is (null (select-flat (?r) (valid-date-p 20260828) (= ?r :ok))))))
+
+;;; ---------------------------------------------------------------------
+;;; The runtime solver, %SOLVE, and the functors that meta-call it
+;;; ---------------------------------------------------------------------
+
+(test meta-call-solves-each-kind-of-goal
+  "%SOLVE on every kind of goal a variable can hold: a bare atom, the
+control words, a nested call, a variable head, call/N on an atom, and
+the errors for an unbound goal and a non-symbol head (GH #604)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (flet ((solve (goal)
+             (with-pfp-params (:g goal)
+               (select-flat (?r) (param ?g :g) (call ?g) (= ?r :ok)))))
+      (is (equal '(:ok) (solve 'true)))
+      (is (null (solve 'fail)))
+      (is (equal '(:ok) (solve '(true))))
+      (is (null (solve '(fail))))
+      (is (equal '(:ok) (solve '(!))))
+      (is (equal '(:ok) (solve '(cut))))
+      (is (equal '(:ok) (solve '(call (numberp 3)))))
+      (is (null (solve '(call (numberp a))))))
+    (is (equal '(:ok) (select-flat (?r) (lisp ?h 'numberp) (= ?g (?h 3))
+                                   (call ?g) (= ?r :ok))))
+    (is (equal '(:ok) (select-flat (?r) (lisp ?g 'numberp) (call ?g 3)
+                                   (= ?r :ok))))
+    (is (equal '(:error :instantiation-error nil)
+               (pfp-error-ball
+                (lambda () (select-flat (?r) (call ?g) (= ?r :ok))))))
+    (is (equal '(:error (:type-error :callable 42) nil)
+               (pfp-error-ball
+                (lambda ()
+                  (with-pfp-params (:g '(42 1))
+                    (select-flat (?r) (param ?g :g) (call ?g)
+                                 (= ?r :ok)))))))))
+
+(test throw-of-an-unbound-ball-is-an-instantiation-error
+  "throw/1 of an unbound variable signals instantiation_error."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (equal '(:error :instantiation-error nil)
+               (pfp-error-ball
+                (lambda () (select-flat (?r) (throw ?b) (= ?r :ok))))))))
+
+(test catch-gives-a-ball-less-error-a-system-error-ball
+  "A PROLOG-ERROR signalled with no ball reaches catch/3's catcher as
+(:error (:system-error TEXT) nil)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (let ((ball (first (select-flat (?b)
+                         (catch (retract g-knows ?x ?y) ?b true)))))
+      (is (eq :error (first ball)))
+      (is (eq :system-error (first (second ball))))
+      (is (search "cowardly" (second (second ball)))))))
+
+(test runtime-control-functors-agree-with-the-compiled-forms
+  "if/3, once/1, forall/2 and not/1 meta-called answer as their
+compiler macros do."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (equal '(:else) (select-flat (?r)
+                          (= ?g (if (fail) (= ?r :then) (= ?r :else)))
+                          (call ?g))))
+    (is (equal '(:then) (select-flat (?r)
+                          (= ?g (if (true) (= ?r :then) (= ?r :else)))
+                          (call ?g))))
+    (is (equal '(1) (select-flat (?x) (= ?g (once (or (= ?x 1) (= ?x 2))))
+                                 (call ?g))))
+    (is (equal '(:ok) (select-flat (?r)
+                        (= ?g (forall (or (= ?x 1) (= ?x 2)) (numberp ?x)))
+                        (call ?g) (= ?r :ok))))
+    (is (null (select-flat (?r)
+                (= ?g (forall (or (= ?x 1) (= ?x 2)) (> ?x 1)))
+                (call ?g) (= ?r :ok))))
+    (is (equal '(3) (select-flat (?x) (= ?x 3) (= ?g (not (= ?x 2)))
+                                 (call ?g))))
+    (is (null (select-flat (?x) (= ?x 3) (= ?g (not (= ?x 3))) (call ?g))))))
+
+;;; ---------------------------------------------------------------------
+;;; findall, bagof, setof and aggregate-all
+;;; ---------------------------------------------------------------------
+
+(test bagof-strips-existential-variables
+  "(^ V Goal) and (^ (V...) Goal) keep V out of the witnesses, so one
+bag holds every solution; without ^ there is one bag per binding.  A
+goal with a non-symbol head signals type_error(callable)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (equal '((1) (2))
+               (select-flat (?l)
+                 (bagof ?x (or (and (= ?x 1) (= ?y a))
+                               (and (= ?x 2) (= ?y b)))
+                        ?l))))
+    (is (equal '((1 2))
+               (select-flat (?l)
+                 (bagof ?x (^ ?y (or (and (= ?x 1) (= ?y a))
+                                     (and (= ?x 2) (= ?y b))))
+                        ?l))))
+    (is (equal '((1 2))
+               (select-flat (?l)
+                 (bagof ?x (^ (?y ?z) (or (and (= ?x 1) (= ?y a) (= ?z c))
+                                          (and (= ?x 2) (= ?y b) (= ?z d))))
+                        ?l))))
+    ;; each part of the ^ term a variable bound at run time: OR's
+    ;; variables unify at run time, and lisp/2's always do
+    (is (equal '((1 2))
+               (select-flat (?l)
+                 (or (= ?inner (or (and (= ?x 1) (= ?y a))
+                                   (and (= ?x 2) (= ?y b)))))
+                 (or (= ?vs (?y)))
+                 (lisp ?caret '^)
+                 (bagof ?x (?caret ?vs ?inner) ?l))))
+    (is (equal '(:error (:type-error :callable 42) nil)
+               (pfp-error-ball
+                (lambda () (select-flat (?l) (bagof ?x (42 ?x) ?l))))))))
+
+(test setof-sorts-by-the-standard-order-of-terms
+  "setof/3 orders Var < Number < Char < Symbol < String < Node < Cons <
+anything else, each kind among its own, and drops duplicates."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (multiple-value-bind (a b) (pfp-people)
+      (let* ((set (with-pfp-params (:a a :b b)
+                    (first
+                     (select-flat (?l)
+                       (setof ?x (or (param ?x :b) (= ?x "b") (= ?x 2)
+                                     (= ?x b) (= ?x #\c) (= ?x (1 2))
+                                     (= ?x (2)) (= ?x 1) (= ?x "a")
+                                     (= ?x a) (= ?x #\a) (= ?x (1 1))
+                                     (lisp ?x (vector 1)) (= ?x ?v1)
+                                     (lisp ?x (vector 2)) (= ?x ?v2)
+                                     (param ?x :a) (= ?x 2) (param ?x :a))
+                              ?l)))))
+             (nodes (sort (list a b) #'string< :key #'string-id)))
+        (is (= 17 (length set)))
+        (is (every #'graph-db::var-p (subseq set 0 2)))
+        (is (< (graph-db::var-name (first set))
+               (graph-db::var-name (second set))))
+        (is (equalp (append (list 1 2 #\a #\c 'a 'b "a" "b")
+                            (mapcar #'pfp-name nodes)
+                            '((1 1) (1 2) (2) #(1) #(2)))
+                    (mapcar #'pfp-name (subseq set 2))))))))
+
+(test aggregates-fail-when-the-result-does-not-unify
+  "findall/3, bagof/3 and aggregate-all/3 meta-called fail when their
+result does not unify with what they collected."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (null (select-flat (?r) (findall ?x (or (= ?x 1) (= ?x 2)) (2 1))
+                           (= ?r :ok))))
+    (is (null (select-flat (?r) (bagof ?x (or (= ?x 1) (= ?x 2)) (2 1))
+                           (= ?r :ok))))
+    (is (equal '(2) (select-flat (?n)
+                      (= ?g (aggregate-all count (or (= ?x 1) (= ?x 2)) ?n))
+                      (call ?g))))
+    (is (null (select-flat (?r)
+                (= ?g (aggregate-all count (or (= ?x 1) (= ?x 2)) 5))
+                (call ?g) (= ?r :ok))))))
+
+;;; ---------------------------------------------------------------------
+;;; select/2
+;;; ---------------------------------------------------------------------
+
+(test select-projects-limits-and-streams-each-way
+  "select/2 with :limit 0 collects nothing; with :flat and :callback it
+streams values; a graph-db symbol is projected as its name, also
+inside a (NAME ?var) spec; under trace it reports each row."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (null (select (:limit 0) (?x) (or (= ?x 1) (= ?x 2)))))
+    (let ((rows nil))
+      (is (= 2 (select (:flat t :callback (lambda (r) (push r rows))) (?x)
+                 (or (= ?x 1) (= ?x 2)))))
+      (is (equal '(2 1) rows)))
+    (is (equal '("VERTEX") (select-flat (?x) (= ?x graph-db::vertex))))
+    (is (equal '(((:e "VERTEX")))
+               (select (:flat nil) ((:e ?x)) (= ?x graph-db::vertex))))
+    (let ((graph-db::*prolog-trace* t))
+      (is (search "SELECT/2"
+                  (with-output-to-string (*standard-output*)
+                    (select-flat (?x) (= ?x 1))))))))
+
+;;; ---------------------------------------------------------------------
+;;; The graph functors
+;;; ---------------------------------------------------------------------
+
+(test edge-functors-answer-from-a-bound-vertex
+  "outgoing-edges/2 and /3 and incoming-edges/2, /3 and /4 read a bound
+vertex's edges, and refuse a vertex argument that is none."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (multiple-value-bind (a b c) (pfp-people)
+      (with-pfp-params (:a a :b b :c c)
+        (is (= 2 (length (select-flat (?e) (param ?a :a)
+                                      (outgoing-edges ?a ?e)))))
+        (is (= 1 (length (select-flat (?e) (param ?a :a)
+                                      (outgoing-edges ?a g-knows ?e)))))
+        (is (= 3 (length (select-flat (?e) (param ?b :b)
+                                      (incoming-edges ?b ?e)))))
+        (is (= 2 (length (select-flat (?e) (param ?b :b)
+                                      (incoming-edges ?b g-knows ?e)))))
+        (is (equal '("A" "C")
+                   (pfp-names (select-flat (?v) (param ?b :b)
+                                (incoming-edges ?b g-knows ?e ?v)))))
+        (is (equal '("C")
+                   (pfp-names (select-flat (?v) (param ?b :b) (param ?v :c)
+                                (incoming-edges ?b g-knows ?e ?v)))))
+        ;; ?e bound to the one g-likes edge: only it unifies
+        (let ((likes (first (select-flat (?e) (param ?a :a)
+                                         (outgoing-edges ?a g-likes ?e)))))
+          (with-pfp-params (:a a :b b :likes likes)
+            (is (= 1 (length (select-flat (?e) (param ?a :a)
+                                          (param ?e :likes)
+                                          (outgoing-edges ?a ?e)))))
+            (is (= 1 (length (select-flat (?e) (param ?b :b)
+                                          (param ?e :likes)
+                                          (incoming-edges ?b ?e)))))
+            (dolist (goal '((outgoing-edges ?a g-knows ?e)
+                            (incoming-edges ?b g-knows ?e)
+                            (incoming-edges ?b g-knows ?e ?v)))
+              (is-false (pfp-holds-p `(and (param ?a :a) (param ?b :b)
+                                           (param ?e :likes) ,goal))
+                        "~S" goal)))))
+      (dolist (thunk (list (lambda () (select-flat (?e) (outgoing-edges 42 ?e)))
+                           (lambda ()
+                             (select-flat (?e) (outgoing-edges ?a g-knows ?e)))
+                           (lambda () (select-flat (?e) (incoming-edges 42 ?e)))
+                           (lambda ()
+                             (select-flat (?e) (incoming-edges 42 g-knows ?e)))
+                           (lambda ()
+                             (select-flat (?e)
+                               (incoming-edges 42 g-knows ?e ?v)))))
+        (signals graph-db::query-precondition-error (funcall thunk))))))
+
+(test outgoing-edges-4-answers-from-each-end
+  "outgoing-edges/4 with both ends bound, typed or not; from one end;
+and failing when a bound argument does not unify.  With the type
+unbound and one end free it answers nothing (GH #622)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (multiple-value-bind (a b) (pfp-people)
+      (let ((likes (first (select-flat (?e) (g-likes ?x ?y)
+                                       (outgoing-edges ?x g-likes ?e ?y)))))
+        (with-pfp-params (:a a :b b :likes likes)
+          (is (= 2 (length (select-flat (?e) (param ?a :a) (param ?b :b)
+                                        (outgoing-edges ?a ?t ?e ?b)))))
+          (is (= 1 (length (select-flat (?e) (param ?a :a) (param ?b :b)
+                                        (param ?e :likes)
+                                        (outgoing-edges ?a ?t ?e ?b)))))
+          (is (= 1 (length (select-flat (?e) (param ?a :a) (param ?b :b)
+                                        (outgoing-edges ?a g-knows ?e ?b)))))
+          (is (null (select-flat (?e) (param ?a :a) (param ?b :b)
+                                 (param ?e :likes)
+                                 (outgoing-edges ?a g-knows ?e ?b))))
+          (is (equal '("B") (pfp-names (select-flat (?b) (param ?a :a)
+                                         (outgoing-edges ?a g-knows ?e ?b)))))
+          (is (null (select-flat (?e) (param ?a :a)
+                                 (outgoing-edges ?a g-knows ?e 42))))
+          (is (null (select-flat (?e) (param ?a :a) (param ?e :likes)
+                                 (outgoing-edges ?a g-knows ?e ?b))))
+          (is (equal '("A" "C")
+                     (pfp-names (select-flat (?a) (param ?b :b)
+                                  (outgoing-edges ?a g-knows ?e ?b)))))
+          (is (null (select-flat (?e) (param ?b :b)
+                                 (outgoing-edges 42 g-knows ?e ?b))))
+          (is (null (select-flat (?a) (param ?b :b) (param ?e :likes)
+                                 (outgoing-edges ?a g-knows ?e ?b))))
+          (is (null (select-flat (?e) (param ?a :a)
+                                 (outgoing-edges ?a ?t ?e ?b)))))))))
+
+(test view-functors-read-a-view-by-key-or-whole
+  "invoke-view/4 and /5 and invoke-reduced-view/4, the key bound and
+unbound.  A bound key still reads the whole view (GH #625)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (define-test-views)
+    (multiple-value-bind (a b) (pfp-people)
+      (declare (ignore a))
+      (is (equal '("A") (pfp-names (select-flat (?n)
+                                     (invoke-view g-person people-by-name
+                                                  "A" ?n)))))
+      (is (null (select-flat (?n)
+                  (invoke-view g-person people-by-name "Z" ?n))))
+      (is (equal '("A" "B" "C")
+                 (pfp-names (select-flat (?k)
+                              (invoke-view g-person people-by-name ?k ?n)))))
+      (is (equal '(("A" nil "A"))
+                 (pfp-names (select (:flat nil) (?k ?v ?n)
+                              (= ?k "A")
+                              (invoke-view g-person people-by-name
+                                           ?k ?n ?v)))))
+      (is (= 3 (length (select-flat (?n)
+                         (invoke-view g-person people-by-name ?k ?n ?v)))))
+      (let ((key (string-id b)))
+        (with-pfp-params (:key key)
+          (is (equal (list (list key 1))
+                     (select (:flat nil) (?k ?v)
+                       (invoke-reduced-view g-likes likes-received ?k ?v))))
+          (is (equal '(1) (select-flat (?v) (param ?k :key)
+                            (invoke-reduced-view g-likes likes-received
+                                                 ?k ?v))))
+          (is (null (select-flat (?r) (param ?k :key)
+                      (invoke-reduced-view g-likes likes-received ?k 2)
+                      (= ?r :ok))))
+          (is (null (select-flat (?v)
+                      (invoke-reduced-view g-likes likes-received
+                                           "no-such-key" ?v))))
+          (is (null (select-flat (?k)
+                      (invoke-reduced-view g-likes likes-received
+                                           ?k 2)))))))))
+
+(test node-reading-functors-fail-where-they-cannot-read
+  "node-slot-value/3 on a non-node fails, its read error logged; with
+the slot unbound it fails where the value does not unify.  weight/2
+reads an edge only.  unique/1 passes every non-node: its table holds
+nodes."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (multiple-value-bind (a) (pfp-people)
+      (with-pfp-params (:a a)
+        (is (null (select-flat (?v) (node-slot-value 42 name ?v))))
+        (is (null (select-flat (?s) (param ?a :a)
+                               (node-slot-value ?a ?s "nobody"))))
+        (is (equal '(:name) (select-flat (?s) (param ?a :a)
+                                         (node-slot-value ?a ?s "A"))))
+        (is (equal '(2.5) (select-flat (?w) (param ?a :a)
+                                       (outgoing-edges ?a g-knows ?e ?b)
+                                       (weight ?e ?w))))
+        (is (null (select-flat (?w) (weight 42 ?w))))
+        (is (equal '(1 1 2) (select-flat (?x) (or (= ?x 1) (= ?x 1) (= ?x 2))
+                                         (unique ?x))))))))
+
+(test is-a-checks-a-bound-vertex
+  "is-a/2 with the vertex bound: against a type, or naming it; with a
+type that names no vertex type it fails (GH #626: by a scan)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (multiple-value-bind (a) (pfp-people)
+      (with-pfp-params (:a a)
+        (is (equal '(:ok) (select-flat (?r) (param ?a :a) (is-a ?a g-person)
+                                       (= ?r :ok))))
+        (is (null (select-flat (?r) (param ?a :a) (is-a ?a g-employee)
+                               (= ?r :ok))))
+        (is (equal '(g-person) (select-flat (?t) (param ?a :a)
+                                            (is-a ?a ?t))))
+        (is (null (select-flat (?r) (param ?a :a) (is-a ?a "g-person")
+                               (= ?r :ok))))
+        (is (null (select-flat (?n) (is-a ?n "g-person"))))
+        (is (null (select-flat (?n) (is-a ?n no-such-type))))
+        (is (null (select-flat (?r) (is-a 42 g-person) (= ?r :ok))))
+        (is (null (select-flat (?t) (is-a 42 ?t))))))))
+
+(test retract-takes-only-what-it-can-delete
+  "retract/1 of a non-node fails; retract/3 refuses an edge type that
+is no symbol, and deletes nothing when the free end's binding is no
+vertex."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (multiple-value-bind (a b) (pfp-people)
+      (is (null (select-flat (?r) (retract 42) (= ?r :ok))))
+      (with-pfp-params (:a a :b b)
+        (signals graph-db:prolog-error
+          (do-query (param ?a :a) (retract "g-knows" ?a ?y)))
+        (do-query (param ?a :a) (retract g-knows ?a 42))
+        (do-query (param ?b :b) (retract g-knows 42 ?b)))
+      (is (equal '(("A" . "B") ("C" . "B"))
+                 (sort (knows-pairs) #'string< :key #'car))))))
+
+(test geo-functors-fail-on-a-non-number-or-a-mismatch
+  "geo-distance/5, geo-near/5 and geo-within/3 fail on a coordinate
+that is no number; geo-distance/5 when ?DIST does not unify."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (dotimes (i 4)
+      (let ((args (list 0 0 1 0)))
+        (setf (nth i args) "0")
+        (is-false (pfp-holds-p `(geo-distance ,@args ?d)) "~D" i)))
+    (dotimes (i 5)
+      (let ((args (list 0 0 0 0 1)))
+        (setf (nth i args) "0")
+        (is-false (pfp-holds-p `(geo-near ,@args)) "~D" i)))
+    (is (null (select-flat (?r) (geo-distance 0 0 1 0 5) (= ?r :ok))))
+    (is (null (select-flat (?r)
+                (is ?area (make-polygon '(((0d0 0d0) (1d0 0d0) (1d0 1d0)
+                                           (0d0 1d0) (0d0 0d0)))))
+                (geo-within "0.5" 0.5d0 ?area)
+                (= ?r :ok))))
+    (is (null (select-flat (?r)
+                (is ?area (make-polygon '(((0d0 0d0) (1d0 0d0) (1d0 1d0)
+                                           (0d0 1d0) (0d0 0d0)))))
+                (geo-within 0.5d0 "0.5" ?area)
+                (= ?r :ok))))))
+
+(test point-functors-take-each-kind-of-argument
+  "A list point with an unbound coordinate fails; a radius that is no
+real or string signals; float coordinates give a double-float
+distance; a bound distance that does not unify fails."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (null (select-flat (?d) (point-distance (?x 0) (0 0) ?d))))
+    (signals graph-db::query-precondition-error
+      (select-flat (?r) (point-within (0 0) (1 1) (1)) (= ?r :ok)))
+    (is (equal '(1.5d0) (select-flat (?d) (point-distance (1.5d0 0) (0 0)
+                                                          ?d))))
+    (is (null (select-flat (?r) (point-distance (3 0) (0 0) 4)
+                           (= ?r :ok))))
+    ;; an infinity comes back without a trap: refused, not returned
+    (let ((inf (pfp-infinity)))
+      (if inf
+          (with-pfp-params (:p (list inf 0))
+            (signals graph-db::query-precondition-error
+              (select-flat (?d) (param ?p :p) (point-distance ?p (0 0) ?d))))
+          (skip "no plain double-float infinity on this Lisp")))))
+
+(test edge-type-functors-take-each-binding
+  "<TYPE>/2 with both ends bound, and <TYPE>/3 from each end, both and
+neither, unifying the weight."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (multiple-value-bind (a b c) (pfp-people)
+      (with-pfp-params (:a a :b b :c c)
+        (is (equal '(:ok) (select-flat (?r) (param ?a :a) (param ?b :b)
+                                       (g-knows ?a ?b) (= ?r :ok))))
+        (is (null (select-flat (?r) (param ?a :a) (param ?c :c)
+                               (g-knows ?a ?c) (= ?r :ok))))
+        (is (equal '(2.5) (select-flat (?w) (param ?a :a) (param ?b :b)
+                                       (g-knows ?a ?b ?w))))
+        (is (equal '(("B" 2.5)) (pfp-names (select (:flat nil) (?b ?w)
+                                             (param ?a :a)
+                                             (g-knows ?a ?b ?w)))))
+        (is (equal '(("A" 2.5) ("C" 1.0))
+                   (pfp-names (select (:flat nil) (?a ?w) (param ?b :b)
+                                (g-knows ?a ?b ?w)))))
+        (is (= 2 (length (select (:flat nil) (?a ?b ?w)
+                           (g-knows ?a ?b ?w)))))
+        (is (null (select-flat (?r) (param ?a :a) (g-knows ?a ?b 9)
+                               (= ?r :ok))))
+        (is (null (select-flat (?r) (param ?b :b) (g-knows ?a ?b 9)
+                               (= ?r :ok))))
+        (is (null (select-flat (?r) (param ?a :a) (param ?b :b)
+                               (g-knows ?a ?b 9) (= ?r :ok))))
+        ;; no edge is a self-loop
+        (is (null (select-flat (?a) (g-knows ?a ?a))))
+        (is (null (select-flat (?a) (g-knows ?a ?a ?w))))))))
+
+(test edge-functors-skip-a-locked-package
+  "An edge type named in KEYWORD gets no functors, and a warning that
+names it (GH #172)."
+  (signals warning (graph-db::%install-edge-functors :pfp-edge))
+  (is (null (find-symbol "PFP-EDGE/2" :keyword))))
+
+(test traced-functors-say-what-they-were-called-with
+  "Under *PROLOG-TRACE* each traced functor prints its name."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (define-test-views)
+    (multiple-value-bind (a b) (pfp-people)
+      (let ((out
+              (with-pfp-params (:a a :b b)
+                (with-output-to-string (*standard-output*)
+                  (let ((graph-db::*prolog-trace* t))
+                    (select-flat (?x) (lisp ?x 1) (lispp 1)
+                                 (= ?g (if (true) (true))) (call ?g)
+                                 (= ?h (if (true) (true) (true))) (call ?h)
+                                 (param ?a :a) (param ?b :b)
+                                 (outgoing-edges ?a ?e1)
+                                 (outgoing-edges ?a g-knows ?e2)
+                                 (outgoing-edges ?a g-knows ?e3 ?b)
+                                 (incoming-edges ?b ?e4)
+                                 (incoming-edges ?b g-knows ?e5)
+                                 (incoming-edges ?b g-knows ?e6 ?v6)
+                                 (invoke-view g-person people-by-name
+                                              "A" ?n7)
+                                 (invoke-view g-person people-by-name
+                                              "A" ?n8 ?v8)
+                                 (invoke-reduced-view g-likes likes-received
+                                                      ?k9 ?v9)
+                                 (g-knows ?a ?b) (g-knows ?a ?b ?w)))))))
+        (dolist (label '("LISP/2" "LISPP/1" "IF/2" "IF/3"
+                         "outgoing-edges/2" "outgoing-edges/3"
+                         "outgoing-edges/4" "incoming-edges/2"
+                         "incoming-edges/3" "incoming-edges/4"
+                         "INVOKE-VIEW/4" "INVOKE-VIEW/5"
+                         "INVOKE-REDUCED-VIEW/4" "G-KNOWS/2" "G-KNOWS/3"))
+          (is (search label out) "~A" label))))))
