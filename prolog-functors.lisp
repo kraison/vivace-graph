@@ -349,7 +349,11 @@ compound, or a control construct; its variables are runtime VAR structs."
                 (error 'prolog-error
                        :reason (format nil "unknown Prolog functor ~A" functor)
                        :ball (existence-error-ball :procedure functor))))))))
-    (t nil)))
+    ;; A number, a string or any other non-callable term (GH #623).
+    (t
+     (error 'prolog-error
+            :reason (format nil "meta-call of a non-callable goal ~S" goal)
+            :ball (type-error-ball :callable goal)))))
 
 (defun %solve-call (goal extra cont)
   "Prove (call GOAL . EXTRA): append the EXTRA arguments to GOAL's argument list

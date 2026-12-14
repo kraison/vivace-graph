@@ -685,3 +685,26 @@ signalled no-applicable-method before (GH #622)."
       (is (null (select-flat (?e) (outgoing-edges ?a g-knows ?e ?a))))
       ;; with the type unbound too there is nothing to read by
       (is (null (select-flat (?e) (outgoing-edges ?a ?t ?e ?b)))))))
+
+(test a-meta-call-of-a-non-callable-term-signals-type-error
+  "A goal that is no variable, symbol or cons signals
+type_error(callable), as a non-symbol head does, and catch/3 recovers
+from it; NIL stays a goal that fails (GH #623)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (dolist (term (list 42 "goal" (vector 1)))
+      (is (equalp (list :error (list :type-error :callable term) nil)
+                  (pfp-error-ball
+                   (lambda ()
+                     (with-pfp-params (:g term)
+                       (select-flat (?r) (param ?g :g) (call ?g)
+                                    (= ?r :ok))))))
+          "~S" term))
+    (is (equal '(42)
+               (with-pfp-params (:g 42)
+                 (select-flat (?c)
+                   (param ?g :g)
+                   (catch (call ?g) (:error (:type-error :callable ?c) ?k)
+                     true)))))
+    (is (null (with-pfp-params (:g nil)
+                (select-flat (?r) (param ?g :g) (call ?g) (= ?r :ok)))))))

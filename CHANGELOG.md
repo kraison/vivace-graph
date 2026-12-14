@@ -81,6 +81,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A meta-call of a non-callable term failed silently** (#623).
+  `(call ?g)` with `?g` bound to a number, a string or a vector gave
+  no answers, where a compound goal with a non-symbol head signalled
+  `type_error(callable)`. Both now signal it, as ISO's `call/1` does,
+  and `catch/3` can recover from either. NIL is still a goal that
+  fails.
+
 - **`outgoing-edges/4` with neither end bound signalled
   no-applicable-method** (#622). Its arm for an edge type and no
   bound end passed the unbound `from` to `map-edges` as a vertex. It
