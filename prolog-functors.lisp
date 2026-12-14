@@ -838,6 +838,16 @@ a vertex" functor))))
                         (undo-bindings old-trail)))
                     *graph* :edge-type edge-type))))
 
+(defun %view-entries (class-name view-name key)
+  "The map entries of VIEW-NAME INVOKE-VIEW/4 and /5 unify KEY against:
+through the view's index when KEY holds no unbound variable, compared
+as the view compares keys, else the whole view.  A map-reduce view's
+map entries too: INVOKE-REDUCED-VIEW/4 reads the reduced (GH #625)."
+  (let ((key (deref-exp key)))
+    (if (find-if-anywhere #'var-p key)
+        (invoke-graph-view class-name view-name :reduce-p nil)
+        (invoke-graph-view class-name view-name :key key :reduce-p nil))))
+
 (def-global-prolog-functor invoke-view/4 (class-name view-name key node cont)
   ;; FIXME: does it make more sense to return the key/value or the key/node?
   (when *prolog-trace*
@@ -846,9 +856,7 @@ a vertex" functor))))
         view-name (var-deref view-name)
         key (var-deref key)
         node (var-deref node))
-  (dolist (pair (if (and (var-p key) (bound-p key))
-                    (invoke-graph-view class-name view-name :key (var-deref key))
-                    (invoke-graph-view class-name view-name)))
+  (dolist (pair (%view-entries class-name view-name key))
     (let ((old-trail (fill-pointer *trail*)))
       (when (and (unify key (cdr (assoc :key pair)))
                  (unify node (lookup-vertex (cdr (assoc :id pair)))))
@@ -863,9 +871,7 @@ a vertex" functor))))
         key (var-deref key)
         value (var-deref value)
         node (var-deref node))
-  (dolist (pair (if (and (var-p key) (bound-p key))
-                    (invoke-graph-view class-name view-name :key (var-deref key))
-                    (invoke-graph-view class-name view-name)))
+  (dolist (pair (%view-entries class-name view-name key))
     (let ((old-trail (fill-pointer *trail*)))
       (when (and (unify key (cdr (assoc :key pair)))
                  (unify value (cdr (assoc :value pair)))

@@ -421,7 +421,7 @@ unbound and one end free it answers nothing (GH #622)."
 
 (test view-functors-read-a-view-by-key-or-whole
   "invoke-view/4 and /5 and invoke-reduced-view/4, the key bound and
-unbound.  A bound key still reads the whole view (GH #625)."
+unbound."
   (with-test-graph (g)
     (declare (ignore g))
     (define-test-views)
@@ -748,3 +748,121 @@ a no-applicable-method error (GH #629)."
                 (graph-db::query-precondition-error () :refused)
                 (error (c) (type-of c))))
           "~S" goal))))
+
+;;; invoke-view's key (GH #625): views of the shared graph name, kept to
+;;; these tests as tests/view-walk-tests.lisp keeps its own.
+
+(defun pfp-views ()
+  "The views below, and DEFINE-TEST-VIEWS's: one keyed by a keyword,
+one map-reduce view counting each name."
+  (define-test-views)
+  (def-view pfp-by-keyword :lessp (g-person :graph-db-integration-test)
+    (:map (lambda (p)
+            (yield (intern (string-upcase (slot-value p 'name)) :keyword)
+                   nil))))
+  (def-view pfp-name-count :lessp (g-person :graph-db-integration-test)
+    (:map (lambda (p) (yield (slot-value p 'name) 1)))
+    (:reduce (lambda (keys vals) (declare (ignore keys)) (apply #'+ vals)))))
+
+(defmacro with-pfp-view-graph (&body body)
+  "BODY in a new graph with PFP-VIEWS.  The definitions leave with it:
+the registry is the image's, and later graphs have this name."
+  (let ((dir (gensym "DIR")) (g (gensym "G")) (specs (gensym "SPECS")))
+    `(let ((,specs (gethash *integration-graph-name*
+                            graph-db::*schema-view-metadata*)))
+       (unwind-protect
+            (with-temp-directory (,dir)
+              (let ((,g (make-graph *integration-graph-name* (namestring ,dir)
+                                    :buffer-pool-size 1000)))
+                (unwind-protect
+                     (let ((*graph* ,g))
+                       (pfp-views)
+                       ,@body)
+                  (ignore-errors (close-graph ,g :snapshot-p nil))
+                  (collect-garbage))))
+         (setf (gethash *integration-graph-name*
+                        graph-db::*schema-view-metadata*)
+               ,specs)))))
+
+(defvar *pfp-view-keys* nil
+  "When a cons, every INVOKE-GRAPH-VIEW of G-PERSON pushes its :KEY onto
+its car: what a view functor asked the view for.")
+
+(defmethod graph-db::invoke-graph-view :around
+    ((class-name (eql 'g-person)) view-name &key key &allow-other-keys)
+  (declare (ignore view-name))
+  (when *pfp-view-keys*
+    (push key (car *pfp-view-keys*)))
+  (call-next-method))
+
+(defmacro pfp-asked-keys (&body body)
+  "The :KEYs BODY's view functors asked G-PERSON's views for, in order."
+  `(let ((*pfp-view-keys* (list nil)))
+     ,@body
+     (reverse (car *pfp-view-keys*))))
+
+(test invoke-view-reads-a-ground-key-through-the-view-index
+  "invoke-view/4 and /5 read a key with no unbound variable in it
+through the view's index, and compare it as the view compares keys: a
+string finds no keyword key.  An unbound key, or one with an unbound
+variable inside, reads the whole view and unifies (GH #625)."
+  (with-pfp-view-graph
+    (pfp-people)
+    (is (equal '("A")
+               (pfp-asked-keys
+                 (is (equal '("A")
+                            (pfp-names
+                             (select-flat (?n)
+                               (invoke-view g-person people-by-name
+                                            "A" ?n))))))))
+    (is (equal '("A")
+               (pfp-asked-keys
+                 (with-pfp-params (:k "A")
+                   (is (= 1 (length (select-flat (?n)
+                                      (param ?k :k)
+                                      (invoke-view g-person people-by-name
+                                                   ?k ?n ?v)))))))))
+    (is (equal '(nil)
+               (pfp-asked-keys
+                 (is (= 3 (length (select-flat (?k)
+                                    (invoke-view g-person people-by-name
+                                                 ?k ?n))))))))
+    (is (equal '(nil)
+               (pfp-asked-keys
+                 (is (null (select-flat (?n)
+                             (invoke-view g-person people-by-name
+                                          (?x) ?n)))))))
+    ;; a variable bound inside the key is read through it
+    (is (equal '(("A"))
+               (pfp-asked-keys
+                 (is (null (select-flat (?n)
+                             (lisp ?x "A")
+                             (invoke-view g-person people-by-name
+                                          (?x) ?n)))))))
+    ;; the view's comparison, not unify's: "A" is no :A to the index,
+    ;; though the two unify
+    (is (null (select-flat (?n) (invoke-view g-person pfp-by-keyword
+                                             "A" ?n))))
+    (is (equal '("A") (pfp-names (select-flat (?n)
+                                   (invoke-view g-person pfp-by-keyword
+                                                ?k ?n)
+                                   (= ?k "A")))))))
+
+(test invoke-view-reads-a-map-reduce-view-s-map-entries
+  "On a map-reduce view invoke-view reads the map entries whether the
+key is bound or not, so binding it only filters; invoke-reduced-view
+reads the reduced values (GH #625)."
+  (with-pfp-view-graph
+    (pfp-people)
+    (is (equal '(("A" 1 "A") ("B" 1 "B") ("C" 1 "C"))
+               (pfp-names (select (:flat nil) (?k ?v ?n)
+                            (invoke-view g-person pfp-name-count
+                                         ?k ?n ?v)))))
+    (is (equal '(("A" 1))
+               (pfp-names (select (:flat nil) (?n ?v)
+                            (invoke-view g-person pfp-name-count
+                                         "A" ?n ?v)))))
+    (is (equal '(("A" 1) ("B" 1) ("C" 1))
+               (pfp-names (select (:flat nil) (?k ?v)
+                            (invoke-reduced-view g-person pfp-name-count
+                                                 ?k ?v)))))))

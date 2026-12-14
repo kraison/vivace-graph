@@ -81,6 +81,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`invoke-view/4` and `/5` read the whole view even with the key
+  bound, and signalled on a map-reduce view** (#625). The arm meant
+  for a bound key could never run, so every call scanned the view and
+  unified each key. A key with no unbound variable in it now goes
+  through the view's index and is matched as the view matches keys: a
+  string no longer finds a keyword key, as it did through `unify`. No
+  code of ours depended on that; the audit is on #625. On a map-reduce
+  view, both functors signalled a Lisp `TYPE-ERROR`, walking the grand
+  aggregate as if it were rows; they now read the map entries.
+
 - **An edge type's functors signalled no-applicable-method on an end
   bound to a non-vertex** (#629). `(g-knows 42 ?b)` handed 42 to
   `map-edges` as a vertex. `<TYPE>/2` and `<TYPE>/3` now refuse such an
