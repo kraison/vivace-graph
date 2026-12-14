@@ -22,6 +22,19 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Prolog functor tests** (#604). `tests/prolog-functors-paths-tests.lisp`
+  covers the paths of `prolog-functors.lisp` no suite took. Most were
+  runtime functors that only a meta-call or a variable goal reaches,
+  since a compiled goal goes through a compiler macro: `once/1`,
+  `forall/2`, `not/1`, `if/3`, and `%solve` on each kind of goal. Also
+  the failing arm of each test functor; `read/1`, `write/1` and `nl/0`;
+  bagof's `^`; setof's standard order of terms across every kind;
+  `select/2`'s projections, `:limit 0` and a flat callback; and the
+  graph functors from each end: `outgoing-edges` and `incoming-edges`
+  at every arity, the view functors, `weight/2`, `is-a/2` with a bound
+  vertex, `retract`, the geo and point functors, and an edge type's
+  own functors.
+
 - **Memory-mapped file tests** (#604). `tests/mmap-paths-tests.lisp`
   covers the paths no test took: `mmap-file` refusing a missing file
   without `:create-p`, growth refused past the reservation,
@@ -67,6 +80,52 @@ between releases; cutting a release renames it to the new version and dates it.
   which restores before its transaction manager exists.
 
 ### Fixed
+
+- **`invoke-view/4` and `/5` read the whole view even with the key
+  bound, and signalled on a map-reduce view** (#625). The arm meant
+  for a bound key could never run, so every call scanned the view and
+  unified each key. A key with no unbound variable in it now goes
+  through the view's index and is matched as the view matches keys: a
+  string no longer finds a keyword key, as it did through `unify`. No
+  code of ours depended on that; the audit is on #625. On a map-reduce
+  view, both functors signalled a Lisp `TYPE-ERROR`, walking the grand
+  aggregate as if it were rows; they now read the map entries.
+
+- **An edge type's functors signalled no-applicable-method on an end
+  bound to a non-vertex** (#629). `(g-knows 42 ?b)` handed 42 to
+  `map-edges` as a vertex. `<TYPE>/2` and `<TYPE>/3` now refuse such an
+  end with `query-precondition-error`, as #309 made `outgoing-edges`
+  and `incoming-edges` do: the caller's error, which the GUI answers
+  with a 400, not a Lisp error ECL reports as a bare `SIMPLE-ERROR`.
+
+- **`?-` signalled `UNBOUND-VARIABLE` after every query** (#627). Its
+  cleanup evaluated the query's gensym as a variable, so the answers
+  printed and then the debugger opened, since 2016 (1b31da5). The
+  gensym is now quoted.
+
+- **`unique/1` given a literal signalled a Lisp `TYPE-ERROR`** (#624).
+  It read its argument's variable name before dereferencing it, and
+  `(= ?x 3) (unique ?x)` hands it the literal 3, since `=` binds `?x`
+  at compile time. A literal now passes, as any non-node value does.
+
+- **A meta-call of a non-callable term failed silently** (#623).
+  `(call ?g)` with `?g` bound to a number, a string or a vector gave
+  no answers, where a compound goal with a non-symbol head signalled
+  `type_error(callable)`. Both now signal it, as ISO's `call/1` does,
+  and `catch/3` can recover from either. NIL is still a goal that
+  fails.
+
+- **`outgoing-edges/4` with neither end bound signalled
+  no-applicable-method** (#622). Its arm for an edge type and no
+  bound end passed the unbound `from` to `map-edges` as a vertex. It
+  now reads every edge of the type and binds both ends.
+
+- **`(if Test Then)` took every solution of Test when run by its
+  runtime functor** (#621). The compiled form commits to Test's first
+  solution, as ISO's soft cut does; `if/2` ran Then once for each.
+  A meta-call of an `if` term reached it, and so did a compiled
+  `(if Test Then)` with a variable Test or Then, which the compiler
+  macro declines. `if/2` now commits as `if/3` and `once/1` do.
 
 - **A write that faulted on a mapped file was retried forever** (#619).
   `set-byte`, `set-word` and `set-bytes` retried a memory fault with
@@ -189,6 +248,18 @@ between releases; cutting a release renames it to the new version and dates it.
   before.
 
 ### Removed
+
+- **The Prolog functor `map-query/5`, and `default-functor-p`** (#604).
+  `map-query/5` evaluated a function on each solution for the first
+  `map-query` macro, which has been commented out since the initial
+  import. The `map-query` macro in use maps over a query's results and
+  never called it. It was registered, and so reachable as a goal from
+  Lisp; the guard already withheld it from free text, and its name
+  leaves the guard's exclusion list with it. `default-functor-p` had
+  no caller and was not exported. Gone with them: a second
+  `defvar` of `*prolog-global-functors*`, which never took effect
+  because `globals.lisp` defines it first, and two commented-out
+  forms.
 
 - **Six unused methods on a mapped file, and two types** (#604):
   `incf-uint64`, `decf-uint64`, `serialize-uint32`,

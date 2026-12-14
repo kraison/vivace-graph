@@ -768,6 +768,7 @@ cl-temporal-extent."
                (:file "query-tests")
                (:file "prolog-mutation-tests")
                (:file "prolog-functor-tests")
+               (:file "prolog-functors-paths-tests") ; GH #604
                (:file "clause-indexing-tests")
                (:file "tracer-explain-tests")
                (:file "tabling-tests")

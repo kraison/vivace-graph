@@ -1,13 +1,5 @@
 (in-package #:graph-db)
 
-(defvar *prolog-global-functors*
-  #+sbcl (make-hash-table :synchronized t :test 'equalp)
-  #+ccl (make-hash-table :shared t :test 'equalp)
-  #+lispworks (make-hash-table :single-thread nil :test 'equalp)
-  #+ecl (make-hash-table :test 'equalp
-                         #+graph-db-ecl-sync-hash :synchronized
-                         #+graph-db-ecl-sync-hash t))
-
 (defmacro def-global-prolog-functor (name lambda-list &body body)
   "Define a global Prolog functor (query predicate) NAME, which must be of the
 form PREDICATE/ARITY (e.g. divisible-by/2).  LAMBDA-LIST is the predicate's
@@ -21,9 +13,6 @@ goal's argument count."
        (defun ,name ,lambda-list ,@body)
      (export ',name)
      (setf (gethash ',name *prolog-global-functors*) #',name)))
-
-(defun default-functor-p (symbol)
-  (gethash symbol *prolog-global-functors*))
 
 ;;; Cost-boundedness classification (GH #285).  %TICK preempts at goal
 ;;; boundaries only, so a functor that can burn arbitrary time in ONE
@@ -349,7 +338,11 @@ compound, or a control construct; its variables are runtime VAR structs."
                 (error 'prolog-error
                        :reason (format nil "unknown Prolog functor ~A" functor)
                        :ball (existence-error-ball :procedure functor))))))))
-    (t nil)))
+    ;; A number, a string or any other non-callable term (GH #623).
+    (t
+     (error 'prolog-error
+            :reason (format nil "meta-call of a non-callable goal ~S" goal)
+            :ball (type-error-ball :callable goal)))))
 
 (defun %solve-call (goal extra cont)
   "Prove (call GOAL . EXTRA): append the EXTRA arguments to GOAL's argument list
@@ -419,8 +412,12 @@ query so a bounded, untrusted query cannot swallow its own enforcement."
       (%solve recovery cont))))
 
 (def-global-prolog-functor if/2 (?test ?then cont)
+  "(if Test Then): commit to Test's first solution and run Then; fail
+when Test has none.  The runtime counterpart of the IF compiler macro,
+which it must agree with (GH #621)."
   (when *prolog-trace* (format t "TRACE: IF/2(~A ~A)~%" ?test ?then))
-  (call/1 ?test #'(lambda () (call/1 ?then cont))))
+  (block done
+    (call/1 ?test #'(lambda () (call/1 ?then cont) (return-from done)))))
 
 (def-global-prolog-functor if/3 (?test ?then ?else cont)
   "(if Test Then Else): ISO soft cut.  Commit to the first solution of Test; if
@@ -658,26 +655,6 @@ runtime form; a static GOAL compiles inline (GH #123, design D1)."
       (throw 'top-level-prove nil)))
 
 (let ((graph-pkg (find-package :graph-db)))
-#|
-  (def-global-prolog-functor select/2 (var-names vars cont)
-    (if (null vars)
-        nil
-        (push (loop for name in var-names
-                 for var in vars
-                 collect (let ((var (deref-exp var)))
-                           (cond ((and (symbolp var)
-                                       (eq graph-pkg (symbol-package var)))
-                                  (symbol-name var))
-                                 ((and (consp var)
-                                       (eq (first var) name)
-                                       (symbolp (second var))
-                                       (eq graph-pkg
-                                           (symbol-package (second var))))
-                                  (list name (symbol-name (second var))))
-                                 (t var))))
-              *select-list*))
-    (funcall cont))
-|#
 
   (def-global-prolog-functor select/2 (var-names vars cont)
     (when *prolog-trace*
@@ -718,34 +695,7 @@ runtime form; a static GOAL compiles inline (GH #123, design D1)."
                   (t (push r *select-list*)))))))
     (if (or (null *select-limit*) (< *select-current-count* *select-limit*))
         (funcall cont)
-        (throw :prolog-limit-reached nil)))
-
-  (def-global-prolog-functor map-query/5
-      (fn var-names vars collect-p remove-nulls-p cont)
-    (when *prolog-trace*
-      (format t "TRACE: MAP-QUERY/5 FN (~A) IS ~A~%COLLECT-P is ~A~%"
-              (type-of fn) fn collect-p))
-    (if (null vars)
-        nil
-        (let ((new-vars
-               (loop for name in var-names
-                  for var in vars
-                  collect (let ((var (deref-exp var)))
-                            (cond ((and (symbolp var)
-                                        (eq graph-pkg (symbol-package var)))
-                                   (symbol-name var))
-                                  ((and (consp var)
-                                        (eq (first var) name)
-                                        (symbolp (second var))
-                                        (eq graph-pkg
-                                            (symbol-package (second var))))
-                                   (list name (symbol-name (second var))))
-                                  (t var))))))
-          (let ((result (eval `(apply ,fn ',new-vars))))
-            (when collect-p
-              (unless (and remove-nulls-p (null result))
-                (push result *select-list*))))))
-    (funcall cont)))
+        (throw :prolog-limit-reached nil))))
 
 ;; GH #309: an unbound or non-vertex source arg must be the client's
 ;; error (QUERY-PRECONDITION-ERROR -> a GUI 400), not a
@@ -877,6 +827,7 @@ a vertex" functor))))
                         (undo-bindings old-trail)))
                     *graph* :vertex to :direction :in :edge-type edge-type))
         ((symbolp edge-type)
+         ;; Neither end is a vertex: every edge of the type (GH #622).
          (map-edges (lambda (edge)
                       (let ((old-trail (fill-pointer *trail*)))
                         (when (unify edge-var edge)
@@ -885,7 +836,17 @@ a vertex" functor))))
                             (when (and (unify from v1) (unify to v2))
                               (funcall cont))))
                         (undo-bindings old-trail)))
-                    *graph* :vertex from :direction :out :edge-type edge-type))))
+                    *graph* :edge-type edge-type))))
+
+(defun %view-entries (class-name view-name key)
+  "The map entries of VIEW-NAME INVOKE-VIEW/4 and /5 unify KEY against:
+through the view's index when KEY holds no unbound variable, compared
+as the view compares keys, else the whole view.  A map-reduce view's
+map entries too: INVOKE-REDUCED-VIEW/4 reads the reduced (GH #625)."
+  (let ((key (deref-exp key)))
+    (if (find-if-anywhere #'var-p key)
+        (invoke-graph-view class-name view-name :reduce-p nil)
+        (invoke-graph-view class-name view-name :key key :reduce-p nil))))
 
 (def-global-prolog-functor invoke-view/4 (class-name view-name key node cont)
   ;; FIXME: does it make more sense to return the key/value or the key/node?
@@ -895,9 +856,7 @@ a vertex" functor))))
         view-name (var-deref view-name)
         key (var-deref key)
         node (var-deref node))
-  (dolist (pair (if (and (var-p key) (bound-p key))
-                    (invoke-graph-view class-name view-name :key (var-deref key))
-                    (invoke-graph-view class-name view-name)))
+  (dolist (pair (%view-entries class-name view-name key))
     (let ((old-trail (fill-pointer *trail*)))
       (when (and (unify key (cdr (assoc :key pair)))
                  (unify node (lookup-vertex (cdr (assoc :id pair)))))
@@ -912,9 +871,7 @@ a vertex" functor))))
         key (var-deref key)
         value (var-deref value)
         node (var-deref node))
-  (dolist (pair (if (and (var-p key) (bound-p key))
-                    (invoke-graph-view class-name view-name :key (var-deref key))
-                    (invoke-graph-view class-name view-name)))
+  (dolist (pair (%view-entries class-name view-name key))
     (let ((old-trail (fill-pointer *trail*)))
       (when (and (unify key (cdr (assoc :key pair)))
                  (unify value (cdr (assoc :value pair)))
@@ -1028,7 +985,11 @@ on a free-text surface without a resource budget."
     (funcall cont)))
 
 (def-global-prolog-functor unique/1 (node cont)
-  (let ((var-name (var-name node)))
+  "Succeed the first time NODE's variable is bound to a given node in
+this query; a value that is no node always passes.  A literal, as
+(= ?x 3) leaves one at compile time, keeps its table under NIL
+(GH #624)."
+  (let ((var-name (and (var-p node) (var-name node))))
     (let ((table (or (gethash var-name *seen-table*)
                      (setf (gethash var-name *seen-table*)
                            (make-node-table)))))
@@ -1356,6 +1317,12 @@ QUERY-PRECONDITION-ERROR (GH #506)."
 ;;; behaviour.  They belong in this file, not schema.lisp: VAR-DEREF is a
 ;;; macro defined in prologc.lisp, which schema.lisp precedes.
 
+(defun %require-bound-ends-vertices (label from to)
+  "Refuse FROM or TO, dereferenced, when bound to something that is no
+vertex, as %REQUIRE-VERTEX-ARG does (GH #629)."
+  (unless (var-p from) (%require-vertex-arg label from))
+  (unless (var-p to) (%require-vertex-arg label to)))
+
 (defun %edge-functor/2 (name)
   "The <NAME>/2 functor for edge type NAME: solve (from to) over NAME
 edges, whichever of FROM/TO is bound (GH #172)."
@@ -1365,6 +1332,7 @@ edges, whichever of FROM/TO is bound (GH #172)."
             to (var-deref to))
       (when *prolog-trace*
         (format t "TRACE: ~A(~S ~S)~%" label from to))
+      (%require-bound-ends-vertices label from to)
       (flet ((both (edge)
                (let ((old-trail (fill-pointer *trail*)))
                  (let ((v1 (lookup-vertex (from edge))))
@@ -1407,6 +1375,7 @@ the edge weight (GH #172)."
             weight (var-deref weight))
       (when *prolog-trace*
         (format t "TRACE: ~A(~S ~S ~S)~%" label from to weight))
+      (%require-bound-ends-vertices label from to)
       (flet ((both (edge)
                (let ((old-trail (fill-pointer *trail*)))
                  (let ((v1 (lookup-vertex (from edge))))

@@ -52,7 +52,7 @@
     ("reachable/3" . :store-read) ("k-hop/4" . :store-read)
     ("%closure-args/2" . :test)
     ("call/1" . :meta) ("catch/3" . :meta) ("throw/1" . :meta)
-    ("map-query/5" . :meta) ("select/2" . :meta)
+    ("select/2" . :meta)
     ("show-prolog-vars/2" . :meta)
     ;; effects, and goals that never belong in a standing body
     ("retract/1" . :effect) ("retract/3" . :effect) ("trigger/1" . :effect)

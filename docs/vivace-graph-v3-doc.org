@@ -1872,6 +1872,8 @@ You can also use it within a Prolog query with the ~invoke-view~ predicate. This
   ;;=> #<USER ...>
 #+END_SRC
 
+A key with no unbound variable in it is looked up through the view's index, and matched as the view matches keys. A string therefore finds no keyword key there, though the two unify elsewhere in a query. An unbound key, or one with an unbound variable inside, reads the whole view and unifies each entry's key (GH #625). On a map-reduce view, ~invoke-view~ reads the map entries; ~invoke-reduced-view~ reads the reduced values.
+
 **** Querying Map-Reduce Views
 
 To query the aggregated results of a map-reduce view, you use the function ~map-reduced-view~.
