@@ -419,8 +419,12 @@ query so a bounded, untrusted query cannot swallow its own enforcement."
       (%solve recovery cont))))
 
 (def-global-prolog-functor if/2 (?test ?then cont)
+  "(if Test Then): commit to Test's first solution and run Then; fail
+when Test has none.  The runtime counterpart of the IF compiler macro,
+which it must agree with (GH #621)."
   (when *prolog-trace* (format t "TRACE: IF/2(~A ~A)~%" ?test ?then))
-  (call/1 ?test #'(lambda () (call/1 ?then cont))))
+  (block done
+    (call/1 ?test #'(lambda () (call/1 ?then cont) (return-from done)))))
 
 (def-global-prolog-functor if/3 (?test ?then ?else cont)
   "(if Test Then Else): ISO soft cut.  Commit to the first solution of Test; if

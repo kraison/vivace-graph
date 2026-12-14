@@ -81,6 +81,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`(if Test Then)` took every solution of Test when run by its
+  runtime functor** (#621). The compiled form commits to Test's first
+  solution, as ISO's soft cut does; `if/2` ran Then once for each.
+  A meta-call of an `if` term reached it, and so did a compiled
+  `(if Test Then)` with a variable Test or Then, which the compiler
+  macro declines. `if/2` now commits as `if/3` and `once/1` do.
+
 - **A write that faulted on a mapped file was retried forever** (#619).
   `set-byte`, `set-word` and `set-bytes` retried a memory fault with
   no bound, so a fault that recurs, such as a write past the end of

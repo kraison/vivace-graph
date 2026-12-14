@@ -1,6 +1,7 @@
 ;;;; prolog-functors.lisp's paths no suite took (GH #604): the runtime
 ;;;; functors a meta-call or a variable goal reaches, the failing arm of
-;;;; each test functor, and the graph functors' bindings.
+;;;; each test functor, the graph functors' bindings, and the defects
+;;;; the triage found.
 
 (in-package #:graph-db/test)
 
@@ -633,3 +634,28 @@ names it (GH #172)."
                          "INVOKE-VIEW/4" "INVOKE-VIEW/5"
                          "INVOKE-REDUCED-VIEW/4" "G-KNOWS/2" "G-KNOWS/3"))
           (is (search label out) "~A" label))))))
+
+;;; ---------------------------------------------------------------------
+;;; The defects the triage found
+;;; ---------------------------------------------------------------------
+
+(test if-2-commits-to-the-first-solution-of-its-test
+  "(if Test Then) takes Test's first solution only, however it is
+reached: compiled, through a meta-call, or with a variable Then, which
+the compiler macro declines (GH #621).  Then's own solutions are all
+taken."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (equal '(1) (select-flat (?x)
+                      (if (or (= ?x 1) (= ?x 2)) (numberp ?x)))))
+    (is (equal '(1) (select-flat (?x)
+                      (= ?g (if (or (= ?x 1) (= ?x 2)) (numberp ?x)))
+                      (call ?g))))
+    (is (equal '(1) (select-flat (?x)
+                      (= ?then (numberp ?x))
+                      (if (or (= ?x 1) (= ?x 2)) ?then))))
+    (is (equal '(1 2) (select-flat (?y)
+                        (= ?g (if (or (= ?x 1) (= ?x 2))
+                                  (or (= ?y 1) (= ?y 2))))
+                        (call ?g))))
+    (is (null (select-flat (?x) (= ?g (if (fail) (= ?x 1))) (call ?g))))))
