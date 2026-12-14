@@ -239,6 +239,18 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Removed
 
+- **The Prolog functor `map-query/5`, and `default-functor-p`** (#604).
+  `map-query/5` evaluated a function on each solution for the first
+  `map-query` macro, which has been commented out since the initial
+  import. The `map-query` macro in use maps over a query's results and
+  never called it. It was registered, and so reachable as a goal from
+  Lisp; the guard already withheld it from free text, and its name
+  leaves the guard's exclusion list with it. `default-functor-p` had
+  no caller and was not exported. Gone with them: a second
+  `defvar` of `*prolog-global-functors*`, which never took effect
+  because `globals.lisp` defines it first, and two commented-out
+  forms.
+
 - **Six unused methods on a mapped file, and two types** (#604):
   `incf-uint64`, `decf-uint64`, `serialize-uint32`,
   `deserialize-uint32`, `serialize-uint40` and `deserialize-uint40`,

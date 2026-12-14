@@ -336,7 +336,7 @@ Splits at the LAST slash, so /=/2 reads as (\"/=\" . 2)."
 ;; says how to classify the new one.  Read it before editing any of them.
 
 (defparameter *prolog-excluded-predicates*
-  '("%COMMIT" "CALL" "CATCH" "FINDALL" "BAGOF" "SETOF" "MAP-QUERY"
+  '("%COMMIT" "CALL" "CATCH" "FINDALL" "BAGOF" "SETOF"
     "SELECT" "SHOW-PROLOG-VARS"
     ;; GH #333: the fixpoint's internal generator, injected by
     ;; RUN-RULES.

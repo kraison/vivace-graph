@@ -1,13 +1,5 @@
 (in-package #:graph-db)
 
-(defvar *prolog-global-functors*
-  #+sbcl (make-hash-table :synchronized t :test 'equalp)
-  #+ccl (make-hash-table :shared t :test 'equalp)
-  #+lispworks (make-hash-table :single-thread nil :test 'equalp)
-  #+ecl (make-hash-table :test 'equalp
-                         #+graph-db-ecl-sync-hash :synchronized
-                         #+graph-db-ecl-sync-hash t))
-
 (defmacro def-global-prolog-functor (name lambda-list &body body)
   "Define a global Prolog functor (query predicate) NAME, which must be of the
 form PREDICATE/ARITY (e.g. divisible-by/2).  LAMBDA-LIST is the predicate's
@@ -21,9 +13,6 @@ goal's argument count."
        (defun ,name ,lambda-list ,@body)
      (export ',name)
      (setf (gethash ',name *prolog-global-functors*) #',name)))
-
-(defun default-functor-p (symbol)
-  (gethash symbol *prolog-global-functors*))
 
 ;;; Cost-boundedness classification (GH #285).  %TICK preempts at goal
 ;;; boundaries only, so a functor that can burn arbitrary time in ONE
@@ -666,26 +655,6 @@ runtime form; a static GOAL compiles inline (GH #123, design D1)."
       (throw 'top-level-prove nil)))
 
 (let ((graph-pkg (find-package :graph-db)))
-#|
-  (def-global-prolog-functor select/2 (var-names vars cont)
-    (if (null vars)
-        nil
-        (push (loop for name in var-names
-                 for var in vars
-                 collect (let ((var (deref-exp var)))
-                           (cond ((and (symbolp var)
-                                       (eq graph-pkg (symbol-package var)))
-                                  (symbol-name var))
-                                 ((and (consp var)
-                                       (eq (first var) name)
-                                       (symbolp (second var))
-                                       (eq graph-pkg
-                                           (symbol-package (second var))))
-                                  (list name (symbol-name (second var))))
-                                 (t var))))
-              *select-list*))
-    (funcall cont))
-|#
 
   (def-global-prolog-functor select/2 (var-names vars cont)
     (when *prolog-trace*
@@ -726,34 +695,7 @@ runtime form; a static GOAL compiles inline (GH #123, design D1)."
                   (t (push r *select-list*)))))))
     (if (or (null *select-limit*) (< *select-current-count* *select-limit*))
         (funcall cont)
-        (throw :prolog-limit-reached nil)))
-
-  (def-global-prolog-functor map-query/5
-      (fn var-names vars collect-p remove-nulls-p cont)
-    (when *prolog-trace*
-      (format t "TRACE: MAP-QUERY/5 FN (~A) IS ~A~%COLLECT-P is ~A~%"
-              (type-of fn) fn collect-p))
-    (if (null vars)
-        nil
-        (let ((new-vars
-               (loop for name in var-names
-                  for var in vars
-                  collect (let ((var (deref-exp var)))
-                            (cond ((and (symbolp var)
-                                        (eq graph-pkg (symbol-package var)))
-                                   (symbol-name var))
-                                  ((and (consp var)
-                                        (eq (first var) name)
-                                        (symbolp (second var))
-                                        (eq graph-pkg
-                                            (symbol-package (second var))))
-                                   (list name (symbol-name (second var))))
-                                  (t var))))))
-          (let ((result (eval `(apply ,fn ',new-vars))))
-            (when collect-p
-              (unless (and remove-nulls-p (null result))
-                (push result *select-list*))))))
-    (funcall cont)))
+        (throw :prolog-limit-reached nil))))
 
 ;; GH #309: an unbound or non-vertex source arg must be the client's
 ;; error (QUERY-PRECONDITION-ERROR -> a GUI 400), not a

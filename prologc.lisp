@@ -1844,48 +1844,6 @@ match)."
 goals like (trigger ...) or (retract ...)."
   `(select () () ,@goals))
 
-#|
-(defmacro map-query (fn vars goals &key collect-p remove-nulls-p)
-  "Select specific variables as a list of lists using the following form:
- (select (?x ?y) (is-a ?x ?y)) could return ((Joe Human) (Spot Dog)) and
- (select ((:entity ?x) (:species ?y)) could return
- (((:entity Joe) (:species Human))
-  ((:entity Spot)(:species Dog)))"
-  (let* ((goals (replace-?-vars goals)))
-    `(let* ((top-level-query (prolog-gensym "PROVE"))
-            (*functor* (make-functor-symbol top-level-query 0
-                                            :define t))
-            (*trail* (make-array 200 :fill-pointer 0 :adjustable t))
-            (*var-counter* 0)
-            (*select-list* nil)
-            (functor (make-functor :name *functor* :clauses nil)))
-       (unwind-protect
-            (let ((func
-                   #'(lambda (cont)
-                       (handler-case
-                           (block ,*functor*
-                             .,(maybe-add-undo-bindings
-                                (mapcar #'(lambda (clause)
-                                            (compile-clause nil clause 'cont))
-                                        `(((top-level-query)
-                                           ,@goals
-                                           (map-query
-                                            ,fn
-                                            ,(mapcar
-                                              #'(lambda (var)
-                                                  (typecase var
-                                                    (symbol (symbol-name var))
-                                                    (list (first var))))
-                                              vars) ,vars
-                                              ,collect-p ,remove-nulls-p))))))
-                         (undefined-function (condition)
-                           (error 'prolog-error :reason condition))))))
-              (set-functor-fn *functor* func)
-              (funcall func #'prolog-ignore))
-         (delete-functor functor))
-       (nreverse *select-list*))))
-|#
-
 (defmacro map-query (fn query &key collect-p)
   "Maps fn over the results of query. collect-p will return a list of the
  results of each application of fn."
