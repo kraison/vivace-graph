@@ -1037,7 +1037,11 @@ on a free-text surface without a resource budget."
     (funcall cont)))
 
 (def-global-prolog-functor unique/1 (node cont)
-  (let ((var-name (var-name node)))
+  "Succeed the first time NODE's variable is bound to a given node in
+this query; a value that is no node always passes.  A literal, as
+(= ?x 3) leaves one at compile time, keeps its table under NIL
+(GH #624)."
+  (let ((var-name (and (var-p node) (var-name node))))
     (let ((table (or (gethash var-name *seen-table*)
                      (setf (gethash var-name *seen-table*)
                            (make-node-table)))))

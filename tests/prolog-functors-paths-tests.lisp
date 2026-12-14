@@ -708,3 +708,10 @@ from it; NIL stays a goal that fails (GH #623)."
                      true)))))
     (is (null (with-pfp-params (:g nil)
                 (select-flat (?r) (param ?g :g) (call ?g) (= ?r :ok)))))))
+
+(test unique-takes-a-literal
+  "unique/1 given a literal, as (= ?x 3) leaves it at compile time,
+passes it; it signalled a Lisp TYPE-ERROR before (GH #624)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (is (equal '(:ok) (select-flat (?r) (= ?x 3) (unique ?x) (= ?r :ok))))))

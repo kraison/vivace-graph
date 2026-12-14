@@ -81,6 +81,11 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`unique/1` given a literal signalled a Lisp `TYPE-ERROR`** (#624).
+  It read its argument's variable name before dereferencing it, and
+  `(= ?x 3) (unique ?x)` hands it the literal 3, since `=` binds `?x`
+  at compile time. A literal now passes, as any non-node value does.
+
 - **A meta-call of a non-callable term failed silently** (#623).
   `(call ?g)` with `?g` bound to a number, a string or a vector gave
   no answers, where a compound goal with a non-symbol head signalled
