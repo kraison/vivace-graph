@@ -81,6 +81,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **An edge type's functors signalled no-applicable-method on an end
+  bound to a non-vertex** (#629). `(g-knows 42 ?b)` handed 42 to
+  `map-edges` as a vertex. `<TYPE>/2` and `<TYPE>/3` now refuse such an
+  end with `query-precondition-error`, as #309 made `outgoing-edges`
+  and `incoming-edges` do: the caller's error, which the GUI answers
+  with a 400, not a Lisp error ECL reports as a bare `SIMPLE-ERROR`.
+
 - **`?-` signalled `UNBOUND-VARIABLE` after every query** (#627). Its
   cleanup evaluated the query's gensym as a variable, so the answers
   printed and then the debugger opened, since 2016 (1b31da5). The

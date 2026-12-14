@@ -1369,6 +1369,12 @@ QUERY-PRECONDITION-ERROR (GH #506)."
 ;;; behaviour.  They belong in this file, not schema.lisp: VAR-DEREF is a
 ;;; macro defined in prologc.lisp, which schema.lisp precedes.
 
+(defun %require-bound-ends-vertices (label from to)
+  "Refuse FROM or TO, dereferenced, when bound to something that is no
+vertex, as %REQUIRE-VERTEX-ARG does (GH #629)."
+  (unless (var-p from) (%require-vertex-arg label from))
+  (unless (var-p to) (%require-vertex-arg label to)))
+
 (defun %edge-functor/2 (name)
   "The <NAME>/2 functor for edge type NAME: solve (from to) over NAME
 edges, whichever of FROM/TO is bound (GH #172)."
@@ -1378,6 +1384,7 @@ edges, whichever of FROM/TO is bound (GH #172)."
             to (var-deref to))
       (when *prolog-trace*
         (format t "TRACE: ~A(~S ~S)~%" label from to))
+      (%require-bound-ends-vertices label from to)
       (flet ((both (edge)
                (let ((old-trail (fill-pointer *trail*)))
                  (let ((v1 (lookup-vertex (from edge))))
@@ -1420,6 +1427,7 @@ the edge weight (GH #172)."
             weight (var-deref weight))
       (when *prolog-trace*
         (format t "TRACE: ~A(~S ~S ~S)~%" label from to weight))
+      (%require-bound-ends-vertices label from to)
       (flet ((both (edge)
                (let ((old-trail (fill-pointer *trail*)))
                  (let ((v1 (lookup-vertex (from edge))))

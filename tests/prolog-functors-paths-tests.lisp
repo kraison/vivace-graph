@@ -732,3 +732,19 @@ signalled UNBOUND-VARIABLE after every query (GH #627)."
                  (with-output-to-string (*standard-output*)
                    (graph-db:?- (= 1 1))))))
       (is (search "Yes" out)))))
+
+(test edge-type-functors-refuse-an-end-that-is-no-vertex
+  "<TYPE>/2 and <TYPE>/3 refuse an end bound to something that is no
+vertex with QUERY-PRECONDITION-ERROR, as outgoing-edges/2 does; it was
+a no-applicable-method error (GH #629)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (pfp-people)
+    (dolist (goal '((g-knows 42 ?b) (g-knows ?a 42) (g-knows 42 42)
+                    (g-knows 42 ?b ?w) (g-knows ?a 42 ?w)
+                    (g-knows 42 42 ?w)))
+      (is (eq :refused
+              (handler-case (progn (pfp-holds-p goal) :no-error)
+                (graph-db::query-precondition-error () :refused)
+                (error (c) (type-of c))))
+          "~S" goal))))
