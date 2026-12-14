@@ -40,6 +40,9 @@ Kevin, 2026-12-14:
   compared by measurement,** so the numbers are on record.
 - **If edges measure less efficient, the engine's edges are made more
   efficient.** Nothing is programmed around them.
+- **A walk along a link edge sees what holds now** (§5.9): a claim
+  that is not retracted, is a presence, and is valid at the moment of
+  the read.
 
 Proposed by Kevin the same day, on condition that it be shown to
 work, which §4 does:
@@ -337,6 +340,54 @@ has run, the family refuses writes.
 
 The old object index's space is not reclaimed by this unit.
 
+### 5.9 What a walk sees
+
+Once a claim is an edge, everything that walks edges walks it:
+`map-edges`, `outgoing-edges`, `incoming-edges`, `edge-exists-p`,
+`traverse`, `reachable/3`, `k-hop/4`, the generated `has-installed/2`
+and `/3`, the algorithms add-on and the GUI. None of them knows about
+claims. Unfiltered, each would walk a retracted claim, a claim whose
+period has ended and a claim of absence as a relationship that holds.
+
+**Decided: a walk sees what holds now.** A link edge is walked when
+its claim is current (not retracted), its standing is a presence, and
+its validity covers the instant of the read.
+
+The engine's liveness test for an edge, `active-edge-p`, is a generic
+function, and every walker above reaches an edge through it. The
+claim layer adds a method for the family's link class that also asks
+those three things. No walker changes, and all of them agree. The
+generated functors are left as `def-edge` makes them, so a link
+declared at run time has the right ones after a restart.
+
+The instant is the present unless the caller binds another: a rule
+evaluated as of an instant walks as of it.
+
+What must not be filtered, and reads past the test:
+
+- the claim readers that return history or absences (`node-claims`
+  without `:current`, the as-of readers, the family scan);
+- every index and count build, rebuild and audit. A typed build
+  reaches edges through `map-edges`; left filtered, a rebuilt index
+  would lack the retracted claims a live-maintained one holds;
+- the delete guard of §5.6.
+
+`compact-edges` decides by an edge's ends alone and does not ask
+`active-edge-p`, so it never collects a claim for being retracted. A
+test holds it to that.
+
+Two producers holding one link are two edges, and a walk yields the
+pair twice. Unchanged.
+
+`related/3` over vertex claims keeps answering current claims,
+whatever their period. Over a link claim it goes through the walk and
+answers what holds now. Changing it for vertex claims is not in this
+unit.
+
+**The cost** is that a hop reads the edge's stored slots, where a
+plain edge hop reads only its two ends. §6 measures it. It is the
+likeliest first engine issue under §1's third term.
+
 ## 6. The comparison
 
 One bench, `bench-claim-edges`, beside `bench-claim-linking` in
@@ -354,11 +405,16 @@ Measured for each:
 |---|---|
 | writes per second | the cost of making one relationship |
 | bytes allocated per relationship, heap and indexes | the storage cost |
-| one hop: a node's other ends for one relation | the read the change is for |
+| one hop: a node's other ends that hold now, for one relation | the read the change is for |
 | three hops along one relation | a walk |
 | a retract and a re-assert | the cost of history |
 | `claim/7` by subject and relation, and by object | the rules layer's read |
 | a rule's first run and one forward step over the relation | the rules layer end to end |
+| a claim's premises, and what rests on it | the cost of a citation by key string, as the "before" for #632 |
+
+Each way answers the same question on the hop cases: the other ends
+that hold now. For the first two ways that is a read of current
+claims filtered by standing and validity.
 
 The first two ways are measured at bc12d06 **before any engine code
 changes**, and again after, to show they did not move. The third is
@@ -422,10 +478,14 @@ the CHANGELOG.
   vertices only: an edge always merges per field by last writer. A
   claim's slots as edge fields have not been through a merge. No
   peer-replicated family takes `:links` until that has its own unit.
-- **A claim about a claim.** Making an edge a legal end of an edge
-  touches endpoint liveness, traversal, the Prolog functors, the
-  replication walk and the GUI. It is worth an issue of its own if a
-  consumer's "rests on" links should be walked.
+- **A claim about a claim** still names it by identity key, which is
+  the pattern this unit removes elsewhere. Two ways out are held in
+  #632: keep a cited relationship in the reified vertex form, whose
+  cost is this unit's own "linked" numbers; or let an edge end at an
+  edge, which the store already holds and the readers do not. In a
+  store with rules most relations are some rule's premise, so the
+  first would leave most of them vertices. Not decided; this unit's
+  bench records the "before" for it.
 - **The schema digest** of a store changes when a family adopts the
   form, if the digest comes to include inherited slots. Whether
   anything compares digests across stores is for the builder to find.
@@ -457,8 +517,10 @@ with link claims cannot be deleted.
 - **A missing end refuses the write.** The engine does not make a
   node for it: a source may have slots only its owner can fill.
   Making a thing's node at first mention is the consumer's.
-- **The generated functors of a link class answer current claims
-  only.**
+- **The walk's test is a method on `active-edge-p`** for the link
+  class, in the claim layer, and the generated functors are left
+  alone.
+- **`related/3` is unchanged for vertex claims.**
 - **A vertex with link claims cannot be deleted,** including claims
   that are no longer current.
 - **A link relation over existing vertex claims is refused** at its
