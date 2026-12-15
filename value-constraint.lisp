@@ -346,7 +346,7 @@ and before durability, so a violation aborts before anything is journaled
                      :node-id (vc-violation-node-id v))))))))))
 
 (defun check-value-constraints (graph &key vertex-type)
-  "Survey live vertices of GRAPH and COLLECT violations without signalling.
+  "Survey live nodes of GRAPH and COLLECT violations without signalling.
 Returns (values VIOLATIONS CHECKED-COUNT SPEC-COUNT UNAUDITED-COUNT).
 
 ⚠ UNAUDITED-COUNT is how many of SPEC-COUNT are :TRANSITION / :WRITE-ONCE
@@ -373,16 +373,21 @@ reports SPECS 0 -- do not read that as \"unchecked\" here.
 ⚠ SPEC-COUNT counts declarations registered on GRAPH, not declarations
 that apply to what was scanned -- with a spec on class B only, scanning
 :VERTEX-TYPE 'A returns SPECS > 0 while none of them touched a scanned
-node.  The scan is also vertices-only, so a spec on an edge class inflates
-SPECS without ever being audited."
+node.  With :VERTEX-TYPE the scan is vertices only; without it, live
+edges are surveyed after the vertices, one whose end vertex is gone
+included (GH #630)."
   (let ((violations '())
         (checked 0))
-    (map-vertices (lambda (v)
-                    (incf checked)
-                    (let ((vs (%value-constraint-violations v graph)))
-                      (when vs
-                        (setf violations (nconc violations vs)))))
-                  graph :vertex-type vertex-type)
+    (flet ((audit (node)
+             (incf checked)
+             (let ((vs (%value-constraint-violations node graph)))
+               (when vs
+                 (setf violations (nconc violations vs))))))
+      (map-vertices #'audit graph :vertex-type vertex-type)
+      ;; Edges too, past the liveness test (GH #630, design 5.7).
+      (unless vertex-type
+        (map-edges (lambda (e) (unless (deleted-p e) (audit e)))
+                   graph :include-deleted-p t)))
     (let ((specs (%registered-value-constraint-specs graph)))
       (values violations checked
               (length specs)

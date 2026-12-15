@@ -543,3 +543,14 @@ findall stay out; a spec word beside an edge goal reads as the word."
       (is (stringp (ag-refusal g "(%aggregate-step ?a count ?t)")))
       (is (stringp (ag-refusal g "(%unfloor ?f)")))
       (is (stringp (ag-refusal g "(findall ?i (is-a ?i qt-item) ?l)"))))))
+
+(test a-slot-inherited-from-a-mixin-may-be-named
+  "A query may name a slot its type inherits from a mix-in, as it may
+name the type's own (GH #630, design 5.7)."
+  (with-query-graph (g)
+    (with-transaction ((graph-db::transaction-manager g))
+      (graph-db/query-test.schema::make-qt-tinted :graph g :tint "red"))
+    (let ((rows (nth-value 1 (q g "(is-a ?i qt-tinted)
+                                   (node-slot-value ?i tint ?t)"))))
+      (is (= 1 (length rows)))
+      (is (equal "red" (second (first rows)))))))

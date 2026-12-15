@@ -739,3 +739,34 @@ only."
                    (remove-from-vev-index edge graph)))
                graph
                :include-deleted-p t)))
+
+(defun map-nodes-inheriting (fn graph owner &key (record-reads t))
+  "Call FN on every live node of GRAPH whose class is OWNER or inherits
+it: the scan behind a declaration's build, rebuild or audit.  OWNER is
+a vertex type, an edge type, or a mix-in that is neither -- a
+NODE-CLASS that types of both kinds inherit -- whose registered
+subtypes of each kind are scanned (GH #631).
+
+An edge is read past the liveness test: one whose end vertex is gone
+is visited, because commit maintenance keeps it in its indexes and a
+build must agree with that (GH #630, design 5.9).  A deleted node of
+either kind is not visited."
+  (let ((class (find-class owner nil)))
+    (flet ((types (kind)
+             (cond ((lookup-node-type-by-name owner kind :graph graph)
+                    (list owner))
+                   (class
+                    (loop for sub in (find-all-subclass-names class)
+                          when (lookup-node-type-by-name sub kind
+                                                         :graph graph)
+                            collect sub))))
+           (live (node) (unless (deleted-p node) (funcall fn node))))
+      (let ((vertex-types (types :vertex))
+            (edge-types (types :edge)))
+        (when vertex-types
+          (map-vertices #'live graph :include-vertex-types vertex-types
+                                     :record-reads record-reads))
+        (when edge-types
+          (map-edges #'live graph :include-edge-types edge-types
+                                  :include-deleted-p t
+                                  :record-reads record-reads))))))

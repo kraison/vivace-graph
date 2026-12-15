@@ -522,11 +522,9 @@ does (design F1 to F6)."
                          *count-tally-limit*)
                  (%flush-count-tally build))))
       (let ((*count-tally* build))
-        (if (subtypep root 'edge)
-            (map-edges #'count-node graph :edge-type root
-                                          :record-reads nil)
-            (map-vertices #'count-node graph :vertex-type root
-                                             :record-reads nil))))
+        ;; ROOT may be a mix-in over both kinds (GH #631).
+        (map-nodes-inheriting #'count-node graph root
+                              :record-reads nil)))
     (%flush-count-tally build)
     (loop for spec in specs
           for (nil . cix) in entries

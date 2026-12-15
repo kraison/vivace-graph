@@ -809,6 +809,7 @@ cl-temporal-extent."
                (:file "count-index-tests")   ; GH #361
                (:file "subclass-index-tests") ; GH #585
                (:file "late-declaration-tests") ; GH #601
+               (:file "mixin-owner-tests")   ; GH #631
                (:file "count-journal-tests") ; GH #521
                (:file "count-rebuild-tests") ; GH #538
                (:file "bplus-recovery-tests") ; GH #528

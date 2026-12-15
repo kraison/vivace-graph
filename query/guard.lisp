@@ -529,7 +529,7 @@ is CL's and no runtime functor registers it, so neither walk finds it
 
 (defun %schema-name-table (graph)
   "NAME-STRING -> canonical symbol for every vertex/edge type and every
-declared slot of GRAPH's schema.  Together with the functors and the
+slot of GRAPH's schema, a type's own and those it inherits.  Together with the functors and the
 ?variables this is the complete set of symbols a query may name; the
 names are the engine's own kebab spelling, so what /types shows is what
 a query types (GH #277)."
@@ -543,6 +543,12 @@ a query types (GH #277)."
           (dolist (slot (and meta (graph-db::node-type-slots meta)))
             (let ((s (if (consp slot) (first slot) slot)))
               (when (symbolp s)
+                (setf (gethash (symbol-name s) table) s))))
+          ;; And what the type inherits from a mix-in, which is no
+          ;; type and has no slot list of its own (GH #630, 5.7).
+          (let ((class (find-class type-name nil)))
+            (when class
+              (dolist (s (graph-db::data-slots class))
                 (setf (gethash (symbol-name s) table) s)))))))))
 
 (defstruct (guard-ctx (:conc-name gc-))

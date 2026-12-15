@@ -306,6 +306,14 @@ transactions.lisp, which needs this on the spatial maintenance path."
                      return c)))
     (class-name (or owner class))))
 
+(defun %finalized-precedence-list (class)
+  "CLASS's precedence list, finalizing CLASS first when nothing has.  A
+node type is finalized when it is installed; a mix-in from a bare
+DEFCLASS is not, until something asks (GH #631)."
+  (unless (class-finalized-p class)
+    (finalize-inheritance class))
+  (class-precedence-list class))
+
 (defmethod find-all-subclasses ((class class))
   ;;(log:debug "Finding subclasses for ~A" class)
   (let ((result nil))
