@@ -181,18 +181,19 @@ of this family's links"))))))
            :reader claim-representation-violation-reason))
   (:report (lambda (c s)
              (format s "A claim of relation ~S is stored the wrong way: ~
-~A.  A relation has one representation (GH #630)."
+~A.  A relationship between two things has one representation ~
+(GH #630)."
                      (claim-representation-violation-relation c)
                      (ecase (claim-representation-violation-reason c)
                        (:link-relation-as-vertex
-                        "the relation is a link, and this is a vertex \
-claim")
+                        "the relation is a link and the object is a \
+thing, and this is a vertex claim")
                        (:relation-mismatch
                         "this edge's class is not the relation's link \
 class")
                        (:relation-has-vertex-claims
-                        "the store already holds claims of the \
-relation, and this would be its first edge")
+                        "the store already holds the relation \
+between two things as vertex claims, and this would be its first edge")
                        (:end-not-live
                         "one of this link's ends is not a live node: \
 it is deleted, or this transaction deletes it"))))))
