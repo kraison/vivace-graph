@@ -145,3 +145,49 @@ with different unary/binary classes (GH #323)."))
 and no :GRAPH-NAME was given; the contract must name the store its ~
 records live in (GH #378)."
                      (source-store-unknown-class c)))))
+
+;;; Claims as edges (GH #630).
+
+(define-condition claim-link-conflict (spacetime-error)
+  ((family :initarg :family :reader claim-link-conflict-family)
+   (name :initarg :name :reader claim-link-conflict-name)
+   ;; :FAMILY-HAS-NO-LINKS, :OTHER-PACKAGE, :NOT-A-RELATION-NAME or
+   ;; :NAME-IS-ANOTHER-CLASS
+   (reason :initarg :reason :reader claim-link-conflict-reason))
+  (:report (lambda (c s)
+             (format s "~S cannot be a link relation of ~S: ~A (GH #630)."
+                     (claim-link-conflict-name c)
+                     (claim-link-conflict-family c)
+                     (ecase (claim-link-conflict-reason c)
+                       (:family-has-no-links
+                        "the family was not declared with :LINKS T")
+                       (:other-package
+                        "a link class is in the package of its family")
+                       (:not-a-relation-name
+                        "its name spells no canonical relation")
+                       (:name-is-another-class
+                        "the name is already a class that is not one \
+of this family's links"))))))
+
+(define-condition claim-representation-violation (spacetime-error)
+  ((claim :initarg :claim :reader claim-representation-violation-claim)
+   (relation :initarg :relation
+             :reader claim-representation-violation-relation)
+   ;; :LINK-RELATION-AS-VERTEX, :RELATION-MISMATCH or
+   ;; :RELATION-HAS-VERTEX-CLAIMS
+   (reason :initarg :reason
+           :reader claim-representation-violation-reason))
+  (:report (lambda (c s)
+             (format s "A claim of relation ~S is stored the wrong way: ~
+~A.  A relation has one representation (GH #630)."
+                     (claim-representation-violation-relation c)
+                     (ecase (claim-representation-violation-reason c)
+                       (:link-relation-as-vertex
+                        "the relation is a link, and this is a vertex \
+claim")
+                       (:relation-mismatch
+                        "this edge's class is not the relation's link \
+class")
+                       (:relation-has-vertex-claims
+                        "the store already holds claims of the \
+relation, and this would be its first edge"))))))

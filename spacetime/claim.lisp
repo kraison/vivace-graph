@@ -12,16 +12,33 @@
                      (unknown-claim-family-parent c)))))
 
 (defstruct (claim-family (:constructor %make-claim-family
-                             (parent unary binary temporal-p))
+                             (parent unary binary temporal-p
+                              object link))
                          (:copier nil))
-  "The three class names DEF-CLAIM-CLASSES generated together.  Registered so
+  "The class names DEF-CLAIM-CLASSES generated together.  Registered so
 CLAIMS-TOUCHING and DELETE-CLAIMS-BY-PRODUCER can reach the arity subclasses
 from the parent name alone.  TEMPORAL-P: the extent start is in the
-identity tuple and live runs must be pairwise disjoint (GH #296)."
+identity tuple and live runs must be pairwise disjoint (GH #296).
+
+BINARY is the binary VERTEX class: construction only.  OBJECT is the
+class every arity test and object-side read goes by: BINARY itself, or
+with :LINKS the mix-in the binary vertex class and the link class
+share.  LINK is the family's link edge class, NIL without :LINKS
+(GH #630, design 5.1)."
   (parent nil :read-only t)
   (unary nil :read-only t)
   (binary nil :read-only t)
-  (temporal-p nil :read-only t))
+  (temporal-p nil :read-only t)
+  (object nil :read-only t)
+  (link nil :read-only t))
+
+(defun claim-family-vertex-types (family)
+  "The vertex types a scan of FAMILY's claims names.  The parent is a
+node type only without :LINKS; with it the parent is a mix-in, and a
+scan typed by a mix-in visits nothing (GH #630, #631)."
+  (if (claim-family-link family)
+      (list (claim-family-unary family) (claim-family-binary family))
+      (list (claim-family-parent family))))
 
 (defvar *claim-families* (make-hash-table :test 'eq)
   "Parent class name -> CLAIM-FAMILY.")
@@ -31,21 +48,43 @@ identity tuple and live runs must be pairwise disjoint (GH #296)."
   (or (gethash parent *claim-families*)
       (error 'unknown-claim-family :parent parent)))
 
-(defun %register-claim-family (parent unary binary temporal-p)
-  "Register PARENT's family.  Re-declaring with the same UNARY and
-BINARY names replaces silently (a flipped :TEMPORAL included); different
-names signal CLAIM-FAMILY-CONFLICT and leave the entry as it was, since
-replacing it would orphan every existing claim of the family (GH #323)."
+(defun %family-class-names (family)
+  "FAMILY's generated class names, for CLAIM-FAMILY-CONFLICT."
+  (list* (claim-family-unary family) (claim-family-binary family)
+         (and (claim-family-link family)
+              (list (claim-family-link family)))))
+
+(defun %check-claim-family-form (parent links)
+  "Signal CLAIM-FAMILY-CONFLICT when PARENT is registered in the other
+form: with a link class where LINKS is false, or without one where it
+is true.  Called before DEF-CLAIM-CLASSES defines anything, so a
+refused redeclaration leaves the classes as they were (GH #630)."
+  (let ((old (gethash parent *claim-families*)))
+    (when (and old
+               (not (eq (and links t)
+                        (and (claim-family-link old) t))))
+      (error 'claim-family-conflict :parent parent
+             :existing (%family-class-names old)
+             :proposed (if links '(:links t) '(:links nil))))))
+
+(defun %register-claim-family (parent unary binary temporal-p
+                               &optional object link)
+  "Register PARENT's family.  Re-declaring with the same UNARY, BINARY
+and LINK names replaces silently (a flipped :TEMPORAL included);
+different names signal CLAIM-FAMILY-CONFLICT and leave the entry as it
+was, since replacing it would orphan every existing claim of the family
+(GH #323).  OBJECT defaults to BINARY: see CLAIM-FAMILY."
   (let ((old (gethash parent *claim-families*)))
     (when (and old
                (not (and (eq (claim-family-unary old) unary)
-                         (eq (claim-family-binary old) binary))))
+                         (eq (claim-family-binary old) binary)
+                         (eq (claim-family-link old) link))))
       (error 'claim-family-conflict :parent parent
-             :existing (list (claim-family-unary old)
-                             (claim-family-binary old))
-             :proposed (list unary binary))))
+             :existing (%family-class-names old)
+             :proposed (list* unary binary (and link (list link))))))
   (setf (gethash parent *claim-families*)
-        (%make-claim-family parent unary binary temporal-p)))
+        (%make-claim-family parent unary binary temporal-p
+                            (or object binary) link)))
 
 ;;; RELATION and PRODUCER are canonical strings (GH #160).  Both are in
 ;;; the DEF-UNIQUE identity tuple and compared with EQUAL, so a second
@@ -416,7 +455,7 @@ measurement toggles it (GH #372).  Trap: a given :SUBJECT-NODE /
 write -- but not linked; the sweep links it later.")
 
 (defmacro def-claim-classes (parent graph-name
-                             &key extra-slots temporal
+                             &key extra-slots temporal links
                                   (keep-revisions (1- (expt 2 32))))
   "Define PARENT and its UNARY/BINARY subclasses in GRAPH-NAME, and register
 the family.  The subsystem cannot ship these classes: DEF-VERTEX binds a node
@@ -456,6 +495,15 @@ at construction and at commit, and live claims sharing a base tuple must
 have pairwise disjoint validity (spacetime/temporal.lisp).  Same
 declaration names, so flipping the flag re-declares rather than stacks.
 
+:LINKS T makes PARENT a mix-in, neither vertex nor edge, and adds
+<PARENT>-OBJECT, a mix-in under it holding the object slots, and
+<PARENT>-LINK, an edge class: a claim between two nodes can then be
+stored as the edge between them (DEF-CLAIM-LINK).  The binary vertex
+class and the link class both inherit <PARENT>-OBJECT, which owns the
+object index, the object count and the binary identity, so each covers
+a claim whichever way it is stored.  Without :LINKS the expansion is
+what it was (GH #630, design 5.1).
+
 Every MAKE-<NAME> also accepts :SUBJECT-NODE and :OBJECT-NODE, endpoint
 nodes the caller resolved BEFORE its transaction (RESOLVE-ENDPOINT);
 each is verified and linked, and a same-store endpoint not given is
@@ -464,6 +512,10 @@ write; ENDPOINT-MISMATCH on a wrong node does."
   (let* ((home (symbol-package parent))
          (unary (intern (format nil "~A-UNARY" parent) home))
          (binary (intern (format nil "~A-BINARY" parent) home))
+         (object (intern (format nil "~A-OBJECT" parent) home))
+         (link (intern (format nil "~A-LINK" parent) home))
+         ;; The owner of the object-side declarations (design 5.1).
+         (object-owner (if links object binary))
          (extent-slot (when temporal '(extent-sexp)))
          (unary-slots (append '(producer subject-namespace subject-key
                                 relation)
@@ -477,17 +529,36 @@ write; ENDPOINT-MISMATCH on a wrong node does."
                `(:canonicalize ,(append (make-list (1- (length slots)))
                                         '(extent-sexp-start-key))))))
     `(progn
-       (graph-db:def-vertex ,parent ()
-           (,@+claim-shared-slots+ ,@extra-slots)
-         ,graph-name)
+       ;; Before anything is defined: a change of form is refused.
+       (%check-claim-family-form ',parent ,(and links t))
        ;; :KEEP-REVISIONS on the arities retains the version chain the
        ;; :AS-OF read walks (GH #300); default effectively unbounded --
        ;; the ongoing-run rewrite costs tens of MB/year on the busiest
        ;; tenant, accepted in the #300 design.
-       (graph-db:def-vertex ,unary (,parent) () ,graph-name
-         :keep-revisions ,keep-revisions)
-       (graph-db:def-vertex ,binary (,parent) (,@+claim-object-slots+)
-           ,graph-name :keep-revisions ,keep-revisions)
+       ,@(if links
+             ;; Two mix-ins, two vertex classes, one edge class
+             ;; (GH #630, design 5.1).
+             `((defclass ,parent ()
+                 (,@(graph-db::%normalize-slot-specs
+                     (append +claim-shared-slots+ extra-slots)))
+                 (:metaclass graph-db::node-class))
+               (defclass ,object (,parent)
+                 (,@+claim-object-slots+)
+                 (:metaclass graph-db::node-class))
+               (graph-db:def-vertex ,unary (,parent) () ,graph-name
+                 :keep-revisions ,keep-revisions)
+               (graph-db:def-vertex ,binary (,object) () ,graph-name
+                 :keep-revisions ,keep-revisions)
+               (graph-db:def-edge ,link (,object) () ,graph-name
+                 :keep-revisions ,keep-revisions))
+             `((graph-db:def-vertex ,parent ()
+                   (,@+claim-shared-slots+ ,@extra-slots)
+                 ,graph-name)
+               (graph-db:def-vertex ,unary (,parent) () ,graph-name
+                 :keep-revisions ,keep-revisions)
+               (graph-db:def-vertex ,binary (,parent)
+                   (,@+claim-object-slots+)
+                 ,graph-name :keep-revisions ,keep-revisions)))
        ;; The closed vocabulary, enforced on every write path -- not only at
        ;; construction, where CHECK-STANDING alone left it (GH #149).
        ;; :ONE-OF is evaluated, so this names +STANDINGS+ rather than
@@ -525,7 +596,7 @@ write; ENDPOINT-MISMATCH on a wrong node does."
        (graph-db:def-unique ,unary ,unary-slots
          ,graph-name :name claim-unary-identity
          ,@(identity-options unary-slots))
-       (graph-db:def-unique ,binary ,binary-slots
+       (graph-db:def-unique ,object-owner ,binary-slots
          ,graph-name :name claim-binary-identity
          ,@(identity-options binary-slots))
        ;; A temporal claim without an extent would sit under NO identity
@@ -542,7 +613,7 @@ write; ENDPOINT-MISMATCH on a wrong node does."
        ;; regeneration sweep is not a full scan (design §4, plan note 2).
        (graph-db:def-index ,parent (subject-namespace subject-key)
            ,graph-name :name claim-subject)
-       (graph-db:def-index ,binary (object-namespace object-key)
+       (graph-db:def-index ,object-owner (object-namespace object-key)
            ,graph-name :name claim-object)
        (graph-db:def-index ,parent (producer) ,graph-name
                            :name claim-producer)
@@ -578,7 +649,8 @@ write; ENDPOINT-MISMATCH on a wrong node does."
        (graph-db:def-count-index ,parent (subject-namespace subject-key)
            ,graph-name :name claim-subject-count
            :current-p claim-current-p)
-       (graph-db:def-count-index ,binary (object-namespace object-key)
+       (graph-db:def-count-index ,object-owner
+           (object-namespace object-key)
            ,graph-name :name claim-object-count
            :current-p claim-current-p)
        (graph-db:def-count-index ,parent (relation) ,graph-name
@@ -629,5 +701,7 @@ write; ENDPOINT-MISMATCH on a wrong node does."
          (declare (ignore graph))
          (setf (claim-version-stamp c) (%st-now)))
        (%register-claim-family ',parent ',unary ',binary
-                               ,(and temporal t))
+                               ,(and temporal t)
+                               ',(and links object)
+                               ',(and links link))
        ',parent))))

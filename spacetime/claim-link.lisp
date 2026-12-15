@@ -1,0 +1,198 @@
+;;;; A claim between two nodes, stored as the edge between them (GH #630).
+;;;; Design: docs/superpowers/specs/2026-12-14-claims-as-edges-design.md.
+;;;;
+;;;; A family declared with :LINKS T has a link edge class; each link
+;;;; relation is an edge class under it, NAMED BY THE RELATION.  That
+;;;; name is the only record that the relation is a link (section 5.2).
+
+(in-package #:graph-db.spacetime)
+
+(defun %family (designator)
+  "DESIGNATOR as a CLAIM-FAMILY: one already, or a parent class name."
+  (if (claim-family-p designator)
+      designator
+      (claim-family designator)))
+
+(defun %link-families ()
+  "Every registered family that has a link class."
+  (loop for f being the hash-values of *claim-families*
+        when (claim-family-link f) collect f))
+
+;;; ---------------------------------------------------------------------------
+;;; Which relations are links (section 5.2)
+;;; ---------------------------------------------------------------------------
+
+(defun claim-link-relation (class)
+  "The relation a link class CLASS (a name) is written for: its own
+name, downcased."
+  (string-downcase (symbol-name class)))
+
+(defun claim-link-class (family relation)
+  "The edge class FAMILY's claims of RELATION are stored as, or NIL when
+RELATION is not a link of FAMILY (a parent name or a CLAIM-FAMILY).
+Read from the class hierarchy alone: the class named by RELATION in
+the package of the family's parent, when it is a subclass of the
+family's link class.  So a link declared at run time is one again as
+soon as the schema manifest has restored its class."
+  (let* ((family (%family family))
+         (link (claim-family-link family)))
+    (when (and link (stringp relation))
+      (let* ((home (symbol-package (claim-family-parent family)))
+             (name (find-symbol (string-upcase relation) home)))
+        (and name
+             (not (eq name link))
+             (find-class name nil)
+             (subtypep name link)
+             name)))))
+
+(defun claim-link-classes (family)
+  "The names of FAMILY's link classes, each a declared link relation."
+  (let* ((family (%family family))
+         (link (claim-family-link family)))
+    (when link
+      (sort (graph-db::find-all-subclass-names (find-class link))
+            #'string< :key #'symbol-name))))
+
+(defun %link-claim-p (node)
+  "True when NODE is a link claim: an edge of some family's link class."
+  (and (typep node 'graph-db:edge)
+       (loop for f in (%link-families)
+             thereis (typep node (claim-family-link f)))))
+
+(defun %check-claim-link (family name)
+  "Signal CLAIM-LINK-CONFLICT unless NAME can be a link class of FAMILY
+(a parent name): FAMILY has a link class, NAME is in the parent's
+package and spells a canonical relation, and NAME is not already a
+class that is something else."
+  (let* ((fam (claim-family family))
+         (link (claim-family-link fam)))
+    (flet ((refuse (reason)
+             (error 'claim-link-conflict :family family :name name
+                                         :reason reason)))
+      (unless link (refuse :family-has-no-links))
+      (unless (eq (symbol-package name) (symbol-package family))
+        (refuse :other-package))
+      (unless (canonical-relation-p (claim-link-relation name))
+        (refuse :not-a-relation-name))
+      (when (and (find-class name nil) (not (subtypep name link)))
+        (refuse :name-is-another-class))
+      (when (eq name link) (refuse :name-is-another-class))
+      name)))
+
+(defmacro def-claim-link (family name graph-name &key slots)
+  "Declare that FAMILY's claims of the relation NAME spells are stored
+as edges: defines NAME as an edge class under the family's link class
+in GRAPH-NAME, the store the family was declared for.  SLOTS are the
+relation's own properties.  NAME must be in the package of FAMILY's
+parent; the relation is its name downcased (design 5.2).  FAMILY must
+have been declared with :LINKS T.
+
+GRAPH-NAME is asked for, as every declaration here asks: a macro
+cannot read the family's registration at compile time."
+  (let ((link (intern (format nil "~A-LINK" family)
+                      (symbol-package family))))
+    `(progn
+       (%check-claim-link ',family ',name)
+       (graph-db:def-edge ,name (,link) ,slots ,graph-name
+         :keep-revisions ,(1- (expt 2 32)))
+       ',name)))
+
+(defun create-claim-link (family name &key slots)
+  "DEF-CLAIM-LINK's run-time twin, as CREATE-EDGE-TYPE twins DEF-EDGE:
+NAME is a symbol in the package of FAMILY's parent.  The type is
+written to the schema manifest; MATERIALIZE-SCHEMA restores the class,
+and with it the relation's being a link.  Returns NAME."
+  (%check-claim-link family name)
+  (let ((fam (claim-family family)))
+    (graph-db:create-edge-type
+     name slots
+     :parents (list (claim-family-link fam))
+     :default-store (graph-db::node-type-graph-name
+                     (graph-db::%find-registered-node-type
+                      (claim-family-unary fam) :vertex))
+     :keep-revisions (1- (expt 2 32))))
+  name)
+
+;;; ---------------------------------------------------------------------------
+;;; One representation per relation (section 5.4), kept at commit
+;;; ---------------------------------------------------------------------------
+
+(defvar *link-classes-in-use* (make-hash-table :test 'eq)
+  "GRAPH -> the link classes seen to have an edge in it: the one-time
+answer to \"is this the store's first edge of the class?\".  Keyed by
+the graph object, as *SWEEP-LOCKS* is.")
+(defvar *link-classes-in-use-lock*
+  (bt:make-lock "claim link classes in use"))
+
+(defun %link-class-in-use-p (graph class)
+  "True when GRAPH holds a committed edge of CLASS.  Remembered once
+true; asked of the edge type index until then."
+  (or (bt:with-lock-held (*link-classes-in-use-lock*)
+        (member class (gethash graph *link-classes-in-use*)))
+      (when (block probe
+              (graph-db:map-edges (lambda (e)
+                                    (declare (ignore e))
+                                    (return-from probe t))
+                                  graph :edge-type class
+                                        :include-subclasses-p nil
+                                        :include-deleted-p t
+                                        :record-reads nil)
+              nil)
+        (bt:with-lock-held (*link-classes-in-use-lock*)
+          (pushnew class (gethash graph *link-classes-in-use*)))
+        t)))
+
+(defun %relation-held-p (graph family relation)
+  "True when GRAPH holds a committed claim of FAMILY under RELATION."
+  (plusp (graph-db:count-index-lookup
+          graph (claim-family-parent family) '(relation) relation)))
+
+(defun %representation-violation (node family graph creating)
+  "The reason NODE, a claim of FAMILY being written to GRAPH, is stored
+the wrong way for its relation, or NIL.  CREATING: NODE is new."
+  (let ((relation (claim-relation node))
+        (link (claim-family-link family)))
+    (cond ((typep node link)
+           (let ((class (class-name (class-of node))))
+             (cond ((or (eq class link)
+                        (not (equal relation (claim-link-relation class))))
+                    :relation-mismatch)
+                   ((and creating
+                         (not (%link-class-in-use-p graph class))
+                         (%relation-held-p graph family relation))
+                    :relation-has-vertex-claims))))
+          ((and (typep node (claim-family-binary family))
+                (claim-link-class family relation))
+           :link-relation-as-vertex))))
+
+(defun %validate-claim-representation (tx graph)
+  "The commit validator (GRAPH-DB:*COMMIT-VALIDATORS*): a relation is
+stored one way.  A binary vertex claim of a link relation is refused;
+so is a link edge whose relation is not its class's, and the first
+edge of a link class in a store that already holds claims of that
+relation (design 5.4)."
+  (let ((families (%link-families)))
+    (when families
+      (dolist (w (graph-db::writes tx))
+        (unless (typep w 'graph-db::tx-delete)
+          (let* ((node (graph-db::node w))
+                 (family (find-if
+                          (lambda (f)
+                            (typep node (claim-family-object f)))
+                          families)))
+            (when family
+              (let ((reason (%representation-violation
+                             node family graph
+                             (typep w 'graph-db::tx-create))))
+                (when reason
+                  (error 'claim-representation-violation
+                         :claim node :relation (claim-relation node)
+                         :reason reason))))))))))
+
+(pushnew '%validate-claim-representation graph-db:*commit-validators*)
+
+(defmethod graph-db:peer-refusal-text
+    ((c claim-representation-violation))
+  (format nil "A claim of relation ~S is stored the wrong way (~(~A~))."
+          (claim-representation-violation-relation c)
+          (claim-representation-violation-reason c)))

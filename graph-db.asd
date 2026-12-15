@@ -631,6 +631,9 @@ cl-temporal-extent."
                ;; Edges under claims: write-time linking (GH #369).
                ;; After RESOLVE for NAMESPACE-SOURCES / SOURCE-CONTRACT.
                (:file "link")
+               ;; A claim stored as the edge between its ends (GH
+               ;; #630): link relations and their commit rules.
+               (:file "claim-link")
                (:file "register")
                ;; Membership disjointness (GH #157 4b): needs
                ;; claim-query's RETRACT-CLAIM/CLAIM-CURRENT-P and core's
@@ -683,7 +686,8 @@ cl-temporal-extent."
                (:file "endpoint-edge-tests")             ; GH #369
                (:file "link-sweep-tests")               ; GH #372
                (:file "touched-tests")                  ; GH #392
-               (:file "validity-index-tests"))          ; GH #499
+               (:file "validity-index-tests")           ; GH #499
+               (:file "claim-link-tests"))              ; GH #630
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/spacetime-test
                                               :run-spacetime-tests)
