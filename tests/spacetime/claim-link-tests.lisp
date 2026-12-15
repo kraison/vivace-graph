@@ -61,15 +61,25 @@
   :slots ((since :initarg :since :accessor owns-since)))
 (def-claim-classes cl-other :graph-db-claim-link-test :links t)
 
+;; A temporal family with a link (design 5.5, review focus 3).
+(def-claim-classes cl-span :graph-db-claim-link-test
+  :temporal t :links t)
+(def-claim-link cl-span holds :graph-db-claim-link-test)
+
+(defvar *cl-cache* nil
+  "Whether WITH-CL-GRAPH's store runs with the node cache.  Off unless
+a test asks: an id is looked up more than once here, and the cache is
+keyed by id across kinds.  Set for a store's whole life, never
+switched under an open one.")
+
 (defmacro with-cl-graph ((g &optional dir) &body body)
-  "A fresh on-disk graph named *CL-GRAPH-NAME*, the node cache off: an
-id is looked up more than once here, and the cache is keyed by id
-across kinds."
+  "A fresh on-disk graph named *CL-GRAPH-NAME*, the node cache as
+*CL-CACHE* says."
   (let ((d (or dir (gensym "DIR"))))
     `(with-temp-directory (,d)
-       (let ((,g (make-graph *cl-graph-name* (namestring ,d)
-                             :buffer-pool-size 1000))
-             (graph-db::*cache-enabled* nil))
+       (let* ((graph-db::*cache-enabled* *cl-cache*)
+              (,g (make-graph *cl-graph-name* (namestring ,d)
+                              :buffer-pool-size 1000)))
          (unwind-protect (let ((graph-db:*graph* ,g)) ,@body)
            (ignore-errors (close-graph ,g))
            (collect-garbage))))))
@@ -496,3 +506,281 @@ firing names a link claim as it names any other (design 2)."
       ;; A binary key: it names the object.
       (is (equal "b" (nth-value 5 (split-claim-identity-key
                                    (claim-identity-key edge))))))))
+
+;;; --- reading (design 5.5) -------------------------------------------------
+
+(defun cl-seed (g)
+  "Things a, b, c and six claims by producer p.  Vertex claims: a
+exists; a name alpha; a likes b.  Link claims: a knows b; c knows b; a
+owns c.  => (values a b c)."
+  (destructuring-bind (a b c) (cl-things g "a" "b" "c")
+    (with-transaction (:graph g)
+      (cl-claim g "a" "exists" nil)
+      (cl-claim g "a" "name" '(:text . "alpha"))
+      (cl-claim g "a" "likes" "b")
+      (cl-claim g "a" "knows" "b")
+      (cl-claim g "c" "knows" "b")
+      (cl-claim g "a" "owns" "c"))
+    (values a b c)))
+
+(defun cl-find (g subject relation)
+  "The one CL-FACT claim from the thing SUBJECT under RELATION."
+  (first (claims-touching g 'cl-fact :cl-things subject
+                          :role :subject :relation relation)))
+
+(test claims-touching-reads-both-kinds
+  (with-cl-graph (g)
+    (cl-seed g)
+    (flet ((touching (key &rest keys)
+             (cl-classes (apply #'claims-touching g 'cl-fact :cl-things
+                                key keys))))
+      (is (equal '(cl-fact-binary cl-fact-binary cl-fact-unary knows owns)
+                 (touching "a" :role :subject)))
+      (is (equal '(knows) (touching "a" :role :subject
+                                        :relation "knows")))
+      (is (equal '(cl-fact-binary knows knows)
+                 (touching "b" :role :object)))
+      (is (equal '(knows knows)
+                 (touching "b" :role :object :relation "knows")))
+      ;; c: the subject of one link and the object of another.
+      (is (equal '(knows owns) (touching "c" :role :either))))))
+
+(test the-producer-relation-and-touched-readers-read-both-kinds
+  (with-cl-graph (g)
+    (let ((before (local-time:now)))
+      (cl-seed g)
+      (is (= 6 (length (claims-by-producer g 'cl-fact "p"))))
+      (is (equal '(knows knows)
+                 (cl-classes (claims-by-relation g 'cl-fact "knows"))))
+      (is (= 6 (length (claims-touched-after g 'cl-fact before))))
+      (is (= 6 (with-transaction (:graph g)
+                 (delete-claims-by-producer g 'cl-fact "p"))))
+      (is (null (claims-by-producer g 'cl-fact "p")))
+      (is (null (graph-db:map-edges #'identity g :collect-p t
+                                    :edge-type 'cl-fact-link))))))
+
+(test the-vocabulary-reads-both-kinds
+  (with-cl-graph (g)
+    (cl-seed g)
+    (is (equal '(:cl-things :text) (claim-namespaces g 'cl-fact)))
+    (is (equal '("exists" "knows" "likes" "name" "owns")
+               (claim-relations g 'cl-fact)))
+    (is (equal '("a" "c") (claim-keys g 'cl-fact :cl-things
+                                      :role :subject)))
+    (is (equal '("b" "c") (claim-keys g 'cl-fact :cl-things
+                                      :role :object)))
+    (is (equal '("a" "b" "c") (claim-keys g 'cl-fact :cl-things)))))
+
+(test a-link-claim-is-read-as-of-an-instant-and-an-epoch
+  (with-cl-graph (g)
+    (cl-seed g)
+    (let* ((link (cl-find g "a" "knows"))
+           (t0 (local-time:now)))
+      (sleep 0.01)
+      (with-transaction (:graph g) (retract-claim link))
+      (sleep 0.01)
+      (flet ((knows (&rest keys)
+               (cl-classes (apply #'claims-touching g 'cl-fact :cl-things
+                                  "a" :role :subject :relation "knows"
+                                  :current t keys))))
+        (is (null (knows)))
+        (is (equal '(knows) (knows :as-of t0)))
+        (is (null (knows :as-of (local-time:now))))))))
+
+(test a-link-claim-is-read-as-of-an-epoch
+  "The epoch axis needs a system clock, so this store has one."
+  (with-temp-directory (cdir)
+    (with-temp-directory (dir)
+      (let* ((graph-db::*cache-enabled* nil)
+             (clock (graph-db:open-system-clock (namestring cdir)))
+             (g (make-graph *cl-graph-name* (namestring dir)
+                            :buffer-pool-size 1000
+                            :system-clock clock)))
+        (unwind-protect
+             (let ((graph-db:*graph* g))
+               (cl-seed g)
+               (let* ((link (cl-find g "a" "knows"))
+                      (epoch (claim-commit-epoch link)))
+                 (with-transaction (:graph g) (retract-claim link))
+                 (flet ((knows (&rest keys)
+                          (cl-classes
+                           (apply #'claims-touching g 'cl-fact
+                                  :cl-things "a" :role :subject
+                                  :relation "knows" :current t keys))))
+                   (is (null (knows)))
+                   (is (equal '(knows) (knows :as-of-epoch epoch))))))
+          (ignore-errors (close-graph g))
+          (graph-db:close-system-clock clock)
+          (collect-garbage))))))
+
+(test a-link-claims-ends-are-its-edges-ends
+  (with-cl-graph (g)
+    (multiple-value-bind (a b) (cl-seed g)
+      (let ((link (cl-find g "a" "knows")))
+        (is (equalp (id a) (id (claim-endpoint link :subject))))
+        (is (equalp (id b) (id (claim-endpoint link :object))))
+        (multiple-value-bind (s o) (claim-endpoints link)
+          (is (equalp (id a) (id s)))
+          (is (equalp (id b) (id o))))))))
+
+(test node-claims-reads-both-kinds
+  "A node's claims: the vertex claims linked to it and the link claims
+that end at it, by role, relation, family and currency."
+  (with-cl-graph (g)
+    (multiple-value-bind (a b) (cl-seed g)
+      (flet ((of (node &rest keys)
+               (cl-classes (apply #'node-claims
+                                  (lookup-vertex (id node) :graph g)
+                                  :graph g keys))))
+        (is (equal '(cl-fact-binary cl-fact-binary cl-fact-unary knows
+                     owns)
+                   (of a :role :subject)))
+        (is (equal '(cl-fact-binary knows knows) (of b :role :object)))
+        (is (equal '(knows) (of a :role :subject :relation "knows")))
+        (is (equal '(cl-fact-binary knows knows)
+                   (of b :family 'cl-fact)))
+        (is (null (of b :family 'cl-old)))
+        (with-transaction (:graph g)
+          (retract-claim (cl-find g "c" "knows")))
+        (is (equal '(cl-fact-binary knows knows) (of b :role :object)))
+        (is (equal '(cl-fact-binary knows)
+                   (of b :role :object :current t)))))))
+
+(test related-and-claimed-read-link-claims
+  (with-cl-graph (g)
+    (cl-seed g)
+    (with-transaction (:graph g)
+      (retract-claim (cl-find g "c" "knows")))
+    (flet ((keys (rows n)
+             (sort (mapcar (lambda (r) (cl-thing-id (nth n r))) rows)
+                   #'string<)))
+      ;; RELATED: current claims.  By relation, by subject, by object.
+      (is (equal '("a") (keys (ee-q g "(related ?s \"knows\" ?o)") 0)))
+      (is (equal '("b" "b" "c")
+                 (keys (ee-q g "(is-a ?s cl-thing)
+                                (node-slot-value ?s thing-id \"a\")
+                                (related ?s ?r ?o)")
+                       2)))
+      (is (equal '("a" "a")
+                 (keys (ee-q g "(is-a ?o cl-thing)
+                                (node-slot-value ?o thing-id \"b\")
+                                (related ?s ?r ?o)")
+                       1)))
+      ;; CLAIMED: history too, with the claim itself.
+      (let ((rows (ee-q g "(claimed ?c ?s \"knows\" ?o)")))
+        (is (equal '("a" "c") (keys rows 1)))
+        (is (every (lambda (r) (typep (first r) 'knows)) rows))))))
+
+(test a-link-claim-is-retracted-and-reopened
+  (with-cl-graph (g)
+    (cl-seed g)
+    (flet ((current ()
+             (nth-value 1 (graph-db:count-index-lookup
+                           g 'cl-fact
+                           '(graph-db.spacetime::relation) "owns"))))
+      (is (= 1 (current)))
+      (let ((r (with-transaction (:graph g)
+                 (retract-claim (cl-find g "a" "owns")))))
+        (is-false (claim-current-p (cl-find g "a" "owns")))
+        (is (= 0 (current)))
+        (with-transaction (:graph g) (reopen-claim r))
+        (is-true (claim-current-p (cl-find g "a" "owns")))
+        (is (= 1 (current)))))))
+
+(test the-family-scan-and-the-lookup-by-id-take-either-kind
+  (with-cl-graph (g)
+    (cl-seed g)
+    (is (equal '(cl-fact-binary cl-fact-binary cl-fact-unary knows knows
+                 owns)
+               (cl-classes (map-claims #'identity g 'cl-fact
+                                       :collect-p t))))
+    (let ((n 0))
+      (map-claims (lambda (c) (declare (ignore c)) (incf n)) g 'cl-fact)
+      (is (= 6 n)))
+    (is (null (map-claims #'identity g 'cl-other :collect-p t)))
+    (is-true (claim-family-in-store-p 'cl-fact g))
+    (is-false (claim-family-in-store-p 'ee-claim g))))
+
+(test claim-lookup-by-id-takes-either-kind
+  "A vertex lookup of an edge claim's id must not be how a reader
+tells the kinds apart: with the node cache on it can return the edge
+(review focus 2)."
+  (dolist (*cl-cache* '(nil t))
+    (with-cl-graph (g)
+      (cl-seed g)
+      (dolist (relation '("knows" "name"))
+        (let* ((c (cl-find g "a" relation))
+               (again (graph-db.spacetime::%claim-by-id g (id c))))
+          (is (eq (class-of c) (class-of again)))
+          (is (equal (claim-identity-key c)
+                     (claim-identity-key again)))))
+      ;; And the readers agree with the cache on as with it off.
+      (is (equal '(cl-fact-binary cl-fact-binary cl-fact-unary knows owns)
+                 (cl-classes (claims-touching g 'cl-fact :cl-things "a"
+                                              :role :subject)))))))
+
+;;; --- validators and audits over link claims ------------------------------
+
+(test the-membership-validator-reads-link-claims
+  "A declared membership set over a link relation: a subject holds one
+live member, a second is refused, and the audit reads link claims."
+  (unwind-protect
+       (progn
+         (def-disjoint-membership cl-fact :graph-db-claim-link-test
+           :relation "knows" :object-namespace :cl-things
+           :object-keys ("b" "c") :name cl-knows-one)
+         (with-cl-graph (g)
+           (cl-things g "a" "b" "c")
+           (with-transaction (:graph g) (cl-claim g "a" "knows" "b"))
+           (signals membership-disjointness-violation
+             (with-transaction (:graph g) (cl-claim g "a" "knows" "c")))
+           (multiple-value-bind (violations checked)
+               (check-disjoint-memberships g)
+             (is (null violations))
+             (is (= 1 checked)))))
+    (undef-disjoint-membership cl-fact :graph-db-claim-link-test
+                               :name cl-knows-one)))
+
+(defun cl-span-claim (g subject object from to)
+  "A HOLDS link valid over [FROM, TO), days of December 2026."
+  (make-claim 'cl-span :graph g
+              :subject-namespace :cl-things :subject-key subject
+              :relation "holds" :producer "p" :standing :observed
+              :object-namespace :cl-things :object-key object
+              :extent (exact-interval (ts 2026 12 from)
+                                      (ts 2026 12 to))))
+
+(test the-temporal-validator-reads-link-claims
+  "Two periods of one link are two edges between one pair: disjoint
+they stand, overlapping the second is refused, and the audit reads
+them (review focus 3)."
+  (with-cl-graph (g)
+    (destructuring-bind (a b) (cl-things g "a" "b")
+      (with-transaction (:graph g) (cl-span-claim g "a" "b" 1 4))
+      (with-transaction (:graph g) (cl-span-claim g "a" "b" 5 9))
+      (is (= 2 (length (graph-db:map-edges
+                        #'identity g :collect-p t
+                        :from-vertex a :to-vertex b
+                        :edge-type 'holds))))
+      (signals extent-disjointness-violation
+        (with-transaction (:graph g) (cl-span-claim g "a" "b" 8 12)))
+      (multiple-value-bind (violations checked)
+          (check-extent-disjointness g 'cl-span)
+        (is (null violations))
+        (is (= 2 checked))))))
+
+(test the-linking-sweep-skips-link-claims
+  "The sweep links the vertex claims of a family with links and leaves
+its link claims, which are their own edges, alone."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (let ((graph-db.spacetime:*link-claims-at-write* nil))
+      (with-transaction (:graph g)
+        (cl-claim g "a" "exists" nil)
+        (cl-claim g "a" "likes" "b")
+        (cl-claim g "a" "knows" "b")))
+    ;; exists: its subject.  likes: its subject and its object.
+    (let ((linked (link-claim-endpoints g :family 'cl-fact)))
+      (is (= 3 linked)))
+    (let ((linked (link-claim-endpoints g)))
+      (is (= 0 linked)))))

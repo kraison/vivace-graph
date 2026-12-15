@@ -10,11 +10,23 @@
 (in-package #:graph-db.spacetime)
 
 (defun %claim-linked-endpoint (claim type graph)
-  "The vertex CLAIM's TYPE edge points at, in GRAPH only; NIL when
-unlinked or when the endpoint lives in another store."
-  (let ((e (first (graph-db:outgoing-edges claim :graph graph
-                                                 :edge-type type))))
-    (when e (graph-db:lookup-vertex (graph-db:to e) :graph graph))))
+  "The vertex at CLAIM's TYPE end (SUBJECT-OF or OBJECT-OF), in GRAPH
+only; NIL when unlinked or when the endpoint lives in another store.
+A link claim is the edge between its ends: its FROM and its TO (GH
+#630)."
+  (if (typep claim 'graph-db:edge)
+      (graph-db:lookup-vertex (if (eq type 'subject-of)
+                                  (graph-db:from claim)
+                                  (graph-db:to claim))
+                              :graph graph)
+      (let ((e (first (graph-db:outgoing-edges claim :graph graph
+                                                     :edge-type type))))
+        (when e (graph-db:lookup-vertex (graph-db:to e) :graph graph)))))
+
+(defun %link-classes ()
+  "Every registered family's link class."
+  (loop for f being the hash-values of *claim-families*
+        when (claim-family-link f) collect (claim-family-link f)))
 
 (defun %solve-claims (claim subject relation object require-current cont)
   "The engine behind RELATED/3 and CLAIMED/4.  Arguments are already
@@ -44,7 +56,19 @@ refusal), as an unbounded generator is refused elsewhere."
                   (let ((c (graph-db:lookup-vertex (graph-db:from e)
                                                     :graph graph)))
                     (when c (try c))))
-                graph :vertex vertex :direction :in :edge-type type)))
+                graph :vertex vertex :direction :in :edge-type type)
+               ;; And the link claims at VERTEX, its own edges: out
+               ;; for a subject, in for an object.  Past the liveness
+               ;; test when history is wanted (GH #630).
+               (let ((links (%link-classes)))
+                 (when links
+                   (graph-db:map-edges
+                    (lambda (e)
+                      (unless (graph-db:deleted-p e) (try e)))
+                    graph :vertex vertex
+                          :direction (if (eq type 'subject-of) :out :in)
+                          :include-edge-types links
+                          :include-deleted-p (not require-current))))))
       (cond ((not (graph-db::var-p subject))
              (when (graph-db::vertex-p subject)
                (claims-into subject 'subject-of)))

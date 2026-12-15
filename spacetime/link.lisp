@@ -158,22 +158,23 @@ must never see."
 ;;; ---------------------------------------------------------------------------
 
 (defun %family-parents-in (graph family)
-  "Parent class names to sweep in GRAPH: FAMILY's alone
+  "The families to sweep in GRAPH: FAMILY's alone
 (UNKNOWN-CLAIM-FAMILY if unregistered), else every registered family
-whose parent type is defined in GRAPH's schema -- a type defined but
-never written costs one empty MAP-VERTICES."
+GRAPH's schema carries -- a type defined but never written costs one
+empty MAP-VERTICES.  CLAIM-FAMILYs, not parent names: with :LINKS the
+parent is a mix-in, and the sweep scans the family's vertex types (GH
+#630)."
   (if family
-      (let ((parent (claim-family-parent (claim-family family))))
-        (when (graph-db:lookup-node-type-by-name parent :vertex :graph graph)
-          (list parent)))
-      (let ((parents '()))
+      (let ((fam (claim-family family)))
+        (when (claim-family-in-store-p fam graph)
+          (list fam)))
+      (let ((families '()))
         (maphash (lambda (parent fam)
-                   (declare (ignore fam))
-                   (when (graph-db:lookup-node-type-by-name
-                          parent :vertex :graph graph)
-                     (push parent parents)))
+                   (declare (ignore parent))
+                   (when (claim-family-in-store-p fam graph)
+                     (push fam families)))
                  *claim-families*)
-        parents)))
+        families)))
 
 (defun %missing-endpoints (claim graph)
   "The (CTOR TYPE NAMESPACE KEY) entries of CLAIM's endpoints that have
@@ -213,7 +214,8 @@ ids escape the pin."
                    (return-from scan))
                  (push (cons (graph-db:id c) missing) work)
                  (incf n)))))
-         graph :vertex-type parent)))
+         ;; Vertex claims only: a link claim is its own edge.
+         graph :include-vertex-types (claim-family-vertex-types parent))))
     (values (nreverse work) more)))
 
 (defun %sweep-resolution (namespace key seen)

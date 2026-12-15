@@ -67,6 +67,12 @@ refused redeclaration leaves the classes as they were (GH #630)."
              :existing (%family-class-names old)
              :proposed (if links '(:links t) '(:links nil))))))
 
+(defun %family (designator)
+  "DESIGNATOR as a CLAIM-FAMILY: one already, or a parent class name."
+  (if (claim-family-p designator)
+      designator
+      (claim-family designator)))
+
 (defun %register-claim-family (parent unary binary temporal-p
                                &optional object link)
   "Register PARENT's family.  Re-declaring with the same UNARY, BINARY

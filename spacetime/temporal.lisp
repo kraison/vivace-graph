@@ -92,18 +92,18 @@ does (GH #296, design §2.3)."
             (seen (make-hash-table :test 'equalp)))
         (dolist (w (graph-db::writes tx))
           (let* ((node (graph-db::node w))
-                 (family (and (typep node 'graph-db:vertex)
-                              (find-if (lambda (f)
-                                         (typep node
-                                                (claim-family-parent f)))
-                                       families))))
+                 ;; A claim is a vertex or, for a link relation, an
+                 ;; edge: the family's parent admits both (GH #630).
+                 (family (find-if (lambda (f)
+                                    (typep node (claim-family-parent f)))
+                                  families)))
             (when (and family
                        (%live-claim-p node)
                        (not (gethash (graph-db:id node) seen)))
               (setf (gethash (graph-db:id node) seen) t)
               (unless view
                 (setf view (graph-db:make-commit-view graph tx)))
-              (let* ((binary (claim-family-binary family))
+              (let* ((binary (claim-family-object family))
                      (others (%overlapping-siblings
                               node
                               (%post-commit-subject-claims
@@ -146,16 +146,16 @@ not the same as a clean audit."
   (let ((family (claim-family claim-class)))
     (if (not (claim-family-temporal-p family))
         (values nil 0)
-        (let ((binary (claim-family-binary family))
+        (let ((binary (claim-family-object family))
               (groups (make-hash-table :test 'equal))
               (checked 0)
               (violations '()))
-          (graph-db:map-vertices
+          (map-claims
            (lambda (c)
              (incf checked)
              (when (%live-claim-p c)
                (push c (gethash (%base-tuple-key c binary) groups))))
-           graph :vertex-type (claim-family-parent family))
+           graph family)
           (maphash
            (lambda (key claims)
              (let ((bad (remove-if-not

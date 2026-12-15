@@ -7,12 +7,6 @@
 
 (in-package #:graph-db.spacetime)
 
-(defun %family (designator)
-  "DESIGNATOR as a CLAIM-FAMILY: one already, or a parent class name."
-  (if (claim-family-p designator)
-      designator
-      (claim-family designator)))
-
 (defun %link-families ()
   "Every registered family that has a link class."
   (loop for f being the hash-values of *claim-families*
