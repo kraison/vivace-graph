@@ -7328,6 +7328,82 @@ the schema version floor at its first linkable write, not only when
 the sweep is run — harmless, since a claim store already needs its
 tenant's ~def-claim-classes~ types loaded to write claims at all.
 
+*** Link claims: a claim stored as the edge between its ends (GH #630)
+
+A binary claim between two things names both by key, and is one vertex
+whether or not the things are nodes. Where both are nodes, the
+relationship can be the edge between them instead, with the claim's
+slots on the edge: a *link claim*. A walk from one thing to the other
+is then one hop along the engine's adjacency index.
+
+A family opts in, and each relation is declared:
+
+#+begin_src lisp
+(def-claim-classes fact :my-store :links t)
+(def-claim-link fact has-installed :my-store
+  :slots ((first-seen) (last-seen)))
+#+end_src
+
+- ~:links t~ makes ~fact~ a mix-in, neither vertex nor edge, and adds
+  ~fact-object~, a mix-in holding the object slots, and ~fact-link~, an
+  edge class. ~fact-unary~ and ~fact-binary~ are vertex classes as
+  before. The indexes, the counts and the binary identity are declared
+  on the mix-ins, so each covers a claim whichever way it is stored.
+  Without ~:links~ a family expands exactly as it did.
+- ~def-claim-link~ defines ~has-installed~ as an edge class under
+  ~fact-link~, with the relation's own properties as its slots. *The
+  class is named by the relation*, in the family's package, and that
+  name is the only record that the relation is a link:
+  ~(claim-link-class 'fact "has-installed")~ reads the class
+  hierarchy. ~create-claim-link~ is the run-time twin; the schema
+  manifest restores its class, and with it the relation's being a link.
+
+Write with ~make-claim~, which stores a relation as it was declared:
+
+#+begin_src lisp
+(with-transaction (:graph g)
+  (make-claim 'fact :graph g
+              :subject-namespace :hosts :subject-key "h-17"
+              :relation "has-installed"
+              :object-namespace :packages :object-key "p-9"
+              :producer "inventory" :standing :observed))
+#+end_src
+
+The write finds the one source node for each end in the claim's store
+(nodes the open transaction is creating included), or takes
+~:subject-node~ and ~:object-node~ from a caller that holds them; an
+end in another store must be passed. An end with no node, or with
+several, signals ~unresolved-link-endpoint~: a link never falls back
+to a vertex claim.
+
+*One representation per relation*, kept at commit on every write
+path. A binary vertex claim of a link relation is refused
+(~claim-representation-violation~), as is a link edge whose relation is
+not its class's, and the first edge of a link class in a store that
+already holds claims of that relation.
+
+*What a walk sees.* Every reader of adjacency reaches an edge through
+~active-edge-p~, and a family's link class has a method on it that
+also asks ~claim-holds-p~: the claim is not retracted, its standing is
+a presence, and its validity covers the instant (~*claim-walk-instant*~,
+the present unless bound). So ~outgoing-edges~, ~map-edges~, ~traverse~,
+~reachable/3~, the generated ~has-installed/2~ and ~related/3~ all
+yield a link only while it holds. History, absences and other periods
+are read through the claim readers, which read past that test:
+~claims-touching~, ~node-claims~, ~claimed/4~, ~map-claims~ and the
+~:as-of~ readers.
+
+*A node that is an end of a link claim cannot be deleted*, current
+claim or not, unless the same transaction deletes those claims
+(~endpoint-has-link-claims~). The engine hides an edge whose end is
+deleted and later collects it, which would lose a claim without
+retracting it. Say that a thing is gone with a claim, and keep its
+node.
+
+Not here: an edge cannot end at an edge, so a claim about a claim
+still names it by identity key (GH #632); and a link claim keeps its
+ends' names as slots beside ~from~ and ~to~.
+
 *** Vocabulary: what a family names (GH #350)
 
 Before an exact read a caller often needs to know what is there:

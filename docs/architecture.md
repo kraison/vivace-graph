@@ -27,8 +27,10 @@ and `graph.lisp` are as of that branch), and against the #614 branch,
 the HTTP thread is Hunchentoot's own listener, in the thread figure,
 and `http-listener.lisp` joins `rest.lisp` in the layers figure; the
 lines cited in `rest.lisp`, `gui/server.lisp` and `http-listener.lisp`
-are as of that branch). Each figure names the files it
-rests on. The figures are SVG files drawn by
+are as of that branch), and against the #630 branch, 2026-12-15
+(#630: the link claim in the claim model; #631, a declaration's build
+under a mix-in owner, changes no figure). Each figure names the files
+it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
 change alters what a figure shows, edit that figure's function, run
@@ -174,13 +176,17 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 
 ## The claim model
 
-The spacetime add-on stores claims as ordinary vertices: a claim family
+The spacetime add-on stores claims as ordinary nodes: a claim family
 is a parent class with a unary and a binary subclass, declared by
 `def-claim-classes`, and nothing in `spacetime/` or `rules/` writes a
 file of its own. What makes the model worth a picture is how its
 records point at one another: almost never by an edge, almost always by
-a value that names a record, joined in code. The manual's spacetime
-chapters and `docs/rules.md` give the semantics.
+a value that names a record, joined in code. The one exception is a
+**link claim** (#630): in a family declared with `:links t`, a relation
+declared by `def-claim-link` is an edge class named by the relation,
+and a claim of it is the edge from its subject's node to its object's,
+with the claim's slots on the edge. The manual's spacetime chapters
+and `docs/rules.md` give the semantics.
 
 ![the spacetime claim model: a claim family's slots and keys, its
 endpoints, the rules schema and the derivation and firing records that
@@ -188,7 +194,13 @@ name claims by identity key](architecture/claims.svg)
 
 A solid arrow is an edge node the store can follow: the `subject-of`
 and `object-of` edges, which are an optional cache made only when the
-endpoint is unambiguous and in the same store. A dashed arrow is a
+endpoint is unambiguous and in the same store, and a link claim, which
+is itself the edge between its two ends. With `:links` the parent and
+`<parent>-object` are mix-ins, neither vertex nor edge, so each index
+and the binary identity cover a claim whichever way it is stored; a
+walk along a link edge sees it only while its claim holds
+(`active-edge-p`), and a node that is an end of a link claim cannot be
+deleted. A dashed arrow is a
 value: an endpoint is named by namespace and key and found through its
 class's key-slot index; a derivation's subject and object are identity
 keys, so a premise may sit in another store, named by `method`; a
@@ -201,7 +213,10 @@ versions a read at an epoch walks, which are the engine's archived
 heads, not an entity of the model.
 
 *Drawn from:* `spacetime/claim.lisp:14-48, 111-134, 160-262, 373-420,
-468-585, 628-630`; `spacetime/claim-query.lisp:29-131, 162-244,
+468-585, 628-630` as they were at 9f93563, and for the link claim
+`spacetime/claim.lisp` (`def-claim-classes`, the `:links` arm) and
+`spacetime/claim-link.lisp` at the #630 branch;
+`spacetime/claim-query.lisp:29-131, 162-244,
 396-462, 520-581, 643-690`; `spacetime/source.lisp:16-45, 199-279`;
 `spacetime/resolve.lisp:9-72`; `spacetime/link.lisp:41-143, 285-300`;
 `spacetime/register.lisp:297-313, 374-398`;

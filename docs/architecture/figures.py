@@ -502,6 +502,20 @@ def fig_claims():
            "rule and production specs",
            "compiled rules · forward state",
            "the compiled-query cache"], "note")
+    # a family declared with :links (GH #630)
+    f.box(720, 560, 496, 126, "link claim  (def-claim-link)",
+          ["a relation declared a link is an edge class named by the "
+           "relation, under <parent>-link:",
+           "one edge from the subject's node to the object's, the "
+           "claim's slots on it and the relation's own",
+           "<parent> and <parent>-object are then mix-ins: one index "
+           "and one identity over both kinds",
+           "a walk sees a link that holds now (active-edge-p); a node "
+           "with link claims is not deleted",
+           "one representation per relation, kept at commit"],
+          "store")
+    f.edge([(945, 560), (945, 346), (1150, 346), (1150, src["b"])])
+    f.label(1046, 340, "from, to: its ends' nodes", "middle")
     cr, cl, cb = claim["r"], claim["x"], claim["b"]
     # endpoints are named by value
     y = claim["row"](0)

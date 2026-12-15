@@ -804,6 +804,16 @@ first and only the reconcile is transactional (see `:scope` below).
 lacks, is a `:refused` report tagged `:rule` -- on every path, whether
 or not the rule is part of a recursive stratum (GH #333).
 
+**A head whose relation is a link is written as an edge** (GH #630).
+In a family declared with `:links t`, a run writes each derived claim
+through `graph-db.spacetime:make-claim`, which stores a relation as it
+was declared: a link relation as the edge from the subject's node to
+the object's, any other as a vertex claim. The body reads link claims
+as it reads any other, on every `claim/7` route, and a derivation or a
+firing names a link premise by the same identity key. A store carries
+such a family when it holds one of its types; its parent is a mix-in
+and is not among the store's vertex types.
+
 **A plain pass reads the present; `:history` reads all time.** For a
 sequenced rule (below, "Validity of a derived claim";
 `compiled-rule-sequenced-p`) a plain `run-rule` evaluates the body as
@@ -976,7 +986,11 @@ else one of:
   query control bound around it (`request-query-stop`, GH #519);
   `condition` is the `prolog-resource-error`, and `query-stopped-p`
   is true of it;
-- `:solutions` -- the `*rules-max-solutions*` cap.
+- `:solutions` -- the `*rules-max-solutions*` cap;
+- `:link-endpoint` -- the head's relation is a link (GH #630), and an
+  end of a derived claim has no node, or more than one, in the store:
+  a link claim is the edge between two nodes and is never written as a
+  vertex instead. `condition` is the `unresolved-link-endpoint`.
 
 The vocabulary is closed: a `constraint-violation` none of the three
 family cases name is tagged `:rule`, not with its own class name.
