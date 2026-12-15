@@ -21,6 +21,35 @@
   :registration :none
   :indexed-text :none)
 
+;; A second source class in the SAME namespace: two records under one
+;; key are an ambiguous end.
+(def-source cl-twin :graph-db-claim-link-test
+    ((twin-id :initarg :twin-id :accessor cl-twin-id))
+  :identity     (:namespace :cl-things :key-slot twin-id)
+  :space        :none
+  :time         :none
+  :attribution  (:licence "CC0-1.0" :citation "CL fixtures")
+  :sensitivity  (:class :public)
+  :registration :none
+  :indexed-text :none)
+
+;; A source in another store, for an end the caller resolves.
+(defparameter *cl-far-graph-name* :graph-db-claim-link-far)
+
+(eval-when (:load-toplevel :execute)
+  (setf (gethash *cl-far-graph-name* graph-db::*schema-node-metadata*)
+        nil))
+
+(def-source cl-far :graph-db-claim-link-far
+    ((far-id :initarg :far-id :accessor cl-far-id))
+  :identity     (:namespace :cl-far :key-slot far-id)
+  :space        :none
+  :time         :none
+  :attribution  (:licence "CC0-1.0" :citation "CL fixtures")
+  :sensitivity  (:class :public)
+  :registration :none
+  :indexed-text :none)
+
 ;; The new form, and a family in today's form beside it in one image.
 (def-claim-classes cl-fact :graph-db-claim-link-test :links t)
 (def-claim-classes cl-old :graph-db-claim-link-test)
@@ -61,6 +90,15 @@ generated constructor, below the claim layer's own."
            :object-namespace :cl-things :object-key object
            (append more (unless (getf more :standing)
                           (list :standing :observed)))))))
+
+(defun cl-raw-link (g class from to args)
+  "An edge of CLASS from FROM to TO with the claim slots ARGS, made
+below the claim layer's constructor: what a write path that does not
+go through it would commit."
+  (graph-db::make-edge class from to 1.0
+                       (loop for (k v) on args by #'cddr
+                             collect (cons k v))
+                       :graph g))
 
 (defun cl-classes (nodes)
   (sort (mapcar (lambda (n) (class-name (class-of n))) nodes)
@@ -142,8 +180,7 @@ spans both kinds, and the standing vocabulary is enforced on it
         (make-cl-fact-unary :graph g :subject-namespace :cl-things
                             :subject-key "a" :relation "exists"
                             :producer "p" :standing :observed)
-        (apply #'make-knows :graph g :from a :to b
-               (cl-raw-args "a" "knows" "b")))
+        (cl-raw-link g 'knows a b (cl-raw-args "a" "knows" "b")))
       (is (equal '(cl-fact-unary knows)
                  (cl-classes (graph-db:index-lookup
                               g 'cl-fact
@@ -160,16 +197,17 @@ spans both kinds, and the standing vocabulary is enforced on it
                                :object-key "b")))
       (signals graph-db:value-constraint-violation
         (with-transaction (:graph g)
-          (apply #'make-knows :graph g :from a :to b
-                 (cl-raw-args "a" "knows" "a" :standing :nonsense)))))))
+          (cl-raw-link g 'knows a b
+                       (cl-raw-args "a" "knows" "a"
+                                    :standing :nonsense)))))))
 
 (test the-version-stamp-is-renewed-on-an-edge-claim
   "SAVE's :BEFORE method is on the mix-in, so it fires for an edge."
   (with-cl-graph (g)
     (destructuring-bind (a b) (cl-things g "a" "b")
       (let* ((e (with-transaction (:graph g)
-                  (apply #'make-knows :graph g :from a :to b
-                         (cl-raw-args "a" "knows" "b"))))
+                  (cl-raw-link g 'knows a b
+                               (cl-raw-args "a" "knows" "b"))))
              (first (claim-version-stamp
                      (graph-db:lookup-edge (id e) :graph g))))
         (with-transaction (:graph g)
@@ -256,15 +294,16 @@ as it was (design 5.2)."
               (cl-violation-reason
                (lambda ()
                  (with-transaction (:graph g)
-                   (apply #'make-knows :graph g :from a :to b
-                          (cl-raw-args "a" "owns" "b")))))))
+                   (cl-raw-link g 'knows a b
+                                (cl-raw-args "a" "owns" "b")))))))
       ;; Nor is the family's link class itself instantiated.
       (is (eq :relation-mismatch
               (cl-violation-reason
                (lambda ()
                  (with-transaction (:graph g)
-                   (apply #'make-cl-fact-link :graph g :from a :to b
-                          (cl-raw-args "a" "cl-fact-link" "b"))))))))))
+                   (cl-raw-link g 'cl-fact-link a b
+                                (cl-raw-args "a" "cl-fact-link"
+                                             "b"))))))))))
 
 (test the-first-edge-of-a-relation-held-as-vertex-claims-is-refused
   "A relation declared a link after a store came to hold vertex claims
@@ -274,11 +313,10 @@ it is written.  Asked once per class and store (design 5.4)."
            (cl-violation-reason
             (lambda ()
               (with-transaction (:graph g)
-                (apply (fdefinition
-                        (intern "MAKE-LATER" :graph-db/spacetime-test))
-                       :graph g :from from :to to
-                       (cl-raw-args (cl-thing-id from) "later"
-                                    (cl-thing-id to))))))))
+                (cl-raw-link g (intern "LATER" :graph-db/spacetime-test)
+                             from to
+                             (cl-raw-args (cl-thing-id from) "later"
+                                          (cl-thing-id to))))))))
     (with-cl-graph (g)
       (destructuring-bind (a b) (cl-things g "a" "b")
         (with-transaction (:graph g)
@@ -311,3 +349,150 @@ no record of its own (design 5.2)."
       (graph-db:materialize-schema graph-db::*system-directory*)
       (is (eq name (claim-link-class 'cl-fact "made-live")))
       (is-true (subtypep name 'cl-fact-link)))))
+
+;;; --- writing (design 5.3) -------------------------------------------------
+
+(defun cl-claim (g subject relation object &rest more)
+  "MAKE-CLAIM of CL-FACT from the thing SUBJECT to OBJECT: a key string
+for a thing, a (NAMESPACE . KEY) pair, or NIL for a unary claim."
+  (apply #'make-claim 'cl-fact :graph g
+         :subject-namespace :cl-things :subject-key subject
+         :relation relation
+         (append (cond ((null object) '())
+                       ((consp object)
+                        (list :object-namespace (car object)
+                              :object-key (cdr object)))
+                       (t (list :object-namespace :cl-things
+                                :object-key object)))
+                 more
+                 (unless (getf more :producer) (list :producer "p"))
+                 (unless (getf more :standing)
+                   (list :standing :observed)))))
+
+(test make-claim-routes-by-relation
+  "A link relation is one edge from the subject's node to the
+object's; any other relation is a vertex claim, as before."
+  (with-cl-graph (g)
+    (destructuring-bind (a b) (cl-things g "a" "b")
+      (let (link name exists)
+        (with-transaction (:graph g)
+          (setf link (cl-claim g "a" "knows" "b")
+                name (cl-claim g "a" "name" '(:text . "alpha"))
+                exists (cl-claim g "a" "exists" nil)))
+        (is (typep link 'knows))
+        (is (equalp (id a) (graph-db:from link)))
+        (is (equalp (id b) (graph-db:to link)))
+        (is (equal "knows" (claim-relation link)))
+        (is (typep name 'cl-fact-binary))
+        (is (typep exists 'cl-fact-unary))
+        (is (equal '(cl-fact-binary cl-fact-unary knows)
+                   (cl-classes (claims-touching g 'cl-fact :cl-things "a"
+                                                :role :subject))))
+        (is (= 1 (length (graph-db:outgoing-edges
+                          (lookup-vertex (id a) :graph g)
+                          :graph g :edge-type 'knows))))))))
+
+(test link-claim-in-its-own-transaction
+  "The ends are made and the link written in one transaction: the
+write finds them, and a read in that transaction sees the claim."
+  (with-cl-graph (g)
+    (let (seen)
+      (with-transaction (:graph g)
+        (make-cl-thing :graph g :thing-id "a")
+        (make-cl-thing :graph g :thing-id "b")
+        (cl-claim g "a" "knows" "b")
+        (setf seen (cl-classes (claims-touching g 'cl-fact :cl-things "a"
+                                                :role :subject))))
+      (is (equal '(knows) seen))
+      (is (equal '(knows)
+                 (cl-classes (claims-touching g 'cl-fact :cl-things "a"
+                                              :role :subject)))))))
+
+(test a-link-takes-the-nodes-its-caller-holds
+  "A given node is verified against the claim's own names; a link
+class's constructor takes :SUBJECT-NODE and :OBJECT-NODE and not the
+edge's :FROM and :TO."
+  (with-cl-graph (g)
+    (destructuring-bind (a b) (cl-things g "a" "b")
+      (let ((link (with-transaction (:graph g)
+                    (cl-claim g "a" "knows" "b"
+                              :subject-node a :object-node b))))
+        (is (equalp (id b) (graph-db:to link))))
+      (signals endpoint-mismatch
+        (with-transaction (:graph g)
+          (cl-claim g "b" "knows" "a" :subject-node a)))
+      (let ((own (with-transaction (:graph g)
+                   (make-owns :graph g :subject-namespace :cl-things
+                              :subject-key "a" :relation "owns"
+                              :producer "p" :standing :observed
+                              :object-namespace :cl-things
+                              :object-key "b" :since 2020))))
+        (is (typep own 'owns))
+        (is (= 2020 (owns-since own)))
+        (is (equalp (id a) (graph-db:from own))))
+      (signals error
+        (with-transaction (:graph g)
+          (make-owns :graph g :from b :to a
+                     :subject-namespace :cl-things :subject-key "b"
+                     :relation "owns" :producer "p" :standing :observed
+                     :object-namespace :cl-things :object-key "a"))))))
+
+(test a-link-whose-end-has-no-single-node-is-refused
+  "An end with no node, or with more than one, refuses the write and
+names the end.  It never falls back to a vertex claim."
+  (with-cl-graph (g)
+    (cl-things g "a")
+    (with-transaction (:graph g)
+      (make-cl-thing :graph g :thing-id "two")
+      (make-cl-twin :graph g :twin-id "two"))
+    (flet ((refusal (subject object)
+             (handler-case
+                 (progn (with-transaction (:graph g)
+                          (cl-claim g subject "knows" object))
+                        nil)
+               (unresolved-link-endpoint (c)
+                 (list (unresolved-link-endpoint-role c)
+                       (unresolved-link-endpoint-key c)
+                       (unresolved-link-endpoint-reason c))))))
+      (is (equal '(:object "nobody" :none) (refusal "a" "nobody")))
+      (is (equal '(:subject "nobody" :none) (refusal "nobody" "a")))
+      (is (equal '(:object "two" :ambiguous) (refusal "a" "two")))
+      (is (null (claims-touching g 'cl-fact :cl-things "a"))))))
+
+(test a-link-may-end-in-another-store-when-given-the-node
+  (with-cl-graph (g)
+    (with-temp-directory (far-dir)
+      (let ((far (make-graph *cl-far-graph-name* (namestring far-dir)
+                             :buffer-pool-size 1000)))
+        (unwind-protect
+             (let ((a (first (cl-things g "a")))
+                   (f (with-transaction (:graph far)
+                        (make-cl-far :graph far :far-id "f"))))
+               (let ((link (with-transaction (:graph g)
+                             (cl-claim g "a" "knows" '(:cl-far . "f")
+                                       :object-node f))))
+                 (is (equalp (id a) (graph-db:from link)))
+                 (is (equalp (id f) (graph-db:to link))))
+               ;; Not given, it is not looked for in the other store.
+               (signals unresolved-link-endpoint
+                 (with-transaction (:graph g)
+                   (cl-claim g "a" "owns" '(:cl-far . "f")))))
+          (ignore-errors (close-graph far)))))))
+
+(test an-edge-claim-has-the-identity-key-of-the-same-vertex-claim
+  "The key does not say how the claim is stored: a derivation or a
+firing names a link claim as it names any other (design 2)."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (let ((edge (with-transaction (:graph g)
+                  (cl-claim g "a" "knows" "b")))
+          (vertex (with-transaction (:graph g)
+                    (make-cl-old-binary
+                     :graph g :subject-namespace :cl-things
+                     :subject-key "a" :relation "knows" :producer "p"
+                     :standing :observed :object-namespace :cl-things
+                     :object-key "b"))))
+      (is (equal (claim-identity-key vertex) (claim-identity-key edge)))
+      ;; A binary key: it names the object.
+      (is (equal "b" (nth-value 5 (split-claim-identity-key
+                                   (claim-identity-key edge))))))))

@@ -42,7 +42,7 @@ regeneration, which node ids do not (GH #303).  Fields join on |, with
                      ;; it unbound, so the report signalled (GH #335).
                      (error 'unknown-claim-family
                             :parent (class-name (class-of claim)))))
-         (binary-p (typep claim (claim-family-binary family)))
+         (binary-p (typep claim (claim-family-object family)))
          (fields
            (append
             (list (%identity-key-field (claim-producer claim))

@@ -191,3 +191,21 @@ class")
                        (:relation-has-vertex-claims
                         "the store already holds claims of the \
 relation, and this would be its first edge"))))))
+
+(define-condition unresolved-link-endpoint (spacetime-error)
+  ((role :initarg :role :reader unresolved-link-endpoint-role)
+   (namespace :initarg :namespace
+              :reader unresolved-link-endpoint-namespace)
+   (key :initarg :key :reader unresolved-link-endpoint-key)
+   ;; :NONE or :AMBIGUOUS
+   (reason :initarg :reason :reader unresolved-link-endpoint-reason))
+  (:report (lambda (c s)
+             (format s "A link claim's ~(~A~) (~S ~S) has ~A in the ~
+claim's store.  A link is an edge between two nodes: make the node ~
+first, or pass the one meant (GH #630)."
+                     (unresolved-link-endpoint-role c)
+                     (unresolved-link-endpoint-namespace c)
+                     (unresolved-link-endpoint-key c)
+                     (ecase (unresolved-link-endpoint-reason c)
+                       (:none "no node")
+                       (:ambiguous "more than one node"))))))

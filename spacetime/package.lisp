@@ -47,7 +47,10 @@
    #:claim-family-object #:claim-family-link
    #:claim-family-vertex-types
    ;; claims as edges (GH #630)
-   #:def-claim-link #:create-claim-link
+   #:def-claim-link #:create-claim-link #:make-claim
+   #:unresolved-link-endpoint #:unresolved-link-endpoint-role
+   #:unresolved-link-endpoint-namespace #:unresolved-link-endpoint-key
+   #:unresolved-link-endpoint-reason
    #:claim-link-class #:claim-link-classes #:claim-link-relation
    #:claim-link-conflict #:claim-link-conflict-reason
    #:claim-representation-violation

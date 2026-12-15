@@ -33,7 +33,8 @@ RELATION is not a link of FAMILY (a parent name or a CLAIM-FAMILY).
 Read from the class hierarchy alone: the class named by RELATION in
 the package of the family's parent, when it is a subclass of the
 family's link class.  So a link declared at run time is one again as
-soon as the schema manifest has restored its class."
+soon as the schema manifest has restored its class -- and its
+MAKE-<NAME> is this file's again, which is checked here."
   (let* ((family (%family family))
          (link (claim-family-link family)))
     (when (and link (stringp relation))
@@ -43,7 +44,7 @@ soon as the schema manifest has restored its class."
              (not (eq name link))
              (find-class name nil)
              (subtypep name link)
-             name)))))
+             (%ensure-link-constructor family name))))))
 
 (defun claim-link-classes (family)
   "The names of FAMILY's link classes, each a declared link relation."
@@ -95,7 +96,7 @@ cannot read the family's registration at compile time."
        (%check-claim-link ',family ',name)
        (graph-db:def-edge ,name (,link) ,slots ,graph-name
          :keep-revisions ,(1- (expt 2 32)))
-       ',name)))
+       (%ensure-link-constructor (claim-family ',family) ',name))))
 
 (defun create-claim-link (family name &key slots)
   "DEF-CLAIM-LINK's run-time twin, as CREATE-EDGE-TYPE twins DEF-EDGE:
@@ -110,8 +111,117 @@ and with it the relation's being a link.  Returns NAME."
      :default-store (graph-db::node-type-graph-name
                      (graph-db::%find-registered-node-type
                       (claim-family-unary fam) :vertex))
-     :keep-revisions (1- (expt 2 32))))
-  name)
+     :keep-revisions (1- (expt 2 32)))
+    (%ensure-link-constructor fam name)))
+
+;;; ---------------------------------------------------------------------------
+;;; Writing (section 5.3)
+;;; ---------------------------------------------------------------------------
+
+(defun %class-constructor (class)
+  "The MAKE-<CLASS> function, interned where CLASS is.  From
+SYMBOL-NAME, not FORMAT: ~A on a symbol follows *PRINT-CASE*."
+  (fdefinition (intern (concatenate 'string "MAKE-" (symbol-name class))
+                       (symbol-package class))))
+
+(defun %link-end (graph role namespace key given creates)
+  "The one node a link claim's ROLE end is: GIVEN, verified against
+NAMESPACE and KEY, else the single source node of them in GRAPH or in
+CREATES, the open transaction's own.  None or several signals
+UNRESOLVED-LINK-ENDPOINT: a link never falls back to a vertex claim."
+  (if given
+      (%verify-endpoint-node given namespace key)
+      (let ((candidates (%same-store-candidates graph namespace key
+                                                creates)))
+        (when (or (null candidates) (cdr candidates))
+          (error 'unresolved-link-endpoint
+                 :role role :namespace namespace :key key
+                 :reason (if candidates :ambiguous :none)))
+        (first candidates))))
+
+(defun %make-link-claim (family class args)
+  "Make the link claim ARGS describe, an edge of CLASS from its
+subject's node to its object's: what a link class's MAKE-<NAME> does.
+ARGS are MAKE-<FAMILY>-BINARY's, with :SUBJECT-NODE and :OBJECT-NODE
+for ends the caller holds; an end in another store must be given.
+:RELATION defaults to the class's own.  Must run inside the caller's
+transaction."
+  (when (or (%plist-key-p args :from) (%plist-key-p args :to))
+    (error "~S takes :SUBJECT-NODE and :OBJECT-NODE, not :FROM and :TO: ~
+a link claim's ends follow from its names (GH #630)." class))
+  (let ((args (if (getf args :relation)
+                  args
+                  (list* :relation (claim-link-relation class) args))))
+    (%check-claim-identity args (append +claim-identity-slots+
+                                        +claim-object-identity-slots+))
+    (let* ((subject-node (getf args :subject-node))
+           (object-node (getf args :object-node))
+           (graph (graph-db::%default-store-graph
+                   class
+                   (graph-db::node-type-graph-name
+                    (graph-db::%find-registered-node-type class :edge))
+                   (getf args :graph)))
+           (args (%strip-endpoint-node-args
+                  (%claim-encode-extent-arg args))))
+      (when (and (claim-family-temporal-p family)
+                 (null (getf args :extent-sexp)))
+        (error 'missing-claim-identity-component :slot :extent))
+      (check-standing (getf args :standing))
+      (let* ((args (%claim-encode-version-stamp
+                    (%claim-encode-transaction-arg args)))
+             (creates (%transaction-creates))
+             (from (%link-end graph :subject
+                              (getf args :subject-namespace)
+                              (getf args :subject-key)
+                              subject-node creates))
+             (to (%link-end graph :object
+                            (getf args :object-namespace)
+                            (getf args :object-key)
+                            object-node creates)))
+        (graph-db::make-edge
+         (graph-db::node-type-id
+          (graph-db::%ensure-type-in-store class :edge graph))
+         (graph-db:id from) (graph-db:id to) (getf args :weight)
+         (graph-db::%collect-constructor-slots class args)
+         :id (getf args :id) :revision (getf args :revision)
+         :deleted-p (getf args :deleted-p) :graph graph)))))
+
+(defvar *link-constructors* (make-hash-table :test 'eq)
+  "Link class name -> the function this file put under its MAKE-<NAME>.
+A type installed again (redefined, or restored from the schema
+manifest) gets the generated constructor back; this is how that is
+noticed.")
+
+(defun %ensure-link-constructor (family class)
+  "Put %MAKE-LINK-CLAIM under CLASS's MAKE-<NAME> unless it is there."
+  (let ((ctor (intern (concatenate 'string "MAKE-" (symbol-name class))
+                      (symbol-package class))))
+    (unless (and (fboundp ctor)
+                 (eq (fdefinition ctor)
+                     (gethash class *link-constructors*)))
+      (let ((parent (claim-family-parent family)))
+        (setf (gethash class *link-constructors*)
+              (setf (fdefinition ctor)
+                    (lambda (&rest args)
+                      (%make-link-claim (claim-family parent) class
+                                        args))))))
+    class))
+
+(defun make-claim (family &rest args)
+  "Make a claim of FAMILY (a parent name or a CLAIM-FAMILY) from ARGS,
+stored as its relation is declared: a link relation as an edge between
+its ends' nodes, any other as a unary or binary vertex claim -- binary
+when ARGS name an object.  ARGS as MAKE-<FAMILY>-BINARY takes them.
+The one constructor a caller needs who does not know, or care, which
+relations are links (design 5.3)."
+  (let* ((family (%family family))
+         (class (claim-link-class family (getf args :relation))))
+    (cond (class (%make-link-claim family class args))
+          ((or (getf args :object-namespace) (getf args :object-key))
+           (apply (%class-constructor (claim-family-binary family))
+                  args))
+          (t (apply (%class-constructor (claim-family-unary family))
+                    args)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; One representation per relation (section 5.4), kept at commit
