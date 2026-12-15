@@ -563,7 +563,10 @@ write; ENDPOINT-MISMATCH on a wrong node does."
                (defmethod graph-db:active-edge-p ((edge ,link)
                                                   &key graph known-live)
                  (declare (ignore graph known-live))
-                 (and (call-next-method) (claim-holds-p edge))))
+                 ;; The engine's own passes read by liveness alone.
+                 (and (call-next-method)
+                      (or graph-db:*edge-liveness-only*
+                          (claim-holds-p edge)))))
              `((graph-db:def-vertex ,parent ()
                    (,@+claim-shared-slots+ ,@extra-slots)
                  ,graph-name)

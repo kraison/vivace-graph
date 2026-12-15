@@ -305,3 +305,36 @@ the delta, as RELATED/3 does."
           (graph-db.rules::%functor-class '(rl-knows ?a ?b))))
   (is (eq :store-read
           (graph-db.rules::%functor-class '(rl-knows ?a ?b ?w)))))
+
+(test a-rule-walks-links-as-of-its-evaluation-instant
+  "A body goal that walks a link tests the link's validity at the
+run's own instant, as NOW/1 and CLAIM-VALID-AT/2 in the same body do:
+one run has one clock (GH #630, design 5.9)."
+  (with-link-rules-graph (g)
+    (with-transaction ((graph-db::transaction-manager g))
+      (make-rl-thing :graph g :thing-id "a")
+      (make-rl-thing :graph g :thing-id "b"))
+    (with-transaction ((graph-db::transaction-manager g))
+      (rl-claim g "a" "rl-tag" '(:tag . "x"))
+      ;; Valid in January 2026 only.
+      (graph-db.spacetime:make-claim
+       'rtl-claim :graph g :subject-namespace :rl-things
+       :subject-key "a" :relation "rl-knows" :producer "scan"
+       :standing :observed :object-namespace :rl-things
+       :object-key "b"
+       :extent (interval (ts 2026 1 1) (ts 2026 2 1))))
+    (let ((rule (write-rule
+                 g :name "reaches" :version "1" :family "rtl-claim"
+                   :head "(claim ?c rtl-claim \"rl-things\" ?s
+                                 \"rl-reaches\" \"tag\" ?o)"
+                   :body "(claim ?p rtl-claim \"rl-things\" ?s
+                                 \"rl-tag\" \"tag\" ?x)
+                          (find-by-slot ?a rl-thing thing-id ?s)
+                          (rl-knows ?a ?b)
+                          (node-slot-value ?b thing-id ?o)")))
+      (flet ((derived-at (instant)
+               (let ((graph-db::*evaluation-instant* instant))
+                 (graph-db.rules:run-rule g rule))
+               (length (rl-links g "rl-reaches"))))
+        (is (= 1 (derived-at (ts 2026 1 15))))
+        (is (= 0 (derived-at (ts 2026 6 1))))))))

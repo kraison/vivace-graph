@@ -1714,7 +1714,11 @@ ended runs (derived validity §8.2, §8.3, §8.6)."
          (compiled (and (compiled-rule-p rule) rule))
          (graph-db::*evaluation-instant*
            (or graph-db::*evaluation-instant*
-               (graph-db.spacetime::%st-now))))
+               (graph-db.spacetime::%st-now)))
+         ;; A body goal that walks a link walks as of the run's own
+         ;; instant: one run, one clock (GH #630, design 5.9).
+         (graph-db.spacetime:*claim-walk-instant*
+           graph-db::*evaluation-instant*))
     (%check-no-foreign-read-in-transaction "RUN-RULE" foreign)
     (flet ((refuse (tag text &optional condition)
              (setf (rule-report-outcome report) :refused
@@ -1996,12 +2000,16 @@ rest still run.  => the reports, the refused ones first and then the
 rest in the order run.  Compile and the strata order stay
 single-store, so a cycle through another store's rules is not
 detected (S3-P5).  HISTORY is RUN-RULE's, for every sequenced rule."
-  (let ((scope (%normalize-scope graph scope))
-        (reports '())
-        (compiled '())
-        (*history-pass* (and history t))
-        (graph-db::*evaluation-instant*
-          (or graph-db::*evaluation-instant* (graph-db.spacetime::%st-now))))
+  (let* ((scope (%normalize-scope graph scope))
+         (reports '())
+         (compiled '())
+         (*history-pass* (and history t))
+         (graph-db::*evaluation-instant*
+           (or graph-db::*evaluation-instant*
+               (graph-db.spacetime::%st-now)))
+         ;; One run, one clock: a walk along a link (GH #630).
+         (graph-db.spacetime:*claim-walk-instant*
+           graph-db::*evaluation-instant*))
     ;; One scope and one edges cache for every rule compiled (#474).
     (let ((scope (rules-in-scope graph)))
       (with-edges-cache ()

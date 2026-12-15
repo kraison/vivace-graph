@@ -989,3 +989,91 @@ vertex goes."
         (delete-claims-by-producer g 'cl-fact "p")
         (graph-db:mark-deleted (lookup-vertex (id a) :graph g)))
       (is (null (graph-db:index-lookup g 'cl-thing '(thing-id) "a"))))))
+
+;;; --- the engine's own passes read past the walk (design 5.9) --------------
+
+(test an-engine-pass-reads-every-link-claim
+  "A snapshot, an integrity check, a rebuild or an audit reads edges by
+the engine's liveness alone.  A snapshot that walked as a query does
+would leave out every link claim that does not hold, and a replay or
+a migration from it would lose them without a retraction."
+  (with-cl-graph (g)
+    (cl-walk-seed g)
+    (cl-on-the-15th
+      ;; As a walk: two of the seven links hold on the 15th.
+      (is (= 2 (length (graph-db:map-edges #'identity g :collect-p t))))
+      ;; As an engine pass: all seven.
+      (let ((graph-db:*edge-liveness-only* t))
+        (is (= 7 (length (graph-db:map-edges #'identity g
+                                             :collect-p t)))))
+      ;; The snapshot holds three things and seven link claims.
+      (let ((count (graph-db:snapshot g)))
+        (is (= 10 count))))))
+
+(test the-commit-refusals-are-constraint-violations
+  "A refusal that the same write meets again however often it is
+retried is a CONSTRAINT-VIOLATION: a peer's push is rejected, not
+retried, and a rule run reports it (GH #151)."
+  (dolist (c '(claim-representation-violation endpoint-has-link-claims
+               membership-disjointness-violation
+               extent-disjointness-violation))
+    (is (subtypep c 'graph-db:constraint-violation) "~S" c)))
+
+(test a-link-claim-is-not-born-with-a-dead-end
+  "The delete guard covers the delete; this is the other side.  A link
+written in the transaction that deletes its end, to a node deleted
+since the caller resolved it, or to a deleted node handed in, is
+refused: its edge would be hidden from every walk and later collected
+(design 5.6)."
+  (flet ((reason (thunk) (cl-violation-reason thunk)))
+    (with-cl-graph (g)
+      (destructuring-bind (a b c) (cl-things g "a" "b" "c")
+        (declare (ignorable a))
+        ;; Created and its end deleted in one transaction.
+        (is (eq :end-not-live
+                (reason (lambda ()
+                          (with-transaction (:graph g)
+                            (cl-claim g "a" "knows" "b")
+                            (graph-db:mark-deleted
+                             (lookup-vertex (id b) :graph g)))))))
+        ;; Resolved before the transaction, deleted by another first.
+        (let ((stale (lookup-vertex (id c) :graph g)))
+          (with-transaction (:graph g)
+            (graph-db:mark-deleted (lookup-vertex (id c) :graph g)))
+          (is (eq :end-not-live
+                  (reason (lambda ()
+                            (with-transaction (:graph g)
+                              (cl-claim g "a" "knows" "c"
+                                        :object-node stale)))))))
+        (is (null (claims-touching g 'cl-fact :cl-things "a")))))))
+
+(test a-stored-vertex-claim-of-a-link-relation-can-still-be-retracted
+  "A relation declared a link over vertex claims a store already holds
+gets no edge there, but the stored claims are still claims: they are
+retracted and reopened as before (design 5.4, 5.8)."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (let ((old (with-transaction (:graph g)
+                 (make-cl-fact-binary
+                  :graph g :subject-namespace :cl-things :subject-key "a"
+                  :relation "afterwards" :producer "p"
+                  :standing :observed
+                  :object-namespace :cl-things :object-key "b"))))
+      (eval '(def-claim-link cl-fact afterwards
+              :graph-db-claim-link-test))
+      (let ((r (with-transaction (:graph g)
+                 (retract-claim (lookup-vertex (id old) :graph g)))))
+        (is-false (claim-current-p (lookup-vertex (id old) :graph g)))
+        (with-transaction (:graph g) (reopen-claim r))
+        (is-true (claim-current-p (lookup-vertex (id old) :graph g))))
+      ;; A new vertex claim of it is still refused.
+      (is (eq :link-relation-as-vertex
+              (cl-violation-reason
+               (lambda ()
+                 (with-transaction (:graph g)
+                   (make-cl-fact-binary
+                    :graph g :subject-namespace :cl-things
+                    :subject-key "b" :relation "afterwards"
+                    :producer "p" :standing :observed
+                    :object-namespace :cl-things
+                    :object-key "a")))))))))

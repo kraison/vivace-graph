@@ -251,30 +251,64 @@ true; asked of the edge type index until then."
   (plusp (graph-db:count-index-lookup
           graph (claim-family-parent family) '(relation) relation)))
 
-(defun %representation-violation (node family graph creating)
-  "The reason NODE, a claim of FAMILY being written to GRAPH, is stored
-the wrong way for its relation, or NIL.  CREATING: NODE is new."
+(defun %link-end-live-p (graph id tx)
+  "True when ID, an end of a link claim being created in GRAPH, will
+be a live vertex once TX commits: one TX creates and does not delete,
+or a committed, undeleted one TX does not delete.  An id of another
+store is taken as live: it cannot be checked from here (design 5.6)."
+  (let ((tag (graph-db::id-store-tag id)))
+    (if (and tag (not (eql tag (graph-db::store-id graph))))
+        t
+        (let ((fate nil))
+          (dolist (w (graph-db::writes tx))
+            (when (equalp id (graph-db:id (graph-db::node w)))
+              (setf fate (cond ((typep w 'graph-db::tx-delete) :deleted)
+                               ((eq fate :deleted) :deleted)
+                               (t :written)))))
+          (case fate
+            (:deleted nil)
+            (:written t)
+            (t (let ((v (graph-db:lookup-vertex id :graph graph)))
+                 (and v (not (graph-db:deleted-p v))))))))))
+
+(defun %representation-violation (w node family graph tx)
+  "The reason NODE, a claim of FAMILY that the write W of TX puts in
+GRAPH, is stored the wrong way for its relation, or NIL."
   (let ((relation (claim-relation node))
-        (link (claim-family-link family)))
+        (link (claim-family-link family))
+        (creating (typep w 'graph-db::tx-create)))
     (cond ((typep node link)
            (let ((class (class-name (class-of node))))
              (cond ((or (eq class link)
                         (not (equal relation (claim-link-relation class))))
                     :relation-mismatch)
-                   ((and creating
-                         (not (%link-class-in-use-p graph class))
+                   ((not creating) nil)
+                   ((not (and (%link-end-live-p graph (graph-db:from node)
+                                                tx)
+                              (%link-end-live-p graph (graph-db:to node)
+                                                tx)))
+                    :end-not-live)
+                   ((and (not (%link-class-in-use-p graph class))
                          (%relation-held-p graph family relation))
                     :relation-has-vertex-claims))))
+          ;; A NEW vertex claim of a link relation, or one moved to it.
+          ;; A stored one, from before the relation was declared a
+          ;; link, is still retracted and reopened (design 5.8).
           ((and (typep node (claim-family-binary family))
-                (claim-link-class family relation))
+                (claim-link-class family relation)
+                (or creating
+                    (not (equal relation
+                                (claim-relation
+                                 (graph-db::old-node w))))))
            :link-relation-as-vertex))))
 
 (defun %validate-claim-representation (tx graph)
   "The commit validator (GRAPH-DB:*COMMIT-VALIDATORS*): a relation is
-stored one way.  A binary vertex claim of a link relation is refused;
-so is a link edge whose relation is not its class's, and the first
-edge of a link class in a store that already holds claims of that
-relation (design 5.4)."
+stored one way.  A new binary vertex claim of a link relation is
+refused; so is a link edge whose relation is not its class's, one
+created with an end that is not a live node, and the first edge of a
+link class in a store that already holds claims of that relation
+(design 5.4, 5.6)."
   (let ((families (%link-families)))
     (when families
       (dolist (w (graph-db::writes tx))
@@ -286,8 +320,7 @@ relation (design 5.4)."
                           families)))
             (when family
               (let ((reason (%representation-violation
-                             node family graph
-                             (typep w 'graph-db::tx-create))))
+                             w node family graph tx)))
                 (when reason
                   (error 'claim-representation-violation
                          :claim node :relation (claim-relation node)

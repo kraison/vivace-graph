@@ -385,7 +385,10 @@ not deleted, or not disprovable without trusting the tag (GH #208,
       (:missing nil))))
 
 (defmethod active-edge-p ((edge edge) &key (graph *graph*) known-live)
-  "True when EDGE is not deleted and both its endpoints are live.  An
+  "True when EDGE is not deleted and both its endpoints are live: the
+engine's liveness.  An add-on may specialise this to say what a walk
+should see, and must then add nothing while *EDGE-LIVENESS-ONLY* is
+true, which the engine's own passes bind (GH #630).  An
 endpoint whose id is in KNOWN-LIVE, a list, is taken as live without a
 lookup: MAP-EDGES passes the vertex an adjacency read is keyed on, which
 it checked once for the call, so each emitted edge costs one endpoint

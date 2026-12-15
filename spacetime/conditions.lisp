@@ -169,12 +169,13 @@ records live in (GH #378)."
                         "the name is already a class that is not one \
 of this family's links"))))))
 
-(define-condition claim-representation-violation (spacetime-error)
+(define-condition claim-representation-violation
+    (spacetime-error graph-db:constraint-violation)
   ((claim :initarg :claim :reader claim-representation-violation-claim)
    (relation :initarg :relation
              :reader claim-representation-violation-relation)
-   ;; :LINK-RELATION-AS-VERTEX, :RELATION-MISMATCH or
-   ;; :RELATION-HAS-VERTEX-CLAIMS
+   ;; :LINK-RELATION-AS-VERTEX, :RELATION-MISMATCH,
+   ;; :RELATION-HAS-VERTEX-CLAIMS or :END-NOT-LIVE
    (reason :initarg :reason
            :reader claim-representation-violation-reason))
   (:report (lambda (c s)
@@ -190,7 +191,10 @@ claim")
 class")
                        (:relation-has-vertex-claims
                         "the store already holds claims of the \
-relation, and this would be its first edge"))))))
+relation, and this would be its first edge")
+                       (:end-not-live
+                        "one of this link's ends is not a live node: \
+it is deleted, or this transaction deletes it"))))))
 
 (define-condition unresolved-link-endpoint (spacetime-error)
   ((role :initarg :role :reader unresolved-link-endpoint-role)
@@ -210,7 +214,8 @@ first, or pass the one meant (GH #630)."
                        (:none "no node")
                        (:ambiguous "more than one node"))))))
 
-(define-condition endpoint-has-link-claims (spacetime-error)
+(define-condition endpoint-has-link-claims
+    (spacetime-error graph-db:constraint-violation)
   ((node :initarg :node :reader endpoint-has-link-claims-node)
    (claim :initarg :claim :reader endpoint-has-link-claims-claim))
   (:report (lambda (c s)

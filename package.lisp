@@ -407,6 +407,7 @@
            #:revision
            #:deleted-p
            #:active-edge-p
+           #:*edge-liveness-only*
            #:data
            #:traverse
            #:traversal-path

@@ -53,6 +53,14 @@
 
 (defvar *cache-enabled* t)
 
+(defvar *edge-liveness-only* nil
+  "True while one of the engine's own passes reads edges: a snapshot, an
+integrity check, a rebuild, an audit.  ACTIVE-EDGE-P's base method is the
+engine's liveness: the edge and its ends are not deleted.  An add-on may
+specialise it to say what a WALK should see (graph-db/spacetime hides a
+link claim that does not hold), and such a method must add nothing while
+this is true, or the pass would lose what a walk merely hides (GH #630).")
+
 (defparameter *index-backend* :skip-list
   "DEFAULT ordered-map backend for a NEW graph's heap-backed indexes -- views,
 :unique, and the spatial index: :SKIP-LIST (the original; default) or :BPLUS-TREE

@@ -491,7 +491,9 @@ full rebuild on every subsequent open until something happened to save it comple
                            (id node) geom (%node-spatial-type-tag node))
                           (incf count)))))
         (map-vertices #'reindex graph)
-        (map-edges #'reindex graph))
+        ;; By the engine's liveness, not a walk's (GH #630).
+        (let ((*edge-liveness-only* t))
+          (map-edges #'reindex graph)))
       (report-degraded-spatial-indexes graph)
       ;; Every index named above is back in place; mark the sidecar COMPLETE
       ;; again.  A crash before this point re-derives from scratch on the next
@@ -562,7 +564,8 @@ has no per-index completeness granularity -- but it is the safe direction."
           ;; redefined in this image); the vertex scan then simply finds nothing.
           (let ((class (find-class owner-name nil)))
             (if (and class (subtypep class 'edge))
-                (map-edges #'reindex graph :edge-type owner-name)
+                (let ((*edge-liveness-only* t)) ; GH #630
+                  (map-edges #'reindex graph :edge-type owner-name))
                 (map-vertices #'reindex graph :vertex-type owner-name))))
         ;; The (owner . slot) index is back in place; mark the sidecar COMPLETE
         ;; again.  A crash before this point re-derives EVERY index from scratch
