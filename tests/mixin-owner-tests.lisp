@@ -248,6 +248,26 @@ declared after it was stored, as it reports a vertex (GH #630, design
         ;; Two anchors, one vertex, one edge.
         (is (= 4 checked))))))
 
+(test the-value-constraint-audit-skips-a-deleted-edge
+  "The audit reads edges past the liveness test, and still leaves a
+deleted one out (GH #630, design 5.7)."
+  (let ((f (%mo-define)))
+    (%mo-with-store (g dir)
+      (declare (ignorable dir))
+      (%mo-store f '(:edge) "bad")
+      (with-transaction ()
+        (mark-deleted
+         (first (map-edges #'identity g :collect-p t
+                           :edge-type (mo-family-edge f)))))
+      (eval `(def-value-constraint ,(mo-family-mixin f) mo-tag
+               :graph-db-mixin-owner-test
+               :one-of '("good") :name ,(%mo-name "MO-VC-DEL")))
+      (multiple-value-bind (violations checked)
+          (check-value-constraints g)
+        (is (null violations))
+        ;; The two anchors.
+        (is (= 2 checked))))))
+
 ;;; --- a read through a mix-in nothing has finalized ----------------------
 
 (test a-read-through-a-mixin-with-no-index-built-yet

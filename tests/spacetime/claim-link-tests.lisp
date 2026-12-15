@@ -1015,6 +1015,27 @@ a migration from it would lose them without a retraction."
       (let ((count (graph-db:snapshot g)))
         (is (= 10 count))))))
 
+(test a-view-over-a-link-class-is-rebuilt-with-every-link
+  "REGENERATE-VIEW fills a view over a link class as the commits did:
+a retracted link stays in it."
+  (with-cl-graph (g)
+    ;; Defined on the open graph, so the commits below fill it.
+    (eval '(graph-db:def-view cl-knows-ends :lessp
+            (knows :graph-db-claim-link-test)
+            (:map (lambda (link)
+                    (graph-db:yield (claim-object-key link) nil)))))
+    (cl-walk-seed g)
+    (flet ((ends ()
+             (sort (graph-db:map-view (lambda (key id value)
+                                        (declare (ignore id value))
+                                        key)
+                                      'knows 'cl-knows-ends
+                                      :graph g :collect-p t)
+                   #'string<)))
+      (is (equal '("b" "c") (ends)))
+      (graph-db:regenerate-view g 'knows 'cl-knows-ends)
+      (is (equal '("b" "c") (ends))))))
+
 (test a-link-constructor-supplies-its-relation-and-asks-for-an-extent
   "A link class's own constructor writes its class's relation when
 none is given, and a temporal family's link needs its period as its
