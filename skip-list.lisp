@@ -393,6 +393,8 @@ Atomic everywhere: the table lock on SBCL, the cache mutex elsewhere."
           (%sl-tail-pointer skip-list) (%sn-addr node)
           (%sl-tail skip-list) node)
     (dotimes (i (%sl-max-level skip-list))
+      ;; A reused block comes uncleared (GH #638).
+      (set-node-pointer skip-list node i 0)
       (set-node-pointer skip-list head i (%sn-addr node)))
     node))
 

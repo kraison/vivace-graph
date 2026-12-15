@@ -181,3 +181,21 @@ writer to finish, then refuses the key."
         (is-true result))
       (is (equal '(1 3 5) (mapcar #'car (skip-list-to-list sl))))
       (is (= 3 (graph-db::%sl-length sl))))))
+
+(test a-tail-made-in-a-reused-block-ends-the-list
+  "GH #638: the allocator hands a freed block back uncleared.  A tail
+made in one reads zero forward pointers, so NODE-FORWARD stops there."
+  (with-temp-memory (heap)
+    (let* ((size (graph-db::%sn-size
+                  (graph-db::%sl-tail (make-integer-skip-list heap))))
+           (blocks (loop repeat 2 collect (graph-db::allocate heap size))))
+      (dolist (b blocks)
+        (dotimes (i size) (graph-db::set-byte heap (+ b i) #xFF))
+        (graph-db::free heap b))
+      (let* ((sl (make-integer-skip-list heap))
+             (tail (graph-db::%sn-addr (graph-db::%sl-tail sl)))
+             (fresh (let ((graph-db::*cache-enabled* nil))
+                      (graph-db::read-skip-node sl tail))))
+        (is-true (member tail blocks) "precondition: the tail reused a block")
+        (is (every #'zerop (graph-db::%sn-pointers fresh)))
+        (is (null (graph-db::node-forward sl fresh)))))))

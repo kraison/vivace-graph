@@ -91,6 +91,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A skip list's tail could hold junk forward pointers on disk**
+  (#638). `make-tail` never wrote them, and the allocator hands a freed
+  block back uncleared, so a list made where another was freed (a count
+  index rebuild, a recreated view) had a tail whose pointers were the
+  old block's bytes. `node-forward` takes a zero pointer as the end of
+  the list, and on such a tail read a junk address. No walk steps past
+  the tail, so no query answered wrong. `make-tail` now writes zero
+  into each of them.
+
 - **`invoke-view/4` and `/5` read the whole view even with the key
   bound, and signalled on a map-reduce view** (#625). The arm meant
   for a bound key could never run, so every call scanned the view and
