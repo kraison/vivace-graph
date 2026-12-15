@@ -115,3 +115,28 @@ delete leave them so."
                  (with-transaction () (mark-deleted (lookup-vertex d))))
                (is (equalp before (%sc-contents g))))
           (close-graph g :snapshot-p nil))))))
+
+(test a-close-whose-index-cannot-free-still-closes
+  "A failure to free warns, and the close goes on: the blocks are
+unreachable either way, as with the retired count maps' free."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (g (make-graph :sc-graph path :buffer-pool-size 1000))
+           (warnings '()))
+      (unwind-protect
+           (call-with-swapped
+            'graph-db::close-skip-list
+            (lambda (orig sl)
+              (declare (ignore orig sl))
+              (error "refused"))
+            (lambda ()
+              (handler-bind ((warning
+                               (lambda (w)
+                                 (push (princ-to-string w) warnings)
+                                 (muffle-warning w))))
+                (close-graph g :snapshot-p nil))))
+        (ignore-errors (close-graph g :snapshot-p nil)))
+      (is-false (graph-db::graph-open-p g))
+      (is-false (probe-file (format nil "~A/.dirty" path)))
+      (is (some (lambda (w) (search "could not free" w)) warnings)
+          "no warning named the failure: ~S" warnings))))
