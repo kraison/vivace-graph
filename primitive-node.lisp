@@ -17,11 +17,6 @@
   (:method ((thing node)) t)
   (:method (thing) nil))
 
-(defmethod print-object ((node node) stream)
-  (format stream "#<~A ~S REV ~S>"
-          (type-of node) (string-id (id node))
-          (revision node)))
-
 (defmethod flags-as-int ((n node))
   (let ((flags 0))
     (when (slot-value n 'deleted-p)
@@ -326,9 +321,8 @@ stored reads as what was stored (GH #128)."
       ;; with an :INITFORM arrives with DATA already populated, and gating on
       ;; emptiness would silently keep the default instead of the stored
       ;; value (GH #128).  DATA derived FROM bytes is not stale (GH #136).
-      (when (and (not (heap-merged-p node))
-                 bytes
-                 (not (eq bytes :init)))
+      ;; BYTES is a byte vector by now: READ-BYTES replaced :INIT or NIL.
+      (unless (heap-merged-p node)
         (setf (data node) (%merge-stored-over-defaults (deserialize bytes)
                                                        (data node))
               (heap-merged-p node) t
@@ -348,75 +342,15 @@ stored reads as what was stored (GH #128)."
                node)))
       (let ((node (lhash-get table key)))
         (when (node-p node)
-          (setf (id node) key)
-          (unless (eq (node-graph node) graph)
-            (setf (node-graph node) graph))
+          (setf (id node) key
+                ;; Fresh from the table, so not yet stamped (GH #53).
+                (node-graph node) graph)
           ;; we should wait to do this until we need the data.
           ;;(maybe-init-node-data node :graph graph)
           (when *cache-enabled*
             (setf (gethash key (cache graph)) node))
           (record-graph-read graph)
           node))))
-
-(defun save-node (node table &key (graph *graph*))
-  ;; you must copy the node before writing to its slots,
-  ;; in case others are reading it!
-  ;;(log:info "SAVING ~A" (string-id node))
-  (let ((old-node nil))
-    (when (plusp (data-pointer node))
-      ;; BYTES re-derives itself from a mutated DATA on read (GH #136).
-      (unless (data node)
-        (maybe-init-node-data node :graph graph))
-      (let ((addr (allocate (heap graph) (length (bytes node)))))
-        (dotimes (i (length (bytes node)))
-          (set-byte (heap graph)
-                    (+ i addr) (aref (bytes node) i)))
-        (setf (data-pointer node) addr)))
-    (with-locked-hash-key (table (id node))
-      ;; Assure that the old node is available in cache for readers
-      (setq old-node (%lhash-get table (id node)))
-      (setf (id old-node) (id node))
-      ;;(log:info "~A OLD ADDRESS IS ~A" (string-id node) (data-pointer old-node))
-      ;;(log:info "~A NEW ADDRESS IS ~A" (string-id node) (data-pointer node))
-      (maybe-init-node-data old-node :graph graph)
-      (setf (gethash (id old-node) (cache graph)) old-node)
-      ;;(log:info "OLD REV OF ~A CACHED" (string-id old-node))
-      ;; Make sure we are modifying the latest revision or bail
-      (unless (= (revision node) (revision old-node))
-        ;; Undo data slot saving
-        (log:error "REVISION ERROR ~A: ~A /= ~A"
-                   (string-id node) (revision node) (revision old-node))
-        (when (/= 0 (data-pointer node))
-          (free (heap graph) (data-pointer node)))
-        (error 'stale-revision-error
-               :current-revision (revision old-node)
-               :instance (string-id node)))
-      ;; Save our changes
-      ;; Don't overflow the revision (32 bit int)
-      (if (>= (revision node) 4294967295)
-          (setf (revision node) 0)
-          (incf (revision node)))
-      ;;(log:info "UPDATING LHASH FOR ~A" (string-id node))
-      (%lhash-update table (id node) node)
-      ;;(log:info "RECORDING WRITE FOR ~A" (string-id node))
-      (record-graph-write graph)
-      ;;(log:info "CACHING NEW REV OF ~A" (string-id node))
-      (setf (gethash (id node) (cache graph)) node))
-    (when (/= 0 (data-pointer old-node))
-      (let ((pointer (data-pointer old-node))
-            ;;(old-id (string-id old-node))
-            (heap (heap graph)))
-        ;;(log:info "~A FREEING ~A IN ~A" old-id pointer heap)
-        (free heap pointer)
-        ;; Remove from heap upon gc
-        ;;(sb-ext:finalize old-node
-        ;;                 (lambda ()
-        ;;                   (let ((*package* (find-package :graph-db)))
-        ;;                     (log:debug "~A FREEING ~A IN ~A" old-id pointer heap)
-        ;;                     (free heap pointer))))
-        ))
-    ;;(log:info "SAVED ~A" (string-id node))
-    (values node old-node)))
 
 (defmethod string-id ((id array))
   (with-output-to-string (out)
