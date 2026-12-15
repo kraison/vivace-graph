@@ -302,6 +302,18 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Removed
 
+- **Transaction code nothing called** (#604). The single-shot
+  persistence path `persist-transaction`, with `persist-tx`, its two
+  stream writers and `transaction-temporary-pathname`: a commit writes
+  its file through `prepare-tx-persistence` and
+  `finalize-tx-persistence`. `tx-writes-locks`, with
+  `ordered-bucket-locks` and `call-with-locks`; `applicable-views`,
+  with `call-for-applicable-views` and `do-applicable-views`; and
+  `object-set-empty-p`, `maybe-free-from-heap`,
+  `%multi-geometry-slot-class-p` and `recovery-transactions`. None was
+  exported, and nothing here or in the repositories that load the
+  engine calls them.
+
 - **Node record code that never ran** (#604). `save-node` and its one
   caller, `save-edge`, the write path from before transactions: nothing
   had called `save-edge` since the initial import, here or in the

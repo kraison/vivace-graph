@@ -100,9 +100,6 @@ apply's count work: :BEFORE-JOURNAL, :JOURNAL-CLEARED,
 (defgeneric make-object-set (initial-contents))
 (defgeneric object-set-count (set))
 (defgeneric object-set-list (set))
-(defgeneric object-set-empty-p (set)
-  (:method (set)
-    (zerop (object-set-count set))))
 
 (defgeneric add-to-object-set (object set))
 (defgeneric object-set-member-p (object set))
@@ -674,15 +671,6 @@ no data are not written."
       (let ((bytes (bytes node)))
         (set-bytes (heap graph) bytes data-pointer (length bytes))))))
 
-(defun maybe-free-from-heap (node graph)
-  "Free the heap space used by NODE, if necessary."
-  (let ((data-pointer (data-pointer node)))
-    (unless (zerop data-pointer)
-      (handler-case
-          (free (heap graph) data-pointer)
-        (error (c)
-          (log:error "Unable to free ~A (~A): ~A" (string-id node) data-pointer c))))))
-
 ;;; ---------------------------------------------------------------------------
 ;;; MVCC versioned write path + lazy, epoch-gated reaper
 ;;;
@@ -1149,46 +1137,21 @@ APPLY-TRANSACTION)."
 
 ;;; Applying transaction view updates
 
-(defgeneric call-for-applicable-views (fun graph node)
-  (:method (fun graph (node node))
-    (loop
-       for view in (lookup-views graph node)
-       when view do (funcall fun view))))
-
-(defmacro do-applicable-views ((view graph node) &body body)
-  `(call-for-applicable-views (lambda (,view) ,@body)
-                              ,graph ,node))
-
-(defgeneric applicable-views (node graph)
-  (:method (node graph)
-    (let ((result '()))
-      (do-applicable-views (view graph node)
-        (push view result))
-      (nreverse result))))
-
-
 (defgeneric apply-tx-write-to-views (write graph))
 
 (defmethod apply-tx-write-to-views ((write tx-create) graph)
   (let ((node (node write)))
-;;    (do-applicable-views (view graph node)
-;;      (add-to-view graph view node))))
     (log:debug "Apply ~A to views for ~A" write (type-of node))
     (add-to-views graph node)))
 
 (defmethod apply-tx-write-to-views ((write tx-update) graph)
   (let ((new-node (node write))
         (old-node (old-node write)))
-;;    (do-applicable-views (view graph new-node)
-;;      (remove-from-view graph view old-node)
-;;      (add-to-view graph view new-node))))
     (log:debug "Apply ~A to views for ~A" write (type-of old-node))
     (update-in-views graph new-node old-node)))
 
 (defmethod apply-tx-write-to-views ((write tx-delete) graph)
   (let ((node (node write)))
-;;    (do-applicable-views (view graph node)
-;;      (remove-from-view graph view node))))
     (remove-from-views graph node)))
 
 
@@ -1480,13 +1443,6 @@ slot."
     (warn "~S has several geometry slots; an unnamed spatial query resolved ~
 to ~S under the FIRST-DECLARED policy.  Name the slot with :SLOT (#60)."
           (class-name class) slot)))
-
-(defun %multi-geometry-slot-class-p (class)
-  "True when CLASS declares more than one geometry slot and has no application
-NODE-GEOMETRY method (#60, spec §5.3)."
-  (and (null (%node-geometry-method-owner-name class))
-       (rest (node-geometry-index-slots class))
-       t))
 
 (defun %unnamed-spatial-slot (class)
   "The geometry slot an unnamed spatial query tests on CLASS (which has no
@@ -2159,7 +2115,7 @@ With no FILTER, returns WRITES unchanged."
 ;; in-memory bytes (#422, #537).
 (defconstant +tx-header-id-offset+ 10)
 
-(defun serialize-tx-header (tx vector offset &optional (id (transaction-id tx)))
+(defun serialize-tx-header (tx vector offset id)
   (serialize-uint64 vector +tx-header-size+ offset)
   (incf offset 8)
   ;; Skip flags
@@ -2399,21 +2355,19 @@ GH #206)"
                          :vertex))))
     (let* ((header-offset offset)
            (data-offset (+ offset header-size))
+           ;; TYPE is one of the two: the check above refused any other.
            (node
-            (cond ((eql type +transaction-node-edge-code+)
-                   (deserialize-edge-transaction-node-vector vector
-                                                             uuid
-                                                             header-offset
-                                                             data-offset
-                                                             end))
-                  ((eql type +transaction-node-vertex-code+)
-                   (deserialize-vertex-transaction-node-vector vector
-                                                               uuid
-                                                               header-offset
-                                                               data-offset
-                                                               end))
-                  (t
-                   (error "Unknown transaction node type ~S" type)))))
+            (if (eql type +transaction-node-edge-code+)
+                (deserialize-edge-transaction-node-vector vector
+                                                          uuid
+                                                          header-offset
+                                                          data-offset
+                                                          end)
+                (deserialize-vertex-transaction-node-vector vector
+                                                            uuid
+                                                            header-offset
+                                                            data-offset
+                                                            end))))
       (values node end))))
 
 ;;; Serialize a tx-write
@@ -2521,17 +2475,6 @@ GH #206)"
 (defun save-bytes-component-vector (vector tx)
   (push vector (bytes-components tx)))
 
-(defun write-tx-writes-to-stream (tx stream)
-  (dolist (write (writes tx))
-    (let ((v (tx-write-vector write)))
-      (save-bytes-component-vector v tx)
-      (write-sequence (tx-write-vector write) stream))))
-
-(defun write-tx-header-to-stream (tx stream &optional (id (transaction-id tx)))
-  (let ((v (tx-header-vector tx id)))
-    (save-bytes-component-vector v tx)
-    (write-sequence v stream)))
-
 (defun initialize-bytes-from-components (tx)
   (let* ((components (bytes-components tx))
          (length (reduce #'+ components :key 'length))
@@ -2550,24 +2493,6 @@ GH #206)"
   (dolist (write (writes tx))
     (save-bytes-component-vector (tx-write-vector write) tx))
   (initialize-bytes-from-components tx))
-
-(defgeneric persist-tx (transaction initial-file final-file)
-  (:documentation
-   "Persist TRANSACTION to INITIAL-FILE. After the transaction has
-   been completely written and INITIAL-FILE is closed, INITIAL-FILE is
-   reanamed to FINAL-FILE. The intent is to make it atomically clear
-   that the transaction file has a complete complete set of related
-   changes. After transaction has persisted, its BYTES slot contains a
-   serialization of the transaction.")
-  (:method (transaction initial-file final-file)
-    (with-open-file (stream initial-file :direction :output
-                            :if-exists :error
-                            :element-type '(unsigned-byte 8))
-      (write-tx-header-to-stream transaction stream)
-      (write-tx-writes-to-stream transaction stream))
-    (initialize-bytes-from-components transaction)
-    (rename-file initial-file final-file)
-    final-file))
 
 (defun load-tx-header (stream)
   (let ((vector (read-uint64-sized-vector stream)))
@@ -2606,25 +2531,6 @@ left in the stream."
                    :type "txn"
                    :defaults (persistent-transaction-directory
                               (graph transaction)))))
-
-(defgeneric transaction-temporary-pathname (transaction)
-  (:method (transaction)
-    (make-pathname :type "txn-tmp"
-                   :defaults (transaction-pathname transaction))))
-
-(defgeneric persist-transaction (transaction)
-  (:documentation
-   "Legacy single-shot persistence path -- superseded on the commit hot
-path by the PREPARE-TX-PERSISTENCE / FINALIZE-TX-PERSISTENCE split (GH
-#135), which this generic has no callers left in this system; kept
-current for any external caller and honors the same WAL-suppressed
-no-op as FINALIZE-TX-PERSISTENCE (GH #170 Task 4).")
-  (:method (transaction)
-    (unless (wal-suppressed-p (graph transaction))
-      (persist-tx transaction
-                  (transaction-temporary-pathname transaction)
-                  (transaction-pathname transaction))
-      (log-transaction transaction (bytes transaction)))))
 
 (defun transaction-prepare-pathname (transaction)
   "A unique per-attempt temp pathname, keyed by SEQUENCE-NUMBER (the
@@ -2956,8 +2862,8 @@ is set, no temp file is written and BYTES is left unpopulated -- FINALIZE-TX-
 PERSISTENCE checks the same slot and skips both the rename and the
 replication-log write, so nothing here would ever be read.  Each written
 node's BYTES re-derive themselves from a mutated DATA on read (GH #136), so
-nothing is refreshed by hand before WRITE-TX-WRITES-TO-STREAM freezes them
-into the wire vector."
+nothing is refreshed by hand before ASSEMBLE-TX-BYTES freezes them into
+the wire vector."
   (let ((tmp (transaction-prepare-pathname transaction))
         (fd nil))
     (unless (wal-suppressed-p (graph transaction))
@@ -3034,42 +2940,6 @@ suppression onto any OTHER graph committing on the same thread."
                              (bytes transaction)))
         (when op
           (record-committed-op transaction gr op))))))
-
-;;; Locking for object sets
-
-(defun ordered-bucket-locks (lhash keys)
-  "Return a fresh list of locks for LHASH in ascending bucket order."
-  (let* ((level (read-lhash-level lhash))
-         (buckets (mapcar (lambda (key)
-                            (hash lhash level key))
-                          keys)))
-    (remove-duplicates
-     (mapcar (lambda (bucket)
-               (lookup-lhash-lock lhash bucket))
-             (sort buckets #'<)))))
-
-
-(defun tx-writes-locks (writes graph)
-  (let ((vertexes '())
-        (edges '()))
-    (loop for write in writes
-       for node = (node write)
-       do
-         (if (vertex-p node)
-             (push (id node) vertexes)
-             (push (id node) edges)))
-    (let ((vertex-locks (ordered-bucket-locks (vertex-table graph) vertexes))
-          (edge-locks (ordered-bucket-locks (edge-table graph) edges)))
-      (nconc vertex-locks edge-locks))))
-
-(defun call-with-locks (locks fun)
-  (if (endp locks)
-      (funcall fun)
-      (with-lock ((first locks))
-        (call-with-locks (cdr locks) fun))))
-
-
-
 
 (defmacro ensure-transaction ((transaction-manager) &body body)
   `(if *transaction*
@@ -4066,11 +3936,6 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
                                   :type "txn"
                                   :defaults directory))))
       (sort files #'string< :key 'pathname-name))))
-
-(defgeneric recovery-transactions (graph)
-  (:method (graph)
-    (mapcar 'load-recovery-transaction
-            (recovery-transaction-files graph))))
 
 (defun %recover-transaction-file (graph transaction-file newest-p)
   "Replay one logged transaction of GRAPH and consume its file.  Only
