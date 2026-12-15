@@ -133,7 +133,7 @@ migration signal.
 | file | holds | written by |
 |---|---|---|
 | `heap.dat` | node data, archived heads, index-list cells | every commit; `gc-heap` at an open that recovers, after its replay, or on request (#510, #524) |
-| `indexes.dat` | views, unique, secondary, count and spatial maps | commits; an index rebuilt at open after a kill (#521, #528); never reclaimed |
+| `indexes.dat` | views, unique, secondary, count and spatial maps | commits; an index rebuilt at open after a kill (#521, #528); `close-graph` frees the nodes a skip list's removals deferred (#637); no gc sweep |
 | `vertex/`, `edge/` | linear hash: id to 33- or 73-byte head; in `config.dat`, the journal of the split or removal under way (#543) | commits; an open after a kill puts a journaled bucket back |
 | `ve-index-in/`, `ve-index-out/`, `vev-index/` | linear hash: adjacency heads | commits |
 | `vertex-index.dat`, `edge-index.dat` | index-list heads by type id | commits; grows on demand |

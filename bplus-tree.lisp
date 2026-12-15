@@ -1114,6 +1114,12 @@ explicitly.  NIL for the in-RAM mem-skip-list and everything else.")
   (:method ((index skip-list)) (delete-skip-list index))
   (:method ((index bplus-tree)) (delete-bplus-tree index)))
 
+(defgeneric close-view-index (index)
+  (:documentation "Free the nodes INDEX's removals deferred while a reader
+could still walk them (GH #637); => NIL.  Only when no reader can.")
+  (:method (index) (declare (ignore index)) nil)
+  (:method ((index skip-list)) (close-skip-list index)))
+
 (defgeneric view-index-backend-tag (index)
   (:documentation "Keyword naming INDEX's backend, persisted so reopen selects
 the right opener.")

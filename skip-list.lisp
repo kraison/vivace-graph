@@ -478,6 +478,8 @@ exclusive access -- close and delete, by contract."
     (setf (%sl-deferred-frees skip-list) '())))
 
 (defun close-skip-list (skip-list)
+  "Free the nodes SKIP-LIST's removals deferred; => NIL.  CLOSE-GRAPH
+calls it through CLOSE-VIEW-INDEX (GH #637)."
   (%sl-flush-deferred-frees skip-list)
   nil)
 

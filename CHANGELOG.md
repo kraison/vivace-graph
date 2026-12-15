@@ -91,6 +91,18 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **Each removal from an on-disk skip list leaked its node's block**
+  (#637). A remove unlinks a node but defers its free, since a reader
+  may still be walking through it (#294), and the free was left to the
+  list's close. Nothing closed one: `close-graph` never called
+  `close-skip-list`. So every entry removed from a view, or from a
+  unique, secondary, count or spatial index on the skip-list backend,
+  kept its block in `indexes.dat` for good. `close-graph` now closes
+  each of those maps once every reader is done, and the blocks go back
+  to the allocator for the next writes. A failure warns rather than
+  stopping the close, as the free of a rebuild's retired count maps
+  does. The blocks earlier sessions leaked stay leaked.
+
 - **A skip list's tail could hold junk forward pointers on disk**
   (#638). `make-tail` never wrote them, and the allocator hands a freed
   block back uncleared, so a list made where another was freed (a count

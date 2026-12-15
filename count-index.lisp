@@ -399,6 +399,33 @@ warns rather than aborting the close.  Returns NIL."
         (warn "could not free a retired count map: ~A" e))))
   (setf (retired-count-maps graph) nil))
 
+(defun %close-heap-indexes (graph)
+  "Close every on-disk ordered map GRAPH holds -- views, unique,
+secondary, count and spatial -- so each skip list frees the nodes its
+removals deferred (GH #637).  For CLOSE-GRAPH: no reader can be
+mid-walk.  A failure warns, as the retired maps' free does.  => NIL.
+Here because this file loads after each registry's struct."
+  (flet ((close-each (table accessor)
+           (when table
+             (maphash (lambda (k index)
+                        (declare (ignore k))
+                        (handler-case
+                            (close-view-index (funcall accessor index))
+                          (error (e)
+                            (warn "could not free an index's removed ~
+                                   nodes: ~A" e))))
+                      table))))
+    (when (views graph)
+      (maphash (lambda (class-name group)
+                 (declare (ignore class-name))
+                 (close-each (view-group-table group) #'view-skip-list))
+               (views graph)))
+    (close-each (unique-indexes graph) #'unique-index-skip-list)
+    (close-each (secondary-indexes graph) #'slot-index-skip-list)
+    (close-each (count-indexes graph) #'count-index-skip-list)
+    (close-each (spatial-indexes graph) #'spatial-index-skip-list))
+  nil)
+
 (defun %install-built-count-index (graph spec cix)
   "Publish the finished CIX as SPEC's map in GRAPH and retire the one it
 replaces; returns CIX.  ONE store, and the map is complete before it:

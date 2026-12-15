@@ -1532,6 +1532,9 @@ a snapshot failure does NOT abort the close (GH #120)."
                         on-disk data is intact without it, and aborting the ~
                         close would strand the mmaps and leave .dirty set."
                        graph c))))
+      ;; Every reader is done: free what the maps' removals deferred
+      ;; (GH #637).
+      (%close-heap-indexes graph)
       (when (type-index-p (vertex-index graph))
         (log:info "Closing ~A" (vertex-index graph))
         (close-type-index (vertex-index graph)))

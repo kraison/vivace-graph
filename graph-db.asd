@@ -811,6 +811,7 @@ cl-temporal-extent."
                (:file "count-journal-tests") ; GH #521
                (:file "count-rebuild-tests") ; GH #538
                (:file "bplus-recovery-tests") ; GH #528
+               (:file "skip-list-close-tests") ; GH #637
                (:file "replicated-apply-tests") ; GH #504
                (:file "slave-connection-tests") ; GH #547, #549
                (:file "recovered-log-tests") ; GH #551, #556
