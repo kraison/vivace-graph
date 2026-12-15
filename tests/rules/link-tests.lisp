@@ -198,6 +198,28 @@ takes its conclusion with it."
         (is (= 1 (graph-db.rules:rule-report-swept after)))
         (is (equal '(("c" "b")) (rl-links g "rl-known-by")))))))
 
+(test a-rule-concluding-a-link-relation-with-a-value-writes-a-vertex
+  "RL-KNOWN-BY is a link, and \"tag\" has no source, so a head that
+names a tag as its object is a property: a vertex claim, no refusal
+(design 5.4, the rule of 2026-12-15)."
+  (with-link-rules-graph (g)
+    (rl-seed g)
+    (let* ((rule (write-rule
+                  g :name "tagged" :version "1" :family "rtl-claim"
+                    :head "(claim ?c rtl-claim \"rl-things\" ?s
+                                  \"rl-known-by\" \"tag\" ?o)"
+                    :body "(claim ?p rtl-claim \"rl-things\" ?s
+                                  \"rl-tag\" \"tag\" ?o)"))
+           (report (graph-db.rules:run-rule g rule)))
+      (is (null (graph-db.rules:rule-report-refusals report)))
+      (is (= 1 (graph-db.rules:rule-report-derived report)))
+      (let ((derived (graph-db.spacetime:claims-by-relation
+                      g 'rtl-claim "rl-known-by")))
+        (is (= 1 (length derived)))
+        (is (typep (first derived) 'rtl-claim-binary))
+        (is (equal "x" (graph-db.spacetime:claim-object-key
+                        (first derived))))))))
+
 (test a-derived-link-whose-end-has-no-node-is-a-refusal
   "A head that names an end with no node cannot be an edge.  The run
 refuses under its own tag and writes nothing (design 5.3)."

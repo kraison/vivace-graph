@@ -53,8 +53,9 @@ between releases; cutting a release renames it to the new version and dates it.
     link on one subject and a value on another. Kept at commit: a
     binary vertex claim of a link relation between two things is
     refused, as is a link edge whose relation is not its class's,
-    and the first edge of a link class in a store that already holds
-    that relation between things as vertex claims.
+    and the first edge of a link class to a thing of a namespace in a
+    store that already holds that relation to things of that
+    namespace as vertex claims.
   - **A link class may be in any package.** It is found by the
     relation its name spells; a second class of the family that
     spells a declared relation is refused. The declarer materializes

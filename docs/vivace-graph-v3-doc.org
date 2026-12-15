@@ -7387,10 +7387,13 @@ unary vertex claim.
 path. A binary vertex claim of a link relation whose object is a
 thing is refused (~claim-representation-violation~), as is a link
 edge whose relation is not its class's, and the first edge of a link
-class in a store that already holds that relation between two things
-as vertex claims. That last rule reads committed state, so deleting
-such claims and writing the relation's first edge takes two
-transactions. A link claim is also refused when one of its ends is
+class to a thing of a namespace, in a store that already holds that
+relation to things of that namespace as vertex claims. So a
+namespace that gets its source after facts naming it were written
+does not leave one relationship in two forms: its first edge is
+refused until those facts are moved. That last rule reads committed
+state, so deleting such claims and writing the relation's first edge
+takes two transactions. A link claim is also refused when one of its ends is
 not a live node at the commit. A vertex claim stored before its
 relation was declared a link is still retracted and reopened; only a
 new one is refused.

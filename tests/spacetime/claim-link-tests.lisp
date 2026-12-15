@@ -392,6 +392,45 @@ two things: the relation's first edge in the store still commits."
                (with-transaction (:graph g)
                  (cl-claim g "a" "owns" "b"))))))))
 
+(test a-namespace-that-becomes-a-thing-does-not-split-a-relation
+  "KNOWS is in use between CL-THINGS.  A fact naming a :CL-LATE object
+is a value while that namespace has no source, so it is a vertex.
+Once the namespace has a source, the first KNOWS edge to it is refused:
+the store holds that relationship the other way, and a walk would miss
+it (design 5.4; the review of 2026-12-15)."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (with-transaction (:graph g)
+      (cl-claim g "a" "knows" "b")
+      (cl-claim g "a" "knows" '(:cl-late . "x")))
+    (unwind-protect
+         (progn
+           (eval '(def-source cl-late-thing :graph-db-claim-link-test
+                   ((late-id :initarg :late-id))
+                   :identity (:namespace :cl-late :key-slot late-id)
+                   :space :none :time :none
+                   :attribution (:licence "CC0-1.0"
+                                 :citation "CL fixtures")
+                   :sensitivity (:class :public)
+                   :registration :none :indexed-text :none))
+           (with-transaction (:graph g)
+             (funcall (intern "MAKE-CL-LATE-THING"
+                              :graph-db/spacetime-test)
+                      :graph g :late-id "x"))
+           (is (eq :relation-has-vertex-claims
+                   (cl-violation-reason
+                    (lambda ()
+                      (with-transaction (:graph g)
+                        (cl-claim g "b" "knows" '(:cl-late . "x")))))))
+           ;; Between CL-THINGS the relation is as it was.
+           (is (eq :none
+                   (cl-violation-reason
+                    (lambda ()
+                      (with-transaction (:graph g)
+                        (cl-claim g "b" "knows" "a")))))))
+      (graph-db.spacetime:unregister-source
+       (intern "CL-LATE-THING" :graph-db/spacetime-test)))))
+
 (test a-link-edge-must-carry-its-class-relation
   (with-cl-graph (g)
     (destructuring-bind (a b) (cl-things g "a" "b")

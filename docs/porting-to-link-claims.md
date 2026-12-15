@@ -43,12 +43,15 @@ property, not a link. It stays a binary vertex claim.
   node is a write about that thing: ask the same permission a write
   to its namespace needs, before the transaction, and refuse the
   whole fact when it is missing.
-- **Look twice inside one transaction.** An index lookup reads
-  committed state, so a maker that looks and then makes will make a
-  second node for a thing it made a moment ago in the same
-  transaction (a thing linked to itself is enough). Remember what
-  the open transaction made, and forget it if the transaction is
-  retried.
+- **"Find the node, or make it" is safe twice in one transaction.**
+  An index lookup inside a transaction sees that transaction's own
+  writes, so a thing linked to itself gets one node. Inside a commit
+  validator a lookup reads committed state only.
+- **Register a kind of thing before facts name it.** A fact whose
+  object is in a namespace with no source is a value, and is stored
+  as a vertex. Give the namespace its source afterwards and the
+  first edge of that relation to it is refused: the store holds the
+  relationship the other way (section 8).
 
 ## 3. Declare
 
@@ -176,8 +179,9 @@ cannot be deleted: the commit is refused with
   and are built once at that first open; allow for the time on a
   large store.
 - **Its stored relations stay as stored.** A relation the store
-  already holds between two things as vertex claims cannot take edges
-  there: the first edge is refused.
+  already holds, to things of a namespace, as vertex claims cannot
+  take edges to that namespace there: the first such edge is
+  refused.
 - **Migrating them** is GH #636, not built yet. This section is
   written from it when it is.
 

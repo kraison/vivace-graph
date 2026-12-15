@@ -281,13 +281,16 @@ write path, as the standing vocabulary is:
   is refused.**
 - **A link edge whose `relation` slot is not its class's relation is
   refused.**
-- **The first edge of a link class in a store is refused if the
-  store already holds that relation between two things as vertex
-  claims.** The relation's count index answers "none at all" in one
-  read; otherwise its claims are read a page at a time until one is
-  a binary vertex claim whose object is a thing. A store's first
-  edge of a class is the moment the engine adopts the type into that
-  store, so the check runs once per relation per store.
+- **The first edge of a link class to a thing of a namespace is
+  refused if the store already holds that relation, to things of
+  that namespace, as vertex claims.** The relation's count index
+  answers "none at all" in one read; otherwise the relation's claims
+  are read once. The check runs once per store, link class and
+  object namespace. It is per namespace because a namespace can
+  become a thing after facts that name it were written as values:
+  those facts are the relationship stored the other way, and the
+  first edge to that namespace must meet them (the review of
+  2026-12-15).
 
 The binary identity constraint sits on `P-OBJECT`, so the engine
 itself also refuses a vertex claim and an edge claim of one identity.

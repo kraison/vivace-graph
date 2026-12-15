@@ -238,51 +238,51 @@ relations are links (design 5.3, 5.4)."
 ;;; One representation per relation (section 5.4), kept at commit
 ;;; ---------------------------------------------------------------------------
 
-(defvar *link-classes-in-use* (make-hash-table :test 'eq)
-  "GRAPH -> the link classes seen to have an edge in it: the one-time
-answer to \"is this the store's first edge of the class?\".  Keyed by
-the graph object, as *SWEEP-LOCKS* is.")
-(defvar *link-classes-in-use-lock*
-  (bt:make-lock "claim link classes in use"))
+(defvar *link-ends-in-use* (make-hash-table :test 'eq)
+  "GRAPH -> the (link class . object namespace) pairs seen to have an
+edge in it: the one-time answer to \"is this the store's first edge of
+the class to a thing of that namespace?\".  Keyed by the graph object,
+as *SWEEP-LOCKS* is.")
+(defvar *link-ends-in-use-lock*
+  (bt:make-lock "claim link ends in use"))
 
-(defun %link-class-in-use-p (graph class)
-  "True when GRAPH holds a committed edge of CLASS.  Remembered once
-true; asked of the edge type index until then."
-  (or (bt:with-lock-held (*link-classes-in-use-lock*)
-        (member class (gethash graph *link-classes-in-use*)))
-      (when (block probe
-              (graph-db:map-edges (lambda (e)
-                                    (declare (ignore e))
-                                    (return-from probe t))
-                                  graph :edge-type class
-                                        :include-subclasses-p nil
-                                        :include-deleted-p t
-                                        :record-reads nil)
-              nil)
-        (bt:with-lock-held (*link-classes-in-use-lock*)
-          (pushnew class (gethash graph *link-classes-in-use*)))
-        t)))
+(defun %link-end-in-use-p (graph class namespace)
+  "True when GRAPH holds a committed edge of CLASS whose object is in
+NAMESPACE.  Remembered once true; until then the class's edges are
+read, which is every one of them when none is of NAMESPACE."
+  (let ((pair (cons class namespace)))
+    (or (bt:with-lock-held (*link-ends-in-use-lock*)
+          (member pair (gethash graph *link-ends-in-use*)
+                  :test #'equal))
+        (when (block probe
+                (graph-db:map-edges
+                 (lambda (e)
+                   (when (eq namespace (claim-object-namespace e))
+                     (return-from probe t)))
+                 graph :edge-type class
+                       :include-subclasses-p nil
+                       :include-deleted-p t
+                       :record-reads nil)
+                nil)
+          (bt:with-lock-held (*link-ends-in-use-lock*)
+            (pushnew pair (gethash graph *link-ends-in-use*)
+                     :test #'equal))
+          t))))
 
-(defun %relation-held-between-things-p (graph family relation)
+(defun %relation-held-as-vertices-p (graph family relation namespace)
   "True when GRAPH holds a committed binary vertex claim of FAMILY
-under RELATION whose object is a thing: a relationship stored the
-other way.  A unary claim and a value under the same name are not.
-Read a page at a time; asked once per store and link class."
+under RELATION whose object is in NAMESPACE: that relationship stored
+the other way.  A unary claim, and a value under the same name, are
+not.  Reads the relation's claims once; asked once per store, link
+class and object namespace."
   (let ((parent (claim-family-parent family))
-        (binary (claim-family-binary family))
-        (page 500))
+        (binary (claim-family-binary family)))
     (and (plusp (graph-db:count-index-lookup
                  graph parent '(relation) relation))
-         (loop for offset from 0 by page
-               for claims = (claims-by-relation graph parent relation
-                                                :limit page
-                                                :offset offset)
-               while claims
-                 thereis (some (lambda (c)
-                                 (and (typep c binary)
-                                      (%thing-namespace-p
-                                       (claim-object-namespace c))))
-                               claims)))))
+         (some (lambda (c)
+                 (and (typep c binary)
+                      (eq namespace (claim-object-namespace c))))
+               (claims-by-relation graph parent relation)))))
 
 (defun %write-fates (tx)
   "ID -> :DELETED or :WRITTEN for every node TX writes: what the
@@ -331,9 +331,11 @@ of no arguments giving the transaction's %WRITE-FATES."
                                 (%link-end-live-p
                                  graph (graph-db:to node) fates))))
                     :end-not-live)
-                   ((and (not (%link-class-in-use-p graph class))
-                         (%relation-held-between-things-p
-                          graph family relation))
+                   ((let ((namespace (claim-object-namespace node)))
+                      (and (not (%link-end-in-use-p graph class
+                                                    namespace))
+                           (%relation-held-as-vertices-p
+                            graph family relation namespace)))
                     :relation-has-vertex-claims))))
           ;; A NEW vertex claim of a link relation between two things,
           ;; or one moved to it.  A value under the same name is a
@@ -354,9 +356,9 @@ of no arguments giving the transaction's %WRITE-FATES."
 between two things is stored one way.  A new binary vertex claim of a
 link relation whose object is a thing is refused; so is a link edge
 whose relation is not its class's, one created with an end that is
-not a live node, and the first edge of a link class in a store that
-already holds that relation between things as vertex claims (design
-5.4, 5.6)."
+not a live node, and the first edge of a link class to a thing of a
+namespace, in a store that already holds that relation to things of
+that namespace as vertex claims (design 5.4, 5.6)."
   (let ((families (%link-families))
         (fates nil))
     (when families
