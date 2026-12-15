@@ -677,3 +677,23 @@ GH #255.)
   comparing its extent. A rule run now binds the instant once
   (`*claim-walk-instant*`), so a rule's walk is the second row; a
   caller's own walk is the first until #633.
+- **#634, a thing found by a value a neighbouring claim holds**
+  (`bench-value-across-an-edge`, at 288dfbb):
+  `results/claim-edges-630-value-linux-xen-1-288dfbb.report`,
+  `linux-xen-1`, SBCL 2.6.6, 2026-12-15, the third of three runs.
+  5,000 things, each with one name claim (a binary vertex claim whose
+  object is a value); 1,000 names read 20 times a case.
+
+  | Case | per second |
+  |---|---|
+  | the claim by its value, its subject's key the answer | 19,821 (19,626, 21,691) |
+  | the claim by its value, then its `subject-of` edge to the thing | 15,747 (15,408, 17,391) |
+  | the claim by its value, then the thing by the key the claim names | 12,165 (12,570, 12,763) |
+  | the edge alone, from a claim in hand | 85,468 (103,089, 104,163) |
+  | yardstick: the value as an indexed slot of the thing | 27,247 (25,125, 24,067) |
+
+  Writing the name claims: 385 a second with the edge (372, 373) and
+  761 key only (731, 796); 1,754 and 1,594 bytes a claim. The two-step
+  lookup runs at about 63% of the yardstick, and the edge is the small
+  part of it: most of the time is the claim lookup by value. What to
+  do about it, if anything, is #634.
