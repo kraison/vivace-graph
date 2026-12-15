@@ -771,10 +771,19 @@ or instant>=" (%term-label goal)))
 
 (defun %graph-declares-p (graph type-name)
   "GRAPH's schema declares the vertex type TYPE-NAME, compared by name so
-a family written as a lowercase string matches its class symbol."
-  (and (member type-name
-               (graph-db.query:schema-type-names graph :vertex)
-               :test #'string-equal)
+a family written as a lowercase string matches its class symbol.  A
+claim family with links is declared when the store carries it: its
+parent is a mix-in and no vertex type (GH #630)."
+  (and (or (member type-name
+                   (graph-db.query:schema-type-names graph :vertex)
+                   :test #'string-equal)
+           (some (lambda (family)
+                   (and (string-equal
+                         type-name
+                         (graph-db.spacetime:claim-family-parent family))
+                        (graph-db.spacetime:claim-family-in-store-p
+                         family graph)))
+                 (graph-db.spacetime::%link-families)))
        t))
 
 (defun %stored-rules (graph &key view)

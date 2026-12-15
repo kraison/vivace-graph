@@ -792,7 +792,9 @@ nothing, rather than every legacy v5 id (GH #171)."
          (setq name (%store-name-key name))
          (when (and (not (member name exclude))
                     (%open-store-for-clock name clock))
-           (let ((n 0))
+           (let ((n 0)
+                 ;; Every edge, by the engine's liveness (GH #630).
+                 (*edge-liveness-only* t))
              (map-edges (lambda (e)
                           (when (or (eql (id-store-tag (from e)) store-id)
                                     (eql (id-store-tag (to e)) store-id))

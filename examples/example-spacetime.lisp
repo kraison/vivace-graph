@@ -38,6 +38,21 @@
 ;; at the end; a schema form, so it precedes MAKE-GRAPH too.
 (graph-db.rules:def-rules-schema :spacetime-example)
 
+;; For the link-claims section at the end (GH #630): things that are
+;; nodes, a claim family with links, and one relation declared a link.
+;; A link relation is an edge class NAMED BY THE RELATION.
+(def-source place :spacetime-example
+    ((place-id :initarg :place-id :accessor place-id))
+  :identity     (:namespace :places :key-slot place-id)
+  :space        :none
+  :time         :none
+  :attribution  :none
+  :sensitivity  (:class :public)
+  :registration :none
+  :indexed-text :none)
+(def-claim-classes place-fact :spacetime-example :links t)
+(def-claim-link place-fact borders :spacetime-example)
+
 ;; SETQ, not DEFVAR: GRAPH-DB:*GRAPH* is already bound (to NIL), and
 ;; DEFVAR would skip the init form entirely.
 (setq *graph*
@@ -221,5 +236,45 @@
   (instant> ?t "2020-01-01T00:00:00Z"))
 
 (graph-db.rules:disable-forward-rules *graph*)
+
+;;; Link claims (GH #630; manual Chapter 18, "Link claims") --------------
+;;;
+;;; A claim between two things that are NODES can be the edge between
+;;; them, with the claim's slots on the edge.  MAKE-CLAIM stores a
+;;; relation as it was declared: BORDERS is a link, so this is one edge
+;;; from p1's node to p2's; "name" is not, so that is a vertex claim.
+(with-transaction ()
+  (make-place :place-id "p1")
+  (make-place :place-id "p2")
+  (make-claim 'place-fact
+              :subject-namespace :places :subject-key "p1"
+              :relation "borders"
+              :object-namespace :places :object-key "p2"
+              :producer "survey" :standing :observed)
+  (make-claim 'place-fact
+              :subject-namespace :places :subject-key "p1"
+              :relation "name"
+              :object-namespace :text :object-key "North Field"
+              :producer "survey" :standing :observed))
+
+;; One hop along the engine's adjacency index: p1's neighbours.
+(let ((p1 (first (index-lookup *graph* 'place '(place-id) "p1"))))
+  (mapcar (lambda (e) (place-id (lookup-vertex (to e))))
+          (outgoing-edges p1 :edge-type 'borders)))
+
+;; The same claims through the claim readers, both kinds together.
+(claims-touching *graph* 'place-fact :places "p1" :role :subject)
+
+;; A walk sees a link only while its claim HOLDS: not retracted, a
+;; presence, valid at the instant.  Retract it and the hop yields
+;; nothing; the claim, and its history, are still read as claims.
+(with-transaction ()
+  (retract-claim (first (claims-touching *graph* 'place-fact :places "p1"
+                                         :role :subject
+                                         :relation "borders"))))
+(let ((p1 (first (index-lookup *graph* 'place '(place-id) "p1"))))
+  (outgoing-edges p1 :edge-type 'borders))          ; => NIL
+(claims-touching *graph* 'place-fact :places "p1"
+                 :role :subject :relation "borders") ; => the claim
 
 (close-graph *graph*)

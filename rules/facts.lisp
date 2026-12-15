@@ -214,7 +214,7 @@ binary class has those slots.  Namespaces answer in the shape they were
 asked in; see %NAMESPACE-VALUE."
   (when (typep claim (graph-db.spacetime:claim-family-parent family))
     (let* ((binary (typep claim
-                          (graph-db.spacetime:claim-family-binary family)))
+                          (graph-db.spacetime:claim-family-object family)))
            (ons-key (and binary
                          (graph-db.spacetime:claim-object-namespace claim)))
            (sns (%namespace-value
@@ -245,15 +245,14 @@ refusal and this one answer to one value."
   (when (and (not *allow-cost-unbounded*)
              (or *inference-budget* *query-deadline*))
     (error 'prolog-cost-unbounded-error :functor 'claim/7))
-  ;; :INCLUDE-SUBCLASSES-P defaults to T, so the parent covers unary and
-  ;; binary.  :COLLECT-P is what materialises node bytes before a node
-  ;; escapes the scan's read pin (vertex.lisp) -- not a style choice.
-  ;; :VERTEX-TYPE keeps the scan typed, so a store lacking the family
-  ;; visits nothing rather than reading live versions (recon B8).
-  (let ((parent (graph-db.spacetime:claim-family-parent family)))
-    (loop for g in (%scope-graphs)
-          append (map-vertices #'identity g :vertex-type parent
-                                            :collect-p t))))
+  ;; MAP-CLAIMS walks the family's vertex claims and its link claims
+  ;; (GH #630).  :COLLECT-P is what materialises node bytes before a
+  ;; node escapes the scan's read pin (vertex.lisp) -- not a style
+  ;; choice.  The scan is typed, so a store lacking the family visits
+  ;; nothing rather than reading live versions (recon B8).
+  (loop for g in (%scope-graphs)
+        append (graph-db.spacetime:map-claims #'identity g family
+                                              :collect-p t)))
 
 (defun %scope-keys (family role namespace)
   "The keys filed under NAMESPACE in ROLE by FAMILY, over every store in
@@ -289,7 +288,7 @@ one key's claims, so a budget preempts between keys.  A key not
 derivation follows, whatever its namespace or role; %UNIFY-CLAIM
 re-filters (GH #333)."
   (let ((parent (graph-db.spacetime:claim-family-parent family))
-        (binary (graph-db.spacetime:claim-family-binary family)))
+        (binary (graph-db.spacetime:claim-family-object family)))
     (dolist (key (%scope-keys family role namespace))
       (when (%key-after-p key after)
         (mapc emit
@@ -415,7 +414,8 @@ candidate first, and a NIL return drops the candidate before
 (GH #499, design §2)."
   (let* ((family (%family-or-ill-typed ?family))
          (parent (graph-db.spacetime:claim-family-parent family))
-         (binary (graph-db.spacetime:claim-family-binary family))
+         ;; The object class: a binary vertex claim or a link (#630).
+         (binary (graph-db.spacetime:claim-family-object family))
          (c (%prolog-index-bound ?c))
          (sns-arg (%prolog-index-bound ?sns))
          (ons-arg (%prolog-index-bound ?ons))
@@ -1431,7 +1431,7 @@ here and fails every claim; the rewrite leaves that shape alone
          (skey-after (%prolog-index-bound ?skey-after))
          (okey-after (%prolog-index-bound ?okey-after))
          (parent (graph-db.spacetime:claim-family-parent family))
-         (binary (graph-db.spacetime:claim-family-binary family)))
+         (binary (graph-db.spacetime:claim-family-object family)))
     (flet ((emit (claim)
              ;; The route's emission path (design §2 step 3): the key
              ;; bounds, then unification.  %VALIDITY-ROUTE excludes the

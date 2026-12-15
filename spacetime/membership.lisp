@@ -122,7 +122,7 @@ SCHEMA-WITHDRAWAL-MATCHED-NOTHING when nothing matches (GH #152)."
 (defun %membership-claim-p (c spec)
   "True when claim C is a LIVE membership claim of SPEC's set."
   (let ((family (claim-family (mds-claim-class spec))))
-    (and (typep c (claim-family-binary family))
+    (and (typep c (claim-family-object family))
          (not (graph-db:deleted-p c))
          (equal (mds-relation spec) (claim-relation c))
          (eq (mds-object-namespace spec) (claim-object-namespace c))
@@ -183,9 +183,11 @@ left with at most one -- counted over post-commit state (GH #157 4b)."
             (seen (make-hash-table :test 'equal)))
         (dolist (w (graph-db::writes tx))
           (let ((node (graph-db::node w)))
-            (when (typep node 'graph-db:vertex)  ; claims are vertices;
-              ;; %MEMBERSHIP-CLAIM-P checks the family class itself --
-              ;; there is no shared CLAIM class to test against.
+            ;; %MEMBERSHIP-CLAIM-P checks the family's object class --
+            ;; there is no shared CLAIM class to test against -- which
+            ;; a binary vertex claim and a link claim both are (GH
+            ;; #630).
+            (progn
               (dolist (spec specs)
                 (when (%membership-claim-p node spec)
                   (let* ((ns (claim-subject-namespace node))
@@ -224,16 +226,19 @@ over zero specs is an unchecked graph, as every audit here."
         (violations '())
         (checked 0))
     (dolist (spec specs)
-      (let ((family (claim-family (mds-claim-class spec)))
-            (by-subject (make-hash-table :test 'equal)))
-        (graph-db:map-vertices
+      (let* ((family (claim-family (mds-claim-class spec)))
+             (object (claim-family-object family))
+             (by-subject (make-hash-table :test 'equal)))
+        ;; Every claim with an object, vertex or link (GH #630).
+        (map-claims
          (lambda (c)
-           (incf checked)
-           (when (%membership-claim-p c spec)
-             (push c (gethash (list (claim-subject-namespace c)
-                                    (claim-subject-key c))
-                              by-subject))))
-         graph :vertex-type (claim-family-binary family))
+           (when (typep c object)
+             (incf checked)
+             (when (%membership-claim-p c spec)
+               (push c (gethash (list (claim-subject-namespace c)
+                                      (claim-subject-key c))
+                                by-subject)))))
+         graph family)
         (maphash (lambda (subject members)
                    (let ((bad (%conflicting-members members family)))
                      (when bad

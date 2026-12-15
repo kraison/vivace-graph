@@ -656,9 +656,12 @@ snapshots, wait until it is done."
                              (add-to-view graph view vertex))
                            graph :vertex-type class-name))
             ((subtypep class-name 'edge)
-             (map-edges (lambda (edge)
-                          (add-to-view graph view edge))
-                        graph :edge-type class-name))
+             ;; As commit maintenance fills a view: by the engine's
+             ;; liveness, not a walk's (GH #630).
+             (let ((*edge-liveness-only* t))
+               (map-edges (lambda (edge)
+                            (add-to-view graph view edge))
+                          graph :edge-type class-name)))
             (t
              (error "~S is not a subtype of either edge or vertex!" class-name)))
       view)))

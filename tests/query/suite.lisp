@@ -37,6 +37,18 @@
   ()
   :query-test-graph)
 
+;; A slot a type inherits from a mix-in: a NODE-CLASS that is no node
+;; type itself, so no type's own slot list holds it (GH #630, 5.7).
+(defclass graph-db/query-test.schema::qt-tint ()
+  ((graph-db/query-test.schema::tint
+    :initarg :tint :accessor graph-db/query-test.schema::tint))
+  (:metaclass graph-db::node-class))
+
+(def-vertex graph-db/query-test.schema::qt-tinted
+    (graph-db/query-test.schema::qt-tint)
+  ()
+  :query-test-graph)
+
 (defmacro with-query-graph ((g) &body body)
   `(let* ((dir (graph-db-test-scratch:make-scratch-directory
                "graph-db-query"))

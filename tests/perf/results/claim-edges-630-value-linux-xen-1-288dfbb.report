@@ -1,0 +1,34 @@
+;;;; graph-db perf report
+;;;; tag=value-3 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
+
+;; ce-name-key-writes                     OPS 5000  SECONDS 6.571  OPS/S 761  
+;; ce-name-key-bytes-per-claim            BYTES 1594  
+;; ce-name-key-value-only                 OPS 20000  SECONDS 0.971  OPS/S 20597  
+;; ce-name-key-value-then-key             OPS 20000  SECONDS 1.7  OPS/S 11764  
+;; ce-name-edge-writes                    OPS 5000  SECONDS 12.98  OPS/S 385  
+;; ce-name-edge-bytes-per-claim           BYTES 1754  
+;; ce-name-edge-value-only                OPS 20000  SECONDS 1.009  OPS/S 19821  
+;; ce-name-edge-value-then-key            OPS 20000  SECONDS 1.644  OPS/S 12165  
+;; ce-name-edge-value-then-edge           OPS 20000  SECONDS 1.27  OPS/S 15747  
+;; ce-name-edge-edge-alone                OPS 20000  SECONDS 0.234  OPS/S 85468  
+;; ce-name-slot-writes                    OPS 5000  SECONDS 1.594  OPS/S 3137  
+;; ce-name-slot-bytes-per-node            BYTES 160  
+;; ce-name-slot-lookup                    OPS 20000  SECONDS 0.734  OPS/S 27247  
+;; ce-name-answers                        KEY (1000 1000)  EDGE (1000 1000 1000)  SLOT 1000  
+
+(:PERF-REPORT :TAG "value-3" :IMPL "SBCL 2.6.6" :SCALE :NORMAL :GENERATION 5
+ :HOST "linux-xen-1" :ENTRIES
+ (("ce-name-key-writes" :OPS 5000 :SECONDS 6.571 :OPS/S 761)
+  ("ce-name-key-bytes-per-claim" :BYTES 1594)
+  ("ce-name-key-value-only" :OPS 20000 :SECONDS 0.971 :OPS/S 20597)
+  ("ce-name-key-value-then-key" :OPS 20000 :SECONDS 1.7 :OPS/S 11764)
+  ("ce-name-edge-writes" :OPS 5000 :SECONDS 12.98 :OPS/S 385)
+  ("ce-name-edge-bytes-per-claim" :BYTES 1754)
+  ("ce-name-edge-value-only" :OPS 20000 :SECONDS 1.009 :OPS/S 19821)
+  ("ce-name-edge-value-then-key" :OPS 20000 :SECONDS 1.644 :OPS/S 12165)
+  ("ce-name-edge-value-then-edge" :OPS 20000 :SECONDS 1.27 :OPS/S 15747)
+  ("ce-name-edge-edge-alone" :OPS 20000 :SECONDS 0.234 :OPS/S 85468)
+  ("ce-name-slot-writes" :OPS 5000 :SECONDS 1.594 :OPS/S 3137)
+  ("ce-name-slot-bytes-per-node" :BYTES 160)
+  ("ce-name-slot-lookup" :OPS 20000 :SECONDS 0.734 :OPS/S 27247)
+  ("ce-name-answers" :KEY (1000 1000) :EDGE (1000 1000 1000) :SLOT 1000)))

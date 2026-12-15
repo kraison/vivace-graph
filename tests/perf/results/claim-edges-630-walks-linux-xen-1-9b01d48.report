@@ -1,0 +1,20 @@
+;;;; graph-db perf report
+;;;; tag=claim-edges-630-walks impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
+
+;; ce-walk-answers                        THREE-HOP 1600  
+;; ce-walk-one-hop                        OPS 4000  SECONDS 0.231  OPS/S 17315  
+;; ce-walk-three-hop                      OPS 4000  SECONDS 1.828  OPS/S 2188  
+;; ce-walk-one-hop-instant-bound          OPS 4000  SECONDS 0.101  OPS/S 39602  
+;; ce-walk-three-hop-instant-bound        OPS 4000  SECONDS 0.772  OPS/S 5181  
+;; ce-walk-one-hop-past-the-test          OPS 4000  SECONDS 0.046  OPS/S 86955  
+;; ce-walk-three-hop-past-the-test        OPS 4000  SECONDS 0.349  OPS/S 11461  
+
+(:PERF-REPORT :TAG "claim-edges-630-walks" :IMPL "SBCL 2.6.6" :SCALE :NORMAL
+ :GENERATION 5 :HOST "linux-xen-1" :ENTRIES
+ (("ce-walk-answers" :THREE-HOP 1600)
+  ("ce-walk-one-hop" :OPS 4000 :SECONDS 0.231 :OPS/S 17315)
+  ("ce-walk-three-hop" :OPS 4000 :SECONDS 1.828 :OPS/S 2188)
+  ("ce-walk-one-hop-instant-bound" :OPS 4000 :SECONDS 0.101 :OPS/S 39602)
+  ("ce-walk-three-hop-instant-bound" :OPS 4000 :SECONDS 0.772 :OPS/S 5181)
+  ("ce-walk-one-hop-past-the-test" :OPS 4000 :SECONDS 0.046 :OPS/S 86955)
+  ("ce-walk-three-hop-past-the-test" :OPS 4000 :SECONDS 0.349 :OPS/S 11461)))

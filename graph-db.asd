@@ -272,7 +272,8 @@ docs/rules.md; GH #304."
                (:file "valid-now-tests")
                (:file "sequenced-tests")
                (:file "blocker-tests")
-               (:file "text-tests"))     ; GH #531
+               (:file "text-tests")      ; GH #531
+               (:file "link-tests"))     ; GH #630
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)
@@ -470,6 +471,8 @@ and read-only neighborhood exploration."
                (:file "bplus-bench")
                ;; edges under claims, spec sec.9 (GH #372)
                (:file "spacetime-bench")
+               ;; a relationship between two nodes, each way (GH #630)
+               (:file "claim-edges-bench")
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
@@ -629,6 +632,9 @@ cl-temporal-extent."
                ;; Edges under claims: write-time linking (GH #369).
                ;; After RESOLVE for NAMESPACE-SOURCES / SOURCE-CONTRACT.
                (:file "link")
+               ;; A claim stored as the edge between its ends (GH
+               ;; #630): link relations and their commit rules.
+               (:file "claim-link")
                (:file "register")
                ;; Membership disjointness (GH #157 4b): needs
                ;; claim-query's RETRACT-CLAIM/CLAIM-CURRENT-P and core's
@@ -681,7 +687,8 @@ cl-temporal-extent."
                (:file "endpoint-edge-tests")             ; GH #369
                (:file "link-sweep-tests")               ; GH #372
                (:file "touched-tests")                  ; GH #392
-               (:file "validity-index-tests"))          ; GH #499
+               (:file "validity-index-tests")           ; GH #499
+               (:file "claim-link-tests"))              ; GH #630
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/spacetime-test
                                               :run-spacetime-tests)
@@ -810,6 +817,7 @@ cl-temporal-extent."
                (:file "count-index-tests")   ; GH #361
                (:file "subclass-index-tests") ; GH #585
                (:file "late-declaration-tests") ; GH #601
+               (:file "mixin-owner-tests")   ; GH #631
                (:file "count-journal-tests") ; GH #521
                (:file "count-rebuild-tests") ; GH #538
                (:file "bplus-recovery-tests") ; GH #528

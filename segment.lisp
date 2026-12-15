@@ -623,7 +623,9 @@ SEGMENTS) is node-generic over CLASS-OF, so a :VECTOR-INDEX slot on an edge is
 filled exactly like one on a vertex; rebuild must sweep the matching kind or
 an edge-owned segment always rebuilds empty (GH #57)."
   (if (subtypep owner-name 'edge)
-      (map-edges fn graph :edge-type owner-name)
+      ;; By the engine's liveness, not a walk's (GH #630).
+      (let ((*edge-liveness-only* t))
+        (map-edges fn graph :edge-type owner-name))
       (map-vertices fn graph :vertex-type owner-name)))
 
 (defun rebuild-vector-segment (graph owner-name slot-name &key dimension)

@@ -697,7 +697,8 @@ or a crash before the roots were saved)."
                               (key (%index-tuple-key six node)))
                          (when key (ix-put six key (id node))))))))))
         (map-vertices #'index-node graph)
-        (map-edges #'index-node graph)))))
+        ;; Past the liveness test, as commit maintenance is (GH #630).
+        (map-edges #'index-node graph :include-deleted-p t)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Durable persistence -- ON-DISK backend (each index is a persistent heap ordered
@@ -912,9 +913,8 @@ live commit-apply path in %IX-CLAIM does not need this)."
                            (and (%tuple-indexable-p node slot-names)
                                 (%index-tuple-key six node)))))
                  (when key (ix-put six key (id node)))))))
-      (if (subtypep owner 'edge)
-          (map-edges #'index-node graph :edge-type owner)
-          (map-vertices #'index-node graph :vertex-type owner)))
+      ;; OWNER may be a mix-in over both kinds (GH #631).
+      (map-nodes-inheriting #'index-node graph owner))
     six))
 
 (defun %ensure-index-built (graph spec)
@@ -1019,7 +1019,7 @@ symbol or an already-normalized list -- both resolve (GH #107)."
       (or (gethash (cons class-name slot-names) reg)
           (let ((class (ignore-errors (find-class class-name nil))))
             (when class
-              (loop for c in (class-precedence-list class)
+              (loop for c in (%finalized-precedence-list class)
                     for k = (cons (class-name c) slot-names)
                     for hit = (and (typep c 'node-class) (gethash k reg))
                     when hit return hit)))))))
@@ -1118,7 +1118,7 @@ also holds the owner's other subclasses' nodes; else NIL (GH #585)."
 the classes owning a WHAT on SLOT-NAMES that covers it.  A read of
 entries or counts carries no type to keep to CLASS-NAME (GH #585)."
   (when (and owners (not (member class-name owners)))
-    (let ((owner (loop for c in (class-precedence-list
+    (let ((owner (loop for c in (%finalized-precedence-list
                                  (find-class class-name))
                        when (member (class-name c) owners)
                          return (class-name c))))

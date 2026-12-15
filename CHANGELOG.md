@@ -13,6 +13,71 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **A claim between two nodes, stored as the edge between them**
+  (#630). `def-claim-classes` takes `:links t`: the family's parent
+  becomes a mix-in, neither vertex nor edge, and the family gains
+  `<parent>-object`, a mix-in holding the object slots, and
+  `<parent>-link`, an edge class. `def-claim-link` (at run time,
+  `create-claim-link`) declares a relation as an edge class under the
+  link class, named by the relation, and a claim of it is one edge
+  from its subject's node to its object's, carrying every claim slot
+  and the relation's own. The indexes, the counts and the binary
+  identity sit on the mix-ins, so each covers a claim whichever way it
+  is stored, and a vertex claim and an edge claim of one identity
+  cannot both exist. `make-claim` writes by the relation's
+  declaration. Every reader takes a link claim: `claims-touching` and
+  the other claim queries, the vocabulary, `node-claims`,
+  `claim-endpoint`, `related/3` and `claimed/4`, the membership and
+  temporal validators and their audits, `claim/7` and its variants,
+  rule runs, derivations, firings and forward evaluation. Without
+  `:links` a family expands as it did. New in `graph-db.spacetime`:
+  `def-claim-link`, `create-claim-link`, `make-claim`,
+  `claim-link-class`, `claim-link-classes`, `claim-link-relation`,
+  `claim-family-object`, `claim-family-link`,
+  `claim-family-vertex-types`, `claim-family-in-store-p`, `map-claims`,
+  `claim-holds-p`, `*claim-walk-instant*`, and the conditions
+  `claim-link-conflict`, `claim-representation-violation`,
+  `unresolved-link-endpoint` and `endpoint-has-link-claims`. Design:
+  `docs/superpowers/specs/2026-12-14-claims-as-edges-design.md`.
+  - **A walk along a link edge sees what holds now.** `active-edge-p`
+    has a method for a family's link class that also asks
+    `claim-holds-p`: the claim is not retracted, its standing is a
+    presence, and its validity covers the instant
+    (`*claim-walk-instant*`, the present by default). `map-edges`,
+    `outgoing-edges`, `incoming-edges`, `edge-exists-p`, the goals
+    `def-edge` generates and `related/3` therefore agree. History and
+    absences are read through the claim readers.
+  - **A link when the object is a thing, a vertex claim when it is
+    a value.** A claim of a link relation is an edge when its object
+    namespace has a registered source, so one relation name may be a
+    link on one subject and a value on another. Kept at commit: a
+    binary vertex claim of a link relation between two things is
+    refused, as is a link edge whose relation is not its class's,
+    and the first edge of a link class to a thing of a namespace in a
+    store that already holds that relation to things of that
+    namespace as vertex claims.
+  - **A link class may be in any package.** It is found by the
+    relation its name spells; a second class of the family that
+    spells a declared relation is refused. The declarer materializes
+    its package before a store that holds its edges is opened.
+  - **A link's end must be a node.** The write finds the one source
+    node for each end in the claim's store, or takes the nodes its
+    caller passes; none or several refuses with
+    `unresolved-link-endpoint`. A rule whose head is a link relation
+    writes an edge, and a head whose end has no node is a refusal
+    tagged `:link-endpoint`.
+  - **A node that is an end of a link claim cannot be deleted,**
+    current claim or not, unless the transaction deletes those claims
+    too: the engine hides an edge whose end is gone and later
+    collects it.
+  - `bench-claim-edges` (`tests/perf/claim-edges-bench.lisp`) measures
+    a relationship stored three ways; the figures are in
+    `docs/perf-baselines.md`.
+
+- **`map-nodes-inheriting`** (#631, internal): every live node whose
+  class is an owner or inherits it, for an owner that is a vertex type,
+  an edge type, or a mix-in over both.
+
 - **`number</2`, `number<=/2`, `number>/2`, `number>=/2` and
   `number=/2`** (#609): two numbers ordered by value, each a number or
   a string that spells one (an optional `-`, digits, an optional
@@ -100,6 +165,20 @@ between releases; cutting a release renames it to the new version and dates it.
   which restores before its transaction manager exists.
 
 ### Fixed
+
+- **An index declared on a mix-in after its nodes existed was built
+  empty** (#631). `def-index`, `def-unique` and `def-count-index` (and
+  `ensure-index`, `ensure-unique`) on a `node-class` that is neither a
+  vertex nor an edge scanned by the owner's type, and a mix-in is no
+  type; the empty index's root was then saved, so an open read it back.
+  The build now scans every registered vertex and edge type that
+  inherits the owner. With it: a build or a rebuild reads edges past
+  the liveness test, so a built index agrees with one maintained at
+  commit for an edge whose end vertex is gone;
+  `check-value-constraints` surveys edges after vertices; an index
+  read through a mix-in that nothing had finalized no longer faults on
+  an unbound precedence list; and the query guard's name list includes
+  the slots a type inherits from a mix-in and the mix-in's own name.
 
 - **`graph-stats` reported no writes** (#641). Its write rate,
   `:avg-writes-per-second`, and with `:detail-p` its `:writes-detail`,

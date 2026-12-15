@@ -370,7 +370,10 @@ not deleted, or not disprovable without trusting the tag (GH #208,
       (:missing nil))))
 
 (defmethod active-edge-p ((edge edge) &key (graph *graph*) known-live)
-  "True when EDGE is not deleted and both its endpoints are live.  An
+  "True when EDGE is not deleted and both its endpoints are live: the
+engine's liveness.  An add-on may specialise this to say what a walk
+should see, and must then add nothing while *EDGE-LIVENESS-ONLY* is
+true, which the engine's own passes bind (GH #630).  An
 endpoint whose id is in KNOWN-LIVE, a list, is taken as live without a
 lookup: MAP-EDGES passes the vertex an adjacency read is keyed on, which
 it checked once for the call, so each emitted edge costs one endpoint
@@ -724,3 +727,40 @@ only."
                    (remove-from-vev-index edge graph)))
                graph
                :include-deleted-p t)))
+
+(defun map-nodes-inheriting (fn graph owner &key (record-reads t))
+  "Call FN on every live node of GRAPH whose class is OWNER or inherits
+it: the scan behind a declaration's build, rebuild or audit.  OWNER is
+a vertex type, an edge type, or a mix-in that is neither -- a
+NODE-CLASS that types of both kinds inherit -- whose registered
+subtypes of each kind are scanned (GH #631).
+
+An edge is read past the liveness test: one whose end vertex is gone
+is visited, because commit maintenance keeps it in its indexes and a
+build must agree with that (GH #630, design 5.9).  A deleted node of
+either kind is not visited."
+  (let ((class (find-class owner nil)))
+    (flet ((live (node) (unless (deleted-p node) (funcall fn node)))
+           (inheriting (kind)
+             (loop for sub in (find-all-subclass-names class)
+                   when (lookup-node-type-by-name sub kind :graph graph)
+                     collect sub)))
+      (cond ((and class (subtypep owner 'edge))
+             (map-edges #'live graph :edge-type owner
+                                     :include-deleted-p t
+                                     :record-reads record-reads))
+            ((or (null class) (subtypep owner 'vertex))
+             (map-vertices #'live graph :vertex-type owner
+                                        :record-reads record-reads))
+            (t
+             (let ((vertex-types (inheriting :vertex))
+                   (edge-types (inheriting :edge)))
+               (when vertex-types
+                 (map-vertices #'live graph
+                               :include-vertex-types vertex-types
+                               :record-reads record-reads))
+               (when edge-types
+                 (map-edges #'live graph
+                            :include-edge-types edge-types
+                            :include-deleted-p t
+                            :record-reads record-reads))))))))

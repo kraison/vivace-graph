@@ -117,6 +117,25 @@ or NIL (#415). `graph-db:def-unique` declares a tuple constraint.
   edge type's install move the generation and retire the old entries;
   `graph-db:query-cache-stats` (`query/compiled-cache.lisp`) says what is
   cached (GH #376, manual Chapter 6).
+- **A relationship between two nodes that is also a claim is a link
+  claim: the edge between them.** Declare the family with `:links t`
+  and the relation with `def-claim-link` (`spacetime/claim-link.lisp`),
+  write it with `make-claim` (an edge when the object is a thing, a
+  binary vertex claim when it is a value), and read a node's other
+  ends with a typed adjacency read. That is one hop along the engine's own index;
+  a binary vertex claim names its ends by key, and each hop is an index
+  lookup by string. A walk yields a link only while its claim holds
+  (not retracted, a presence, valid at the instant); history is read
+  through the claim readers, such as `claims-touching` and
+  `node-claims` (GH #630,
+  `docs/superpowers/specs/2026-12-14-claims-as-edges-design.md`).
+- **An index for a class of vertices and a class of edges together
+  goes on a mix-in they both inherit:** a class with metaclass
+  `graph-db::node-class` that is neither. One index, one unique
+  constraint and one count then cover both kinds, and a read through
+  either subclass is filtered to it. A scan cannot be typed by the
+  mix-in, which is no node type: name the types, or use
+  `graph-db::map-nodes-inheriting` (GH #631).
 - **Pass `:collect-p t` only when you use the list,** since it builds one
   cons per edge.
 - **Key a hash table by an id, with `:test 'equalp`.** An id is a 16-byte

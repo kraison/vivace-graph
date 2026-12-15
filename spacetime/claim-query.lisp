@@ -42,7 +42,7 @@ regeneration, which node ids do not (GH #303).  Fields join on |, with
                      ;; it unbound, so the report signalled (GH #335).
                      (error 'unknown-claim-family
                             :parent (class-name (class-of claim)))))
-         (binary-p (typep claim (claim-family-binary family)))
+         (binary-p (typep claim (claim-family-object family)))
          (fields
            (append
             (list (%identity-key-field (claim-producer claim))
@@ -182,12 +182,64 @@ axes -- treated as arbitrarily old."
             (let ((e (bound-earliest b)))
               (unless (eq e :unbounded) e)))))))
 
+(defun %claim-history (graph claim)
+  "CLAIM's retained versions, newest first, as VERTEX-HISTORY gives
+them: a claim is a vertex or, for a link relation, an edge (GH #630)."
+  (if (typep claim 'graph-db:edge)
+      (graph-db:edge-history graph (graph-db:id claim))
+      (graph-db:vertex-history graph (graph-db:id claim))))
+
+(defun %claim-by-id (graph id)
+  "The claim with ID in GRAPH, vertex or edge, or NIL.  Never tell the
+kinds apart by which lookup answers: the node cache is keyed by id
+across kinds (GH #630)."
+  (graph-db::%node-by-id id graph))
+
+(defun claim-family-in-store-p (family graph)
+  "True when GRAPH's schema carries FAMILY (a parent name or a
+CLAIM-FAMILY): one of its node types is registered there.  The parent
+is not asked alone: with :LINKS it is a mix-in and no type (GH #630)."
+  (let ((family (%family family)))
+    (flet ((type-p (name kind)
+             (and name
+                  (graph-db:lookup-node-type-by-name name kind
+                                                     :graph graph))))
+      (and (or (type-p (claim-family-unary family) :vertex)
+               (type-p (claim-family-binary family) :vertex)
+               (type-p (claim-family-link family) :edge)
+               (and (null (claim-family-link family))
+                    (type-p (claim-family-parent family) :vertex)))
+           t))))
+
+(defun map-claims (fn graph family &key collect-p)
+  "Call FN on every claim of FAMILY (a parent name or a CLAIM-FAMILY)
+in GRAPH, vertex claims then link claims: the whole-family scan.  Read
+past a walk's test, so retracted claims and absences are visited;
+deleted nodes are not.  With COLLECT-P each node is materialised before
+FN sees it, as it must be to leave the scan, and FN's values are
+returned as a list (GH #630, design 5.5)."
+  (let* ((family (%family family))
+         (link (claim-family-link family))
+         (skip '#:skip))
+    (append
+     (graph-db:map-vertices
+      fn graph
+      :include-vertex-types (claim-family-vertex-types family)
+      :collect-p collect-p)
+     (when link
+       (remove skip
+               (graph-db:map-edges
+                (lambda (e)
+                  (if (graph-db:deleted-p e) skip (funcall fn e)))
+                graph :edge-type link :include-deleted-p t
+                      :collect-p collect-p))))))
+
 (defun %claim-as-of (graph claim at)
   "The version of CLAIM believed AT (a TIMESTAMP), or NIL when the claim
 was not believed then (not yet created, or already retracted), or a
 REAPED-CLAIM when it existed but every version of that age is reaped.
 Walks VERTEX-HISTORY newest-first over the family's retained chain."
-  (let* ((history (graph-db:vertex-history graph (graph-db:id claim)))
+  (let* ((history (%claim-history graph claim))
          (instant (make-instant (exact-bound at)))
          (resolved
            (loop for (version . nil) in history
@@ -230,7 +282,7 @@ is the whole retraction test (recon E4).  A claim created with an
 already-closed transaction period -- a replicated or restored belief
 retracted upstream -- reads as retracted at every epoch; there is no
 epoch-to-instant map to probe its period with."
-  (let* ((history (graph-db:vertex-history graph (graph-db:id claim)))
+  (let* ((history (%claim-history graph claim))
          (resolved (loop for (version . e) in history
                          when (<= e epoch) return version)))
     (cond (resolved (and (claim-current-p resolved) resolved))
@@ -365,7 +417,7 @@ subsystem exists to keep those two cases from being confused."
                           '(subject-namespace subject-key) want))))
          (objects (when (member role '(:object :either))
                     (graph-db:index-lookup
-                     graph (claim-family-binary family)
+                     graph (claim-family-object family)
                      '(object-namespace object-key) want))))
     ;; A claim naming one endpoint as BOTH subject and object appears in both
     ;; lookups; the union must still return it once.
@@ -403,10 +455,16 @@ LOOKUP-VERTEX-ANYWHERE, so it may be an UNRESOLVED-NODE marker while
 that store is detached.  Edges created in a still-open transaction are
 not visible until it commits (adjacency is indexed at commit apply)."
   (check-type role (member :subject :object))
-  (let ((e (%linked-edge claim graph
-                         (if (eq role :subject) 'subject-of 'object-of))))
-    (when e
-      (graph-db:lookup-vertex-anywhere (graph-db:to e)))))
+  (if (typep claim 'graph-db:edge)
+      ;; A link claim is the edge between its ends (GH #630).
+      (graph-db:lookup-vertex-anywhere
+       (if (eq role :subject) (graph-db:from claim) (graph-db:to claim)))
+      (let ((e (%linked-edge claim graph
+                             (if (eq role :subject)
+                                 'subject-of
+                                 'object-of))))
+        (when e
+          (graph-db:lookup-vertex-anywhere (graph-db:to e))))))
 
 (defun claim-endpoints (claim &key (graph (graph-db::node-graph claim)))
   "CLAIM's linked endpoint nodes: (VALUES SUBJECT-NODE OBJECT-NODE) --
@@ -456,6 +514,29 @@ claims (GH #408), as CLAIMS-TOUCHING does (GH #324)."
               graph :vertex node :direction :in :edge-type type)))
       (when (member role '(:subject :either)) (collect 'subject-of))
       (when (member role '(:object :either)) (collect 'object-of)))
+    ;; The link claims that end at NODE: its own edges, out for the
+    ;; subject's and in for the object's, read past a walk's test as
+    ;; the linked claims above are (GH #630, design 5.5).
+    (let ((links (if family
+                     (let ((link (claim-family-link
+                                  (claim-family family))))
+                       (and link (list link)))
+                     (loop for f being the hash-values of *claim-families*
+                           when (claim-family-link f)
+                             collect (claim-family-link f)))))
+      (when links
+        (flet ((collect-links (direction)
+                 (graph-db:map-edges
+                  (lambda (e)
+                    (unless (or (graph-db:deleted-p e)
+                                (gethash (graph-db:id e) seen))
+                      (setf (gethash (graph-db:id e) seen) t)
+                      (push e claims)))
+                  graph :vertex node :direction direction
+                        :include-edge-types links
+                        :include-deleted-p t)))
+          (when (member role '(:subject :either)) (collect-links :out))
+          (when (member role '(:object :either)) (collect-links :in)))))
     (%narrow-claims graph (nreverse claims)
                     :current current :probe probe :relation relation
                     :as-of as-of :as-of-epoch as-of-epoch
@@ -722,7 +803,7 @@ different classes, and the parent signals for the object slots."
   (ecase role
     (:subject (list (list (claim-family-parent family)
                           '(subject-namespace subject-key))))
-    (:object (list (list (claim-family-binary family)
+    (:object (list (list (claim-family-object family)
                          '(object-namespace object-key))))
     (:either (append (%vocabulary-sources family :subject)
                      (%vocabulary-sources family :object)))))

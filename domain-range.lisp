@@ -191,7 +191,9 @@ signalling.  Returns (values VIOLATIONS CHECKED-COUNT SPEC-COUNT) -- read
 the counts: zero violations over zero specs is an unchecked graph."
   (let ((violations '())
         (checked 0)
-        (view (make-commit-view graph)))
+        (view (make-commit-view graph))
+        ;; Every edge, by the engine's liveness (GH #630).
+        (*edge-liveness-only* t))
     (map-edges (lambda (e)
                  (incf checked)
                  (let ((vs (%domain-range-violations e graph view)))

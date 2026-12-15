@@ -525,9 +525,8 @@ deliberately intolerant (GH #129)."
                                      (string-id (id node)))))))))))
       (unwind-protect
            (progn
-             (if (subtypep owner 'edge)
-                 (map-edges #'index-node graph :edge-type owner)
-                 (map-vertices #'index-node graph :vertex-type owner))
+             ;; OWNER may be a mix-in over both kinds (GH #631).
+             (map-nodes-inheriting #'index-node graph owner)
              (setf done t))
         (when (and fresh (not done))
           (%unregister-unique-tuple-index graph owner slot-names))))
@@ -603,9 +602,7 @@ duplicate key ~S (~A / ~A); keeping first" owner slot key
                          (uix-put uix key (id node))))))))
         (unwind-protect
              (progn
-               (if (subtypep owner 'edge)
-                   (map-edges #'index-node graph :edge-type owner)
-                   (map-vertices #'index-node graph :vertex-type owner))
+               (map-nodes-inheriting #'index-node graph owner)
                (setf done t))
           (unless done
             (%unregister-unique-tuple-index graph owner slot))))
@@ -968,7 +965,8 @@ removes it."
                                        (string-id (id node)))
                              (uix-put uix key (id node))))))))))
         (map-vertices #'index-node graph)
-        (map-edges #'index-node graph)))))
+        ;; Past the liveness test, as commit maintenance is (GH #630).
+        (map-edges #'index-node graph :include-deleted-p t)))))
 
 (defun drop-unique-indexes (graph)
   "Free every on-disk unique index of GRAPH and forget it.  Trap: until a

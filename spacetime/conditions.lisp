@@ -145,3 +145,86 @@ with different unary/binary classes (GH #323)."))
 and no :GRAPH-NAME was given; the contract must name the store its ~
 records live in (GH #378)."
                      (source-store-unknown-class c)))))
+
+;;; Claims as edges (GH #630).
+
+(define-condition claim-link-conflict (spacetime-error)
+  ((family :initarg :family :reader claim-link-conflict-family)
+   (name :initarg :name :reader claim-link-conflict-name)
+   ;; :FAMILY-HAS-NO-LINKS, :RELATION-TAKEN, :NOT-A-RELATION-NAME or
+   ;; :NAME-IS-ANOTHER-CLASS
+   (reason :initarg :reason :reader claim-link-conflict-reason))
+  (:report (lambda (c s)
+             (format s "~S cannot be a link relation of ~S: ~A (GH #630)."
+                     (claim-link-conflict-name c)
+                     (claim-link-conflict-family c)
+                     (ecase (claim-link-conflict-reason c)
+                       (:family-has-no-links
+                        "the family was not declared with :LINKS T")
+                       (:relation-taken
+                        "another class of the family spells that \
+relation")
+                       (:not-a-relation-name
+                        "its name spells no canonical relation")
+                       (:name-is-another-class
+                        "the name is already a class that is not one \
+of this family's links"))))))
+
+(define-condition claim-representation-violation
+    (spacetime-error graph-db:constraint-violation)
+  ((claim :initarg :claim :reader claim-representation-violation-claim)
+   (relation :initarg :relation
+             :reader claim-representation-violation-relation)
+   ;; :LINK-RELATION-AS-VERTEX, :RELATION-MISMATCH,
+   ;; :RELATION-HAS-VERTEX-CLAIMS or :END-NOT-LIVE
+   (reason :initarg :reason
+           :reader claim-representation-violation-reason))
+  (:report (lambda (c s)
+             (format s "A claim of relation ~S is stored the wrong way: ~
+~A.  A relationship between two things has one representation ~
+(GH #630)."
+                     (claim-representation-violation-relation c)
+                     (ecase (claim-representation-violation-reason c)
+                       (:link-relation-as-vertex
+                        "the relation is a link and the object is a \
+thing, and this is a vertex claim")
+                       (:relation-mismatch
+                        "this edge's class is not the relation's link \
+class")
+                       (:relation-has-vertex-claims
+                        "the store already holds the relation \
+between two things as vertex claims, and this would be its first edge")
+                       (:end-not-live
+                        "one of this link's ends is not a live node: \
+it is deleted, or this transaction deletes it"))))))
+
+(define-condition unresolved-link-endpoint (spacetime-error)
+  ((role :initarg :role :reader unresolved-link-endpoint-role)
+   (namespace :initarg :namespace
+              :reader unresolved-link-endpoint-namespace)
+   (key :initarg :key :reader unresolved-link-endpoint-key)
+   ;; :NONE or :AMBIGUOUS
+   (reason :initarg :reason :reader unresolved-link-endpoint-reason))
+  (:report (lambda (c s)
+             (format s "A link claim's ~(~A~) (~S ~S) has ~A in the ~
+claim's store.  A link is an edge between two nodes: make the node ~
+first, or pass the one meant (GH #630)."
+                     (unresolved-link-endpoint-role c)
+                     (unresolved-link-endpoint-namespace c)
+                     (unresolved-link-endpoint-key c)
+                     (ecase (unresolved-link-endpoint-reason c)
+                       (:none "no node")
+                       (:ambiguous "more than one node"))))))
+
+(define-condition endpoint-has-link-claims
+    (spacetime-error graph-db:constraint-violation)
+  ((node :initarg :node :reader endpoint-has-link-claims-node)
+   (claim :initarg :claim :reader endpoint-has-link-claims-claim))
+  (:report (lambda (c s)
+             (format s "~A cannot be deleted: it is an end of the link ~
+claim ~A, and of any others like it.  An edge whose end is deleted is ~
+hidden and later collected, which would lose the claim without ~
+retracting it.  Say the thing is gone with a claim, and keep its node ~
+(GH #630)."
+                     (endpoint-has-link-claims-node c)
+                     (endpoint-has-link-claims-claim c)))))

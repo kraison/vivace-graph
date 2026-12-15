@@ -168,6 +168,8 @@ and the step goes on; ON-STEP hears the run's reports (#561); the
 commit that queued the delta is durable either way."
   (handler-case
       (let* ((graph-db::*evaluation-instant* (graph-db.spacetime::%st-now))
+             (graph-db.spacetime:*claim-walk-instant*
+               graph-db::*evaluation-instant*)
              (*delta-generation* (cdr entry))
              (reports (run-forward-strata
                        graph (%forward-compiled graph state) (car entry))))
