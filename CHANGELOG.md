@@ -22,6 +22,16 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Node record tests** (#604). `tests/primitive-node-paths-tests.lisp`
+  covers the paths of `primitive-node.lisp` no suite took: each flag bit
+  of a node head, written and read back by today's head reader and by
+  `migrate-graph`'s readers of the two older layouts; `node-equal` and a
+  node table across two lookups of one node with the cache off, and
+  `unique/1` the same way; a lookup that finds nothing passed to
+  `ensure-node-bytes`; `node-slot-boundp` given a symbol; and
+  `slot-makunbound` on an ephemeral slot, and on a stored slot while a
+  node is re-initialized, as ECL's `change-class` does.
+
 - **Skip-list tests** (#604). `tests/skip-list-paths-tests.lisp`
   covers the paths of `skip-list.lisp` no suite took: a list's printed
   form, an open where there is no list, the node at address zero, a
@@ -90,6 +100,18 @@ between releases; cutting a release renames it to the new version and dates it.
   which restores before its transaction manager exists.
 
 ### Fixed
+
+- **`graph-stats` reported no writes** (#641). Its write rate,
+  `:avg-writes-per-second`, and with `:detail-p` its `:writes-detail`,
+  read zero on every store: their counter's one caller was `save-node`,
+  which nothing had called since the transactional write path replaced
+  it. `apply-tx-writes` now counts each write, so a commit and a
+  device's pull both count.
+
+- **`graph-stats` signalled a type error on a memory graph** (#642).
+  It read the vertex and edge counts with the linear hash's reader. A
+  generic function, `table-node-count`, now counts each backend's
+  table.
 
 - **Each removal from an on-disk skip list leaked its node's block**
   (#637). A remove unlinks a node but defers its free, since a reader
@@ -279,6 +301,14 @@ between releases; cutting a release renames it to the new version and dates it.
   before.
 
 ### Removed
+
+- **Node record code that never ran** (#604). `save-node` and its one
+  caller, `save-edge`, the write path from before transactions: nothing
+  had called `save-edge` since the initial import, here or in the
+  repositories that load the engine, and neither was exported. And
+  `primitive-node.lisp`'s `print-object` on `node`, which `edge.lisp`
+  replaced as it loaded with a method on the same class; that method
+  is now on `edge`, which is what it prints.
 
 - **Skip-list code nothing called** (#604). The REPL exercises
   `sl-test`, `sl-perf-test`, `sl-string-test`, `sl-dup-test` and

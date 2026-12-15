@@ -65,6 +65,9 @@ whole old or new node, never a torn one)."
 (defun mem-table-count (table)
   (hash-table-count (mem-table-data table)))
 
+(defmethod table-node-count ((table mem-table))   ; GRAPH-STATS, GH #642
+  (mem-table-count table))
+
 (defun map-mem-table (fn table &key collect-p)
   "Call FN on each node in TABLE.  With COLLECT-P, return the list of results."
   (let ((acc '()))

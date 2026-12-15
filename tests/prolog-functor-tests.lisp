@@ -237,6 +237,22 @@ one stray value leaves its row out."
       ;; unique/1 collapses them to one
       (is (= 1 (length (select-flat (?a) (g-knows ?a ?b) (unique ?a))))))))
 
+(test unique-deduplicates-nodes-with-the-cache-off
+  "With the cache off each solution's ?a is an object of its own, and
+unique/1 still collapses them: its table compares nodes by id (GH #604)."
+  (with-test-graph (g)
+    (let (a)
+      (with-transaction ()
+        (setq a (make-g-person :name "A"))
+        (make-g-knows :from a :to (make-g-person :name "B"))
+        (make-g-knows :from a :to (make-g-person :name "C")))
+      (let* ((graph-db::*cache-enabled* nil)
+             (both (select-flat (?a) (g-knows ?a ?b))))
+        (is (= 2 (length both)))
+        (is (not (eq (first both) (second both))) "two objects")
+        (is (= 1 (length (select-flat (?a) (g-knows ?a ?b)
+                                      (unique ?a)))))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Control-flow core (#45 Phase 0).  These exercise the compiler-level control
 ;;; constructs -- not, if (->), once, forall -- which expand through

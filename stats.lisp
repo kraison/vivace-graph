@@ -48,14 +48,19 @@
                  (or (cdr (assoc time writes)) 0)
                  (or (cdr (assoc time reads)) 0))))))
 
+(defgeneric table-node-count (table)
+  (:documentation "How many nodes TABLE, a graph's vertex or edge table,
+holds; memory-graph.lisp has the method for its tables (GH #642).")
+  (:method ((table lhash)) (read-lhash-count table)))
+
 (defun graph-stats (&key (graph *graph*) detail-p)
   (let ((report
          `((:free-memory . ,(free-memory))
            (:avg-writes-per-second . ,(graph-writes-report-last-minute graph))
            (:avg-reads-per-second . ,(graph-reads-report-last-minute graph))
            (:cache-size . ,(hash-table-count (cache graph)))
-           (:vertex-count . ,(read-lhash-count (vertex-table graph)))
-           (:edge-count . ,(read-lhash-count (edge-table graph)))
+           (:vertex-count . ,(table-node-count (vertex-table graph)))
+           (:edge-count . ,(table-node-count (edge-table graph)))
            (:buffer-pool . ,(if (buffer-pool-running-p)
                                 (dump-buffer-pool-stats)
                                 "DISABLED")))))

@@ -19,7 +19,7 @@
            :persistent nil :ephemeral nil :meta t))
   (:metaclass node-class))
 
-(defmethod print-object ((node node) stream)
+(defmethod print-object ((node edge) stream)
   (format stream "#<~A ~S REV ~S (~S -> ~S)>"
           (type-of node) (string-id (id node))
           (revision node) (string-id (from node))
@@ -290,21 +290,6 @@ regenerates the id on a duplicate-key collision."
           (slot-value e 'to) (slot-value edge 'to)
           (slot-value e 'weight) (slot-value edge 'weight))
     e))
-
-(defmethod save-edge ((edge edge) &key (graph *graph*))
-  ;; you must copy the edge before writing to its slots,
-  ;; in case others are reading it!
-  (let ((class-name (class-name (class-of edge))))
-    (if (lookup-view-group class-name graph)
-        (with-write-locked-view-group (class-name graph)
-          (multiple-value-bind (new old)
-              (save-node edge (edge-table graph) :graph graph)
-            (%update-in-views graph new old class-name)
-            new))
-        (multiple-value-bind (new old)
-            (save-node edge (edge-table graph) :graph graph)
-          (declare (ignore old))
-          new))))
 
 (defmethod delete-edge ((edge edge) &key (graph *graph*))
   (when (deleted-p edge)
