@@ -210,8 +210,7 @@ clause-indexing and tabling suites predate it (GH #123)."
 ;;;
 ;;; Skip lists need a heap plus a full complement of key/value
 ;;; serializers and comparators.  This builds an integer-keyed list with
-;;; fixnum sentinels, mirroring the configuration in graph-db's own
-;;; sl-test / sl-perf-test routines.
+;;; fixnum sentinels.
 ;;; ---------------------------------------------------------------------------
 
 (defun make-integer-skip-list (heap &key duplicates-allowed-p)

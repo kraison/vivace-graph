@@ -349,7 +349,7 @@ def fig_disk():
            "index-list cells of every adjacency chain",
            "gc-heap sweeps it when an open recovers"], "store")
     f.cyl(C1, 300, W1, 126, "indexes.dat",
-          ["a second allocator region, never reclaimed",
+          ["a second allocator region; no gc sweep",
            "every ordered map: views, :unique,",
            "def-index, count and spatial indexes",
            "a skip list or a B+ tree, tagged per map"], "store")

@@ -22,6 +22,16 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Skip-list tests** (#604). `tests/skip-list-paths-tests.lisp`
+  covers the paths of `skip-list.lisp` no suite took: a list's printed
+  form, an open where there is no list, the node at address zero, a
+  level outside a byte, and the torn-read report. It also covers the
+  retries only a race between two writers reaches, each made to happen
+  by a swapped engine function: an add or a remove whose predecessor
+  another writer removes, a remove whose node another writer removes
+  or whose predecessor gains a node, and an add or a remove of a key
+  whose node another writer is still linking.
+
 - **Prolog functor tests** (#604). `tests/prolog-functors-paths-tests.lisp`
   covers the paths of `prolog-functors.lisp` no suite took. Most were
   runtime functors that only a meta-call or a variable goal reaches,
@@ -80,6 +90,27 @@ between releases; cutting a release renames it to the new version and dates it.
   which restores before its transaction manager exists.
 
 ### Fixed
+
+- **Each removal from an on-disk skip list leaked its node's block**
+  (#637). A remove unlinks a node but defers its free, since a reader
+  may still be walking through it (#294), and the free was left to the
+  list's close. Nothing closed one: `close-graph` never called
+  `close-skip-list`. So every entry removed from a view, or from a
+  unique, secondary, count or spatial index on the skip-list backend,
+  kept its block in `indexes.dat` for good. `close-graph` now closes
+  each of those maps once every reader is done, and the blocks go back
+  to the allocator for the next writes. A failure warns rather than
+  stopping the close, as the free of a rebuild's retired count maps
+  does. The blocks earlier sessions leaked stay leaked.
+
+- **A skip list's tail could hold junk forward pointers on disk**
+  (#638). `make-tail` never wrote them, and the allocator hands a freed
+  block back uncleared, so a list made where another was freed (a count
+  index rebuild, a recreated view) had a tail whose pointers were the
+  old block's bytes. `node-forward` takes a zero pointer as the end of
+  the list, and on such a tail read a junk address. No walk steps past
+  the tail, so no query answered wrong. `make-tail` now writes zero
+  into each of them.
 
 - **`invoke-view/4` and `/5` read the whole view even with the key
   bound, and signalled on a map-reduce view** (#625). The arm meant
@@ -248,6 +279,22 @@ between releases; cutting a release renames it to the new version and dates it.
   before.
 
 ### Removed
+
+- **Skip-list code nothing called** (#604). The REPL exercises
+  `sl-test`, `sl-perf-test`, `sl-string-test`, `sl-dup-test` and
+  `sl-corruption-test`, which wrote `/var/tmp/sl.dat` from inside the
+  loaded system: the main suite tests what they exercised, and
+  `tests/perf/bplus-bench.lisp` measures the skip list.
+  `random-level-between`, `hash-skip-key`, and `serialize-uuid` and
+  `deserialize-uuid` on an array, which defined generic functions of
+  their own that nothing else used. The conditions
+  `skip-list-duplicate-error` and `skip-list-kv-not-found-error`, which
+  nothing signals; `docs/unique-constraint-design.md` says why a
+  duplicate is not refused that way. And `lock-skip-node`'s `:waitp`
+  and `:timeout`: its one caller always waited, and CCL and LispWorks
+  never honoured both. Nothing has called any of these since the
+  initial import, here or in the repositories that load the engine,
+  and none was exported.
 
 - **The Prolog functor `map-query/5`, and `default-functor-p`** (#604).
   `map-query/5` evaluated a function on each solution for the first
