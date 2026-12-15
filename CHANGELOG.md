@@ -22,6 +22,16 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Skip-list tests** (#604). `tests/skip-list-paths-tests.lisp`
+  covers the paths of `skip-list.lisp` no suite took: a list's printed
+  form, an open where there is no list, the node at address zero, a
+  level outside a byte, and the torn-read report. It also covers the
+  retries only a race between two writers reaches, each made to happen
+  by a swapped engine function: an add or a remove whose predecessor
+  another writer removes, a remove whose node another writer removes
+  or whose predecessor gains a node, and an add or a remove of a key
+  whose node another writer is still linking.
+
 - **Prolog functor tests** (#604). `tests/prolog-functors-paths-tests.lisp`
   covers the paths of `prolog-functors.lisp` no suite took. Most were
   runtime functors that only a meta-call or a variable goal reaches,

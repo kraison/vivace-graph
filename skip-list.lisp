@@ -227,6 +227,8 @@ object snapshot: a cached node can carry pre-update pointers (GH #298)."
     (set-byte (%sl-heap skip-list) (+ (%sn-addr node) 9) flags)
     (setf (%sn-flags node) flags)))
 
+;; A test swaps it with (SETF FDEFINITION).
+(declaim (notinline %sn-fully-linked-p))
 (defun %sn-fully-linked-p (skip-list node)
   (let ((flags (read-skip-flags skip-list node)))
     (ldb-test (byte 1 1) flags)))
@@ -566,6 +568,8 @@ acquiring one stripe twice is the double-release half of GH #294."
          (mapcar (lambda (a) (%sl-stripe-index skip-list a)) addrs))
         #'<))
 
+;; A test swaps it with (SETF FDEFINITION).
+(declaim (notinline %grab-stripes))
 (defun %grab-stripes (skip-list stripe-indexes)
   "Acquire STRIPE-INDEXES' mutexes in the given (ascending) order and return
 them newest-first for %RELEASE-STRIPES.  Ascending stripe order is the ONE
