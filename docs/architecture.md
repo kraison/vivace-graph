@@ -29,7 +29,10 @@ and `http-listener.lisp` joins `rest.lisp` in the layers figure; the
 lines cited in `rest.lisp`, `gui/server.lisp` and `http-listener.lisp`
 are as of that branch), and against bc12d06, 2026-12-15 (#604's Prolog
 functor unit changes no figure; the lines cited in `prologc.lisp` are
-as of that commit). Each figure names the files it
+as of that commit), and against 50ca2fe, 2026-12-15 (#637: a close
+frees what a skip list's removals deferred, in the disk figure's
+`indexes.dat` and its table; the lines cited in `graph.lisp` and
+`count-index.lisp` are as of that commit). Each figure names the files it
 rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -157,12 +160,12 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `graph.lisp:537-709, 974-1281, 1442-1581`;
+*Drawn from:* `graph.lisp:537-709, 974-1281, 1442-1584`;
 `allocator.lisp:3-8, 229-240`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;
-`index.lisp:708-728`; `count-index.lisp:616-640`;
+`index.lisp:708-728`; `count-index.lisp:642-666`;
 `unique-constraint.lisp:1062-1114`; `spatial-registry.lisp:117-125`;
 `transactions.lisp:1202-1226, 1688-1695, 2596-2635, 2678-2787,
 3342-3384, 3850-3856, 4058-4104`; `txn-log.lisp:7-86, 170-189`;
