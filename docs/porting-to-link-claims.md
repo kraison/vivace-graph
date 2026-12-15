@@ -1,7 +1,9 @@
 # Porting an application to link claims
 
-**Draft** (GH #635). Written from the first use of link claims
-(GH #630) and finished when the first consumers have been moved.
+**Draft** (GH #635). Written from moving three layers onto link
+claims (GH #630): a memory library over the claim layer, a service
+over that, and an application platform over the service. Section 8,
+on stored data, waits for the migration (GH #636).
 
 A link claim is a claim between two things, stored as the edge from
 its subject's node to its object's node. The design is
@@ -33,6 +35,20 @@ property, not a link. It stays a binary vertex claim.
 - **Both ends in the link's store.** An end in another store has to
   be passed as a node, and the manual's advice on edges across stores
   applies ("Writing to several stores").
+- **Decide who makes a thing's node, and by whose leave.** The first
+  fact that names a thing is the natural moment. What worked: the
+  layer that writes claims calls a hook for the subject of every
+  claim and for the object of a link, and the layer that owns the
+  things binds the hook to "find the node, or make it". Making a
+  node is a write about that thing: ask the same permission a write
+  to its namespace needs, before the transaction, and refuse the
+  whole fact when it is missing.
+- **Look twice inside one transaction.** An index lookup reads
+  committed state, so a maker that looks and then makes will make a
+  second node for a thing it made a moment ago in the same
+  transaction (a thing linked to itself is enough). Remember what
+  the open transaction made, and forget it if the transaction is
+  retried.
 
 ## 3. Declare
 
@@ -71,6 +87,14 @@ property, not a link. It stays a binary vertex claim.
   first link. An end created in the open transaction resolves.
 - An absence of a specific object is a link with an absence standing.
   An absence with no object stays a unary vertex claim.
+- **A relation that holds several objects at once** needs a writer
+  that closes no predecessor. If your writer supersedes (a new
+  object ends the old one's validity), give it a way not to, and do
+  not let callers build the claim themselves to get around it: a
+  caller's own constructor call is the vertex form.
+- **A rule that concludes a link** is written by the rules layer,
+  which makes no node: a conclusion about a thing with no node is
+  the run's `:link-endpoint` refusal.
 - The commit refusals are `constraint-violation`s
   (`claim-representation-violation`, `endpoint-has-link-claims`);
   `unresolved-link-endpoint` is signalled when the claim is made.
@@ -104,6 +128,31 @@ A reference to a claim that your application stores or prints should
 be its identity key (`claim-identity-key`), which is the same for a
 link, and not its node id.
 
+What the three layers held, as a guide to how much to expect: nine
+`typep` gates in the library (supersession's predecessor lookup among
+them: left alone, a second write of a link neither supersedes the
+first nor is seen to be the same fact), three in the service (a
+renderer that printed a link with no object, and a trace that read
+the family and the arity off the class name), one in the platform.
+Four more were of other kinds:
+
+- **Test helpers carry the same gate.** A helper that maps claims to
+  their objects with `typep ... 'FAMILY-binary` makes a link's test
+  compare the wrong thing. Search the tests too.
+- **Text that teaches a query.** Tool descriptions and protocol
+  documents that show `(is-a ?c FAMILY-binary)` teach a goal that
+  never matches a link. `is-a/2` sees vertices only (GH #640): show
+  `claim/7` where the rules layer is loaded, `claimed/4` otherwise.
+- **Refusals.** Map `unresolved-link-endpoint` and the commit
+  refusals to what your application answers for a refused write, at
+  every layer that catches conditions by type. One layer recorded a
+  refused decision; the next had a list of "conditions that are an
+  answer, not a fault" that needed the new one.
+- **Operations that retire a kind of thing.** If a namespace can be
+  withdrawn, its keys stop naming things, and the next fact of a
+  link relation there is a vertex beside the old edges. Refuse to
+  withdraw a namespace that was ever an end of a link.
+
 ## 6. Walk
 
 - A walk along a link (`map-edges`, `outgoing-edges`, the walker)
@@ -136,9 +185,20 @@ cannot be deleted: the commit is refused with
 
 - For each behaviour your application has for a claim (supersede,
   repeat, retract, read, render, cite), write its twin for a link and
-  watch it fail with your change removed.
+  watch it fail with your change removed. A gate left unchanged
+  fails nothing that exists: in all three layers every existing
+  suite passed with the family redeclared and no other change.
+- Test a second start on a store that holds a link, with the link's
+  class gone from the image: that is the case that fails at the open
+  when the restore is forgotten.
+- Test one relation name used as a link on one kind of subject and
+  as a value on another, written in one sitting.
 - Run your suite against the engine with the node cache off for the
   tests that compare claims.
 - Measure before and after on your own data. The engine's figures
   are in `docs/perf-baselines.md` ("#630", "#634"); the cases where
-  the edge form is slower are GH #633.
+  the edge form is slower are GH #633. At the top of three layers,
+  where a write also records a decision, a link written as an edge
+  cost no more than one written as a vertex with its two cached
+  edges, and reads and a rule's run did not differ beyond the spread
+  between runs.
