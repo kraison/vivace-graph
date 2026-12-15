@@ -470,6 +470,8 @@ and read-only neighborhood exploration."
                (:file "bplus-bench")
                ;; edges under claims, spec sec.9 (GH #372)
                (:file "spacetime-bench")
+               ;; a relationship between two nodes, each way (GH #630)
+               (:file "claim-edges-bench")
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
