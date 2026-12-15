@@ -118,8 +118,9 @@ cannot be deleted: the commit is refused with
   large store.
 - **Its stored relations stay as stored.** A relation the store
   already holds between two things as vertex claims cannot take edges
-  there: the first edge is refused. No migration exists yet
-  (GH #635).
+  there: the first edge is refused.
+- **Migrating them** is GH #636, not built yet. This section is
+  written from it when it is.
 
 ## 9. Check the port
 
