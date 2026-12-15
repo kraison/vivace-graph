@@ -248,7 +248,7 @@ declared after it was stored, as it reports a vertex (GH #630, design
         ;; Two anchors, one vertex, one edge.
         (is (= 4 checked))))))
 
-;;; --- a read through a mix-in nothing has finalized ---------------------------
+;;; --- a read through a mix-in nothing has finalized ----------------------
 
 (test a-read-through-a-mixin-with-no-index-built-yet
   "A mix-in from a bare DEFCLASS is not finalized until something asks

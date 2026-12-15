@@ -529,10 +529,10 @@ is CL's and no runtime functor registers it, so neither walk finds it
 
 (defun %schema-name-table (graph)
   "NAME-STRING -> canonical symbol for every vertex/edge type and every
-slot of GRAPH's schema, a type's own and those it inherits.  Together with the functors and the
-?variables this is the complete set of symbols a query may name; the
-names are the engine's own kebab spelling, so what /types shows is what
-a query types (GH #277)."
+slot of GRAPH's schema, a type's own and those it inherits.  Together
+with the functors and the ?variables this is the complete set of
+symbols a query may name; the names are the engine's own kebab
+spelling, so what /types shows is what a query types (GH #277)."
   (let ((table (make-hash-table :test 'equal)))
     (dolist (parent '(:vertex :edge) table)
       (dolist (type-name (schema-type-names graph parent))

@@ -48,12 +48,6 @@ MAKE-<NAME> is this file's again, which is checked here."
       (sort (graph-db::find-all-subclass-names (find-class link))
             #'string< :key #'symbol-name))))
 
-(defun %link-claim-p (node)
-  "True when NODE is a link claim: an edge of some family's link class."
-  (and (typep node 'graph-db:edge)
-       (loop for f in (%link-families)
-             thereis (typep node (claim-family-link f)))))
-
 (defun %check-claim-link (family name)
   "Signal CLAIM-LINK-CONFLICT unless NAME can be a link class of FAMILY
 (a parent name): FAMILY has a link class, NAME is in the parent's

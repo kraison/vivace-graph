@@ -657,7 +657,7 @@ GH #255.)
     more bytes, and hop from a key slower.** A hop here starts from a
     key and returns keys, so that the three ways answer alike; for the
     edge way that is an index lookup of the start node and a slot read
-    of each end, on top of the walk.
+    of each end, on top of the walk. The slower cases are #633.
 - **#630, an edge hop taken apart** (`bench-claim-edge-walks`, at
   9b01d48): `results/claim-edges-630-walks-linux-xen-1-9b01d48.report`,
   same host and night, the third of three runs. The same store as the
@@ -674,4 +674,6 @@ GH #255.)
   three times faster with the instant bound, and seven times faster as
   bare adjacency. The walk's test is most of a hop's cost: reading the
   clock for each edge, then reading the edge's claim slots and
-  comparing its extent.
+  comparing its extent. A rule run now binds the instant once
+  (`*claim-walk-instant*`), so a rule's walk is the second row; a
+  caller's own walk is the first until #633.

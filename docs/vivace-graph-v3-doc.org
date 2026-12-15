@@ -7380,7 +7380,12 @@ to a vertex claim.
 path. A binary vertex claim of a link relation is refused
 (~claim-representation-violation~), as is a link edge whose relation is
 not its class's, and the first edge of a link class in a store that
-already holds claims of that relation.
+already holds claims of that relation. The count that last rule
+reads is the committed one, so deleting a relation's vertex claims and
+writing its first edge takes two transactions. A link claim is also
+refused when one of its ends is not a live node at the commit. A
+vertex claim stored before its relation was declared a link is still
+retracted and reopened; only a new one is refused.
 
 *What a walk sees.* Every reader of adjacency reaches an edge through
 ~active-edge-p~, and a family's link class has a method on it that

@@ -270,6 +270,9 @@ as it was (design 5.2)."
                         :graph-db-claim-link-test)))
     (is-true (refused '(def-claim-link cl-fact has_installed
                         :graph-db-claim-link-test)))
+    ;; The family's link class itself is not a relation.
+    (is-true (refused '(def-claim-link cl-fact cl-fact-link
+                        :graph-db-claim-link-test)))
     ;; The run-time twin refuses the same way.
     (signals claim-link-conflict
       (create-claim-link 'cl-other 'knows))))
@@ -557,7 +560,9 @@ owns c.  => (values a b c)."
                  (delete-claims-by-producer g 'cl-fact "p"))))
       (is (null (claims-by-producer g 'cl-fact "p")))
       (is (null (graph-db:map-edges #'identity g :collect-p t
-                                    :edge-type 'cl-fact-link))))))
+                                    :edge-type 'cl-fact-link)))
+      ;; A deleted claim is not a claim of the family any more.
+      (is (null (map-claims #'identity g 'cl-fact :collect-p t))))))
 
 (test the-vocabulary-reads-both-kinds
   (with-cl-graph (g)
@@ -1009,6 +1014,55 @@ a migration from it would lose them without a retraction."
       ;; The snapshot holds three things and seven link claims.
       (let ((count (graph-db:snapshot g)))
         (is (= 10 count))))))
+
+(test a-link-constructor-supplies-its-relation-and-asks-for-an-extent
+  "A link class's own constructor writes its class's relation when
+none is given, and a temporal family's link needs its period as its
+other claims do."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (let ((own (with-transaction (:graph g)
+                 (make-owns :graph g :subject-namespace :cl-things
+                            :subject-key "a" :producer "p"
+                            :standing :observed
+                            :object-namespace :cl-things
+                            :object-key "b"))))
+      (is (equal "owns" (claim-relation own))))
+    (signals missing-claim-identity-component
+      (with-transaction (:graph g)
+        (make-claim 'cl-span :graph g
+                    :subject-namespace :cl-things :subject-key "a"
+                    :relation "holds" :producer "p"
+                    :standing :observed
+                    :object-namespace :cl-things :object-key "b")))))
+
+(test the-link-conditions-report-themselves
+  "Each reason has its sentence, and a peer gets a text of its own."
+  (flet ((text (c) (princ-to-string c)))
+    (dolist (reason '(:family-has-no-links :other-package
+                      :not-a-relation-name :name-is-another-class))
+      (is (search "cannot be a link relation"
+                  (text (make-condition 'claim-link-conflict
+                                        :family 'cl-fact :name 'x
+                                        :reason reason)))))
+    (dolist (reason '(:link-relation-as-vertex :relation-mismatch
+                      :relation-has-vertex-claims :end-not-live))
+      (let ((c (make-condition 'claim-representation-violation
+                               :claim nil :relation "knows"
+                               :reason reason)))
+        (is (search "knows" (text c)))
+        (is (search "knows" (graph-db:peer-refusal-text c)))))
+    (dolist (reason '(:none :ambiguous))
+      (is (search "nobody"
+                  (text (make-condition 'unresolved-link-endpoint
+                                        :role :object
+                                        :namespace :cl-things
+                                        :key "nobody"
+                                        :reason reason)))))
+    (let ((c (make-condition 'endpoint-has-link-claims
+                             :node 'a-node :claim 'a-claim)))
+      (is (search "cannot be deleted" (text c)))
+      (is (stringp (graph-db:peer-refusal-text c))))))
 
 (test the-commit-refusals-are-constraint-violations
   "A refusal that the same write meets again however often it is
