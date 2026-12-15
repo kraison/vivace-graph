@@ -27,7 +27,9 @@ and `graph.lisp` are as of that branch), and against the #614 branch,
 the HTTP thread is Hunchentoot's own listener, in the thread figure,
 and `http-listener.lisp` joins `rest.lisp` in the layers figure; the
 lines cited in `rest.lisp`, `gui/server.lisp` and `http-listener.lisp`
-are as of that branch). Each figure names the files it
+are as of that branch), and against bc12d06, 2026-12-15 (#604's Prolog
+functor unit changes no figure; the lines cited in `prologc.lisp` are
+as of that commit). Each figure names the files it
 rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -298,7 +300,7 @@ conflict and field-stamp steps a peer adds to the journal write.
 3432-3480, 3510-3545, 3560-3578, 3639-3685, 3704-3846, 3850-4002,
 4054-4104`; `globals.lisp:78-88, 541-549`; `graph-class.lisp:506-516`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
-424-426, 612-615`; `prologc.lisp:1790-1800`;
+424-426, 612-615`; `prologc.lisp:1791-1801`;
 `transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.
 
 Where the other docs disagreed with the code these figures were drawn
