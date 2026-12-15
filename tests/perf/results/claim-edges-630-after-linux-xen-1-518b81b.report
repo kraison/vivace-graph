@@ -1,0 +1,93 @@
+;;;; graph-db perf report
+;;;; tag=claim-edges-630-after impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
+
+;; ce-keys-writes                         OPS 6000  SECONDS 8.377  OPS/S 716  
+;; ce-keys-bytes-per-claim                BYTES 1445  
+;; ce-keys-answers                        ONE-HOP 400  THREE-HOP 1600  UNTYPED 1200  
+;; ce-keys-one-hop                        OPS 4000  SECONDS 0.324  OPS/S 12345  
+;; ce-keys-three-hop                      OPS 4000  SECONDS 2.518  OPS/S 1589  
+;; ce-keys-untyped-hop                    OPS 4000  SECONDS 0.503  OPS/S 7952  
+;; ce-keys-claim7-subject                 OPS 4000  SECONDS 2.766  OPS/S 1446  
+;; ce-keys-claim7-object                  OPS 4000  SECONDS 2.792  OPS/S 1433  
+;; ce-keys-rule-first-run                 SECONDS 19.935  
+;; ce-keys-rule-derived                   CLAIMS 2000  
+;; ce-keys-premises                       OPS 4000  SECONDS 1.298  OPS/S 3082  
+;; ce-keys-dependents                     OPS 8000  SECONDS 2.463  OPS/S 3248  
+;; ce-keys-forward-steps                  SECONDS 0.141  
+;; ce-keys-forward-step                   MS 7.05  
+;; ce-keys-retract-reassert               OPS 407  SECONDS 2.516  OPS/S 162  
+;; ce-linked-writes                       OPS 6000  SECONDS 21.166  OPS/S 283  
+;; ce-linked-bytes-per-claim              BYTES 1763  
+;; ce-linked-answers                      ONE-HOP 400  THREE-HOP 1600  UNTYPED 1200  
+;; ce-linked-one-hop                      OPS 4000  SECONDS 0.804  OPS/S 4975  
+;; ce-linked-three-hop                    OPS 4000  SECONDS 5.208  OPS/S 768  
+;; ce-linked-untyped-hop                  OPS 4000  SECONDS 0.993  OPS/S 4028  
+;; ce-linked-claim7-subject               OPS 4000  SECONDS 2.713  OPS/S 1474  
+;; ce-linked-claim7-object                OPS 4000  SECONDS 2.921  OPS/S 1369  
+;; ce-linked-rule-first-run               SECONDS 15.588  
+;; ce-linked-rule-derived                 CLAIMS 2000  
+;; ce-linked-premises                     OPS 4000  SECONDS 1.435  OPS/S 2787  
+;; ce-linked-dependents                   OPS 8000  SECONDS 2.575  OPS/S 3107  
+;; ce-linked-forward-steps                SECONDS 0.154  
+;; ce-linked-forward-step                 MS 7.7  
+;; ce-linked-retract-reassert             OPS 407  SECONDS 2.443  OPS/S 167  
+;; ce-edges-writes                        OPS 6000  SECONDS 14.423  OPS/S 416  
+;; ce-edges-bytes-per-claim               BYTES 1563  
+;; ce-edges-answers                       ONE-HOP 400  THREE-HOP 1600  UNTYPED 1200  
+;; ce-edges-one-hop                       OPS 4000  SECONDS 0.456  OPS/S 8772  
+;; ce-edges-three-hop                     OPS 4000  SECONDS 2.744  OPS/S 1458  
+;; ce-edges-untyped-hop                   OPS 4000  SECONDS 0.977  OPS/S 4094  
+;; ce-edges-claim7-subject                OPS 4000  SECONDS 2.649  OPS/S 1510  
+;; ce-edges-claim7-object                 OPS 4000  SECONDS 3.32  OPS/S 1205  
+;; ce-edges-rule-first-run                SECONDS 7.96  
+;; ce-edges-rule-derived                  CLAIMS 2000  
+;; ce-edges-premises                      OPS 4000  SECONDS 1.399  OPS/S 2859  
+;; ce-edges-dependents                    OPS 8000  SECONDS 2.836  OPS/S 2821  
+;; ce-edges-forward-steps                 SECONDS 0.132  
+;; ce-edges-forward-step                  MS 6.6  
+;; ce-edges-retract-reassert              OPS 407  SECONDS 2.567  OPS/S 159  
+
+(:PERF-REPORT :TAG "claim-edges-630-after" :IMPL "SBCL 2.6.6" :SCALE :NORMAL
+ :GENERATION 5 :HOST "linux-xen-1" :ENTRIES
+ (("ce-keys-writes" :OPS 6000 :SECONDS 8.377 :OPS/S 716)
+  ("ce-keys-bytes-per-claim" :BYTES 1445)
+  ("ce-keys-answers" :ONE-HOP 400 :THREE-HOP 1600 :UNTYPED 1200)
+  ("ce-keys-one-hop" :OPS 4000 :SECONDS 0.324 :OPS/S 12345)
+  ("ce-keys-three-hop" :OPS 4000 :SECONDS 2.518 :OPS/S 1589)
+  ("ce-keys-untyped-hop" :OPS 4000 :SECONDS 0.503 :OPS/S 7952)
+  ("ce-keys-claim7-subject" :OPS 4000 :SECONDS 2.766 :OPS/S 1446)
+  ("ce-keys-claim7-object" :OPS 4000 :SECONDS 2.792 :OPS/S 1433)
+  ("ce-keys-rule-first-run" :SECONDS 19.935)
+  ("ce-keys-rule-derived" :CLAIMS 2000)
+  ("ce-keys-premises" :OPS 4000 :SECONDS 1.298 :OPS/S 3082)
+  ("ce-keys-dependents" :OPS 8000 :SECONDS 2.463 :OPS/S 3248)
+  ("ce-keys-forward-steps" :SECONDS 0.141) ("ce-keys-forward-step" :MS 7.05)
+  ("ce-keys-retract-reassert" :OPS 407 :SECONDS 2.516 :OPS/S 162)
+  ("ce-linked-writes" :OPS 6000 :SECONDS 21.166 :OPS/S 283)
+  ("ce-linked-bytes-per-claim" :BYTES 1763)
+  ("ce-linked-answers" :ONE-HOP 400 :THREE-HOP 1600 :UNTYPED 1200)
+  ("ce-linked-one-hop" :OPS 4000 :SECONDS 0.804 :OPS/S 4975)
+  ("ce-linked-three-hop" :OPS 4000 :SECONDS 5.208 :OPS/S 768)
+  ("ce-linked-untyped-hop" :OPS 4000 :SECONDS 0.993 :OPS/S 4028)
+  ("ce-linked-claim7-subject" :OPS 4000 :SECONDS 2.713 :OPS/S 1474)
+  ("ce-linked-claim7-object" :OPS 4000 :SECONDS 2.921 :OPS/S 1369)
+  ("ce-linked-rule-first-run" :SECONDS 15.588)
+  ("ce-linked-rule-derived" :CLAIMS 2000)
+  ("ce-linked-premises" :OPS 4000 :SECONDS 1.435 :OPS/S 2787)
+  ("ce-linked-dependents" :OPS 8000 :SECONDS 2.575 :OPS/S 3107)
+  ("ce-linked-forward-steps" :SECONDS 0.154) ("ce-linked-forward-step" :MS 7.7)
+  ("ce-linked-retract-reassert" :OPS 407 :SECONDS 2.443 :OPS/S 167)
+  ("ce-edges-writes" :OPS 6000 :SECONDS 14.423 :OPS/S 416)
+  ("ce-edges-bytes-per-claim" :BYTES 1563)
+  ("ce-edges-answers" :ONE-HOP 400 :THREE-HOP 1600 :UNTYPED 1200)
+  ("ce-edges-one-hop" :OPS 4000 :SECONDS 0.456 :OPS/S 8772)
+  ("ce-edges-three-hop" :OPS 4000 :SECONDS 2.744 :OPS/S 1458)
+  ("ce-edges-untyped-hop" :OPS 4000 :SECONDS 0.977 :OPS/S 4094)
+  ("ce-edges-claim7-subject" :OPS 4000 :SECONDS 2.649 :OPS/S 1510)
+  ("ce-edges-claim7-object" :OPS 4000 :SECONDS 3.32 :OPS/S 1205)
+  ("ce-edges-rule-first-run" :SECONDS 7.96)
+  ("ce-edges-rule-derived" :CLAIMS 2000)
+  ("ce-edges-premises" :OPS 4000 :SECONDS 1.399 :OPS/S 2859)
+  ("ce-edges-dependents" :OPS 8000 :SECONDS 2.836 :OPS/S 2821)
+  ("ce-edges-forward-steps" :SECONDS 0.132) ("ce-edges-forward-step" :MS 6.6)
+  ("ce-edges-retract-reassert" :OPS 407 :SECONDS 2.567 :OPS/S 159)))

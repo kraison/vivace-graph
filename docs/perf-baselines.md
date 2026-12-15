@@ -617,3 +617,61 @@ GH #255.)
   slower: it pays two more nodes per relationship and walks through
   the claim. The last two rows are the "before" for #632, a citation
   read by key string.
+- **#630, the after: the same relationship as a link claim, an edge**
+  (`bench-claim-edges` with its third way, at 518b81b):
+  `results/claim-edges-630-after-linux-xen-1-518b81b.report`, same
+  host, SBCL and generation, 2026-12-15, the third of three runs in a
+  fresh image each on a clean build, the machine at a load of about 3
+  on 30 cores. Runs 1 and 2 in brackets. **edges**: a family with
+  `:links t`, each relation an edge class, written by `make-claim`.
+
+  | Case | keys | linked | edges |
+  |---|---|---|---|
+  | writes per second | 716 (579, 773) | 283 (274, 273) | 416 (411, 427) |
+  | bytes per relationship | 1,445 | 1,763 | 1,563 |
+  | one hop from a key, per second | 12,345 (8,676, 11,080) | 4,975 (5,063, 5,383) | 8,772 (10,126, 7,874) |
+  | three hops from a key, per second | 1,589 (1,305, 1,544) | 768 (756, 761) | 1,458 (1,333, 1,328) |
+  | a hop of any relation, per second | 7,952 (6,125, 8,048) | 4,028 (4,193, 4,057) | 4,094 (4,499, 4,381) |
+  | `claim/7` by subject per second | 1,446 (865, 1,486) | 1,474 (1,356, 1,483) | 1,510 (1,343, 1,420) |
+  | `claim/7` by object per second | 1,433 (1,275, 1,354) | 1,369 (1,310, 1,397) | 1,205 (1,184, 1,289) |
+  | a rule's first run, 2,000 derived | 19.9 s (15.4, 20.6) | 15.6 s (14.6, 14.8) | 8.0 s (8.3, 8.6) |
+  | one forward step | 7.1 ms (7.2, 8.8) | 7.7 ms (8.4, 12.3) | 6.6 ms (6.7, 12.2) |
+  | a claim's premises per second | 3,082 (2,841, 2,896) | 2,787 (2,825, 2,708) | 2,859 (2,915, 2,753) |
+  | what rests on a claim per second | 3,248 (3,164, 3,195) | 3,107 (3,046, 3,313) | 2,821 (3,118, 3,204) |
+  | a retract and a re-assert per second | 162 (176, 171) | 167 (166, 125) | 159 (162, 169) |
+
+  Each way gave the same answers. Read with the before above, taken
+  the same night on the same build chain:
+  - **The keys way did not move** beyond the runs' spread.
+  - **The linked way's hop is slower than before**: 4,975 a second
+    where it was 6,546 (6,006, 6,896), and three hops 768 where they
+    were 906. `node-claims` with no `:family` now also asks the node
+    for its link claims, one adjacency probe per link class in the
+    image, five here. With `:family` naming a family without links it
+    asks nothing more.
+  - **Edges beat the linked way on every case but two** that are
+    within the spread (`claim/7` by object, what rests on a claim),
+    and a rule's first run takes half the time: a derived link is one
+    node, where a derived vertex claim is linked with two more.
+  - **Against the keys way, edges write at 58% of its rate, take 8%
+    more bytes, and hop from a key slower.** A hop here starts from a
+    key and returns keys, so that the three ways answer alike; for the
+    edge way that is an index lookup of the start node and a slot read
+    of each end, on top of the walk.
+- **#630, an edge hop taken apart** (`bench-claim-edge-walks`, at
+  9b01d48): `results/claim-edges-630-walks-linux-xen-1-9b01d48.report`,
+  same host and night, the third of three runs. The same store as the
+  edges way; 200 start nodes in hand, read 20 times.
+
+  | Case | one hop per second | three hops per second |
+  |---|---|---|
+  | as a walk is: each edge's claim tested, the clock read per edge | 17,315 (16,460, 15,094) | 2,188 (2,192, 2,163) |
+  | the instant bound once (`*claim-walk-instant*`) | 39,602 (22,471, 37,382) | 5,181 (4,329, 5,000) |
+  | past the test: the adjacency read alone | 86,955 (85,105, 86,955) | 11,461 (5,391, 10,723) |
+
+  From a node in hand, a walk along link edges is faster than the keys
+  way's lookup by key (12,345 and 1,589 above) as it stands, about
+  three times faster with the instant bound, and seven times faster as
+  bare adjacency. The walk's test is most of a hop's cost: reading the
+  clock for each edge, then reading the edge's claim slots and
+  comparing its extent.
