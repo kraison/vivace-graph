@@ -490,8 +490,10 @@ no record of its own (design 5.2)."
       (is (eq name (claim-link-class 'cl-fact "made-live")))
       (setf (find-class name) nil)
       (is (null (claim-link-class 'cl-fact "made-live")))
+      (is (not (member name (claim-link-classes 'cl-fact))))
       (graph-db:materialize-schema graph-db::*system-directory*)
       (is (eq name (claim-link-class 'cl-fact "made-live")))
+      (is-true (member name (claim-link-classes 'cl-fact)))
       (is-true (subtypep name 'cl-fact-link)))))
 
 ;;; --- writing (design 5.3) -------------------------------------------------
