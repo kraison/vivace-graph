@@ -2,8 +2,9 @@
 ;;;; Design: docs/superpowers/specs/2026-12-14-claims-as-edges-design.md.
 ;;;;
 ;;;; A family declared with :LINKS T has a link edge class; each link
-;;;; relation is an edge class under it, NAMED BY THE RELATION.  That
-;;;; name is the only record that the relation is a link (section 5.2).
+;;;; relation is an edge class under it, NAMED BY THE RELATION, in any
+;;;; package.  That name is the only record that the relation is a
+;;;; link (section 5.2).
 
 (in-package #:graph-db.spacetime)
 
@@ -24,45 +25,57 @@ name, downcased."
 (defun claim-link-class (family relation)
   "The edge class FAMILY's claims of RELATION are stored as, or NIL when
 RELATION is not a link of FAMILY (a parent name or a CLAIM-FAMILY).
-Read from the class hierarchy alone: the class named by RELATION in
-the package of the family's parent, when it is a subclass of the
-family's link class.  So a link declared at run time is one again as
-soon as the schema manifest has restored its class -- and its
-MAKE-<NAME> is this file's again, which is checked here."
+Read from the class hierarchy alone: the class under the family's
+link class whose name spells RELATION, whatever its package.  So a
+link declared at run time is one again as soon as the schema manifest
+has restored its class -- and its MAKE-<NAME> is this file's again,
+which is checked here."
   (let* ((family (%family family))
          (link (claim-family-link family)))
     (when (and link (stringp relation))
-      (let* ((home (symbol-package (claim-family-parent family)))
-             (name (find-symbol (string-upcase relation) home)))
-        (and name
-             (not (eq name link))
-             (find-class name nil)
-             (subtypep name link)
-             (%ensure-link-constructor family name))))))
+      (let ((name (%link-class-spelling link relation)))
+        (and name (%ensure-link-constructor family name))))))
+
+(defun %link-class-spelling (link relation)
+  "The name of the class under LINK (a link class's name) that spells
+RELATION, or NIL.  STRING-EQUAL: CLAIM-LINK-RELATION downcases.  Only
+a class its name still names counts: a redefined or unnamed one
+lingers among the subclasses."
+  (dolist (class (graph-db::find-all-subclasses (find-class link)))
+    (let ((name (class-name class)))
+      (when (and (string-equal relation (symbol-name name))
+                 (eq class (find-class name nil)))
+        (return name)))))
 
 (defun claim-link-classes (family)
   "The names of FAMILY's link classes, each a declared link relation."
   (let* ((family (%family family))
          (link (claim-family-link family)))
     (when link
-      (sort (graph-db::find-all-subclass-names (find-class link))
+      (sort (loop for class in (graph-db::find-all-subclasses
+                                (find-class link))
+                  for name = (class-name class)
+                  when (eq class (find-class name nil))
+                    collect name)
             #'string< :key #'symbol-name))))
 
 (defun %check-claim-link (family name)
   "Signal CLAIM-LINK-CONFLICT unless NAME can be a link class of FAMILY
-(a parent name): FAMILY has a link class, NAME is in the parent's
-package and spells a canonical relation, and NAME is not already a
-class that is something else."
+(a parent name): FAMILY has a link class, NAME spells a canonical
+relation that no other class of the family spells, and NAME is not
+already a class that is something else."
   (let* ((fam (claim-family family))
          (link (claim-family-link fam)))
     (flet ((refuse (reason)
              (error 'claim-link-conflict :family family :name name
                                          :reason reason)))
       (unless link (refuse :family-has-no-links))
-      (unless (eq (symbol-package name) (symbol-package family))
-        (refuse :other-package))
       (unless (canonical-relation-p (claim-link-relation name))
         (refuse :not-a-relation-name))
+      (let ((taken (%link-class-spelling
+                    link (claim-link-relation name))))
+        (when (and taken (not (eq taken name)))
+          (refuse :relation-taken)))
       (when (and (find-class name nil) (not (subtypep name link)))
         (refuse :name-is-another-class))
       (when (eq name link) (refuse :name-is-another-class))
@@ -72,9 +85,9 @@ class that is something else."
   "Declare that FAMILY's claims of the relation NAME spells are stored
 as edges: defines NAME as an edge class under the family's link class
 in GRAPH-NAME, the store the family was declared for.  SLOTS are the
-relation's own properties.  NAME must be in the package of FAMILY's
-parent; the relation is its name downcased (design 5.2).  FAMILY must
-have been declared with :LINKS T.
+relation's own properties.  NAME may be in any package; the relation
+is its name downcased, and one class of the family spells it (design
+5.2).  FAMILY must have been declared with :LINKS T.
 
 GRAPH-NAME is asked for, as every declaration here asks: a macro
 cannot read the family's registration at compile time."
@@ -88,9 +101,9 @@ cannot read the family's registration at compile time."
 
 (defun create-claim-link (family name &key slots)
   "DEF-CLAIM-LINK's run-time twin, as CREATE-EDGE-TYPE twins DEF-EDGE:
-NAME is a symbol in the package of FAMILY's parent.  The type is
-written to the schema manifest; MATERIALIZE-SCHEMA restores the class,
-and with it the relation's being a link.  Returns NAME."
+NAME is a symbol of any package.  The type is written to the schema
+manifest; MATERIALIZE-SCHEMA restores the class, and with it the
+relation's being a link.  Returns NAME."
   (%check-claim-link family name)
   (let ((fam (claim-family family)))
     (graph-db:create-edge-type

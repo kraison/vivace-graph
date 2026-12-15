@@ -262,11 +262,8 @@ as it was (design 5.2)."
     (is-true (refused '(def-claim-link cl-other knows
                         :graph-db-claim-link-test)))
     (is-true (subtypep 'knows 'cl-fact-link))
-    ;; A family with no link class; a name in another package; a name
-    ;; that spells no relation.
+    ;; A family with no link class; a name that spells no relation.
     (is-true (refused '(def-claim-link cl-old likes
-                        :graph-db-claim-link-test)))
-    (is-true (refused '(def-claim-link cl-fact cl-user::elsewhere
                         :graph-db-claim-link-test)))
     (is-true (refused '(def-claim-link cl-fact has_installed
                         :graph-db-claim-link-test)))
@@ -276,6 +273,37 @@ as it was (design 5.2)."
     ;; The run-time twin refuses the same way.
     (signals claim-link-conflict
       (create-claim-link 'cl-other 'knows))))
+
+(defun cl-elsewhere (package name)
+  "NAME interned in PACKAGE, a package that uses nothing, made at need."
+  (intern name (or (find-package package)
+                   (make-package package :use '()))))
+
+(test a-link-class-may-live-in-any-package
+  "A link class is found by the relation its name spells, whatever its
+package: a relation named as a COMMON-LISP symbol is declared with a
+symbol of a package of the declarer's own."
+  (let ((name (cl-elsewhere "CL-LINK-ELSEWHERE" "MEMBER")))
+    (with-cl-graph (g)
+      (cl-things g "a" "b")
+      (create-claim-link 'cl-fact name)
+      (is (eq name (claim-link-class 'cl-fact "member")))
+      (is (equal "member" (claim-link-relation name)))
+      (is (typep (with-transaction (:graph g)
+                   (cl-claim g "a" "member" "b"))
+                 name)))))
+
+(test two-link-classes-may-not-spell-one-relation
+  "The relation is the key: a second class of the family that spells a
+declared relation is refused, and so is the same in the macro."
+  (let ((twin (cl-elsewhere "CL-LINK-TWIN" "KNOWS")))
+    (is (eq :relation-taken
+            (handler-case (progn (create-claim-link 'cl-fact twin)
+                                 :none)
+              (claim-link-conflict (c)
+                (graph-db.spacetime::claim-link-conflict-reason c)))))
+    (is (null (find-class twin nil)))
+    (is (eq 'knows (claim-link-class 'cl-fact "knows")))))
 
 ;;; --- one representation per relation (design 5.4) -----------------------
 
@@ -1060,7 +1088,7 @@ other claims do."
 (test the-link-conditions-report-themselves
   "Each reason has its sentence, and a peer gets a text of its own."
   (flet ((text (c) (princ-to-string c)))
-    (dolist (reason '(:family-has-no-links :other-package
+    (dolist (reason '(:family-has-no-links :relation-taken
                       :not-a-relation-name :name-is-another-class))
       (is (search "cannot be a link relation"
                   (text (make-condition 'claim-link-conflict
