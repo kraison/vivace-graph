@@ -300,3 +300,75 @@ relation (design 5.4)."
   (format nil "A claim of relation ~S is stored the wrong way (~(~A~))."
           (claim-representation-violation-relation c)
           (claim-representation-violation-reason c)))
+
+;;; ---------------------------------------------------------------------------
+;;; What a walk sees (section 5.9)
+;;; ---------------------------------------------------------------------------
+
+(defvar *claim-walk-instant* nil
+  "The instant a walk along a link edge tests the claim's validity at:
+NIL for the present, else a TIMESTAMP.  A rule evaluated as of an
+instant binds it.")
+
+(defun claim-holds-p (claim &optional (instant *claim-walk-instant*))
+  "True when CLAIM holds at INSTANT (a TIMESTAMP; NIL, the present): it
+is current, that is not retracted; its standing is a presence; and its
+validity possibly covers INSTANT.  A claim with no extent claims no
+period and holds whenever.  What ACTIVE-EDGE-P asks of a link claim, so
+every reader of adjacency agrees on it (design 5.9)."
+  (and (claim-current-p claim)
+       (standing-present-p (claim-standing claim))
+       (let ((extent (claim-extent claim)))
+         (or (null extent)
+             (not (extents-disjoint-p
+                   extent
+                   (make-instant
+                    (exact-bound (or instant (local-time:now))))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; An end that is deleted (section 5.6)
+;;; ---------------------------------------------------------------------------
+
+(defun %link-claim-at (graph vertex links going)
+  "A link claim of LINKS (edge class names) in GRAPH that ends at
+VERTEX and is not in GOING, a table of ids; NIL when there is none.
+Read past the walk's test: a retracted claim counts."
+  (dolist (direction '(:out :in))
+    (graph-db:map-edges
+     (lambda (e)
+       (unless (or (graph-db:deleted-p e)
+                   (gethash (graph-db:id e) going))
+         (return-from %link-claim-at e)))
+     graph :vertex vertex :direction direction
+           :include-edge-types links :include-deleted-p t
+           :record-reads nil)))
+
+(defun %validate-link-endpoints-kept (tx graph)
+  "The commit validator (GRAPH-DB:*COMMIT-VALIDATORS*): a vertex that
+is an end of a link claim, current or not, cannot be deleted, unless
+the same transaction deletes every such claim (design 5.6)."
+  (let ((links (loop for f in (%link-families)
+                     collect (claim-family-link f))))
+    (when links
+      (let ((going nil))
+        (dolist (w (graph-db::writes tx))
+          (let ((node (graph-db::node w)))
+            (when (and (typep w 'graph-db::tx-delete)
+                       (typep node 'graph-db:vertex))
+              (unless going
+                (setf going (make-hash-table :test 'equalp))
+                (dolist (d (graph-db::writes tx))
+                  (when (and (typep d 'graph-db::tx-delete)
+                             (typep (graph-db::node d) 'graph-db:edge))
+                    (setf (gethash (graph-db:id (graph-db::node d))
+                                   going)
+                          t))))
+              (let ((claim (%link-claim-at graph node links going)))
+                (when claim
+                  (error 'endpoint-has-link-claims
+                         :node node :claim claim))))))))))
+
+(pushnew '%validate-link-endpoints-kept graph-db:*commit-validators*)
+
+(defmethod graph-db:peer-refusal-text ((c endpoint-has-link-claims))
+  "A node that is an end of a link claim cannot be deleted.")

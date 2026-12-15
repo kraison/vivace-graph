@@ -758,10 +758,12 @@ them (review focus 3)."
     (destructuring-bind (a b) (cl-things g "a" "b")
       (with-transaction (:graph g) (cl-span-claim g "a" "b" 1 4))
       (with-transaction (:graph g) (cl-span-claim g "a" "b" 5 9))
+      ;; Both periods are past, so no walk yields them: read past
+      ;; the liveness test.
       (is (= 2 (length (graph-db:map-edges
                         #'identity g :collect-p t
                         :from-vertex a :to-vertex b
-                        :edge-type 'holds))))
+                        :edge-type 'holds :include-deleted-p t))))
       (signals extent-disjointness-violation
         (with-transaction (:graph g) (cl-span-claim g "a" "b" 8 12)))
       (multiple-value-bind (violations checked)
@@ -784,3 +786,206 @@ its link claims, which are their own edges, alone."
       (is (= 3 linked)))
     (let ((linked (link-claim-endpoints g)))
       (is (= 0 linked)))))
+
+;;; --- what a walk sees (design 5.9) ----------------------------------------
+
+(defun cl-walk-seed (g)
+  "Things a, b, c.  a knows b, holding.  a knows c, retracted.  a owns
+c, an absence.  And of CL-SPAN's HOLDS, by days of December 2026: a to
+b over 1-4 and over 5-9, both ended by the 15th; a to c over 10-20,
+which covers it; b to c over 20-25, not begun.  => (values a b c)."
+  (destructuring-bind (a b c) (cl-things g "a" "b" "c")
+    (with-transaction (:graph g)
+      (cl-claim g "a" "knows" "b")
+      (cl-claim g "a" "knows" "c")
+      (cl-claim g "a" "owns" "c" :standing :determined-empty)
+      (cl-span-claim g "a" "b" 1 4)
+      (cl-span-claim g "a" "b" 5 9)
+      (cl-span-claim g "a" "c" 10 20)
+      (cl-span-claim g "b" "c" 20 25))
+    (with-transaction (:graph g)
+      (retract-claim
+       (find "c" (claims-touching g 'cl-fact :cl-things "a"
+                                  :role :subject :relation "knows")
+             :key #'claim-object-key :test #'equal)))
+    (values a b c)))
+
+(defmacro cl-on-the-15th (&body body)
+  `(let ((*claim-walk-instant* (ts 2026 12 15)))
+     ,@body))
+
+(defun cl-ends (g edges)
+  "The far ends' keys of EDGES, sorted."
+  (sort (mapcar (lambda (e)
+                  (cl-thing-id (lookup-vertex (graph-db:to e) :graph g)))
+                edges)
+        #'string<))
+
+(test claim-holds-p-is-current-present-and-valid-at-the-instant
+  (with-cl-graph (g)
+    (cl-walk-seed g)
+    (flet ((holding (family relation)
+             (sort (mapcar #'claim-object-key
+                           (remove-if-not
+                            #'claim-holds-p
+                            (claims-touching g family :cl-things "a"
+                                             :role :subject
+                                             :relation relation)))
+                   #'string<)))
+      ;; No extent: no period is claimed, so it holds whenever.
+      (is (equal '("b") (holding 'cl-fact "knows")))
+      (is (null (holding 'cl-fact "owns")))
+      (cl-on-the-15th
+        (is (equal '("c") (holding 'cl-span "holds"))))
+      (is (equal '("b") (let ((*claim-walk-instant* (ts 2026 12 2)))
+                          (holding 'cl-span "holds")))))))
+
+(test a-walk-yields-only-the-links-that-hold
+  "Every reader of adjacency reaches a link through the edge's
+liveness test, which for a link class also asks that its claim holds:
+not retracted, a presence, valid at the instant (design 5.9)."
+  (with-cl-graph (g)
+    (multiple-value-bind (a b c) (cl-walk-seed g)
+      (flet ((node (n) (lookup-vertex (id n) :graph g)))
+        (cl-on-the-15th
+          (is (equal '("b") (cl-ends g (graph-db:outgoing-edges
+                                        (node a) :graph g
+                                        :edge-type 'knows))))
+          (is (null (graph-db:outgoing-edges (node a) :graph g
+                                             :edge-type 'owns)))
+          (is (equal '("c") (cl-ends g (graph-db:outgoing-edges
+                                        (node a) :graph g
+                                        :edge-type 'holds))))
+          ;; By the family's link class, and with no type at all.
+          (is (equal '("b") (cl-ends g (graph-db:outgoing-edges
+                                        (node a) :graph g
+                                        :edge-type 'cl-fact-link))))
+          (is (equal '("b" "c") (cl-ends g (graph-db:outgoing-edges
+                                            (node a) :graph g))))
+          (is (= 1 (length (graph-db:incoming-edges
+                            (node c) :graph g :edge-type 'holds))))
+          (is (= 1 (length (graph-db:map-edges #'identity g :collect-p t
+                                               :edge-type 'knows))))
+          (is-true (graph-db:edge-exists-p 'knows (node a) (node b)
+                                           :graph g))
+          (is-false (graph-db:edge-exists-p 'knows (node a) (node c)
+                                            :graph g))
+          ;; The goal DEF-EDGE generated, and RELATED/3.
+          (is (= 1 (length (ee-q g "(knows ?a ?b)"))))
+          (is (= 1 (length (ee-q g "(holds ?a ?b)"))))
+          (is (null (ee-q g "(owns ?a ?b)")))
+          (is (= 1 (length (ee-q g "(related ?s \"holds\" ?o)")))))))))
+
+(test walk-yields-the-period-that-holds
+  "Of the periods of one link, a walk yields the one valid at its
+instant, and none when none is (review focus 3)."
+  (with-cl-graph (g)
+    (multiple-value-bind (a b) (cl-walk-seed g)
+      (flet ((valid-from (day)
+               (let ((*claim-walk-instant* (ts 2026 12 day)))
+                 (mapcar (lambda (e)
+                           (local-time:timestamp-day
+                            (bound-earliest
+                             (extent-start (claim-extent e)))))
+                         (graph-db:map-edges
+                          #'identity g :collect-p t
+                          :from-vertex (lookup-vertex (id a) :graph g)
+                          :to-vertex (lookup-vertex (id b) :graph g)
+                          :edge-type 'holds)))))
+        (is (equal '(1) (valid-from 2)))
+        (is (equal '(5) (valid-from 7)))
+        (is (null (valid-from 15)))))))
+
+(test the-claim-readers-read-past-the-walk
+  "History and absences are read through the claim readers, which a
+walk's test does not filter."
+  (with-cl-graph (g)
+    (multiple-value-bind (a) (cl-walk-seed g)
+      (cl-on-the-15th
+        (is (equal '(knows knows owns)
+                   (cl-classes (node-claims (lookup-vertex (id a) :graph g)
+                                            :graph g :family 'cl-fact
+                                            :role :subject))))
+        (is (= 3 (length (map-claims #'identity g 'cl-fact
+                                     :collect-p t))))
+        (is (= 4 (length (map-claims #'identity g 'cl-span
+                                     :collect-p t))))
+        (is (= 2 (length (ee-q g "(claimed ?c ?s \"knows\" ?o)"))))))))
+
+(test retracted-link-survives-reopen
+  "A retracted link claim is still found by the claim readers and
+counted not current after a close, a rebuild of the indexes from the
+stored nodes, and an open; and the edge compaction leaves it (review
+focus 4)."
+  (with-temp-directory (dir)
+    (let ((graph-db::*cache-enabled* nil)
+          (path (namestring dir)))
+      (let ((g (make-graph *cl-graph-name* path :buffer-pool-size 1000)))
+        (let ((graph-db:*graph* g)) (cl-walk-seed g))
+        (close-graph g))
+      (dolist (sidecar '("secondary-indexes.dat" "unique-indexes.dat"
+                         "count-indexes.dat"))
+        (let ((file (merge-pathnames sidecar dir)))
+          (when (probe-file file) (delete-file file))))
+      (let ((g (open-graph *cl-graph-name* path :buffer-pool-size 1000)))
+        (unwind-protect
+             (let ((graph-db:*graph* g))
+               (graph-db::compact-edges g)
+               (flet ((knows (&rest keys)
+                        (sort (mapcar #'claim-object-key
+                                      (apply #'claims-touching g 'cl-fact
+                                             :cl-things "a"
+                                             :role :subject
+                                             :relation "knows" keys))
+                              #'string<)))
+                 (is (equal '("b" "c") (knows)))
+                 (is (equal '("b") (knows :current t))))
+               (multiple-value-bind (all current)
+                   (graph-db:count-index-lookup
+                    g 'cl-fact '(graph-db.spacetime::relation) "knows")
+                 (is (= 2 all))
+                 (is (= 1 current)))
+               ;; The identity of the retracted claim is still held.
+               (signals graph-db:unique-constraint-violation
+                 (with-transaction (:graph g)
+                   (cl-claim g "a" "knows" "c"))))
+          (ignore-errors (close-graph g))
+          (collect-garbage))))))
+
+;;; --- an end that is deleted (design 5.6) ----------------------------------
+
+(test a-vertex-with-link-claims-cannot-be-deleted
+  "Any link claim, current or not, keeps both its ends: the engine
+hides an edge whose end is deleted and would later collect it."
+  (with-cl-graph (g)
+    (multiple-value-bind (a b c) (cl-walk-seed g)
+      (declare (ignorable b))
+      (destructuring-bind (lone) (cl-things g "lone")
+        (flet ((deleted-p (n)
+                 (handler-case
+                     (progn (with-transaction (:graph g)
+                              (graph-db:mark-deleted
+                               (lookup-vertex (id n) :graph g)))
+                            t)
+                   (endpoint-has-link-claims () nil))))
+          (is-false (deleted-p a))
+          ;; c: every link claim at it is retracted, an absence, or of
+          ;; a period not now.
+          (is-false (deleted-p c))
+          (is-true (deleted-p lone))
+          (is (= 7 (+ (length (map-claims #'identity g 'cl-fact
+                                          :collect-p t))
+                      (length (map-claims #'identity g 'cl-span
+                                          :collect-p t))))))))))
+
+(test a-vertex-may-go-with-its-link-claims
+  "Deleted in the transaction that deletes every link claim at it, a
+vertex goes."
+  (with-cl-graph (g)
+    (destructuring-bind (a b) (cl-things g "a" "b")
+      (declare (ignorable b))
+      (with-transaction (:graph g) (cl-claim g "a" "knows" "b"))
+      (with-transaction (:graph g)
+        (delete-claims-by-producer g 'cl-fact "p")
+        (graph-db:mark-deleted (lookup-vertex (id a) :graph g)))
+      (is (null (graph-db:index-lookup g 'cl-thing '(thing-id) "a"))))))

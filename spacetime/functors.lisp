@@ -36,8 +36,13 @@ with nothing bound, QUERY-PRECONDITION-ERROR (the guard renders it as a
 refusal), as an unbounded generator is refused elsewhere."
   (let ((graph graph-db:*graph*))
     (labels ((try (c)
+               ;; A link claim answers as a walk along it would:
+               ;; when it holds (GH #630, design 5.9).
                (when (and (%binary-claim-p c)
-                          (or (not require-current) (claim-current-p c)))
+                          (or (not require-current)
+                              (if (typep c 'graph-db:edge)
+                                  (claim-holds-p c)
+                                  (claim-current-p c))))
                  (let ((s (%claim-linked-endpoint c 'subject-of graph))
                        (o (%claim-linked-endpoint c 'object-of graph)))
                    (when (and s o)

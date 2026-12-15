@@ -556,7 +556,14 @@ write; ENDPOINT-MISMATCH on a wrong node does."
                (graph-db:def-vertex ,binary (,object) () ,graph-name
                  :keep-revisions ,keep-revisions)
                (graph-db:def-edge ,link (,object) () ,graph-name
-                 :keep-revisions ,keep-revisions))
+                 :keep-revisions ,keep-revisions)
+               ;; What a walk sees: a link that holds (design 5.9).
+               ;; Every reader of adjacency reaches an edge through
+               ;; this test; the claim readers read past it.
+               (defmethod graph-db:active-edge-p ((edge ,link)
+                                                  &key graph known-live)
+                 (declare (ignore graph known-live))
+                 (and (call-next-method) (claim-holds-p edge))))
              `((graph-db:def-vertex ,parent ()
                    (,@+claim-shared-slots+ ,@extra-slots)
                  ,graph-name)

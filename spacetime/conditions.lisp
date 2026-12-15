@@ -209,3 +209,15 @@ first, or pass the one meant (GH #630)."
                      (ecase (unresolved-link-endpoint-reason c)
                        (:none "no node")
                        (:ambiguous "more than one node"))))))
+
+(define-condition endpoint-has-link-claims (spacetime-error)
+  ((node :initarg :node :reader endpoint-has-link-claims-node)
+   (claim :initarg :claim :reader endpoint-has-link-claims-claim))
+  (:report (lambda (c s)
+             (format s "~A cannot be deleted: it is an end of the link ~
+claim ~A, and of any others like it.  An edge whose end is deleted is ~
+hidden and later collected, which would lose the claim without ~
+retracting it.  Say the thing is gone with a claim, and keep its node ~
+(GH #630)."
+                     (endpoint-has-link-claims-node c)
+                     (endpoint-has-link-claims-claim c)))))
