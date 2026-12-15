@@ -584,6 +584,56 @@ names the end.  It never falls back to a vertex claim."
                    (cl-claim g "a" "owns" '(:cl-far . "f")))))
           (ignore-errors (close-graph far)))))))
 
+(defun cl-declare-other-for (graph-name)
+  "CL-OTHER and its link MEETS declared for GRAPH-NAME, as a consumer
+declares its family once per store name."
+  (eval `(def-claim-classes cl-other ,graph-name :links t))
+  (eval `(def-claim-link cl-other meets ,graph-name)))
+
+(test one-family-with-links-serves-two-stores
+  "A family, its link and each store's source, declared for two store
+names of one image: a link is written and read in each (GH #630)."
+  (cl-declare-other-for *cl-graph-name*)
+  (with-cl-graph (g)
+    (with-temp-directory (far-dir)
+      (cl-declare-other-for *cl-far-graph-name*)
+      (let ((far (make-graph *cl-far-graph-name* (namestring far-dir)
+                             :buffer-pool-size 1000)))
+        (unwind-protect
+             (flet ((link (store namespace from to)
+                      (with-transaction (:graph store)
+                        (make-claim 'cl-other :graph store
+                                    :subject-namespace namespace
+                                    :subject-key from
+                                    :relation "meets" :producer "p"
+                                    :standing :observed
+                                    :object-namespace namespace
+                                    :object-key to)))
+                    (read-back (store namespace from)
+                      (list (cl-classes
+                             (claims-touching store 'cl-other namespace
+                                              from :role :subject))
+                            (multiple-value-list
+                             (graph-db:count-index-lookup
+                              store 'cl-other
+                              '(graph-db.spacetime::relation) "meets"))
+                            (length (graph-db:map-edges
+                                     #'identity store :collect-p t
+                                     :edge-type 'meets)))))
+               (cl-things g "a" "b")
+               (with-transaction (:graph far)
+                 (make-cl-far :graph far :far-id "f1")
+                 (make-cl-far :graph far :far-id "f2"))
+               (link g :cl-things "a" "b")
+               (link far :cl-far "f1" "f2")
+               (is (equal '((meets) (1 1) 1)
+                          (read-back g :cl-things "a")))
+               (is (equal '((meets) (1 1) 1)
+                          (read-back far :cl-far "f1"))))
+          (ignore-errors (close-graph far))
+          ;; The last name declared is the constructors' default.
+          (cl-declare-other-for *cl-graph-name*))))))
+
 (test an-edge-claim-has-the-identity-key-of-the-same-vertex-claim
   "The key does not say how the claim is stored: a derivation or a
 firing names a link claim as it names any other (design 2)."
