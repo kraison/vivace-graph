@@ -99,6 +99,17 @@ slave connects again (#552). Outside a namespace that test skips. It
 needs unprivileged user namespaces and `nft`, and takes under two
 minutes. Run it after a change to the slave's connection.
 
+## The adoption check runs in two images
+
+`tests/spacetime/adopt-links.sh` writes a store with a claim family
+declared without `:links`, then opens it in a second image that
+declares the same family with `:links t`, and checks that the stored
+claims are read by subject, object, producer and vocabulary, that a
+link claim is written beside them, and that the representation rules
+hold (GH #630, design 5.8). Two images because a class is image-wide:
+one image cannot hold both forms of one family. CI runs it after the
+examples. It takes about a minute.
+
 ## Coverage
 
 `tests/coverage.sh [SYSTEM...]` runs each test system, the main suite

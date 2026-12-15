@@ -191,6 +191,12 @@ jobs:
         run: |
           CL_SOURCE_REGISTRY="$PWD//:$HOME/ci-deps-vivace-graph/cl-temporal-extent/:" \
             tests/load-examples.sh
+      # A claim family that adopts the form with links over stored
+      # claims: two images, since a class is image-wide (GH #630).
+      - name: a claim family adopts links over stored claims
+        run: |
+          CL_SOURCE_REGISTRY="$PWD//:$HOME/ci-deps-vivace-graph/cl-temporal-extent/:" \
+            tests/spacetime/adopt-links.sh
 
   arm64-advisory:
     # `mac-m3max-1` (the infra repository's host notes): an advisory lane whose value
