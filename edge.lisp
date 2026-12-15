@@ -752,21 +752,27 @@ is visited, because commit maintenance keeps it in its indexes and a
 build must agree with that (GH #630, design 5.9).  A deleted node of
 either kind is not visited."
   (let ((class (find-class owner nil)))
-    (flet ((types (kind)
-             (cond ((lookup-node-type-by-name owner kind :graph graph)
-                    (list owner))
-                   (class
-                    (loop for sub in (find-all-subclass-names class)
-                          when (lookup-node-type-by-name sub kind
-                                                         :graph graph)
-                            collect sub))))
-           (live (node) (unless (deleted-p node) (funcall fn node))))
-      (let ((vertex-types (types :vertex))
-            (edge-types (types :edge)))
-        (when vertex-types
-          (map-vertices #'live graph :include-vertex-types vertex-types
+    (flet ((live (node) (unless (deleted-p node) (funcall fn node)))
+           (inheriting (kind)
+             (loop for sub in (find-all-subclass-names class)
+                   when (lookup-node-type-by-name sub kind :graph graph)
+                     collect sub)))
+      (cond ((and class (subtypep owner 'edge))
+             (map-edges #'live graph :edge-type owner
+                                     :include-deleted-p t
                                      :record-reads record-reads))
-        (when edge-types
-          (map-edges #'live graph :include-edge-types edge-types
-                                  :include-deleted-p t
-                                  :record-reads record-reads))))))
+            ((or (null class) (subtypep owner 'vertex))
+             (map-vertices #'live graph :vertex-type owner
+                                        :record-reads record-reads))
+            (t
+             (let ((vertex-types (inheriting :vertex))
+                   (edge-types (inheriting :edge)))
+               (when vertex-types
+                 (map-vertices #'live graph
+                               :include-vertex-types vertex-types
+                               :record-reads record-reads))
+               (when edge-types
+                 (map-edges #'live graph
+                            :include-edge-types edge-types
+                            :include-deleted-p t
+                            :record-reads record-reads))))))))
