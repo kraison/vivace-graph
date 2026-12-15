@@ -259,6 +259,22 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Removed
 
+- **Skip-list code nothing called** (#604). The REPL exercises
+  `sl-test`, `sl-perf-test`, `sl-string-test`, `sl-dup-test` and
+  `sl-corruption-test`, which wrote `/var/tmp/sl.dat` from inside the
+  loaded system: the main suite tests what they exercised, and
+  `tests/perf/bplus-bench.lisp` measures the skip list.
+  `random-level-between`, `hash-skip-key`, and `serialize-uuid` and
+  `deserialize-uuid` on an array, which defined generic functions of
+  their own that nothing else used. The conditions
+  `skip-list-duplicate-error` and `skip-list-kv-not-found-error`, which
+  nothing signals; `docs/unique-constraint-design.md` says why a
+  duplicate is not refused that way. And `lock-skip-node`'s `:waitp`
+  and `:timeout`: its one caller always waited, and CCL and LispWorks
+  never honoured both. Nothing has called any of these since the
+  initial import, here or in the repositories that load the engine,
+  and none was exported.
+
 - **The Prolog functor `map-query/5`, and `default-functor-p`** (#604).
   `map-query/5` evaluated a function on each solution for the first
   `map-query` macro, which has been commented out since the initial

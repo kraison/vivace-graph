@@ -61,25 +61,6 @@
 extent ~A (a concurrent torn read of the node's size header)."
                        addr size max-len)))))
 
-(define-condition skip-list-duplicate-error (error)
-  ((key :initarg :key)
-   (value :initarg :value)
-   (skip-list :initarg :skip-list))
-  (:report (lambda (error stream)
-             (with-slots (key value skip-list) error
-               (format stream
-                       "~A already has node with key ~A and value ~A."
-                       skip-list key value)))))
-
-(define-condition skip-list-kv-not-found-error (error)
-  ((key :initarg :key)
-   (value :initarg :value))
-  (:report (lambda (error stream)
-             (with-slots (key value) error
-               (format stream
-                       "Could not find node with key ~A and value ~A in skip-list."
-                       key value)))))
-
 (alexandria:define-constant +max-level+ (the fixnum 64)
   :documentation
   "Maximum level of skip-list, should be enough for 2^64 elements.")
@@ -87,12 +68,6 @@ extent ~A (a concurrent torn read of the node's size header)."
   :documentation
   "space for type byte, count, head and tail pointers")
 
-
-(defmethod serialize-uuid ((id array))
-  (subseq id 0 16))
-
-(defmethod deserialize-uuid ((id array))
-  (subseq id 0 16))
 
 (defun random-level (&optional (max-level +max-level+))
   "Returns a random level for a new skip-list node, following Pugh's pattern of
@@ -103,22 +78,6 @@ L1: 50%, L2: 25%, L3: 12.5%, ..."
            (= (random 4) 3))
        level)
     (declare (type fixnum level))))
-
-(defun random-level-between (start &optional (max-level +max-level+))
-  (declare (optimize speed))
-  (do ((level start (1+ level)))
-      ((or (= level max-level)
-           (= (random 4) 3))
-       level)
-    (declare (type fixnum level))))
-
-(defun hash-skip-key (key-bytes)
-  (declare (type (array (unsigned-byte 8)) key-bytes))
-  (let ((hash 5381))
-    (dotimes (i (length key-bytes))
-      (let ((item (elt key-bytes i)))
-        (setf hash (+ (+ hash (ash hash -5)) item))))
-    hash))
 
 (defstruct (skip-node
              (:predicate skip-node-p)
@@ -592,23 +551,18 @@ are striped, so position order is not stripe order (GH #294)."
     #+ccl (ccl:release-lock mutex)
     #+ecl (mp:giveup-lock mutex)))
 
-(defun lock-skip-node (skip-list node &key (waitp t) timeout)
-  "Lock the ONE stripe covering NODE.  Single-node use only (the update
-path); a mutator locking several nodes must go through %GRAB-STRIPES so
-acquisition is stripe-ordered (GH #294).  The old reentrancy shortcut is
-gone with the nesting that excused it: it returned an already-owned mutex
-without re-grabbing, and the caller's unwind released it anyway."
-  (declare (ignorable waitp timeout))
+(defun lock-skip-node (skip-list node)
+  "Lock the ONE stripe covering NODE, waiting for it; => the lock.
+Single-node use only (the update path); a mutator locking several nodes
+must go through %GRAB-STRIPES so acquisition is stripe-ordered (GH
+#294)."
   (let ((mutex (aref (%sl-locks skip-list)
                      (%sl-stripe-index skip-list (%sn-addr node)))))
-    #+sbcl
-    (and (sb-thread:grab-mutex mutex :waitp waitp :timeout timeout) mutex)
-    #+lispworks (progn (mp:process-lock mutex nil timeout)
-                       mutex)
-    #+ccl
-    (and (ccl:grab-lock mutex) mutex)
-    #+ecl
-    (and (mp:get-lock mutex waitp) mutex)))
+    #+sbcl (sb-thread:grab-mutex mutex :waitp t)
+    #+lispworks (mp:process-lock mutex)
+    #+ccl (ccl:grab-lock mutex)
+    #+ecl (mp:get-lock mutex t)
+    mutex))
 
 (defun unlock-skip-node (skip-list lock)
   (declare (ignore skip-list))
@@ -793,8 +747,6 @@ when a search meets none."
                     #+sbcl (sb-thread:thread-yield)
                     #+ecl (thread-yield))
                (unless (%sl-duplicates-allowed-p skip-list)
-                 ;;(error 'skip-list-duplicate-error
-                 ;;:skip-list skip-list :key key :value value)
                  (let ((*print-pretty* nil))
                    (log:debug "ATTEMPT TO INSERT DUP KV '~A/~A' IN ~A" key value skip-list))
                  (return-from add-to-skip-list nil)))))
@@ -874,7 +826,7 @@ every key in it.  For a list built whole before it is published
         (if node
             (unwind-protect
                  (progn
-                   (setq lock (lock-skip-node skip-list node :waitp t))
+                   (setq lock (lock-skip-node skip-list node))
                    ;;(update-skip-node-value skip-list node value)
                    (let* ((skey (if (%sn-skey node)
                                     (%sn-skey node)
@@ -1079,37 +1031,6 @@ none matched."
                node
              (setq pred node))))))
 
-(defun sl-test ()
-  (let* ((heap (create-memory "/var/tmp/sl.dat" (* 1024 1024)))
-         (sl (%make-skip-list :heap heap
-                              :mmap (memory-mmap heap))))
-    (unwind-protect
-         (let* ((head (make-head sl
-                                 :key most-negative-fixnum :value +null-key+))
-                (tail (make-tail sl head
-                                 :key most-positive-fixnum :value +null-key+))
-                (ids (loop for i from 1 to 1000000 collecting (gen-id)))
-                (i 0))
-           (declare (ignore tail))
-           (time
-            (dolist (id ids)
-              (add-to-skip-list sl i id)
-              (incf i)))
-           (log:debug "~A" (time (find-in-skip-list sl 500)))
-           (let ((list (time (skip-list-to-list sl))))
-             (log:debug "SL SIZE: ~A (should be ~A)" (length list) (%sl-length sl))
-             (log:debug "~A" (find-in-skip-list sl 0)))
-           (log:debug "DELETING")
-           (time (remove-from-skip-list sl 500))
-           (log:debug "FOUND: ~A" (find-in-skip-list sl 500))
-           (length (skip-list-to-list sl))
-           (room)
-           )
-      (progn
-        (close-memory (%sl-heap sl))
-        (delete-file "/var/tmp/sl.dat")
-        ))))
-
 (defun string-uuid (uuid)
   (with-output-to-string (out)
     (map nil
@@ -1122,192 +1043,3 @@ none matched."
      do (rotatef (elt sequence (random i))
                  (elt sequence (1- i))))
   sequence)
-
-(defun sl-perf-test (&optional (data-set-size 10000))
-  (let* ((heap (create-memory "/var/tmp/sl.dat" (* 1024 1024 100))))
-    (unwind-protect
-         (let ((sl (make-skip-list :heap heap
-                                   :head-key (format nil "~A" (code-char 0))
-                                   :head-value +null-key+
-                                   :tail-key (format nil "~A" (code-char 65535))
-                                   :tail-value +max-key+
-                                   :key-equal 'string=
-                                   :key-comparison 'string<
-                                   :key-serializer 'serialize
-                                   :key-deserializer 'deserialize
-                                   :value-serializer 'serialize
-                                   :value-deserializer 'deserialize)))
-           (let* ((ids (make-array (list data-set-size)
-                                   :initial-contents
-                                   (loop for i from 1 to data-set-size collecting (string-uuid (gen-id)))))
-                  (keys (make-array (list data-set-size)
-                                    :initial-contents
-                                    (nshuffle (loop for x from 0 below data-set-size
-                                                 collecting (format nil "~12,'0d" x))))))
-             (log:debug "ABOUT TO START ADDING ITEMS")
-             (let ((start (get-internal-real-time)))
-               (dotimes (i data-set-size)
-                 (add-to-skip-list sl
-                                   (svref keys i)
-                                   (svref ids i)))
-               (log:debug "ADDED ~A nodes in ~F"
-                          data-set-size
-                          (/ (- (get-internal-real-time) start) INTERNAL-TIME-UNITS-PER-SECOND)))
-             (let ((start (get-internal-real-time)))
-               (let ((list (skip-list-to-list sl)))
-                 (log:debug "DUMPED LIST IN ~F"
-                            (/ (- (get-internal-real-time) start) INTERNAL-TIME-UNITS-PER-SECOND))
-                 (log:debug "SL SIZE: ~A (should be ~A)" (length list) (%sl-length sl))
-                 (log:debug "HEIGHTS: ~A" (analyze-sl-heights sl))
-                 list))))
-      (progn
-        (if (memory-magic-byte-corrupt-p heap)
-            (log:debug "Heap corrupt: 0x~X" (memory-magic-byte-corrupt-p heap)))
-        (close-memory heap)
-        (delete-file "/var/tmp/sl.dat")))))
-
-(defun sl-string-test ()
-  (let* ((heap (create-memory "/var/tmp/sl.dat" (* 1024 1024 100))))
-    (unwind-protect
-         (let ((sl (make-skip-list :heap heap
-                                   :head-key (format nil "~A" #\Null)
-                                   :head-value +null-key+
-                                   :tail-key (format nil "~A" (code-char 65535))
-                                   :tail-value +max-key+
-                                   :key-equal 'string=
-                                   :key-comparison 'string<
-                                   :key-serializer 'serialize
-                                   :key-deserializer 'deserialize
-                                   :value-serializer 'serialize
-                                   :value-deserializer 'deserialize)))
-           (format t "SKIP-LIST: ~S~%" sl)
-           (let* ((ids (loop for i from 1 to 1000 collecting (string-uuid (gen-id))))
-                  (i 0))
-             (log:debug "ABOUT TO START ADDING ITEMS")
-             (let ((start (get-internal-real-time)))
-              (dolist (id ids)
-                (log:debug "ADDING ~S:~S" id i)
-                (add-to-skip-list sl (format nil "~12,'0d" i) id)
-                (when (memory-magic-byte-corrupt-p heap)
-                  (log:debug "Heap corrupt: 0x~X" (memory-magic-byte-corrupt-p heap))
-                  (error "Corrupt heap!"))
-                (incf i))
-              (log:debug "ADDED 1000 nodes in ~A" (- (get-internal-real-time) start)))
-             (log:debug "~A" (find-in-skip-list sl (format nil "~12,'0d" 500)))
-             (let ((start (get-internal-real-time)))
-               (let ((list (skip-list-to-list sl)))
-                 (log:debug "SL SIZE: ~A (should be ~A)" (length list) (%sl-length sl))
-                 ;;(log:debug "~A" (find-in-skip-list sl (format nil "~12,'0d" 0)))
-                 (log:debug "DUMPED LIST IN ~A" (- (get-internal-real-time) start))))
-             (dolist (i '(1 500 100 999))
-               (let ((node (find-in-skip-list sl (format nil "~12,'0d" i)))
-                     (new-id (format nil "NEW~A" (string-uuid (gen-id)))))
-                 (log:debug "~S~%" node)
-                 (log:debug "REPLACING ~S~%   WITH ~S" (%sn-value node) new-id)
-                 ;;(log:debug "~S" (update-in-skip-list sl (%sn-key node) new-id))
-                 (log:debug "REMOVE: ~S" (remove-from-skip-list sl (%sn-key node)))
-                 ;;(log:debug "~{~A~^~%~}~%" (skip-list-to-list sl))
-                 (sleep 1)
-                 (when (memory-magic-byte-corrupt-p heap)
-                   (log:debug "Heap corrupt: 0x~X" (memory-magic-byte-corrupt-p heap))
-                   (error "Corrupt heap!"))
-                 (log:debug "FIND: ~S" (find-in-skip-list sl (format nil "~12,'0d" i)))
-                 (log:debug "~S" sl)
-                 (sleep 1)))))
-      (progn
-        (if (memory-magic-byte-corrupt-p heap)
-            (log:debug "Heap corrupt: 0x~X" (memory-magic-byte-corrupt-p heap)))
-        (close-memory heap)
-        (delete-file "/var/tmp/sl.dat")))))
-
-(defun sl-dup-test ()
-  (let* ((heap (create-memory "/var/tmp/sl.dat" (* 1024 1024 100))))
-    (unwind-protect
-         (let ((sl (make-skip-list :heap heap
-                                   :duplicates-allowed-p t
-                                   :head-key (format nil "~A" #\Null)
-                                   :head-value most-negative-fixnum
-                                   :tail-key (format nil "~A" (code-char 65535))
-                                   :tail-value most-positive-fixnum
-                                   :key-equal 'string=
-                                   :key-comparison 'string<
-                                   :key-serializer 'serialize
-                                   :key-deserializer 'deserialize
-                                   :value-equal 'equal
-                                   :value-serializer 'serialize
-                                   :value-deserializer 'deserialize)))
-           (log:debug "ADDING ITEMS")
-           (time
-            (dotimes (i 5)
-              (format t ".")
-              (dotimes (j 20)
-                (add-to-skip-list sl (format nil "~12,'0d" i) j))))
-           (terpri)
-           (values
-            (mapcar (lambda (node)
-                      (list (%sn-key node)
-                            (%sn-value node)
-                            :level (%sn-level node)))
-                    (skip-list-to-node-list sl))
-            (format nil "000000000003 -> ~A" (find-in-skip-list sl "000000000003"))
-            (format nil "000000000003:0 -> ~A" (find-kv-in-skip-list sl "000000000003" 0))
-            (format nil "000000000003:10 -> ~A" (find-kv-in-skip-list sl "000000000003" 10))
-            (format nil "000000000003:19 -> ~A" (find-kv-in-skip-list sl "000000000003" 19))
-            (analyze-sl-heights sl)
-            ))
-      (progn
-        (close-memory heap)
-        (delete-file "/var/tmp/sl.dat")))))
-
-(defun sl-corruption-test ()
-  (let* ((heap (create-memory "/var/tmp/sl.dat" (* 1024 1024 100))))
-    (unwind-protect
-         (let ((sl (make-skip-list :heap heap
-                                   :head-key (format nil "~A" #\Null)
-                                   :head-value +null-key+
-                                   :tail-key (format nil "~A" (code-char 65535))
-                                   :tail-value +max-key+
-                                   :key-equal 'string=
-                                   :key-comparison 'string<
-                                   :key-serializer 'serialize
-                                   :key-deserializer 'deserialize
-                                   :value-serializer 'serialize
-                                   :value-deserializer 'deserialize)))
-           (let* ((ids (loop for i from 1 to 10 collecting (string-uuid (gen-id))))
-                  (i 0))
-             (log:debug "ABOUT TO START ADDING ITEMS")
-             (time
-              (dolist (id ids)
-                (log:debug "ADDING ~S:~S" id i)
-                (add-to-skip-list sl (format nil "~12,'0d" i) id)
-                (when (memory-magic-byte-corrupt-p heap)
-                  (log:debug "Heap corrupt: 0x~X" (memory-magic-byte-corrupt-p heap))
-                  (error "Corrupt heap!"))
-                (incf i)))
-             (log:debug "~A" (time (find-in-skip-list sl (format nil "~12,'0d" 5))))
-             (let ((list (time (skip-list-to-list sl))))
-               (log:debug "SL SIZE: ~A (should be ~A)" (length list) (%sl-length sl))
-               ;;(log:debug "~A" (find-in-skip-list sl (format nil "~12,'0d" 0)))
-               )
-             (terpri)
-             (dolist (i '(1 5 9))
-               (let ((node (find-in-skip-list sl (format nil "~12,'0d" i)))
-                     (new-id (format nil "NEW~A" (string-uuid (gen-id)))))
-                 (log:debug "~S~%" node)
-                 (log:debug "REPLACING ~S~%   WITH ~S" (%sn-value node) new-id)
-                 ;;(log:debug "~S" (update-in-skip-list sl (%sn-key node) new-id))
-                 (log:debug "REMOVE: ~S" (remove-from-skip-list sl (%sn-key node)))
-                 ;;(log:debug "~{~A~^~%~}~%" (skip-list-to-list sl))
-                 (thread-yield)
-                 (sleep 5)
-                 (when (memory-magic-byte-corrupt-p heap)
-                   (log:debug "Heap corrupt: 0x~X" (memory-magic-byte-corrupt-p heap))
-                   (error "Corrupt heap!"))
-                 (log:debug "FIND: ~S" (find-in-skip-list sl (format nil "~12,'0d" i)))
-                 (log:debug "~S" sl)
-                 (sleep 1)))))
-      (progn
-        (if (memory-magic-byte-corrupt-p heap)
-            (log:debug "Heap corrupt: 0x~X" (memory-magic-byte-corrupt-p heap)))
-        (close-memory heap)
-        (delete-file "/var/tmp/sl.dat")))))
