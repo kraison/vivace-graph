@@ -1037,6 +1037,7 @@ Measurement-only; always returns T."
            (bench-claim-linking)
            (bench-claim-edges)
            (bench-claim-edge-walks)
+           (bench-value-across-an-edge)
            (bench-claim-key-paging)
            (bench-forward-step-reads)
            (bench-rules-rerun)

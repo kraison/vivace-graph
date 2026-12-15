@@ -371,3 +371,124 @@ is the adjacency read alone."
           (cases "")
           (cases "-instant-bound" :instant (local-time:now))
           (cases "-past-the-test" :past-the-test t))))))
+
+;;; A thing found by a value a neighbouring claim holds (GH #634): the
+;;; claim by its value, then the edge to the thing.  No index holds a
+;;; value reached across vertex, edge, vertex, so this takes the two
+;;; steps apart and sets them beside a slot of the thing itself, which
+;;; is the yardstick and not a proposal.
+
+(graph-db:def-vertex ce-named ()
+  ((ce-name :initarg :ce-name :accessor ce-name))
+  :graph-db-perf-claim-edges)
+(graph-db:def-index ce-named (ce-name) :graph-db-perf-claim-edges
+  :name ce-named-name)
+
+(defun ce-name-of (i) (format nil "name-~D" i))
+
+(defun ce-insert-names (n linked &key (batch 500))
+  "A name claim for each of N things: a binary vertex claim whose
+object is a value.  LINKED: with the SUBJECT-OF edge to its thing."
+  (let ((i 0) (extent (ce-open-extent))
+        (graph-db.spacetime:*link-claims-at-write* linked))
+    (loop while (< i n) do
+      (graph-db:with-transaction ()
+        (dotimes (k (min batch (- n i)))
+          (graph-db.spacetime:make-claim
+           'ce-fact
+           :subject-namespace :ce-things :subject-key (ce-key i)
+           :object-namespace :ce-names :object-key (ce-name-of i)
+           :relation "name" :producer "perf" :standing :observed
+           :extent extent)
+          (incf i))))))
+
+(defun ce-name-claim (g name)
+  "The current name claim whose value is NAME."
+  (find-if #'ce-holds-p
+           (graph-db.spacetime:claims-touching
+            g 'ce-fact :ce-names name :role :object
+            :relation "name" :current t)))
+
+(defun ce-thing-by-key (g key)
+  (first (graph-db:index-lookup g 'ce-thing '(thing-id) key)))
+
+(defun ce-name-cases (linked n k)
+  "The cases on one fresh store of N things, each with a name claim,
+read at K names.  => how many of the K each case found."
+  (with-ce-graph (g)
+    (ce-insert-things n)
+    (let* ((tag (if linked "edge" "key"))
+           (names (loop for i below k collect (ce-name-of (* i 3))))
+           (before (ce-allocated g))
+           (found '()))
+      (flet ((label (case) (format nil "ce-name-~A-~A" tag case))
+             (count-found (fn)
+               (push (count-if fn names) found)))
+        (timed-ops ((label "writes") n)
+          (ce-insert-names n linked))
+        (record (label "bytes-per-claim")
+                :bytes (round (- (ce-allocated g) before) n))
+        ;; The claim alone: its subject's key is the answer today.
+        (count-found (lambda (name) (ce-name-claim g name)))
+        (ce-timed-reads (label "value-only") names
+                        (lambda (name)
+                          (graph-db.spacetime:claim-subject-key
+                           (ce-name-claim g name))))
+        ;; The claim, then its thing by the key the claim names.
+        (count-found (lambda (name)
+                       (ce-thing-by-key
+                        g (graph-db.spacetime:claim-subject-key
+                           (ce-name-claim g name)))))
+        (ce-timed-reads (label "value-then-key") names
+                        (lambda (name)
+                          (ce-thing-by-key
+                           g (graph-db.spacetime:claim-subject-key
+                              (ce-name-claim g name)))))
+        (when linked
+          ;; The claim, then its edge to the thing.
+          (count-found (lambda (name)
+                         (graph-db.spacetime:claim-endpoint
+                          (ce-name-claim g name) :subject)))
+          (ce-timed-reads (label "value-then-edge") names
+                          (lambda (name)
+                            (graph-db.spacetime:claim-endpoint
+                             (ce-name-claim g name) :subject)))
+          ;; The edge alone, from a claim in hand.
+          (ce-timed-reads (label "edge-alone")
+                          (mapcar (lambda (name) (ce-name-claim g name))
+                                  names)
+                          (lambda (claim)
+                            (graph-db.spacetime:claim-endpoint
+                             claim :subject)))))
+      (nreverse found))))
+
+(defun ce-slot-cases (n k)
+  "The yardstick: N vertices that hold the name themselves, indexed."
+  (with-ce-graph (g)
+    (let ((names (loop for i below k collect (ce-name-of (* i 3))))
+          (before (ce-allocated g)))
+      (timed-ops ("ce-name-slot-writes" n)
+        (let ((i 0))
+          (loop while (< i n) do
+            (graph-db:with-transaction ()
+              (dotimes (j (min 500 (- n i)))
+                (make-ce-named :ce-name (ce-name-of i))
+                (incf i))))))
+      (record "ce-name-slot-bytes-per-node"
+              :bytes (round (- (ce-allocated g) before) n))
+      (flet ((by-slot (name)
+               (first (graph-db:index-lookup g 'ce-named '(ce-name)
+                                             name))))
+        (prog1 (count-if #'by-slot names)
+          (ce-timed-reads "ce-name-slot-lookup" names #'by-slot))))))
+
+(defun bench-value-across-an-edge ()
+  "GH #634: a thing found by a value a claim about it holds, with and
+without the claim's edge to the thing, beside the same value as an
+indexed slot of the thing."
+  (let ((n (scale 5000 400)) (k (scale 1000 40)))
+    (record "ce-name-answers"
+            :key (ce-name-cases nil n k)
+            :edge (ce-name-cases t n k)
+            :slot (ce-slot-cases n k))
+    n))
