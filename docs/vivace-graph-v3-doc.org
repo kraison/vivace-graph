@@ -7376,16 +7376,34 @@ end in another store must be passed. An end with no node, or with
 several, signals ~unresolved-link-endpoint~: a link never falls back
 to a vertex claim.
 
-*One representation per relation*, kept at commit on every write
-path. A binary vertex claim of a link relation is refused
-(~claim-representation-violation~), as is a link edge whose relation is
-not its class's, and the first edge of a link class in a store that
-already holds claims of that relation. The count that last rule
-reads is the committed one, so deleting a relation's vertex claims and
-writing its first edge takes two transactions. A link claim is also
-refused when one of its ends is not a live node at the commit. A
-vertex claim stored before its relation was declared a link is still
-retracted and reopened; only a new one is refused.
+*A link when the object is a thing.* ~make-claim~ stores a claim of
+a link relation as an edge when its object namespace has a registered
+source (or ~:object-node~ is given), and as a binary vertex claim
+when its object is a value. So one relation name may be a link on one
+subject and a value on another, and an absence with no object is a
+unary vertex claim.
+
+*One representation per relationship*, kept at commit on every write
+path. A binary vertex claim of a link relation whose object is a
+thing is refused (~claim-representation-violation~), as is a link
+edge whose relation is not its class's, and the first edge of a link
+class in a store that already holds that relation between two things
+as vertex claims. That last rule reads committed state, so deleting
+such claims and writing the relation's first edge takes two
+transactions. A link claim is also refused when one of its ends is
+not a live node at the commit. A vertex claim stored before its
+relation was declared a link is still retracted and reopened; only a
+new one is refused.
+
+*The class and its package.* A link class is found by the relation
+its name spells, whatever its package; a second class of the family
+that spells a declared relation is refused
+(~claim-link-conflict~). A consumer that declares links at run time
+keeps them in a package of its own and materializes that package
+(~materialize-schema~ with ~:namespaces~) before it opens a store
+that holds their edges: ~open-graph~ refuses a store whose schema
+names a class the image lacks. Declare the family and each link for
+every store name that holds them.
 
 *What a walk sees.* Every reader of adjacency reaches an edge through
 ~active-edge-p~, and a family's link class has a method on it that

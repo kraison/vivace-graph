@@ -2,8 +2,6 @@
 
 **Draft** (GH #635). Written from the first use of link claims
 (GH #630) and finished when the first consumers have been moved.
-Lines marked *pending* describe a change decided but not yet on the
-branch.
 
 A link claim is a claim between two things, stored as the edge from
 its subject's node to its object's node. The design is
@@ -44,19 +42,31 @@ property, not a link. It stays a binary vertex claim.
   `FAMILY-LINK`. A family is in one form for the whole image:
   redeclaring it the other way signals `claim-family-conflict`.
 - Each link relation: `def-claim-link`, or `create-claim-link` at run
-  time. A relation is a link for every store of the image.
-- Declare for each store name that holds the family. A declaration
-  made before its store opens is installed at the open;
-  `create-claim-link` also works on an open store.
-- *Pending:* a relation declared a link is stored as an edge when its
-  object is a thing and as a binary vertex claim when its object is a
-  value, so one relation name may serve both.
+  time. The class is named by the relation and may be in any package:
+  keep run-time links in a package of your own that uses nothing, so
+  a relation named `member` or `type` collides with nothing. A
+  relation is a link for every store of the image.
+- Before opening a store that holds link edges, restore your link
+  package from the system directory:
+  `(materialize-schema DIR :namespaces '("YOUR.LINKS"))`.
+  `open-graph` refuses a store whose schema names a class the image
+  lacks.
+- Declare the family and each link for every store name that holds
+  them: a store whose name was left out has no indexes for the
+  family, and a write there fails. A declaration made before its
+  store opens is installed at the open; `create-claim-link` also
+  works on an open store.
+- A relation declared a link is stored as an edge when its object is
+  a thing (its namespace has a registered source) and as a binary
+  vertex claim when its object is a value, so one relation name may
+  serve both.
 
 ## 4. Write
 
-- Use `make-claim`. It stores each claim in its relation's form and
-  takes the arguments of `make-FAMILY-binary`. A direct call of
-  `make-FAMILY-binary` for a link relation is refused at commit.
+- Use `make-claim`. It stores each claim in the form its relation and
+  its object call for, and takes the arguments of
+  `make-FAMILY-binary`. A direct call of `make-FAMILY-binary` for a
+  link relation between two things is refused at commit.
 - Make a thing's node before, or in the same transaction as, its
   first link. An end created in the open transaction resolves.
 - An absence of a specific object is a link with an absence standing.

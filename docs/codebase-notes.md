@@ -120,8 +120,9 @@ or NIL (#415). `graph-db:def-unique` declares a tuple constraint.
 - **A relationship between two nodes that is also a claim is a link
   claim: the edge between them.** Declare the family with `:links t`
   and the relation with `def-claim-link` (`spacetime/claim-link.lisp`),
-  write it with `make-claim`, and read a node's other ends with a
-  typed adjacency read. That is one hop along the engine's own index;
+  write it with `make-claim` (an edge when the object is a thing, a
+  binary vertex claim when it is a value), and read a node's other
+  ends with a typed adjacency read. That is one hop along the engine's own index;
   a binary vertex claim names its ends by key, and each hop is an index
   lookup by string. A walk yields a link only while its claim holds
   (not retracted, a presence, valid at the instant); history is read

@@ -47,10 +47,18 @@ between releases; cutting a release renames it to the new version and dates it.
     `outgoing-edges`, `incoming-edges`, `edge-exists-p`, the goals
     `def-edge` generates and `related/3` therefore agree. History and
     absences are read through the claim readers.
-  - **One representation per relation,** kept at commit: a binary
-    vertex claim of a link relation is refused, as is a link edge
-    whose relation is not its class's, and the first edge of a link
-    class in a store that already holds claims of that relation.
+  - **A link when the object is a thing, a vertex claim when it is
+    a value.** A claim of a link relation is an edge when its object
+    namespace has a registered source, so one relation name may be a
+    link on one subject and a value on another. Kept at commit: a
+    binary vertex claim of a link relation between two things is
+    refused, as is a link edge whose relation is not its class's,
+    and the first edge of a link class in a store that already holds
+    that relation between things as vertex claims.
+  - **A link class may be in any package.** It is found by the
+    relation its name spells; a second class of the family that
+    spells a declared relation is refused. The declarer materializes
+    its package before a store that holds its edges is opened.
   - **A link's end must be a node.** The write finds the one source
     node for each end in the claim's store, or takes the nodes its
     caller passes; none or several refuses with

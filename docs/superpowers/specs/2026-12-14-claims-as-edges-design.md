@@ -201,10 +201,17 @@ slots. A run-time twin takes the same arguments, as
 `create-edge-type` twins `def-edge`.
 
 **The class is named by the relation.** The relation
-`"has-installed"` is written as the class `has-installed`, interned
-in the package of the family's parent. So whether a relation is a
-link is read from the class hierarchy: it is one when a subclass of
-the family's link class bears its name. Nothing else records it.
+`"has-installed"` is written as a class named `has-installed`, in
+any package. So whether a relation is a link is read from the class
+hierarchy: it is one when a subclass of the family's link class
+bears its name. Nothing else records it, and a second class of the
+family that spells a declared relation is refused.
+
+Changed 2026-12-15, from the first use: the class had to be in the
+package of the family's parent, which may inherit `COMMON-LISP`, so
+a relation named `member` or `type` collided. The declarer now
+chooses the package, and materializes it before a store that holds
+its edges is opened, as any maker of run-time types does.
 
 That is what lets a link declared at run time survive a restart. The
 schema manifest restores the class under `fact-link`, as it restores
@@ -253,23 +260,34 @@ commit (§5.4), so there is one way in.
 An end in another store is allowed where the caller passes its node:
 an edge may end at a tagged id of another store, as now.
 
-### 5.4 One representation per relation
+### 5.4 One representation per relationship
 
-The representation is decided by declaration, never by what resolved
-at write time. A declaration cannot see a store that is not open yet,
-so the rule is kept at commit, on every write path, as the standing
-vocabulary is:
+Decided by Kevin, 2026-12-15, from the first use: **a claim of a
+link relation is an edge when its object is a thing and a binary
+vertex claim when its object is a value.** A thing is an end whose
+namespace has a registered source; anything else is a value. So a
+consumer whose vocabulary keys a relation by subject and name
+together may use one name for a link on one subject and a value on
+another, and an absence with no object stays a unary vertex claim.
+The first form of this section held a relation, by name alone, to
+one representation.
 
-- **A binary vertex claim whose relation names a link class of its
-  family is refused.**
+The form is decided by the declaration and the object's namespace,
+never by what resolved at write time. A declaration cannot see a
+store that is not open yet, so the rule is kept at commit, on every
+write path, as the standing vocabulary is:
+
+- **A binary vertex claim of a link relation whose object is a thing
+  is refused.**
 - **A link edge whose `relation` slot is not its class's relation is
   refused.**
 - **The first edge of a link class in a store is refused if the
-  store already holds claims of that relation.** They can only be
-  vertex claims, and the relation's count index answers in one read.
-  A store's first edge of a class is the moment the engine adopts the
-  type into that store, so the check runs once per relation per
-  store.
+  store already holds that relation between two things as vertex
+  claims.** The relation's count index answers "none at all" in one
+  read; otherwise its claims are read a page at a time until one is
+  a binary vertex claim whose object is a thing. A store's first
+  edge of a class is the moment the engine adopts the type into that
+  store, so the check runs once per relation per store.
 
 The binary identity constraint sits on `P-OBJECT`, so the engine
 itself also refuses a vertex claim and an edge claim of one identity.
