@@ -724,6 +724,7 @@ cl-temporal-extent."
                (:file "skip-list-paths-tests") ; GH #604
                (:file "buffer-pool-tests")   ; GH #604
                (:file "primitive-node-paths-tests") ; GH #604
+               (:file "graph-stats-tests")   ; GH #641, #642
                (:file "bplus-tree-tests")    ; GH #404, #405
                (:file "index-list-tests")
                (:file "type-index-tests")

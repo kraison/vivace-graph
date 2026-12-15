@@ -101,6 +101,18 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`graph-stats` reported no writes** (#641). Its write rate,
+  `:avg-writes-per-second`, and with `:detail-p` its `:writes-detail`,
+  read zero on every store: their counter's one caller was `save-node`,
+  which nothing had called since the transactional write path replaced
+  it. `apply-tx-writes` now counts each write, so a commit and a
+  device's pull both count.
+
+- **`graph-stats` signalled a type error on a memory graph** (#642).
+  It read the vertex and edge counts with the linear hash's reader. A
+  generic function, `table-node-count`, now counts each backend's
+  table.
+
 - **Each removal from an on-disk skip list leaked its node's block**
   (#637). A remove unlinks a node but defers its free, since a reader
   may still be walking through it (#294), and the free was left to the

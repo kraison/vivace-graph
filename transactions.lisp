@@ -1268,9 +1268,12 @@ seed the cache (GH #237).")
             0)))))
 
 (defgeneric apply-tx-writes (writes graph)
+  (:documentation "Apply WRITES to GRAPH's tables: a commit's, or a
+device's pull.  Each counts toward GRAPH-STATS's write rate (GH #641).")
   (:method (writes graph)
     (dolist (write writes)
-      (apply-tx-write write graph))))
+      (apply-tx-write write graph)
+      (record-graph-write graph))))
 
 (defgeneric apply-tx-writes-to-views (writes graph)
   (:method (writes graph)

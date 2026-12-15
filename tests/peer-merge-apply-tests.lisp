@@ -72,6 +72,20 @@ newer, and the applied op advances the op-id set + Lamport clock."
         (is (>= (graph-db::lamport-counter g) 10) "the clock observed the incoming stamp")
         (is (null (graph-db::apply-peer-authored-op g op)) "re-applying the op is a no-op")))))
 
+(test an-applied-op-counts-its-write
+  "A device applies a pulled op's write as a commit does, and counts it
+toward GRAPH-STATS's write rate (GH #641)."
+  (with-merge-device (g)
+    (let* ((vid (id (with-transaction () (make-g-person :name "SAFE" :age 5))))
+           (op (make-authored-op (lookup-vertex vid)
+                                 '((:name . "SAFE") (:age . 5))
+                                 '((:name . "SAFE") (:age . 9))
+                                 10 *merge-hub-origin*))
+           (before (graph-db::write-sample-counter g)))
+      (is (graph-db::apply-peer-authored-op g op) "the op applies")
+      (is (= 1 (- (graph-db::write-sample-counter g) before))
+          "its one write counted"))))
+
 (test apply-safety-release-keeps-danger-and-surfaces
   "A held field bucketed :safety: an incoming RELEASE (dangerous -> SAFE) keeps the
 dangerous local value and surfaces a peer-conflict for the review surface."
