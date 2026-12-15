@@ -1,6 +1,7 @@
 ;;;; A relationship between two nodes, stored each way the claim layer
 ;;;; can store it, on the same data (GH #630; design section 6:
 ;;;; docs/superpowers/specs/2026-12-14-claims-as-edges-design.md).
+;;;; Three ways: keys only, linked, and edges (the third from #630).
 ;;;; Own graph name and schema, so no existing bench's work changes.
 ;;;; Reported, not gated: the numbers go to #630.
 
@@ -22,6 +23,19 @@
   :indexed-text :none)
 
 (graph-db.spacetime:def-claim-classes ce-claim :graph-db-perf-claim-edges)
+
+;; The same relationships as link claims: a family with links, and each
+;; relation an edge class named by it (GH #630, design 5.1, 5.2).
+(graph-db.spacetime:def-claim-classes ce-fact :graph-db-perf-claim-edges
+  :links t)
+(graph-db.spacetime:def-claim-link ce-fact likes
+  :graph-db-perf-claim-edges)
+(graph-db.spacetime:def-claim-link ce-fact knows
+  :graph-db-perf-claim-edges)
+(graph-db.spacetime:def-claim-link ce-fact cites
+  :graph-db-perf-claim-edges)
+(graph-db.spacetime:def-claim-link ce-fact liked-by
+  :graph-db-perf-claim-edges)
 (graph-db.rules:def-rules-schema :graph-db-perf-claim-edges)
 
 (defparameter *ce-relations* #("likes" "knows" "cites"))
@@ -104,9 +118,21 @@
                          (graph-db.spacetime:claim-endpoint c :object))
             when o collect (ce-thing-id o)))))
 
+(defun ce-edges-hop (g key class)
+  "The other ends of KEY's node along its out-edges of CLASS that hold
+now: the walk itself tests that (design 5.9)."
+  (let ((s (first (graph-db:index-lookup g 'ce-thing '(thing-id) key))))
+    (when s
+      (loop for e in (graph-db:outgoing-edges s :graph g
+                                                :edge-type class)
+            collect (ce-thing-id
+                     (graph-db:lookup-vertex (graph-db:to e)
+                                             :graph g))))))
+
 (defun ce-ways ()
   "The representations measured.  KEYS: binary vertex claims, their
-ends keys only.  LINKED: the same with SUBJECT-OF and OBJECT-OF."
+ends keys only.  LINKED: the same with SUBJECT-OF and OBJECT-OF.
+EDGES: link claims, each the edge between its ends' nodes."
   (list
    (make-ce-way
     :name "keys" :family 'ce-claim
@@ -119,7 +145,22 @@ ends keys only.  LINKED: the same with SUBJECT-OF and OBJECT-OF."
     :name "linked" :family 'ce-claim
     :write #'ce-write-vertex
     :hop #'ce-linked-hop
-    :untyped (lambda (g key) (ce-linked-hop g key nil)))))
+    :untyped (lambda (g key) (ce-linked-hop g key nil)))
+   (make-ce-way
+    :name "edges" :family 'ce-fact
+    :write (lambda (s r o e)
+             (graph-db.spacetime:make-claim
+              'ce-fact
+              :subject-namespace :ce-things :subject-key s
+              :object-namespace :ce-things :object-key o
+              :relation r :producer "perf" :standing :observed
+              :extent e))
+    :hop (lambda (g key relation)
+           (ce-edges-hop g key
+                         (graph-db.spacetime:claim-link-class
+                          'ce-fact relation)))
+    ;; Any relation of the family: its link class, subclasses and all.
+    :untyped (lambda (g key) (ce-edges-hop g key 'ce-fact-link)))))
 
 (defun ce-label (way case)
   (format nil "ce-~A-~A" (ce-way-name way) case))
