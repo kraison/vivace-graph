@@ -317,3 +317,57 @@ every way."
   (let* ((n (scale 1000 200)) (m (* 6 n)) (k (scale 200 40)))
     (dolist (way (ce-ways))
       (ce-run-way way n m k))))
+
+;;; Where an edge hop's time goes (GH #630): the cases above start each
+;;; hop from a key, so the three ways answer alike.  A walk does not: it
+;;; stays on nodes.  And a walk's test reads each edge's claim slots and
+;;; the clock.  These take the edge way apart.
+
+(defun ce-node-hop (node class &key past-the-test)
+  "The nodes at the far end of NODE's out-edges of CLASS."
+  (loop for e in (graph-db:outgoing-edges
+                  node :edge-type class
+                       :include-deleted-p past-the-test)
+        collect (graph-db:lookup-vertex (graph-db:to e))))
+
+(defun ce-node-three-hop (node class &key past-the-test)
+  (let ((n 0))
+    (dolist (a (ce-node-hop node class :past-the-test past-the-test))
+      (dolist (b (ce-node-hop a class :past-the-test past-the-test))
+        (incf n (length (ce-node-hop b class
+                                     :past-the-test past-the-test)))))
+    n))
+
+(defun bench-claim-edge-walks ()
+  "GH #630: one hop and three hops along link edges from a node in
+hand, three ways: as a walk is (each edge's claim tested, the clock
+read per edge); with the instant bound once; and past the test, which
+is the adjacency read alone."
+  (let* ((n (scale 1000 200)) (m (* 6 n)) (k (scale 200 40))
+         (way (find "edges" (ce-ways) :key #'ce-way-name
+                                      :test #'string=)))
+    (with-ce-graph (g)
+      (ce-insert-things n)
+      (ce-insert-relationships way m n)
+      (let ((nodes (loop for i below k
+                         collect (first (graph-db:index-lookup
+                                         g 'ce-thing '(thing-id)
+                                         (ce-key (* i 3)))))))
+        (flet ((cases (suffix &key past-the-test instant)
+                 (let ((graph-db.spacetime:*claim-walk-instant* instant))
+                   (ce-timed-reads
+                    (format nil "ce-walk-one-hop~A" suffix) nodes
+                    (lambda (node)
+                      (ce-node-hop node 'likes
+                                   :past-the-test past-the-test)))
+                   (ce-timed-reads
+                    (format nil "ce-walk-three-hop~A" suffix) nodes
+                    (lambda (node)
+                      (ce-node-three-hop
+                       node 'likes :past-the-test past-the-test))))))
+          (record "ce-walk-answers"
+                  :three-hop (loop for node in nodes
+                                   sum (ce-node-three-hop node 'likes)))
+          (cases "")
+          (cases "-instant-bound" :instant (local-time:now))
+          (cases "-past-the-test" :past-the-test t))))))
