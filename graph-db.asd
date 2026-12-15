@@ -728,7 +728,10 @@ cl-temporal-extent."
                (:file "linear-hash-tests")
                (:file "linear-hash-paths-tests") ; GH #604
                (:file "skip-list-tests")
+               (:file "skip-list-paths-tests") ; GH #604
                (:file "buffer-pool-tests")   ; GH #604
+               (:file "primitive-node-paths-tests") ; GH #604
+               (:file "graph-stats-tests")   ; GH #641, #642
                (:file "bplus-tree-tests")    ; GH #404, #405
                (:file "index-list-tests")
                (:file "type-index-tests")
@@ -818,6 +821,7 @@ cl-temporal-extent."
                (:file "count-journal-tests") ; GH #521
                (:file "count-rebuild-tests") ; GH #538
                (:file "bplus-recovery-tests") ; GH #528
+               (:file "skip-list-close-tests") ; GH #637
                (:file "replicated-apply-tests") ; GH #504
                (:file "slave-connection-tests") ; GH #547, #549
                (:file "recovered-log-tests") ; GH #551, #556

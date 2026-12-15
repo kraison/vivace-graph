@@ -51,6 +51,9 @@ missing.
 
 ### Why the one-line "fix" is wrong (and how #7 is sidestepped)
 
+(The condition and its commented-out signal were removed in #604; this
+section is why they stayed unused.)
+
 The tempting fix is to uncomment `skip-list-duplicate-error`. **That is wrong**, and
 it is the same trap as issue #7. Index maintenance runs in `apply-transaction`
 (`apply-tx-writes` and friends), which is **after `finalize-tx-persistence`** — i.e.

@@ -29,7 +29,7 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, 242 `.lisp` files across `tests/`
+**There IS an automated test framework** — FiveAM, 249 `.lisp` files across `tests/`
 and its subdirectories, in thirteen test systems (`graph-db/test`,
 `/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
 `/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
@@ -164,6 +164,13 @@ Scratch locations differ between the two generations of tests:
   reads and removals timed before and after by turns, and the main
   suite's verdict on the final commit. An open must leave a store's
   files as they were: `migrate-graph`'s test fingerprints them (#543).
+- **Audit the callers before changing what an API answers** (Kevin,
+  2026-12-14). Before a fix changes the results of an existing
+  function or Prolog functor, look for code that depends on today's
+  answer. Search every branch of the Lisp repos checked out here, fresh
+  clones of the private consumers, and GitHub's code search. Also check
+  where guarded Prolog lets a person or an agent write the call. Post
+  the findings on the issue before the code changes (#625's audit).
 - **ECL is not release-gating.** Verify on SBCL, catch ECL up in dedicated
   sessions, and say when it was skipped. Support stays: don't remove
   `#+ecl` arms. ECL's default GC heap cap (4 GB) is below what the suites
