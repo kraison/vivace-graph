@@ -554,3 +554,16 @@ name the type's own (GH #630, design 5.7)."
                                    (node-slot-value ?i tint ?t)"))))
       (is (= 1 (length rows)))
       (is (equal "red" (second (first rows)))))))
+
+(test a-mixin-a-type-inherits-may-be-named
+  "A mix-in is no node type, but a query names it where a claim family
+with links is named by its parent (GH #630, design 5.7)."
+  (with-query-graph (g)
+    (let ((table (graph-db.query::%schema-name-table g)))
+      (is (eq 'graph-db/query-test.schema::qt-tint
+              (gethash "QT-TINT" table)))
+      (is (eq 'graph-db/query-test.schema::qt-tinted
+              (gethash "QT-TINTED" table)))
+      ;; Not the engine's own base classes.
+      (is (null (gethash "VERTEX" table)))
+      (is (null (gethash "NODE" table))))))

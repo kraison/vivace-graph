@@ -335,7 +335,7 @@ collapse (recon C5, ruling P11)."
 (defun %existing-key (claim family)
   "An existing claim's dedupe key, the same shape %DEDUPE-KEY gives a
 solution, so the two match by EQUAL."
-  (let ((binary (typep claim (graph-db.spacetime:claim-family-binary
+  (let ((binary (typep claim (graph-db.spacetime:claim-family-object
                               family)))
         (sexp (graph-db.spacetime:claim-extent-sexp claim)))
     (list (graph-db.spacetime:claim-subject-namespace claim)
@@ -352,12 +352,17 @@ solution, so the two match by EQUAL."
 where that class is.  Built from SYMBOL-NAME, not FORMAT: ~A on a symbol
 follows *PRINT-CASE*, so an operator who set it would send this to a
 name nothing defines."
-  (let ((class (if unary-p
-                   (graph-db.spacetime:claim-family-unary family)
-                   (graph-db.spacetime:claim-family-binary family))))
-    (fdefinition (intern (concatenate 'string "MAKE-"
-                                      (symbol-name class))
-                         (symbol-package class)))))
+  (if (graph-db.spacetime:claim-family-link family)
+      ;; A family with links: the relation says how the claim is
+      ;; stored, a link relation as an edge (GH #630, design 5.3).
+      (lambda (&rest args)
+        (apply #'graph-db.spacetime:make-claim family args))
+      (let ((class (if unary-p
+                       (graph-db.spacetime:claim-family-unary family)
+                       (graph-db.spacetime:claim-family-binary family))))
+        (fdefinition (intern (concatenate 'string "MAKE-"
+                                          (symbol-name class))
+                             (symbol-package class))))))
 
 (defun %extent-sexp-key (sexp)
   "SEXP with its timestamps rendered as EQUAL-comparable triples: a
@@ -1170,11 +1175,10 @@ write transaction's read set (docs/rules.md)."
     (dolist (family (remove-duplicates
                      (mapcar #'compiled-rule-family stratum))
                     seed)
-      (let ((parent (graph-db.spacetime:claim-family-parent family)))
+      (progn
         (dolist (g scope)
-          (dolist (c (graph-db:map-vertices #'identity g
-                                            :vertex-type parent
-                                            :collect-p t))
+          (dolist (c (graph-db.spacetime:map-claims #'identity g family
+                                                    :collect-p t))
             (let ((rel (graph-db.spacetime:claim-relation c)))
               (when (and (member rel relations :test #'string=)
                          (not (assoc (graph-db.spacetime:claim-producer c)
@@ -1503,6 +1507,9 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
              (handler-case (funcall thunk)
                (graph-db.spacetime:missing-claim-identity-component (c)
                  (error 'rule-run-refusal :tag (%stratum-run-family run)
+                        :text (princ-to-string c)))
+               (graph-db.spacetime:unresolved-link-endpoint (c)
+                 (error 'rule-run-refusal :tag :link-endpoint
                         :text (princ-to-string c)))))
            (merge-solutions (run goals)
              ;; M2: %DESIRED owns REPORT's disjoint count and resets
@@ -1853,6 +1860,9 @@ ended runs (derived validity §8.2, §8.3, §8.6)."
                   (refuse (%budget-or-stopped c) (princ-to-string c) c))
                 (graph-db.spacetime:missing-claim-identity-component (c)
                   (refuse family (princ-to-string c) c))
+                ;; A derived link whose end has no node (GH #630).
+                (graph-db.spacetime:unresolved-link-endpoint (c)
+                  (refuse :link-endpoint (princ-to-string c) c))
                 (graph-db:constraint-violation (c)
                   (refuse (%violation-family c) (princ-to-string c) c))
                 (graph-db:query-precondition-error (c)
@@ -2541,6 +2551,8 @@ refusal is reported as RUN-RULE reports one.  => RULE-REPORT with PATH
         (graph-db.spacetime:missing-claim-identity-component (c)
           (refuse (graph-db.spacetime:claim-family-parent family)
                   (princ-to-string c) c))
+        (graph-db.spacetime:unresolved-link-endpoint (c)
+          (refuse :link-endpoint (princ-to-string c) c))
         (graph-db:constraint-violation (c)
           (refuse (%violation-family c) (princ-to-string c) c))
         (graph-db:query-precondition-error (c)

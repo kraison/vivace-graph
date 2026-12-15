@@ -1801,7 +1801,12 @@ test functors are the only exceptions."
                             :test #'string=)
             '("slow-true/1" "refuse-loudly/1"
               ;; this file's own edge type (GH #123)
-              "rl5-link/2" "rl5-link/3")
+              "rl5-link/2" "rl5-link/3"
+              ;; link-tests.lisp's link classes (GH #630): unlisted,
+              ;; a link goal reads as :STORE-READ, tested there
+              "rtl-claim-link/2" "rtl-claim-link/3"
+              "rl-knows/2" "rl-knows/3"
+              "rl-known-by/2" "rl-known-by/3")
             :test #'string=)))
     (is (null unclassified)
         "functors with no entry in *STANDING-QUERY-FUNCTOR-CLASSES*: ~S"

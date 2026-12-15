@@ -549,7 +549,13 @@ a query types (GH #277)."
           (let ((class (find-class type-name nil)))
             (when class
               (dolist (s (graph-db::data-slots class))
-                (setf (gethash (symbol-name s) table) s)))))))))
+                (setf (gethash (symbol-name s) table) s))
+              ;; And the mix-ins themselves: a claim family with links
+              ;; is named by its parent, which is one (GH #630).
+              (dolist (c (graph-db::find-ancestor-classes class))
+                (when (typep c 'graph-db::node-class)
+                  (setf (gethash (symbol-name (class-name c)) table)
+                        (class-name c)))))))))))
 
 (defstruct (guard-ctx (:conc-name gc-))
   "One request's whitelist plus the scratch package its symbols came
