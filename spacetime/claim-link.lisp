@@ -245,29 +245,38 @@ true; asked of the edge type index until then."
   (plusp (graph-db:count-index-lookup
           graph (claim-family-parent family) '(relation) relation)))
 
-(defun %link-end-live-p (graph id tx)
+(defun %write-fates (tx)
+  "ID -> :DELETED or :WRITTEN for every node TX writes: what the
+transaction does to a node a link claim it creates ends at.  One pass
+over the writes, made once per commit that creates a link."
+  (let ((fates (make-hash-table :test 'equalp)))
+    (dolist (w (graph-db::writes tx) fates)
+      (let ((id (graph-db:id (graph-db::node w))))
+        (setf (gethash id fates)
+              (if (or (typep w 'graph-db::tx-delete)
+                      (eq (gethash id fates) :deleted))
+                  :deleted
+                  :written))))))
+
+(defun %link-end-live-p (graph id fates)
   "True when ID, an end of a link claim being created in GRAPH, will
-be a live vertex once TX commits: one TX creates and does not delete,
-or a committed, undeleted one TX does not delete.  An id of another
-store is taken as live: it cannot be checked from here (design 5.6)."
+be a live vertex once the transaction commits: one it creates and does
+not delete (FATES, %WRITE-FATES), or a committed, undeleted one it
+does not delete.  An id of another store is taken as live: it cannot
+be checked from here (design 5.6)."
   (let ((tag (graph-db::id-store-tag id)))
     (if (and tag (not (eql tag (graph-db::store-id graph))))
         t
-        (let ((fate nil))
-          (dolist (w (graph-db::writes tx))
-            (when (equalp id (graph-db:id (graph-db::node w)))
-              (setf fate (cond ((typep w 'graph-db::tx-delete) :deleted)
-                               ((eq fate :deleted) :deleted)
-                               (t :written)))))
-          (case fate
-            (:deleted nil)
-            (:written t)
-            (t (let ((v (graph-db:lookup-vertex id :graph graph)))
-                 (and v (not (graph-db:deleted-p v))))))))))
+        (case (gethash id fates)
+          (:deleted nil)
+          (:written t)
+          (t (let ((v (graph-db:lookup-vertex id :graph graph)))
+               (and v (not (graph-db:deleted-p v)))))))))
 
-(defun %representation-violation (w node family graph tx)
-  "The reason NODE, a claim of FAMILY that the write W of TX puts in
-GRAPH, is stored the wrong way for its relation, or NIL."
+(defun %representation-violation (w node family graph fates)
+  "The reason NODE, a claim of FAMILY that the write W puts in GRAPH,
+is stored the wrong way for its relation, or NIL.  FATES is a function
+of no arguments giving the transaction's %WRITE-FATES."
   (let ((relation (claim-relation node))
         (link (claim-family-link family))
         (creating (typep w 'graph-db::tx-create)))
@@ -277,10 +286,11 @@ GRAPH, is stored the wrong way for its relation, or NIL."
                         (not (equal relation (claim-link-relation class))))
                     :relation-mismatch)
                    ((not creating) nil)
-                   ((not (and (%link-end-live-p graph (graph-db:from node)
-                                                tx)
-                              (%link-end-live-p graph (graph-db:to node)
-                                                tx)))
+                   ((let ((fates (funcall fates)))
+                      (not (and (%link-end-live-p
+                                 graph (graph-db:from node) fates)
+                                (%link-end-live-p
+                                 graph (graph-db:to node) fates))))
                     :end-not-live)
                    ((and (not (%link-class-in-use-p graph class))
                          (%relation-held-p graph family relation))
@@ -303,7 +313,8 @@ refused; so is a link edge whose relation is not its class's, one
 created with an end that is not a live node, and the first edge of a
 link class in a store that already holds claims of that relation
 (design 5.4, 5.6)."
-  (let ((families (%link-families)))
+  (let ((families (%link-families))
+        (fates nil))
     (when families
       (dolist (w (graph-db::writes tx))
         (unless (typep w 'graph-db::tx-delete)
@@ -314,7 +325,10 @@ link class in a store that already holds claims of that relation
                           families)))
             (when family
               (let ((reason (%representation-violation
-                             w node family graph tx)))
+                             w node family graph
+                             (lambda ()
+                               (or fates
+                                   (setf fates (%write-fates tx)))))))
                 (when reason
                   (error 'claim-representation-violation
                          :claim node :relation (claim-relation node)
