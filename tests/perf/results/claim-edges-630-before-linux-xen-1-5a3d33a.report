@@ -1,0 +1,65 @@
+;;;; graph-db perf report
+;;;; tag=claim-edges-630-before impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
+
+;; ce-keys-writes                         OPS 6000  SECONDS 7.67  OPS/S 782  
+;; ce-keys-bytes-per-claim                BYTES 1445  
+;; ce-keys-answers                        ONE-HOP 400  THREE-HOP 1600  UNTYPED 1200  
+;; ce-keys-one-hop                        OPS 4000  SECONDS 0.376  OPS/S 10638  
+;; ce-keys-three-hop                      OPS 4000  SECONDS 2.498  OPS/S 1601  
+;; ce-keys-untyped-hop                    OPS 4000  SECONDS 0.512  OPS/S 7812  
+;; ce-keys-claim7-subject                 OPS 4000  SECONDS 2.516  OPS/S 1590  
+;; ce-keys-claim7-object                  OPS 4000  SECONDS 2.318  OPS/S 1726  
+;; ce-keys-rule-first-run                 SECONDS 20.196  
+;; ce-keys-rule-derived                   CLAIMS 2000  
+;; ce-keys-premises                       OPS 4000  SECONDS 1.26  OPS/S 3174  
+;; ce-keys-dependents                     OPS 8000  SECONDS 2.494  OPS/S 3208  
+;; ce-keys-forward-steps                  SECONDS 0.204  
+;; ce-keys-forward-step                   MS 10.2  
+;; ce-keys-retract-reassert               OPS 407  SECONDS 2.512  OPS/S 162  
+;; ce-linked-writes                       OPS 6000  SECONDS 23.199  OPS/S 259  
+;; ce-linked-bytes-per-claim              BYTES 1763  
+;; ce-linked-answers                      ONE-HOP 400  THREE-HOP 1600  UNTYPED 1200  
+;; ce-linked-one-hop                      OPS 4000  SECONDS 0.611  OPS/S 6546  
+;; ce-linked-three-hop                    OPS 4000  SECONDS 4.417  OPS/S 906  
+;; ce-linked-untyped-hop                  OPS 4000  SECONDS 0.855  OPS/S 4678  
+;; ce-linked-claim7-subject               OPS 4000  SECONDS 2.329  OPS/S 1717  
+;; ce-linked-claim7-object                OPS 4000  SECONDS 2.599  OPS/S 1539  
+;; ce-linked-rule-first-run               SECONDS 15.398  
+;; ce-linked-rule-derived                 CLAIMS 2000  
+;; ce-linked-premises                     OPS 4000  SECONDS 1.286  OPS/S 3110  
+;; ce-linked-dependents                   OPS 8000  SECONDS 2.292  OPS/S 3490  
+;; ce-linked-forward-steps                SECONDS 0.151  
+;; ce-linked-forward-step                 MS 7.55  
+;; ce-linked-retract-reassert             OPS 407  SECONDS 2.269  OPS/S 179  
+
+(:PERF-REPORT :TAG "claim-edges-630-before" :IMPL "SBCL 2.6.6" :SCALE :NORMAL
+ :GENERATION 5 :HOST "linux-xen-1" :ENTRIES
+ (("ce-keys-writes" :OPS 6000 :SECONDS 7.67 :OPS/S 782)
+  ("ce-keys-bytes-per-claim" :BYTES 1445)
+  ("ce-keys-answers" :ONE-HOP 400 :THREE-HOP 1600 :UNTYPED 1200)
+  ("ce-keys-one-hop" :OPS 4000 :SECONDS 0.376 :OPS/S 10638)
+  ("ce-keys-three-hop" :OPS 4000 :SECONDS 2.498 :OPS/S 1601)
+  ("ce-keys-untyped-hop" :OPS 4000 :SECONDS 0.512 :OPS/S 7812)
+  ("ce-keys-claim7-subject" :OPS 4000 :SECONDS 2.516 :OPS/S 1590)
+  ("ce-keys-claim7-object" :OPS 4000 :SECONDS 2.318 :OPS/S 1726)
+  ("ce-keys-rule-first-run" :SECONDS 20.196)
+  ("ce-keys-rule-derived" :CLAIMS 2000)
+  ("ce-keys-premises" :OPS 4000 :SECONDS 1.26 :OPS/S 3174)
+  ("ce-keys-dependents" :OPS 8000 :SECONDS 2.494 :OPS/S 3208)
+  ("ce-keys-forward-steps" :SECONDS 0.204) ("ce-keys-forward-step" :MS 10.2)
+  ("ce-keys-retract-reassert" :OPS 407 :SECONDS 2.512 :OPS/S 162)
+  ("ce-linked-writes" :OPS 6000 :SECONDS 23.199 :OPS/S 259)
+  ("ce-linked-bytes-per-claim" :BYTES 1763)
+  ("ce-linked-answers" :ONE-HOP 400 :THREE-HOP 1600 :UNTYPED 1200)
+  ("ce-linked-one-hop" :OPS 4000 :SECONDS 0.611 :OPS/S 6546)
+  ("ce-linked-three-hop" :OPS 4000 :SECONDS 4.417 :OPS/S 906)
+  ("ce-linked-untyped-hop" :OPS 4000 :SECONDS 0.855 :OPS/S 4678)
+  ("ce-linked-claim7-subject" :OPS 4000 :SECONDS 2.329 :OPS/S 1717)
+  ("ce-linked-claim7-object" :OPS 4000 :SECONDS 2.599 :OPS/S 1539)
+  ("ce-linked-rule-first-run" :SECONDS 15.398)
+  ("ce-linked-rule-derived" :CLAIMS 2000)
+  ("ce-linked-premises" :OPS 4000 :SECONDS 1.286 :OPS/S 3110)
+  ("ce-linked-dependents" :OPS 8000 :SECONDS 2.292 :OPS/S 3490)
+  ("ce-linked-forward-steps" :SECONDS 0.151)
+  ("ce-linked-forward-step" :MS 7.55)
+  ("ce-linked-retract-reassert" :OPS 407 :SECONDS 2.269 :OPS/S 179)))

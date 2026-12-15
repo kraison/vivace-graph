@@ -584,3 +584,36 @@ GH #255.)
   all 450 after (#566). Round 1, the one with no other run of this
   session's, is kept: `results/replication-574-before-linux-xen-1-f76d66a.report`
   and `results/replication-574-after-linux-xen-1-3cece49.report`.
+- **#630, a relationship between two nodes stored each way, the
+  before** (`bench-claim-edges`, through `run-perf-only`):
+  `results/claim-edges-630-before-linux-xen-1-5a3d33a.report`, SBCL,
+  generation 5, 2026-12-15, the third of three runs by turns in a
+  fresh image each, on a clean build, with the machine at a load of 3
+  to 4 on 30 cores from other work. 1,000 nodes, 6,000 relationships,
+  200 read keys read 20 times. Two ways, the ones the engine has
+  before #630: **keys**, binary vertex claims whose ends are keys
+  only, and **linked**, the same with `subject-of` and `object-of`.
+  Runs 1 and 2 in brackets.
+
+  | Case | keys | linked |
+  |---|---|---|
+  | writes per second | 782 (601, 748) | 259 (274, 268) |
+  | bytes per relationship, heap and indexes | 1,445 | 1,763 |
+  | one hop per second | 10,638 (9,324, 10,638) | 6,546 (6,006, 6,896) |
+  | three hops per second | 1,601 (1,306, 1,511) | 906 (918, 927) |
+  | a hop of any relation per second | 7,812 (5,780, 8,032) | 4,678 (5,102, 5,277) |
+  | `claim/7` by subject per second | 1,590 (1,294, 1,580) | 1,717 (1,636, 1,743) |
+  | `claim/7` by object per second | 1,726 (1,128, 1,649) | 1,539 (1,498, 1,608) |
+  | a rule's first run, 2,000 derived | 20.2 s (16.0, 19.9) | 15.4 s (15.1, 15.7) |
+  | one forward step | 10.2 ms (7.4, 7.7) | 7.6 ms (7.8, 8.2) |
+  | a claim's premises per second | 3,174 (2,998, 3,356) | 3,110 (3,132, 3,037) |
+  | what rests on a claim per second | 3,208 (3,750, 2,964) | 3,490 (3,475, 3,202) |
+  | a retract and a re-assert per second | 162 (144, 157) | 179 (167, 155) |
+
+  Each way gave the same answers: 400 ends at one hop, 1,600 paths at
+  three, 1,200 ends of any relation. A hop answers "the other ends
+  that hold now": current, a presence, valid at the instant. The
+  linked way writes at a third of the keys way's rate and reads a hop
+  slower: it pays two more nodes per relationship and walks through
+  the claim. The last two rows are the "before" for #632, a citation
+  read by key string.
