@@ -274,6 +274,42 @@ single-float vector, so before the fix the replay could not even parse it."
             (close-graph g2 :snapshot-p nil)
             (collect-garbage)))))))
 
+(test a-replayed-deleted-node-stays-out-of-the-vector-segment
+  "The twin of SNAPSHOT-REPLAY-REPOPULATES-VECTOR-INDEX-SEGMENT for a
+snapshot that includes deleted nodes: the replay creates the deleted
+document as deleted, and its embedding stays out of the segment
+(GH #604)."
+  (with-temp-directory (dir1)
+    (with-temp-directory (dir2)
+      (let ((p1 (namestring dir1)) (p2 (namestring dir2))
+            (vec (%si-embedding 8 1.0))
+            kept gone)
+        (let ((g (make-graph *integration-graph-name* p1
+                             :buffer-pool-size 1000)))
+          (let ((*graph* g))
+            (with-transaction ()
+              (setq kept (id (make-si-doc :title "kept" :embedding vec))
+                    gone (id (make-si-doc :title "gone" :embedding vec))))
+            (with-transaction () (mark-deleted (lookup-vertex gone)))
+            (graph-db:snapshot g :include-deleted-p t))
+          (close-graph g :snapshot-p nil))
+        (let ((g2 (make-graph *integration-graph-name* p2
+                              :buffer-pool-size 1000)))
+          (unwind-protect
+               (let ((*graph* g2))
+                 (graph-db:replay g2 (merge-pathnames "txn-log/" dir1)
+                                  :graph-db/test)
+                 (let ((restored (graph-db::lookup-node
+                                  (graph-db::vertex-table g2) gone g2)))
+                   (is-true (and restored (graph-db::deleted-p restored))
+                       "the deleted document came back, as deleted"))
+                 (let ((hits (mapcar #'cdr (vector-search g2 'si-doc
+                                                          'embedding vec 5))))
+                   (is (member kept hits :test #'equalp))
+                   (is (not (member gone hits :test #'equalp)))))
+            (close-graph g2 :snapshot-p nil)
+            (collect-garbage)))))))
+
 (defun %write-old-format-snapshot (path a-id b-id e-id)
   "Hand-write a snapshot in the PRE-#V format: every vector, including the ids
 and an edge's FROM / TO, printed as a bare #(...).  This is exactly what
@@ -491,6 +527,53 @@ restores only the live nodes."
                  (is-true (lookup-vertex keep-id) "kept vertex missing after replay")
                  (is (null (lookup-vertex gone-id))
                      "deleted vertex should not have been restored"))
+            (close-graph g2 :snapshot-p nil)
+            (collect-garbage)))))))
+
+(defun %snapshot-records (dir)
+  "How many vertex and edge records the newest snapshot under DIR holds."
+  (with-open-file (in (graph-db::find-newest-snapshot
+                       (merge-pathnames "txn-log/" dir)))
+    (loop for line = (read-line in nil)
+          while line
+          count (or (eql 0 (search "(:V " line))
+                    (eql 0 (search "(:E " line))))))
+
+(test snapshot-with-deleted-nodes-writes-them
+  "The twin of SNAPSHOT-EXCLUDES-DELETED-NODES: with :INCLUDE-DELETED-P
+a snapshot writes the deleted vertex and edge, its count is the records
+it wrote, and a replay creates both as deleted (GH #643)."
+  (with-temp-directory (dir1)
+    (with-temp-directory (dir2)
+      (let ((p1 (namestring dir1)) (p2 (namestring dir2))
+            gone-v gone-e)
+        (let ((g (make-graph *integration-graph-name* p1
+                             :buffer-pool-size 1000)))
+          (let ((*graph* g))
+            (with-transaction ()
+              (let ((a (make-g-person :name "A" :age 1))
+                    (b (make-g-person :name "B" :age 2)))
+                (setq gone-v (id (make-g-person :name "Gone" :age 3))
+                      gone-e (id (make-g-knows :from a :to b)))))
+            (with-transaction ()
+              (mark-deleted (lookup-vertex gone-v))
+              (mark-deleted (lookup-edge gone-e)))
+            (is (= 4 (graph-db:snapshot g :include-deleted-p t))
+                "three vertices and an edge, two of them deleted")
+            (is (= 4 (%snapshot-records dir1))
+                "the file holds every node the snapshot counted"))
+          (close-graph g :snapshot-p nil))
+        (let ((g2 (make-graph *integration-graph-name* p2
+                              :buffer-pool-size 1000)))
+          (unwind-protect
+               (let ((*graph* g2))
+                 (graph-db:replay g2 (merge-pathnames "txn-log/" dir1)
+                                  :graph-db/test)
+                 (flet ((deleted-in (table id)
+                          (let ((node (graph-db::lookup-node table id g2)))
+                            (and node (graph-db::deleted-p node)))))
+                   (is-true (deleted-in (graph-db::vertex-table g2) gone-v))
+                   (is-true (deleted-in (graph-db::edge-table g2) gone-e))))
             (close-graph g2 :snapshot-p nil)
             (collect-garbage)))))))
 

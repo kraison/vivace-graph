@@ -117,6 +117,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`snapshot` with `:include-deleted-p` wrote no deleted node** (#643).
+  It walked the deleted nodes and counted each, but each node's
+  `backup` dropped them, so the file held only the live nodes while the
+  count it returned and its completion trailer included the deleted
+  ones, and a replay restored none. They are written now, and a replay
+  creates them as deleted. Without the flag nothing changes.
+
 - **`graph-stats` reported no writes** (#641). Its write rate,
   `:avg-writes-per-second`, and with `:detail-p` its `:writes-detail`,
   read zero on every store: their counter's one caller was `save-node`,
