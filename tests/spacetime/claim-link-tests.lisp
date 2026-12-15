@@ -328,6 +328,70 @@ declared relation is refused, and so is the same in the macro."
                   :object-key "b"))))))
     (is (null (claims-touching g 'cl-fact :cl-things "a")))))
 
+;;; A link relation's object decides the form: a thing, an edge; a
+;;; value, a binary vertex claim (GH #630, the rule of 2026-12-15).
+
+(test a-link-relation-with-a-value-object-is-a-vertex-claim
+  "KNOWS is a link of CL-FACT and :CL-TEXT has no source, so its
+object there is a value.  Both forms are written in one transaction
+and read back together."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (let (link value)
+      (with-transaction (:graph g)
+        (setf link (cl-claim g "a" "knows" "b")
+              value (cl-claim g "a" "knows"
+                              '(:cl-text . "by sight"))))
+      (is (typep link 'knows))
+      (is (typep value 'cl-fact-binary))
+      (is (equal '(cl-fact-binary knows)
+                 (cl-classes (claims-touching g 'cl-fact :cl-things "a"
+                                              :role :subject
+                                              :relation "knows")))))))
+
+(test a-vertex-claim-of-a-link-relation-with-a-value-is-allowed
+  "The constructor below MAKE-CLAIM is refused a link relation only
+between things."
+  (with-cl-graph (g)
+    (cl-things g "a")
+    (is (eq :none
+            (cl-violation-reason
+             (lambda ()
+               (with-transaction (:graph g)
+                 (make-cl-fact-binary
+                  :graph g :subject-namespace :cl-things
+                  :subject-key "a" :relation "knows" :producer "p"
+                  :standing :observed :object-namespace :cl-text
+                  :object-key "by sight"))))))))
+
+(test an-absence-before-the-first-link-does-not-block-it
+  "A unary claim of a link relation is no stored relationship between
+two things: the relation's first edge in the store still commits."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (with-transaction (:graph g)
+      (cl-claim g "a" "owns" nil :standing :determined-empty))
+    (is (eq :none
+            (cl-violation-reason
+             (lambda ()
+               (with-transaction (:graph g)
+                 (cl-claim g "a" "owns" "b"))))))
+    (is (equal '(cl-fact-unary owns)
+               (cl-classes (claims-touching g 'cl-fact :cl-things "a"
+                                            :role :subject
+                                            :relation "owns"))))))
+
+(test values-under-a-link-relation-do-not-block-its-first-link
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (with-transaction (:graph g)
+      (cl-claim g "a" "owns" '(:cl-text . "outright")))
+    (is (eq :none
+            (cl-violation-reason
+             (lambda ()
+               (with-transaction (:graph g)
+                 (cl-claim g "a" "owns" "b"))))))))
+
 (test a-link-edge-must-carry-its-class-relation
   (with-cl-graph (g)
     (destructuring-bind (a b) (cl-things g "a" "b")

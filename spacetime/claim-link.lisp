@@ -208,15 +208,25 @@ noticed.")
                                         args))))))
     class))
 
+(defun %thing-namespace-p (namespace)
+  "True when NAMESPACE has a registered source: a claim's end there is
+a thing, which has a node, and not a value."
+  (and namespace (gethash namespace *namespace-sources*) t))
+
 (defun make-claim (family &rest args)
   "Make a claim of FAMILY (a parent name or a CLAIM-FAMILY) from ARGS,
-stored as its relation is declared: a link relation as an edge between
-its ends' nodes, any other as a unary or binary vertex claim -- binary
-when ARGS name an object.  ARGS as MAKE-<FAMILY>-BINARY takes them.
-The one constructor a caller needs who does not know, or care, which
-relations are links (design 5.3)."
+stored as its relation and its object say: a link relation whose
+object is a thing as an edge between its ends' nodes; any other as a
+unary or binary vertex claim -- binary when ARGS name an object.  The
+object is a thing when its namespace has a registered source, or
+:OBJECT-NODE is given.  ARGS as MAKE-<FAMILY>-BINARY takes them.  The
+one constructor a caller needs who does not know, or care, which
+relations are links (design 5.3, 5.4)."
   (let* ((family (%family family))
-         (class (claim-link-class family (getf args :relation))))
+         (class (and (or (getf args :object-node)
+                         (%thing-namespace-p
+                          (getf args :object-namespace)))
+                     (claim-link-class family (getf args :relation)))))
     (cond (class (%make-link-claim family class args))
           ((or (getf args :object-namespace) (getf args :object-key))
            (apply (%class-constructor (claim-family-binary family))
@@ -253,10 +263,26 @@ true; asked of the edge type index until then."
           (pushnew class (gethash graph *link-classes-in-use*)))
         t)))
 
-(defun %relation-held-p (graph family relation)
-  "True when GRAPH holds a committed claim of FAMILY under RELATION."
-  (plusp (graph-db:count-index-lookup
-          graph (claim-family-parent family) '(relation) relation)))
+(defun %relation-held-between-things-p (graph family relation)
+  "True when GRAPH holds a committed binary vertex claim of FAMILY
+under RELATION whose object is a thing: a relationship stored the
+other way.  A unary claim and a value under the same name are not.
+Read a page at a time; asked once per store and link class."
+  (let ((parent (claim-family-parent family))
+        (binary (claim-family-binary family))
+        (page 500))
+    (and (plusp (graph-db:count-index-lookup
+                 graph parent '(relation) relation))
+         (loop for offset from 0 by page
+               for claims = (claims-by-relation graph parent relation
+                                                :limit page
+                                                :offset offset)
+               while claims
+                 thereis (some (lambda (c)
+                                 (and (typep c binary)
+                                      (%thing-namespace-p
+                                       (claim-object-namespace c))))
+                               claims)))))
 
 (defun %write-fates (tx)
   "ID -> :DELETED or :WRITTEN for every node TX writes: what the
@@ -306,12 +332,16 @@ of no arguments giving the transaction's %WRITE-FATES."
                                  graph (graph-db:to node) fates))))
                     :end-not-live)
                    ((and (not (%link-class-in-use-p graph class))
-                         (%relation-held-p graph family relation))
+                         (%relation-held-between-things-p
+                          graph family relation))
                     :relation-has-vertex-claims))))
-          ;; A NEW vertex claim of a link relation, or one moved to it.
-          ;; A stored one, from before the relation was declared a
-          ;; link, is still retracted and reopened (design 5.8).
+          ;; A NEW vertex claim of a link relation between two things,
+          ;; or one moved to it.  A value under the same name is a
+          ;; property (5.4); a stored one, from before the relation
+          ;; was declared a link, is still retracted and reopened
+          ;; (5.8).
           ((and (typep node (claim-family-binary family))
+                (%thing-namespace-p (claim-object-namespace node))
                 (claim-link-class family relation)
                 (or creating
                     (not (equal relation
@@ -320,12 +350,13 @@ of no arguments giving the transaction's %WRITE-FATES."
            :link-relation-as-vertex))))
 
 (defun %validate-claim-representation (tx graph)
-  "The commit validator (GRAPH-DB:*COMMIT-VALIDATORS*): a relation is
-stored one way.  A new binary vertex claim of a link relation is
-refused; so is a link edge whose relation is not its class's, one
-created with an end that is not a live node, and the first edge of a
-link class in a store that already holds claims of that relation
-(design 5.4, 5.6)."
+  "The commit validator (GRAPH-DB:*COMMIT-VALIDATORS*): a relation
+between two things is stored one way.  A new binary vertex claim of a
+link relation whose object is a thing is refused; so is a link edge
+whose relation is not its class's, one created with an end that is
+not a live node, and the first edge of a link class in a store that
+already holds that relation between things as vertex claims (design
+5.4, 5.6)."
   (let ((families (%link-families))
         (fates nil))
     (when families
