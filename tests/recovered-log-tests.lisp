@@ -328,6 +328,22 @@ the error, the transaction is nowhere, and the master goes on."
         (is (equal (list 2 '(2 nil) 3) (%ra-state g))
             "the next open does not bring it back")))))
 
+(test a-refused-commit-whose-file-is-gone-still-signals-its-error
+  "The twin where the refused commit's .txn file is gone before it is
+withdrawn: the removal that fails is logged, and the caller still gets
+the append's error, not the removal's (GH #604)."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                              :buffer-pool-size 1000 *rl-master*))
+      (%sv-commit "one")
+      (signals %rl-disk-full
+        (%rl-fail-at g 0 (lambda () (%sv-commit "two"))
+                     :leave (lambda ()
+                              (mapc #'delete-file (%rl-files g "txn"))
+                              (error '%rl-disk-full))))
+      (is (null (%rl-files g "txn")))
+      (is (equal (list 1 '(1 nil) 1) (%ra-state g))))))
+
 (test a-commit-left-during-its-append-is-not-committed
   "By a throw, as a timeout leaves it, not an error."
   (%rl-with-store (path)

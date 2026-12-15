@@ -121,6 +121,53 @@ staying in/out keeps/drops.  (Generalises filter-writes with slave presence.)"
           ;; absent + stays out -> dropped
           (is (null (one w-a-out)) "still-outside node -> dropped"))))))
 
+(test reconcile-ships-creates-and-deletes-by-the-subset
+  "The twin of RECONCILE-HANDLES-BOUNDARY-CROSSING for the other kinds
+of write: a create ships when its node is in the subset, and a delete
+when the slave holds the node.  An edge has no geometry, so it is in
+every subset, and the slave's copy is looked up as an edge (GH #604)."
+  (with-test-graph (g)
+    (let ((in-pt (make-point 12.345d0 45.673d0))
+          (far-pt (make-point 2.47d0 41.78d0))
+          held gone link)
+      (with-transaction ()
+        (setq held (make-geo-place :loc in-pt)
+              gone (make-geo-place :loc in-pt))
+        (setq link (make-g-knows :from held
+                                 :to (make-geo-place :loc in-pt))))
+      (with-transaction () (mark-deleted (lookup-vertex (id gone))))
+      (let ((filter (make-spatial-replication-filter (make-polygon *area*)))
+            c-in c-out d-held d-gone e-up)
+        (with-transaction ()
+          (flet ((moved (src loc)
+                   (let ((v (copy src)))
+                     (setf (slot-value v 'loc) loc)
+                     v))
+                 (deleted (src)
+                   (let ((v (copy src)))
+                     (setf (graph-db::deleted-p v) t)
+                     v)))
+            (setq c-in (make-instance 'graph-db::tx-create
+                                      :node (moved held in-pt))
+                  c-out (make-instance 'graph-db::tx-create
+                                       :node (moved held far-pt))
+                  d-held (make-instance 'graph-db::tx-delete
+                                        :node (deleted held) :old-node held)
+                  d-gone (make-instance 'graph-db::tx-delete
+                                        :node (deleted held)
+                                        :old-node (lookup-vertex (id gone)))
+                  e-up (make-instance 'graph-db::tx-update
+                                      :node (copy (lookup-edge (id link)))
+                                      :old-node (lookup-edge (id link))))))
+        ;; D-GONE names GONE's id through its node, so point it there.
+        (setf (graph-db::id (graph-db::node d-gone)) (id gone))
+        (flet ((one (w) (graph-db::reconcile-slave-writes (list w) filter g)))
+          (is (equal (list c-in) (one c-in)) "a create in the subset ships")
+          (is (null (one c-out)) "a create outside it does not")
+          (is (equal (list d-held) (one d-held)) "a held node's delete ships")
+          (is (null (one d-gone)) "a delete of what the slave lacks does not")
+          (is (equal (list e-up) (one e-up)) "an edge's update ships"))))))
+
 (test filter-accepts-a-node-by-any-geometry
   "#60 spec §7: subset replication ships a node when ANY of its geometries'
 representative points lies in the area.  MS-AREA is the two-slot fixture from

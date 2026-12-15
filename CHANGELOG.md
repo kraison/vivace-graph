@@ -22,6 +22,22 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Transaction tests** (#604). `tests/transactions-paths-tests.lisp`
+  covers the paths of `transactions.lisp` no suite took: each
+  condition's report and each printed form; `commit` and `rollback`
+  outside a transaction, `commit` inside one, and a second `rollback`;
+  `vertex-history` given a limit below one, a string id, or an id the
+  graph lacks; a log record of an unknown node type, a size field cut
+  short and a `.txn` file missing its writes; `detach-store` on a store
+  with no system clock; a version whose data block cannot be freed;
+  the geometry defaults and the owner of a geometry method on a class
+  and its subclass; the peer helpers on a plain graph and a counter
+  file cut short; and which transaction a read goes through. Twins in
+  the suites that hold their fixtures: a filtered slave given a create,
+  a delete and an edge; a refused commit whose `.txn` file is already
+  gone; a reattach given a buffer-pool size; and a read snapshot during
+  a shadow load.
+
 - **Node record tests** (#604). `tests/primitive-node-paths-tests.lisp`
   covers the paths of `primitive-node.lisp` no suite took: each flag bit
   of a node head, written and read back by today's head reader and by
