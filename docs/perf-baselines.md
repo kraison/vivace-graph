@@ -697,3 +697,40 @@ GH #255.)
   lookup runs at about 63% of the yardstick, and the edge is the small
   part of it: most of the time is the claim lookup by value. What to
   do about it, if anything, is #634.
+- **#632, a claim about a claim, three ways** (`bench-edge-ends`, at
+  b9483f1): `results/edge-ends-632-linux-xen-1-b9483f1.report`,
+  `linux-xen-1`, SBCL 2.6.6, generation 5, 2026-12-16, the third of
+  three rounds, each in a fresh image on a clean build, the three ways
+  by turns within a round, the machine at a load of 3 to 4 on 30
+  cores. Rounds 1 and 2 in brackets. 2,000 things and 20,000 link
+  claims between them; the first 10,000 claims each cite two of the
+  second 10,000: 20,000 citations, written 500 to a transaction. 500
+  citing and 500 cited claims are read 40 times a case, and every way
+  returns the same 1,000 premises and 1,000 dependents. **key
+  record**: the rules layer's `derivation` record as `run-rule`
+  writes it, read by `premises-of` and `dependents-of`. **link
+  claim**: a link claim from the citing claim to the cited, both
+  nodes given, its ends read past the walk's test and each far end
+  looked up. **bare edge**: a slotless edge between the same two,
+  read the same way.
+
+  | Case | key record | link claim | bare edge |
+  |---|---|---|---|
+  | citations written per second | 602 (611, 604) | 546 (532, 543) | 2,700 (2,659, 2,246) |
+  | bytes per citation, heap and indexes | 1,777 | 1,869 | 160 |
+  | a claim's premises, per second | 1,264 (1,183, 1,218) | 64,722 (64,933, 62,694) | 66,665 (63,289, 43,954) |
+  | what rests on a claim, per second | 1,235 (1,197, 1,224) | 67,338 (62,303, 55,554) | 63,289 (61,348, 51,280) |
+
+  The key record's premises with the cited claim's family known, one
+  index read a record instead of one a registered family (twelve in
+  the bench's image): 2,406 a second (2,239, 2,352).
+
+  Reading is where the forms differ: an end is an id, so the two
+  provenance reads run about fifty times faster on edges than through
+  `premises-of`, and about twenty-seven times faster than a key
+  resolved in a known family. Writing a link claim costs about a
+  tenth more time and a twentieth more bytes than the key record: it
+  carries the same claim slots and both identity keys, and adds the
+  adjacency entries. The bare edge is the floor: the claim's slots,
+  its key strings and its indexes are eleven twelfths of a citation's
+  bytes and four fifths of its write time, in either form.

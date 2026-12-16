@@ -1,0 +1,42 @@
+;;;; graph-db perf report
+;;;; tag=edge-ends-632-r3 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
+
+;; eb-families                            REGISTERED 12  
+;; eb-key-write                           OPS 20000  SECONDS 33.238  OPS/S 602  
+;; eb-key-bytes                           PER-CITATION 1777  
+;; eb-key-premises                        OPS 20000  SECONDS 15.824  OPS/S 1264  
+;; eb-key-dependents                      OPS 20000  SECONDS 16.199  OPS/S 1235  
+;; eb-key-returned                        PREMISES 1000  DEPENDENTS 1000  
+;; eb-key-premises-in-family              OPS 20000  SECONDS 8.312  OPS/S 2406  
+;; eb-key-returned-in-family              PREMISES 1000  
+;; eb-link-write                          OPS 20000  SECONDS 36.657  OPS/S 546  
+;; eb-link-bytes                          PER-CITATION 1869  
+;; eb-link-premises                       OPS 20000  SECONDS 0.309  OPS/S 64722  
+;; eb-link-dependents                     OPS 20000  SECONDS 0.297  OPS/S 67338  
+;; eb-link-returned                       PREMISES 1000  DEPENDENTS 1000  
+;; eb-bare-write                          OPS 20000  SECONDS 7.406  OPS/S 2700  
+;; eb-bare-bytes                          PER-CITATION 160  
+;; eb-bare-premises                       OPS 20000  SECONDS 0.3  OPS/S 66665  
+;; eb-bare-dependents                     OPS 20000  SECONDS 0.316  OPS/S 63289  
+;; eb-bare-returned                       PREMISES 1000  DEPENDENTS 1000  
+
+(:PERF-REPORT :TAG "edge-ends-632-r3" :IMPL "SBCL 2.6.6" :SCALE :NORMAL
+ :GENERATION 5 :HOST "linux-xen-1" :ENTRIES
+ (("eb-families" :REGISTERED 12)
+  ("eb-key-write" :OPS 20000 :SECONDS 33.238 :OPS/S 602)
+  ("eb-key-bytes" :PER-CITATION 1777)
+  ("eb-key-premises" :OPS 20000 :SECONDS 15.824 :OPS/S 1264)
+  ("eb-key-dependents" :OPS 20000 :SECONDS 16.199 :OPS/S 1235)
+  ("eb-key-returned" :PREMISES 1000 :DEPENDENTS 1000)
+  ("eb-key-premises-in-family" :OPS 20000 :SECONDS 8.312 :OPS/S 2406)
+  ("eb-key-returned-in-family" :PREMISES 1000)
+  ("eb-link-write" :OPS 20000 :SECONDS 36.657 :OPS/S 546)
+  ("eb-link-bytes" :PER-CITATION 1869)
+  ("eb-link-premises" :OPS 20000 :SECONDS 0.309 :OPS/S 64722)
+  ("eb-link-dependents" :OPS 20000 :SECONDS 0.297 :OPS/S 67338)
+  ("eb-link-returned" :PREMISES 1000 :DEPENDENTS 1000)
+  ("eb-bare-write" :OPS 20000 :SECONDS 7.406 :OPS/S 2700)
+  ("eb-bare-bytes" :PER-CITATION 160)
+  ("eb-bare-premises" :OPS 20000 :SECONDS 0.3 :OPS/S 66665)
+  ("eb-bare-dependents" :OPS 20000 :SECONDS 0.316 :OPS/S 63289)
+  ("eb-bare-returned" :PREMISES 1000 :DEPENDENTS 1000)))
