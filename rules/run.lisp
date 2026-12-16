@@ -730,6 +730,15 @@ reconciles per attempt."
     (and (typep end 'local-time:timestamp)
          (local-time:timestamp< end instant))))
 
+(defun %producer-record (graph compiled)
+  "The stored RULE or PRODUCTION record for COMPILED's spec, or NIL
+when the rule lives only in the image (GH #646; spec §5.2)."
+  (let* ((spec (compiled-rule-spec compiled))
+         (name (rule-spec-name spec)))
+    (if (production-spec-p spec)
+        (find-production graph name)
+        (find-rule graph name))))
+
 (defun %reconcile-claims (compiled graph report desired order
                           &key (sweep-keys nil sweep-p) existing
                                spare-ended-before)
@@ -815,14 +824,17 @@ retracted here, and the claims spared."
                              (%ended-before-p c spare-ended-before))
                         (push c spared))
                        (t (sweep c))))))))
-    (let ((ctor (%constructor family (compiled-rule-unary-p compiled))))
+    (let ((ctor (%constructor family (compiled-rule-unary-p compiled)))
+          (producer-node (%producer-record graph compiled)))
       (dolist (key order)
         (unless (gethash key seen)
           (let ((claim (apply ctor :graph graph
                               :relation (compiled-rule-relation compiled)
                               :producer producer :rule-version version
                               :standing :inferred
-                              (car (gethash key desired)))))
+                              (append (when producer-node
+                                        (list :producer-node producer-node))
+                                      (car (gethash key desired))))))
             (incf (rule-report-derived report))
             (setf (gethash key seen) t)
             (%note-change claim 1)
@@ -1094,6 +1106,7 @@ longer be the one its own premises give (I1)."
                             (compiled-rule-unary-p compiled)))
         (producer (rule-producer (compiled-rule-spec compiled)))
         (version (rule-spec-version (compiled-rule-spec compiled)))
+        (producer-node (%producer-record graph compiled))
         (constructed 0))
     (values
      (mapcar (lambda (key)
@@ -1114,7 +1127,10 @@ longer be the one its own premises give (I1)."
                                           :producer producer
                                           :rule-version version
                                           :standing :inferred
-                                          args)))
+                                          (append (when producer-node
+                                                    (list :producer-node
+                                                          producer-node))
+                                                  args))))
                         (incf constructed)
                         (%note-change claim 1)
                         claim)))))

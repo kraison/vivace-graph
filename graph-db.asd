@@ -273,7 +273,8 @@ docs/rules.md; GH #304."
                (:file "sequenced-tests")
                (:file "blocker-tests")
                (:file "text-tests")      ; GH #531
-               (:file "link-tests"))     ; GH #630
+               (:file "link-tests")      ; GH #630
+               (:file "producer-edge-tests")) ; GH #646
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)
