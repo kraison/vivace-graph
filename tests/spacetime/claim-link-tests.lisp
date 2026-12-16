@@ -618,7 +618,12 @@ names the end.  It never falls back to a vertex claim."
                              (cl-claim g "a" "knows" '(:cl-far . "f")
                                        :object-node f))))
                  (is (equalp (id a) (graph-db:from link)))
-                 (is (equalp (id f) (graph-db:to link))))
+                 (is (equalp (id f) (graph-db:to link)))
+                 ;; Its end is read from the store that holds it.
+                 (is (equalp (id f)
+                             (graph-db:id
+                              (claim-endpoint
+                               (cl-find g "a" "knows") :object)))))
                ;; Not given, it is not looked for in the other store.
                (signals unresolved-link-endpoint
                  (with-transaction (:graph g)
@@ -1335,3 +1340,301 @@ retracted and reopened as before (design 5.4, 5.8)."
                     :producer "p" :standing :observed
                     :object-namespace :cl-things
                     :object-key "a")))))))))
+
+;;; A link claim whose end is a claim (GH #632; design
+;;; docs/superpowers/specs/2026-12-16-edge-ends-design.md, section 6).
+
+(def-claim-link cl-fact rests-on :graph-db-claim-link-test)
+
+(defun cl-cite (g citing cited &rest more)
+  "MAKE-CLAIM of CL-FACT: CITING rests on CITED, each a claim, each
+named by its identity key alone unless MORE gives the nodes."
+  (apply #'make-claim 'cl-fact :graph g
+         :subject-namespace :claim
+         :subject-key (claim-identity-key citing)
+         :relation "rests-on"
+         :object-namespace :claim
+         :object-key (claim-identity-key cited)
+         (append more
+                 (unless (getf more :producer) (list :producer "p"))
+                 (list :standing :observed))))
+
+(defun cl-two-facts (g)
+  "Things a, b, c and two KNOWS between them, committed.  => the two
+link claims, read back."
+  (cl-things g "a" "b" "c")
+  (with-transaction (:graph g)
+    (cl-claim g "a" "knows" "b")
+    (cl-claim g "b" "knows" "c"))
+  (values (cl-find g "a" "knows") (cl-find g "b" "knows")))
+
+(defmacro cl-both-caches (&body body)
+  "BODY with the node cache on, then off."
+  `(dolist (cached '(t nil))
+     (let ((*cl-cache* cached)) ,@body)))
+
+(defun cl-sid (node) (graph-db:string-id (graph-db:id node)))
+
+(test a-link-claim-may-end-at-a-link-claim
+  (cl-both-caches
+    (with-cl-graph (g)
+      (multiple-value-bind (k1 k2) (cl-two-facts g)
+        (with-transaction (:graph g) (cl-cite g k2 k1))
+        (let ((cite (first (claims-touching
+                            g 'cl-fact :claim (claim-identity-key k1)
+                            :role :object :relation "rests-on"))))
+          (is (typep cite 'rests-on))
+          (is (typep cite 'cl-fact-link))
+          (is (equalp (graph-db:id k2) (graph-db:from cite)))
+          (is (equalp (graph-db:id k1) (graph-db:to cite)))
+          (is (= 2 (graph-db:node-rank cite :graph g)))
+          (is (string= (cl-sid k1)
+                       (cl-sid (claim-endpoint cite :object))))
+          (is (string= (cl-sid k2)
+                       (cl-sid (claim-endpoint cite :subject))))
+          (is (equal (list (cl-sid cite))
+                     (mapcar #'cl-sid
+                             (graph-db:incoming-edges
+                              k1 :graph g :edge-type 'rests-on))))
+          (is (equal (list (cl-sid cite))
+                     (mapcar #'cl-sid
+                             (node-claims k1 :graph g
+                                             :relation "rests-on")))))))))
+
+(test a-link-claim-may-end-at-a-vertex-claim
+  (cl-both-caches
+    (with-cl-graph (g)
+      (multiple-value-bind (k1 k2) (cl-two-facts g)
+        (declare (ignore k2))
+        (with-transaction (:graph g)
+          (cl-claim g "a" "label" '(:text . "x")))
+        (let ((v (cl-find g "a" "label")))
+          (is (typep v 'cl-fact-binary))
+          (with-transaction (:graph g) (cl-cite g k1 v))
+          (let ((cite (first (graph-db:outgoing-edges
+                              k1 :graph g :edge-type 'rests-on))))
+            (is (typep cite 'rests-on))
+            (is (equalp (graph-db:id v) (graph-db:to cite)))
+            (is (string= (cl-sid v)
+                         (cl-sid (claim-endpoint cite :object))))))))))
+
+(test a-claim-about-a-claim-about-a-claim
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (with-transaction (:graph g) (cl-cite g k2 k1))
+      (let ((cite (first (graph-db:incoming-edges
+                          k1 :graph g :edge-type 'rests-on))))
+        (with-transaction (:graph g) (cl-cite g cite k1 :producer "q"))
+        (let ((top (first (graph-db:outgoing-edges
+                           cite :graph g :edge-type 'rests-on))))
+          (is (typep top 'rests-on))
+          (is (= 3 (graph-db:node-rank top :graph g))))))))
+
+(test a-claim-end-may-be-given-and-is-checked
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (with-transaction (:graph g)
+        (cl-cite g k2 k1 :subject-node k2 :object-node k1))
+      (is (= 1 (length (graph-db:incoming-edges
+                        k1 :graph g :edge-type 'rests-on))))
+      ;; The node of another identity, and a node that is no claim.
+      (flet ((refusal (node)
+               (handler-case
+                   (with-transaction (:graph g)
+                     (cl-cite g k1 k2 :object-node node))
+                 (endpoint-mismatch (c) c))))
+        (let ((c (refusal k1)))
+          (is (typep c 'endpoint-mismatch))
+          (is (eq :key (endpoint-mismatch-reason c))))
+        (let ((c (refusal (first (cl-things g "z")))))
+          (is (typep c 'endpoint-mismatch))
+          (is (eq :not-a-claim (endpoint-mismatch-reason c)))
+          (is (search "it is not one" (princ-to-string c)))))
+      (is (null (graph-db:incoming-edges k2 :graph g
+                                            :edge-type 'rests-on))))))
+
+(test a-link-to-a-claim-that-is-not-there-is-refused
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (declare (ignore k2))
+      (let ((c (handler-case
+                   (with-transaction (:graph g)
+                     (make-claim 'cl-fact :graph g
+                                 :subject-namespace :claim
+                                 :subject-key (claim-identity-key k1)
+                                 :relation "rests-on"
+                                 :object-namespace :claim
+                                 :object-key "p|cl-things|no|such|claim"
+                                 :producer "p" :standing :observed))
+                 (unresolved-link-endpoint (c) c))))
+        (is (typep c 'unresolved-link-endpoint))
+        (is (eq :none (unresolved-link-endpoint-reason c)))
+        (is (eq :object (unresolved-link-endpoint-role c))))
+      (is (null (graph-db:outgoing-edges k1 :graph g
+                                            :edge-type 'rests-on))))))
+
+(test one-identity-in-two-families-is-ambiguous
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (declare (ignore k2))
+      (flet ((label (family)
+               (make-claim family :graph g
+                           :subject-namespace :cl-things
+                           :subject-key "a" :relation "label"
+                           :object-namespace :text :object-key "x"
+                           :producer "p" :standing :observed)))
+        (let ((v (with-transaction (:graph g)
+                   (label 'cl-other)
+                   (label 'cl-fact))))
+          (let ((c (handler-case
+                       (with-transaction (:graph g) (cl-cite g k1 v))
+                     (unresolved-link-endpoint (c) c))))
+            (is (typep c 'unresolved-link-endpoint))
+            (is (eq :ambiguous (unresolved-link-endpoint-reason c))))
+          ;; Given, there is nothing to choose.
+          (with-transaction (:graph g)
+            (cl-cite g k1 v :object-node
+                     (cl-find g "a" "label")))
+          (is (= 1 (length (graph-db:outgoing-edges
+                            k1 :graph g :edge-type 'rests-on)))))))))
+
+(test a-cited-claim-is-retracted-and-its-citation-stays
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (with-transaction (:graph g) (cl-cite g k2 k1))
+      (with-transaction (:graph g) (retract-claim k1))
+      (is (= 1 (length (claims-touching
+                        g 'cl-fact :claim (claim-identity-key k1)
+                        :role :object :relation "rests-on"))))
+      (is (= 1 (length (graph-db:incoming-edges
+                        (cl-find g "a" "knows") :graph g
+                        :edge-type 'rests-on)))))))
+
+(test a-cited-claim-is-not-deleted
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (with-transaction (:graph g) (cl-cite g k2 k1 :producer "q"))
+      (signals endpoint-has-link-claims
+        (with-transaction (:graph g) (graph-db:mark-deleted k1)))
+      ;; Regeneration by delete and insert meets the same refusal.
+      (signals endpoint-has-link-claims
+        (with-transaction (:graph g)
+          (delete-claims-by-producer g 'cl-fact "p")))
+      ;; With every claim at it going too, it goes.
+      (with-transaction (:graph g)
+        (graph-db:mark-deleted
+         (first (graph-db:incoming-edges k1 :graph g
+                                            :edge-type 'rests-on)))
+        (graph-db:mark-deleted k1))
+      (is (null (cl-find g "a" "knows"))))))
+
+(test a-vertex-claim-of-a-link-relation-about-a-claim-is-refused
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (is (eq :link-relation-as-vertex
+              (cl-violation-reason
+               (lambda ()
+                 (with-transaction (:graph g)
+                   (make-cl-fact-binary
+                    :graph g :subject-namespace :claim
+                    :subject-key (claim-identity-key k2)
+                    :relation "rests-on" :producer "p"
+                    :standing :observed
+                    :object-namespace :claim
+                    :object-key (claim-identity-key k1))))))))))
+
+(defvar *cl-bound* nil "A node for the LISP/2 goal of a test to bind.")
+
+(test the-claim-functors-take-a-claim-as-an-end
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (with-transaction (:graph g) (cl-cite g k2 k1))
+      (let ((*cl-bound* k2))
+        (is (equal (list (cl-sid k1))
+                   (mapcar #'cl-sid
+                           (graph-db:select-flat (?o)
+                             (graph-db::lisp ?s *cl-bound*)
+                             (graph-db::related ?s "rests-on" ?o))))))
+      (let ((*cl-bound* k1))
+        (is (equal (list (cl-sid k2))
+                   (mapcar #'cl-sid
+                           (graph-db:select-flat (?s)
+                             (graph-db::lisp ?o *cl-bound*)
+                             (graph-db::related ?s "rests-on"
+                                                ?o)))))))))
+
+(test a-claim-about-a-claim-survives-a-second-start
+  (with-cl-graph (g dir)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (with-transaction (:graph g) (cl-cite g k2 k1))
+      (let ((key (claim-identity-key k1)))
+        (close-graph g)
+        (setf g (open-graph *cl-graph-name* (namestring dir)
+                            :buffer-pool-size 1000))
+        (let* ((graph-db:*graph* g)
+               (cite (first (claims-touching
+                             g 'cl-fact :claim key :role :object
+                             :relation "rests-on"))))
+          (is (typep cite 'rests-on))
+          (is (string= key (claim-identity-key
+                            (claim-endpoint cite :object))))
+          (is (eq (class-of cite)
+                  (class-of (first (graph-db:incoming-edges
+                                    (claim-by-identity-key g key)
+                                    :graph g
+                                    :edge-type 'rests-on))))))))))
+
+(test a-claim-and-its-citation-in-one-transaction
+  (with-cl-graph (g)
+    (cl-things g "a" "b" "c")
+    (with-transaction (:graph g)
+      (let ((k1 (cl-claim g "a" "knows" "b"))
+            (k2 (cl-claim g "b" "knows" "c")))
+        (cl-cite g k2 k1)))
+    (let ((k1 (cl-find g "a" "knows")))
+      (is (= 1 (length (graph-db:incoming-edges
+                        k1 :graph g :edge-type 'rests-on)))))))
+
+(test claim-by-identity-key-finds-either-kind
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (declare (ignore k2))
+      (with-transaction (:graph g)
+        (cl-claim g "a" "label" '(:text . "x")))
+      (let ((v (cl-find g "a" "label")))
+        (is (string= (cl-sid k1)
+                     (cl-sid (claim-by-identity-key
+                              g (claim-identity-key k1)))))
+        (is (string= (cl-sid v)
+                     (cl-sid (claim-by-identity-key
+                              g (claim-identity-key v)))))
+        (is (null (claim-by-identity-key g "not a key")))
+        (is (null (claims-by-identity-key
+                   g "p|cl-things|no|such|claim")))))))
+
+(test a-key-is-told-from-its-subjects-other-claims
+  "One subject and relation, two objects: the index read returns both
+claims, and the identity key picks its own."
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (with-transaction (:graph g) (cl-claim g "a" "knows" "c"))
+      (is (= 2 (length (claims-touching g 'cl-fact :cl-things "a"
+                                        :role :subject
+                                        :relation "knows"))))
+      (is (equal (list (cl-sid k1))
+                 (mapcar #'cl-sid
+                         (claims-by-identity-key
+                          g (claim-identity-key k1)))))
+      ;; So a link to it is not ambiguous.
+      (with-transaction (:graph g) (cl-cite g k2 k1))
+      (is (= 1 (length (graph-db:incoming-edges
+                        k1 :graph g :edge-type 'rests-on)))))))
+
+(test the-claim-functors-refuse-nothing-for-an-end-that-is-no-node
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (with-transaction (:graph g) (cl-cite g k2 k1))
+      (is (null (graph-db:select-flat (?o)
+                  (graph-db::related "no node" "rests-on" ?o))))
+      (is (null (graph-db:select-flat (?s)
+                  (graph-db::related ?s "rests-on" "no node")))))))

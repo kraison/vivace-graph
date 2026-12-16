@@ -154,16 +154,28 @@ generated LOOKUP-<type> functions filter deleted edges.
 safe to READ after the call, and a COPY of it saved inside a transaction
 is a new revision over the live head carrying the old values -- the
 write's base is the version the transaction sees for the id, never the
-object copied (GH #355)."
-  (if as-of
-      (call-with-read-snapshot
-       (lambda ()
-         (let ((e (lookup-object id (edge-table graph) *transaction*
-                                 graph)))
-           (when e (ensure-node-bytes e graph))
-           e))
-       graph :as-of as-of :if-reaped if-reaped)
-      (lookup-object id (edge-table graph) *transaction* graph)))
+object copied (GH #355).
+
+Never a vertex: the node cache is keyed by id alone, so the id of a
+vertex can hit it (GH #271, #632)."
+  (let ((e (if as-of
+               (call-with-read-snapshot
+                (lambda ()
+                  (let ((e (lookup-object id (edge-table graph)
+                                          *transaction* graph)))
+                    (when e (ensure-node-bytes e graph))
+                    e))
+                graph :as-of as-of :if-reaped if-reaped)
+               (lookup-object id (edge-table graph) *transaction*
+                              graph))))
+    (and (typep e 'edge) e)))
+
+(defun lookup-edge-end (id &key (graph *graph*))
+  "The vertex or the edge ID names in GRAPH, or NIL.  ID is an id
+array or its string form.  For a reader that has an edge's end and
+does not know its kind (GH #632)."
+  (or (lookup-vertex id :graph graph)
+      (lookup-edge id :graph graph)))
 
 (defmethod add-to-ve-index ((edge edge) (graph graph) &key unless-present)
   (let ((in-ve-key (make-ve-key :id (to edge) :type-id (type-id edge)))
@@ -228,19 +240,20 @@ object copied (GH #355)."
                   retry-p
                   (graph *graph*))
   "Create and persist an edge of the type named/identified by TYPE (a node type
-name, integer id, or :GENERIC) from vertex FROM to vertex TO in GRAPH, with the
-given WEIGHT and slot DATA; return it.  FROM and TO may be vertices, id arrays,
-or id strings.  Must run inside a transaction.  You normally call the generated
-MAKE-<type> constructor (e.g. (MAKE-FOLLOWS :FROM a :TO b)) instead.  :RETRY-P
-regenerates the id on a duplicate-key collision."
+name, integer id, or :GENERIC) from node FROM to node TO in GRAPH, with the
+given WEIGHT and slot DATA; return it.  FROM and TO may be vertices or edges
+(GH #632), id arrays, or id strings.  Must run inside a transaction.  You
+normally call the generated MAKE-<type> constructor (e.g. (MAKE-FOLLOWS :FROM
+a :TO b)) instead.  :RETRY-P regenerates the id on a duplicate-key collision."
   (when (stringp id)
     (setq id (read-id-array-from-string id)))
+  ;; An end is a node of either kind: a vertex or an edge (GH #632).
   (typecase from
     (string (setq from (read-id-array-from-string from)))
-    (vertex (setq from (id from))))
+    (node (setq from (id from))))
   (typecase to
     (string (setq to (read-id-array-from-string to)))
-    (vertex (setq to (id to))))
+    (node (setq to (id to))))
   (let ((type-meta (or (and (eq type :generic) :generic)
                        (and (eq 0 type) :generic)
                        (and (integerp type)
@@ -311,8 +324,10 @@ Gates the v5 cross-store scan in %ACTIVE-ENDPOINT-STATUS (GH #208)."
 ;; (tests/graph-tests.lisp, GH #373; CLAUDE.md, engine traps).
 (declaim (notinline %active-endpoint-status))
 (defun %active-endpoint-status (id graph &optional class-hint)
-  "(values VERTEX-OR-NIL STATUS) for edge endpoint ID against GRAPH,
-for ACTIVE-EDGE-P and COMPACT-EDGES.  STATUS is one of:
+  "(values NODE-OR-NIL STATUS) for edge endpoint ID against GRAPH,
+for ACTIVE-EDGE-P and COMPACT-EDGES.  The node is a vertex or, for an
+edge that ends at an edge, an edge (GH #632); the scan of every open
+store for a tagless id finds vertices only.  STATUS is one of:
   :FOUND    -- a live table holds the vertex (GRAPH's own, or another
      open store's -- including a v5 id found by the all-open-stores
      scan, which runs on a miss whenever another store is open;
@@ -335,37 +350,67 @@ live; only COMPACT-EDGES' explicit :TRUST-TAGS policy collects them.
 RESOLVE-NODE-GRAPH / LOOKUP-VERTEX-ANYWHERE live in interface.lisp,
 loaded after this file; resolved at runtime like PIN-READ-EPOCH in
 graph-class.lisp."
+  ;; An end is a vertex or an edge (GH #632).  The vertex table
+  ;; first, since nearly every end is one.  For an id tagged for
+  ;; another store, that store next, and this store's edge table only
+  ;; when it has no node there: a store holds ids minted elsewhere (a
+  ;; replay into a store of another name, a restore across systems,
+  ;; GH #209), and one of them may be its own edge.  So an end found
+  ;; as a vertex here, or as a node in its tagged store, costs no
+  ;; probe it did not cost before.
   (let ((v (lookup-vertex id :graph graph)))
     (if v
         (values v :found)
         (let ((tag (id-store-tag id)))
-          (cond
-            ((and tag (not (eql tag (store-id graph))))
-             (multiple-value-bind (other status) (resolve-node-graph id)
-               (ecase status
-                 (:resolved
-                  (let ((r (lookup-vertex id :graph other)))
-                    (if r
-                        (values r :found)
-                        (values nil :absent-in-store))))
-                 (:detached (values nil :detached))
-                 (:unknown (values nil :unknown)))))
-            ((and (null tag) (%another-store-open-p graph))
-             ;; GH #244: the edge's class orders the scan.
-             (let ((r (lookup-vertex-anywhere id :class-hint class-hint)))
-               (if (vertex-p r)
-                   (values r :found)
-                   (values nil :missing))))
-            (t (values nil :missing)))))))
+          (if (and tag (not (eql tag (store-id graph))))
+              (multiple-value-bind (other status) (resolve-node-graph id)
+                (let ((r (or (and (eq status :resolved)
+                                  (lookup-edge-end id :graph other))
+                             (lookup-edge id :graph graph))))
+                  (if r
+                      (values r :found)
+                      (values nil (ecase status
+                                    (:resolved :absent-in-store)
+                                    (:detached :detached)
+                                    (:unknown :unknown))))))
+              (let ((e (lookup-edge id :graph graph)))
+                (cond
+                  (e (values e :found))
+                  ((and (null tag) (%another-store-open-p graph))
+                   ;; GH #244: the edge's class orders the scan.
+                   (let ((r (lookup-vertex-anywhere
+                             id :class-hint class-hint)))
+                     (if (vertex-p r)
+                         (values r :found)
+                         (values nil :missing))))
+                  (t (values nil :missing)))))))))
 
-(defun %endpoint-live-p (id graph &optional class-hint)
+(defun %end-edge-live-p (edge graph path)
+  "True when EDGE, found as the end of another edge, has live ends
+itself: liveness is recursive, so a read, a compaction and a snapshot
+agree on an edge about an edge whose own end is gone.  The engine's
+liveness only, never an add-on's ACTIVE-EDGE-P.  PATH is the ids of
+the edges being asked about: an edge met again is a cycle of ends and
+counts as live, which ends the recursion (GH #632)."
+  (or (member (id edge) path :test #'id-equal)
+      (let ((path (cons (id edge) path))
+            (hint (class-name (class-of edge))))
+        (and (%endpoint-live-p (from edge) graph hint path)
+             (%endpoint-live-p (to edge) graph hint path)))))
+
+(defun %endpoint-live-p (id graph &optional class-hint path)
   "True when edge endpoint ID counts as live for ACTIVE-EDGE-P: found and
 not deleted, or not disprovable without trusting the tag (GH #208,
-#209); COMPACT-EDGES :TRUST-TAGS is the explicit opt-in."
+#209); COMPACT-EDGES :TRUST-TAGS is the explicit opt-in.  An end that
+is an edge must also have live ends (%END-EDGE-LIVE-P, whose PATH this
+passes on)."
   (multiple-value-bind (v status)
       (%active-endpoint-status id graph class-hint)
     (ecase status
-      (:found (not (deleted-p v)))
+      (:found (and (not (deleted-p v))
+                   (or (not (typep v 'edge))
+                       (%end-edge-live-p v (or (node-graph v) graph)
+                                         path))))
       ((:detached :unknown :absent-in-store) t)
       (:missing nil))))
 
@@ -386,8 +431,40 @@ lookup instead of two (GH #373)."
            (live-p (from edge))
            (live-p (to edge))))))
 
-(defmethod edge-exists-p (edge-type (vertex1 vertex) (vertex2 vertex)
+(define-condition edge-rank-cycle (error)
+  ((node :initarg :node :reader edge-rank-cycle-node))
+  (:report (lambda (c s)
+             (format s "~A is, through a chain of ends, its own end: it ~
+has no rank.  Only ids a caller chose can make this (GH #632)."
+                     (edge-rank-cycle-node c)))))
+
+(defun node-rank (node &key (graph (or (node-graph node) *graph*)))
+  "NODE's rank in GRAPH: 0 for a vertex, and for an edge one more than
+the greater rank of its two ends.  An end GRAPH does not hold counts
+as a vertex.  Signals EDGE-RANK-CYCLE for an edge that is its own end
+through any chain: the engine does not check that at write (design
+2026-12-16-edge-ends, section 5; GH #632)."
+  (let ((ranks (make-hash-table :test 'equalp))
+        (path '()))
+    (labels ((rank (n)
+               (cond ((not (typep n 'edge)) 0)
+                     ((gethash (id n) ranks))
+                     ((member (id n) path :test #'id-equal)
+                      (error 'edge-rank-cycle :node node))
+                     (t
+                      (push (id n) path)
+                      (let ((r (1+ (max (rank (lookup-edge-end
+                                               (from n) :graph graph))
+                                        (rank (lookup-edge-end
+                                               (to n) :graph graph))))))
+                        (pop path)
+                        (setf (gethash (id n) ranks) r))))))
+      (rank node))))
+
+(defmethod edge-exists-p (edge-type (vertex1 node) (vertex2 node)
                           &key (graph *graph*))
+  "An active edge of EDGE-TYPE from VERTEX1 to VERTEX2 in GRAPH, or
+NIL.  Each is a vertex or an edge (GH #632)."
   (let ((type-meta (or (and (integerp edge-type)
                             (lookup-node-type-by-id edge-type :edge :graph graph))
                        (lookup-node-type-by-name edge-type :edge :graph graph))))
@@ -429,9 +506,11 @@ given, EVERY edge type is visited.  :EXCLUDE-EDGE-TYPES (a list) removes types
 from that set.  Unless :INCLUDE-SUBCLASSES-P is NIL (default T) each named type
 also matches its subtypes (see RESOLVE-NODE-TYPE-IDS) -- mirroring MAP-VERTICES.
 Restrict to a vertex's adjacent edges with :VERTEX plus :DIRECTION (:OUT or :IN),
-or to a specific endpoint pair with :FROM-VERTEX and :TO-VERTEX.  Deleted edges
-are skipped unless :INCLUDE-DELETED-P.  With :COLLECT-P, collect and return FN's
-values; otherwise return NIL.  This drives OUTGOING-EDGES / INCOMING-EDGES.
+or to a specific endpoint pair with :FROM-VERTEX and :TO-VERTEX.  Each of the
+three takes a vertex or an edge: an edge may end at an edge (GH #632).
+Deleted edges are skipped unless :INCLUDE-DELETED-P.  With :COLLECT-P, collect
+and return FN's values; otherwise return NIL.  This drives OUTGOING-EDGES /
+INCOMING-EDGES.
 
 Per-type walks OVERLAP by default: :INCLUDE-SUBCLASSES-P T expands a parent type
 over its subtypes, so summing parent + subtypes double-counts them.  A per-type
@@ -603,47 +682,53 @@ was reaped; :IF-REAPED :SKIP skips those reads and counts them
                (error 'as-of-refused :graph graph
                                      :epoch (as-of-epoch as-of)
                                      :reason :untyped-scan))
-             (map-lhash
-              #'(lambda (pair)
-                  (let ((edge (cdr pair)))
-                    (when (and edge (written-p edge)
-                               ;; Explicit :GRAPH -- see EMIT above.
-                               (or include-deleted-p
-                                   (active-edge-p edge :graph graph))
-                               (not (member (type-id edge) excluded)))
-                      (setf (id edge) (car pair))
-                      ;; The deserializer builds these; a side-effect
-                      ;; scan never sees ENSURE-NODE-BYTES (GH #53).
-                      (setf (node-graph edge) graph)
-                      (if collect-p
-                          (push (funcall fn edge) result)
-                          (funcall fn edge)))))
-              (edge-table graph)))))))
+             ;; Liveness may read this table for an end that is an
+             ;; edge, under the split lock the scan holds (GH #632).
+             (let ((*lhash-under-scan* (edge-table graph)))
+               (map-lhash
+                #'(lambda (pair)
+                    (let ((edge (cdr pair)))
+                      (when (and edge (written-p edge)
+                                 ;; Explicit :GRAPH -- see EMIT above.
+                                 (or include-deleted-p
+                                     (active-edge-p edge :graph graph))
+                                 (not (member (type-id edge) excluded)))
+                        (setf (id edge) (car pair))
+                        ;; The deserializer builds these; a side-effect
+                        ;; scan never sees ENSURE-NODE-BYTES (GH #53).
+                        (setf (node-graph edge) graph)
+                        (if collect-p
+                            (push (funcall fn edge) result)
+                            (funcall fn edge)))))
+                (edge-table graph))))))))
     (when collect-p (nreverse result))))
 
-(defmethod outgoing-edges ((vertex vertex) &key (graph *graph*) edge-type
-                                             include-edge-types
-                                             (include-subclasses-p t)
-                                             include-deleted-p)
+(defmethod outgoing-edges ((vertex node) &key (graph *graph*) edge-type
+                                           include-edge-types
+                                           (include-subclasses-p t)
+                                           include-deleted-p)
   "Return a list of edges directed out of VERTEX (i.e. whose FROM is VERTEX) in
-GRAPH.  :EDGE-TYPE restricts to one edge type and :INCLUDE-EDGE-TYPES to a list
-of types (their union); with neither, all edge types are returned.  Unless
-:INCLUDE-SUBCLASSES-P is NIL (default T) each named type also matches its
-subtypes.  :INCLUDE-DELETED-P includes soft-deleted edges (excluded by default)."
+GRAPH.  VERTEX is a vertex or an edge: an edge's own edges are the ones
+that end at it (GH #632).  :EDGE-TYPE restricts to one edge type and
+:INCLUDE-EDGE-TYPES to a list of types (their union); with neither, all edge
+types are returned.  Unless :INCLUDE-SUBCLASSES-P is NIL (default T) each
+named type also matches its subtypes.  :INCLUDE-DELETED-P includes
+soft-deleted edges (excluded by default)."
   (map-edges 'identity graph :vertex vertex :edge-type edge-type
              :include-edge-types include-edge-types
              :include-subclasses-p include-subclasses-p :direction :out
              :collect-p t :include-deleted-p include-deleted-p))
 
-(defmethod incoming-edges ((vertex vertex) &key (graph *graph*) edge-type
-                                             include-edge-types
-                                             (include-subclasses-p t)
-                                             include-deleted-p)
+(defmethod incoming-edges ((vertex node) &key (graph *graph*) edge-type
+                                           include-edge-types
+                                           (include-subclasses-p t)
+                                           include-deleted-p)
   "Return a list of edges directed into VERTEX (i.e. whose TO is VERTEX) in
-GRAPH.  :EDGE-TYPE restricts to one edge type and :INCLUDE-EDGE-TYPES to a list
-of types (their union); with neither, all edge types are returned.  Unless
-:INCLUDE-SUBCLASSES-P is NIL (default T) each named type also matches its
-subtypes.  :INCLUDE-DELETED-P includes soft-deleted edges (excluded by default)."
+GRAPH.  VERTEX is a vertex or an edge (GH #632).  :EDGE-TYPE restricts to one
+edge type and :INCLUDE-EDGE-TYPES to a list of types (their union); with
+neither, all edge types are returned.  Unless :INCLUDE-SUBCLASSES-P is NIL
+(default T) each named type also matches its subtypes.  :INCLUDE-DELETED-P
+includes soft-deleted edges (excluded by default)."
   (map-edges 'identity graph :vertex vertex :edge-type edge-type
              :include-edge-types include-edge-types
              :include-subclasses-p include-subclasses-p :direction :in
@@ -656,12 +741,14 @@ subtypes.  :INCLUDE-DELETED-P includes soft-deleted edges (excluded by default).
 (defmethod no-applicable-method ((gf (eql #'outgoing-edges)) &rest args)
   (declare (ignore args))
   (error 'query-precondition-error
-         :reason "OUTGOING-EDGES needs a vertex as its first argument"))
+         :reason "OUTGOING-EDGES needs a vertex or an edge as its first ~
+argument"))
 
 (defmethod no-applicable-method ((gf (eql #'incoming-edges)) &rest args)
   (declare (ignore args))
   (error 'query-precondition-error
-         :reason "INCOMING-EDGES needs a vertex as its first argument"))
+         :reason "INCOMING-EDGES needs a vertex or an edge as its first ~
+argument"))
 
 (define-condition compact-trust-tags-on-peer-error (error)
   ((graph :initarg :graph :reader compact-trust-tags-peer-graph))
@@ -711,7 +798,15 @@ only."
            (multiple-value-bind (v status)
                (%active-endpoint-status id graph class-hint)
              (ecase status
-               (:found (deleted-p v))
+               ;; An end that is an edge is dead with its own ends,
+               ;; so a chain goes in one pass whatever its order;
+               ;; an end of unknown tag stays live in the recursion
+               ;; even under :TRUST-TAGS, so there it may take two.
+               (:found (or (deleted-p v)
+                           (and (typep v 'edge)
+                                (not (%end-edge-live-p
+                                      v (or (node-graph v) graph)
+                                      nil)))))
                (:missing t)
                (:detached nil)
                ((:unknown :absent-in-store) (eq policy :trust-tags))))))

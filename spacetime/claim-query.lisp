@@ -195,6 +195,38 @@ kinds apart by which lookup answers: the node cache is keyed by id
 across kinds (GH #630)."
   (graph-db::%node-by-id id graph))
 
+(defun claims-by-identity-key (graph key)
+  "Every claim in GRAPH whose identity key is KEY: at most one of each
+family the store indexes, a vertex or a link claim.  A key the engine
+did not render names none: NIL, not a signal.  Reads the
+subject-relation index of every family (GH #632)."
+  (multiple-value-bind (producer namespace subject relation)
+      (handler-case (split-claim-identity-key key)
+        (malformed-claim-identity-key ()
+          (return-from claims-by-identity-key nil)))
+    (declare (ignore producer))
+    (let ((found '()))
+      (dolist (family (alexandria:hash-table-values *claim-families*)
+                      found)
+        (handler-case
+            (dolist (c (graph-db:index-lookup
+                        graph (claim-family-parent family)
+                        '(subject-namespace subject-key relation)
+                        (list namespace subject relation)))
+              (when (string= key (claim-identity-key c))
+                (pushnew c found :key #'graph-db:id :test #'equalp)))
+          ;; A family this graph does not index: none, not a fault.
+          (graph-db:query-precondition-error () nil))))))
+
+(defun claim-by-identity-key (graph key)
+  "The claim KEY names in GRAPH, a current one before a retracted one,
+or NIL.  What a record that cites a claim by its key resolves it with;
+a link claim's end in :CLAIM is stricter, and refuses a key two
+families hold (design 2026-12-16-edge-ends, section 6)."
+  (let ((found (claims-by-identity-key graph key)))
+    (or (find-if #'claim-current-p found)
+        (first found))))
+
 (defun claim-family-in-store-p (family graph)
   "True when GRAPH's schema carries FAMILY (a parent name or a
 CLAIM-FAMILY): one of its node types is registered there.  The parent
@@ -456,9 +488,13 @@ that store is detached.  Edges created in a still-open transaction are
 not visible until it commits (adjacency is indexed at commit apply)."
   (check-type role (member :subject :object))
   (if (typep claim 'graph-db:edge)
-      ;; A link claim is the edge between its ends (GH #630).
-      (graph-db:lookup-vertex-anywhere
-       (if (eq role :subject) (graph-db:from claim) (graph-db:to claim)))
+      ;; A link claim is the edge between its ends (GH #630), each a
+      ;; thing's vertex or, for an end in :CLAIM, a claim (GH #632).
+      (let ((id (if (eq role :subject)
+                    (graph-db:from claim)
+                    (graph-db:to claim))))
+        (or (graph-db:lookup-edge-end id :graph graph)
+            (graph-db:lookup-vertex-anywhere id)))
       (let ((e (%linked-edge claim graph
                              (if (eq role :subject)
                                  'subject-of

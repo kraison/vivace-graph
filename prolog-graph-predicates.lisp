@@ -55,7 +55,11 @@ integer, not ~S" k)
                                 (let ((id (to edge)))
                                   (unless (gethash id seen)
                                     (setf (gethash id seen) t)
-                                    (push (lookup-vertex id) next))))
+                                    ;; Not an edge's end that is an
+                                    ;; edge: a walk stays on vertices
+                                    ;; (GH #632).
+                                    (let ((v (lookup-vertex id)))
+                                      (when v (push v next))))))
                               *graph* :vertex v :direction :out
                               :edge-type type))
                  (setf frontier (nreverse next))))

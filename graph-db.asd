@@ -473,6 +473,8 @@ and read-only neighborhood exploration."
                (:file "spacetime-bench")
                ;; a relationship between two nodes, each way (GH #630)
                (:file "claim-edges-bench")
+               ;; a claim about a claim, three ways (GH #632)
+               (:file "edge-ends-bench")
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
@@ -818,6 +820,7 @@ cl-temporal-extent."
                (:file "subclass-index-tests") ; GH #585
                (:file "late-declaration-tests") ; GH #601
                (:file "mixin-owner-tests")   ; GH #631
+               (:file "edge-ends-tests")     ; GH #632
                (:file "count-journal-tests") ; GH #521
                (:file "count-rebuild-tests") ; GH #538
                (:file "bplus-recovery-tests") ; GH #528

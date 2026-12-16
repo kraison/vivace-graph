@@ -340,7 +340,10 @@ stored reads as what was stored (GH #128)."
                  (setf (node-graph node) graph))
                (record-graph-read graph)
                node)))
-      (let ((node (lhash-get table key)))
+      (let ((node (if (eq table *lhash-under-scan*)
+                      ;; This thread's scan holds the split lock.
+                      (%lhash-get table key)
+                      (lhash-get table key))))
         (when (node-p node)
           (setf (id node) key
                 ;; Fresh from the table, so not yet stamped (GH #53).

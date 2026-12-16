@@ -15,10 +15,11 @@ only; NIL when unlinked or when the endpoint lives in another store.
 A link claim is the edge between its ends: its FROM and its TO (GH
 #630)."
   (if (typep claim 'graph-db:edge)
-      (graph-db:lookup-vertex (if (eq type 'subject-of)
-                                  (graph-db:from claim)
-                                  (graph-db:to claim))
-                              :graph graph)
+      ;; A vertex, or a claim for an end in :CLAIM (GH #632).
+      (graph-db:lookup-edge-end (if (eq type 'subject-of)
+                                    (graph-db:from claim)
+                                    (graph-db:to claim))
+                                :graph graph)
       (let ((e (first (graph-db:outgoing-edges claim :graph graph
                                                      :edge-type type))))
         (when e (graph-db:lookup-vertex (graph-db:to e) :graph graph)))))
@@ -75,10 +76,10 @@ refusal), as an unbounded generator is refused elsewhere."
                           :include-edge-types links
                           :include-deleted-p (not require-current))))))
       (cond ((not (graph-db::var-p subject))
-             (when (graph-db::vertex-p subject)
+             (when (graph-db::node-p subject)
                (claims-into subject 'subject-of)))
             ((not (graph-db::var-p object))
-             (when (graph-db::vertex-p object)
+             (when (graph-db::node-p object)
                (claims-into object 'object-of)))
             ((stringp relation)
              (maphash (lambda (parent family)

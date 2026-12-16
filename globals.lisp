@@ -53,6 +53,13 @@
 
 (defvar *cache-enabled* t)
 
+(defvar *lhash-under-scan* nil
+  "The table whose split lock this thread holds for reading, across a
+whole-table scan (MAP-EDGES' untyped arm).  A point read of that same
+table inside the scan takes the bucket lock only: a second acquire of
+the split lock waits for ever once a split is queued (GH #632; the
+same trap as LHASH-INSERT's note in linear-hash.lisp).")
+
 (defvar *edge-liveness-only* nil
   "True while one of the engine's own passes reads edges: a snapshot, an
 integrity check, a rebuild, an audit.  ACTIVE-EDGE-P's base method is the

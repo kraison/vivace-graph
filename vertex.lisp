@@ -120,16 +120,21 @@ the generated LOOKUP-<type> functions filter deleted nodes for you.
 safe to READ after the call, and a COPY of it saved inside a transaction
 is a new revision over the live head carrying the old values -- the
 write's base is the version the transaction sees for the id, never the
-object copied (GH #355)."
-  (if as-of
-      (call-with-read-snapshot
-       (lambda ()
-         (let ((v (lookup-object id (vertex-table graph) *transaction*
-                                 graph)))
-           (when v (ensure-node-bytes v graph))
-           v))
-       graph :as-of as-of :if-reaped if-reaped)
-      (lookup-object id (vertex-table graph) *transaction* graph)))
+object copied (GH #355).
+
+Never an edge: the node cache is keyed by id alone, so the id of an
+edge can hit it (GH #271, #632)."
+  (let ((v (if as-of
+               (call-with-read-snapshot
+                (lambda ()
+                  (let ((v (lookup-object id (vertex-table graph)
+                                          *transaction* graph)))
+                    (when v (ensure-node-bytes v graph))
+                    v))
+                graph :as-of as-of :if-reaped if-reaped)
+               (lookup-object id (vertex-table graph) *transaction*
+                              graph))))
+    (and (typep v 'vertex) v)))
 
 (defmethod add-to-type-index ((vertex vertex) (graph graph)
                               &key unless-present)

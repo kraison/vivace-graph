@@ -2702,29 +2702,10 @@ post-commit hook.  => the RULE-REPORTs, in the order run."
 ;;; Provenance reads (spec §9)
 
 (defun %claim-by-identity-key (graph key)
-  "The claim KEY names, resolved through the subject-relation index of
-every family this graph carries; a current one over a retracted one.  NIL
-when nothing in the store has that identity now."
-  (multiple-value-bind (producer sns skey rel)
-      (graph-db.spacetime:split-claim-identity-key key)
-    (declare (ignore producer))
-    (let ((found '()))
-      (dolist (family (alexandria:hash-table-values
-                       graph-db.spacetime::*claim-families*))
-        (handler-case
-            (dolist (c (graph-db:index-lookup
-                        graph
-                        (graph-db.spacetime:claim-family-parent family)
-                        graph-db::+claim-subject-relation-index-slots+
-                        (list sns skey rel)))
-              (when (string= key
-                             (graph-db.spacetime:claim-identity-key c))
-                (push c found)))
-          ;; A family this graph does not index, as %PRODUCER-CANDIDATES
-          ;; reads it (rules/facts.lisp): no candidates, not a fault.
-          (graph-db:query-precondition-error () nil)))
-      (or (find-if #'graph-db.spacetime:claim-current-p found)
-          (first found)))))
+  "The claim KEY names, a current one over a retracted one; NIL when
+nothing in the store has that identity now.  The claim layer's
+(GH #632)."
+  (graph-db.spacetime:claim-by-identity-key graph key))
 
 (defun premises-of (graph claim &key (scope (list graph)))
   "The claims CLAIM was derived from (spec §9): its DERIVED-FROM records'

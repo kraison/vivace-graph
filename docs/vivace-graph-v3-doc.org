@@ -705,6 +705,78 @@ From ~node~, two fundamental classes inherit: ~vertex~ and ~edge~.
 
 This class structure is the foundation of your graph's schema. When you define a `(def-vertex user (person) ...)` you are creating a new Lisp class named `user` that inherits from `person`, which in turn inherits from `vertex`, and ultimately from `node`.
 
+*** An edge may end at an edge (GH #632)
+
+An edge's two ends, ~from~ and ~to~, are nodes of either kind: a
+vertex, or another edge. An edge about an edge is how a relationship
+between two records is stored when one of them is itself a
+relationship, in place of a slot holding the other's key.
+
+The model is binary and recursive. A vertex has *rank* 0. An edge has
+rank one more than the greater rank of its two ends. Every node has a
+finite rank: no edge is, through any chain of ends, its own end. The
+vertices and the rank-1 edges are the *base graph*, which is the
+graph a store held before this and the graph a general walk sees. This
+is the shape of an RDF 1.2 triple term, a triple used as the object of
+another, with an id for each triple.
+
+#+begin_src lisp
+(def-vertex person () ((name)) :my-store)
+(def-edge knows () () :my-store)
+(def-edge noted () ((text)) :my-store)
+
+(with-transaction ()
+  (let* ((a (make-person :name "a"))
+         (b (make-person :name "b"))
+         (k (make-knows :from a :to b))
+         (n (make-noted :from a :to k :text "met in 2019")))
+    (node-rank n)))               ; => 2
+#+end_src
+
+- *Making one.* ~make-edge~ and every generated constructor take a
+  vertex or an edge for ~:from~ and ~:to~, or an id of either.
+- *Reading a node's edges.* ~outgoing-edges~ and ~incoming-edges~ take
+  an edge as they take a vertex, and so do ~map-edges~' ~:vertex~,
+  ~:from-vertex~ and ~:to-vertex~ and ~edge-exists-p~; the keyword
+  names stay. An edge's own edges are the ones that end at it.
+- *Reading an end.* ~lookup-edge-end~ returns the node an end names,
+  of either kind. ~lookup-vertex~ answers only a vertex and
+  ~lookup-edge~ only an edge: given the id of the other kind each
+  returns NIL, with the node cache on or off.
+- *Liveness.* An edge is live when it is not deleted and both ends
+  are. An end that is an edge is live when that edge is, so the rule
+  is recursive: an edge about an edge whose own end was deleted is
+  hidden, and ~compact-edges~ collects the whole chain in one pass
+  (under ~:trust-tags~ a chain at an end whose tag no store has may
+  take a second). A snapshot writes live edges only, so a restore
+  agrees. The test costs a missed probe of the vertex table and three
+  lookups for each end that is an edge, and nothing new for an end
+  that is a vertex.
+- *Walks stay on the base graph.* ~traverse~ neither follows nor
+  reports an edge whose far end is an edge; ~k-hop/4~ and the
+  algorithms' neighbour read (~adjacent-vertices~) and the DOT export
+  skip one. Degree is the number of edges at a vertex and counts it.
+- *Prolog.* The adjacency functors (~outgoing-edges~,
+  ~incoming-edges~, the ~<type>/2~ and ~/3~ functors, ~retract/3~)
+  take an edge where they took a vertex and bind the far end to the
+  node it is.
+- *Rank.* ~node-rank~ returns a node's rank; an end the store does
+  not hold counts as a vertex.
+
+The law is not checked when an edge is written, as the existence of a
+vertex end is not. An edge made from node objects has ends that
+exist, so its rank is finite. A caller who passes ids of its own can
+name an edge that does not exist yet and so make a cycle;
+~node-rank~ signals ~edge-rank-cycle~ for it, and no reader loops on
+one.
+
+Not covered: the GUI lists such an edge at a vertex with no node for
+its edge end and leaves it out of its walk; REST creates edges between
+vertices only; a cardinality constraint whose owner is an edge class
+is checked at commit and not by the audit; and an end in another
+store is found there by a tagged id, while the scan of every open
+store for an untagged id finds vertices only.
+
 *** CLOS Metaclass Integration (~node-class.lisp~): How ~def-vertex~ works
 
 How does VivaceGraph intercept standard slot access to read from and write to the database? The answer lies in a powerful feature of CLOS: *metaclasses*.
@@ -7426,9 +7498,56 @@ deleted and later collects it, which would lose a claim without
 retracting it. Say that a thing is gone with a claim, and keep its
 node.
 
-Not here: an edge cannot end at an edge, so a claim about a claim
-still names it by identity key (GH #632); and a link claim keeps its
-ends' names as slots beside ~from~ and ~to~.
+A link claim keeps its ends' names as slots beside ~from~ and ~to~.
+
+**** A claim as an end (GH #632)
+
+A claim is a thing too. Namespace ~:claim~ names claims, and the key
+is the claim's identity key (~claim-identity-key~). A declared link
+relation whose object is in ~:claim~ is stored as an edge to that
+claim, whether the claim is a vertex or itself a link:
+
+#+begin_src lisp
+(def-claim-link fact rests-on :my-store)
+
+(make-claim 'fact
+            :subject-namespace :claim
+            :subject-key (claim-identity-key derived)
+            :relation "rests-on"
+            :object-namespace :claim
+            :object-key (claim-identity-key premise)
+            :producer "rule/r" :standing :inferred)
+#+end_src
+
+- An end resolves by its key among the claims of the claim's own
+  store, of any family. None is ~unresolved-link-endpoint~; the same
+  identity in two families is ambiguous, and is settled by passing
+  the node (~:subject-node~, ~:object-node~), which is checked against
+  the key (~endpoint-mismatch~).
+- ~claim-by-identity-key~ returns the claim a key names, a current one
+  before a retracted one; ~claims-by-identity-key~ returns every one.
+- ~claim-endpoint~ returns the claim an end is. The claims about a
+  claim are its incident edges (~incoming-edges~, ~outgoing-edges~,
+  ~node-claims~), or ~claims-touching~ with ~:claim~ and its key.
+  ~related/3~ and ~claimed/4~ take a claim as a bound end.
+- Retracting a cited claim deletes nothing and is allowed. *Deleting*
+  one is refused while a link claim ends at it
+  (~endpoint-has-link-claims~), so a producer that regenerates its
+  claims by delete and insert (~delete-claims-by-producer~) cannot
+  regenerate a cited one: retract it, or delete the claims about it in
+  the same transaction. A record that names a claim by key has no such
+  hold, and resolves to the regenerated claim.
+- The rules layer's ~derivation~ and ~firing~ records are not link
+  claims and are written as before.
+- A claim's identity key holds its ends' keys, so the key of a claim
+  about a claim holds that claim's whole key, escaped, and grows with
+  each rank.
+- A link is within one store. A node given for an end is checked
+  against the key and not against the store: ~claim-endpoint~ does not
+  return a link claim that lives in another store.
+- In a store that already holds vertex claims of a link relation whose
+  object is in ~:claim~, that relation can be written in neither form
+  until they are migrated (GH #636), as for any thing.
 
 *** Vocabulary: what a family names (GH #350)
 
@@ -8080,10 +8199,16 @@ This chapter provides a categorized reference for the most important exported sy
   Constructor functions automatically generated by ~def-vertex~ and ~def-edge~. Use these to create new nodes within a transaction. For example, `(make-user :name "Alice")`.
 
 - ~lookup-vertex (id &key graph)~ ::
-  Retrieves a vertex object from the database given its 16-byte UUID or string representation. The per-graph node cache is keyed by id alone, so given an edge's id this can return that cached edge; when the kind of an id is unknown, branch on the returned object's class (GH #271).
+  Retrieves a vertex object from the database given its 16-byte UUID or string representation. Only a vertex: given an edge's id it returns NIL, with the node cache on or off (GH #632; before that the cache, keyed by id alone, could hand back the edge, GH #271). ~lookup-edge-end~ is the lookup for an id of unknown kind.
 
 - ~lookup-edge (id &key graph)~ ::
-  Retrieves an edge object from the database given its ID.
+  Retrieves an edge object from the database given its ID. Only an edge: NIL for a vertex's id.
+
+- ~lookup-edge-end (id &key graph)~ ::
+  The vertex or the edge an id names: what an edge's ~from~ or ~to~ resolves to (GH #632).
+
+- ~node-rank (node &key graph)~ ::
+  0 for a vertex; for an edge, one more than the greater rank of its ends. Signals ~edge-rank-cycle~ for an edge that is its own end through any chain.
 
 - ~copy (node)~ ::
   Creates a mutable copy of a node. This is the *required* first step for updating a node.

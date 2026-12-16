@@ -391,6 +391,10 @@
            #:make-edge
            #:lookup-vertex
            #:lookup-edge
+           #:lookup-edge-end
+           #:node-rank
+           #:edge-rank-cycle
+           #:edge-rank-cycle-node
            ;; MVCC: public read path over the versions KEEP-REVISIONS retains
            #:vertex-history
            #:edge-history

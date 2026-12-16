@@ -1,0 +1,92 @@
+;;;; graph-db perf report
+;;;; tag=edge-ends-632-r3 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
+
+;; eb-families                            REGISTERED 12  
+;; eb10-bare-write                        OPS 20000  SECONDS 7.039  OPS/S 2841  
+;; eb10-bare-bytes                        PER-CITATION 160  FILES-PER-CITATION 0  
+;; eb10-bare-premises                     OPS 20000  SECONDS 0.303  OPS/S 66004  
+;; eb10-bare-dependents                   OPS 20000  SECONDS 0.294  OPS/S 68025  
+;; eb10-bare-returned                     PREMISES 1000  DEPENDENTS 1000  
+;; eb10-bare-premises-checked             OPS 20000  SECONDS 0.495  OPS/S 40402  
+;; eb10-bare-returned-checked             PREMISES 1000  
+;; eb10-key-write                         OPS 20000  SECONDS 31.407  OPS/S 637  
+;; eb10-key-bytes                         PER-CITATION 1777  FILES-PER-CITATION 0  
+;; eb10-key-premises                      OPS 20000  SECONDS 15.755  OPS/S 1269  
+;; eb10-key-dependents                    OPS 20000  SECONDS 15.577  OPS/S 1284  
+;; eb10-key-returned                      PREMISES 1000  DEPENDENTS 1000  
+;; eb10-key-premises-in-family            OPS 20000  SECONDS 7.817  OPS/S 2558  
+;; eb10-key-returned-in-family            PREMISES 1000  
+;; eb10-link-write                        OPS 20000  SECONDS 35.353  OPS/S 566  
+;; eb10-link-bytes                        PER-CITATION 1869  FILES-PER-CITATION 0  
+;; eb10-link-premises                     OPS 20000  SECONDS 0.323  OPS/S 61917  
+;; eb10-link-dependents                   OPS 20000  SECONDS 0.288  OPS/S 69442  
+;; eb10-link-returned                     PREMISES 1000  DEPENDENTS 1000  
+;; eb10-link-premises-checked             OPS 20000  SECONDS 0.471  OPS/S 42461  
+;; eb10-link-returned-checked             PREMISES 1000  
+;; eb1-bare-write                         OPS 20000  SECONDS 7.645  OPS/S 2616  
+;; eb1-bare-bytes                         PER-CITATION 160  FILES-PER-CITATION 0  
+;; eb1-bare-premises                      OPS 20000  SECONDS 0.321  OPS/S 62303  
+;; eb1-bare-dependents                    OPS 20000  SECONDS 0.311  OPS/S 64306  
+;; eb1-bare-returned                      PREMISES 1000  DEPENDENTS 1000  
+;; eb1-bare-premises-checked              OPS 20000  SECONDS 0.545  OPS/S 36696  
+;; eb1-bare-returned-checked              PREMISES 1000  
+;; eb1-key-write                          OPS 20000  SECONDS 30.15  OPS/S 663  
+;; eb1-key-bytes                          PER-CITATION 1791  FILES-PER-CITATION 0  
+;; eb1-key-premises                       OPS 20000  SECONDS 12.425  OPS/S 1610  
+;; eb1-key-dependents                     OPS 20000  SECONDS 11.015  OPS/S 1816  
+;; eb1-key-returned                       PREMISES 1000  DEPENDENTS 1000  
+;; eb1-key-premises-in-family             OPS 20000  SECONDS 3.964  OPS/S 5045  
+;; eb1-key-returned-in-family             PREMISES 1000  
+;; eb1-link-write                         OPS 20000  SECONDS 33.603  OPS/S 595  
+;; eb1-link-bytes                         PER-CITATION 1895  FILES-PER-CITATION 0  
+;; eb1-link-premises                      OPS 20000  SECONDS 0.283  OPS/S 70669  
+;; eb1-link-dependents                    OPS 20000  SECONDS 0.342  OPS/S 58477  
+;; eb1-link-returned                      PREMISES 1000  DEPENDENTS 1000  
+;; eb1-link-premises-checked              OPS 20000  SECONDS 0.534  OPS/S 37452  
+;; eb1-link-returned-checked              PREMISES 1000  
+
+(:PERF-REPORT :TAG "edge-ends-632-r3" :IMPL "SBCL 2.6.6" :SCALE :NORMAL
+ :GENERATION 5 :HOST "linux-xen-1" :ENTRIES
+ (("eb-families" :REGISTERED 12)
+  ("eb10-bare-write" :OPS 20000 :SECONDS 7.039 :OPS/S 2841)
+  ("eb10-bare-bytes" :PER-CITATION 160 :FILES-PER-CITATION 0)
+  ("eb10-bare-premises" :OPS 20000 :SECONDS 0.303 :OPS/S 66004)
+  ("eb10-bare-dependents" :OPS 20000 :SECONDS 0.294 :OPS/S 68025)
+  ("eb10-bare-returned" :PREMISES 1000 :DEPENDENTS 1000)
+  ("eb10-bare-premises-checked" :OPS 20000 :SECONDS 0.495 :OPS/S 40402)
+  ("eb10-bare-returned-checked" :PREMISES 1000)
+  ("eb10-key-write" :OPS 20000 :SECONDS 31.407 :OPS/S 637)
+  ("eb10-key-bytes" :PER-CITATION 1777 :FILES-PER-CITATION 0)
+  ("eb10-key-premises" :OPS 20000 :SECONDS 15.755 :OPS/S 1269)
+  ("eb10-key-dependents" :OPS 20000 :SECONDS 15.577 :OPS/S 1284)
+  ("eb10-key-returned" :PREMISES 1000 :DEPENDENTS 1000)
+  ("eb10-key-premises-in-family" :OPS 20000 :SECONDS 7.817 :OPS/S 2558)
+  ("eb10-key-returned-in-family" :PREMISES 1000)
+  ("eb10-link-write" :OPS 20000 :SECONDS 35.353 :OPS/S 566)
+  ("eb10-link-bytes" :PER-CITATION 1869 :FILES-PER-CITATION 0)
+  ("eb10-link-premises" :OPS 20000 :SECONDS 0.323 :OPS/S 61917)
+  ("eb10-link-dependents" :OPS 20000 :SECONDS 0.288 :OPS/S 69442)
+  ("eb10-link-returned" :PREMISES 1000 :DEPENDENTS 1000)
+  ("eb10-link-premises-checked" :OPS 20000 :SECONDS 0.471 :OPS/S 42461)
+  ("eb10-link-returned-checked" :PREMISES 1000)
+  ("eb1-bare-write" :OPS 20000 :SECONDS 7.645 :OPS/S 2616)
+  ("eb1-bare-bytes" :PER-CITATION 160 :FILES-PER-CITATION 0)
+  ("eb1-bare-premises" :OPS 20000 :SECONDS 0.321 :OPS/S 62303)
+  ("eb1-bare-dependents" :OPS 20000 :SECONDS 0.311 :OPS/S 64306)
+  ("eb1-bare-returned" :PREMISES 1000 :DEPENDENTS 1000)
+  ("eb1-bare-premises-checked" :OPS 20000 :SECONDS 0.545 :OPS/S 36696)
+  ("eb1-bare-returned-checked" :PREMISES 1000)
+  ("eb1-key-write" :OPS 20000 :SECONDS 30.15 :OPS/S 663)
+  ("eb1-key-bytes" :PER-CITATION 1791 :FILES-PER-CITATION 0)
+  ("eb1-key-premises" :OPS 20000 :SECONDS 12.425 :OPS/S 1610)
+  ("eb1-key-dependents" :OPS 20000 :SECONDS 11.015 :OPS/S 1816)
+  ("eb1-key-returned" :PREMISES 1000 :DEPENDENTS 1000)
+  ("eb1-key-premises-in-family" :OPS 20000 :SECONDS 3.964 :OPS/S 5045)
+  ("eb1-key-returned-in-family" :PREMISES 1000)
+  ("eb1-link-write" :OPS 20000 :SECONDS 33.603 :OPS/S 595)
+  ("eb1-link-bytes" :PER-CITATION 1895 :FILES-PER-CITATION 0)
+  ("eb1-link-premises" :OPS 20000 :SECONDS 0.283 :OPS/S 70669)
+  ("eb1-link-dependents" :OPS 20000 :SECONDS 0.342 :OPS/S 58477)
+  ("eb1-link-returned" :PREMISES 1000 :DEPENDENTS 1000)
+  ("eb1-link-premises-checked" :OPS 20000 :SECONDS 0.534 :OPS/S 37452)
+  ("eb1-link-returned-checked" :PREMISES 1000)))
