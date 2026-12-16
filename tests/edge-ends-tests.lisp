@@ -554,6 +554,7 @@ found here, so deleting it hides what ends at it."
       (declare (ignore b))
       (let ((n (%een-note (lookup-vertex a) (lookup-edge e))))
         (with-transaction ()
+          (is-true (%een-has n (%een-scan g)))
           (mark-deleted (lookup-edge e))
           (is-false (%een-has n (%een-scan g)))
           (is-false (%een-has n (outgoing-edges (lookup-vertex a)
