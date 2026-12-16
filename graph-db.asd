@@ -475,6 +475,8 @@ and read-only neighborhood exploration."
                (:file "claim-edges-bench")
                ;; a claim about a claim, three ways (GH #632)
                (:file "edge-ends-bench")
+               ;; a derived claim's edge to its rule, three ways (GH #646)
+               (:file "rule-edge-bench")
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
