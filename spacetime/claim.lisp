@@ -13,7 +13,7 @@
 
 (defstruct (claim-family (:constructor %make-claim-family
                              (parent unary binary temporal-p
-                              object link))
+                              object link &optional (producer-links t)))
                          (:copier nil))
   "The class names DEF-CLAIM-CLASSES generated together.  Registered so
 CLAIMS-TOUCHING and DELETE-CLAIMS-BY-PRODUCER can reach the arity subclasses
@@ -24,13 +24,14 @@ BINARY is the binary VERTEX class: construction only.  OBJECT is the
 class every arity test and object-side read goes by: BINARY itself, or
 with :LINKS the mix-in the binary vertex class and the link class
 share.  LINK is the family's link edge class, NIL without :LINKS
-(GH #630, design 5.1)."
+(GH #630, design 5.1).  PRODUCER-LINKS enables producer edges (#646)."
   (parent nil :read-only t)
   (unary nil :read-only t)
   (binary nil :read-only t)
   (temporal-p nil :read-only t)
   (object nil :read-only t)
-  (link nil :read-only t))
+  (link nil :read-only t)
+  (producer-links t :read-only t))
 
 (defun claim-family-vertex-types (family)
   "The vertex types a scan of FAMILY's claims names.  The parent is a
@@ -74,7 +75,7 @@ refused redeclaration leaves the classes as they were (GH #630)."
       (claim-family designator)))
 
 (defun %register-claim-family (parent unary binary temporal-p
-                               &optional object link)
+                               &optional object link (producer-links t))
   "Register PARENT's family.  Re-declaring with the same UNARY, BINARY
 and LINK names replaces silently (a flipped :TEMPORAL included);
 different names signal CLAIM-FAMILY-CONFLICT and leave the entry as it
@@ -90,7 +91,35 @@ was, since replacing it would orphan every existing claim of the family
              :proposed (list* unary binary (and link (list link))))))
   (setf (gethash parent *claim-families*)
         (%make-claim-family parent unary binary temporal-p
-                            (or object binary) link)))
+                            (or object binary) link producer-links)))
+
+(defvar *producer-namespaces* (make-hash-table :test 'equal)
+  "Producer string prefix -> source namespace (GH #646).")
+
+(defun %register-producer-namespace (prefix namespace)
+  "Map PREFIX to NAMESPACE in *PRODUCER-NAMESPACES*; the same pair again
+is a no-op, another namespace for PREFIX signals (spec 4.1)."
+  (check-type prefix string)
+  (check-type namespace keyword)
+  (let ((old (gethash prefix *producer-namespaces*)))
+    (cond ((eq old namespace) old)
+          (old (error "Producer prefix ~S already names namespace ~S."
+                      prefix old))
+          (t (setf (gethash prefix *producer-namespaces*) namespace)))))
+
+(defmacro def-producer-namespace (prefix namespace)
+  "Declare that producer strings PREFIX/NAME name records of NAMESPACE."
+  `(eval-when (:load-toplevel :execute)
+     (%register-producer-namespace ,prefix ,namespace)))
+
+(defun %producer-record-designator (producer)
+  "Return the producer's registered namespace and name, or NIL (GH #646)."
+  (let ((slash (position #\/ producer)))
+    (when slash
+      (let ((namespace (gethash (subseq producer 0 slash)
+                                *producer-namespaces*)))
+        (when namespace
+          (values namespace (subseq producer (1+ slash))))))))
 
 ;;; RELATION and PRODUCER are canonical strings (GH #160).  Both are in
 ;;; the DEF-UNIQUE identity tuple and compared with EQUAL, so a second
@@ -444,24 +473,30 @@ claim (design §3.1, GH #131 finding 1)."
   "Slots only BINARY-CLAIM carries.  Their absence from UNARY-CLAIM is what
 makes a unary claim unable to carry an object (design §3.1).")
 
-;;; The two shipped edge classes (GH #369, spec sec.3).  Direction is
-;;; claim -> endpoint.  No default store: MAKE-SUBJECT-OF / MAKE-
-;;; OBJECT-OF refuse without :GRAPH, and the wrapper always passes the
-;;; claim's own graph.  No slots, no identity, no index: the edge is a
-;;; cache of one resolution; the (namespace, key) slots stay the truth.
+;;; The three shipped edge classes (GH #369 spec sec.3; #646).  Direction
+;;; is claim -> endpoint, or claim -> its producer's record.  No default
+;;; store: MAKE-SUBJECT-OF and its twins refuse without :GRAPH, and the
+;;; wrapper always passes the claim's own graph.  No slots, no identity,
+;;; no index: the edge is a cache of one resolution; the slots stay the
+;;; truth.
 (graph-db:def-edge subject-of () () nil)
 (graph-db:def-edge object-of () () nil)
+(graph-db:def-edge producer-of () () nil)
+;; A device walk skips it unless named (#646, spec 4.7).
+(pushnew 'producer-of graph-db::*scope-walk-excluded-edge-types*)
 
 (defvar *link-claims-at-write* t
   "When true (the default) every MAKE-<claim> links its endpoints in the
 same transaction (spec sec.4).  Bind to NIL around a bulk load to write
 claims key-only and LINK-CLAIM-ENDPOINTS afterwards; the sec.9
-measurement toggles it (GH #372).  Trap: a given :SUBJECT-NODE /
-:OBJECT-NODE is then still VERIFIED -- ENDPOINT-MISMATCH still fails the
-write -- but not linked; the sweep links it later.")
+measurement toggles it (GH #372).  Trap: a given :SUBJECT-NODE,
+:OBJECT-NODE or :PRODUCER-NODE is then still VERIFIED -- ENDPOINT-
+MISMATCH still fails the write -- but not linked; the sweep links it
+later (GH #646).")
 
 (defmacro def-claim-classes (parent graph-name
                              &key extra-slots temporal links
+                                  (producer-links t)
                                   (keep-revisions (1- (expt 2 32))))
   "Define PARENT and its UNARY/BINARY subclasses in GRAPH-NAME, and register
 the family.  The subsystem cannot ship these classes: DEF-VERTEX binds a node
@@ -514,7 +549,11 @@ Every MAKE-<NAME> also accepts :SUBJECT-NODE and :OBJECT-NODE, endpoint
 nodes the caller resolved BEFORE its transaction (RESOLVE-ENDPOINT);
 each is verified and linked, and a same-store endpoint not given is
 linked automatically (GH #369, spec sec.4).  Linking never fails the
-write; ENDPOINT-MISMATCH on a wrong node does."
+write; ENDPOINT-MISMATCH on a wrong node does.
+
+A registered producer links to its record in the claim's store, with
+:PRODUCER-NODE supplying a record the caller already holds.
+:PRODUCER-LINKS NIL disables this step for the family (GH #646)."
   (let* ((home (symbol-package parent))
          (unary (intern (format nil "~A-UNARY" parent) home))
          (binary (intern (format nil "~A-BINARY" parent) home))
@@ -685,6 +724,7 @@ write; ENDPOINT-MISMATCH on a wrong node does."
                          ;; sec.4.2); stripped before the raw ctor.
                          (let* ((subject-node (getf args :subject-node))
                                 (object-node (getf args :object-node))
+                                (producer-node (getf args :producer-node))
                                 (args (%strip-endpoint-node-args
                                        (%claim-encode-extent-arg args))))
                            ,@(when temporal
@@ -703,6 +743,10 @@ write; ENDPOINT-MISMATCH on a wrong node does."
                              (%link-claim-at-write
                               c :subject-node subject-node
                                 :object-node object-node
+                                :producer-node producer-node
+                                :producer-links
+                                (claim-family-producer-links
+                                 (gethash ',parent *claim-families*))
                                 :verify-only
                                 (not *link-claims-at-write*)))))))))
           (list unary binary)
@@ -719,5 +763,6 @@ write; ENDPOINT-MISMATCH on a wrong node does."
        (%register-claim-family ',parent ',unary ',binary
                                ,(and temporal t)
                                ',(and links object)
-                               ',(and links link))
+                               ',(and links link)
+                               ,producer-links)
        ',parent))))

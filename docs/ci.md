@@ -75,9 +75,10 @@ suite's fast tier and every other lane in full (see below).
   rules functors (the `claim*` family, and since GH #388 the
   `instant*` comparisons).  That is the tripwire working: classify
   them, do not delete the check (`docs/rules.md`, GH #330).
-  The same holds for `graph-db/spacetime`'s six (`related/3`,
+  The same holds for `graph-db/spacetime`'s eight (`related/3`,
   `claimed/4`, `subject-of/2`, `subject-of/3`, `object-of/2`,
-  `object-of/3`; GH #369): absent from the gui lane, present in any
+  `object-of/3`; GH #369; `producer-of/2`, `producer-of/3`; GH #646):
+  absent from the gui lane, present in any
   image that loads spacetime beside the gui.  Since GH #372 the **main**
   lane loads `graph-db/spacetime` (and with it `cl-temporal-extent`)
   transitively -- `graph-db/test` load-depends on `graph-db/perf-test`

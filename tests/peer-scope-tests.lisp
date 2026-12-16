@@ -207,6 +207,38 @@ end is not live (GH #373), so the walk never meets it (GH #604)."
                    (%scope-string-ids vset)))
         (is (= 0 (hash-table-count eset)))))))
 
+(test scope-walk-excluded-types
+  "With no EDGE-TYPES the walk skips *SCOPE-WALK-EXCLUDED-EDGE-TYPES*,
+both ways; naming a type in EDGE-TYPES follows it (GH #646)."
+  (with-scope-graph (g)
+    (let (a b c d a-b a-c d-a)
+      (with-transaction ()
+        (setq a (make-g-person :name "a")
+              b (make-g-person :name "b")
+              c (make-g-person :name "c")
+              d (make-g-person :name "d")))
+      (with-transaction ()
+        (setq a-b (make-g-knows :from a :to b)
+              a-c (make-g-likes :from a :to c)
+              d-a (make-g-knows :from d :to a)))
+      (let ((graph-db::*scope-walk-excluded-edge-types* '(g-knows)))
+        (multiple-value-bind (vset eset)
+            (graph-db::scope-node-set g (list (id a)) '("any"))
+          (is (equal (%scope-string-ids (list (id a) (id c)))
+                     (%scope-string-ids vset)))
+          (is (equal (%scope-string-ids (list (id a-c)))
+                     (%scope-string-ids eset))))
+        (multiple-value-bind (vset eset)
+            (graph-db::scope-node-set g (list (id a)) '("any")
+                                      :edge-types '(g-knows))
+          (is (equal (%scope-string-ids (list (id a) (id b) (id d)))
+                     (%scope-string-ids vset)))
+          (is (equal (%scope-string-ids (list (id a-b) (id d-a)))
+                     (%scope-string-ids eset)))))
+      (let ((graph-db::*scope-walk-excluded-edge-types* '()))
+        (is (= 4 (hash-table-count
+                  (graph-db::scope-node-set g (list (id a)) '("any")))))))))
+
 (test reconcile-manifest-ships-what-entered-and-purges-what-left
   "Against a manifest, CREATES are the scope's nodes the device lacks and
 PURGES the manifest's ids now out of scope; what the device holds and

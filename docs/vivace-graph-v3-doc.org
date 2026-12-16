@@ -4807,6 +4807,7 @@ The master-slave replication of Chapter 10 assumes always-connected, read-only r
 - *Star topology.* One *hub* and many *devices*. Devices sync only with the hub, never peer-to-peer. Every sync cursor is a single scalar per directed feed — there are no vector clocks anywhere.
 - *Bidirectional.* A device *pulls* the authority-scoped subset it is allowed to see, and *pushes* the changes it authored while offline. The hub is the single linearization point.
 - *Authority-scoped, fail-closed.* Each device receives only the *closed subgraph* it is cleared for. A vertex ships only if it is disclosable to that device; an edge ships only if *both* of its endpoints are — otherwise it is omitted entirely. VivaceGraph never ships a read-only stub, because a stub would leak the very existence and id of undisclosed work. When a node enters a device's scope it ships as a create; when it leaves, the hub sends a *purge* ("What a hub takes back", below).
+- *Followed edges.* A device's subset is the closure of its roots over the edge types it was registered with (~register-peer-device~'s ~:edge-types~). Registered with none, it follows every edge type except those in ~*scope-walk-excluded-edge-types*~: ~producer-of~ once ~graph-db/spacetime~ is loaded, because a rule's record would otherwise pull the rule's whole output into the device (GH #646). A device that wants a claim's rule names ~producer-of~.
 
 *** Four identities
 
@@ -7399,6 +7400,75 @@ Write-time linking, unlike the sweep, is always on: a store crosses
 the schema version floor at its first linkable write, not only when
 the sweep is run — harmless, since a claim store already needs its
 tenant's ~def-claim-classes~ types loaded to write claims at all.
+
+**** A claim's producer record (GH #646)
+
+A claim's ~producer~ is a string, part of its identity, and the name
+every writer has. Some writers are records in the store: a stored rule
+is a ~rule~ record, a production a ~production~ record (~graph-db/rules~,
+end of this chapter). For those, the claim layer writes a third derived edge,
+~producer-of~, from the claim to its producer's record, the way it
+writes ~subject-of~: the string stays the truth and the edge follows
+it.
+
+A store says which producers name records by their prefix:
+
+#+BEGIN_SRC lisp
+(def-producer-namespace "rule" :rule)
+;; a producer "rule/NAME" names the :RULE record whose key is NAME
+#+END_SRC
+
+The rules schema (~def-rules-schema~) declares ~"rule"~ and
+~"production"~; an application may declare its own. The table is
+image-wide. Declaring the same pair again does nothing; a second
+namespace for a declared prefix signals. A producer with no ~/~, or an
+undeclared prefix, names no record and costs one table lookup.
+
+At write time, for a vertex claim and for a link claim alike (so the
+edge may start at an edge, GH #632):
+
+- ~:producer-node~ passes a record the caller holds; it is verified as
+  ~:subject-node~ is, and ~endpoint-mismatch~ refuses a wrong one. A
+  rule run passes its own record.
+- Otherwise the record is looked up by its key in the claim's own
+  store, the transaction's uncommitted creates included. None, or a
+  deleted one: no edge. Several: no edge and ~endpoint-link-skipped~.
+- A family declared with ~(def-claim-classes ... :producer-links nil)~
+  never gets the edge. The rules layer's ~derivation~ family is
+  declared so: a derivation record's rule is its derived claim's.
+- ~*link-claims-at-write*~ NIL defers this edge with the others.
+
+Linking never fails the write. The sweep, ~link-claim-endpoints~, links
+a missing ~producer-of~ too, for vertex and link claims, looking the
+record up in the claim's own store only. A producer whose record does
+not exist is *not* a missing edge to the sweep: it is not collected and
+not counted, because that is a normal state (a rule defined in the
+image only, a retired production), and counting it would fill the
+~:limit~ window with claims that can never be linked.
+
+Reading it:
+
+- ~(claim-endpoint claim :producer)~: the record, or NIL.
+- ~(node-claims record :role :producer)~: the claims whose producer is
+  RECORD, with ~node-claims~' filters; none once RECORD is deleted, as
+  ~claim-endpoint~ then answers NIL. ~:either~ is still the subject or
+  the object, never the producer.
+- In Prolog, the edge functors: ~(outgoing-edges ?claim producer-of ?e
+  ?rule)~ and ~(incoming-edges ?rule producer-of ?e ?claim)~.
+
+Going from a claim to its rule is the read this buys: about 2.2 times
+faster than parsing the producer and finding the rule by name. A rule's
+claims are no faster than ~claims-by-producer~, which already reads
+exactly those claims. A derived claim written with the record given
+costs about 0.6 ms and 160 bytes more, the same as writing the edge by
+hand; a rule run, which also evaluates its body and writes its
+provenance, ran at 0.73 to 0.97 of its rate without the edge
+(~bench-rule-edge~, ~docs/perf-baselines.md~). A device's replication walk does not follow
+~producer-of~ unless the device names it (Chapter 16).
+
+Stores written before this need one sweep to gain the edge on the
+claims they hold. A rule run does not link the claims it keeps from an
+earlier run; the sweep does.
 
 *** Link claims: a claim stored as the edge between its ends (GH #630)
 

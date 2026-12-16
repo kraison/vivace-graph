@@ -13,6 +13,32 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **A claim's edge to its producer's record** (#646).
+  `def-producer-namespace` declares that producers spelled
+  `PREFIX/NAME` name the records of a namespace; a claim whose producer
+  is one gets a `producer-of` edge to that record in its own store,
+  written at write time for vertex and link claims as `subject-of` is,
+  and linked later by `link-claim-endpoints` when the record came
+  after. Claim constructors take `:producer-node`, a record the caller
+  holds, verified; `def-claim-classes` takes `:producer-links nil` to
+  opt a family out. `claim-endpoint` takes `:producer` and
+  `node-claims` `:role :producer`; `:either` is unchanged. The rules
+  schema declares `rule` and `production`, a run passes its record,
+  and the `derivation` family opts out. A producer whose record does
+  not exist is not a missing edge to the sweep, so a backfill loop
+  that stops when a call links nothing does not stall on it. A
+  device's replication walk with no edge types does not follow
+  `producer-of` (`*scope-walk-excluded-edge-types*`). **Upgrading:**
+  run `link-claim-endpoints` once on a store that holds rules, so the
+  claims it already holds gain the edge (manual, "A claim's producer
+  record"; `docs/rules.md`).
+
+- **A bench of a derived claim's edge to its rule** (#646):
+  `bench-rule-edge` writes derived claims with the edge opted out,
+  given and found, in two kinds and two rule counts, reads a claim's
+  rule and a rule's claims each way, and runs a rule linked and not
+  (`docs/perf-baselines.md`, "#646").
+
 - **An edge may end at an edge** (#632). An edge's two ends are nodes
   of either kind, so a relationship between two records, one of them
   itself a relationship, is an edge and not a slot holding a key. The

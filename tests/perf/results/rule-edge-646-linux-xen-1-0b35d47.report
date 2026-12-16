@@ -1,0 +1,126 @@
+;;;; graph-db perf report
+;;;; tag=rule-edge-646-r3 impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
+
+;; rr-value1-found-write                  OPS 10000  SECONDS 28.429  OPS/S 352  
+;; rr-value1-found-bytes                  PER-CLAIM 1714  FILES-PER-CLAIM 0  
+;; rr-value1-found-rule-of                OPS 40000  SECONDS 0.441  OPS/S 90700  
+;; rr-value1-found-claims-of              OPS 40000  SECONDS 0.215  OPS/S 186040  
+;; rr-value1-found-returned               RULES 1000  CLAIMS 10000  
+;; rr-value1-name-write                   OPS 10000  SECONDS 23.912  OPS/S 418  
+;; rr-value1-name-bytes                   PER-CLAIM 1554  FILES-PER-CLAIM 0  
+;; rr-value1-name-rule-of                 OPS 40000  SECONDS 1.811  OPS/S 22086  
+;; rr-value1-name-claims-of               OPS 40000  SECONDS 0.196  OPS/S 204074  
+;; rr-value1-name-returned                RULES 1000  CLAIMS 10000  
+;; rr-value1-given-write                  OPS 10000  SECONDS 26.267  OPS/S 381  
+;; rr-value1-given-bytes                  PER-CLAIM 1714  FILES-PER-CLAIM 0  
+;; rr-value1-given-rule-of                OPS 40000  SECONDS 0.44  OPS/S 90906  
+;; rr-value1-given-claims-of              OPS 40000  SECONDS 0.186  OPS/S 215046  
+;; rr-value1-given-returned               RULES 1000  CLAIMS 10000  
+;; rr-value100-found-write                OPS 10000  SECONDS 28.434  OPS/S 352  
+;; rr-value100-found-bytes                PER-CLAIM 1714  FILES-PER-CLAIM 0  
+;; rr-value100-found-rule-of              OPS 40000  SECONDS 0.455  OPS/S 87909  
+;; rr-value100-found-claims-of            OPS 40000  SECONDS 0.195  OPS/S 205121  
+;; rr-value100-found-returned             RULES 1000  CLAIMS 10000  
+;; rr-value100-name-write                 OPS 10000  SECONDS 22.311  OPS/S 448  
+;; rr-value100-name-bytes                 PER-CLAIM 1555  FILES-PER-CLAIM 0  
+;; rr-value100-name-rule-of               OPS 40000  SECONDS 1.345  OPS/S 29739  
+;; rr-value100-name-claims-of             OPS 40000  SECONDS 0.203  OPS/S 197038  
+;; rr-value100-name-returned              RULES 1000  CLAIMS 10000  
+;; rr-value100-given-write                OPS 10000  SECONDS 25.643  OPS/S 390  
+;; rr-value100-given-bytes                PER-CLAIM 1715  FILES-PER-CLAIM 0  
+;; rr-value100-given-rule-of              OPS 40000  SECONDS 0.407  OPS/S 98277  
+;; rr-value100-given-claims-of            OPS 40000  SECONDS 0.221  OPS/S 180989  
+;; rr-value100-given-returned             RULES 1000  CLAIMS 10000  
+;; rr-link1-found-write                   OPS 10000  SECONDS 26.41  OPS/S 379  
+;; rr-link1-found-bytes                   PER-CLAIM 1594  FILES-PER-CLAIM 0  
+;; rr-link1-found-rule-of                 OPS 40000  SECONDS 0.57  OPS/S 70173  
+;; rr-link1-found-claims-of               OPS 40000  SECONDS 0.404  OPS/S 99006  
+;; rr-link1-found-returned                RULES 1000  CLAIMS 10000  
+;; rr-link1-name-write                    OPS 10000  SECONDS 20.058  OPS/S 499  
+;; rr-link1-name-bytes                    PER-CLAIM 1434  FILES-PER-CLAIM 0  
+;; rr-link1-name-rule-of                  OPS 40000  SECONDS 0.99  OPS/S 40403  
+;; rr-link1-name-claims-of                OPS 40000  SECONDS 0.282  OPS/S 141839  
+;; rr-link1-name-returned                 RULES 1000  CLAIMS 10000  
+;; rr-link1-given-write                   OPS 10000  SECONDS 23.48  OPS/S 426  
+;; rr-link1-given-bytes                   PER-CLAIM 1594  FILES-PER-CLAIM 0  
+;; rr-link1-given-rule-of                 OPS 40000  SECONDS 0.589  OPS/S 67909  
+;; rr-link1-given-claims-of               OPS 40000  SECONDS 0.363  OPS/S 110189  
+;; rr-link1-given-returned                RULES 1000  CLAIMS 10000  
+;; rr-link100-found-write                 OPS 10000  SECONDS 25.421  OPS/S 393  
+;; rr-link100-found-bytes                 PER-CLAIM 1595  FILES-PER-CLAIM 0  
+;; rr-link100-found-rule-of               OPS 40000  SECONDS 0.53  OPS/S 75469  
+;; rr-link100-found-claims-of             OPS 40000  SECONDS 0.363  OPS/S 110189  
+;; rr-link100-found-returned              RULES 1000  CLAIMS 10000  
+;; rr-link100-name-write                  OPS 10000  SECONDS 19.992  OPS/S 500  
+;; rr-link100-name-bytes                  PER-CLAIM 1434  FILES-PER-CLAIM 0  
+;; rr-link100-name-rule-of                OPS 40000  SECONDS 1.228  OPS/S 32572  
+;; rr-link100-name-claims-of              OPS 40000  SECONDS 0.346  OPS/S 115603  
+;; rr-link100-name-returned               RULES 1000  CLAIMS 10000  
+;; rr-link100-given-write                 OPS 10000  SECONDS 24.47  OPS/S 409  
+;; rr-link100-given-bytes                 PER-CLAIM 1593  FILES-PER-CLAIM 0  
+;; rr-link100-given-rule-of               OPS 40000  SECONDS 0.524  OPS/S 76333  
+;; rr-link100-given-claims-of             OPS 40000  SECONDS 0.354  OPS/S 112990  
+;; rr-link100-given-returned              RULES 1000  CLAIMS 10000  
+
+(:PERF-REPORT :TAG "rule-edge-646-r3" :IMPL "SBCL 2.6.6" :SCALE :NORMAL
+ :GENERATION 5 :HOST "linux-xen-1" :ENTRIES
+ (("rr-value1-found-write" :OPS 10000 :SECONDS 28.429 :OPS/S 352)
+  ("rr-value1-found-bytes" :PER-CLAIM 1714 :FILES-PER-CLAIM 0)
+  ("rr-value1-found-rule-of" :OPS 40000 :SECONDS 0.441 :OPS/S 90700)
+  ("rr-value1-found-claims-of" :OPS 40000 :SECONDS 0.215 :OPS/S 186040)
+  ("rr-value1-found-returned" :RULES 1000 :CLAIMS 10000)
+  ("rr-value1-name-write" :OPS 10000 :SECONDS 23.912 :OPS/S 418)
+  ("rr-value1-name-bytes" :PER-CLAIM 1554 :FILES-PER-CLAIM 0)
+  ("rr-value1-name-rule-of" :OPS 40000 :SECONDS 1.811 :OPS/S 22086)
+  ("rr-value1-name-claims-of" :OPS 40000 :SECONDS 0.196 :OPS/S 204074)
+  ("rr-value1-name-returned" :RULES 1000 :CLAIMS 10000)
+  ("rr-value1-given-write" :OPS 10000 :SECONDS 26.267 :OPS/S 381)
+  ("rr-value1-given-bytes" :PER-CLAIM 1714 :FILES-PER-CLAIM 0)
+  ("rr-value1-given-rule-of" :OPS 40000 :SECONDS 0.44 :OPS/S 90906)
+  ("rr-value1-given-claims-of" :OPS 40000 :SECONDS 0.186 :OPS/S 215046)
+  ("rr-value1-given-returned" :RULES 1000 :CLAIMS 10000)
+  ("rr-value100-found-write" :OPS 10000 :SECONDS 28.434 :OPS/S 352)
+  ("rr-value100-found-bytes" :PER-CLAIM 1714 :FILES-PER-CLAIM 0)
+  ("rr-value100-found-rule-of" :OPS 40000 :SECONDS 0.455 :OPS/S 87909)
+  ("rr-value100-found-claims-of" :OPS 40000 :SECONDS 0.195 :OPS/S 205121)
+  ("rr-value100-found-returned" :RULES 1000 :CLAIMS 10000)
+  ("rr-value100-name-write" :OPS 10000 :SECONDS 22.311 :OPS/S 448)
+  ("rr-value100-name-bytes" :PER-CLAIM 1555 :FILES-PER-CLAIM 0)
+  ("rr-value100-name-rule-of" :OPS 40000 :SECONDS 1.345 :OPS/S 29739)
+  ("rr-value100-name-claims-of" :OPS 40000 :SECONDS 0.203 :OPS/S 197038)
+  ("rr-value100-name-returned" :RULES 1000 :CLAIMS 10000)
+  ("rr-value100-given-write" :OPS 10000 :SECONDS 25.643 :OPS/S 390)
+  ("rr-value100-given-bytes" :PER-CLAIM 1715 :FILES-PER-CLAIM 0)
+  ("rr-value100-given-rule-of" :OPS 40000 :SECONDS 0.407 :OPS/S 98277)
+  ("rr-value100-given-claims-of" :OPS 40000 :SECONDS 0.221 :OPS/S 180989)
+  ("rr-value100-given-returned" :RULES 1000 :CLAIMS 10000)
+  ("rr-link1-found-write" :OPS 10000 :SECONDS 26.41 :OPS/S 379)
+  ("rr-link1-found-bytes" :PER-CLAIM 1594 :FILES-PER-CLAIM 0)
+  ("rr-link1-found-rule-of" :OPS 40000 :SECONDS 0.57 :OPS/S 70173)
+  ("rr-link1-found-claims-of" :OPS 40000 :SECONDS 0.404 :OPS/S 99006)
+  ("rr-link1-found-returned" :RULES 1000 :CLAIMS 10000)
+  ("rr-link1-name-write" :OPS 10000 :SECONDS 20.058 :OPS/S 499)
+  ("rr-link1-name-bytes" :PER-CLAIM 1434 :FILES-PER-CLAIM 0)
+  ("rr-link1-name-rule-of" :OPS 40000 :SECONDS 0.99 :OPS/S 40403)
+  ("rr-link1-name-claims-of" :OPS 40000 :SECONDS 0.282 :OPS/S 141839)
+  ("rr-link1-name-returned" :RULES 1000 :CLAIMS 10000)
+  ("rr-link1-given-write" :OPS 10000 :SECONDS 23.48 :OPS/S 426)
+  ("rr-link1-given-bytes" :PER-CLAIM 1594 :FILES-PER-CLAIM 0)
+  ("rr-link1-given-rule-of" :OPS 40000 :SECONDS 0.589 :OPS/S 67909)
+  ("rr-link1-given-claims-of" :OPS 40000 :SECONDS 0.363 :OPS/S 110189)
+  ("rr-link1-given-returned" :RULES 1000 :CLAIMS 10000)
+  ("rr-link100-found-write" :OPS 10000 :SECONDS 25.421 :OPS/S 393)
+  ("rr-link100-found-bytes" :PER-CLAIM 1595 :FILES-PER-CLAIM 0)
+  ("rr-link100-found-rule-of" :OPS 40000 :SECONDS 0.53 :OPS/S 75469)
+  ("rr-link100-found-claims-of" :OPS 40000 :SECONDS 0.363 :OPS/S 110189)
+  ("rr-link100-found-returned" :RULES 1000 :CLAIMS 10000)
+  ("rr-link100-name-write" :OPS 10000 :SECONDS 19.992 :OPS/S 500)
+  ("rr-link100-name-bytes" :PER-CLAIM 1434 :FILES-PER-CLAIM 0)
+  ("rr-link100-name-rule-of" :OPS 40000 :SECONDS 1.228 :OPS/S 32572)
+  ("rr-link100-name-claims-of" :OPS 40000 :SECONDS 0.346 :OPS/S 115603)
+  ("rr-link100-name-returned" :RULES 1000 :CLAIMS 10000)
+  ("rr-link100-given-write" :OPS 10000 :SECONDS 24.47 :OPS/S 409)
+  ("rr-link100-given-bytes" :PER-CLAIM 1593 :FILES-PER-CLAIM 0)
+  ("rr-link100-given-rule-of" :OPS 40000 :SECONDS 0.524 :OPS/S 76333)
+  ("rr-link100-given-claims-of" :OPS 40000 :SECONDS 0.354 :OPS/S 112990)
+  ("rr-link100-given-returned" :RULES 1000 :CLAIMS 10000)))

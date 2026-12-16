@@ -132,6 +132,13 @@ or NIL (#415). `graph-db:def-unique` declares a tuple constraint.
   through the claim readers, such as `claims-touching` and
   `node-claims` (GH #630,
   `docs/superpowers/specs/2026-12-14-claims-as-edges-design.md`).
+- **A claim's rule, or whichever record its producer names, is one
+  hop:** `claim-endpoint` with `:producer`, along the `producer-of`
+  edge the claim layer writes when `def-producer-namespace` declares
+  the producer's prefix (`spacetime/link.lisp`). Parsing the producer
+  and finding the rule by name is two to four times slower. A rule's
+  claims are `claims-by-producer`: the producer index reads exactly
+  those, as fast as the edges (GH #646).
 - **An index for a class of vertices and a class of edges together
   goes on a mix-in they both inherit:** a class with metaclass
   `graph-db::node-class` that is neither. One index, one unique

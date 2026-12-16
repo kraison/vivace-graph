@@ -635,8 +635,9 @@ was reaped; :IF-REAPED :SKIP skips those reads and counts them
             ;; a vertex's adjacent edges -> ve-index (in/out) per type-id
             (vertex
              ;; A dead near vertex has no live edge: nothing to walk.
-             (setq known-live (and (%endpoint-live-p (id vertex) graph)
-                                   (list (id vertex))))
+             (unless include-deleted-p
+               (setq known-live (and (%endpoint-live-p (id vertex) graph)
+                                     (list (id vertex)))))
              (when (or include-deleted-p known-live)
                (dolist (tid type-ids)
                  (when (keep-type tid)

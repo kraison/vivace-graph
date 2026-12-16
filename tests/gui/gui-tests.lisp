@@ -1701,14 +1701,17 @@ anything.~%~%~A"
   '("claimed/4"
     "object-of/2"
     "object-of/3"
+    "producer-of/2"
+    "producer-of/3"
     "related/3"
     "subject-of/2"
     "subject-of/3")
   "The functors graph-db/spacetime registers on top of the engine's:
 RELATED/3 and CLAIMED/4 (spacetime/functors.lisp, GH #367) and the
-edge functors DEF-EDGE generates for its two linking edge classes
-(claim.lisp).  Reviewed as the list above is: each takes nodes, a
-relation string or a claim, never a goal, so none reaches %SOLVE.
+edge functors DEF-EDGE generates for its three linking edge classes
+(claim.lisp; PRODUCER-OF since GH #646).  Reviewed as the list above
+is: each takes nodes, a relation string or a claim, never a goal, so
+none reaches %SOLVE.
 Expected only in an image that has loaded spacetime: this suite does
 not, a service image running it may (GH #379).")
 

@@ -477,6 +477,10 @@ subsystem exists to keep those two cases from being confused."
 probe behind every \"is this endpoint linked?\" read (GH #369)."
   (first (graph-db:outgoing-edges claim :graph graph :edge-type type)))
 
+(defun %live-producer-record-p (id graph)
+  (let ((record (graph-db:lookup-vertex id :graph graph)))
+    (and record (not (graph-db:deleted-p record)))))
+
 (defun claim-endpoint (claim role &key (graph (graph-db::node-graph claim)))
   "CLAIM's linked ROLE endpoint node -- :SUBJECT or :OBJECT -- from its
 outgoing SUBJECT-OF / OBJECT-OF edge in GRAPH (its own store), or NIL
@@ -485,8 +489,23 @@ adjacency probe; a reader that wants one side should not pay for two
 (GH #373).  A cross-store endpoint is read through
 LOOKUP-VERTEX-ANYWHERE, so it may be an UNRESOLVED-NODE marker while
 that store is detached.  Edges created in a still-open transaction are
-not visible until it commits (adjacency is indexed at commit apply)."
-  (check-type role (member :subject :object))
+not visible until it commits (adjacency is indexed at commit apply).
+
+:PRODUCER is the live record in GRAPH its live outgoing PRODUCER-OF
+edge ends at, or NIL; for a vertex claim and a link claim alike, and
+never looks a link claim's own ends up (GH #646, spec 4.6)."
+  (check-type role (member :subject :object :producer))
+  (when (eq role :producer)
+    ;; As %LINKED-PRODUCER-P: a link claim's ends may be in another store.
+    (return-from claim-endpoint
+      (some (lambda (e)
+              (unless (graph-db:deleted-p e)
+                (let ((record (graph-db:lookup-vertex (graph-db:to e)
+                                                      :graph graph)))
+                  (and record (not (graph-db:deleted-p record)) record))))
+            (graph-db:outgoing-edges claim :graph graph
+                                           :edge-type 'producer-of
+                                           :include-deleted-p t))))
   (if (typep claim 'graph-db:edge)
       ;; A link claim is the edge between its ends (GH #630), each a
       ;; thing's vertex or, for an end in :CLAIM, a claim (GH #632).
@@ -517,13 +536,17 @@ filters and the same meaning for each (GH #369, spec sec.6.1).  Linked
 claims only: a key-only claim is not here.  FAMILY (a parent class
 name) restricts to one family; default every family.
 
+ROLE :PRODUCER answers the claims, vertex or link, whose live
+PRODUCER-OF edge ends at NODE, their producer's record (GH #646, spec
+4.6); :EITHER stays the subject or the object.
+
 GRAPH is the store holding the CLAIMS, not necessarily NODE's own --
 adjacency is indexed in the edge's store (edge.lisp, ADD-TO-VE-INDEX) --
 and defaults to NODE's store, which is the answer in a one-store
 deployment; pass the claim store when the two differ.  Inside an open
 transaction the adjacency walk sees the transaction's own edges and
 claims (GH #408), as CLAIMS-TOUCHING does (GH #324)."
-  (check-type role (member :subject :object :either))
+  (check-type role (member :subject :object :either :producer))
   (check-type at (or null local-time:timestamp))
   (check-type during (or null temporal-extent))
   (check-type as-of-epoch (or null unsigned-byte))
@@ -550,6 +573,23 @@ claims (GH #408), as CLAIMS-TOUCHING does (GH #324)."
               graph :vertex node :direction :in :edge-type type)))
       (when (member role '(:subject :either)) (collect 'subject-of))
       (when (member role '(:object :either)) (collect 'object-of)))
+    ;; A producer's claims may be link claims: read past a walk's test,
+    ;; as the link claims below are (GH #646).
+    (when (and (eq role :producer)
+               (%live-producer-record-p (graph-db:id node) graph))
+      (graph-db:map-edges
+       (lambda (e)
+         (unless (graph-db:deleted-p e)
+           (let ((c (graph-db:lookup-edge-end (graph-db:from e)
+                                              :graph graph)))
+             (when (and c
+                        (not (graph-db:deleted-p c))
+                        (or (null parent) (typep c parent))
+                        (not (gethash (graph-db:id c) seen)))
+               (setf (gethash (graph-db:id c) seen) t)
+               (push c claims)))))
+       graph :vertex node :direction :in :edge-type 'producer-of
+             :include-deleted-p t))
     ;; The link claims that end at NODE: its own edges, out for the
     ;; subject's and in for the object's, read past a walk's test as
     ;; the linked claims above are (GH #630, design 5.5).

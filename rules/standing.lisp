@@ -86,7 +86,8 @@
     ("invoke-reduced-view/4" . :store-read)
     ("related/3" . :store-read) ("claimed/4" . :store-read)
     ("subject-of/2" . :store-read) ("subject-of/3" . :store-read)
-    ("object-of/2" . :store-read) ("object-of/3" . :store-read))
+    ("object-of/2" . :store-read) ("object-of/3" . :store-read)
+    ("producer-of/2" . :store-read) ("producer-of/3" . :store-read))
   "Every registered Prolog functor, name/arity as the inventory spells
 it, with what a standing query may make of it (#470).  A functor with no
 entry reads as :STORE-READ, and the rules suite insists every registered

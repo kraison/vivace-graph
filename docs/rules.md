@@ -621,6 +621,27 @@ erring: `run-rules` on such a store reports nothing, and `run-rule` by
 name says there is no such rule rather than reaching an index this
 schema does not carry.
 
+### A derived claim's edge to its rule (#646)
+
+`def-rules-schema` also declares the producer prefixes `"rule"` and
+`"production"` (`def-producer-namespace`, the manual's "A claim's
+producer record"), so a claim whose producer is `rule/<name>` or
+`production/<name>` gets a `producer-of` edge to that stored record
+when the store holds it. A run finds its record once and passes it to
+every claim it writes as `:producer-node`; a `def-rule` has no record,
+so its claims get none. The `derivation` family is declared
+`:producer-links nil`: a `derived-from` record's rule is its derived
+claim's, so it gets no edge. `firing` claims keep theirs.
+
+So a derived claim's rule is `(claim-endpoint claim :producer)`, and a
+rule's claims `(node-claims rule :role :producer)`; the producer string
+and `rule-version` stay what they were, and `claims-by-producer` is
+unchanged. A new version (`copy`, `setf rule-version`, `save`) is the
+same node, so every edge stays. A run does not link the claims it only
+keeps; a store written before #646, or a rule stored after it first ran
+from the image, gains the edge on its kept claims from one
+`link-claim-endpoints`.
+
 Once a store has evaluated it, **`graph-db/rules` must be loaded before
 every later `open-graph` of that store**: `rule` and the `derivation`
 classes are this system's, and a persisted node type with no CLOS class
@@ -1599,6 +1620,11 @@ a stored rule or a stored production, in **one transaction**:
 - every current claim the producer `rule/<name>` or
   `production/<name>` derived is **retracted**, and so is every
   current `derived-from` record of that producer.
+
+A retired rule's record is kept, so its claims keep their
+`producer-of` edges. A retired production's record is deleted, so its
+firings' edges end at a deleted node and a walk's liveness test hides
+them; `claims-by-producer` still finds the firings (#646).
 
 Retraction, never deletion: the claims and records stay on record, so
 `premises-of` and `dependents-of` still answer through them,

@@ -39,7 +39,10 @@ class's name as a string, HEAD and BODY guarded Prolog text."
      (graph-db:def-value-constraint rule extent-policy ,graph-name
        :one-of '(:premises :none :stated) :required t
        :name rule-extent-policy)
-     (graph-db.spacetime:def-claim-classes derivation ,graph-name)
+     (graph-db.spacetime:def-producer-namespace "rule" :rule)
+     (graph-db.spacetime:def-producer-namespace "production" :production)
+     (graph-db.spacetime:def-claim-classes derivation ,graph-name
+       :producer-links nil)
      ;; Productions (forward-rules design §7): the record, and the
      ;; FIRING family their instantiations are recorded in.
      (graph-db.spacetime:def-source production ,graph-name

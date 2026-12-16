@@ -165,6 +165,7 @@ key (GH #632)."
 subject's node to its object's: what a link class's MAKE-<NAME> does.
 ARGS are MAKE-<FAMILY>-BINARY's, with :SUBJECT-NODE and :OBJECT-NODE
 for ends the caller holds; an end in another store must be given.
+:PRODUCER-NODE supplies a producer record in the claim's store (#646).
 :RELATION defaults to the class's own.  Must run inside the caller's
 transaction."
   (when (or (%plist-key-p args :from) (%plist-key-p args :to))
@@ -177,6 +178,7 @@ a link claim's ends follow from its names (GH #630)." class))
                                         +claim-object-identity-slots+))
     (let* ((subject-node (getf args :subject-node))
            (object-node (getf args :object-node))
+           (producer-node (getf args :producer-node))
            (graph (graph-db::%default-store-graph
                    class
                    (graph-db::node-type-graph-name
@@ -198,14 +200,17 @@ a link claim's ends follow from its names (GH #630)." class))
              (to (%link-end graph :object
                             (getf args :object-namespace)
                             (getf args :object-key)
-                            object-node creates)))
-        (graph-db::make-edge
-         (graph-db::node-type-id
-          (graph-db::%ensure-type-in-store class :edge graph))
-         (graph-db:id from) (graph-db:id to) (getf args :weight)
-         (graph-db::%collect-constructor-slots class args)
-         :id (getf args :id) :revision (getf args :revision)
-         :deleted-p (getf args :deleted-p) :graph graph)))))
+                            object-node creates))
+             (claim (graph-db::make-edge
+                     (graph-db::node-type-id
+                      (graph-db::%ensure-type-in-store class :edge graph))
+                     (graph-db:id from) (graph-db:id to) (getf args :weight)
+                     (graph-db::%collect-constructor-slots class args)
+                     :id (getf args :id) :revision (getf args :revision)
+                     :deleted-p (getf args :deleted-p) :graph graph)))
+        (when (claim-family-producer-links family)
+          (%link-producer claim graph producer-node creates))
+        claim))))
 
 (defvar *link-constructors* (make-hash-table :test 'eq)
   "Link class name -> the function this file put under its MAKE-<NAME>.

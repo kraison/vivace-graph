@@ -273,7 +273,8 @@ docs/rules.md; GH #304."
                (:file "sequenced-tests")
                (:file "blocker-tests")
                (:file "text-tests")      ; GH #531
-               (:file "link-tests"))     ; GH #630
+               (:file "link-tests")      ; GH #630
+               (:file "producer-edge-tests")) ; GH #646
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)
@@ -475,6 +476,8 @@ and read-only neighborhood exploration."
                (:file "claim-edges-bench")
                ;; a claim about a claim, three ways (GH #632)
                (:file "edge-ends-bench")
+               ;; a derived claim's edge to its rule, three ways (GH #646)
+               (:file "rule-edge-bench")
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
@@ -690,7 +693,8 @@ cl-temporal-extent."
                (:file "link-sweep-tests")               ; GH #372
                (:file "touched-tests")                  ; GH #392
                (:file "validity-index-tests")           ; GH #499
-               (:file "claim-link-tests"))              ; GH #630
+               (:file "claim-link-tests")               ; GH #630
+               (:file "producer-edge-tests"))           ; GH #646
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/spacetime-test
                                               :run-spacetime-tests)
