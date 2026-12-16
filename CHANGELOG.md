@@ -44,9 +44,10 @@ between releases; cutting a release renames it to the new version and dates it.
 
 - **A bench of a claim about a claim three ways** (#632):
   `bench-edge-ends` writes the same citations as the rules layer's key
-  records, as link claims and as slotless edges, and times the
-  writes, the bytes and the two provenance reads
-  (`docs/perf-baselines.md`, "#632").
+  records, as link claims and as slotless edges, in two shapes of
+  data, and times the writes, the bytes and the provenance reads,
+  through the liveness test and past it (`docs/perf-baselines.md`,
+  "#632").
 
 - **A claim between two nodes, stored as the edge between them**
   (#630). `def-claim-classes` takes `:links t`: the family's parent

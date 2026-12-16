@@ -698,39 +698,65 @@ GH #255.)
   part of it: most of the time is the claim lookup by value. What to
   do about it, if anything, is #634.
 - **#632, a claim about a claim, three ways** (`bench-edge-ends`, at
-  b9483f1): `results/edge-ends-632-linux-xen-1-b9483f1.report`,
+  e837de5): `results/edge-ends-632-linux-xen-1-e837de5.report`,
   `linux-xen-1`, SBCL 2.6.6, generation 5, 2026-12-16, the third of
-  three rounds, each in a fresh image on a clean build, the three ways
-  by turns within a round, the machine at a load of 3 to 4 on 30
-  cores. Rounds 1 and 2 in brackets. 2,000 things and 20,000 link
-  claims between them; the first 10,000 claims each cite two of the
-  second 10,000: 20,000 citations, written 500 to a transaction. 500
-  citing and 500 cited claims are read 40 times a case, and every way
-  returns the same 1,000 premises and 1,000 dependents. **key
-  record**: the rules layer's `derivation` record as `run-rule`
-  writes it, read by `premises-of` and `dependents-of`. **link
-  claim**: a link claim from the citing claim to the cited, both
-  nodes given, its ends read past the walk's test and each far end
-  looked up. **bare edge**: a slotless edge between the same two,
-  read the same way.
+  three rounds, each in a fresh image on a clean build, the machine at
+  a load of 2 to 4 on 30 cores. Rounds 1 and 2 in brackets. The three
+  ways run one after another on fresh stores of the same data, in an
+  order that rotates by round, so each is first, second and last
+  once. 20,000 link claims between things; the first 10,000 each cite
+  two of the second 10,000: 20,000 citations, 500 to a transaction.
+  500 citing and 500 cited claims are read 40 times a case, and every
+  case returns the same 1,000 claims. **key record**: the rules
+  layer's `derivation` record as `run-rule` writes it, read by
+  `premises-of` and `dependents-of`. **link claim**: a link claim
+  from the citing claim to the cited, both nodes given. **bare
+  edge**: a slotless edge between the same two.
+
+  Ten claims out of each thing (2,000 things), so a key's index read
+  returns ten claims and renders ten identity keys to find its one:
 
   | Case | key record | link claim | bare edge |
   |---|---|---|---|
-  | citations written per second | 602 (611, 604) | 546 (532, 543) | 2,700 (2,659, 2,246) |
-  | bytes per citation, heap and indexes | 1,777 | 1,869 | 160 |
-  | a claim's premises, per second | 1,264 (1,183, 1,218) | 64,722 (64,933, 62,694) | 66,665 (63,289, 43,954) |
-  | what rests on a claim, per second | 1,235 (1,197, 1,224) | 67,338 (62,303, 55,554) | 63,289 (61,348, 51,280) |
+  | citations written per second | 637 (621, 646) | 566 (561, 574) | 2,841 (2,304, 2,878) |
+  | bytes per citation, the two allocator regions | 1,777 | 1,869 | 160 |
+  | a claim's premises per second, through the liveness test | n/a | 42,461 (39,999, 42,642) | 40,402 (33,726, 41,492) |
+  | a claim's premises per second, past it | 1,269 (1,162, 1,232) | 61,917 (52,768, 35,586) | 66,004 (50,249, 70,919) |
+  | what rests on a claim per second, past it | 1,284 (1,294, 1,264) | 69,442 (70,420, 53,617) | 68,025 (49,138, 66,664) |
+  | premises, the key resolved in a known family | 2,558 (2,482, 2,413) | | |
 
-  The key record's premises with the cited claim's family known, one
-  index read a record instead of one a registered family (twelve in
-  the bench's image): 2,406 a second (2,239, 2,352).
+  One claim out of each thing (20,000 things), the key record's best
+  case:
 
-  Reading is where the forms differ: an end is an id, so the two
-  provenance reads run about fifty times faster on edges than through
-  `premises-of`, and about twenty-seven times faster than a key
-  resolved in a known family. Writing a link claim costs about a
-  tenth more time and a twentieth more bytes than the key record: it
-  carries the same claim slots and both identity keys, and adds the
-  adjacency entries. The bare edge is the floor: the claim's slots,
-  its key strings and its indexes are eleven twelfths of a citation's
-  bytes and four fifths of its write time, in either form.
+  | Case | key record | link claim | bare edge |
+  |---|---|---|---|
+  | citations written per second | 663 (616, 653) | 595 (599, 604) | 2,616 (2,651, 2,638) |
+  | bytes per citation, the two allocator regions | 1,791 | 1,895 | 160 |
+  | a claim's premises per second, through the liveness test | n/a | 37,452 (37,949, 35,970) | 36,696 (35,272, 34,304) |
+  | a claim's premises per second, past it | 1,610 (1,409, 1,708) | 70,669 (58,822, 51,946) | 62,303 (54,346, 55,246) |
+  | what rests on a claim per second, past it | 1,816 (1,868, 1,831) | 58,477 (70,420, 64,722) | 64,306 (49,503, 41,579) |
+  | premises, the key resolved in a known family | 5,045 (5,177, 5,535) | | |
+
+  What the cases are. "Past it" reads each edge whether or not it is
+  live and skips a deleted one, as a reader of history does, and
+  looks the far end up; `premises-of` applies no liveness test
+  either. "Through the liveness test" is `map-edges` as a walk calls
+  it: for an edge that ends at an edge that is a missed probe of the
+  vertex table, the edge, and its two ends. "In a known family" is
+  one index read a record in place of `premises-of`'s one a
+  registered family (twelve in the bench's image).
+
+  Reading is where the forms differ. A claim's premises by an edge,
+  through the liveness test, are 23 to 34 times faster than
+  `premises-of` and 7 to 17 times faster than a key resolved in a
+  known family, the smaller figure where a key's index read returns
+  one claim. Writing a link claim is slower than the key record in
+  every round of both shapes, by 3% to 11% and about a tenth in five
+  rounds of six. It takes 5%
+  to 6% more of the allocator regions, and one row of the edge table
+  with two adjacency entries and a pair entry where the key record
+  takes one row of the vertex table; the store's files did not grow
+  at this size, so the rows are not in the figure. The bare edge is
+  the floor: the claim's slots, its two identity keys and its indexes
+  are over nine tenths of a citation's bytes and about four fifths of
+  its write time, in either form.
