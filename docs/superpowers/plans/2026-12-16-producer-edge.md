@@ -1,6 +1,6 @@
 # A claim's edge to its producer's record: implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. On odm the coding tasks go to `local-agent` (CLAUDE.md, "Delegating work").
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. The coding tasks went to `local-agent` workers.
 
 **Goal:** A claim whose producer names a record in the claim's own store
 has a `producer-of` edge to it, written by the claim layer, repaired by
