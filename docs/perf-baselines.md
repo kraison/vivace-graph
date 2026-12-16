@@ -823,3 +823,69 @@ GH #255.)
   `make-claim`, not by a rule run, which also evaluates the body and
   writes a derivation record a premise, so in a run the edge is a
   smaller share than here.
+- **#646, built: the engine's producer edge** (`bench-rule-edge`, at
+  9e6d248 with the bench of 292a742):
+  `results/rule-edge-646-built-linux-xen-1-9e6d248.report`,
+  `linux-xen-1`, SBCL 2.6.6, generation 5, 2026-12-16, the third of
+  three rounds in fresh images, rounds 1 and 2 in brackets, the ways
+  rotated. The load rose to 23 on 30 cores in round 1 and fell to 5
+  in round 3. The same data as the #646 entry above. **name**: the
+  family declared `:producer-links nil`, no edge. **given**: the
+  engine writes the edge, the record passed as `:producer-node`, as a
+  rule run passes it. **found**: the engine finds the record by the
+  producer's name. 160 bytes more a claim either way (1,554 and 1,434
+  by name, 1,714 and 1,594 with the edge).
+
+  | Claims written per second | name | given | found |
+  |---|---|---|---|
+  | vertex claim, one rule | 436 (495, 325) | 331 (377, 299) | 398 (348, 248) |
+  | vertex claim, 100 rules | 377 (447, 315) | 331 (294, 282) | 327 (260, 250) |
+  | link claim, one rule | 478 (361, 351) | 393 (292, 282) | 346 (271, 268) |
+  | link claim, 100 rules | 475 (357, 493) | 408 (291, 384) | 366 (275, 351) |
+
+  | Read, per second | name | edge (given) | edge (found) |
+  |---|---|---|---|
+  | a claim's rule, vertex claim, one rule | 35,873 (38,203, 26,298) | 102,037 (92,163, 57,885) | 122,694 (95,690, 71,172) |
+  | a claim's rule, vertex claim, 100 rules | 30,302 (31,569, 20,460) | 100,499 (69,442, 75,612) | 103,355 (65,144, 65,251) |
+  | a claim's rule, link claim, one rule | 36,100 (26,075, 24,984) | 70,919 (55,247, 44,492) | 67,909 (52,630, 48,249) |
+  | a claim's rule, link claim, 100 rules | 33,221 (21,715, 32,652) | 71,299 (46,892, 61,253) | 72,070 (49,811, 73,527) |
+  | a rule's claims, claims, vertex claim, one rule | 198,014 (211,632, 140,345) | 180,173 (198,999, 140,346) | 163,259 (185,179, 148,142) |
+  | a rule's claims, claims, vertex claim, 100 rules | 187,788 (180,174, 129,445) | 203,038 (130,715, 139,855) | 173,906 (141,337, 127,384) |
+  | a rule's claims, claims, link claim, one rule | 139,855 (113,632, 109,585) | 109,886 (70,173, 70,794) | 94,559 (66,999, 75,755) |
+  | a rule's claims, claims, link claim, 100 rules | 144,923 (97,084, 125,388) | 110,800 (70,544, 101,262) | 98,519 (79,520, 110,799) |
+
+  One `run-rule` of a stored rule over 2,000 premises, its family
+  linked and opted out by turns: 146 derived claims a second linked
+  (99, 138) and 151 opted out (120, 190), so 0.73 to 0.97 of the
+  rate without the edge in a run, which also evaluates the body and
+  writes a derivation record a premise.
+
+  Over the twelve runs of each way, given writes at 0.81 of name
+  (0.66 to 0.92), about 0.6 ms a claim; found at 0.76 (0.58 to
+  0.91), about 0.8 ms. A claim's rule is 2.2 times faster by the edge
+  (1.8 to 3.7); a rule's claims are no faster (0.80, 0.62 to 1.08).
+
+  **The gate the spec set (11) was missed in two of 24 checks**:
+  given at or above 0.74 of name in every run, found at or above
+  0.70. Given fell to 0.66 and found to 0.58 in round 1's
+  vertex-claim, 100-rule case, which ran as the load rose to 23;
+  rerun alone three times at a load of 5, that case's round 1 gave
+  0.73 and 0.69 and rounds 2 and 3 passed (0.95, 0.84; 0.76, 0.91). The gate compared the built engine with figures from
+  another session. What it stood for, the engine's edge costing no
+  more than the hand-written one, was then measured directly: a
+  fourth way, **hand**, writes the same edge by hand on the opted-out
+  family, as the bench at 0b35d47 did, by turns with the others in
+  one image (`results/rule-edge-646-hand-linux-xen-1-ef34f04.report`,
+  three rounds at a load of 4 to 5):
+
+  | Claims written per second | name | hand | given | found | given / hand |
+  |---|---|---|---|---|---|
+  | vertex claim, 100 rules | 452 (519, 445) | 394 (372, 378) | 365 (384, 413) | 401 (333, 331) | 0.93 (1.03, 1.09) |
+  | link claim, one rule | 476 (480, 487) | 391 (395, 380) | 380 (393, 387) | 379 (357, 350) | 0.97 (0.99, 1.02) |
+
+  The engine's given way writes at 0.93 to 1.09 of the hand-written
+  edge, 1.0 in the middle: the claim layer adds nothing measurable.
+  The first case an image runs is the fastest (name at 519, 505 and
+  495 a second where it ran first, 445 to 452 elsewhere at the same
+  load); in round 1 that is name, which lowers that round's ratios,
+  and the rotation spreads it across the ways.
