@@ -80,7 +80,10 @@
                                 (unless (gethash to-vertex memory)
                                   (setf (gethash to-vertex memory) t)
                                   (enqueue queue new-traversal)))
-                              (when (typep edge edge-type)
+                              ;; No far vertex: the edge ends at
+                              ;; an edge, which a walk neither
+                              ;; follows nor reports (GH #632).
+                              (when (and to-vertex (typep edge edge-type))
                                 (setf (gethash to-vertex result-table)
                                       new-traversal))))
                           graph
@@ -102,7 +105,8 @@
                                 (unless (gethash from-vertex memory)
                                   (setf (gethash from-vertex memory) t)
                                   (enqueue queue new-traversal)))
-                              (when (typep edge edge-type)
+                              (when (and from-vertex
+                                         (typep edge edge-type))
                                 (setf (gethash from-vertex result-table)
                                       new-traversal))))
                           graph

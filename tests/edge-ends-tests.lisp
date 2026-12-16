@@ -281,3 +281,96 @@
           (is-false (%een-has n left))
           (is-false (%een-has n2 left))
           (is-true (%een-has kept left)))))))
+
+;;; Task 4: the readers.  A general walk stays on the base graph; the
+;;; adjacency functors take and bind a node of either kind.
+
+(defun %een-sids (nodes)
+  (sort (mapcar #'string-id nodes) #'string<))
+
+(test traverse-neither-follows-nor-reports-an-edge-end
+  (with-een-graph (g)
+    (destructuring-bind (a b e) (%een-base)
+      (let ((c (with-transaction ()
+                 (id (make-een-thing :een-name "c")))))
+        ;; a -> e, and e -> c: C is reached only through an edge.
+        (%een-note (lookup-vertex a) (lookup-edge e))
+        (%een-note (lookup-edge e) (lookup-vertex c))
+        (is (equal (list (string-id b))
+                   (%een-sids (traverse (lookup-vertex a) :graph g
+                                        :direction :out
+                                        :edge-type 'graph-db::edge))))
+        (is (null (traverse (lookup-vertex c) :graph g :direction :in
+                            :edge-type 'graph-db::edge)))
+        (let ((paths (traverse (lookup-vertex a) :graph g
+                               :direction :both :return-paths t
+                               :edge-type 'graph-db::edge)))
+          (is-true paths)
+          (is (every (lambda (tr)
+                       (typep (graph-db::end-vertex tr) 'een-thing))
+                     paths)))))))
+
+(test the-adjacency-functors-take-and-bind-an-edge-end
+  (with-een-graph (g)
+    (destructuring-bind (a b e) (%een-base)
+      (declare (ignore b))
+      (let ((n (%een-note (lookup-vertex a) (lookup-edge e))))
+        (with-pfp-params (:a (lookup-vertex a) :e (lookup-edge e))
+          ;; The far end of an edge out of A is the edge E.
+          (is (equal (list (string-id e))
+                     (%een-sids
+                      (select-flat (?x) (param ?a :a)
+                        (outgoing-edges ?a een-notes ?n ?x)))))
+          (is (equal (list (string-id e))
+                     (%een-sids (select-flat (?x) (param ?a :a)
+                                  (een-notes ?a ?x)))))
+          ;; An edge as the bound end.
+          (is (equal (list (string-id n))
+                     (%een-sids (select-flat (?n) (param ?e :e)
+                                  (incoming-edges ?e ?n)))))
+          (is (equal (list (string-id a))
+                     (%een-sids
+                      (select-flat (?x) (param ?e :e)
+                        (incoming-edges ?e een-notes ?n ?x)))))
+          (is (equal (list (string-id a))
+                     (%een-sids (select-flat (?x) (param ?e :e)
+                                  (een-notes ?x ?e)))))
+          (is (equal (list (string-id n))
+                     (%een-sids
+                      (select-flat (?n) (param ?a :a) (param ?e :e)
+                        (outgoing-edges ?a een-notes ?n ?e)))))
+          ;; Both ends unbound: every edge of the type, each end bound.
+          (is (equal (list (list (string-id a) (string-id e)))
+                     (mapcar (lambda (row) (mapcar #'string-id row))
+                             (select () (?x ?y)
+                               (een-notes ?x ?y))))))))))
+
+(test k-hop-stays-on-vertices
+  (with-een-graph (g)
+    (destructuring-bind (a b e) (%een-base)
+      (declare (ignore b))
+      (let ((c (with-transaction ()
+                 (id (make-een-thing :een-name "c")))))
+        ;; From A: one NOTES to an edge, one to the vertex C.
+        (%een-note (lookup-vertex a) (lookup-edge e))
+        (%een-note (lookup-vertex a) (lookup-vertex c))
+        (with-pfp-params (:a (lookup-vertex a))
+          (is (equal (list (string-id c))
+                     (%een-sids (select-flat (?x) (param ?a :a)
+                                  (k-hop ?a 1 ?x een-notes)))))
+          (is (null (select-flat (?x) (param ?a :a)
+                      (k-hop ?a 2 ?x een-notes)))))))))
+
+(test retract-binds-an-edge-end
+  (with-een-graph (g)
+    (destructuring-bind (a b e) (%een-base)
+      (declare (ignore b))
+      (let ((n (%een-note (lookup-vertex a) (lookup-edge e))))
+        (with-pfp-params (:a (lookup-vertex a))
+          (with-transaction ()
+            (is (equal (list (string-id e))
+                       (%een-sids
+                        (let ((graph-db::*allowed-effects* t))
+                          (select-flat (?x) (param ?a :a)
+                            (retract een-notes ?a ?x))))))))
+        (is-true (deleted-p (lookup-edge n)))))))
