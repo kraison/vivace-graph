@@ -140,7 +140,35 @@ at best."
               (push c out))))))
     out))
 
-(defstruct eb-way name write premises dependents)
+(defun eb-checked-ends (g node class direction)
+  "EB-ENDS through the engine's liveness test: each edge's far end is
+looked up, and for an end that is an edge its own two ends."
+  (let ((graph-db::*edge-liveness-only* t)
+        (out '()))
+    (graph-db:map-edges
+     (lambda (e)
+       (let ((far (graph-db:lookup-edge-end
+                   (if (eq direction :out)
+                       (graph-db:to e)
+                       (graph-db:from e))
+                   :graph g)))
+         (when far (push far out))))
+     g :vertex node :direction direction :edge-type class)
+    out))
+
+(defun eb-store-bytes (g)
+  "The size of every file of G's directory: the tables' rows too,
+which the allocator regions do not hold.  Files grow in steps."
+  (let ((sum 0))
+    (uiop:collect-sub*directories
+     (uiop:ensure-directory-pathname (graph-db::location g))
+     (constantly t) (constantly t)
+     (lambda (dir)
+       (dolist (f (uiop:directory-files dir))
+         (incf sum (file-size f)))))
+    sum))
+
+(defstruct eb-way name write premises dependents checked)
 
 (defun eb-ways ()
   (list
@@ -151,14 +179,20 @@ at best."
    (make-eb-way
     :name "link" :write #'eb-cite-link
     :premises (lambda (g c) (eb-ends g c 'eb-rests-on :out))
-    :dependents (lambda (g c) (eb-ends g c 'eb-rests-on :in)))
+    :dependents (lambda (g c) (eb-ends g c 'eb-rests-on :in))
+    :checked (lambda (g c) (eb-checked-ends g c 'eb-rests-on :out)))
    (make-eb-way
     :name "bare" :write #'eb-cite-bare
     :premises (lambda (g c) (eb-ends g c 'eb-bare :out))
-    :dependents (lambda (g c) (eb-ends g c 'eb-bare :in)))))
+    :dependents (lambda (g c) (eb-ends g c 'eb-bare :in))
+    :checked (lambda (g c) (eb-checked-ends g c 'eb-bare :out)))))
+
+(defvar *eb-shape* 10
+  "How many facts each thing is the subject of, in the run at hand:
+the hits a key's index read returns before the one it wants.")
 
 (defun eb-label (way case)
-  (format nil "eb-~A-~A" (eb-way-name way) case))
+  (format nil "eb~D-~A-~A" *eb-shape* (eb-way-name way) case))
 
 (defparameter *eb-read-passes* 40
   "Timed passes over the read set: one pass of an edge read is too
@@ -182,6 +216,7 @@ each; the first half of the facts each cites TURNS of the second."
            (derived (floor (length ids) 2))
            (citations (* derived turns))
            (before (ce-allocated g))
+           (files (eb-store-bytes g))
            (x 0))
       (flet ((fact (i) (graph-db:lookup-edge (aref ids i) :graph g)))
         (timed-ops ((eb-label way "write") citations)
@@ -195,7 +230,9 @@ each; the first half of the facts each cites TURNS of the second."
                 (incf x)))))
         (record (eb-label way "bytes")
                 :per-citation (round (- (ce-allocated g) before)
-                                     citations))
+                                     citations)
+                :files-per-citation (round (- (eb-store-bytes g) files)
+                                           citations))
         (let ((citing (loop for i below reads collect (fact i)))
               (cited (loop for i below reads
                            collect (fact (+ derived i)))))
@@ -208,19 +245,34 @@ each; the first half of the facts each cites TURNS of the second."
                                (eb-label way "dependents") cited
                                (lambda (c)
                                  (funcall (eb-way-dependents way) g c))))
-          (when (string= "key" (eb-way-name way))
-            (record "eb-key-returned-in-family"
+          (when (eb-way-checked way)
+            (record (eb-label way "returned-checked")
                     :premises (eb-timed-reads
-                               "eb-key-premises-in-family" citing
+                               (eb-label way "premises-checked") citing
+                               (lambda (c)
+                                 (funcall (eb-way-checked way) g c)))))
+          (when (string= "key" (eb-way-name way))
+            (record (eb-label way "returned-in-family")
+                    :premises (eb-timed-reads
+                               (eb-label way "premises-in-family") citing
                                (lambda (c)
                                  (eb-key-premises-in-family g c))))))))))
 
+(defun eb-rotated (list by)
+  (let ((k (mod by (length list))))
+    (append (nthcdr k list) (subseq list 0 k))))
+
 (defun bench-edge-ends ()
   "GH #632: a claim about a claim as a key record, as a link claim and
-as a bare edge, the ways by turns on the same data."
-  (let ((n (scale 2000 200)) (per 10) (turns 2) (reads (scale 500 50)))
+as a bare edge, on the same data.  Two shapes: ten facts out of each
+thing, and one.  The ways go in an order EB_ROUND rotates, so over
+three rounds each way is first, second and last once."
+  (let ((facts (scale 20000 2000)) (turns 2) (reads (scale 500 50))
+        (round (parse-integer (or (uiop:getenv "EB_ROUND") "0"))))
     (record "eb-families"
             :registered (hash-table-count
                          graph-db.spacetime::*claim-families*))
-    (dolist (way (eb-ways))
-      (eb-run-way way n per turns reads))))
+    (dolist (per '(10 1))
+      (let ((*eb-shape* per))
+        (dolist (way (eb-rotated (eb-ways) round))
+          (eb-run-way way (floor facts per) per turns reads))))))
