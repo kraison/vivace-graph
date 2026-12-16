@@ -164,6 +164,30 @@ one."
             (let ((graph-db:*graph* g2))
               (ignore-errors (close-graph g2 :snapshot-p nil)))))))))
 
+(test reattach-hands-its-buffer-pool-size-to-the-open
+  "REATTACH-STORE given :BUFFER-POOL-SIZE passes it to OPEN-GRAPH.  The
+pool is process-wide and already running here, so the test watches the
+call (GH #604)."
+  (with-clocked-store (g clock sys)
+    sys
+    (let* ((detachment (graph-db:detach-store g))
+           (*system-clock* clock)
+           (real (fdefinition 'graph-db:open-graph))
+           (calls '()))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'graph-db:open-graph)
+                   (lambda (&rest args)
+                     (push args calls)
+                     (apply real args)))
+             (let ((g2 (graph-db:reattach-store detachment
+                                                :buffer-pool-size 1234)))
+               (let ((graph-db:*graph* g2))
+                 (ignore-errors (close-graph g2 :snapshot-p nil)))))
+        (setf (fdefinition 'graph-db:open-graph) real))
+      (is (= 1 (length calls)))
+      (is (eql 1234 (getf (cddr (first calls)) :buffer-pool-size))))))
+
 (test pin-admission-is-atomic-with-quiesce
   "Fix round 1, GH #170: PIN-READ-EPOCH's accepting-p check and
 %QUIESCE-TRANSACTION-MANAGER's flip must be one atomic operation --
@@ -273,6 +297,24 @@ PIN-READ-EPOCH keeps succeeding; ABANDON-SHADOW restores writes."
                (graph-db:make-vertex :generic nil :graph g2)))
         (let ((graph-db:*graph* g2))
           (ignore-errors (close-graph g2 :snapshot-p nil)))))))
+
+(test a-read-snapshot-is-admitted-during-the-shadow-window
+  "The twin of LIVE-STORE-IS-READ-ONLY-DURING-THE-SHADOW-WINDOW for a
+read snapshot: its transaction is admitted while the store is read-only,
+as a read pin is, and it reads the store (GH #604)."
+  (with-clocked-store (g clock sys)
+    clock sys
+    (let ((vid (id (with-transaction ((graph-db::transaction-manager g))
+                     (graph-db:make-vertex :generic nil :graph g)))))
+      (multiple-value-bind (shadow-location g2) (graph-db:shadow-store g)
+        (unwind-protect
+             (progn
+               (is (graph-db::vertex-p
+                    (graph-db::call-with-read-snapshot
+                     (lambda () (lookup-vertex vid :graph g2)) g2)))
+               (graph-db:abandon-shadow g2 shadow-location))
+          (let ((graph-db:*graph* g2))
+            (ignore-errors (close-graph g2 :snapshot-p nil))))))))
 
 (test shadow-is-unregistered
   "While a shadow is open: *GRAPHS* has no second entry, the open-store

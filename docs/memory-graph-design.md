@@ -27,8 +27,8 @@ removes both.
 ### Key architectural fact this rests on
 
 Durability is already decoupled from the heap. On commit, `%commit` →
-`persist-tx` writes the `.txn` journal and the replication log and **does not
-touch the heap**; the heap write (`maybe-write-to-heap`) is a separate step in
+`prepare-tx-persistence` and `finalize-tx-persistence` write the `.txn` journal
+and the replication log and **do not touch the heap**; the heap write (`maybe-write-to-heap`) is a separate step in
 `apply-tx-write`. `open-graph` already rebuilds derived state from the journal
 (`recover-transactions` replays `.txn` files through the *same*
 `apply-transaction` seam; `recreate-graph` rebuilds from a snapshot s-expr).
@@ -136,7 +136,7 @@ unchanged.
 
 `data` vs `bytes`: on a memory node, `data` (the live plist/alist) is
 authoritative and always present; `bytes` is computed lazily only when the
-journal or wire needs it (`persist-tx` / serialize). `ensure-node-bytes` and
+journal or wire needs it (`assemble-tx-bytes` / serialize). `ensure-node-bytes` and
 `maybe-write-to-heap` become no-ops.
 
 ---
@@ -186,7 +186,7 @@ is exactly why override-at-node-ops is the low-churn seam. `memory-graph-mixin`
   restore snapshot, replay journal tail, rebuild views + spatial index (§6).
 - `close-graph` `(memory-graph-mixin)` — flush/`take-snapshot`, drop `.dirty`,
   release nothing mmap.
-- `persist-tx`, `recover-transactions`, `take-snapshot`, `recreate-graph`,
+- `prepare-tx-persistence`, `finalize-tx-persistence`, `recover-transactions`, `take-snapshot`, `recreate-graph`,
   `persist-highest-transaction-id` — **reused as-is** (they operate on the
   journal/snapshot, not the heap).
 

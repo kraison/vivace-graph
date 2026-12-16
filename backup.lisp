@@ -231,10 +231,11 @@ trailer) from a legacy one (no header, unverifiable).")
       ;; verifiable -- a file with the header and no trailer was cut
       ;; short, however it got that way.
       (write-line +snapshot-header-line+ out)
+      ;; Each node's BACKUP drops a deleted node unless told (GH #643).
       (map-vertices (lambda (v)
                       (maybe-init-node-data v :graph graph)
                       (incf count)
-                      (backup v out))
+                      (backup v out :include-deleted-p include-deleted-p))
                     graph :include-deleted-p include-deleted-p)
       ;; By the engine's liveness, not a walk's (GH #630): a snapshot
       ;; holds every edge, whatever an add-on hides from a walk.
@@ -242,7 +243,7 @@ trailer) from a legacy one (no header, unverifiable).")
         (map-edges (lambda (e)
                      (maybe-init-node-data e :graph graph)
                      (incf count)
-                     (backup e out)
+                     (backup e out :include-deleted-p include-deleted-p)
                      (%warn-if-dangling-endpoint e (from e) graph)
                      (%warn-if-dangling-endpoint e (to e) graph))
                    graph :include-deleted-p include-deleted-p))

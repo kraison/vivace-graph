@@ -123,6 +123,22 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Transaction tests** (#604). `tests/transactions-paths-tests.lisp`
+  covers the paths of `transactions.lisp` no suite took: each
+  condition's report and each printed form; `commit` and `rollback`
+  outside a transaction, `commit` inside one, and a second `rollback`;
+  `vertex-history` given a limit below one, a string id, or an id the
+  graph lacks; a log record of an unknown node type, a size field cut
+  short and a `.txn` file missing its writes; `detach-store` on a store
+  with no system clock; a version whose data block cannot be freed;
+  the geometry defaults and the owner of a geometry method on a class
+  and its subclass; the peer helpers on a plain graph and a counter
+  file cut short; and which transaction a read goes through. Twins in
+  the suites that hold their fixtures: a filtered slave given a create,
+  a delete and an edge; a refused commit whose `.txn` file is already
+  gone; a reattach given a buffer-pool size; and a read snapshot during
+  a shadow load.
+
 - **Node record tests** (#604). `tests/primitive-node-paths-tests.lisp`
   covers the paths of `primitive-node.lisp` no suite took: each flag bit
   of a node head, written and read back by today's head reader and by
@@ -222,6 +238,13 @@ between releases; cutting a release renames it to the new version and dates it.
   read through a mix-in that nothing had finalized no longer faults on
   an unbound precedence list; and the query guard's name list includes
   the slots a type inherits from a mix-in and the mix-in's own name.
+
+- **`snapshot` with `:include-deleted-p` wrote no deleted node** (#643).
+  It walked the deleted nodes and counted each, but each node's
+  `backup` dropped them, so the file held only the live nodes while the
+  count it returned and its completion trailer included the deleted
+  ones, and a replay restored none. They are written now, and a replay
+  creates them as deleted. Without the flag nothing changes.
 
 - **`graph-stats` reported no writes** (#641). Its write rate,
   `:avg-writes-per-second`, and with `:detail-p` its `:writes-detail`,
@@ -423,6 +446,18 @@ between releases; cutting a release renames it to the new version and dates it.
   before.
 
 ### Removed
+
+- **Transaction code nothing called** (#604). The single-shot
+  persistence path `persist-transaction`, with `persist-tx`, its two
+  stream writers and `transaction-temporary-pathname`: a commit writes
+  its file through `prepare-tx-persistence` and
+  `finalize-tx-persistence`. `tx-writes-locks`, with
+  `ordered-bucket-locks` and `call-with-locks`; `applicable-views`,
+  with `call-for-applicable-views` and `do-applicable-views`; and
+  `object-set-empty-p`, `maybe-free-from-heap`,
+  `%multi-geometry-slot-class-p` and `recovery-transactions`. None was
+  exported, and nothing here or in the repositories that load the
+  engine calls them.
 
 - **Node record code that never ran** (#604). `save-node` and its one
   caller, `save-edge`, the write path from before transactions: nothing
