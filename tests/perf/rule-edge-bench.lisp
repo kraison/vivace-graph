@@ -1,9 +1,10 @@
-;;;; A derived claim and the rule that made it, with and without an edge
-;;;; between them (GH #646).  Name: the producer string alone, as today.
-;;;; Given: a slotless edge to the rule's record, the record in hand, as
-;;;; RUN-RULE would hold it.  Found: the same edge, the record found by
-;;;; the producer's name at each write, as write-time linking finds a
-;;;; subject (#369).  Own graph name and schema.  Reported, not gated.
+;;;; A derived claim and the rule that made it, with and without the
+;;;; claim layer's PRODUCER-OF edge between them (GH #646; spec
+;;;; docs/superpowers/specs/2026-12-16-producer-edge-design.md, 11).
+;;;; Name: a family declared :PRODUCER-LINKS NIL, the producer string
+;;;; alone.  Given: the record passed as :PRODUCER-NODE, as a rule run
+;;;; passes it.  Found: the engine's own lookup by the producer's name.
+;;;; A rule run, linked and not, by turns.  Own graph name and schema.
 
 (in-package #:graph-db/perf-test)
 
@@ -26,7 +27,10 @@
   :links t)
 (graph-db.spacetime:def-claim-link rr-fact rr-knows
   :graph-db-perf-rule-edge)
-(graph-db:def-edge rr-made-by () () :graph-db-perf-rule-edge)
+(graph-db.spacetime:def-claim-classes rr-quiet :graph-db-perf-rule-edge
+  :links t :producer-links nil)
+(graph-db.spacetime:def-claim-link rr-quiet rr-hears
+  :graph-db-perf-rule-edge)
 (graph-db.rules:def-rules-schema :graph-db-perf-rule-edge)
 
 (defmacro with-rr-graph ((g) &body body)
@@ -68,25 +72,31 @@ whose object is a value, with its SUBJECT-OF edge to its thing.  :LINK:
 a link claim, the edge between two things, so the rule's edge starts
 at an edge (#632).")
 
-(defun rr-derive (g j things rule-name)
-  "Derived claim J, as rule RULE-NAME writes it."
+(defun rr-derive (g j things rule family node)
+  "Derived claim J of FAMILY, as RULE writes it; NODE, when given, is
+passed as :PRODUCER-NODE."
   (let ((s (rr-key (mod j things)))
-        (producer (format nil "rule/~A" rule-name)))
+        (producer (format nil "rule/~A" (graph-db.rules:rule-name rule)))
+        (node-arg (and node (list :producer-node node))))
     (ecase *rr-kind*
       (:value
-       (graph-db.spacetime:make-claim
-        'rr-fact :graph g
-        :subject-namespace :rr-things :subject-key s
-        :object-namespace :rr-scores :object-key (format nil "s-~D" j)
-        :relation "rr-score" :producer producer :rule-version "1"
-        :standing :inferred))
+       (apply #'graph-db.spacetime:make-claim
+              family :graph g
+              :subject-namespace :rr-things :subject-key s
+              :object-namespace :rr-scores
+              :object-key (format nil "s-~D" j)
+              :relation "rr-score" :producer producer :rule-version "1"
+              :standing :inferred node-arg))
       (:link
-       (graph-db.spacetime:make-claim
-        'rr-fact :graph g
-        :subject-namespace :rr-things :subject-key s
-        :relation "rr-knows" :object-namespace :rr-things
-        :object-key (rr-key (mod (+ 1 (* 7 j) (floor j things)) things))
-        :producer producer :rule-version "1" :standing :inferred)))))
+       (apply #'graph-db.spacetime:make-claim
+              family :graph g
+              :subject-namespace :rr-things :subject-key s
+              :relation (if (eq family 'rr-fact) "rr-knows" "rr-hears")
+              :object-namespace :rr-things
+              :object-key (rr-key (mod (+ 1 (* 7 j) (floor j things))
+                                       things))
+              :producer producer :rule-version "1" :standing :inferred
+              node-arg)))))
 
 (defun rr-producer-rule (g claim)
   "CLAIM's rule record, found by the name its producer carries."
@@ -94,7 +104,7 @@ at an edge (#632).")
    g (subseq (graph-db.spacetime:claim-producer claim) 5)))
 
 (defun rr-ends (g node direction)
-  "The far ends of NODE's live RR-MADE-BY edges going DIRECTION."
+  "The far ends of NODE's live PRODUCER-OF edges going DIRECTION."
   (let ((out '()))
     (graph-db:map-edges
      (lambda (e)
@@ -103,37 +113,31 @@ at an edge (#632).")
                        (graph-db:from e))
                    :graph g)))
          (when far (push far out))))
-     g :vertex node :direction direction :edge-type 'rr-made-by)
+     g :vertex node :direction direction
+       :edge-type 'graph-db.spacetime:producer-of)
     out))
 
-(defstruct rr-way name write rule-of claims-of)
+(defstruct rr-way name family given-p rule-of claims-of)
 
 (defun rr-ways ()
-  (flet ((edge-to (g claim rule) (make-rr-made-by :graph g :from claim
-                                                  :to rule)))
-    (list
-     (make-rr-way
-      :name "name"
-      :write (lambda (g claim rule) (declare (ignore g claim rule)))
-      :rule-of (lambda (g c) (let ((r (rr-producer-rule g c)))
-                               (and r (list r))))
-      :claims-of (lambda (g rule)
-                   (graph-db.spacetime:claims-by-producer
-                    g 'rr-fact
-                    (format nil "rule/~A"
-                            (graph-db.rules:rule-name rule)))))
-     (make-rr-way
-      :name "given" :write #'edge-to
-      :rule-of (lambda (g c) (rr-ends g c :out))
-      :claims-of (lambda (g rule) (rr-ends g rule :in)))
-     (make-rr-way
-      :name "found"
-      :write (lambda (g claim rule)
-               (declare (ignore rule))
-               (let ((r (rr-producer-rule g claim)))
-                 (when r (edge-to g claim r))))
-      :rule-of (lambda (g c) (rr-ends g c :out))
-      :claims-of (lambda (g rule) (rr-ends g rule :in))))))
+  (list
+   (make-rr-way
+    :name "name" :family 'rr-quiet
+    :rule-of (lambda (g c) (let ((r (rr-producer-rule g c)))
+                             (and r (list r))))
+    :claims-of (lambda (g rule)
+                 (graph-db.spacetime:claims-by-producer
+                  g 'rr-quiet
+                  (format nil "rule/~A"
+                          (graph-db.rules:rule-name rule)))))
+   (make-rr-way
+    :name "given" :family 'rr-fact :given-p t
+    :rule-of (lambda (g c) (rr-ends g c :out))
+    :claims-of (lambda (g rule) (rr-ends g rule :in)))
+   (make-rr-way
+    :name "found" :family 'rr-fact
+    :rule-of (lambda (g c) (rr-ends g c :out))
+    :claims-of (lambda (g rule) (rr-ends g rule :in)))))
 
 (defvar *rr-rules* 1
   "How many rules derived the run's claims: one, as one rule concluded
@@ -171,9 +175,8 @@ rules, CLAIMS derived claims, the rules by turns."
           (graph-db:with-transaction ()
             (dotimes (k (min 250 (- claims j)))
               (let* ((rule (aref rules (mod j *rr-rules*)))
-                     (c (rr-derive g j things
-                                   (graph-db.rules:rule-name rule))))
-                (funcall (rr-way-write way) g c rule)
+                     (c (rr-derive g j things rule (rr-way-family way)
+                                   (and (rr-way-given-p way) rule))))
                 (setf (aref ids j) (graph-db:id c)))
               (incf j)))))
       (record (rr-label way "bytes")
@@ -196,12 +199,45 @@ rules, CLAIMS derived claims, the rules by turns."
                            (funcall (rr-way-claims-of way) g r))
                          (max 1 (floor 40000 claims))))))))
 
+(defun rr-run-case (linked n)
+  "One RUN-RULE of a stored rule over N premises on a fresh store, its
+family linking producers or, LINKED nil, opted out."
+  (with-rr-graph (g)
+    (let* ((family (if linked 'rr-fact 'rr-quiet))
+           (name (string-downcase (symbol-name family)))
+           (label (format nil "rr-run-~:[quiet~;linked~]" linked))
+           (i 0)
+           (rule nil)
+           (report nil))
+      (rr-setup g n 0)
+      (loop while (< i n) do
+        (graph-db:with-transaction ()
+          (dotimes (k (min 500 (- n i)))
+            (graph-db.spacetime:make-claim
+             family :graph g
+             :subject-namespace :rr-things :subject-key (rr-key i)
+             :object-namespace :rr-scores :object-key (format nil "s-~D" i)
+             :relation "rr-seen" :producer "bench" :standing :observed)
+            (incf i))))
+      (graph-db:with-transaction ()
+        (setf rule
+              (graph-db.rules:make-rule
+               :graph g :name "rr-run" :version "1" :family name
+               :head (format nil "(claim ?c ~A \"rr-things\" ?s ~
+                                  \"rr-score\" \"rr-scores\" ?o)" name)
+               :body (format nil "(claim ?p ~A \"rr-things\" ?s ~
+                                  \"rr-seen\" \"rr-scores\" ?o)" name))))
+      (timed-ops (label n)
+        (setf report (graph-db.rules:run-rule g rule)))
+      (record (format nil "~A-derived" label)
+              :derived (graph-db.rules:rule-report-derived report)))))
+
 (defun bench-rule-edge ()
   "GH #646: derived claims named by their rule's producer alone, and
-with an edge to the rule's record, given or found, on the same data.
-Two kinds of claim and two rule counts.  The ways go in an order
-RR_ROUND rotates, so over three rounds each is first, second and last
-once."
+with the engine's edge to the rule's record, given or found, on the
+same data; two kinds of claim and two rule counts.  Then one rule run,
+linked and not.  The ways go in an order RR_ROUND rotates, so over
+three rounds each is first, second and last once."
   (let ((things (scale 1000 100)) (claims (scale 10000 1000))
         (reads (scale 1000 100))
         (round (parse-integer (or (uiop:getenv "RR_ROUND") "0"))))
@@ -210,4 +246,6 @@ once."
         (dolist (rules '(1 100))
           (let ((*rr-rules* rules))
             (dolist (way (eb-rotated (rr-ways) round))
-              (rr-run-way way things claims reads))))))))
+              (rr-run-way way things claims reads))))))
+    (dolist (linked (eb-rotated '(t nil) round))
+      (rr-run-case linked (scale 2000 200)))))
