@@ -210,19 +210,55 @@ parent is a mix-in, and the sweep scans the family's vertex types (GH
                  *claim-families*)
         families)))
 
-(defun %missing-endpoints (claim graph)
-  "The (CTOR TYPE NAMESPACE KEY) entries of CLAIM's endpoints that have
-no edge in GRAPH; a unary claim has at most one."
+(defun %sweep-producer-id (graph producer namespace name memo)
+  "ID of the sole live producer record in GRAPH, memoizing misses too (#646)."
+  (multiple-value-bind (id found) (gethash producer memo)
+    (if found
+        id
+        (let ((nodes (remove-if #'graph-db:deleted-p
+                                (%same-store-candidates
+                                 graph namespace name nil))))
+          (setf (gethash producer memo)
+                (when (and nodes (null (rest nodes)))
+                  (graph-db:id (first nodes))))))))
+
+(defun %live-producer-record-p (id graph)
+  (let ((record (graph-db:lookup-vertex id :graph graph)))
+    (and record (not (graph-db:deleted-p record)))))
+
+(defun %linked-producer-p (claim graph)
+  ;; A link claim's own ends may be in another store.
+  (some (lambda (edge)
+          (and (not (graph-db:deleted-p edge))
+               (%live-producer-record-p (graph-db:to edge) graph)))
+        (graph-db:outgoing-edges claim :graph graph :edge-type 'producer-of
+                                 :include-deleted-p t)))
+
+(defun %missing-endpoints (claim graph &key producer-links producer-memo)
+  "Return (CTOR TYPE NAMESPACE KEY) entries for missing subject and
+object edges, and (CTOR PRODUCER-OF :RESOLVED NODE-ID) for a missing
+producer edge whose record exists in GRAPH."
   (let ((out '()))
-    (unless (%linked-edge claim graph 'subject-of)
-      (push (list #'make-subject-of 'subject-of
-                  (claim-subject-namespace claim) (claim-subject-key claim))
-            out))
-    (when (and (%binary-claim-p claim)
-               (null (%linked-edge claim graph 'object-of)))
-      (push (list #'make-object-of 'object-of
-                  (claim-object-namespace claim) (claim-object-key claim))
-            out))
+    (unless (typep claim 'graph-db:edge)
+      (unless (%linked-edge claim graph 'subject-of)
+        (push (list #'make-subject-of 'subject-of
+                    (claim-subject-namespace claim) (claim-subject-key claim))
+              out))
+      (when (and (%binary-claim-p claim)
+                 (null (%linked-edge claim graph 'object-of)))
+        (push (list #'make-object-of 'object-of
+                    (claim-object-namespace claim) (claim-object-key claim))
+              out)))
+    (when producer-links
+      (let ((producer (claim-producer claim)))
+        (multiple-value-bind (namespace name)
+            (%producer-record-designator producer)
+          (when (and namespace (not (%linked-producer-p claim graph)))
+            (let ((id (%sweep-producer-id graph producer namespace name
+                                          producer-memo)))
+              (when id
+                (push (list #'make-producer-of 'producer-of :resolved id)
+                      out)))))))
     (nreverse out)))
 
 (defun %sweep-collect (graph parents since limit)
@@ -232,24 +268,31 @@ MORE-P).  MORE-P means a further such claim exists; the scan then STOPS
 there, so LIMIT bounds the scan as well as the work (GH #372).  Runs
 inside the caller's read snapshot: the slots are read here, and only
 ids escape the pin."
-  (let ((work '()) (n 0) (more nil))
+  (let ((work '()) (n 0) (more nil)
+        (memo (make-hash-table :test 'equal)))
     (block scan
       (dolist (parent parents)
-        (graph-db:map-vertices
-         (lambda (c)
-           ;; No epoch = written before #347 or not yet committed:
-           ;; :SINCE cannot place it, so the window excludes it.
-           (when (or (null since)
-                     (let ((e (claim-commit-epoch c))) (and e (>= e since))))
-             (let ((missing (%missing-endpoints c graph)))
-               (when missing
-                 (when (and limit (>= n limit))
-                   (setf more t)
-                   (return-from scan))
-                 (push (cons (graph-db:id c) missing) work)
-                 (incf n)))))
-         ;; Vertex claims only: a link claim is its own edge.
-         graph :include-vertex-types (claim-family-vertex-types parent))))
+        (let ((producer-links (claim-family-producer-links parent)))
+          (flet ((visit (c)
+                   ;; No epoch = written before #347 or not yet committed:
+                   ;; :SINCE cannot place it, so the window excludes it.
+                   (when (or (null since)
+                             (let ((epoch (claim-commit-epoch c)))
+                               (and epoch (>= epoch since))))
+                     (let ((missing (%missing-endpoints
+                                     c graph :producer-links producer-links
+                                     :producer-memo memo)))
+                       (when missing
+                         (when (and limit (>= n limit))
+                           (setf more t)
+                           (return-from scan))
+                         (push (cons (graph-db:id c) missing) work)
+                         (incf n))))))
+            (if producer-links
+                (map-claims #'visit graph parent)
+                (graph-db:map-vertices
+                 #'visit graph :include-vertex-types
+                 (claim-family-vertex-types parent)))))))
     (values (nreverse work) more)))
 
 (defun %sweep-resolution (namespace key seen)
@@ -281,13 +324,16 @@ per ENDPOINT; the resolutions behind them are memoised per
       (destructuring-bind (claim-id . missing) entry
         (dolist (m missing)
           (destructuring-bind (ctor type namespace key) m
-            (unless (member namespace skipped)
-              (let ((hit (%sweep-resolution namespace key seen)))
-                (case hit
-                  (:none (incf unresolved))
-                  (:ambiguous (incf ambiguous))
-                  (:skip (push namespace skipped))
-                  (t (push (list claim-id ctor type hit) plan)))))))))
+            (cond
+              ((eq type 'producer-of)
+               (push (list claim-id ctor type key) plan))
+              ((not (member namespace skipped))
+               (let ((hit (%sweep-resolution namespace key seen)))
+                 (case hit
+                   (:none (incf unresolved))
+                   (:ambiguous (incf ambiguous))
+                   (:skip (push namespace skipped))
+                   (t (push (list claim-id ctor type hit) plan))))))))))
     (values (nreverse plan) unresolved ambiguous (nreverse skipped))))
 
 (defun %sweep-write (graph plan)
@@ -306,10 +352,13 @@ signalled."
             (let ((n 0))
               (dolist (step plan)
                 (destructuring-bind (claim-id ctor type node-id) step
-                  (let ((c (graph-db:lookup-vertex claim-id :graph graph)))
+                  (let ((c (graph-db:lookup-edge-end claim-id :graph graph)))
                     (when (and c
                                (not (graph-db:deleted-p c))
-                               (null (%linked-edge c graph type)))
+                               (if (eq type 'producer-of)
+                                   (and (%live-producer-record-p node-id graph)
+                                        (not (%linked-producer-p c graph)))
+                                   (null (%linked-edge c graph type))))
                       (funcall ctor :from claim-id :to node-id :graph graph)
                       (incf n)))))
               n))
@@ -339,7 +388,9 @@ sweep and backfill (GH #372, spec sec.5).  (VALUES LINKED UNRESOLVED
 AMBIGUOUS SKIPPED-NAMESPACES MORE-P): edges committed; endpoints with no
 node; endpoints with several; namespaces skipped for the whole call
 (unregistered, or a source store not open); whether a claim with a
-missing edge exists beyond this call's window.
+missing edge exists beyond this call's window.  The sweep also links
+a claim to its producer record in GRAPH.  A producer without a single
+live record contributes nothing to the counts or the window (#646).
 
 FAMILY is one parent class name (default: every family defined in
 GRAPH's schema); an unregistered one signals UNKNOWN-CLAIM-FAMILY, the

@@ -1,4 +1,4 @@
-;;;; Claim-to-producer edges at write time (GH #646, spec 4.1-4.4).
+;;;; Claim-to-producer edges at write time and in the sweep (GH #646).
 
 (in-package #:graph-db/spacetime-test)
 
@@ -58,7 +58,8 @@
   (make-pe-maker :maker-id "m-1"))
 
 (defun pe-write (form &key (producer "pe-maker/m-1")
-                           (relation "exists") producer-node)
+                           (relation "exists") producer-node
+                           (object-key "t-2") object-node)
   (let ((args (list :subject-namespace :pe-things :subject-key "t-1"
                     :producer producer :producer-node producer-node
                     :standing :inferred)))
@@ -67,7 +68,7 @@
       (:binary (apply #'make-pe-claim-binary :relation relation
                        :object-namespace :pe-things :object-key "t-2" args))
       (:link (apply #'make-pe-knows :object-namespace :pe-things
-                     :object-key "t-2" args))
+                     :object-key object-key :object-node object-node args))
       (:quiet (apply #'make-pe-quiet-unary :relation relation args)))))
 
 (defun pe-edges (claim &key include-deleted-p)
@@ -260,3 +261,145 @@
       (graph-db.spacetime::%producer-record-designator "pe-maker/a/b")
     (is (eq :pe-makers namespace))
     (is (string= "a/b" name))))
+
+(test sweep-links-a-producer-edge
+  (pe-with-graph (g)
+    (let ((maker (with-transaction () (pe-records)))
+          (*link-claims-at-write* nil))
+      (let ((vertex (with-transaction () (pe-write :unary)))
+            (link (with-transaction () (pe-write :link))))
+        (is (null (pe-edges vertex)))
+        (is (null (pe-edges link)))
+        ;; The vertex subject and both producers.
+        (is (= 3 (link-claim-endpoints g)))
+        (pe-check-edge vertex (id maker))
+        (pe-check-edge link (id maker))))))
+
+(defmacro pe-with-foreign-object ((object) &body body)
+  `(with-temp-directory (dir)
+     (let ((foreign (make-graph :graph-db-pe-foreign (namestring dir)
+                                :buffer-pool-size 1000)))
+       (unwind-protect
+            (let ((,object (with-transaction (:graph foreign)
+                             (make-pe-thing :graph foreign :thing-id "far"))))
+              ,@body)
+         (close-graph foreign :snapshot-p nil)))))
+
+(test pe-sweep-links-a-link-claim-with-a-foreign-end
+  (pe-with-graph (g)
+    (pe-with-foreign-object (object)
+      (let* ((maker (with-transaction () (pe-records)))
+             (*link-claims-at-write* nil)
+             (foreign (with-transaction ()
+                        (pe-write :link :object-key "far" :object-node object)))
+             (local (with-transaction () (pe-write :link))))
+        (is (equalp (id object) (graph-db:to foreign)))
+        (is (= 2 (link-claim-endpoints g)))
+        (is (zerop (link-claim-endpoints g)))
+        (pe-check-edge foreign (id maker))
+        (pe-check-edge local (id maker))))))
+
+(test pe-write-links-a-link-claim-with-a-foreign-end
+  (pe-with-graph (g)
+    (pe-with-foreign-object (object)
+      (let* ((maker (with-transaction () (pe-records)))
+             (*link-claims-at-write* t)
+             (claim (with-transaction ()
+                      (pe-write :link :object-key "far" :object-node object))))
+        (is (equalp (id object) (graph-db:to claim)))
+        (pe-check-edge claim (id maker))))))
+
+(test sweep-links-a-claim-written-before-its-record
+  (pe-with-graph (g)
+    (with-transaction () (make-pe-thing :thing-id "t-1"))
+    (let* ((claim (with-transaction () (pe-write :unary)))
+           (maker (with-transaction () (make-pe-maker :maker-id "m-1"))))
+      (is (= 1 (link-claim-endpoints g :family 'pe-claim)))
+      (pe-check-edge claim (id maker)))))
+
+(test sweep-again-links-nothing
+  (pe-with-graph (g)
+    (with-transaction () (pe-records))
+    (let* ((*link-claims-at-write* nil)
+           (link (with-transaction () (pe-write :link))))
+      (is (= 1 (link-claim-endpoints g :family 'pe-fact)))
+      (is (= 0 (link-claim-endpoints g :family 'pe-fact)))
+      (is (= 1 (length (pe-edges link)))))))
+
+(test sweep-skips-an-opted-out-family
+  (pe-with-graph (g)
+    (with-transaction () (pe-records))
+    (let ((claim (with-transaction () (pe-write :quiet))))
+      (is (= 0 (link-claim-endpoints g)))
+      (is (null (pe-edges claim))))))
+
+(test sweep-ignores-a-producer-without-a-record
+  (pe-with-graph (g)
+    (with-transaction () (pe-records))
+    (let ((claim (with-transaction ()
+                   (pe-write :unary :producer "pe-maker/missing"))))
+      (is (equal '(0 0 0 nil nil)
+                 (multiple-value-list (link-claim-endpoints g :limit 0))))
+      (is (equal '(0 0 0 nil nil)
+                 (multiple-value-list (link-claim-endpoints g))))
+      (is (null (pe-edges claim))))))
+
+(test sweep-does-not-stall-on-producers-without-records
+  (pe-with-graph (g)
+    (with-transaction () (make-pe-thing :thing-id "t-1"))
+    (with-transaction ()
+      (dotimes (i 30)
+        (pe-write :unary :relation (format nil "r-~D" i))))
+    (let* ((*link-claims-at-write* nil)
+           (claim (with-transaction () (pe-write :unary))))
+      (loop
+        (multiple-value-bind (linked u a s more)
+            (link-claim-endpoints g :limit 10)
+          (declare (ignore u a s))
+          (unless (and more (plusp linked)) (return))))
+      (is (claim-endpoint claim :subject)))))
+
+(test sweep-relinks-to-a-record-made-again
+  (pe-with-graph (g)
+    (let* ((maker (with-transaction () (pe-records)))
+           (claim (with-transaction () (pe-write :unary))))
+      (pe-check-edge claim (id maker))
+      (with-transaction () (graph-db:mark-deleted maker))
+      (is (null (pe-edges claim)))
+      (let ((new (with-transaction () (make-pe-maker :maker-id "m-1"))))
+        (is (= 1 (link-claim-endpoints g)))
+        (pe-check-edge claim (id new))))))
+
+(def-source pe-second-maker :graph-db-producer-edge-test
+    ((maker-id :initarg :maker-id))
+  :identity     (:namespace :pe-makers :key-slot maker-id)
+  :space        :none
+  :time         :none
+  :attribution  (:licence "CC0-1.0" :citation "PE fixtures")
+  :sensitivity  (:class :public)
+  :registration :none
+  :indexed-text :none)
+
+(test sweep-ambiguous-producer
+  (pe-with-graph (g)
+    (with-transaction () (pe-records))
+    (let ((*link-claims-at-write* nil))
+      (let ((claim (with-transaction () (pe-write :link))))
+        (with-transaction () (make-pe-second-maker :maker-id "m-1"))
+        (is (equal '(0 0 0 nil nil)
+                   (multiple-value-list (link-claim-endpoints g))))
+        (is (null (pe-edges claim)))))))
+
+(test sweep-producer-deleted-before-write
+  (pe-with-graph (g)
+    (let* ((maker (with-transaction () (pe-records)))
+           (*link-claims-at-write* nil)
+           (claim (with-transaction () (pe-write :link)))
+           (work (graph-db:with-read-snapshot (g)
+                   (graph-db.spacetime::%sweep-collect
+                    g (list (claim-family 'pe-fact)) nil nil)))
+           (plan (graph-db.spacetime::%sweep-resolve work)))
+      (is (= 1 (length plan)))
+      (with-transaction () (graph-db:mark-deleted maker))
+      (is (zerop (graph-db.spacetime::%sweep-write g plan)))
+      (is (null (pe-edges claim :include-deleted-p t))))))
