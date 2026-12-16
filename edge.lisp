@@ -243,8 +243,8 @@ does not know its kind (GH #632)."
 name, integer id, or :GENERIC) from node FROM to node TO in GRAPH, with the
 given WEIGHT and slot DATA; return it.  FROM and TO may be vertices or edges
 (GH #632), id arrays, or id strings.  Must run inside a transaction.  You
-normally call the generated MAKE-<type> constructor (e.g. (MAKE-FOLLOWS :FROM a :TO b)) instead.  :RETRY-P
-regenerates the id on a duplicate-key collision."
+normally call the generated MAKE-<type> constructor (e.g. (MAKE-FOLLOWS :FROM
+a :TO b)) instead.  :RETRY-P regenerates the id on a duplicate-key collision."
   (when (stringp id)
     (setq id (read-id-array-from-string id)))
   ;; An end is a node of either kind: a vertex or an edge (GH #632).
@@ -503,8 +503,9 @@ also matches its subtypes (see RESOLVE-NODE-TYPE-IDS) -- mirroring MAP-VERTICES.
 Restrict to a vertex's adjacent edges with :VERTEX plus :DIRECTION (:OUT or :IN),
 or to a specific endpoint pair with :FROM-VERTEX and :TO-VERTEX.  Each of the
 three takes a vertex or an edge: an edge may end at an edge (GH #632).
-Deleted edges are skipped unless :INCLUDE-DELETED-P.  With :COLLECT-P, collect and return FN's
-values; otherwise return NIL.  This drives OUTGOING-EDGES / INCOMING-EDGES.
+Deleted edges are skipped unless :INCLUDE-DELETED-P.  With :COLLECT-P, collect
+and return FN's values; otherwise return NIL.  This drives OUTGOING-EDGES /
+INCOMING-EDGES.
 
 Per-type walks OVERLAP by default: :INCLUDE-SUBCLASSES-P T expands a parent type
 over its subtypes, so summing parent + subtypes double-counts them.  A per-type
@@ -701,9 +702,10 @@ was reaped; :IF-REAPED :SKIP skips those reads and counts them
   "Return a list of edges directed out of VERTEX (i.e. whose FROM is VERTEX) in
 GRAPH.  VERTEX is a vertex or an edge: an edge's own edges are the ones
 that end at it (GH #632).  :EDGE-TYPE restricts to one edge type and
-:INCLUDE-EDGE-TYPES to a list of types (their union); with neither, all edge types are returned.  Unless
-:INCLUDE-SUBCLASSES-P is NIL (default T) each named type also matches its
-subtypes.  :INCLUDE-DELETED-P includes soft-deleted edges (excluded by default)."
+:INCLUDE-EDGE-TYPES to a list of types (their union); with neither, all edge
+types are returned.  Unless :INCLUDE-SUBCLASSES-P is NIL (default T) each
+named type also matches its subtypes.  :INCLUDE-DELETED-P includes
+soft-deleted edges (excluded by default)."
   (map-edges 'identity graph :vertex vertex :edge-type edge-type
              :include-edge-types include-edge-types
              :include-subclasses-p include-subclasses-p :direction :out
@@ -715,9 +717,10 @@ subtypes.  :INCLUDE-DELETED-P includes soft-deleted edges (excluded by default).
                                            include-deleted-p)
   "Return a list of edges directed into VERTEX (i.e. whose TO is VERTEX) in
 GRAPH.  VERTEX is a vertex or an edge (GH #632).  :EDGE-TYPE restricts to one
-edge type and :INCLUDE-EDGE-TYPES to a list of types (their union); with neither, all edge types are returned.  Unless
-:INCLUDE-SUBCLASSES-P is NIL (default T) each named type also matches its
-subtypes.  :INCLUDE-DELETED-P includes soft-deleted edges (excluded by default)."
+edge type and :INCLUDE-EDGE-TYPES to a list of types (their union); with
+neither, all edge types are returned.  Unless :INCLUDE-SUBCLASSES-P is NIL
+(default T) each named type also matches its subtypes.  :INCLUDE-DELETED-P
+includes soft-deleted edges (excluded by default)."
   (map-edges 'identity graph :vertex vertex :edge-type edge-type
              :include-edge-types include-edge-types
              :include-subclasses-p include-subclasses-p :direction :in
