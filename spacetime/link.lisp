@@ -106,6 +106,34 @@ and returns NIL (spec sec.4.1 step 3)."
                   namespace key (graph-db:id claim) c)
         nil))))
 
+(defun %link-producer (claim graph given creates)
+  "Verify GIVEN or link the producer record in GRAPH (GH #646, spec 4.3)."
+  (when (or given *link-claims-at-write*)
+    (let (namespace name verifying)
+      (handler-case
+          (progn
+            (multiple-value-setq (namespace name)
+              (%producer-record-designator (claim-producer claim)))
+            (when namespace
+              (when given
+                (setf verifying t)
+                (%verify-endpoint-node given namespace name)
+                (setf verifying nil))
+              (when *link-claims-at-write*
+                (let ((node (or given
+                                (%single-same-store-candidate
+                                 claim graph namespace name creates))))
+                  (when (and node
+                             (eq (graph-db::node-graph node) graph)
+                             (not (graph-db:deleted-p node)))
+                    (make-producer-of :from claim :to node :graph graph))))))
+        (error (c)
+          (when (and verifying (typep c 'endpoint-mismatch))
+            (error c))
+          (log:warn "GH #646: producer (~S ~S) of claim ~A not linked: ~A"
+                    namespace name (graph-db:id claim) c)
+          nil)))))
+
 (defun %verify-given-endpoints (claim subject-node object-node)
   "Verify the endpoint nodes the caller gave, creating no edge: the
 *LINK-CLAIMS-AT-WRITE* NIL path, where the switch defers the edge but
@@ -120,6 +148,7 @@ caller's error either way."
   claim)
 
 (defun %link-claim-at-write (claim &key subject-node object-node
+                                        producer-node (producer-links t)
                                         verify-only)
   "Link CLAIM's endpoints in its own store, inside the caller's open
 transaction (spec sec.4.1-4.2).  Returns CLAIM.  Never signals an ERROR
@@ -127,8 +156,11 @@ for the derived edge; ENDPOINT-MISMATCH is the caller's, not the edge's.
 VERIFY-ONLY (write-time linking switched off) checks the given nodes --
 pure: no candidate search, no transaction, no edge."
   (when verify-only
-    (return-from %link-claim-at-write
-      (%verify-given-endpoints claim subject-node object-node)))
+    (%verify-given-endpoints claim subject-node object-node)
+    (when (and producer-links producer-node)
+      (let ((*link-claims-at-write* nil))
+        (%link-producer claim nil producer-node nil)))
+    (return-from %link-claim-at-write claim))
   ;; NODE-GRAPH is internal to GRAPH-DB (not exported); GRAPH-DB::* is
   ;; the house idiom used elsewhere in this file for such symbols.
   (let ((graph (graph-db::node-graph claim))
@@ -140,14 +172,16 @@ pure: no candidate search, no transaction, no edge."
       (%link-endpoint claim graph #'make-object-of
                       (claim-object-namespace claim)
                       (claim-object-key claim) object-node creates))
+    (when producer-links
+      (%link-producer claim graph producer-node creates))
     claim))
 
 (defun %strip-endpoint-node-args (args)
-  "ARGS without :SUBJECT-NODE / :OBJECT-NODE, which the raw constructor
-must never see."
+  "ARGS without the caller's :SUBJECT-NODE, :OBJECT-NODE and :PRODUCER-NODE."
   (let ((copy (copy-list args)))
     (remf copy :subject-node)
     (remf copy :object-node)
+    (remf copy :producer-node)
     copy))
 
 ;;; ---------------------------------------------------------------------------

@@ -46,6 +46,7 @@
    #:claim-family-unary #:claim-family-binary
    #:claim-family-object #:claim-family-link
    #:claim-family-vertex-types
+   #:claim-family-producer-links
    ;; claims as edges (GH #630)
    #:def-claim-link #:create-claim-link #:make-claim
    #:map-claims #:claim-family-in-store-p
@@ -124,6 +125,10 @@
    #:subject-of-p #:object-of-p
    #:lookup-subject-of #:lookup-object-of
    #:subject-of/2 #:subject-of/3 #:object-of/2 #:object-of/3
+   ;; producer records (GH #646)
+   #:def-producer-namespace
+   #:producer-of #:make-producer-of #:producer-of-p #:lookup-producer-of
+   #:producer-of/2 #:producer-of/3
    #:claim-endpoint #:claim-endpoints #:node-claims
    #:endpoint-link-skipped #:endpoint-link-skipped-claim
    #:endpoint-link-skipped-namespace #:endpoint-link-skipped-key
