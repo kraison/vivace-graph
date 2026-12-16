@@ -694,7 +694,8 @@ cl-temporal-extent."
                (:file "touched-tests")                  ; GH #392
                (:file "validity-index-tests")           ; GH #499
                (:file "claim-link-tests")               ; GH #630
-               (:file "producer-edge-tests"))           ; GH #646
+               (:file "producer-edge-tests")            ; GH #646
+               (:file "source-node-tests"))             ; GH #647
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/spacetime-test
                                               :run-spacetime-tests)

@@ -113,6 +113,7 @@
    #:source-facets-indexed-text
    #:missing-source-facet #:invalid-source-facet #:not-a-source
    #:resolve-endpoint #:source-disclosable-p #:+disclosure-classes+
+   #:source-node                                          ; GH #647
    #:unknown-namespace #:ambiguous-endpoint #:ambiguous-endpoint-classes
    #:resolution-in-transaction #:namespace-sources
    #:unopened-source-graph #:unopened-source-graph-class
