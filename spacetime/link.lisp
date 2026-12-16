@@ -56,6 +56,25 @@ common case and must not cost a condition per write (GH #369)."
           (push n hits))))
     (remove-duplicates hits :key #'graph-db:id :test #'equalp)))
 
+(defun source-node (graph namespace key)
+  "The one live record in GRAPH that is a registered source of NAMESPACE
+with identity key KEY, or NIL when none or deleted.  Returns (VALUES
+NIL :AMBIGUOUS) when more than one live candidate matches.  Usable
+inside or outside a transaction, same store only; never signals for
+what it cannot find.  RESOLVE-ENDPOINT is the cross-store reader and
+refuses a transaction."
+  ;; GH #647: filter %TRANSACTION-CREATES to GRAPH so another store's
+  ;; open transaction cannot leak into GRAPH.
+  (let* ((creates (remove-if-not (lambda (n)
+                                   (eq (graph-db::node-graph n) graph))
+                                 (%transaction-creates)))
+         (cands (remove-if #'graph-db:deleted-p
+                           (%same-store-candidates
+                            graph namespace key creates))))
+    (cond ((null cands) nil)
+          ((cdr cands) (values nil :ambiguous))
+          (t (first cands)))))
+
 (defun %verify-endpoint-node (node namespace key)
   "Signal ENDPOINT-MISMATCH unless NODE is a registered source of
 NAMESPACE whose identity key is KEY (spec sec.4.2 step 1).  An

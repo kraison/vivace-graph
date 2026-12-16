@@ -7320,6 +7320,16 @@ Linking happens in the constructor, inside your transaction:
   ~:subject-node~ / ~:object-node~ and the engine verifies it is a source
   of that namespace with that key — ~endpoint-mismatch~, an error, if not.
 
+The same-store lookup is exported as ~(source-node graph namespace
+key)~ (GH #647): the one live record in GRAPH that is a registered
+source of NAMESPACE with identity key KEY, seen through the index and,
+inside a transaction, that transaction's own creates in GRAPH. NIL for
+none, for a namespace with no registered source in GRAPH and for a
+deleted record; ~(values nil :ambiguous)~ for several. It works inside
+or outside a transaction, never crosses stores and never signals, so a
+library can link its own records to a thing as it writes them;
+~resolve-endpoint~ remains the cross-store reader.
+
 Linking never fails a claim write. Retraction keeps the edges (the
 record of what was believed); reads filter by currency. Deleting a
 claim or a source hides the edges through ~active-edge-p~, and

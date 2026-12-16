@@ -132,6 +132,10 @@ or NIL (#415). `graph-db:def-unique` declares a tuple constraint.
   through the claim readers, such as `claims-touching` and
   `node-claims` (GH #630,
   `docs/superpowers/specs/2026-12-14-claims-as-edges-design.md`).
+- **A record by namespace and key inside a transaction is
+  `source-node`** (`spacetime/link.lisp`, GH #647): the same-store
+  lookup write-time linking uses, which sees the transaction's own
+  creates. `resolve-endpoint` crosses stores and refuses a transaction.
 - **A claim's rule, or whichever record its producer names, is one
   hop:** `claim-endpoint` with `:producer`, along the `producer-of`
   edge the claim layer writes when `def-producer-namespace` declares
