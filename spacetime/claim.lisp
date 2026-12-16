@@ -482,6 +482,8 @@ makes a unary claim unable to carry an object (design §3.1).")
 (graph-db:def-edge subject-of () () nil)
 (graph-db:def-edge object-of () () nil)
 (graph-db:def-edge producer-of () () nil)
+;; A device walk skips it unless named (#646, spec 4.7).
+(pushnew 'producer-of graph-db::*scope-walk-excluded-edge-types*)
 
 (defvar *link-claims-at-write* t
   "When true (the default) every MAKE-<claim> links its endpoints in the

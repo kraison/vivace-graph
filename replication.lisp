@@ -31,14 +31,20 @@ reuse the same disclosure test outside replication (e.g. a CoT/web projection)."
     (declare (ignore vertex device-scope))
     t))
 
+(defvar *scope-walk-excluded-edge-types* '()
+  "Edge types SCOPE-NODE-SET skips when given no EDGE-TYPES; naming one in
+EDGE-TYPES follows it.  The claim layer adds PRODUCER-OF, so a producer
+record is no hub that pulls its whole output (#646, spec 4.7).")
+
 (defun %resolve-vertex (v graph)
   "Coerce V (a vertex or a 16-byte id) to a vertex in GRAPH."
   (if (typep v 'vertex) v (lookup-vertex v :graph graph)))
 
 (defun scope-node-set (graph roots device-scope &key edge-types)
   "Compute the closed authority-scoped subgraph of GRAPH reachable from ROOTS (a
-list of vertices or ids), following only EDGE-TYPES (NIL = all types), under one
-read snapshot.  Returns (values vertex-table edge-table), each an id-table mapping
+list of vertices or ids), following only EDGE-TYPES (NIL = all types but
+*SCOPE-WALK-EXCLUDED-EDGE-TYPES*), under one read snapshot.  Returns
+(values vertex-table edge-table), each an id-table mapping
 node-id -> node, holding exactly the disclosable closure."
   (let ((vset (make-id-table))
         (eset (make-id-table))
@@ -77,9 +83,21 @@ node-id -> node, holding exactly the disclosable closure."
         (dolist (r roots) (visit (%resolve-vertex r graph)))
         (loop while queue do
           (let ((v (pop queue)))
-            (dolist (e (append
-                        (outgoing-edges v :graph graph :include-edge-types edge-types)
-                        (incoming-edges v :graph graph :include-edge-types edge-types)))
+            (dolist (e (if edge-types
+                           (append
+                            (outgoing-edges v :graph graph
+                                              :include-edge-types edge-types)
+                            (incoming-edges v :graph graph
+                                              :include-edge-types edge-types))
+                           ;; #646: skip the excluded types (spec 4.7)
+                           (let ((ex *scope-walk-excluded-edge-types*))
+                             (append
+                              (map-edges 'identity graph :vertex v
+                                         :direction :out :collect-p t
+                                         :exclude-edge-types ex)
+                              (map-edges 'identity graph :vertex v
+                                         :direction :in :collect-p t
+                                         :exclude-edge-types ex)))))
               ;; the other endpoint is whichever of from/to is not V
               (let ((other (lookup-vertex (if (uuid-array-equal (from e) (id v))
                                               (to e)

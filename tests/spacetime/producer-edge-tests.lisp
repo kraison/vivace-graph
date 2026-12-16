@@ -403,3 +403,129 @@
       (with-transaction () (graph-db:mark-deleted maker))
       (is (zerop (graph-db.spacetime::%sweep-write g plan)))
       (is (null (pe-edges claim :include-deleted-p t))))))
+
+;;; Reading the producer record, and the device walk (#646, spec 4.6-4.7).
+
+(defun pe-sorted-ids (nodes-or-ids)
+  "NODES-OR-IDS, a hash table's keys or a list of nodes, as sorted ids."
+  (sort (mapcar #'graph-db::string-id
+                (if (hash-table-p nodes-or-ids)
+                    (loop for id being the hash-keys of nodes-or-ids
+                          collect id)
+                    (mapcar #'id nodes-or-ids)))
+        #'string<))
+
+(defun pe-producer-id (claim)
+  (let ((record (claim-endpoint claim :producer)))
+    (and record (id record))))
+
+(test claim-endpoint-producer
+  (pe-with-graph (g)
+    (let* ((maker (with-transaction () (pe-records)))
+           (unary (with-transaction () (pe-write :unary)))
+           (link (with-transaction () (pe-write :link)))
+           (none (with-transaction ()
+                   (pe-write :unary :producer "pe-maker/m-9"))))
+      (is (equalp (id maker) (pe-producer-id unary)))
+      (is (equalp (id maker) (pe-producer-id link)))
+      (is (null (claim-endpoint none :producer)))
+      (multiple-value-bind (subject object) (claim-endpoints unary)
+        (is (not (null subject)))
+        (is (null object)))
+      (with-transaction () (graph-db:mark-deleted maker))
+      (is (null (claim-endpoint unary :producer)))
+      (is (null (claim-endpoint link :producer))))))
+
+(test claim-endpoint-producer-of-a-link-claim-with-a-foreign-end
+  (pe-with-graph (g)
+    (pe-with-foreign-object (object)
+      (let* ((maker (with-transaction () (pe-records)))
+             (claim (with-transaction ()
+                      (pe-write :link :object-key "far"
+                                      :object-node object))))
+        (is (equalp (id maker) (pe-producer-id claim)))
+        (is (equalp (id maker)
+                    (with-transaction () (pe-producer-id claim))))
+        (is (equal (pe-sorted-ids (list claim))
+                   (pe-sorted-ids (node-claims maker :role :producer))))
+        (is (equal (pe-sorted-ids (list claim))
+                   (with-transaction ()
+                     (pe-sorted-ids
+                      (node-claims maker :role :producer)))))))))
+
+(test node-claims-by-producer
+  (pe-with-graph (g)
+    (let* ((maker (with-transaction () (pe-records)))
+           (unary (with-transaction () (pe-write :unary)))
+           (binary (with-transaction () (pe-write :binary)))
+           (link (with-transaction () (pe-write :link)))
+           (other (with-transaction ()
+                    (pe-write :unary :producer "pe-maker/m-9"
+                                     :relation "other"))))
+      (declare (ignore other))
+      (is (equal (pe-sorted-ids (list unary binary link))
+                 (pe-sorted-ids (node-claims maker :role :producer))))
+      (is (equal (pe-sorted-ids (list unary binary))
+                 (pe-sorted-ids (node-claims maker :role :producer
+                                                   :family 'pe-claim))))
+      (is (equal (pe-sorted-ids (list link))
+                 (pe-sorted-ids (node-claims maker :role :producer
+                                                   :family 'pe-fact))))
+      (is (= 1 (length (node-claims maker :role :producer :limit 1))))
+      (retract-claim unary)
+      (is (equal (pe-sorted-ids (list binary link))
+                 (pe-sorted-ids (node-claims maker :role :producer
+                                                   :current t))))
+      ;; :EITHER is the subject or the object, never the producer.
+      (is (null (node-claims maker)))
+      (let ((subject (with-transaction ()
+                       (make-pe-claim-unary
+                        :subject-namespace :pe-makers :subject-key "m-1"
+                        :relation "made" :producer "pe-maker/m-1"
+                        :standing :inferred)))
+            (object (with-transaction ()
+                      (make-pe-claim-binary
+                       :subject-namespace :pe-things :subject-key "t-1"
+                       :object-namespace :pe-makers :object-key "m-1"
+                       :relation "uses" :producer "manual"
+                       :standing :inferred))))
+        (is (equal (pe-sorted-ids (list subject object))
+                   (pe-sorted-ids (node-claims maker :role :either))))
+        (is (equal (pe-sorted-ids (list unary binary link subject))
+                   (pe-sorted-ids (node-claims maker :role :producer))))))))
+
+(defun pe-walk-fixture ()
+  "A claim on t-1 and another on t-2, both by m-1.  Returns (VALUES
+CLAIM THING MAKER OTHER)."
+  (let* ((maker (with-transaction () (pe-records)))
+         (claim (with-transaction () (pe-write :unary)))
+         (other (with-transaction ()
+                  (make-pe-claim-unary
+                   :subject-namespace :pe-things :subject-key "t-2"
+                   :relation "exists" :producer "pe-maker/m-1"
+                   :standing :inferred))))
+    (values claim (claim-endpoint claim :subject) maker other)))
+
+(test device-walk-skips-producer-edges-by-default
+  (pe-with-graph (g)
+    (multiple-value-bind (claim thing maker other) (pe-walk-fixture)
+      (is (member 'producer-of graph-db::*scope-walk-excluded-edge-types*))
+      (multiple-value-bind (vset eset)
+          (graph-db::scope-node-set g (list claim) '("any"))
+        (is (equal (pe-sorted-ids (list claim thing)) (pe-sorted-ids vset)))
+        (is (equal (pe-sorted-ids
+                    (graph-db:outgoing-edges claim :edge-type 'subject-of))
+                   (pe-sorted-ids eset)))
+        (is (not (gethash (id (first (pe-edges claim))) eset)))
+        (is (not (gethash (id maker) vset)))
+        (is (not (gethash (id other) vset)))))))
+
+(test device-walk-follows-producer-edges-when-named
+  (pe-with-graph (g)
+    (multiple-value-bind (claim thing maker) (pe-walk-fixture)
+      (multiple-value-bind (vset eset)
+          (graph-db::scope-node-set g (list claim) '("any")
+                                    :edge-types '(subject-of producer-of))
+        (is (gethash (id thing) vset))
+        (is (gethash (id maker) vset))
+        (is (gethash (id (first (pe-edges claim))) eset))))))
