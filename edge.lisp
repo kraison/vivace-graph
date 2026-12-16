@@ -356,7 +356,8 @@ graph-class.lisp."
   ;; when it has no node there: a store holds ids minted elsewhere (a
   ;; replay into a store of another name, a restore across systems,
   ;; GH #209), and one of them may be its own edge.  So an end found
-  ;; in its own store costs no probe it did not cost before.
+  ;; as a vertex here, or as a node in its tagged store, costs no
+  ;; probe it did not cost before.
   (let ((v (lookup-vertex id :graph graph)))
     (if v
         (values v :found)
@@ -798,7 +799,9 @@ only."
                (%active-endpoint-status id graph class-hint)
              (ecase status
                ;; An end that is an edge is dead with its own ends,
-               ;; so a chain goes in one pass whatever its order.
+               ;; so a chain goes in one pass whatever its order;
+               ;; an end of unknown tag stays live in the recursion
+               ;; even under :TRUST-TAGS, so there it may take two.
                (:found (or (deleted-p v)
                            (and (typep v 'edge)
                                 (not (%end-edge-live-p

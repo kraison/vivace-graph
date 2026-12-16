@@ -224,7 +224,9 @@ a key while one in the same store becomes an edge.
   holds such edges.
 - `:claim` is a thing namespace for every family with links. Cost: a
   consumer that declared a link relation with an object in `:claim`
-  would see it stored as an edge; none does.
+  would see it stored as an edge, and in a store that already holds
+  such claims as vertices could write that relation in neither form
+  until they are migrated (#636); none does.
 - The rules layer is left as it is (sections 3, 9).
 
 ## 11. Acceptance

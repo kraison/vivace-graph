@@ -24,7 +24,8 @@ between releases; cutting a release renames it to the new version and dates it.
   one; `lookup-edge-end` returns the node an end names; `node-rank`
   returns a node's rank and signals `edge-rank-cycle`. Liveness is
   recursive: an edge about an edge whose own end is gone is hidden,
-  and `compact-edges` collects the chain in one pass. A general walk
+  and `compact-edges` collects the chain (in one pass, unless tags
+  are trusted and the chain ends at a tag no store has). A general walk
   stays on vertices and rank-1 edges: `traverse`, `k-hop/4`,
   `adjacent-vertices` and the DOT export skip an edge whose far end is
   an edge. The Prolog adjacency functors take an edge as a bound end

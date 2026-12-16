@@ -1321,7 +1321,8 @@ QUERY-PRECONDITION-ERROR (GH #506)."
 
 (defun %require-bound-ends-vertices (label from to)
   "Refuse FROM or TO, dereferenced, when bound to something that is no
-vertex, as %REQUIRE-VERTEX-ARG does (GH #629)."
+node, as %REQUIRE-VERTEX-ARG does (GH #629): a vertex or, since an
+edge may end at an edge, an edge (GH #632)."
   (unless (var-p from) (%require-vertex-arg label from))
   (unless (var-p to) (%require-vertex-arg label to)))
 

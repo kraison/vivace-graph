@@ -271,6 +271,9 @@
                 #:edge-exists-p
                 #:outgoing-edges
                 #:incoming-edges
+                ;; an edge that ends at an edge (GH #632)
+                #:lookup-edge-end #:node-rank
+                #:edge-rank-cycle #:edge-rank-cycle-node
                 #:traverse
                 #:traversal-path
                 #:end-vertex
