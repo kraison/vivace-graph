@@ -13,6 +13,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **`source-node`, the same-store lookup, exported** (#647):
+  `(graph-db.spacetime:source-node graph namespace key)` answers the one
+  live record of a registered source of NAMESPACE with identity key KEY
+  in GRAPH, inside or outside a transaction (seeing that transaction's
+  own creates in GRAPH), NIL for none and `(values nil :ambiguous)` for
+  several; never crosses stores and never signals. The lookup
+  write-time linking uses, for a library that links its own records
+  to a thing (manual, "Edges under claims").
+
 - **A claim's edge to its producer's record** (#646).
   `def-producer-namespace` declares that producers spelled
   `PREFIX/NAME` name the records of a namespace; a claim whose producer
