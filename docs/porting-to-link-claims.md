@@ -185,6 +185,27 @@ link claim whose ends are claims:
 
 The engine's own derivation and firing records are still key records.
 
+### A claim and the rule that made it
+
+A rule's or production's claims name it by producer, `rule/<name>` or
+`production/<name>`. Since GH #646 such a claim also has a
+`producer-of` edge to the stored record, written by the claim layer:
+
+- Read a claim's rule with `(claim-endpoint claim :producer)`, not by
+  parsing the producer and calling `find-rule`; a rule's claims with
+  `(node-claims rule :role :producer)` or `claims-by-producer`, which
+  is as fast.
+- If your application's own writers are records (an operator, a
+  service account), declare their prefix with `def-producer-namespace`
+  and their claims get the edge the same way. A writer that holds its
+  record passes it as `:producer-node`.
+- A family whose claims should not link (a provenance record that
+  repeats its claim's producer) is declared `:producer-links nil`.
+- A store written before #646 gains the edge on the claims it holds
+  from one `link-claim-endpoints`.
+- A device registered without edge types does not receive the edge or
+  the record; name `producer-of` to send them.
+
 ## 6. Walk
 
 - A walk along a link (`map-edges`, `outgoing-edges`, the walker)
