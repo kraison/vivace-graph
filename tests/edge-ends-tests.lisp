@@ -431,7 +431,17 @@
                (let ((*graph* g2))
                  (graph-db:replay g2 (merge-pathnames "txn-log/" dir1)
                                   :graph-db/test)
-                 (apply #'%een-check-tower g2 ids))
+                 (apply #'%een-check-tower g2 ids)
+                 ;; The replayed ids may carry the first store's tag:
+                 ;; an end that is an edge is still this store's own,
+                 ;; and its deletion still hides what ends at it.
+                 (destructuring-bind (a e n n2) ids
+                   (declare (ignore a n n2))
+                   (with-transaction ()
+                     (mark-deleted (lookup-edge e :graph g2)))
+                   (is (null (%een-scan g2)))
+                   (graph-db::compact-edges g2)
+                   (is (null (%een-scan g2 :include-deleted-p t)))))
             (ignore-errors (close-graph g2 :snapshot-p nil))
             (collect-garbage)))))))
 
@@ -489,3 +499,24 @@ split queued between the two, a second acquire would never return."
                  (sb-ext:timeout ()
                    (fail "the scan waited on its own table's lock")))
             (when writer (bt:join-thread writer))))))))
+
+(test an-end-edge-whose-id-carries-another-stores-tag
+  "A store holds ids minted elsewhere (a replay into a store of another
+name, a restore across systems).  One that is this store's own edge is
+found here, so deleting it hides what ends at it."
+  (with-een-graph (g)
+    (destructuring-bind (a b e) (%een-base)
+      (declare (ignore e))
+      (let* ((own (graph-db::store-id g))
+             (foreign (graph-db::gen-edge-id (if (< own 4000)
+                                                 (1+ own)
+                                                 (1- own)))))
+        (with-transaction ()
+          (make-een-joins :id foreign :from a :to b))
+        (let ((n (%een-note (lookup-vertex a) foreign)))
+          (is-true (%een-has n (%een-scan g)))
+          (is (= 2 (graph-db:node-rank (lookup-edge n) :graph g)))
+          (with-transaction () (mark-deleted (lookup-edge foreign)))
+          (is-false (%een-has n (%een-scan g)))
+          (graph-db::compact-edges g)
+          (is-false (%een-has n (%een-scan g :include-deleted-p t))))))))

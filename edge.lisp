@@ -351,23 +351,27 @@ RESOLVE-NODE-GRAPH / LOOKUP-VERTEX-ANYWHERE live in interface.lisp,
 loaded after this file; resolved at runtime like PIN-READ-EPOCH in
 graph-class.lisp."
   ;; An end is a vertex or an edge (GH #632).  The vertex table
-  ;; first, since nearly every end is one; the edge table only for an
-  ;; id that could be this store's, so an end in another store costs
-  ;; no probe it did not cost before.
+  ;; first, since nearly every end is one.  For an id tagged for
+  ;; another store, that store next, and this store's edge table only
+  ;; when it has no node there: a store holds ids minted elsewhere (a
+  ;; replay into a store of another name, a restore across systems,
+  ;; GH #209), and one of them may be its own edge.  So an end found
+  ;; in its own store costs no probe it did not cost before.
   (let ((v (lookup-vertex id :graph graph)))
     (if v
         (values v :found)
         (let ((tag (id-store-tag id)))
           (if (and tag (not (eql tag (store-id graph))))
               (multiple-value-bind (other status) (resolve-node-graph id)
-                (ecase status
-                  (:resolved
-                   (let ((r (lookup-edge-end id :graph other)))
-                     (if r
-                         (values r :found)
-                         (values nil :absent-in-store))))
-                  (:detached (values nil :detached))
-                  (:unknown (values nil :unknown))))
+                (let ((r (or (and (eq status :resolved)
+                                  (lookup-edge-end id :graph other))
+                             (lookup-edge id :graph graph))))
+                  (if r
+                      (values r :found)
+                      (values nil (ecase status
+                                    (:resolved :absent-in-store)
+                                    (:detached :detached)
+                                    (:unknown :unknown))))))
               (let ((e (lookup-edge id :graph graph)))
                 (cond
                   (e (values e :found))
