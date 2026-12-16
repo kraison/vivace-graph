@@ -33,6 +33,9 @@
 (def-claim-classes pe-fact :graph-db-producer-edge-test :links t)
 (def-claim-link pe-fact pe-knows :graph-db-producer-edge-test)
 (def-claim-classes pe-quiet :graph-db-producer-edge-test :producer-links nil)
+(def-claim-classes pe-hushed :graph-db-producer-edge-test
+  :links t :producer-links nil)
+(def-claim-link pe-hushed pe-hears :graph-db-producer-edge-test)
 (def-producer-namespace "pe-maker" :pe-makers)
 
 (defmacro pe-with-graph ((g &key memory directory) &body body)
@@ -197,6 +200,33 @@
     (with-transaction () (pe-records))
     (let ((claim (with-transaction () (pe-write :quiet))))
       (is (null (pe-edges claim))))))
+
+(test pe-a-link-family-that-opts-out
+  "A link claim of a family declared :PRODUCER-LINKS NIL gets no
+producer edge, at write or from the sweep (spec 4.4)."
+  (pe-with-graph (g)
+    (with-transaction () (pe-records))
+    (let ((claim (with-transaction ()
+                   (make-pe-hears :subject-namespace :pe-things
+                                  :subject-key "t-1"
+                                  :object-namespace :pe-things
+                                  :object-key "t-2"
+                                  :producer "pe-maker/m-1"
+                                  :standing :inferred))))
+      (is (null (pe-edges claim)))
+      (link-claim-endpoints g)
+      (is (null (pe-edges claim))))))
+
+(test pe-node-claims-skips-a-deleted-claim
+  "NODE-CLAIMS :ROLE :PRODUCER leaves out a claim deleted since, whose
+PRODUCER-OF edge is still indexed (spec 4.6)."
+  (pe-with-graph (g)
+    (let* ((maker (with-transaction () (pe-records)))
+           (kept (with-transaction () (pe-write :unary)))
+           (gone (with-transaction () (pe-write :binary))))
+      (with-transaction () (graph-db:mark-deleted gone))
+      (is (equal (pe-sorted-ids (list kept))
+                 (pe-sorted-ids (node-claims maker :role :producer)))))))
 
 (test pe-producer-edges-under-concurrent-writers
   (pe-with-graph (g)
