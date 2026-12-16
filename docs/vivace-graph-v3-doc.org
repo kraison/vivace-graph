@@ -7450,8 +7450,9 @@ Reading it:
 
 - ~(claim-endpoint claim :producer)~: the record, or NIL.
 - ~(node-claims record :role :producer)~: the claims whose producer is
-  RECORD, with ~node-claims~' filters. ~:either~ is still the subject
-  or the object, never the producer.
+  RECORD, with ~node-claims~' filters; none once RECORD is deleted, as
+  ~claim-endpoint~ then answers NIL. ~:either~ is still the subject or
+  the object, never the producer.
 - In Prolog, the edge functors: ~(outgoing-edges ?claim producer-of ?e
   ?rule)~ and ~(incoming-edges ?rule producer-of ?e ?claim)~.
 
