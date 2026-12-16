@@ -677,22 +677,25 @@ was reaped; :IF-REAPED :SKIP skips those reads and counts them
                (error 'as-of-refused :graph graph
                                      :epoch (as-of-epoch as-of)
                                      :reason :untyped-scan))
-             (map-lhash
-              #'(lambda (pair)
-                  (let ((edge (cdr pair)))
-                    (when (and edge (written-p edge)
-                               ;; Explicit :GRAPH -- see EMIT above.
-                               (or include-deleted-p
-                                   (active-edge-p edge :graph graph))
-                               (not (member (type-id edge) excluded)))
-                      (setf (id edge) (car pair))
-                      ;; The deserializer builds these; a side-effect
-                      ;; scan never sees ENSURE-NODE-BYTES (GH #53).
-                      (setf (node-graph edge) graph)
-                      (if collect-p
-                          (push (funcall fn edge) result)
-                          (funcall fn edge)))))
-              (edge-table graph)))))))
+             ;; Liveness may read this table for an end that is an
+             ;; edge, under the split lock the scan holds (GH #632).
+             (let ((*lhash-under-scan* (edge-table graph)))
+               (map-lhash
+                #'(lambda (pair)
+                    (let ((edge (cdr pair)))
+                      (when (and edge (written-p edge)
+                                 ;; Explicit :GRAPH -- see EMIT above.
+                                 (or include-deleted-p
+                                     (active-edge-p edge :graph graph))
+                                 (not (member (type-id edge) excluded)))
+                        (setf (id edge) (car pair))
+                        ;; The deserializer builds these; a side-effect
+                        ;; scan never sees ENSURE-NODE-BYTES (GH #53).
+                        (setf (node-graph edge) graph)
+                        (if collect-p
+                            (push (funcall fn edge) result)
+                            (funcall fn edge)))))
+                (edge-table graph))))))))
     (when collect-p (nreverse result))))
 
 (defmethod outgoing-edges ((vertex node) &key (graph *graph*) edge-type

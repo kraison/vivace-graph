@@ -448,3 +448,44 @@
                (is (null (outgoing-edges (lookup-vertex a) :graph g)))))
         (ignore-errors (close-graph g :snapshot-p nil))
         (collect-garbage)))))
+
+;;; The whole-table scan and its own table's lock
+
+#+sbcl
+(test an-untyped-scan-does-not-wait-on-its-own-table-lock
+  "The untyped scan holds the edge table's split lock for reading, and
+the liveness of an end that is an edge reads that table.  With a
+split queued between the two, a second acquire would never return."
+  (let ((graph-db::*cache-enabled* nil))
+    (with-een-graph (g)
+      (destructuring-bind (a b e) (%een-base)
+        (declare (ignore b))
+        (dotimes (i 40)
+          (%een-note (lookup-vertex a) (lookup-edge e)))
+        (let ((lock (graph-db::%lhash-split-lock
+                     (graph-db::edge-table g)))
+              (writer nil)
+              (seen 0))
+          (unwind-protect
+               (handler-case
+                   (sb-ext:with-timeout 30
+                     (map-edges
+                      (lambda (edge)
+                        (declare (ignore edge))
+                        (incf seen)
+                        ;; Queue a writer, as a split does, and wait
+                        ;; until it waits for this reader to leave.
+                        (unless writer
+                          (setf writer
+                                (bt:make-thread
+                                 (lambda ()
+                                   (graph-db::with-write-lock (lock)
+                                     nil))
+                                 :name "een split"))
+                          (loop until (graph-db::lock-writer lock)
+                                do (sleep 0.01))))
+                      g)
+                     (is (= 41 seen)))
+                 (sb-ext:timeout ()
+                   (fail "the scan waited on its own table's lock")))
+            (when writer (bt:join-thread writer))))))))
