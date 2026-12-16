@@ -64,8 +64,12 @@ Anti-goals, a failure even if it works:
   record is missing, retired or ambiguous.
 - A change to what an existing reader answers: `node-claims`'s
   `:either`, `claim-endpoint`'s two roles, `claims-by-producer`.
-- A rule run slower than the bench's "given" rate where the run holds
-  the record.
+- The engine's edge costing more than the hand-written one the bench
+  measured: on the built engine, a claim written with its record given
+  below 0.74 of the rate without the edge, or found below 0.70 (the low
+  ends of the recorded ranges; section 11).
+- A sweep that stalls: today's backfill loops stop when a call links
+  nothing (4.5).
 
 ## 3. Approaches
 
@@ -137,8 +141,15 @@ rules layer's `derivation` family opts out (5.1).
 `link-claim-endpoints` links a missing `producer-of` too:
 
 - `%missing-endpoints` adds a producer entry when the claim's
-  producer has a registered prefix, its family does not opt out, and
-  it has no live `producer-of` edge.
+  producer has a registered prefix, its family does not opt out, it
+  has no live `producer-of` edge, **and the record exists** in the
+  claim's own store, looked up once per producer for the call. A
+  registered producer with no record is not missing and not counted:
+  it is a normal state (a rule defined in the image only, a retired
+  production), and counting it would fill the `:limit` window with
+  claims that never link. A backfill loop that stops when a call links
+  nothing would then stop for good, leaving later claims without their
+  subject and object edges too (one consumer loops exactly so).
 - `%sweep-collect` also visits a family's link claims, for this edge
   only: a link claim is its own subject and object edge.
 - The producer entry resolves in the claim's own store
@@ -146,7 +157,9 @@ rules layer's `derivation` family opts out (5.1).
   looks in the registered class's store.
 - `%sweep-write` looks a link claim up with `lookup-edge-end`.
 
-The counts it returns cover the producer entries with the others.
+The counts it returns cover the producer entries with the others;
+an entry is only ever linked or, if its record went between the scan
+and the write, left for the next call.
 
 ### 4.6 Reading
 
@@ -187,12 +200,23 @@ write looks for one and finds none.
   edges end at a deleted node and the walk's liveness test hides them,
   as it hides a deleted thing's `subject-of` edges.
 
-## 6. The migration (#636)
+## 6. Existing claims
 
-A claim the migration writes again gets the edge at write time. The
-claims it leaves in place get it from the sweep, so the migration's
-last step is `link-claim-endpoints` on the store. #636's design takes
-this as one of its steps.
+The edge is written when a claim is created. The sweep links the
+rest, as it does for a thing made after the claims that name it:
+
+- **Stores written before this ships.** The CHANGELOG's upgrade note
+  says to run `link-claim-endpoints` once. A consumer that already
+  runs the sweep at start needs nothing more.
+- **Claims a rule run keeps.** A run refreshes the claims it keeps
+  (`%refresh-kept`) and does not create them, so it does not link
+  them: probing each kept claim's adjacency would cost every re-run.
+  A rule stored after it first ran from the image, or a production
+  created again after it was retired, has its kept claims linked by
+  the next sweep.
+- **The migration (#636).** A claim it writes again gets the edge at
+  write time; its last step runs the sweep for the rest. #636's design
+  takes this as one of its steps.
 
 ## 7. Cost
 
@@ -220,6 +244,9 @@ Each way in, and each twin:
 - `*link-claims-at-write*` nil, then the sweep: the edge, for a vertex
   claim and a link claim; a second sweep links nothing.
 - A claim written before its record, then the sweep: linked.
+- More claims than `:limit` whose registered producer has no record,
+  then a claim with a missing subject edge: a loop that stops when a
+  call links nothing links the subject (the stall of 4.5).
 - `claim-endpoint` `:producer`; `node-claims` `:role :producer`;
   `:either` unchanged on a node that is both a subject and a producer.
 - Rules: a run's derived claims and firings have the edge; its
@@ -254,13 +281,23 @@ figure, `docs/codebase-notes.md`, `CHANGELOG.md`,
   for RULE is whichever store declared it last.
 - **The names** `def-producer-namespace`, `producer-of`,
   `:producer-node`, `:producer-links`, the `:producer` role.
+- **A record that does not exist is not a missing edge** to the
+  sweep (4.5), unlike a subject that does not resolve.
+- **A rule run does not link the claims it keeps** (6); the sweep
+  does.
+- **The bench's gates** (11): the low ends of the recorded ranges.
 - **No new Prolog functor**: the edge functors reach it. For a link
   claim that rests on the edge functors taking an edge as an end,
   which #644 tracks.
 
 ## 11. Acceptance
 
-The tests of section 8 on SBCL, the main, spacetime and rules suites
-green, the coverage of the change read, `bench-rule-edge` run again on
-the built engine with a rule run's figures beside the bench's, and the
-documents of section 9.
+- The tests of section 8 on SBCL; the main, spacetime and rules
+  suites green; the coverage of the change read.
+- `bench-rule-edge` again on the built engine, three rounds, the ways
+  by turns. Its ways become: **name**, a second family declared with
+  `:producer-links nil`; **given**, `:producer-node`; **found**, the
+  engine's own lookup. Given at or above 0.74 of name, found at or
+  above 0.70 (anti-goals). A new case runs a rule over a store, its
+  family linked and opted out by turns, reported, not gated.
+- The documents of section 9.
