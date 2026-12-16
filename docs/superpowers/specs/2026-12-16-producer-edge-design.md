@@ -172,6 +172,15 @@ and the write, left for the next call.
   `(outgoing-edges ?claim producer-of ?e ?rule)` and
   `(incoming-edges ?rule producer-of ?e ?claim)`. No new functor.
 
+### 4.7 A device's replication walk
+
+`scope-node-set` (`replication.lisp`) with no edge types follows every
+edge type **except `producer-of`** (Kevin, 2026-12-16, on #646). A
+device that wants a claim's rule names `producer-of` in its edge
+types, and the walk then follows it both ways. What every device
+registered today receives is unchanged: without the exception a
+rule's record is a hub, and one claim pulls the rule's whole output.
+
 ## 5. The rules layer
 
 ### 5.1 The schema
@@ -257,13 +266,17 @@ Each way in, and each twin:
 - `def-producer-namespace` again with the same pair: no-op; with
   another namespace: signals.
 - Prolog: `outgoing-edges/4` from a derived claim reaches its rule.
+- A device scope with no edge types: the claim ships, its
+  `producer-of` edge and its rule's record do not, nor the rule's other
+  claims; with `producer-of` named: they do, as `disclosable-p` allows.
 
 ## 9. Documents
 
 `docs/vivace-graph-v3-doc.org` (the claim layer's linking and the
 rules chapter), `docs/rules.md`, `docs/architecture.md` and the claim
 figure, `docs/codebase-notes.md`, `CHANGELOG.md`,
-`docs/porting-to-link-claims.md` (#635).
+`docs/porting-to-link-claims.md` (#635), and the manual's
+replication chapter on a device's edge types (4.7).
 
 ## 10. Calls I made
 
