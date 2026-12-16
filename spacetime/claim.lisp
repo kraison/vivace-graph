@@ -97,6 +97,8 @@ was, since replacing it would orphan every existing claim of the family
   "Producer string prefix -> source namespace (GH #646).")
 
 (defun %register-producer-namespace (prefix namespace)
+  "Map PREFIX to NAMESPACE in *PRODUCER-NAMESPACES*; the same pair again
+is a no-op, another namespace for PREFIX signals (spec 4.1)."
   (check-type prefix string)
   (check-type namespace keyword)
   (let ((old (gethash prefix *producer-namespaces*)))
@@ -471,7 +473,12 @@ claim (design §3.1, GH #131 finding 1)."
   "Slots only BINARY-CLAIM carries.  Their absence from UNARY-CLAIM is what
 makes a unary claim unable to carry an object (design §3.1).")
 
-;;; Claim -> endpoint in the claim's store (GH #369, #646).
+;;; The three shipped edge classes (GH #369 spec sec.3; #646).  Direction
+;;; is claim -> endpoint, or claim -> its producer's record.  No default
+;;; store: MAKE-SUBJECT-OF and its twins refuse without :GRAPH, and the
+;;; wrapper always passes the claim's own graph.  No slots, no identity,
+;;; no index: the edge is a cache of one resolution; the slots stay the
+;;; truth.
 (graph-db:def-edge subject-of () () nil)
 (graph-db:def-edge object-of () () nil)
 (graph-db:def-edge producer-of () () nil)
@@ -480,8 +487,10 @@ makes a unary claim unable to carry an object (design §3.1).")
   "When true (the default) every MAKE-<claim> links its endpoints in the
 same transaction (spec sec.4).  Bind to NIL around a bulk load to write
 claims key-only and LINK-CLAIM-ENDPOINTS afterwards; the sec.9
-measurement toggles it (GH #372).  A given :SUBJECT-NODE, :OBJECT-NODE
-or :PRODUCER-NODE is still verified (GH #646).")
+measurement toggles it (GH #372).  Trap: a given :SUBJECT-NODE,
+:OBJECT-NODE or :PRODUCER-NODE is then still VERIFIED -- ENDPOINT-
+MISMATCH still fails the write -- but not linked; the sweep links it
+later (GH #646).")
 
 (defmacro def-claim-classes (parent graph-name
                              &key extra-slots temporal links
