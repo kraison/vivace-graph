@@ -4,6 +4,7 @@
 ;;;; Name: a family declared :PRODUCER-LINKS NIL, the producer string
 ;;;; alone.  Given: the record passed as :PRODUCER-NODE, as a rule run
 ;;;; passes it.  Found: the engine's own lookup by the producer's name.
+;;;; Hand: the edge written by hand on the opted-out family, the floor.
 ;;;; A rule run, linked and not, by turns.  Own graph name and schema.
 
 (in-package #:graph-db/perf-test)
@@ -117,7 +118,7 @@ passed as :PRODUCER-NODE."
        :edge-type 'graph-db.spacetime:producer-of)
     out))
 
-(defstruct rr-way name family given-p rule-of claims-of)
+(defstruct rr-way name family given-p hand-p rule-of claims-of)
 
 (defun rr-ways ()
   (list
@@ -136,6 +137,12 @@ passed as :PRODUCER-NODE."
     :claims-of (lambda (g rule) (rr-ends g rule :in)))
    (make-rr-way
     :name "found" :family 'rr-fact
+    :rule-of (lambda (g c) (rr-ends g c :out))
+    :claims-of (lambda (g rule) (rr-ends g rule :in)))
+   ;; The edge written by hand on an opted-out family, as the bench at
+   ;; 0b35d47 wrote it: the engine's GIVEN is measured against this.
+   (make-rr-way
+    :name "hand" :family 'rr-quiet :hand-p t
     :rule-of (lambda (g c) (rr-ends g c :out))
     :claims-of (lambda (g rule) (rr-ends g rule :in)))))
 
@@ -177,6 +184,9 @@ rules, CLAIMS derived claims, the rules by turns."
               (let* ((rule (aref rules (mod j *rr-rules*)))
                      (c (rr-derive g j things rule (rr-way-family way)
                                    (and (rr-way-given-p way) rule))))
+                (when (rr-way-hand-p way)
+                  (graph-db.spacetime:make-producer-of
+                   :graph g :from c :to rule))
                 (setf (aref ids j) (graph-db:id c)))
               (incf j)))))
       (record (rr-label way "bytes")
