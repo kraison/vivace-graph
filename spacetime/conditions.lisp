@@ -124,7 +124,7 @@ with different unary/binary classes (GH #323)."))
   ((node :initarg :node :reader endpoint-mismatch-node)
    (namespace :initarg :namespace :reader endpoint-mismatch-namespace)
    (key :initarg :key :reader endpoint-mismatch-key)
-   ;; :NOT-A-SOURCE or :KEY
+   ;; :NOT-A-SOURCE, :NOT-A-CLAIM or :KEY
    (reason :initarg :reason :reader endpoint-mismatch-reason))
   (:report (lambda (c s)
              (format s "~A is not the endpoint (~S ~S): ~A (GH #369)."
@@ -134,6 +134,8 @@ with different unary/binary classes (GH #323)."))
                      (ecase (endpoint-mismatch-reason c)
                        (:not-a-source
                         "its class is not a registered source of the namespace")
+                       (:not-a-claim
+                        "the namespace names claims and it is not one")
                        (:key "its identity key is not the claim's"))))))
 
 ;;; REGISTER-SOURCE (GH #378).

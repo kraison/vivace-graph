@@ -125,20 +125,40 @@ SYMBOL-NAME, not FORMAT: ~A on a symbol follows *PRINT-CASE*."
   (fdefinition (intern (concatenate 'string "MAKE-" (symbol-name class))
                        (symbol-package class))))
 
+(defun %claim-p (node)
+  "True when NODE is a claim of some registered family."
+  (loop for family being the hash-values of *claim-families*
+          thereis (typep node (claim-family-parent family))))
+
 (defun %link-end (graph role namespace key given creates)
   "The one node a link claim's ROLE end is: GIVEN, verified against
 NAMESPACE and KEY, else the single source node of them in GRAPH or in
 CREATES, the open transaction's own.  None or several signals
-UNRESOLVED-LINK-ENDPOINT: a link never falls back to a vertex claim."
-  (if given
-      (%verify-endpoint-node given namespace key)
-      (let ((candidates (%same-store-candidates graph namespace key
-                                                creates)))
-        (when (or (null candidates) (cdr candidates))
-          (error 'unresolved-link-endpoint
-                 :role role :namespace namespace :key key
-                 :reason (if candidates :ambiguous :none)))
-        (first candidates))))
+UNRESOLVED-LINK-ENDPOINT: a link never falls back to a vertex claim.
+An end in :CLAIM is a claim, a vertex or an edge, and KEY its identity
+key (GH #632)."
+  (let ((candidates
+          (cond ((not (eq namespace :claim))
+                 (if given
+                     (return-from %link-end
+                       (%verify-endpoint-node given namespace key))
+                     (%same-store-candidates graph namespace key
+                                             creates)))
+                ((null given) (claims-by-identity-key graph key))
+                ((not (%claim-p given))
+                 (error 'endpoint-mismatch
+                        :node given :namespace namespace :key key
+                        :reason :not-a-claim))
+                ((not (string= key (claim-identity-key given)))
+                 (error 'endpoint-mismatch
+                        :node given :namespace namespace :key key
+                        :reason :key))
+                (t (list given)))))
+    (when (or (null candidates) (cdr candidates))
+      (error 'unresolved-link-endpoint
+             :role role :namespace namespace :key key
+             :reason (if candidates :ambiguous :none)))
+    (first candidates)))
 
 (defun %make-link-claim (family class args)
   "Make the link claim ARGS describe, an edge of CLASS from its
@@ -209,9 +229,13 @@ noticed.")
     class))
 
 (defun %thing-namespace-p (namespace)
-  "True when NAMESPACE has a registered source: a claim's end there is
-a thing, which has a node, and not a value."
-  (and namespace (gethash namespace *namespace-sources*) t))
+  "True when NAMESPACE has a registered source, or is :CLAIM: a
+claim's end there is a thing or a claim, which has a node, and not a
+value (GH #632)."
+  (and namespace
+       (or (eq namespace :claim)
+           (gethash namespace *namespace-sources*))
+       t))
 
 (defun make-claim (family &rest args)
   "Make a claim of FAMILY (a parent name or a CLAIM-FAMILY) from ARGS,
@@ -309,7 +333,8 @@ be checked from here (design 5.6)."
         (case (gethash id fates)
           (:deleted nil)
           (:written t)
-          (t (let ((v (graph-db:lookup-vertex id :graph graph)))
+          ;; A vertex, or for an end in :CLAIM maybe an edge.
+          (t (let ((v (graph-db:lookup-edge-end id :graph graph)))
                (and v (not (graph-db:deleted-p v)))))))))
 
 (defun %representation-violation (w node family graph fates)
@@ -431,9 +456,11 @@ Read past the walk's test: a retracted claim counts."
            :record-reads nil)))
 
 (defun %validate-link-endpoints-kept (tx graph)
-  "The commit validator (GRAPH-DB:*COMMIT-VALIDATORS*): a vertex that
+  "The commit validator (GRAPH-DB:*COMMIT-VALIDATORS*): a node that
 is an end of a link claim, current or not, cannot be deleted, unless
-the same transaction deletes every such claim (design 5.6)."
+the same transaction deletes every such claim (design 5.6).  A vertex,
+or a link claim that another link claim ends at (GH #632); no other
+edge is an end of one, so no other delete pays for the look."
   (let ((links (loop for f in (%link-families)
                      collect (claim-family-link f))))
     (when links
@@ -441,7 +468,9 @@ the same transaction deletes every such claim (design 5.6)."
         (dolist (w (graph-db::writes tx))
           (let ((node (graph-db::node w)))
             (when (and (typep w 'graph-db::tx-delete)
-                       (typep node 'graph-db:vertex))
+                       (or (typep node 'graph-db:vertex)
+                           (some (lambda (link) (typep node link))
+                                 links)))
               (unless going
                 (setf going (make-hash-table :test 'equalp))
                 (dolist (d (graph-db::writes tx))

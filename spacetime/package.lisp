@@ -68,6 +68,7 @@
    #:claim-extent #:claims-touching
    #:claim-namespaces #:claim-relations #:claim-keys     ; GH #350
    #:claim-identity-key                                ; GH #303
+   #:claim-by-identity-key #:claims-by-identity-key   ; GH #632
    #:split-claim-identity-key                          ; GH #321
    #:malformed-claim-identity-key
    #:claim-version-stamp                               ; GH #300
