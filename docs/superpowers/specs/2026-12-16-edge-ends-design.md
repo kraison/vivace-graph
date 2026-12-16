@@ -104,7 +104,7 @@ readers.
   have methods for an edge. `map-edges`' `:vertex`, `:from-vertex`
   and `:to-vertex` take any node; the names stay.
   `edge-exists-p` takes any two nodes.
-- **`lookup-node ID &key graph`** returns the vertex or the edge an id
+- **`lookup-edge-end ID &key graph`** returns the vertex or the edge an id
   names in GRAPH, or NIL. **`node-rank NODE &key graph`** returns the
   rank; an end that is not found counts as rank 0; a cycle signals
   `edge-rank-cycle`.
@@ -183,7 +183,7 @@ snapshot and replay; a typed scan and each adjacency read return it;
 `outgoing-edges` and `incoming-edges` of an edge; the pair read;
 deleting the end hides it and `compact-edges` collects it; `traverse`
 neither follows nor reports it; `%neighbors` and the DOT export skip
-it; the Prolog functors bind an edge end; `lookup-node`; `node-rank`
+it; the Prolog functors bind an edge end; `lookup-edge-end`; `node-rank`
 at ranks 0 to 3 and on a cycle; an edge whose end is missing is as
 before.
 
