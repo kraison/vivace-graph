@@ -254,6 +254,11 @@ alone, so a lookup of the wrong kind behaves differently under it."
           (make-een-notes :id x2 :from a :to x1 :een-text "2"))
         (signals graph-db:edge-rank-cycle
           (graph-db:node-rank (lookup-edge x1) :graph g))
+        (is (search "its own end"
+                    (princ-to-string
+                     (handler-case
+                         (graph-db:node-rank (lookup-edge x1) :graph g)
+                       (graph-db:edge-rank-cycle (c) c)))))
         (is (graph-db::id-equal
              x1 (id (graph-db:edge-rank-cycle-node
                      (handler-case
@@ -634,3 +639,33 @@ trusted; a chain at it may then take a second pass."
              (let ((*graph* g)) (apply #'%een-check-tower g ids))
           (ignore-errors (close-graph g :snapshot-p nil))
           (collect-garbage))))))
+
+;;; What the coverage of the changed lines listed
+
+(test an-edge-about-an-edge-whose-near-end-is-gone-is-hidden
+  "The end edge's FROM, where the other test deletes its TO."
+  (with-een-graph (g)
+    (destructuring-bind (a b e) (%een-base)
+      (declare (ignore b))
+      (let* ((c (with-transaction ()
+                  (id (make-een-thing :een-name "c"))))
+             (n (%een-note (lookup-vertex c) (lookup-edge e))))
+        (is-true (%een-has n (%een-scan g)))
+        (with-transaction () (mark-deleted (lookup-vertex a)))
+        (is-false (%een-has n (%een-scan g)))))))
+
+(test node-rank-reads-the-nodes-own-store
+  (with-een-graph (g)
+    (destructuring-bind (a b e) (%een-base)
+      (declare (ignore b))
+      (let ((n (%een-note (lookup-vertex a) (lookup-edge e))))
+        (let ((*graph* nil))
+          (is (= 2 (graph-db:node-rank (lookup-edge n :graph g)))))))))
+
+(test the-adjacency-reads-refuse-what-is-no-node
+  (with-een-graph (g)
+    (dolist (read (list #'outgoing-edges #'incoming-edges))
+      (let ((c (handler-case (funcall read 42 :graph g)
+                 (graph-db:query-precondition-error (c) c))))
+        (is (typep c 'graph-db:query-precondition-error))
+        (is (search "a vertex or an edge" (princ-to-string c)))))))

@@ -618,7 +618,12 @@ names the end.  It never falls back to a vertex claim."
                              (cl-claim g "a" "knows" '(:cl-far . "f")
                                        :object-node f))))
                  (is (equalp (id a) (graph-db:from link)))
-                 (is (equalp (id f) (graph-db:to link))))
+                 (is (equalp (id f) (graph-db:to link)))
+                 ;; Its end is read from the store that holds it.
+                 (is (equalp (id f)
+                             (graph-db:id
+                              (claim-endpoint
+                               (cl-find g "a" "knows") :object)))))
                ;; Not given, it is not looked for in the other store.
                (signals unresolved-link-endpoint
                  (with-transaction (:graph g)
@@ -1433,13 +1438,18 @@ link claims, read back."
       (is (= 1 (length (graph-db:incoming-edges
                         k1 :graph g :edge-type 'rests-on))))
       ;; The node of another identity, and a node that is no claim.
-      (signals endpoint-mismatch
-        (with-transaction (:graph g)
-          (cl-cite g k1 k2 :object-node k1)))
-      (signals endpoint-mismatch
-        (with-transaction (:graph g)
-          (cl-cite g k1 k2 :object-node
-                   (first (cl-things g "z")))))
+      (flet ((refusal (node)
+               (handler-case
+                   (with-transaction (:graph g)
+                     (cl-cite g k1 k2 :object-node node))
+                 (endpoint-mismatch (c) c))))
+        (let ((c (refusal k1)))
+          (is (typep c 'endpoint-mismatch))
+          (is (eq :key (endpoint-mismatch-reason c))))
+        (let ((c (refusal (first (cl-things g "z")))))
+          (is (typep c 'endpoint-mismatch))
+          (is (eq :not-a-claim (endpoint-mismatch-reason c)))
+          (is (search "it is not one" (princ-to-string c)))))
       (is (null (graph-db:incoming-edges k2 :graph g
                                             :edge-type 'rests-on))))))
 
@@ -1601,3 +1611,30 @@ link claims, read back."
         (is (null (claim-by-identity-key g "not a key")))
         (is (null (claims-by-identity-key
                    g "p|cl-things|no|such|claim")))))))
+
+(test a-key-is-told-from-its-subjects-other-claims
+  "One subject and relation, two objects: the index read returns both
+claims, and the identity key picks its own."
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (with-transaction (:graph g) (cl-claim g "a" "knows" "c"))
+      (is (= 2 (length (claims-touching g 'cl-fact :cl-things "a"
+                                        :role :subject
+                                        :relation "knows"))))
+      (is (equal (list (cl-sid k1))
+                 (mapcar #'cl-sid
+                         (claims-by-identity-key
+                          g (claim-identity-key k1)))))
+      ;; So a link to it is not ambiguous.
+      (with-transaction (:graph g) (cl-cite g k2 k1))
+      (is (= 1 (length (graph-db:incoming-edges
+                        k1 :graph g :edge-type 'rests-on)))))))
+
+(test the-claim-functors-refuse-nothing-for-an-end-that-is-no-node
+  (with-cl-graph (g)
+    (multiple-value-bind (k1 k2) (cl-two-facts g)
+      (with-transaction (:graph g) (cl-cite g k2 k1))
+      (is (null (graph-db:select-flat (?o)
+                  (graph-db::related "no node" "rests-on" ?o))))
+      (is (null (graph-db:select-flat (?s)
+                  (graph-db::related ?s "rests-on" "no node")))))))
