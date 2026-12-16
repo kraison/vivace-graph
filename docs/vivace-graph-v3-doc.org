@@ -7455,12 +7455,14 @@ Reading it:
 - In Prolog, the edge functors: ~(outgoing-edges ?claim producer-of ?e
   ?rule)~ and ~(incoming-edges ?rule producer-of ?e ?claim)~.
 
-Going from a claim to its rule is the read this buys: about 2.4 times
+Going from a claim to its rule is the read this buys: about 2.2 times
 faster than parsing the producer and finding the rule by name. A rule's
 claims are no faster than ~claims-by-producer~, which already reads
 exactly those claims. A derived claim written with the record given
-costs about 0.4 ms more, 160 bytes more (~bench-rule-edge~,
-~docs/perf-baselines.md~). A device's replication walk does not follow
+costs about 0.6 ms and 160 bytes more, the same as writing the edge by
+hand; a rule run, which also evaluates its body and writes its
+provenance, ran at 0.73 to 0.97 of its rate without the edge
+(~bench-rule-edge~, ~docs/perf-baselines.md~). A device's replication walk does not follow
 ~producer-of~ unless the device names it (Chapter 16).
 
 Stores written before this need one sweep to gain the edge on the
