@@ -374,3 +374,77 @@
                           (select-flat (?x) (param ?a :a)
                             (retract een-notes ?a ?x))))))))
         (is-true (deleted-p (lookup-edge n)))))))
+
+;;; Task 5: the same after a reopen, a snapshot and replay, and on the
+;;; memory backend
+
+(defun %een-tower ()
+  "The base, a NOTES at its JOINS and a NOTES at that NOTES.
+=> (A E N N2) ids."
+  (destructuring-bind (a b e) (%een-base)
+    (declare (ignore b))
+    (let* ((n (%een-note (lookup-vertex a) (lookup-edge e)))
+           (n2 (%een-note (lookup-edge n) (lookup-edge e))))
+      (list a e n n2))))
+
+(defun %een-check-tower (g a e n n2)
+  (is (typep (lookup-vertex a :graph g) 'een-thing))
+  (is-true (graph-db::active-edge-p (lookup-edge n2 :graph g) :graph g))
+  (is (graph-db::id-equal n (from (lookup-edge n2 :graph g))))
+  (is (graph-db::id-equal e (to (lookup-edge n2 :graph g))))
+  (is (= 3 (graph-db:node-rank (lookup-edge n2 :graph g) :graph g)))
+  (is (equal (%een-sids (list (lookup-edge n :graph g)
+                              (lookup-edge n2 :graph g)))
+             (%een-sids (incoming-edges (lookup-edge e :graph g)
+                                        :graph g))))
+  (is (= 2 (length (%een-scan g)))))
+
+(test an-edge-to-an-edge-survives-a-reopen
+  (with-temp-directory (dir)
+    (let ((g (make-graph *een-graph-name* (namestring dir)
+                         :buffer-pool-size 1000)))
+      (unwind-protect
+           (destructuring-bind (a e n n2)
+               (let ((*graph* g)) (%een-tower))
+             (close-graph g :snapshot-p nil)
+             (setf g (open-graph *een-graph-name* (namestring dir)
+                                 :buffer-pool-size 1000))
+             (let ((*graph* g))
+               (%een-check-tower g a e n n2)))
+        (ignore-errors (close-graph g :snapshot-p nil))
+        (collect-garbage)))))
+
+(test an-edge-to-an-edge-survives-snapshot-and-replay
+  (with-temp-directory (dir1)
+    (with-temp-directory (dir2)
+      (let ((ids nil))
+        (let ((g (make-graph *een-graph-name* (namestring dir1)
+                             :buffer-pool-size 1000)))
+          (let ((*graph* g))
+            (setf ids (%een-tower))
+            ;; Two things and three edges.
+            (is (= 5 (graph-db:snapshot g))))
+          (close-graph g :snapshot-p nil))
+        (let ((g2 (make-graph *een-graph-name* (namestring dir2)
+                              :buffer-pool-size 1000)))
+          (unwind-protect
+               (let ((*graph* g2))
+                 (graph-db:replay g2 (merge-pathnames "txn-log/" dir1)
+                                  :graph-db/test)
+                 (apply #'%een-check-tower g2 ids))
+            (ignore-errors (close-graph g2 :snapshot-p nil))
+            (collect-garbage)))))))
+
+(test an-edge-to-an-edge-on-the-memory-backend
+  (with-temp-directory (dir)
+    (let ((g (graph-db::make-memory-graph *een-graph-name*
+                                          (namestring dir))))
+      (unwind-protect
+           (let ((*graph* g))
+             (destructuring-bind (a e n n2) (%een-tower)
+               (%een-check-tower g a e n n2)
+               (with-transaction () (mark-deleted (lookup-edge e)))
+               (is (null (%een-scan g)))
+               (is (null (outgoing-edges (lookup-vertex a) :graph g)))))
+        (ignore-errors (close-graph g :snapshot-p nil))
+        (collect-garbage)))))

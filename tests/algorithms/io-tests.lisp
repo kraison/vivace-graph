@@ -150,3 +150,28 @@ line, so a directory named with a space, a quote and a ; renders (GH
                             (merge-pathnames "g.svg" odd))
                            out))
               (is-true (probe-file out))))))))
+
+(test the-algorithms-stay-on-the-base-graph
+  "GH #632: an edge that ends at an edge is no step of a walk and no
+line of the DOT export, with the node cache on and off; degree counts
+it, being the number of edges at the vertex."
+  (with-populated-graph (g h '("A" "B") '(("A" "B")))
+    (let* ((a (gethash "A" h))
+           (ab (first (graph-db:outgoing-edges a :graph g))))
+      (with-transaction ()
+        (make-ae :from a :to ab :weight 1.0))
+      (dolist (cached '(t nil))
+        (let ((graph-db::*cache-enabled* cached))
+          ;; Warm the cache with the edge under its own id.
+          (graph-db:lookup-edge (id ab) :graph g)
+          (is (equal '("B")
+                     (mapcar (lambda (pair) (slot-value (car pair) 'name))
+                             (adjacent-vertices a :graph g
+                                                  :direction :out))))
+          (let ((dot (with-output-to-string (s)
+                       (graph->dot :graph g :stream s
+                                   :label-fn (lambda (v)
+                                               (slot-value v 'name))))))
+            (is (search "\"A\" -> \"B\"" dot))
+            (is (= 1 (count #\> dot))))
+          (is (= 2 (out-degree a :graph g))))))))
