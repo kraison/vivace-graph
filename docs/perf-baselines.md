@@ -760,3 +760,66 @@ GH #255.)
   the floor: the claim's slots, its two identity keys and its indexes
   are over nine tenths of a citation's bytes and about four fifths of
   its write time, in either form.
+- **#646, a derived claim and its rule** (`bench-rule-edge`, at
+  0b35d47): `results/rule-edge-646-linux-xen-1-0b35d47.report`,
+  `linux-xen-1`, SBCL 2.6.6, generation 5, 2026-12-16, the third of
+  three rounds, each in a fresh image. Rounds 1 and 2 in brackets.
+  Another session's jobs held the load between 11 and 18 on 30 cores
+  through rounds 1 and 2; it fell to 4 by the end of round 3. The
+  ways run one after
+  another on fresh stores of the same data, in an order that rotates
+  by round, so each is first, second and last once. 1,000 things and
+  10,000 derived claims, 250 to a transaction, each with producer
+  `rule/NAME`, a rule version and standing inferred; the rules are
+  stored `rule` records, made first. **name**: the producer alone, as
+  today. **given**: plus a slotless edge from the claim to its rule's
+  record, the record in hand, as `run-rule` would hold it.
+  **found**: the same edge, the record found by `find-rule` on the
+  producer's name at each write. A vertex claim is a binary claim
+  whose object is a value, with its `subject-of` edge to its thing; a
+  link claim is the edge between two things, so the rule's edge
+  starts at an edge. One rule concluded all 10,000 claims, or 100
+  rules 100 each.
+
+  | Claims written per second | name | given | found |
+  |---|---|---|---|
+  | vertex claim, one rule | 418 (435, 391) | 381 (323, 376) | 352 (305, 298) |
+  | vertex claim, 100 rules | 448 (383, 396) | 390 (331, 351) | 352 (313, 307) |
+  | link claim, one rule | 499 (425, 425) | 426 (367, 343) | 379 (320, 315) |
+  | link claim, 100 rules | 500 (444, 425) | 409 (341, 354) | 393 (331, 327) |
+
+  Bytes per claim, the two allocator regions: 1,554 and 1,434 by
+  name, 1,714 and 1,594 with the edge, vertex and link claim: 160
+  more, about a tenth. The store's files did not grow at this size.
+
+  1,000 claims, read 40 times a case, and every rule's claims, read
+  enough times to make 40,000; every way finds one rule for each of
+  the 1,000 claims, and the same 10,000 claims. A claim's rule by name parses the producer and
+  calls `find-rule`; by the edge it is `map-edges` out of the claim
+  and the far end. A rule's claims by name is `claims-by-producer`
+  over the family; by the edge, `map-edges` into the rule and each
+  far end.
+
+  | Read, per second | name | given | found |
+  |---|---|---|---|
+  | a claim's rule, vertex claim, one rule | 22,086 (29,939, 31,371) | 90,906 (85,650, 79,049) | 90,700 (72,990, 92,804) |
+  | a claim's rule, vertex claim, 100 rules | 29,739 (22,484, 25,380) | 98,277 (91,321, 94,115) | 87,909 (91,113, 72,069) |
+  | a claim's rule, link claim, one rule | 40,403 (27,173, 30,417) | 67,909 (59,789, 63,895) | 70,173 (66,776, 53,474) |
+  | a claim's rule, link claim, 100 rules | 32,572 (29,805, 27,642) | 76,333 (57,387, 54,568) | 75,469 (45,505, 53,048) |
+  | a rule's claims (claims), vertex claim, one rule | 204,074 (176,985, 153,841) | 215,046 (173,154, 187,786) | 186,040 (188,674, 177,772) |
+  | a rule's claims (claims), vertex claim, 100 rules | 197,038 (145,449, 130,288) | 180,989 (143,364, 172,408) | 205,121 (178,566, 188,673) |
+  | a rule's claims (claims), link claim, one rule | 141,839 (102,298, 111,416) | 110,189 (91,321, 66,999) | 99,006 (100,247, 78,429) |
+  | a rule's claims (claims), link claim, 100 rules | 115,603 (93,893, 91,951) | 112,990 (86,204, 103,090) | 110,189 (79,678, 94,559) |
+
+  Over the twelve runs of each way, the edge with the rule in hand
+  writes at 0.86 of the rate by name (0.74 to 0.96), about 0.4 ms a
+  claim, near the 0.35 ms a bare edge takes alone (#632); found at
+  each write, 0.77 (0.70 to 0.84), about 0.7 ms. One rule holding
+  10,000 incoming edges writes no slower than a hundred holding 100.
+  A claim's rule is 1.7 to 4.1 times faster by the edge, 2.4 in the
+  middle. A rule's claims are no faster (0.60 to 1.32 of the rate by
+  name, 0.98 in the middle): the producer index is already one read
+  of exactly those claims. The derived claims are written with
+  `make-claim`, not by a rule run, which also evaluates the body and
+  writes a derivation record a premise, so in a run the edge is a
+  smaller share than here.
