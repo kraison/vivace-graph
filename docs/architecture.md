@@ -36,7 +36,9 @@ frees what a skip list's removals deferred, in the disk figure's
 branch, 2026-12-15 (#630: the link claim in the claim model; #631, a
 declaration's build under a mix-in owner, changes no figure), and
 against the #632 branch, 2026-12-16 (#632: an edge may end at an
-edge, and a link claim at a claim, in the claim model's link box).
+edge, and a link claim at a claim, in the claim model's link box), and
+against the #646 branch, 2026-12-16 (#646: a claim's `producer-of`
+edge to its rule's or production's record, in the claim model).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -196,16 +198,19 @@ with the claim's slots on the edge. Since #632 an edge may end at an
 edge, so a link claim's end may itself be a claim, named by namespace
 `:claim` and its identity key. The rules layer's derivation and
 firing records are not written that way yet and still name claims by
-key, as the figure shows. The manual's spacetime chapters and
+key, as the figure shows. Since #646 a claim whose producer names a
+stored record (`rule/NAME`, `production/NAME`, or a prefix an
+application declares) also has a `producer-of` edge to it. The manual's spacetime chapters and
 `docs/rules.md` give the semantics.
 
 ![the spacetime claim model: a claim family's slots and keys, its
 endpoints, the rules schema and the derivation and firing records that
 name claims by identity key](architecture/claims.svg)
 
-A solid arrow is an edge node the store can follow: the `subject-of`
-and `object-of` edges, which are an optional cache made only when the
-endpoint is unambiguous and in the same store, and a link claim, which
+A solid arrow is an edge node the store can follow: the `subject-of`,
+`object-of` and `producer-of` edges, which are an optional cache made
+only when the endpoint or the producer's record is unambiguous and in
+the same store, and a link claim, which
 is itself the edge between its two ends. With `:links` the parent and
 `<parent>-object` are mix-ins, neither vertex nor edge, so each index
 and the binary identity cover a claim whichever way it is stored; a
@@ -215,8 +220,12 @@ deleted. A dashed arrow is a
 value: an endpoint is named by namespace and key and found through its
 class's key-slot index; a derivation's subject and object are identity
 keys, so a premise may sit in another store, named by `method`; a
-derived claim names its rule only through the string `rule/NAME` and
-its `rule-version`; a firing names its production by relation. Not
+derived claim names its rule through the string `rule/NAME` and
+its `rule-version`, and since #646 also by a `producer-of` edge to
+the stored record, derived from that string as `subject-of` is from
+the subject's key (a derivation record opts out, so it names its rule
+by the string alone); a firing names its production by relation and
+by a `producer-of` edge. Not
 drawn: the registration claims `register-node` writes (binary claims
 with standing `:inferred`), the retraction and reopen steps, which are
 a copy and a save that close or reopen the transaction extent, and the
@@ -229,6 +238,10 @@ heads, not an entity of the model.
 `spacetime/claim-link.lisp` at the #630 branch, with `%link-end` and
 `%thing-namespace-p` at the #632 branch, and `edge.lisp`
 (`%active-endpoint-status`, `lookup-edge-end`, `node-rank`) there;
+for the producer edge, `spacetime/claim.lisp` (`producer-of`,
+`def-producer-namespace`), `spacetime/link.lisp` (`%link-producer`,
+`%missing-endpoints`) and `rules/schema.lisp` (`def-rules-schema`) at
+the #646 branch;
 `spacetime/claim-query.lisp:29-131, 162-244,
 396-462, 520-581, 643-690`; `spacetime/source.lisp:16-45, 199-279`;
 `spacetime/resolve.lisp:9-72`; `spacetime/link.lisp:41-143, 285-300`;

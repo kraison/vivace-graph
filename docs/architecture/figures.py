@@ -532,6 +532,14 @@ def fig_claims():
     f.label(700, 244, "from", "middle")
     f.edge([(930, 250), (1088, 250), (1088, src["b"])])
     f.label(1010, 244, "to: the endpoint's id", "middle")
+    # a registered producer's record: the producer-of edge (GH #646),
+    # derived from the producer, which stays the truth
+    y = claim["y"] + 41
+    f.edge([(cl, y), (rule["r"], y)])
+    f.label(292, y - 6, "producer-of", "middle")
+    y = fire["y"] + 41
+    f.edge([(cl, y), (prod["r"], y)])
+    f.label(292, y - 6, "producer-of", "middle")
     # producer strings name a rule, by name
     y = claim["row"](3)
     f.edge([(cl, y), (rule["r"], y)], cls="soft")
