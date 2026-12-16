@@ -125,7 +125,8 @@ and returns NIL (spec sec.4.1 step 3)."
                                  claim graph namespace name creates))))
                   (when (and node
                              (eq (graph-db::node-graph node) graph)
-                             (not (graph-db:deleted-p node)))
+                             (%live-producer-record-p (graph-db:id node)
+                                                      graph))
                     (make-producer-of :from claim :to node :graph graph))))))
         (error (c)
           (when (and verifying (typep c 'endpoint-mismatch))
@@ -221,10 +222,6 @@ parent is a mix-in, and the sweep scans the family's vertex types (GH
           (setf (gethash producer memo)
                 (when (and nodes (null (rest nodes)))
                   (graph-db:id (first nodes))))))))
-
-(defun %live-producer-record-p (id graph)
-  (let ((record (graph-db:lookup-vertex id :graph graph)))
-    (and record (not (graph-db:deleted-p record)))))
 
 (defun %linked-producer-p (claim graph)
   ;; A link claim's own ends may be in another store.

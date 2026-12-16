@@ -159,6 +159,17 @@
         (let ((claim (with-transaction () (pe-write form))))
           (is (null (pe-edges claim :include-deleted-p t))))))))
 
+(test pe-no-edge-to-a-deleted-given-record
+  (pe-with-graph (g)
+    (let ((maker (with-transaction () (pe-records))))
+      (with-transaction () (graph-db:mark-deleted maker))
+      (dolist (form '(:unary :link))
+        (let* ((claim (with-transaction ()
+                        (pe-write form :producer-node maker)))
+               (written (graph-db:lookup-edge-end (id claim) :graph g)))
+          (is (string= "pe-maker/m-1" (claim-producer written)))
+          (is (null (pe-edges claim :include-deleted-p t))))))))
+
 (test pe-no-edge-to-another-store
   (pe-with-graph (g)
     (with-temp-directory (dir)
@@ -493,6 +504,20 @@
                    (pe-sorted-ids (node-claims maker :role :either))))
         (is (equal (pe-sorted-ids (list unary binary link subject))
                    (pe-sorted-ids (node-claims maker :role :producer))))))))
+
+(test pe-node-claims-of-a-deleted-record
+  (pe-with-graph (g)
+    (let* ((maker (with-transaction () (pe-records)))
+           (claim (with-transaction () (pe-write :link))))
+      (is (equal (pe-sorted-ids (list claim))
+                 (pe-sorted-ids
+                  (node-claims maker :role :producer :current t))))
+      (with-transaction () (graph-db:mark-deleted maker))
+      (let ((deleted (lookup-vertex (id maker) :graph g)))
+        (is (graph-db:deleted-p deleted))
+        (is (null (claim-endpoint claim :producer)))
+        (is (null (node-claims maker :role :producer :current t)))
+        (is (null (node-claims deleted :role :producer :current t)))))))
 
 (defun pe-walk-fixture ()
   "A claim on t-1 and another on t-2, both by m-1.  Returns (VALUES

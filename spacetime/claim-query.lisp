@@ -477,6 +477,10 @@ subsystem exists to keep those two cases from being confused."
 probe behind every \"is this endpoint linked?\" read (GH #369)."
   (first (graph-db:outgoing-edges claim :graph graph :edge-type type)))
 
+(defun %live-producer-record-p (id graph)
+  (let ((record (graph-db:lookup-vertex id :graph graph)))
+    (and record (not (graph-db:deleted-p record)))))
+
 (defun claim-endpoint (claim role &key (graph (graph-db::node-graph claim)))
   "CLAIM's linked ROLE endpoint node -- :SUBJECT or :OBJECT -- from its
 outgoing SUBJECT-OF / OBJECT-OF edge in GRAPH (its own store), or NIL
@@ -571,7 +575,8 @@ claims (GH #408), as CLAIMS-TOUCHING does (GH #324)."
       (when (member role '(:object :either)) (collect 'object-of)))
     ;; A producer's claims may be link claims: read past a walk's test,
     ;; as the link claims below are (GH #646).
-    (when (eq role :producer)
+    (when (and (eq role :producer)
+               (%live-producer-record-p (graph-db:id node) graph))
       (graph-db:map-edges
        (lambda (e)
          (unless (graph-db:deleted-p e)
