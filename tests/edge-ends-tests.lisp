@@ -15,6 +15,15 @@
 (def-edge een-notes () ((een-text :initarg :een-text))
   :graph-db-edge-ends-test)
 
+(defparameter *een-far-name* :graph-db-edge-ends-far)
+
+(eval-when (:load-toplevel :execute)
+  (setf (gethash *een-far-name* graph-db::*schema-node-metadata*) nil))
+
+(def-vertex een-far-thing () ((een-name :initarg :een-name))
+  :graph-db-edge-ends-far)
+(def-edge een-far-joins () () :graph-db-edge-ends-far)
+
 (def-suite edge-ends-suite
   :description "An edge whose end is an edge (GH #632)."
   :in graph-db-suite)
@@ -43,6 +52,12 @@
   (with-transaction ()
     (id (make-een-notes :from from :to to :een-text text))))
 
+(defmacro een-both-caches (&body body)
+  "BODY with the node cache on, then off: the cache is keyed by id
+alone, so a lookup of the wrong kind behaves differently under it."
+  `(dolist (cached '(t nil))
+     (let ((graph-db::*cache-enabled* cached)) ,@body)))
+
 (defun %een-ids (edges)
   (mapcar (lambda (e) (string-id (id e))) edges))
 
@@ -54,17 +69,18 @@
   (apply #'map-edges #'identity g :edge-type 'een-notes :collect-p t
          keys))
 
-;;; Task 1: liveness, making, LOOKUP-NODE
+;;; Task 1: liveness, making, LOOKUP-EDGE-END
 
 (test an-edge-to-an-edge-is-active
-  (with-een-graph (g)
-    (destructuring-bind (a b e) (%een-base)
-      (declare (ignore b))
-      (let ((n (%een-note (lookup-vertex a) (lookup-edge e))))
-        (is-true (graph-db::active-edge-p (lookup-edge n) :graph g))
-        (is-true (%een-has n (%een-scan g)))
-        (is-true (%een-has n (%een-scan g :vertex (lookup-vertex a)
-                                          :direction :out)))))))
+  (een-both-caches
+    (with-een-graph (g)
+      (destructuring-bind (a b e) (%een-base)
+        (declare (ignore b))
+        (let ((n (%een-note (lookup-vertex a) (lookup-edge e))))
+          (is-true (graph-db::active-edge-p (lookup-edge n) :graph g))
+          (is-true (%een-has n (%een-scan g)))
+          (is-true (%een-has n (%een-scan g :vertex (lookup-vertex a)
+                                            :direction :out))))))))
 
 (test an-edge-from-an-edge-is-active
   (with-een-graph (g)
@@ -77,19 +93,20 @@
                                           :direction :in)))))))
 
 (test an-edge-between-edges-is-active
-  (with-een-graph (g)
-    (destructuring-bind (a b e) (%een-base)
-      (let* ((e2 (with-transaction ()
-                   (id (make-een-joins :from (lookup-vertex b)
-                                       :to (lookup-vertex a)))))
-             (n (%een-note (lookup-edge e) (lookup-edge e2))))
-        (is-true (graph-db::active-edge-p (lookup-edge n) :graph g))
-        (is-true (%een-has n (%een-scan g :vertex (lookup-edge e)
-                                          :direction :out)))
-        (is-true (%een-has n (%een-scan g :vertex (lookup-edge e2)
-                                          :direction :in)))
-        (is (graph-db::id-equal e (from (lookup-edge n))))
-        (is (graph-db::id-equal e2 (to (lookup-edge n))))))))
+  (een-both-caches
+    (with-een-graph (g)
+      (destructuring-bind (a b e) (%een-base)
+        (let* ((e2 (with-transaction ()
+                     (id (make-een-joins :from (lookup-vertex b)
+                                         :to (lookup-vertex a)))))
+               (n (%een-note (lookup-edge e) (lookup-edge e2))))
+          (is-true (graph-db::active-edge-p (lookup-edge n) :graph g))
+          (is-true (%een-has n (%een-scan g :vertex (lookup-edge e)
+                                            :direction :out)))
+          (is-true (%een-has n (%een-scan g :vertex (lookup-edge e2)
+                                            :direction :in)))
+          (is (graph-db::id-equal e (from (lookup-edge n))))
+          (is (graph-db::id-equal e2 (to (lookup-edge n)))))))))
 
 (test an-edge-given-an-id-that-names-an-edge-is-active
   (with-een-graph (g)
@@ -177,29 +194,31 @@
                                          (lookup-edge e) :graph g)))))
 
 (test deleting-an-end-edge-hides-what-ends-at-it
-  (with-een-graph (g)
-    (destructuring-bind (a b e) (%een-base)
-      (declare (ignore b))
-      (let ((n (%een-note (lookup-vertex a) (lookup-edge e))))
-        (is-true (%een-has n (%een-scan g)))
-        (with-transaction () (mark-deleted (lookup-edge e)))
-        (is-false (graph-db::active-edge-p (lookup-edge n) :graph g))
-        (is-false (%een-has n (%een-scan g)))
-        (is-false (%een-has n (outgoing-edges (lookup-vertex a)
-                                              :graph g)))))))
+  (een-both-caches
+    (with-een-graph (g)
+      (destructuring-bind (a b e) (%een-base)
+        (declare (ignore b))
+        (let ((n (%een-note (lookup-vertex a) (lookup-edge e))))
+          (is-true (%een-has n (%een-scan g)))
+          (with-transaction () (mark-deleted (lookup-edge e)))
+          (is-false (graph-db::active-edge-p (lookup-edge n) :graph g))
+          (is-false (%een-has n (%een-scan g)))
+          (is-false (%een-has n (outgoing-edges (lookup-vertex a)
+                                                :graph g))))))))
 
 (test compact-edges-collects-what-ended-at-a-deleted-edge
-  (with-een-graph (g)
-    (destructuring-bind (a b e) (%een-base)
-      (declare (ignore b))
-      (let ((n (%een-note (lookup-vertex a) (lookup-edge e)))
-            (kept (%een-note (lookup-vertex a) (lookup-vertex a))))
-        (graph-db::compact-edges g)
-        (is-true (%een-has n (%een-scan g)))
-        (with-transaction () (mark-deleted (lookup-edge e)))
-        (graph-db::compact-edges g)
-        (is-false (%een-has n (%een-scan g :include-deleted-p t)))
-        (is-true (%een-has kept (%een-scan g)))))))
+  (een-both-caches
+    (with-een-graph (g)
+      (destructuring-bind (a b e) (%een-base)
+        (declare (ignore b))
+        (let ((n (%een-note (lookup-vertex a) (lookup-edge e)))
+              (kept (%een-note (lookup-vertex a) (lookup-vertex a))))
+          (graph-db::compact-edges g)
+          (is-true (%een-has n (%een-scan g)))
+          (with-transaction () (mark-deleted (lookup-edge e)))
+          (graph-db::compact-edges g)
+          (is-false (%een-has n (%een-scan g :include-deleted-p t)))
+          (is-true (%een-has kept (%een-scan g))))))))
 
 ;;; Task 3: NODE-RANK
 
@@ -262,25 +281,26 @@
 
 (test an-edge-about-an-edge-whose-end-is-gone-is-hidden
   ;; So a read, a compaction and a snapshot agree (design 5).
-  (with-een-graph (g)
-    (destructuring-bind (a b e) (%een-base)
-      (let* ((c (with-transaction ()
-                  (id (make-een-thing :een-name "c"))))
-             (n (%een-note (lookup-vertex c) (lookup-edge e)))
-             (n2 (%een-note (lookup-vertex c) (lookup-edge n)))
-             (kept (%een-note (lookup-vertex c) (lookup-vertex a))))
-        (is-true (%een-has n2 (%een-scan g)))
-        (with-transaction () (mark-deleted (lookup-vertex b)))
-        (is-false (graph-db::active-edge-p (lookup-edge e) :graph g))
-        (is-false (%een-has n (%een-scan g)))
-        (is-false (%een-has n2 (%een-scan g)))
-        (is-true (%een-has kept (%een-scan g)))
-        ;; One pass collects the whole chain, whatever its order.
-        (graph-db::compact-edges g)
-        (let ((left (%een-scan g :include-deleted-p t)))
-          (is-false (%een-has n left))
-          (is-false (%een-has n2 left))
-          (is-true (%een-has kept left)))))))
+  (een-both-caches
+    (with-een-graph (g)
+      (destructuring-bind (a b e) (%een-base)
+        (let* ((c (with-transaction ()
+                    (id (make-een-thing :een-name "c"))))
+               (n (%een-note (lookup-vertex c) (lookup-edge e)))
+               (n2 (%een-note (lookup-vertex c) (lookup-edge n)))
+               (kept (%een-note (lookup-vertex c) (lookup-vertex a))))
+          (is-true (%een-has n2 (%een-scan g)))
+          (with-transaction () (mark-deleted (lookup-vertex b)))
+          (is-false (graph-db::active-edge-p (lookup-edge e) :graph g))
+          (is-false (%een-has n (%een-scan g)))
+          (is-false (%een-has n2 (%een-scan g)))
+          (is-true (%een-has kept (%een-scan g)))
+          ;; One pass collects the whole chain, whatever its order.
+          (graph-db::compact-edges g)
+          (let ((left (%een-scan g :include-deleted-p t)))
+            (is-false (%een-has n left))
+            (is-false (%een-has n2 left))
+            (is-true (%een-has kept left))))))))
 
 ;;; Task 4: the readers.  A general walk stays on the base graph; the
 ;;; adjacency functors take and bind a node of either kind.
@@ -289,6 +309,8 @@
   (sort (mapcar #'string-id nodes) #'string<))
 
 (test traverse-neither-follows-nor-reports-an-edge-end
+  ;; The cache on only: with it off TRAVERSE never ends on a cycle
+  ;; (GH #645).
   (with-een-graph (g)
     (destructuring-bind (a b e) (%een-base)
       (let ((c (with-transaction ()
@@ -311,55 +333,57 @@
                      paths)))))))
 
 (test the-adjacency-functors-take-and-bind-an-edge-end
-  (with-een-graph (g)
-    (destructuring-bind (a b e) (%een-base)
-      (declare (ignore b))
-      (let ((n (%een-note (lookup-vertex a) (lookup-edge e))))
-        (with-pfp-params (:a (lookup-vertex a) :e (lookup-edge e))
-          ;; The far end of an edge out of A is the edge E.
-          (is (equal (list (string-id e))
-                     (%een-sids
-                      (select-flat (?x) (param ?a :a)
-                        (outgoing-edges ?a een-notes ?n ?x)))))
-          (is (equal (list (string-id e))
-                     (%een-sids (select-flat (?x) (param ?a :a)
-                                  (een-notes ?a ?x)))))
-          ;; An edge as the bound end.
-          (is (equal (list (string-id n))
-                     (%een-sids (select-flat (?n) (param ?e :e)
-                                  (incoming-edges ?e ?n)))))
-          (is (equal (list (string-id a))
-                     (%een-sids
-                      (select-flat (?x) (param ?e :e)
-                        (incoming-edges ?e een-notes ?n ?x)))))
-          (is (equal (list (string-id a))
-                     (%een-sids (select-flat (?x) (param ?e :e)
-                                  (een-notes ?x ?e)))))
-          (is (equal (list (string-id n))
-                     (%een-sids
-                      (select-flat (?n) (param ?a :a) (param ?e :e)
-                        (outgoing-edges ?a een-notes ?n ?e)))))
-          ;; Both ends unbound: every edge of the type, each end bound.
-          (is (equal (list (list (string-id a) (string-id e)))
-                     (mapcar (lambda (row) (mapcar #'string-id row))
-                             (select () (?x ?y)
-                               (een-notes ?x ?y))))))))))
+  (een-both-caches
+    (with-een-graph (g)
+      (destructuring-bind (a b e) (%een-base)
+        (declare (ignore b))
+        (let ((n (%een-note (lookup-vertex a) (lookup-edge e))))
+          (with-pfp-params (:a (lookup-vertex a) :e (lookup-edge e))
+            ;; The far end of an edge out of A is the edge E.
+            (is (equal (list (string-id e))
+                       (%een-sids
+                        (select-flat (?x) (param ?a :a)
+                          (outgoing-edges ?a een-notes ?n ?x)))))
+            (is (equal (list (string-id e))
+                       (%een-sids (select-flat (?x) (param ?a :a)
+                                    (een-notes ?a ?x)))))
+            ;; An edge as the bound end.
+            (is (equal (list (string-id n))
+                       (%een-sids (select-flat (?n) (param ?e :e)
+                                    (incoming-edges ?e ?n)))))
+            (is (equal (list (string-id a))
+                       (%een-sids
+                        (select-flat (?x) (param ?e :e)
+                          (incoming-edges ?e een-notes ?n ?x)))))
+            (is (equal (list (string-id a))
+                       (%een-sids (select-flat (?x) (param ?e :e)
+                                    (een-notes ?x ?e)))))
+            (is (equal (list (string-id n))
+                       (%een-sids
+                        (select-flat (?n) (param ?a :a) (param ?e :e)
+                          (outgoing-edges ?a een-notes ?n ?e)))))
+            ;; Both ends unbound: every edge of the type, each end bound.
+            (is (equal (list (list (string-id a) (string-id e)))
+                       (mapcar (lambda (row) (mapcar #'string-id row))
+                               (select () (?x ?y)
+                                 (een-notes ?x ?y)))))))))))
 
 (test k-hop-stays-on-vertices
-  (with-een-graph (g)
-    (destructuring-bind (a b e) (%een-base)
-      (declare (ignore b))
-      (let ((c (with-transaction ()
-                 (id (make-een-thing :een-name "c")))))
-        ;; From A: one NOTES to an edge, one to the vertex C.
-        (%een-note (lookup-vertex a) (lookup-edge e))
-        (%een-note (lookup-vertex a) (lookup-vertex c))
-        (with-pfp-params (:a (lookup-vertex a))
-          (is (equal (list (string-id c))
-                     (%een-sids (select-flat (?x) (param ?a :a)
-                                  (k-hop ?a 1 ?x een-notes)))))
-          (is (null (select-flat (?x) (param ?a :a)
-                      (k-hop ?a 2 ?x een-notes)))))))))
+  (een-both-caches
+    (with-een-graph (g)
+      (destructuring-bind (a b e) (%een-base)
+        (declare (ignore b))
+        (let ((c (with-transaction ()
+                   (id (make-een-thing :een-name "c")))))
+          ;; From A: one NOTES to an edge, one to the vertex C.
+          (%een-note (lookup-vertex a) (lookup-edge e))
+          (%een-note (lookup-vertex a) (lookup-vertex c))
+          (with-pfp-params (:a (lookup-vertex a))
+            (is (equal (list (string-id c))
+                       (%een-sids (select-flat (?x) (param ?a :a)
+                                    (k-hop ?a 1 ?x een-notes)))))
+            (is (null (select-flat (?x) (param ?a :a)
+                        (k-hop ?a 2 ?x een-notes))))))))))
 
 (test retract-binds-an-edge-end
   (with-een-graph (g)
@@ -520,3 +544,92 @@ found here, so deleting it hides what ends at it."
           (is-false (%een-has n (%een-scan g)))
           (graph-db::compact-edges g)
           (is-false (%een-has n (%een-scan g :include-deleted-p t))))))))
+
+;;; More ways in: the open transaction, a past epoch, another store,
+;;; trusted tags, a migration
+
+(test an-end-deleted-in-the-open-transaction-hides-at-once
+  (with-een-graph (g)
+    (destructuring-bind (a b e) (%een-base)
+      (declare (ignore b))
+      (let ((n (%een-note (lookup-vertex a) (lookup-edge e))))
+        (with-transaction ()
+          (mark-deleted (lookup-edge e))
+          (is-false (%een-has n (%een-scan g)))
+          (is-false (%een-has n (outgoing-edges (lookup-vertex a)
+                                                :graph g))))))))
+
+(test an-edge-to-an-edge-is-read-as-of-a-past-epoch
+  (with-een-graph (g)
+    (destructuring-bind (a b e) (%een-base)
+      (declare (ignore b))
+      (let* ((before (graph-db::latest-epoch g))
+             (n (%een-note (lookup-vertex a) (lookup-edge e)))
+             (after (graph-db::latest-epoch g)))
+        (is (null (%een-scan g :as-of before)))
+        (is-true (%een-has n (%een-scan g :as-of after)))
+        (is-true (%een-has n (%een-scan g :vertex (lookup-edge e)
+                                          :direction :in
+                                          :as-of after)))))))
+
+(test an-edge-that-ends-at-an-edge-of-another-store
+  (with-temp-directory (dir)
+    (with-temp-directory (far-dir)
+      (let ((g (make-graph *een-graph-name* (namestring dir)
+                           :buffer-pool-size 1000))
+            (far (make-graph *een-far-name* (namestring far-dir)
+                             :buffer-pool-size 1000)))
+        (unwind-protect
+             (let* ((fe (let ((*graph* far))
+                          (with-transaction ()
+                            (id (make-een-far-joins
+                                 :from (make-een-far-thing :een-name "x")
+                                 :to (make-een-far-thing
+                                      :een-name "y"))))))
+                    (*graph* g)
+                    (a (with-transaction ()
+                         (id (make-een-thing :een-name "a"))))
+                    (n (%een-note (lookup-vertex a) fe)))
+               (is-true (%een-has n (%een-scan g)))
+               (let ((*graph* far))
+                 (with-transaction ()
+                   (mark-deleted (lookup-edge fe :graph far))))
+               (is-false (%een-has n (%een-scan g))))
+          (ignore-errors (close-graph g :snapshot-p nil))
+          (ignore-errors (close-graph far :snapshot-p nil))
+          (collect-garbage))))))
+
+(test compact-edges-trusting-tags-collects-a-chain
+  "An end whose tag no store has counts as live until tags are
+trusted; a chain at it may then take a second pass."
+  (with-een-graph (g)
+    (destructuring-bind (a b e) (%een-base)
+      (declare (ignore b e))
+      (let* ((n1 (%een-note (lookup-vertex a)
+                            (graph-db::gen-vertex-id 4000)))
+             (n2 (%een-note (lookup-vertex a) (lookup-edge n1))))
+        (graph-db::compact-edges g)
+        (is-true (%een-has n2 (%een-scan g)))
+        (graph-db::compact-edges g :policy :trust-tags)
+        (is-false (%een-has n1 (%een-scan g :include-deleted-p t)))
+        (graph-db::compact-edges g :policy :trust-tags)
+        (is-false (%een-has n2 (%een-scan g :include-deleted-p t)))))))
+
+(test an-edge-to-an-edge-survives-a-migration
+  (with-temp-directory (root)
+    (let ((old-dir (namestring (merge-pathnames "een-old/" root)))
+          (new-dir (namestring (merge-pathnames "een-new/" root)))
+          (ids nil))
+      (let ((g (make-graph *een-graph-name* old-dir
+                           :buffer-pool-size 1000)))
+        (let ((*graph* g)) (setf ids (%een-tower)))
+        (close-graph g :snapshot-p nil))
+      (let ((g (graph-db::migrate-graph
+                *een-graph-name* old-dir new-dir
+                :package :graph-db/test
+                :snapshot-file (namestring
+                                (merge-pathnames "een.snapshot" root)))))
+        (unwind-protect
+             (let ((*graph* g)) (apply #'%een-check-tower g ids))
+          (ignore-errors (close-graph g :snapshot-p nil))
+          (collect-garbage))))))
