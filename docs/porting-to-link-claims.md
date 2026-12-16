@@ -156,6 +156,35 @@ Four more were of other kinds:
   link relation there is a vertex beside the old edges. Refuse to
   withdraw a namespace that was ever an end of a link.
 
+### A claim about a claim
+
+A record that says one claim rests on another (a derivation, a
+decision's "concluded" line, evidence) is a relationship between two
+records too. Since GH #632 an edge may end at an edge, so it can be a
+link claim whose ends are claims:
+
+- Name each end by namespace `:claim` and the claim's identity key
+  (`claim-identity-key`), and declare the relation a link. `make-claim`
+  then writes an edge from the citing claim to the cited, whether the
+  cited claim is a vertex or a link.
+- Pass the nodes (`:subject-node`, `:object-node`) when you hold them:
+  the key is checked against each. Without them an end resolves in the
+  claim's store, and the same identity in two families is ambiguous.
+- Read what a claim rests on, and what rests on it, as its outgoing and
+  incoming edges of the relation, or with `claims-touching` under
+  `:claim` and its key as before.
+- **A cited claim cannot be deleted** while a link claim ends at it. If
+  your producer regenerates its claims by delete and insert
+  (`delete-claims-by-producer`), retract instead, or delete the claims
+  about them in the same transaction. A record that names a claim by
+  key has no such hold.
+- A claim in another store stays named by key: a link is within one
+  store.
+- Something that is not a record yet (a decision that exists only as
+  the id its lines share) needs a node before an edge can leave it.
+
+The engine's own derivation and firing records are still key records.
+
 ## 6. Walk
 
 - A walk along a link (`map-edges`, `outgoing-edges`, the walker)

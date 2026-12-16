@@ -34,8 +34,10 @@ frees what a skip list's removals deferred, in the disk figure's
 `indexes.dat` and its table; the lines cited in `graph.lisp` and
 `count-index.lisp` are as of that commit), and against the #630
 branch, 2026-12-15 (#630: the link claim in the claim model; #631, a
-declaration's build under a mix-in owner, changes no figure). Each
-figure names the files it rests on. The figures are SVG files drawn by
+declaration's build under a mix-in owner, changes no figure), and
+against the #632 branch, 2026-12-16 (#632: an edge may end at an
+edge, and a link claim at a claim, in the claim model's link box).
+Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
 change alters what a figure shows, edit that figure's function, run
@@ -190,8 +192,12 @@ a value that names a record, joined in code. The one exception is a
 **link claim** (#630): in a family declared with `:links t`, a relation
 declared by `def-claim-link` is an edge class named by the relation,
 and a claim of it is the edge from its subject's node to its object's,
-with the claim's slots on the edge. The manual's spacetime chapters
-and `docs/rules.md` give the semantics.
+with the claim's slots on the edge. Since #632 an edge may end at an
+edge, so a link claim's end may itself be a claim, named by namespace
+`:claim` and its identity key. The rules layer's derivation and
+firing records are not written that way yet and still name claims by
+key, as the figure shows. The manual's spacetime chapters and
+`docs/rules.md` give the semantics.
 
 ![the spacetime claim model: a claim family's slots and keys, its
 endpoints, the rules schema and the derivation and firing records that
@@ -220,7 +226,9 @@ heads, not an entity of the model.
 *Drawn from:* `spacetime/claim.lisp:14-48, 111-134, 160-262, 373-420,
 468-585, 628-630` as they were at 9f93563, and for the link claim
 `spacetime/claim.lisp` (`def-claim-classes`, the `:links` arm) and
-`spacetime/claim-link.lisp` at the #630 branch;
+`spacetime/claim-link.lisp` at the #630 branch, with `%link-end` and
+`%thing-namespace-p` at the #632 branch, and `edge.lisp`
+(`%active-endpoint-status`, `lookup-edge-end`, `node-rank`) there;
 `spacetime/claim-query.lisp:29-131, 162-244,
 396-462, 520-581, 643-690`; `spacetime/source.lisp:16-45, 199-279`;
 `spacetime/resolve.lisp:9-72`; `spacetime/link.lisp:41-143, 285-300`;

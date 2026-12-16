@@ -44,6 +44,9 @@ unless `:include-subclasses-p` is nil.
 (`:out` or `:in`), or `graph-db:outgoing-edges` and
 `graph-db:incoming-edges`. An edge's ends are ids, `graph-db:from` and
 `graph-db:to`; `graph-db:lookup-vertex` turns an id into its vertex.
+An end may be an edge (#632): `graph-db:lookup-edge-end` turns an id
+into the node of either kind, `graph-db:lookup-vertex` answers NIL for
+an edge's id, and each of these reads takes an edge as its node.
 
 ```lisp
 (map-edges (lambda (e) (lookup-vertex (to e)))
