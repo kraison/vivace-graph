@@ -13,6 +13,46 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **The store's migration** (#636): a store written before link
+  claims, derivations as edges and producer edges is moved once, in
+  place, before it serves. `def-store-migration` declares a step (its
+  phase, its order, what it depends on, whether a store has work, and
+  its batched run); each store keeps `migrations.sexp`, the steps it
+  has had. `open-graph` refuses a store with work for a before-serving
+  step (`store-migration-pending`) unless given
+  `:if-migration-pending :migrate`, which copies the closed store to
+  `:migration-backup` first, or `:open`; a store with nothing to move
+  opens as before and writes nothing. `migrate-store` runs the rest.
+  The engine's steps move a declared link relation's vertex claims to
+  link claims (identity, every version's slots and stamps,
+  retraction, and each version's commit epoch carried, so
+  `claim-commit-epoch` and `:as-of-epoch` reads answer as before;
+  `claim-moved-from` and `moved-claim` find a moved claim by its old
+  id, and REST and the GUI redirect one), the rules layer's derivation
+  records to edges, and the endpoint sweep. An end with no node stops
+  the move before it writes (`migration-unresolved-ends`,
+  `unresolved-link-ends`); an end that existed and is gone leaves its
+  claim a vertex, as history. `drop-stored-slots` drops the stored
+  value of a slot a class no longer declares. Manual, "Moving a store
+  written before"; the porting guide, section 8.
+
+### Changed
+
+- **A derivation is an edge** (#636): `derivation` is a family with
+  links and `derived-from` its link, so a rule's derivation of a
+  premise in its own store is the edge from the derived claim to the
+  premise; `premises-of` and `dependents-of` read edges (23 to 34 times
+  faster, #632's bench). A premise in another store stays a key
+  record, its object in `:claim-elsewhere`. **A premise a derivation
+  cites cannot be deleted**, only retracted, or deleted with the
+  derivations that cite it in one transaction; `delete-claims-by-producer`
+  on such a claim is refused (`endpoint-has-link-claims`).
+  **Upgrading:** a store with a rules schema, or with vertex claims
+  of a relation now declared a link, refuses a plain `open-graph`;
+  open it once with `:if-migration-pending :migrate
+  :migration-backup DIR` before serving and before enabling forward
+  rules, then run `migrate-store` for the sweeps.
+
 - **`source-node`, the same-store lookup, exported** (#647):
   `(graph-db.spacetime:source-node graph namespace key)` answers the one
   live record of a registered source of NAMESPACE with identity key KEY
