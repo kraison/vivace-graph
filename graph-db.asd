@@ -651,7 +651,8 @@ cl-temporal-extent."
                (:file "temporal")
                ;; RELATED/3 and CLAIMED/4 over the endpoint edges (GH
                ;; #369); needs claim-query's CLAIM-CURRENT-P.
-               (:file "functors")))
+               (:file "functors")
+               (:file "migrate")))
 
 (defsystem graph-db/spacetime-test
   :name "VivaceGraph spacetime test suite"
@@ -696,7 +697,8 @@ cl-temporal-extent."
                (:file "validity-index-tests")           ; GH #499
                (:file "claim-link-tests")               ; GH #630
                (:file "producer-edge-tests")            ; GH #646
-               (:file "source-node-tests"))             ; GH #647
+               (:file "source-node-tests")              ; GH #647
+               (:file "migrate-tests"))                 ; GH #636
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/spacetime-test
                                               :run-spacetime-tests)

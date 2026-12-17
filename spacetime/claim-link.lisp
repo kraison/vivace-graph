@@ -298,19 +298,40 @@ read, which is every one of them when none is of NAMESPACE."
                      :test #'equal))
           t))))
 
+(defvar *migrating-link-classes* nil
+  "Link classes whose creates are exempted from :RELATION-HAS-VERTEX-CLAIMS
+while store migration moves a relation's claims (GH #636).")
+
+(defun %live-end-p (graph namespace key)
+  "True when NAMESPACE and KEY resolve to one live node in GRAPH,
+without signalling (GH #636, answer 6)."
+  (let ((candidates (if (eq namespace :claim)
+                        (claims-by-identity-key graph key)
+                        (%same-store-candidates graph namespace key nil))))
+    (and candidates
+         (null (rest candidates))
+         (not (graph-db:deleted-p (first candidates))))))
+
 (defun %relation-held-as-vertices-p (graph family relation namespace)
   "True when GRAPH holds a committed binary vertex claim of FAMILY
-under RELATION whose object is in NAMESPACE: that relationship stored
-the other way.  A unary claim, and a value under the same name, are
-not.  Reads the relation's claims once; asked once per store, link
-class and object namespace."
+under RELATION whose object is in NAMESPACE and whose ends both resolve
+to a live node: that relationship stored the other way.  A unary claim,
+a value under the same name, and a claim whose end is gone are not.
+Reads the relation's claims once; asked once per store, link class and
+object namespace."
   (let ((parent (claim-family-parent family))
         (binary (claim-family-binary family)))
     (and (plusp (graph-db:count-index-lookup
                  graph parent '(relation) relation))
          (some (lambda (c)
                  (and (typep c binary)
-                      (eq namespace (claim-object-namespace c))))
+                      (eq namespace (claim-object-namespace c))
+                      (%live-end-p graph
+                                   (claim-subject-namespace c)
+                                   (claim-subject-key c))
+                      (%live-end-p graph
+                                   (claim-object-namespace c)
+                                   (claim-object-key c))))
                (claims-by-relation graph parent relation)))))
 
 (defun %write-fates (tx)
@@ -362,7 +383,9 @@ of no arguments giving the transaction's %WRITE-FATES."
                                  graph (graph-db:to node) fates))))
                     :end-not-live)
                    ((let ((namespace (claim-object-namespace node)))
-                      (and (not (%link-end-in-use-p graph class
+                      (and (not (member class *migrating-link-classes*
+                                        :test #'eq))
+                           (not (%link-end-in-use-p graph class
                                                     namespace))
                            (%relation-held-as-vertices-p
                             graph family relation namespace)))

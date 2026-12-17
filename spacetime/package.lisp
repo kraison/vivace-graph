@@ -74,6 +74,9 @@
    #:malformed-claim-identity-key
    #:claim-version-stamp                               ; GH #300
    #:claim-commit-epoch                                ; GH #347
+   #:claim-moved-from                                  ; GH #636
+   #:claim-carried-epoch                               ; GH #636
+   #:moved-claim                                       ; GH #636
    #:epoch-axis-unavailable                            ; GH #347
    #:epoch-axis-unavailable-graph-name
    #:reaped-claim #:reaped-claim-p #:reaped-claim-id   ; GH #300

@@ -145,8 +145,10 @@ read inside its own open transaction has none.  The number is the
 writer's own TRANSACTION-ID, comparable across stores only while they
 share one SYSTEM-CLOCK -- see GRAPH-DB:GRAPH-SYSTEM-CLOCK (GH #347)."
   (unless (reaped-claim-p claim)
-    (let ((e (graph-db:commit-epoch claim)))
-      (and (plusp e) e))))
+    (or (and (slot-exists-p claim 'carried-epoch)
+             (claim-carried-epoch claim))
+        (let ((e (graph-db:commit-epoch claim)))
+          (and (plusp e) e)))))
 
 (define-condition epoch-axis-unavailable
     (graph-db:query-precondition-error)
@@ -316,7 +318,11 @@ retracted upstream -- reads as retracted at every epoch; there is no
 epoch-to-instant map to probe its period with."
   (let* ((history (%claim-history graph claim))
          (resolved (loop for (version . e) in history
-                         when (<= e epoch) return version)))
+                         for eff = (or (and (slot-exists-p version
+                                                           'carried-epoch)
+                                            (claim-carried-epoch version))
+                                       e)
+                         when (<= eff epoch) return version)))
     (cond (resolved (and (claim-current-p resolved) resolved))
           ((null history) nil)
           ;; Nothing old enough.  Reaping severs the chain, so only the
