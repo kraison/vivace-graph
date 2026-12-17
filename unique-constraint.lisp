@@ -771,6 +771,27 @@ null-exempt case).  Shared by VALIDATE-UNIQUE-CONSTRAINTS's single-slot
                :value raw-value :existing-id claimant))
       (setf (gethash ik intra) node-id))))
 
+(defun allow-same-key-replacement (node)
+  "In the open transaction, which deletes NODE: its unique keys are free
+for a node this transaction writes, at this commit (GH #636).  A delete
+and a create of one key in one transaction otherwise collide (#131).
+Apply order is safe: UIX-REMOVE drops only the deleted node's entry."
+  (when (typep *transaction* 'tx)
+    (push (id node) (replaced-ids *transaction*))))
+
+(defun %replaced-holders (tx)
+  "An EQUALP set of the ids TX deletes after ALLOW-SAME-KEY-REPLACEMENT,
+or NIL."
+  (when (and (typep tx 'tx) (replaced-ids tx))
+    (let ((marked (make-hash-table :test 'equalp))
+          (out (make-hash-table :test 'equalp)))
+      (dolist (id (replaced-ids tx))
+        (setf (gethash id marked) t))
+      (dolist (write (writes tx) out)
+        (let ((n (node write)))
+          (when (and (deleted-p n) (gethash (id n) marked))
+            (setf (gethash (id n) out) t)))))))
+
 (defun validate-unique-constraints (tx graph)
   "Signal UNIQUE-CONSTRAINT-VIOLATION if any write in TX would duplicate
 another live node's unique value/tuple, or duplicate another write in the
@@ -778,14 +799,8 @@ same transaction.  Called in %COMMIT's manager-locked region, after
 VALIDATE and before durability, so a violation aborts before anything is
 journaled.  Checks both the single-slot (:UNIQUE) and multi-slot
 (DEF-UNIQUE, GH #107) forms."
-  ;; A holder the same transaction deletes frees its value at this
-  ;; commit: delete and re-create one key in one transaction (#636).
-  ;; Apply order is safe: UIX-REMOVE drops only the deleted node's entry.
   (let ((intra (make-hash-table :test 'equal))
-        (deleted-ids (let ((ht (make-hash-table :test 'equalp)))
-                       (dolist (write (writes tx) ht)
-                         (when (deleted-p (node write))
-                           (setf (gethash (id (node write)) ht) t))))))
+        (deleted-ids (%replaced-holders tx)))
     (dolist (write (writes tx))
       (let ((node (node write)))
         (unless (deleted-p node)              ; a delete/mark-deleted claims nothing

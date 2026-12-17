@@ -359,5 +359,5 @@ exercises the request-body reader the in-process tests bypass."
                      (drakma:http-request (http-url loc)
                                           :parameters (auth-params))
                    (declare (ignore body2))
-                   (is (= 200 status2)))))))
+                   (is (= 200 status2))))))
         (remove-method #'graph-db:resolve-moved-node method)))))

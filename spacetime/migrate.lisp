@@ -318,6 +318,8 @@ new node, shared by a run's batches), its versions and epochs carried
                 (multiple-value-bind (fam lc) (%claim-link-class-for node)
                   (unless edge-p (%delete-claim-own-edges graph node))
                   (graph-db:delete-node node graph)
+                  ;; Its link takes the same identity in this commit.
+                  (graph-db::allow-same-key-replacement node)
                   (let ((new (%make-link-claim
                               fam lc
                               (%claim-to-link-args
@@ -415,3 +417,16 @@ unresolved end before writing.  => (values T counts)."
     (values t (list :moved moved :rehomed rehomed :versions versions
                     :stayed stayed))))
 
+(graph-db:def-store-migration "graph-db.spacetime/link-claims"
+  :phase :before-serving
+  :fingerprint #'%link-claims-fingerprint
+  :pending-p #'%link-claims-pending-p
+  :run #'move-link-claims)
+
+(graph-db:def-store-migration "graph-db.spacetime/endpoints"
+  :phase :after-serving
+  :after '("graph-db.spacetime/link-claims")
+  :pending-p (constantly t)
+  :run (lambda (graph &key (limit 500))
+         (loop while (plusp (link-claim-endpoints graph :limit limit)))
+         (values t nil)))

@@ -535,6 +535,12 @@ inside the transaction, mutate the copy, then SAVE it."
    (local-cache
     :initarg :local-cache
     :reader local-cache)
+   (replaced-ids
+    :initform nil
+    :accessor replaced-ids
+    :documentation "Ids of nodes this transaction deletes to write their
+    replacement under the same unique key (ALLOW-SAME-KEY-REPLACEMENT,
+    GH #636).")
    (overlay
     :initform nil
     :accessor %overlay-slot
