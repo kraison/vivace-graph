@@ -302,16 +302,33 @@ read, which is every one of them when none is of NAMESPACE."
   "Link classes whose creates are exempted from :RELATION-HAS-VERTEX-CLAIMS
 while store migration moves a relation's claims (GH #636).")
 
-(defun %gone-end-p (graph namespace key)
-  "True when NAMESPACE and KEY name an end that existed and is gone: a
-thing whose every node of KEY is deleted, or a :CLAIM key with no live
-claim (GH #636, answer 6).  An end never made, or with several nodes,
-is not gone: the move refuses it (answer 3)."
-  (if (eq namespace :claim)
-      (notany (lambda (c) (not (graph-db:deleted-p c)))
-              (claims-by-identity-key graph key))
-      (let ((candidates (%same-store-candidates graph namespace key nil)))
-        (and candidates (every #'graph-db:deleted-p candidates)))))
+(defun %gone-end-p (graph claim role)
+  "True when CLAIM's ROLE end (:SUBJECT or :OBJECT) existed and is gone
+(GH #636, answer 6): a :CLAIM key with no live claim, or a thing with
+no live node whose SUBJECT-OF or OBJECT-OF edge from CLAIM ends at a
+deleted vertex.  An end never made, or deleted before CLAIM was ever
+linked to it, is not gone: the move refuses it (answer 3)."
+  (multiple-value-bind (namespace key)
+      (if (eq role :subject)
+          (values (claim-subject-namespace claim) (claim-subject-key claim))
+          (values (claim-object-namespace claim) (claim-object-key claim)))
+    (cond ((eq namespace :claim)
+           (notany (lambda (c) (not (graph-db:deleted-p c)))
+                   (claims-by-identity-key graph key)))
+          ;; The identity index drops a deleted node: a live hit means
+          ;; the end is there, none means never made or deleted.
+          ((some (lambda (n) (not (graph-db:deleted-p n)))
+                 (%same-store-candidates graph namespace key nil))
+           nil)
+          (t
+           (some (lambda (e)
+                   (let ((v (graph-db:lookup-vertex (graph-db:to e)
+                                                    :graph graph)))
+                     (and v (graph-db:deleted-p v))))
+                 (graph-db:outgoing-edges
+                  claim :graph graph
+                  :edge-type (if (eq role :subject) 'subject-of 'object-of)
+                  :include-deleted-p t))))))
 
 (defun %relation-held-as-vertices-p (graph family relation namespace)
   "True when GRAPH holds a committed binary vertex claim of FAMILY
@@ -328,12 +345,8 @@ object namespace."
          (some (lambda (c)
                  (and (typep c binary)
                       (eq namespace (claim-object-namespace c))
-                      (not (%gone-end-p graph
-                                        (claim-subject-namespace c)
-                                        (claim-subject-key c)))
-                      (not (%gone-end-p graph
-                                        (claim-object-namespace c)
-                                        (claim-object-key c)))))
+                      (not (%gone-end-p graph c :subject))
+                      (not (%gone-end-p graph c :object))))
                (claims-by-relation graph parent relation)))))
 
 (defun %write-fates (tx)
