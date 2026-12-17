@@ -180,3 +180,89 @@ ENDPOINT-HAS-LINK-CLAIMS; RETIRE-RULE works."
     (unwind-protect
          (signals error (graph-db:migrate-store g))
       (graph-db.rules:disable-forward-rules g))))
+
+;;; Stored records in the old form (GH #636, spec 6.4).  One image holds
+;;; the derivation family with its link, so the old form is written with
+;;; the representation rule switched off, as a test only may.
+
+(defun dm-old-record (g derived-key premise-key &key method)
+  "An old-form DERIVED-FROM record: a vertex naming both ends by key."
+  (let ((graph-db.spacetime::*representation-checks-off* t))
+    (graph-db:with-transaction ((graph-db::transaction-manager g))
+      (graph-db.rules::make-derivation-binary
+       :graph g :subject-namespace :claim :subject-key derived-key
+       :relation "derived-from" :object-namespace :claim
+       :object-key premise-key :producer "rule/dm-old" :rule-version "1"
+       :method method :standing :inferred))))
+
+(test dm-stored-records-move
+  "An old record of a same-store premise becomes the DERIVED-FROM edge:
+PREMISES-OF and DEPENDENTS-OF answer as before, its epoch carried."
+  (with-rules-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (let* ((p (dm-add-claim g "dm-p" "a" "b"))
+             (d (dm-add-claim g "dm-q" "a" "b" :producer "rule/dm-old"))
+             (r (dm-old-record g (graph-db.spacetime:claim-identity-key d)
+                               (graph-db.spacetime:claim-identity-key p)))
+             (epoch (graph-db.spacetime:claim-commit-epoch r)))
+        (is (graph-db.rules::%derivations-pending-p g))
+        (multiple-value-bind (done counts)
+            (graph-db.rules::move-derivation-records g)
+          (is (eq t done))
+          (is (= 1 (getf counts :moved))))
+        (is (not (graph-db.rules::%derivations-pending-p g)))
+        (let ((recs (graph-db.spacetime:claims-by-producer
+                     g 'graph-db.rules:derivation "rule/dm-old")))
+          (is (= 1 (length recs)))
+          (is (typep (first recs) 'graph-db:edge))
+          (is (equalp (graph-db:id d) (graph-db:from (first recs))))
+          (is (equalp (graph-db:id p) (graph-db:to (first recs))))
+          (is (= epoch (graph-db.spacetime:claim-commit-epoch
+                        (first recs)))))
+        (is (rpe-set= (list p) (graph-db.rules:premises-of g d)))
+        (is (rpe-set= (list d) (graph-db.rules:dependents-of g p)))))))
+
+(test dm-stored-record-elsewhere-renamespaced
+  "An old record of a premise elsewhere keeps its node and gains one
+version, its object in :CLAIM-ELSEWHERE."
+  (with-rules-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (let* ((d (dm-add-claim g "dm-q" "a" "b" :producer "rule/dm-old"))
+             (r (dm-old-record g (graph-db.spacetime:claim-identity-key d)
+                               "elsewhere-key" :method "other-store")))
+        (graph-db.rules::move-derivation-records g)
+        (let ((now (graph-db:lookup-vertex (graph-db:id r) :graph g)))
+          (is (not (graph-db:deleted-p now)))
+          (is (eq :claim-elsewhere
+                  (graph-db.spacetime:claim-object-namespace now)))
+          (is (= 2 (length (graph-db:vertex-history g (graph-db:id r))))))
+        (is (not (graph-db.rules::%derivations-pending-p g)))))))
+
+(test dm-stored-record-to-nothing-stays
+  "An old record whose premise key resolves to nothing stays a vertex,
+counted, and leaves nothing pending (answer 6)."
+  (with-rules-graph (g)
+    (let* ((d (dm-add-claim g "dm-q" "a" "b" :producer "rule/dm-old"))
+           (r (dm-old-record g (graph-db.spacetime:claim-identity-key d)
+                             "no-such-claim")))
+      (is (not (graph-db.rules::%derivations-pending-p g)))
+      (multiple-value-bind (done counts)
+          (graph-db.rules::move-derivation-records g)
+        (is (eq t done))
+        (is (= 1 (getf counts :stayed))))
+      (is (typep (graph-db:lookup-vertex (graph-db:id r) :graph g)
+                 'graph-db:vertex))
+      (is (not (graph-db:deleted-p
+                (graph-db:lookup-vertex (graph-db:id r) :graph g)))))))
+
+(test dm-derivation-step-runs-after-the-claim-move
+  "The derivation step is ordered after the claim move, before serving."
+  (let ((names (mapcar #'graph-db::store-migration-name
+                       (graph-db:store-migration-order))))
+    (is (< (position "graph-db.spacetime/link-claims" names
+                     :test #'string=)
+           (position "graph-db.rules/derivations" names :test #'string=)))
+    (is (eq :before-serving
+            (graph-db::store-migration-phase
+             (gethash "graph-db.rules/derivations"
+                      graph-db:*store-migrations*))))))

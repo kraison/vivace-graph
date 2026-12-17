@@ -292,9 +292,13 @@ Returns (values moved-count rehomed-count versions-count)."
     (let ((versions (%write-remaining-versions graph pending-versions)))
       (values moved rehomed versions))))
 
-(defun %unfinished-link-moves (graph)
+(defun %unfinished-link-moves (graph
+                               &optional
+                                 (families (%migratable-link-families graph)))
+  "(edge . versions still to write) for each link claim of FAMILIES whose
+move stopped part-way (GH #636, spec 5.6)."
   (let ((out nil))
-    (dolist (fam (%migratable-link-families graph) out)
+    (dolist (fam families out)
       (let ((parent (claim-family-parent fam)))
         (dolist (lc (claim-link-classes parent))
           (let ((rel (claim-link-relation lc)))

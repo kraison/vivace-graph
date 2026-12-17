@@ -419,6 +419,10 @@ of no arguments giving the transaction's %WRITE-FATES."
                                  (graph-db::old-node w))))))
            :link-relation-as-vertex))))
 
+(defvar *representation-checks-off* nil
+  "Test-only: true turns %VALIDATE-CLAIM-REPRESENTATION off, so a test
+can write a store's old form in the image that moves it (GH #636).")
+
 (defun %validate-claim-representation (tx graph)
   "The commit validator (GRAPH-DB:*COMMIT-VALIDATORS*): a relation
 between two things is stored one way.  A new binary vertex claim of a
@@ -429,7 +433,7 @@ namespace, in a store that already holds that relation to things of
 that namespace as vertex claims (design 5.4, 5.6)."
   (let ((families (%link-families))
         (fates nil))
-    (when families
+    (when (and families (not *representation-checks-off*))
       (dolist (w (graph-db::writes tx))
         (unless (typep w 'graph-db::tx-delete)
           (let* ((node (graph-db::node w))

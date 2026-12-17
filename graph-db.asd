@@ -253,7 +253,8 @@ docs/rules.md; GH #304."
                (:file "compile") (:file "run") (:file "delta")
                (:file "forward") (:file "thresholds")
                (:file "productions") (:file "standing")
-               (:file "sequenced"))
+               (:file "sequenced")
+               (:file "migrate"))           ; GH #636
   :in-order-to ((test-op (test-op :graph-db/rules-test))))
 
 (defsystem graph-db/rules-test
