@@ -353,5 +353,11 @@ exercises the request-body reader the in-process tests bypass."
                (is (= 301 status))
                (let ((loc (cdr (assoc :location headers))))
                  (is (stringp loc))
-                 (is (search (format nil "/edge/~A" (string-id e)) loc)))))
+                 (is (search (format nil "/edge/~A" (string-id e)) loc))
+                 ;; The redirect can be followed: the moved node answers.
+                 (multiple-value-bind (body2 status2)
+                     (drakma:http-request (http-url loc)
+                                          :parameters (auth-params))
+                   (declare (ignore body2))
+                   (is (= 200 status2)))))))
         (remove-method #'graph-db:resolve-moved-node method)))))

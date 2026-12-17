@@ -266,3 +266,38 @@ counted, and leaves nothing pending (answer 6)."
             (graph-db::store-migration-phase
              (gethash "graph-db.rules/derivations"
                       graph-db:*store-migrations*))))))
+
+(test dm-reconcile-replaces-a-same-tuple-record
+  "An old-form record left as history (its premise gone) whose premise
+is later written again: the next run replaces it with the edge in one
+transaction, not a unique violation (review I4)."
+  (with-rules-graph (g)
+    (let* ((p1 (dm-add-claim g "dm-p" "a" "b"))
+           (p-key (graph-db.spacetime:claim-identity-key p1))
+           (rule (write-rule g :name "dm-r5" :version "1"
+                               :family "rt-claim"
+                               :head *dm-head* :body *dm-body*)))
+      (graph-db.rules:run-rule g rule)
+      (let* ((d (first (graph-db.spacetime:claims-by-producer
+                        g 'rt-claim "rule/dm-r5")))
+             (d-key (graph-db.spacetime:claim-identity-key d)))
+        ;; The premise goes, with its edges; an old-form record of the
+        ;; pair stays as history; the premise comes back.
+        (graph-db:with-transaction ((graph-db::transaction-manager g))
+          (delete-premise p1))
+        (let ((graph-db.spacetime::*representation-checks-off* t))
+          (graph-db:with-transaction ((graph-db::transaction-manager g))
+            (graph-db.rules::make-derivation-binary
+             :graph g :subject-namespace :claim :subject-key d-key
+             :relation "derived-from" :object-namespace :claim
+             :object-key p-key :producer "rule/dm-r5" :rule-version "1"
+             :standing :inferred)))
+        (let ((p2 (dm-add-claim g "dm-p" "a" "b")))
+          (finishes (graph-db.rules:run-rule g rule))
+          (let ((current (remove-if-not
+                          #'graph-db.spacetime:claim-current-p
+                          (graph-db.spacetime:claims-by-producer
+                           g 'graph-db.rules:derivation "rule/dm-r5"))))
+            (is (= 1 (length current)))
+            (is (typep (first current) 'graph-db:edge))
+            (is (equalp (graph-db:id p2) (graph-db:to (first current))))))))))

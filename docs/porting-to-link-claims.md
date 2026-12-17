@@ -240,8 +240,9 @@ cannot be deleted: the commit is refused with
   with the engine version you ran before. Manual, "Moving a store
   written before".
 - **Make your things first.** An end with no node stops the move
-  before it writes anything, with the ends listed
-  (`migration-unresolved-ends`, `unresolved-link-ends`). Declare a
+  before it writes anything, with the ends listed: the open signals
+  `store-migration-failed`, whose `store-migration-failed-cause` is a
+  `migration-unresolved-ends`; `unresolved-link-ends` lists the same. Declare a
   step of your own that makes them as you make a thing at first
   mention, ordered `:before "graph-db.spacetime/link-claims"`. It
   makes nodes; it must not write claims of a relation being moved.

@@ -145,10 +145,26 @@ read inside its own open transaction has none.  The number is the
 writer's own TRANSACTION-ID, comparable across stores only while they
 share one SYSTEM-CLOCK -- see GRAPH-DB:GRAPH-SYSTEM-CLOCK (GH #347)."
   (unless (reaped-claim-p claim)
-    (or (and (slot-exists-p claim 'carried-epoch)
-             (claim-carried-epoch claim))
+    (or (first (%carried claim))
         (let ((e (graph-db:commit-epoch claim)))
           (and (plusp e) e)))))
+
+(defun %carried (version)
+  "(EPOCH OLD-REVISION): VERSION's place in a moved claim's old history,
+when the store's migration wrote this very version (GH #636, spec 5.7);
+NIL otherwise.  CARRIED-EPOCH holds (REVISION EPOCH OLD-REVISION); a
+later write copies the slot but not the revision it names, so a stale
+value is never read."
+  (let ((c (and (slot-exists-p version 'carried-epoch)
+                (claim-carried-epoch version))))
+    (and (consp c)
+         (eql (first c) (graph-db::revision version))
+         (rest c))))
+
+(defun %version-revision (version)
+  "VERSION's revision in its claim's own history: the old one for a
+version the migration carried (GH #636)."
+  (or (second (%carried version)) (graph-db::revision version)))
 
 (define-condition epoch-axis-unavailable
     (graph-db:query-precondition-error)
@@ -318,10 +334,7 @@ retracted upstream -- reads as retracted at every epoch; there is no
 epoch-to-instant map to probe its period with."
   (let* ((history (%claim-history graph claim))
          (resolved (loop for (version . e) in history
-                         for eff = (or (and (slot-exists-p version
-                                                           'carried-epoch)
-                                            (claim-carried-epoch version))
-                                       e)
+                         for eff = (or (first (%carried version)) e)
                          when (<= eff epoch) return version)))
     (cond (resolved (and (claim-current-p resolved) resolved))
           ((null history) nil)
@@ -330,7 +343,7 @@ epoch-to-instant map to probe its period with."
           ;; is the create) from reaped (> 0) -- recon C4.  REVISION is
           ;; 32-bit and wraps; after 2^32 updates to one claim the
           ;; discriminator reads a wrapped 0 as the create.
-          ((zerop (graph-db:revision (car (first (last history))))) nil)
+          ((zerop (%version-revision (car (first (last history))))) nil)
           (t (%make-reaped-claim (graph-db:id claim))))))
 
 (defun %paginate (list limit offset)

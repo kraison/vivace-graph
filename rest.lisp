@@ -579,7 +579,9 @@ A malformed query or a resource-bound breach is a 400, a forbidden effect a 403.
            (setf (lack.response:response-status ningle:*response*) 301
                  (getf (lack.response:response-headers ningle:*response*)
                        :location)
-                 (format nil "/graph/~A/~A/~A" (graph-name *graph*)
+                 ;; The name as the request spelled it: the route maps
+                 ;; it back (camel case), GRAPH-NAME would not.
+                 (format nil "/graph/~A/~A/~A" (get-param params :graph-name)
                          (if (typep moved 'edge) "edge" "vertex")
                          (string-id moved)))
            "")

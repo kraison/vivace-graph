@@ -44,49 +44,45 @@ left part-way."
             (%old-derivation-records graph))))
 
 (defun move-derivation-records (graph &key (limit 500))
-  "The RUN of \"graph-db.rules/derivations\": up to LIMIT old-form
-records moved -- a same-store premise's to the DERIVED-FROM edge,
-through the claim layer's mover; a premise elsewhere's re-namespaced
-to :CLAIM-ELSEWHERE by one new version on the same node.  =>
-(values done-p counts)."
-  (let ((versions 0) (moved 0) (renamed 0) (stayed 0) (moves '()))
+  "The RUN of \"graph-db.rules/derivations\": every old-form record
+moved -- a same-store premise's to the DERIVED-FROM edge, through the
+claim layer's mover, LIMIT to a create transaction; a premise
+elsewhere's re-namespaced to :CLAIM-ELSEWHERE by one new version on
+the same node -- all in this one call.  => (values T counts)."
+  (let ((versions 0) (moved 0) (renamed 0) (stayed 0)
+        (moves '()) (elsewhere '())
+        (moved-map (make-hash-table :test 'equalp)))
     (when (graph-db.spacetime::claim-family-in-store-p 'derivation graph)
-      (let ((unfinished (graph-db.spacetime::%unfinished-link-moves
-                         graph (list (%derivation-family)))))
-        (when unfinished
-          (incf versions (graph-db.spacetime::%write-remaining-versions
-                          graph unfinished)))))
-    (let ((taken 0) (elsewhere '()))
-      (dolist (r (%old-derivation-records graph))
-        (when (>= taken limit) (return))
-        (cond ((graph-db.spacetime:claim-method r)
-               (push r elsewhere) (incf taken))
-              (t
-               (multiple-value-bind (derived premise)
-                   (%derivation-ends graph r)
-                 (if (and derived premise)
-                     (progn (push (list r derived premise) moves)
-                            (incf taken))
-                     (incf stayed))))))
-      (when elsewhere
+      (incf versions (graph-db.spacetime::%write-remaining-versions
+                      graph (graph-db.spacetime::%unfinished-link-moves
+                             graph (list (%derivation-family))))))
+    (dolist (r (%old-derivation-records graph))
+      (if (graph-db.spacetime:claim-method r)
+          (push r elsewhere)
+          (multiple-value-bind (derived premise) (%derivation-ends graph r)
+            (if (and derived premise)
+                (push (list r derived premise) moves)
+                (incf stayed)))))
+    (loop while elsewhere do
+      (let ((batch (loop repeat limit while elsewhere
+                         collect (pop elsewhere))))
         (graph-db:with-transaction (:graph graph)
-          (dolist (r elsewhere)
+          (dolist (r batch)
             (let ((copy (graph-db:copy r)))
               (setf (graph-db.spacetime:claim-object-namespace copy)
                     :claim-elsewhere)
               (graph-db:save copy)
-              (incf renamed)))))
-      (when moves
+              (incf renamed))))))
+    (setf moves (nreverse moves))
+    (loop while moves do
+      (let ((batch (loop repeat limit while moves collect (pop moves))))
         (multiple-value-bind (n rehomed v)
-            (graph-db.spacetime::%move-vertex-claims graph (nreverse moves))
+            (graph-db.spacetime::%move-vertex-claims graph batch moved-map)
           (declare (ignore rehomed))
           (incf moved n)
           (incf versions v))))
-    ;; As the claim move: the last call, which sees every record that
-    ;; stays, reports them.
-    (let ((done (not (%derivations-pending-p graph))))
-      (values done (list :moved moved :renamed renamed :versions versions
-                         :stayed (if done stayed 0))))))
+    (values t (list :moved moved :renamed renamed :versions versions
+                    :stayed stayed))))
 
 (graph-db:def-store-migration "graph-db.rules/derivations"
   :phase :before-serving

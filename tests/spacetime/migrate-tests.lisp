@@ -48,14 +48,19 @@
       (is (null (claim-carried-epoch c))))))
 
 (test mg-commit-epoch-prefers-carried
-  "CLAIM-COMMIT-EPOCH answers CARRIED-EPOCH when set, else commit-epoch."
+  "CLAIM-COMMIT-EPOCH answers the carried epoch on the revision it names,
+else the commit epoch; a stale carried value (another revision) is not
+read (GH #636 review C2)."
   (with-cl-graph (g)
-    (cl-things g "a" "b" "c")
+    (cl-things g "a" "b" "c" "d")
     (let ((c1 (mg-make-link-claim g #'make-mg-knows "a" "mg-knows" "b"
-                                  :carried-epoch 7))
-          (c2 (mg-make-link-claim g #'make-mg-knows "a" "mg-knows" "c")))
+                                  :carried-epoch (list 0 7 0)))
+          (c2 (mg-make-link-claim g #'make-mg-knows "a" "mg-knows" "c"))
+          (c3 (mg-make-link-claim g #'make-mg-knows "a" "mg-knows" "d"
+                                  :carried-epoch (list 5 7 0))))
       (is (= 7 (claim-commit-epoch c1)))
-      (is (= (graph-db:commit-epoch c2) (claim-commit-epoch c2))))))
+      (is (= (graph-db:commit-epoch c2) (claim-commit-epoch c2)))
+      (is (= (graph-db:commit-epoch c3) (claim-commit-epoch c3))))))
 
 (test mg-as-of-epoch-reads-carried
   "As-of-epoch reads compare each version's CARRIED-EPOCH when present."
@@ -71,10 +76,10 @@
                (cl-things g "a" "b")
                (let ((c (mg-make-link-claim g #'make-mg-knows
                                             "a" "mg-knows" "b"
-                                            :carried-epoch 10)))
+                                            :carried-epoch (list 0 10 0))))
                  (with-transaction (:graph g)
                    (let ((next (graph-db:copy c)))
-                     (setf (claim-carried-epoch next) 20)
+                     (setf (claim-carried-epoch next) (list 1 20 1))
                      (graph-db:update-node next g)))
                  (is (null (claims-touching g 'mg-fact :cl-things "a"
                                             :as-of-epoch 5)))
@@ -434,9 +439,10 @@ all."
           (move-link-claims g)
           (let ((edge (first (claims-by-relation g 'mg-bounded rel))))
             (is (typep edge 'graph-db:edge))
-            ;; The link starts at the oldest retained revision.
+            ;; The link's oldest version carries the oldest retained
+            ;; revision as its place in the old history.
             (is (= oldest
-                   (graph-db::revision
+                   (graph-db.spacetime::%version-revision
                     (car (car (last (graph-db:edge-history
                                      g (graph-db:id edge))))))))))))))
 
@@ -582,3 +588,165 @@ edge (Review focus 2)."
           (is (typep citation 'graph-db:edge))
           (is (equalp (graph-db:id moved-target)
                       (graph-db:to citation))))))))
+
+;;; From the whole-branch review (GH #636).
+
+(defmacro with-mg-clock-graph ((g) &body body)
+  "A fresh graph on a system clock of its own, for epoch reads."
+  (let ((cdir (gensym "CDIR")) (gdir (gensym "GDIR")) (clock (gensym)))
+    `(with-temp-directory (,cdir)
+       (with-temp-directory (,gdir)
+         (let* ((graph-db::*cache-enabled* nil)
+                (,clock (graph-db:open-system-clock (namestring ,cdir)))
+                (,g (make-graph *cl-graph-name* (namestring ,gdir)
+                                :buffer-pool-size 1000
+                                :system-clock ,clock)))
+           (unwind-protect (let ((graph-db:*graph* ,g)) ,@body)
+             (ignore-errors (close-graph ,g))
+             (collect-garbage)))))))
+
+(test mg-native-write-after-a-move-has-its-own-epoch
+  "A write to a moved claim after the move answers its own epoch, and an
+epoch read between the move's versions and that write answers the
+moved version (review C2)."
+  (with-mg-clock-graph (g)
+    (cl-things g "a" "b")
+    (let* ((c (mg-make-vertex-claim g "a" "mg-rel-after" "b"))
+           (key (claim-identity-key c))
+           (e1 (claim-commit-epoch c)))
+      (create-claim-link 'mg-fact 'mg-rel-after)
+      (move-link-claims g)
+      (with-transaction (:graph g)
+        (retract-claim (claim-by-identity-key g key)))
+      (let* ((head (claim-by-identity-key g key))
+             (e-retract (graph-db:commit-epoch head)))
+        (is (not (claim-current-p head)))
+        (is (= e-retract (claim-commit-epoch head)))
+        (is (< e1 e-retract))
+        (let ((between (claims-touching g 'mg-fact :cl-things "a"
+                                        :relation "mg-rel-after"
+                                        :as-of-epoch (1- e-retract))))
+          (is (= 1 (length between)))
+          (is (claim-current-p (first between))))))))
+
+(test mg-link-claim-with-both-ends-moving
+  "A link claim whose two ends are both moved in one batch is written
+again once, at both new edges (review I1)."
+  (with-cl-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (cl-things g "a" "b")
+      (let* ((s (mg-make-vertex-claim g "a" "mg-ends-s" "b"))
+             (o (mg-make-vertex-claim g "a" "mg-ends-o" "b"))
+             (s-key (claim-identity-key s))
+             (o-key (claim-identity-key o)))
+        (create-claim-link 'mg-fact 'mg-ends-l)
+        (with-transaction (:graph g)
+          (make-claim 'mg-fact :graph g
+                      :subject-namespace :claim :subject-key s-key
+                      :relation "mg-ends-l"
+                      :object-namespace :claim :object-key o-key
+                      :producer "p" :standing :observed))
+        (create-claim-link 'mg-fact 'mg-ends-s)
+        (create-claim-link 'mg-fact 'mg-ends-o)
+        (multiple-value-bind (done counts) (move-link-claims g)
+          (is (eq t done))
+          (is (= 2 (getf counts :moved)))
+          (is (= 1 (getf counts :rehomed))))
+        (let ((l (first (claims-by-relation g 'mg-fact "mg-ends-l"))))
+          (is (typep l 'graph-db:edge))
+          (is (= 1 (length (claims-by-relation g 'mg-fact "mg-ends-l"))))
+          (is (equalp (graph-db:id (claim-by-identity-key g s-key))
+                      (graph-db:from l)))
+          (is (equalp (graph-db:id (claim-by-identity-key g o-key))
+                      (graph-db:to l))))))))
+
+(test mg-rehome-keeps-the-first-moved-from
+  "A citation moved in one batch and written again in the next keeps the
+vertex id it had first, so that id still resolves (review I2)."
+  (with-cl-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (cl-things g "a" "b")
+      (let* ((target (mg-make-vertex-claim g "a" "mg-z-t" "b"))
+             (key (claim-identity-key target))
+             (citation
+               (with-transaction (:graph g)
+                 (make-mg-fact-binary
+                  :graph g :subject-namespace :cl-things :subject-key "a"
+                  :relation "mg-a-n" :object-namespace :claim
+                  :object-key key :producer "p" :standing :observed)))
+             (first-id (graph-db:id citation)))
+        (create-claim-link 'mg-fact 'mg-z-t)
+        (create-claim-link 'mg-fact 'mg-a-n)
+        ;; One claim a batch: the citation (its relation sorts first),
+        ;; then its target, which writes the citation again.
+        (move-link-claims g :limit 1)
+        (let ((found (moved-claim g first-id)))
+          (is (typep found 'graph-db:edge))
+          (is (equalp (graph-db:id (claim-by-identity-key g key))
+                      (graph-db:to found))))))))
+
+(test mg-bounded-resume-loses-no-version
+  "A move with a bounded chain, stopped after its create, is finished by
+a rerun with its newest version (review I3)."
+  (with-cl-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (cl-things g "a" "b")
+      (let* ((rel "mg-rel-bounded-resume")
+             (c (with-transaction (:graph g)
+                  (make-mg-bounded-binary
+                   :graph g
+                   :subject-namespace :cl-things :subject-key "a"
+                   :relation rel
+                   :object-namespace :cl-things :object-key "b"
+                   :producer "p" :standing :observed))))
+        (dolist (standing '(:inferred :asserted))
+          (with-transaction (:graph g)
+            (let ((v (graph-db:copy (graph-db:lookup-vertex
+                                     (graph-db:id c) :graph g))))
+              (setf (claim-standing v) standing)
+              (graph-db:update-node v g))))
+        (create-claim-link 'mg-bounded 'mg-rel-bounded-resume)
+        (let ((n 0))
+          (let ((graph-db:*after-commit-hooks*
+                  (cons (lambda (tx)
+                          (declare (ignore tx))
+                          (when (= (incf n) 1)
+                            (error "simulated crash")))
+                        graph-db:*after-commit-hooks*)))
+            (ignore-errors (move-link-claims g))))
+        (move-link-claims g)
+        (let ((edge (first (claims-by-relation g 'mg-bounded rel))))
+          (is (typep edge 'graph-db:edge))
+          (is (eq :asserted (claim-standing edge))))))))
+
+(test mg-a-reaped-read-stays-reaped
+  "An epoch read older than the oldest retained version answers as it
+did before the move (review I3)."
+  (with-mg-clock-graph (g)
+    (cl-things g "a" "b")
+    (let* ((rel "mg-rel-reaped")
+           (c (with-transaction (:graph g)
+                (make-mg-bounded-binary
+                 :graph g
+                 :subject-namespace :cl-things :subject-key "a"
+                 :relation rel
+                 :object-namespace :cl-things :object-key "b"
+                 :producer "p" :standing :observed)))
+           (e1 (claim-commit-epoch c)))
+      (dolist (standing '(:inferred :asserted))
+        (with-transaction (:graph g)
+          (let ((v (graph-db:copy (graph-db:lookup-vertex
+                                   (graph-db:id c) :graph g))))
+            (setf (claim-standing v) standing)
+            (graph-db:update-node v g))))
+      (flet ((answer ()
+               (let ((r (claims-touching g 'mg-bounded :cl-things "a"
+                                         :relation rel :as-of-epoch e1)))
+                 (mapcar (lambda (x)
+                           (if (reaped-claim-p x) :reaped
+                               (claim-standing x)))
+                         r))))
+        (let ((before (answer)))
+          (create-claim-link 'mg-bounded 'mg-rel-reaped)
+          (move-link-claims g)
+          (is (equal before (answer))))))))

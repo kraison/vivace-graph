@@ -911,14 +911,20 @@ per producer (#457 spec §3).  The records of the claims in SPARED
                         (%refresh-kept r version nil name))
                        ;; Wanted, but in the other form or ending at
                        ;; another node: written again below (#636 6.1).
+                       ;; A record of the same identity tuple goes, as a
+                       ;; retracted one still holds the tuple; one of the
+                       ;; other (a store changed) is retracted.
                        ((and wanted-p
                              (string= "derived-from"
                                       (graph-db.spacetime:claim-relation
                                        r))
                              (not (%record-in-form-p graph r name
-                                                     (cdr pair)))
-                             (graph-db.spacetime:claim-current-p r))
-                        (graph-db.spacetime:retract-claim r))
+                                                     (cdr pair))))
+                        (cond ((and (null name)
+                                    (%claim-object-in-claim-p r))
+                               (graph-db:mark-deleted r))
+                              ((graph-db.spacetime:claim-current-p r)
+                               (graph-db.spacetime:retract-claim r))))
                        ((gethash (graph-db.spacetime:claim-subject-key r)
                                  spared-keys))
                        ((and (graph-db.spacetime:claim-current-p r)
@@ -970,6 +976,11 @@ per producer (#457 spec §3).  The records of the claims in SPARED
                           :producer producer :rule-version version
                           :method nil :standing :inferred))))))
              wanted)))
+
+(defun %claim-object-in-claim-p (record)
+  "True when RECORD's object is in :CLAIM: the identity tuple an edge to
+a premise in this store has (GH #636)."
+  (eq :claim (graph-db.spacetime:claim-object-namespace record)))
 
 (defun %record-in-form-p (graph record name premise-key)
   "True when derivation RECORD has the form its pair is written in now:
@@ -2763,8 +2774,13 @@ nothing in the store has that identity now.  The claim layer's
   (graph-db.spacetime:claim-by-identity-key graph key))
 
 (defun premises-of (graph claim &key (scope (list graph)))
-  "The claims CLAIM was derived from (spec §9): its DERIVED-FROM edges'
-targets and any :CLAIM-ELSEWHERE records' objects resolved in SCOPE."
+  "The claims CLAIM was derived from (spec §9): the far ends of its
+DERIVED-FROM edges, a retracted record's included, and each record of a
+premise elsewhere resolved in the store its METHOD names, when that
+store is in SCOPE -- dropped otherwise, never looked for in GRAPH: fewer
+premises, never wrong ones (S3-P4).  Trap: a foreign store in SCOPE is
+read here, so call this OUTSIDE a transaction -- inside one it is an
+operator error, not a report (GH #53, S3-F1)."
   (%check-no-foreign-read-in-transaction
    "PREMISES-OF" (remove graph scope))
   (let* ((edge-premises

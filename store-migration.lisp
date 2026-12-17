@@ -218,6 +218,14 @@ each call's counts; the record keeps their sum (spec 4.2)."
             (error 'store-migration-failed
                    :step (store-migration-name step)
                    :cause e)))))
+    ;; Every before-serving step done: a run under way is over, however
+    ;; it was started (an :OPEN open, then this).
+    (when (and (getf record :in-progress)
+               (notany (lambda (step)
+                         (eq (store-migration-phase step) :before-serving))
+                       (store-migration-candidates loc)))
+      (setf record (list :done (getf record :done) :in-progress nil))
+      (write-store-migration-record loc record))
     record))
 
 (defun stamp-store-migration-record (graph)
@@ -255,22 +263,6 @@ each call's counts; the record keeps their sum (spec 4.2)."
   (let ((d (uiop:ensure-directory-pathname dir)))
     (and (null (uiop:directory-files d))
          (null (uiop:subdirectories d)))))
-
-(defun %copy-directory-tree (src dst)
-  "Copy every file in SRC recursively to DST (#636)."
-  (let ((s (uiop:ensure-directory-pathname src))
-        (d (uiop:ensure-directory-pathname dst)))
-    (ensure-directories-exist d)
-    (dolist (f (uiop:directory-files s))
-      (uiop:copy-file f (make-pathname :name (pathname-name f)
-                                       :type (pathname-type f)
-                                       :defaults d)))
-    (dolist (sub (uiop:subdirectories s))
-      (let* ((sub-name (car (last (pathname-directory sub))))
-             (sub-dst (merge-pathnames
-                       (make-pathname :directory (list :relative sub-name))
-                       d)))
-        (%copy-directory-tree sub sub-dst)))))
 
 (defgeneric resolve-moved-node (graph id)
   (:documentation

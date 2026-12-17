@@ -912,7 +912,10 @@ remove it, or make the graph elsewhere." location))
                                     :spatial-index-backend spatial-index-backend
                                     :system-clock system-clock
                                     :recovery-policy recovery-policy)))
-              (stamp-store-migration-record g)
+              ;; A slave, or a store replayed from a log, holds what its
+              ;; source wrote: not stamped as today's (#636 spec 4.5).
+              (unless (or slave-p replay-txn-dir)
+                (stamp-store-migration-record g))
               g)
           (setf done t))
       (unless done
@@ -1489,7 +1492,7 @@ accepting, as before)."
                ;; Step 5: :ERROR or :OPEN.
                (case if-migration-pending
                  (:error
-                  (close-graph graph)
+                  (close-graph graph :snapshot-p nil)
                   (error 'store-migration-pending
                          :location location
                          :steps (or (mapcar #'store-migration-name pending)
@@ -1501,21 +1504,21 @@ accepting, as before)."
                ;; Step 6: :MIGRATE with no :IN-PROGRESS.
                (unless in-prog
                  (unless migration-backup-p
-                   (close-graph graph)
+                   (close-graph graph :snapshot-p nil)
                    (error ":MIGRATION-BACKUP is required with ~
                            :IF-MIGRATION-PENDING :MIGRATE"))
                  (when migration-backup
                    (when (and (probe-file migration-backup)
                               (not (uiop:directory-exists-p migration-backup)))
-                     (close-graph graph)
+                     (close-graph graph :snapshot-p nil)
                      (error ":MIGRATION-BACKUP ~A exists and is not a directory"
                             migration-backup))
                    (when (and (uiop:directory-exists-p migration-backup)
                               (not (%directory-empty-p migration-backup)))
-                     (close-graph graph)
+                     (close-graph graph :snapshot-p nil)
                      (error ":MIGRATION-BACKUP ~A exists and is not empty"
                             migration-backup)))
-                 (close-graph graph)
+                 (close-graph graph :snapshot-p nil)
                  (when migration-backup
                    (%copy-directory-tree location migration-backup))
                  (setf graph (do-open if-not-closed))
@@ -1545,7 +1548,7 @@ accepting, as before)."
                graph))
         (unless returned
           (when graph
-            (ignore-errors (close-graph graph))))))))
+            (ignore-errors (close-graph graph :snapshot-p nil))))))))
 
 (defmethod close-graph ((graph graph) &key (snapshot-p t)
                                         (snapshot-keep *snapshot-keep*))

@@ -771,10 +771,6 @@ null-exempt case).  Shared by VALIDATE-UNIQUE-CONSTRAINTS's single-slot
                :value raw-value :existing-id claimant))
       (setf (gethash ik intra) node-id))))
 
-(defvar *allow-same-tx-replace* nil
-  "When non-nil, VALIDATE-UNIQUE-CONSTRAINTS excludes nodes deleted in the
-same transaction (used by store migration).")
-
 (defun validate-unique-constraints (tx graph)
   "Signal UNIQUE-CONSTRAINT-VIOLATION if any write in TX would duplicate
 another live node's unique value/tuple, or duplicate another write in the
@@ -782,12 +778,14 @@ same transaction.  Called in %COMMIT's manager-locked region, after
 VALIDATE and before durability, so a violation aborts before anything is
 journaled.  Checks both the single-slot (:UNIQUE) and multi-slot
 (DEF-UNIQUE, GH #107) forms."
+  ;; A holder the same transaction deletes frees its value at this
+  ;; commit: delete and re-create one key in one transaction (#636).
+  ;; Apply order is safe: UIX-REMOVE drops only the deleted node's entry.
   (let ((intra (make-hash-table :test 'equal))
-        (deleted-ids (when *allow-same-tx-replace*
-                       (let ((ht (make-hash-table :test 'equalp)))
-                         (dolist (write (writes tx) ht)
-                           (when (deleted-p (node write))
-                             (setf (gethash (id (node write)) ht) t)))))))
+        (deleted-ids (let ((ht (make-hash-table :test 'equalp)))
+                       (dolist (write (writes tx) ht)
+                         (when (deleted-p (node write))
+                           (setf (gethash (id (node write)) ht) t))))))
     (dolist (write (writes tx))
       (let ((node (node write)))
         (unless (deleted-p node)              ; a delete/mark-deleted claims nothing

@@ -7729,7 +7729,10 @@ as one lost and one added.
   edge, and the GUI's node lookup resolves it.
 - Before its first write it resolves every end. An end with no node,
   several, or in another store, stops it with
-  ~migration-unresolved-ends~, nothing written; ~unresolved-link-ends~
+  ~migration-unresolved-ends~, nothing written (the open, or
+  ~migrate-store~, signals ~store-migration-failed~ naming the step,
+  with that condition as its ~store-migration-failed-cause~);
+  ~unresolved-link-ends~
   lists the same, for an application's own step, declared ~:before~
   this one, that makes the missing things as it makes a thing at
   first mention. An end that existed and is gone (a thing deleted
