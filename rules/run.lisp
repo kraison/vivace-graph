@@ -2800,25 +2800,42 @@ targets and any :CLAIM-ELSEWHERE records' objects resolved in SCOPE."
                     records))))
     (append edge-premises elsewhere-premises)))
 
+(defun %dependents-of-deleted (graph claim)
+  "The claims whose DERIVED-FROM edges end at CLAIM, a deleted premise:
+those edges went with it in its transaction, the only way it could go
+(GH #636, answer 4), and the forward step still asks what rested on it."
+  (let ((class (graph-db.spacetime:claim-link-class 'derivation
+                                                    "derived-from")))
+    (when class
+      (remove nil
+              (mapcar (lambda (e)
+                        (graph-db:lookup-edge-end (graph-db:from e)
+                                                  :graph graph))
+                      (graph-db:incoming-edges claim :graph graph
+                                                     :edge-type class
+                                                     :include-deleted-p t))))))
+
 (defun dependents-of (graph claim &key current)
   "Every derived claim whose provenance names CLAIM (spec §9): incoming
 DERIVED-FROM edges plus :CLAIM-ELSEWHERE records naming CLAIM's key."
   (let* ((edge-deps
-           ;; Past the holds-now test: a retracted record still names
-           ;; its dependent, as a key record always did.
-           (let ((graph-db:*edge-liveness-only* t))
-             (remove nil
-                     (mapcar
-                      (lambda (e)
-                        (graph-db.spacetime:claim-endpoint e :subject))
-                      (remove-if-not
-                       (lambda (e)
-                         (and (typep e 'graph-db:edge)
-                              (string= "derived-from"
-                                       (graph-db.spacetime:claim-relation
-                                        e))))
-                       (graph-db.spacetime:node-claims claim
-                                                       :role :object))))))
+           (if (graph-db:deleted-p claim)
+               (%dependents-of-deleted graph claim)
+               ;; Past the holds-now test: a retracted record still
+               ;; names its dependent, as a key record always did.
+               (let ((graph-db:*edge-liveness-only* t))
+                 (remove nil
+                         (mapcar
+                          (lambda (e)
+                            (graph-db.spacetime:claim-endpoint e :subject))
+                          (remove-if-not
+                           (lambda (e)
+                             (and (typep e 'graph-db:edge)
+                                  (string= "derived-from"
+                                           (graph-db.spacetime:claim-relation
+                                            e))))
+                           (graph-db.spacetime:node-claims
+                            claim :role :object)))))))
          (records (graph-db.spacetime:claims-touching
                    graph 'derivation :claim-elsewhere
                    (graph-db.spacetime:claim-identity-key claim)

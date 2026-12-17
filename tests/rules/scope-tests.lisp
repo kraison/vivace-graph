@@ -350,7 +350,8 @@ it signals rather than being read as an empty store."
   "S3-P3's collision corner and the METHOD refresh in one: h3's premise
 is B's alone on the first run, so its record names B; written into A
 under the same producer it has one identity key in two stores, the own
-store wins, and the record must end at NIL without the run refusing."
+store wins, and the record must end at NIL without the run refusing --
+an edge now, the record naming B retracted (GH #636)."
   (with-two-stores (a b)
     (seed a)
     (seed-b b)
@@ -374,9 +375,15 @@ store wins, and the record must end at NIL without the run refusing."
         (is (= 3 (graph-db.rules:rule-report-kept report)))
         (let* ((h3 (find "h3" (derived a 'rt-claim "web-hosts")
                          :key #'claim-object-key :test #'string=))
-               (recs (derivation-records a h3)))
-          (is (= 1 (length recs)))
-          (is (null (claim-method (first recs)))))))))
+               (recs (derivation-records a h3))
+               (current (remove-if-not #'claim-current-p recs)))
+          ;; The premise is now A's own: its record is an edge, and the
+          ;; key record that named B is retracted, not refreshed: the
+          ;; pair changed form (GH #636).
+          (is (= 1 (length current)))
+          (is (typep (first current) 'graph-db:edge))
+          (is (null (claim-method (first current))))
+          (is (= 1 (count-if-not #'claim-current-p recs))))))))
 
 (test a-cross-store-refusal-still-reports-and-writes-nothing
   "The evaluation sits OUTSIDE the write transaction on the cross-store

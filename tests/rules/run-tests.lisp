@@ -79,9 +79,9 @@ business)."
       (graph-db.rules:run-rule g r)
       ;; A premise goes away; the rerun must not keep h2.
       (with-transaction ((graph-db::transaction-manager g))
-        (mark-deleted (first (claims-touching g 'rt-claim :host "h2"
-                                              :role :subject
-                                              :relation "runs"))))
+        (delete-premise (first (claims-touching g 'rt-claim :host "h2"
+                                                :role :subject
+                                                :relation "runs"))))
       (let ((before (graph-db:id
                      (find "h1" (derived g 'rt-claim "web-hosts")
                            :key #'claim-object-key :test #'string=)))

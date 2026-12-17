@@ -723,7 +723,7 @@ is re-opened, not duplicated."
         (commit-runs-web g "h1")
         (let ((before (graph-db:id (first (firings g "web-watch")))))
           (with-transaction ((graph-db::transaction-manager g))
-            (mark-deleted (runs-web-premise g "h1")))
+            (delete-premise (runs-web-premise g "h1")))
           (is (null (firings g "web-watch")))
           (commit-runs-web g "h1")
           (is (equal '(:added :lost :added) (mapcar #'second (fired))))
@@ -883,7 +883,7 @@ retraction, a commit touching nothing read, a deletion."
                                 :subject-key host :relation "noise"
                                 :producer "scan-t" :standing :observed)))
       (4 (with-transaction ((graph-db::transaction-manager g))
-           (mark-deleted (host-claim g host "up")))))))
+           (delete-premise (host-claim g host "up")))))))
 
 (defun set-equal-p (a b)
   (and (= (length a) (length (remove-duplicates a :test #'string=)))
@@ -1146,7 +1146,7 @@ keeps refraction."
                                                    "production/self")))
                (is (= 4 (length all-before)))
                (with-transaction ((graph-db::transaction-manager g))
-                 (mark-deleted (up-claim-by g "h1" "scan-b")))
+                 (delete-premise (up-claim-by g "h1" "scan-b")))
                (commit-host-claim g "h1" "up" "scan-b")
                (is (= 4 (length (firings g "self"))))
                (is (= 4 (length (claims-by-producer
@@ -1721,7 +1721,7 @@ and every eighth commit is noise under host."
              (setf (claim-standing copy) :observed)
              (graph-db::save copy))))
       (6 (with-transaction ((graph-db::transaction-manager g))
-           (mark-deleted (up-claim-by g (host (- i 6)) "other"))))
+           (delete-premise (up-claim-by g (host (- i 6)) "other"))))
       (7 (commit-host-claim g (host i) "noise" "scan-t")))))
 
 (test standing-queries-deliver-exactly-the-row-differences-of-full-reevaluation
