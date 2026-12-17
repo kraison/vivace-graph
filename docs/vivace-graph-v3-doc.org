@@ -7617,8 +7617,10 @@ claim, whether the claim is a vertex or itself a link:
   regenerate a cited one: retract it, or delete the claims about it in
   the same transaction. A record that names a claim by key has no such
   hold, and resolves to the regenerated claim.
-- The rules layer's ~derivation~ and ~firing~ records are not link
-  claims and are written as before.
+- The rules layer's ~derivation~ records are link claims: a
+  derivation is a ~derived-from~ edge from the derived claim to its
+  premise (GH #636; docs/rules.md, "Provenance"). A ~firing~ stays a
+  vertex claim, its object a value.
 - A claim's identity key holds its ends' keys, so the key of a claim
   about a claim holds that claim's whole key, escaped, and grows with
   each rank.
