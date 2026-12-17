@@ -481,6 +481,8 @@ and read-only neighborhood exploration."
                (:file "edge-ends-bench")
                ;; a derived claim's edge to its rule, three ways (GH #646)
                (:file "rule-edge-bench")
+               ;; the store's migration: claims moved a second (GH #636)
+               (:file "store-migration-bench")
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
