@@ -39,7 +39,8 @@ its application has decided which of its relations are links.
 
 ## 1. Decided
 
-By Kevin on 2026-12-17, on #636, one question at a time:
+By Kevin on 2026-12-17, on #636, one question at a time (the sixth
+from the builder check):
 
 1. **Out of service, at start.** The application runs the migration
    before it serves and before it enables forward rules, as the
@@ -74,6 +75,13 @@ By Kevin on 2026-12-17, on #636, one question at a time:
    carries its original commit epoch, and `claim-commit-epoch` and the
    as-of-epoch read prefer it. Not chosen: the epoch axis starting at
    the migration.
+6. **A claim whose end once existed and is gone stays as history,** a
+   vertex claim: a thing that was deleted, or a cited claim whose key
+   now resolves to nothing. The engine still refuses to write a new
+   one, keeps a stored one, and does not count it against the
+   relation's first edge. Not chosen: reviving a deleted thing as
+   retired and a deleted claim as retracted; refusing until an
+   operator deletes them by hand.
 
 Rulings this rests on: one form per relation, an edge when the object
 is a thing and a vertex claim when it is a value (#630 design 5.4,
@@ -294,6 +302,14 @@ declares it `:before "graph-db.spacetime/link-claims"`, with
 fingerprint as its own, so it is asked again whenever a relation is
 newly declared a link.
 
+**An end that is gone** (Kevin's answer 6) is not listed and does not
+stop the step: a thing end whose only node of that key is deleted, or
+a `:claim` end whose key resolves to nothing. Its claim stays a vertex
+claim, as history, and the step's counts name how many stayed. A
+thing whose node left no trace (reclaimed by compaction) cannot be
+told from one never made, so it is listed, and the application
+decides whether to make it.
+
 The application's step makes nodes. It may write claims of relations
 that are not being moved (the blackboard's `exists` fact, a unary
 claim, is one); a claim of a relation being moved, in either form, is
@@ -351,6 +367,13 @@ already allows a delete whose transaction also deletes every link
 claim ending at the node; re-homing does that. Nothing else is
 exempted: the identity, value, cardinality and domain rules run as at
 any commit.
+
+After the move, the representation rule keeps answer 6: the first-edge
+check (`%relation-held-as-vertices-p`) counts only stored vertex
+claims whose ends are live, so the history left behind never refuses a
+relation's first edge. A new vertex claim of a link relation to a
+thing is refused as today; a stored one may still be retracted (#630
+design 5.8).
 
 ### 5.6 Resuming
 
@@ -553,6 +576,10 @@ derivation edges. A CI step, as `tests/spacetime/adopt-links.sh` is.
 - an end with no node, several nodes, in another store: refused,
   nothing written, and `unresolved-link-ends` lists it; an
   application step ordered before makes them and the rerun moves;
+- an end that is gone (a deleted thing; a `:claim` key resolving to
+  nothing): the claim stays a vertex claim, is counted, and a later
+  first edge of the relation is not refused because of it, while a
+  new vertex claim of the relation still is;
 - a value object of a link relation: stays;
 - derivation records: same store, another store, a key that resolves
   to nothing; a firing's derivations;
@@ -610,9 +637,8 @@ Each with what it costs if wrong.
    classes,** set only on a moved claim. Cost: two slot names on every
    link class.
 6. **A derivation record whose key resolves to nothing stays a key
-   record.** Cost: the relation holds a vertex claim to a `:claim`
-   object after the move, which the representation rule would refuse
-   to write but not to keep.
+   record,** the rule of Kevin's answer 6 applied to provenance. Cost:
+   none beyond answer 6's.
 7. **The old vertices are deleted, not reclaimed;** their space goes
    with the engine's compaction. Cost: the store does not shrink until
    then.
