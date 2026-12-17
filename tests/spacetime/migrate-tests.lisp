@@ -141,3 +141,15 @@
           (is (equalp (graph-db:id edge) (graph-db:id resolved))))
         (is (null (moved-claim g (uuid:uuid-to-byte-array
                                   (uuid:make-v4-uuid)))))))))
+
+(test mg-never-made-end-still-blocks-the-first-edge
+  "A stored vertex claim whose object thing was never made still holds
+the relation the other way (answer 3): the first edge is refused."
+  (with-cl-graph (g)
+    (cl-things g "a" "c")
+    (let ((rel "mg-rel-never"))
+      (mg-make-vertex-claim g "a" rel "never-made")
+      (let ((link-ctor (progn (create-claim-link 'mg-fact 'mg-rel-never)
+                              (symbol-function 'make-mg-rel-never))))
+        (signals claim-representation-violation
+          (mg-make-link-claim g link-ctor "a" rel "c"))))))

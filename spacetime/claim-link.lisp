@@ -302,21 +302,23 @@ read, which is every one of them when none is of NAMESPACE."
   "Link classes whose creates are exempted from :RELATION-HAS-VERTEX-CLAIMS
 while store migration moves a relation's claims (GH #636).")
 
-(defun %live-end-p (graph namespace key)
-  "True when NAMESPACE and KEY resolve to one live node in GRAPH,
-without signalling (GH #636, answer 6)."
-  (let ((candidates (if (eq namespace :claim)
-                        (claims-by-identity-key graph key)
-                        (%same-store-candidates graph namespace key nil))))
-    (and candidates
-         (null (rest candidates))
-         (not (graph-db:deleted-p (first candidates))))))
+(defun %gone-end-p (graph namespace key)
+  "True when NAMESPACE and KEY name an end that existed and is gone: a
+thing whose every node of KEY is deleted, or a :CLAIM key with no live
+claim (GH #636, answer 6).  An end never made, or with several nodes,
+is not gone: the move refuses it (answer 3)."
+  (if (eq namespace :claim)
+      (notany (lambda (c) (not (graph-db:deleted-p c)))
+              (claims-by-identity-key graph key))
+      (let ((candidates (%same-store-candidates graph namespace key nil)))
+        (and candidates (every #'graph-db:deleted-p candidates)))))
 
 (defun %relation-held-as-vertices-p (graph family relation namespace)
   "True when GRAPH holds a committed binary vertex claim of FAMILY
-under RELATION whose object is in NAMESPACE and whose ends both resolve
-to a live node: that relationship stored the other way.  A unary claim,
-a value under the same name, and a claim whose end is gone are not.
+under RELATION whose object is in NAMESPACE and neither of whose ends
+is gone (%GONE-END-P): that relationship stored the other way.  A unary
+claim, a value under the same name, and a claim whose end is gone are
+not.
 Reads the relation's claims once; asked once per store, link class and
 object namespace."
   (let ((parent (claim-family-parent family))
@@ -326,12 +328,12 @@ object namespace."
          (some (lambda (c)
                  (and (typep c binary)
                       (eq namespace (claim-object-namespace c))
-                      (%live-end-p graph
-                                   (claim-subject-namespace c)
-                                   (claim-subject-key c))
-                      (%live-end-p graph
-                                   (claim-object-namespace c)
-                                   (claim-object-key c))))
+                      (not (%gone-end-p graph
+                                        (claim-subject-namespace c)
+                                        (claim-subject-key c)))
+                      (not (%gone-end-p graph
+                                        (claim-object-namespace c)
+                                        (claim-object-key c)))))
                (claims-by-relation graph parent relation)))))
 
 (defun %write-fates (tx)
