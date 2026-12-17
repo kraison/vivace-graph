@@ -514,16 +514,22 @@ order, restricted by :PHASE."
                         :migration-backup (namestring bak)))
           (is (null (probe-file (merge-pathnames ".dirty" dir))))
           (is-true (getf (read-store-migration-record dir) :in-progress))
-          (let ((bak-mtime (file-write-date
-                            (merge-pathnames "schema.dat" bak))))
+          (let ((schema-bak (merge-pathnames "schema.dat" bak))
+                (patched-byte nil))
+            (with-open-file (s schema-bak :direction :io
+                                          :if-exists :overwrite
+                                          :element-type '(unsigned-byte 8))
+              (setf patched-byte (logxor (read-byte s) #xff))
+              (file-position s 0)
+              (write-byte patched-byte s))
             (let ((g (open-graph :sm-err-g (namestring dir)
                                  :if-migration-pending :migrate
                                  :migration-backup (namestring bak))))
               (unwind-protect
                    (progn
-                     (is (eql bak-mtime
-                              (file-write-date
-                               (merge-pathnames "schema.dat" bak))))
+                     (with-open-file (s schema-bak
+                                        :element-type '(unsigned-byte 8))
+                       (is (eql patched-byte (read-byte s))))
                      (is (null (getf (read-store-migration-record dir)
                                      :in-progress))))
                 (close-graph g)))))))))
@@ -639,3 +645,134 @@ order, restricted by :PHASE."
                    (is (null (probe-file
                               (merge-pathnames "migrations.sexp" dst)))))
               (close-graph g2))))))))
+
+(test sm-migrate-graph-copies-a-pending-source
+  "MIGRATE-GRAPH copies a source that has pending :before-serving work."
+  (with-temp-directory (src)
+    (with-temp-directory (dst)
+      (with-sm-steps '("sm-mg-pend")
+        (let ((g (make-graph :sm-mg-pend-src (namestring src))))
+          (%sm-add-item g "x")
+          (close-graph g))
+        (delete-file (merge-pathnames "migrations.sexp" src))
+        (%sm-define-item-step "sm-mg-pend")
+        (let ((g2 (graph-db::migrate-graph :sm-mg-pend-dst
+                                            (namestring src)
+                                            (namestring dst)
+                                            :package :graph-db/test)))
+          (unwind-protect
+               (progn
+                 (is-true (graph-db::graph-open-p g2))
+                 (is (null (probe-file
+                            (merge-pathnames "migrations.sexp" dst)))))
+            (close-graph g2)))))))
+
+(test sm-open-closes-on-a-check-error
+  "OPEN-GRAPH closes the graph if a migration check signals."
+  (with-temp-directory (dir)
+    (with-sm-steps '("sm-chk-err")
+      (let ((g (make-graph :sm-chk-err-g (namestring dir))))
+        (close-graph g))
+      (def-store-migration "sm-chk-err"
+        :phase :before-serving
+        :pending-p (lambda (g)
+                     (declare (ignore g))
+                     (error "check boom"))
+        :run (lambda (g &key limit)
+               (declare (ignore g limit))
+               (values t nil)))
+      (signals error
+        (open-graph :sm-chk-err-g (namestring dir)))
+      (is (null (probe-file (merge-pathnames ".dirty" dir))))
+      (is (null (gethash :sm-chk-err-g graph-db::*graphs*))))
+    (let ((g (open-graph :sm-chk-err-g (namestring dir))))
+      (unwind-protect
+           (is-true (graph-db::graph-open-p g))
+        (close-graph g)))))
+
+(test sm-open-migrate-refuses-a-file-as-backup
+  ":MIGRATE refuses an existing regular file as :MIGRATION-BACKUP."
+  (with-temp-directory (dir)
+    (with-temp-directory (bak-dir)
+      (let ((bak-file (merge-pathnames "not-a-dir" bak-dir)))
+        (with-open-file (out bak-file :direction :output :if-exists :supersede)
+          (write-string "x" out))
+        (with-sm-steps '("sm-bak-file")
+          (let ((g (make-graph :sm-bak-file-g (namestring dir))))
+            (%sm-add-item g "a")
+            (close-graph g))
+          (%sm-define-item-step "sm-bak-file")
+          (signals error
+            (open-graph :sm-bak-file-g (namestring dir)
+                        :if-migration-pending :migrate
+                        :migration-backup (namestring bak-file)))
+          (is (null (probe-file (merge-pathnames ".dirty" dir)))))))))
+
+(test sm-open-migrate-rerun-warns-on-another-backup
+  "Rerun with a different :MIGRATION-BACKUP warns, skips copy, and finishes."
+  (with-temp-directory (dir)
+    (with-temp-directory (bak1)
+      (with-temp-directory (bak2)
+        (uiop:delete-directory-tree bak1 :validate t)
+        (with-sm-steps '("sm-rerun-warn")
+          (let ((g (make-graph :sm-rerun-warn-g (namestring dir))))
+            (%sm-add-item g "a")
+            (close-graph g))
+          (let ((fail-p t))
+            (%sm-define-item-step
+             "sm-rerun-warn"
+             :run (lambda (g &key limit)
+                    (declare (ignore g limit))
+                    (when fail-p
+                      (setf fail-p nil)
+                      (error "boom"))
+                    (values t '(:items 1))))
+            (signals error
+              (open-graph :sm-rerun-warn-g (namestring dir)
+                          :if-migration-pending :migrate
+                          :migration-backup (namestring bak1)))
+            (let ((warnings nil))
+              (let ((g (handler-bind
+                           ((warning (lambda (w)
+                                       (push (princ-to-string w) warnings)
+                                       (muffle-warning w))))
+                         (open-graph :sm-rerun-warn-g (namestring dir)
+                                     :if-migration-pending :migrate
+                                     :migration-backup (namestring bak2)))))
+                (unwind-protect
+                     (progn
+                       (is-true warnings)
+                       (is-true
+                        (some (lambda (msg)
+                                (search (namestring
+                                         (uiop:ensure-directory-pathname bak1))
+                                        msg))
+                              warnings))
+                       (is-true (graph-db::%directory-empty-p bak2))
+                       (is (null (getf (read-store-migration-record dir)
+                                       :in-progress))))
+                  (close-graph g))))))))))
+
+(test sm-open-in-progress-with-nothing-left
+  ":IN-PROGRESS with no pending step: :ERROR names it, :MIGRATE clears it."
+  (with-temp-directory (dir)
+    (with-sm-steps '("sm-inprog-none")
+      (let ((g (make-graph :sm-inprog-none-g (namestring dir))))
+        (close-graph g))
+      (%sm-define-item-step "sm-inprog-none")
+      (write-store-migration-record
+       dir '(:done nil :in-progress (:step "sm-inprog-none" :backup nil)))
+      (handler-case
+          (progn
+            (open-graph :sm-inprog-none-g (namestring dir)
+                        :if-migration-pending :error)
+            (fail "Expected STORE-MIGRATION-PENDING"))
+        (store-migration-pending (c)
+          (is (equal '("sm-inprog-none")
+                     (graph-db::store-migration-pending-steps c)))))
+      (let ((g (open-graph :sm-inprog-none-g (namestring dir)
+                           :if-migration-pending :migrate
+                           :migration-backup nil)))
+        (unwind-protect
+             (is (null (getf (read-store-migration-record dir) :in-progress)))
+          (close-graph g))))))

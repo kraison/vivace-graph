@@ -462,7 +462,8 @@ an explicit path if you want a predictable one."
                                     ;; tolerate FOUND so a re-run is harmless
                                     :accept-versions
                                     (list found +storage-version+)
-                                    :gc-heap-p nil :buffer-pool-p t)))
+                                    :gc-heap-p nil :buffer-pool-p t
+                                    :if-migration-pending :open)))
                (unwind-protect
                     (let ((*graph* old)) ;; map-vertices' all-types branch reads *graph*
                       (setq old-schema (schema old))

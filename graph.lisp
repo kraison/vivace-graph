@@ -1472,66 +1472,80 @@ accepting, as before)."
                     :recover
                     if-not-closed))
            ;; Step 3: open.
-           (graph (do-open inc)))
-      (when (and (null (store-migration-candidates location))
-                 (null in-prog))
-        (return-from open-graph graph))
-      ;; Step 4: ask pending :before-serving steps.
-      (let ((pending (pending-store-migrations graph :phase :before-serving)))
-        (when (and (null pending) (null in-prog))
-          (return-from open-graph graph))
-        ;; Step 5: :ERROR or :OPEN.
-        (case if-migration-pending
-          (:error
-           (close-graph graph)
-           (error 'store-migration-pending
-                  :location location
-                  :steps (mapcar #'store-migration-name pending)))
-          (:open
-           (return-from open-graph graph)))
-        ;; Step 6: :MIGRATE with no :IN-PROGRESS.
-        (unless in-prog
-          (unless migration-backup-p
-            (close-graph graph)
-            (error ":MIGRATION-BACKUP is required with :IF-MIGRATION-PENDING :MIGRATE"))
-          (when migration-backup
-            (when (and (or (probe-file migration-backup)
-                           (uiop:directory-exists-p migration-backup))
-                       (not (%directory-empty-p migration-backup)))
-              (close-graph graph)
-              (error ":MIGRATION-BACKUP ~A exists and is not empty"
-                     migration-backup)))
-          (close-graph graph)
-          (when migration-backup
-            (%copy-directory-tree location migration-backup))
-          (setf graph (do-open if-not-closed))
-          (let ((bak-str (when migration-backup
-                           (namestring
-                            (uiop:ensure-directory-pathname
-                             migration-backup)))))
-            (%set-store-migration-in-progress
-             location
-             (store-migration-name (first pending))
-             bak-str)))
-        ;; Step 7: :IN-PROGRESS already present.
-        (when (and in-prog migration-backup-p)
-          (let ((rec-bak (getf in-prog :backup))
-                (arg-bak (when migration-backup
-                           (namestring
-                            (uiop:ensure-directory-pathname
-                             migration-backup)))))
-            (unless (equal rec-bak arg-bak)
-              (warn "Ignoring :MIGRATION-BACKUP ~A; using recorded backup ~A"
-                    arg-bak rec-bak))))
-        ;; Step 8: run :before-serving migrations and clear :in-progress.
-        (handler-case
-            (progn
-              (migrate-store graph :phase :before-serving)
-              (%clear-store-migration-in-progress location)
-              graph)
-          (error (e)
-            (ignore-errors (close-graph graph))
-            (error e)))))))
+           (graph (do-open inc))
+           (returned nil))
+      (unwind-protect
+           (progn
+             (when (and (null (store-migration-candidates location))
+                        (null in-prog))
+               (setf returned t)
+               (return-from open-graph graph))
+             ;; Step 4: ask pending :before-serving steps.
+             (let ((pending (pending-store-migrations
+                             graph :phase :before-serving)))
+               (when (and (null pending) (null in-prog))
+                 (setf returned t)
+                 (return-from open-graph graph))
+               ;; Step 5: :ERROR or :OPEN.
+               (case if-migration-pending
+                 (:error
+                  (close-graph graph)
+                  (error 'store-migration-pending
+                         :location location
+                         :steps (or (mapcar #'store-migration-name pending)
+                                    (when in-prog
+                                      (list (getf in-prog :step))))))
+                 (:open
+                  (setf returned t)
+                  (return-from open-graph graph)))
+               ;; Step 6: :MIGRATE with no :IN-PROGRESS.
+               (unless in-prog
+                 (unless migration-backup-p
+                   (close-graph graph)
+                   (error ":MIGRATION-BACKUP is required with ~
+                           :IF-MIGRATION-PENDING :MIGRATE"))
+                 (when migration-backup
+                   (when (and (probe-file migration-backup)
+                              (not (uiop:directory-exists-p migration-backup)))
+                     (close-graph graph)
+                     (error ":MIGRATION-BACKUP ~A exists and is not a directory"
+                            migration-backup))
+                   (when (and (uiop:directory-exists-p migration-backup)
+                              (not (%directory-empty-p migration-backup)))
+                     (close-graph graph)
+                     (error ":MIGRATION-BACKUP ~A exists and is not empty"
+                            migration-backup)))
+                 (close-graph graph)
+                 (when migration-backup
+                   (%copy-directory-tree location migration-backup))
+                 (setf graph (do-open if-not-closed))
+                 (let ((bak-str (when migration-backup
+                                  (namestring
+                                   (uiop:ensure-directory-pathname
+                                    migration-backup)))))
+                   (%set-store-migration-in-progress
+                    location
+                    (store-migration-name (first pending))
+                    bak-str)))
+               ;; Step 7: :IN-PROGRESS already present.
+               (when (and in-prog migration-backup-p)
+                 (let ((rec-bak (getf in-prog :backup))
+                       (arg-bak (when migration-backup
+                                  (namestring
+                                   (uiop:ensure-directory-pathname
+                                    migration-backup)))))
+                   (unless (equal rec-bak arg-bak)
+                     (warn "Ignoring :MIGRATION-BACKUP ~A; ~
+                            using recorded backup ~A"
+                           arg-bak rec-bak))))
+               ;; Step 8: run :before-serving migrations and clear :in-progress.
+               (migrate-store graph :phase :before-serving)
+               (%clear-store-migration-in-progress location)
+               (setf returned t)
+               graph))
+        (unless returned
+          (when graph
+            (ignore-errors (close-graph graph))))))))
 
 (defmethod close-graph ((graph graph) &key (snapshot-p t)
                                         (snapshot-keep *snapshot-keep*))
