@@ -797,4 +797,6 @@
            #:pending-store-migrations
            #:store-migration-order
            #:*store-migrations*
+           #:drop-stored-slots
+           #:resolve-moved-node
            ))

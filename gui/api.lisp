@@ -552,6 +552,53 @@ are domain identifiers a query author types, not protocol (GH #277)."
                   (%json-value (slot-value node slot-name))))
           (graph-db::data-slots (class-of node))))
 
+(defun %render-api-vertex (graph v chosen &optional moved-from)
+  (let* ((kinds (%edge-kind-counts graph v))
+         (out-sum 0)
+         (in-sum 0)
+         (edge-objs '()))
+    (dolist (entry kinds)
+      (destructuring-bind (dir sym count) entry
+        (if (eq dir :out)
+            (incf out-sum count)
+            (incf in-sum count))
+        (push (%obj (list (cons :direction (if (eq dir :out) "out" "in"))
+                          (cons :type (%wire-symbol sym))
+                          (cons :count count)))
+              edge-objs)))
+    (%json-response
+     (append
+      (when moved-from
+        (list (cons :moved-from (graph-db:string-id moved-from))))
+      (list (cons :id (graph-db:string-id v))
+            (cons :type (%wire-symbol (class-name (class-of v))))
+            (cons :name (%node-name v chosen))
+            (cons :slots (%obj (%node-slots-alist v)))
+            (cons :edges (%arr (nreverse edge-objs)))
+            (cons :in-edge-count in-sum)
+            (cons :out-edge-count out-sum))))))
+
+(defun %render-api-edge (graph e chosen &optional moved-from)
+  (let* ((fv (graph-db:lookup-vertex (graph-db::from e) :graph graph))
+         (tv (graph-db:lookup-vertex (graph-db::to e) :graph graph))
+         (fb (when (and (typep fv 'graph-db::vertex)
+                        (not (graph-db::deleted-p fv)))
+               (%obj (%vertex-brief fv :chosen chosen))))
+         (tb (when (and (typep tv 'graph-db::vertex)
+                        (not (graph-db::deleted-p tv)))
+               (%obj (%vertex-brief tv :chosen chosen)))))
+    (%json-response
+     (append
+      (when moved-from
+        (list (cons :moved-from (graph-db:string-id moved-from))))
+      (list (cons :id (graph-db:string-id e))
+            (cons :type (%wire-symbol (class-name (class-of e))))
+            (cons :from (graph-db:string-id (graph-db::from e)))
+            (cons :to (graph-db:string-id (graph-db::to e)))
+            (cons :from-node (%maybe fb))
+            (cons :to-node (%maybe tb))
+            (cons :slots (%obj (%node-slots-alist e))))))))
+
 (def-gui-handler api-graph-node (params)
   (with-gui-graph (graph params)
     (let ((id (%parse-node-id (param params :id))))
@@ -568,62 +615,26 @@ are domain identifiers a query author types, not protocol (GH #277)."
             (cond
               ((and (typep v 'graph-db::vertex)
                     (not (graph-db::deleted-p v)))
-               (let* ((kinds (%edge-kind-counts graph v))
-                      (out-sum 0)
-                      (in-sum 0)
-                      (edge-objs '()))
-                 (dolist (entry kinds)
-                   (destructuring-bind (dir sym count) entry
-                     (if (eq dir :out)
-                         (incf out-sum count)
-                         (incf in-sum count))
-                     (push (%obj
-                            (list (cons :direction
-                                        (if (eq dir :out) "out" "in"))
-                                  (cons :type (%wire-symbol sym))
-                                  (cons :count count)))
-                           edge-objs)))
-                 (%json-response
-                  (list (cons :id (graph-db:string-id v))
-                        (cons :type
-                              (%wire-symbol (class-name (class-of v))))
-                        (cons :name (%node-name v chosen))
-                        (cons :slots (%obj (%node-slots-alist v)))
-                        (cons :edges (%arr (nreverse edge-objs)))
-                        (cons :in-edge-count in-sum)
-                        (cons :out-edge-count out-sum)))))
+               (%render-api-vertex graph v chosen))
               (t
                (let ((e (if (typep v 'graph-db::edge)
                             v
                             (graph-db:lookup-edge id :graph graph))))
                  (if (and (typep e 'graph-db::edge)
                           (not (graph-db::deleted-p e)))
-                     (let* ((fv (graph-db:lookup-vertex
-                                 (graph-db::from e) :graph graph))
-                            (tv (graph-db:lookup-vertex
-                                 (graph-db::to e) :graph graph))
-                            (fb (when (and (typep fv 'graph-db::vertex)
-                                           (not (graph-db::deleted-p fv)))
-                                  (%obj (%vertex-brief fv :chosen chosen))))
-                            (tb (when (and (typep tv 'graph-db::vertex)
-                                           (not (graph-db::deleted-p tv)))
-                                  (%obj (%vertex-brief tv :chosen chosen)))))
-                       (%json-response
-                        (list (cons :id (graph-db:string-id e))
-                              (cons :type
-                                    (%wire-symbol
-                                     (class-name (class-of e))))
-                              (cons :from (graph-db:string-id
-                                           (graph-db::from e)))
-                              (cons :to (graph-db:string-id
-                                         (graph-db::to e)))
-                              (cons :from-node (%maybe fb))
-                              (cons :to-node (%maybe tb))
-                              (cons :slots
-                                    (%obj (%node-slots-alist e))))))
-                     (gui-error 404 "unknown-node"
-                                (format nil "Unknown node ~A"
-                                        (param params :id))))))))))))
+                     (%render-api-edge graph e chosen)
+                     (let ((moved (graph-db:resolve-moved-node graph id)))
+                       (cond
+                         ((and (typep moved 'graph-db::vertex)
+                               (not (graph-db::deleted-p moved)))
+                          (%render-api-vertex graph moved chosen id))
+                         ((and (typep moved 'graph-db::edge)
+                               (not (graph-db::deleted-p moved)))
+                          (%render-api-edge graph moved chosen id))
+                         (t
+                          (gui-error 404 "unknown-node"
+                                     (format nil "Unknown node ~A"
+                                             (param params :id)))))))))))))))
 
 ;;; ---------------------------------------------------------------------
 ;;; Query workbench (GH #278).  The body is the same structured DSL

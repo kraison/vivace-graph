@@ -776,3 +776,76 @@ order, restricted by :PHASE."
         (unwind-protect
              (is (null (getf (read-store-migration-record dir) :in-progress)))
           (close-graph g))))))
+
+(test sm-drop-stored-slots
+  "drop-stored-slots removes dropped slot entries from stored node data."
+  (with-temp-directory (dir)
+    (let* ((g (make-graph :sm-drop-slots-g (namestring dir)))
+           (id nil))
+      (unwind-protect
+           (progn
+             (let ((*graph* g))
+               (graph-db::create-vertex-type
+                'sm-drop-v '((a :type string)
+                             (b :type string)))
+               (with-transaction ()
+                 (let ((v (funcall (fdefinition 'make-sm-drop-v)
+                                   :graph g :a "keep" :b "drop")))
+                   (setf id (id v))))
+               ;; Redefine without slot B.
+               (graph-db::create-vertex-type
+                'sm-drop-v '((a :type string)))
+               (let ((v (lookup-vertex id)))
+                 (is (assoc 'b (graph-db::data v)
+                            :key #'symbol-name :test #'string=))
+                 (with-transaction ()
+                   (graph-db:drop-stored-slots v '(:b)))))
+             (close-graph g)
+             (let ((graph-db::*cache-enabled* nil)
+                   (g2 (open-graph :sm-drop-slots-g (namestring dir))))
+               (unwind-protect
+                    (let* ((*graph* g2)
+                           (v2 (lookup-vertex id)))
+                      (is (string= "keep" (slot-value v2 'a)))
+                      (is (null (assoc 'b (graph-db::data v2)
+                                       :key #'symbol-name :test #'string=))))
+                 (close-graph g2))))
+        (ignore-errors (close-graph g))))))
+
+(test sm-drop-stored-slots-refuses-a-declared-slot
+  "drop-stored-slots signals an error if a slot is still declared."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :sm-drop-declared-g (namestring dir))))
+      (unwind-protect
+           (let ((*graph* g))
+             (graph-db::create-vertex-type
+              'sm-drop-decl-v '((a :type string)))
+             (let ((v (with-transaction ()
+                        (funcall (fdefinition 'make-sm-drop-decl-v)
+                                 :graph g :a "val"))))
+               (with-transaction ()
+                 (signals error (graph-db:drop-stored-slots v '(a))))))
+        (close-graph g)))))
+
+(test sm-drop-stored-slots-outside-a-transaction
+  "drop-stored-slots signals NO-TRANSACTION-IN-PROGRESS outside a tx."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :sm-drop-notx-g (namestring dir))))
+      (unwind-protect
+           (let ((*graph* g))
+             (graph-db::create-vertex-type
+              'sm-drop-notx-v '((a :type string)))
+             (let ((v (with-transaction ()
+                        (funcall (fdefinition 'make-sm-drop-notx-v)
+                                 :graph g :a "val"))))
+               (signals graph-db:no-transaction-in-progress
+                 (graph-db:drop-stored-slots v '(:b)))))
+        (close-graph g)))))
+
+(test sm-resolve-moved-node-default-nil
+  "resolve-moved-node defaults to NIL."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :sm-resolve-nil-g (namestring dir))))
+      (unwind-protect
+           (is (null (graph-db:resolve-moved-node g (uuid:make-v4-uuid))))
+        (close-graph g)))))

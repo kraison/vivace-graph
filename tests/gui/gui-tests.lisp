@@ -623,6 +623,32 @@ JSON object with the slot values intact; in/out edge counts are right."
         (is (= 404 status))
         (is (string= "unknown-node" (jref json :error)))))))
 
+(test api-node-resolves-a-moved-id
+  "GET /api/graphs/:g/node/:id resolves a moved id with movedFrom."
+  (with-gui-fixture ()
+    (let* ((graph (graph-db:find-graph :gui-test-graph))
+           (alice (getf *fixture* :alice))
+           (bob (getf *fixture* :bob))
+           (edge (graph-db:with-transaction ()
+                   (make-gui-visited alice bob :year 2024)))
+           (old-uuid (uuid:make-v4-uuid))
+           (old-id (graph-db:string-id old-uuid))
+           (method (defmethod graph-db:resolve-moved-node
+                       ((g (eql graph)) id)
+                     (if (equalp id old-uuid)
+                         edge
+                         (call-next-method)))))
+      (unwind-protect
+           (with-gui-server ()
+             (multiple-value-bind (json status)
+                 (gui-request
+                  (format nil "/api/graphs/gui-test-graph/node/~A"
+                          old-id))
+               (is (= 200 status))
+               (is (string= (graph-db:string-id edge) (jref json :id)))
+               (is (string= old-id (jref json :moved-from)))))
+        (remove-method #'graph-db:resolve-moved-node method)))))
+
 (test edge-inspection-after-neighborhood-fetch
   "GET /node/:id for an EDGE id renders the edge card.  Exercised
 AFTER a neighborhood fetch: that warms the id-keyed node cache, which

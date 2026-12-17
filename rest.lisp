@@ -564,8 +564,30 @@ A malformed query or a resource-bound breach is a 400, a forbidden effect a 403.
 (defun rest-get-vertex (params)
   (with-rest-auth ((get-param params "username") (get-param params "password"))
     (with-rest-graph ((get-param params :graph-name))
-      (with-rest-vertex ((get-param params :node-id))
-        (json-encode vertex)))))
+      (let* ((id (get-param params :node-id))
+             (vertex (lookup-vertex id)))
+        (if (and vertex (not (deleted-p vertex)))
+            (json-encode vertex)
+            (let ((moved (resolve-moved-node *graph* id)))
+              (if moved
+                  (progn
+                    (setf (lack.response:response-status ningle:*response*)
+                          301)
+                    (setf (getf (lack.response:response-headers
+                                 ningle:*response*)
+                                :location)
+                          (format nil "/graph/~A/~A/~A"
+                                  (graph-name *graph*)
+                                  (if (typep moved 'edge) "edge" "vertex")
+                                  (string-id moved)))
+                    "")
+                  (progn
+                    (setf (lack.response:response-status ningle:*response*)
+                          404)
+                    (json:encode-json-to-string
+                     (list
+                      (cons :error
+                            (format nil "Unknown vertex ~A" id))))))))))))
 
 (defun rest-post-vertex (params)
   (with-rest-auth ((get-param params "username") (get-param params "password"))

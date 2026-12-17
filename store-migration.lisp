@@ -271,3 +271,10 @@ each call's counts; the record keeps their sum (spec 4.2)."
                        (make-pathname :directory (list :relative sub-name))
                        d)))
         (%copy-directory-tree sub sub-dst)))))
+
+(defgeneric resolve-moved-node (graph id)
+  (:documentation
+   "Return the node that ID was moved to in GRAPH, or NIL (#636, spec 9).")
+  (:method (graph id)
+    (declare (ignore graph id))
+    nil))
