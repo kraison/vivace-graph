@@ -153,3 +153,351 @@ the relation the other way (answer 3): the first edge is refused."
                               (symbol-function 'make-mg-rel-never))))
         (signals claim-representation-violation
           (mg-make-link-claim g link-ctor "a" rel "c"))))))
+
+(def-claim-classes mg-bounded :graph-db-claim-link-test
+  :links t :keep-revisions 1)
+
+(test mg-moves-current-retracted-and-history
+  "Moves current, retracted, and multi-version claims to link claims."
+  (with-cl-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (cl-things g "a" "b" "c" "d")
+      (let* ((rel "mg-rel-hist")
+             (c-cur (mg-make-vertex-claim g "a" rel "b"))
+             (c-ret (mg-make-vertex-claim g "a" rel "c"))
+             (c-ver (mg-make-vertex-claim g "a" rel "d" :standing :observed)))
+        (with-transaction (:graph g)
+          (retract-claim c-ret))
+        (with-transaction (:graph g)
+          (let ((v2 (graph-db:copy c-ver)))
+            (setf (claim-standing v2) :inferred)
+            (graph-db:update-node v2 g)))
+        (with-transaction (:graph g)
+          (let ((v3 (graph-db:copy (graph-db:lookup-vertex (graph-db:id c-ver)
+                                                           :graph g))))
+            (setf (claim-standing v3) :asserted)
+            (graph-db:update-node v3 g)))
+        (let ((k-cur (claim-identity-key c-cur))
+              (k-ret (claim-identity-key c-ret))
+              (k-ver (claim-identity-key c-ver)))
+          (create-claim-link 'mg-fact 'mg-rel-hist)
+          (multiple-value-bind (done counts)
+              (move-link-claims g)
+            (is (eq t done))
+            (is (= 3 (getf counts :moved)))
+            (is (= 0 (getf counts :stayed))))
+          (is (null (remove-if-not
+                     (lambda (c) (typep c 'graph-db:vertex))
+                     (claims-by-relation g 'mg-fact rel))))
+          (let ((e-cur (claim-by-identity-key g k-cur))
+                (e-ret (claim-by-identity-key g k-ret))
+                (e-ver (claim-by-identity-key g k-ver)))
+            (is (typep e-cur 'graph-db:edge))
+            (is (typep e-ret 'graph-db:edge))
+            (is (typep e-ver 'graph-db:edge))
+            (is (claim-current-p e-cur))
+            (is (not (claim-current-p e-ret)))
+            (is (claim-current-p e-ver))
+            (let ((hist (graph-db:edge-history g (graph-db:id e-ver))))
+              (is (= 3 (length hist)))
+              (is (equal '(:observed :inferred :asserted)
+                         (mapcar (lambda (h) (claim-standing (car h)))
+                                 hist))))
+            (is (= 2 (length (claims-touching g 'mg-fact :cl-things "a"
+                                              :relation rel))))
+            (is (= 1 (length (claims-touching g 'mg-fact :cl-things "b"
+                                              :role :object
+                                              :relation rel))))))))))
+
+(test mg-two-nodes-on-one-key
+  "Two nodes on one identity key (retracted + current) each move to an edge."
+  (with-cl-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (cl-things g "a" "b")
+      (let* ((rel "mg-rel-two")
+             (c1 (mg-make-vertex-claim g "a" rel "b")))
+        (with-transaction (:graph g)
+          (retract-claim c1))
+        (let ((c2 (with-transaction (:graph g)
+                    (make-mg-fact-binary
+                     :graph g
+                     :subject-namespace :cl-things :subject-key "a"
+                     :relation rel
+                     :object-namespace :cl-things :object-key "b"
+                     :producer "p2" :standing :observed))))
+          (create-claim-link 'mg-fact 'mg-rel-two)
+          (move-link-claims g)
+          (let ((all (claims-by-relation g 'mg-fact rel)))
+            (is (= 2 (length all)))
+            (is (every (lambda (c) (typep c 'graph-db:edge)) all))
+            (is (= 1 (count-if #'claim-current-p all)))
+            (is (= 1 (count-if-not #'claim-current-p all)))))))))
+
+(test mg-citation-is-rehomed
+  "A link claim ending at a moved claim is re-homed to the new edge."
+  (with-cl-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (cl-things g "a" "b")
+      (let* ((rel "mg-rel-cite-target")
+             (target (mg-make-vertex-claim g "a" rel "b"))
+             (tkey (claim-identity-key target))
+             (citing (with-transaction (:graph g)
+                       (make-mg-knows
+                        :graph g
+                        :subject-namespace :cl-things :subject-key "a"
+                        :relation "mg-knows"
+                        :object-namespace :claim :object-key tkey
+                        :producer "p" :standing :observed))))
+        (declare (ignore citing))
+        (create-claim-link 'mg-fact 'mg-rel-cite-target)
+        (multiple-value-bind (done counts)
+            (move-link-claims g)
+          (is (eq t done))
+          (is (= 1 (getf counts :rehomed))))
+        (let ((new-target (claim-by-identity-key g tkey))
+              (new-citing (first (claims-by-relation g 'mg-fact "mg-knows"))))
+          (is (typep new-target 'graph-db:edge))
+          (is (typep new-citing 'graph-db:edge))
+          (is (equalp (graph-db:id new-target)
+                      (graph-db:to new-citing))))))))
+
+(test mg-citation-of-a-citation
+  "A link claim ending at a re-homed link claim is also re-homed."
+  (with-cl-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (cl-things g "a" "b")
+      (let* ((rel "mg-rel-cite2")
+             (target (mg-make-vertex-claim g "a" rel "b"))
+             (tkey (claim-identity-key target))
+             (c1 (with-transaction (:graph g)
+                   (make-mg-knows
+                    :graph g
+                    :subject-namespace :cl-things :subject-key "a"
+                    :relation "mg-knows"
+                    :object-namespace :claim :object-key tkey
+                    :producer "p" :standing :observed)))
+             (c1key (claim-identity-key c1))
+             (c2 (with-transaction (:graph g)
+                   (make-mg-knows
+                    :graph g
+                    :subject-namespace :cl-things :subject-key "a"
+                    :relation "mg-knows"
+                    :object-namespace :claim :object-key c1key
+                    :producer "p" :standing :observed))))
+        (declare (ignore c2))
+        (create-claim-link 'mg-fact 'mg-rel-cite2)
+        (multiple-value-bind (done counts)
+            (move-link-claims g)
+          (is (eq t done))
+          (is (= 2 (getf counts :rehomed))))
+        (let ((new-target (claim-by-identity-key g tkey))
+              (new-c1 (claim-by-identity-key g c1key)))
+          (is (typep new-target 'graph-db:edge))
+          (is (typep new-c1 'graph-db:edge))
+          (is (equalp (graph-db:id new-target) (graph-db:to new-c1)))
+          (let ((new-c2 (find-if (lambda (c)
+                                   (string= c1key (claim-object-key c)))
+                                 (claims-by-relation g 'mg-fact "mg-knows"))))
+            (is (typep new-c2 'graph-db:edge))
+            (is (equalp (graph-db:id new-c1) (graph-db:to new-c2)))))))))
+
+(test mg-own-edges-go
+  "Moving deletes the old vertex's subject-of, object-of, producer-of edges."
+  (with-cl-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (cl-things g "a" "b")
+      (let* ((rel "mg-rel-edges")
+             (v (mg-make-vertex-claim g "a" rel "b"))
+             (vid (graph-db:id v)))
+        (with-transaction (:graph g)
+          (link-claim-endpoints g))
+        (create-claim-link 'mg-fact 'mg-rel-edges)
+        (move-link-claims g)
+        (is (null (graph-db:incoming-edges v :graph g)))
+        (is (null (graph-db:outgoing-edges v :graph g)))))))
+
+(test mg-unresolved-ends-refuse-and-write-nothing
+  "Unresolved ends are listed and refuse the move without writing."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (let ((rel "mg-rel-unres"))
+      (mg-make-vertex-claim g "a" rel "missing-b")
+      (create-claim-link 'mg-fact 'mg-rel-unres)
+      (let ((ends (unresolved-link-ends g)))
+        (is (= 1 (length ends)))
+        (is (eq :none (getf (first ends) :reason)))
+        (is (string= "missing-b" (getf (first ends) :key))))
+      (signals migration-unresolved-ends
+        (move-link-claims g))
+      (is (= 1 (length (remove-if-not
+                        (lambda (c) (typep c 'graph-db:vertex))
+                        (claims-by-relation g 'mg-fact rel))))))))
+
+(test mg-gone-ends-stay
+  "Claims with gone ends stay vertex claims and are counted :stayed."
+  (with-cl-graph (g)
+    (destructuring-bind (a b) (cl-things g "a" "b")
+      (declare (ignore a))
+      (let ((rel "mg-rel-gone-stay"))
+        (mg-make-vertex-claim g "a" rel "b")
+        (with-transaction (:graph g)
+          (graph-db:delete-node b g))
+        (create-claim-link 'mg-fact 'mg-rel-gone-stay)
+        (is (null (unresolved-link-ends g)))
+        (multiple-value-bind (done counts)
+            (move-link-claims g)
+          (is (eq t done))
+          (is (= 0 (getf counts :moved)))
+          (is (= 1 (getf counts :stayed))))))))
+
+(test mg-value-objects-stay
+  "Value objects under a link relation's name stay vertex claims."
+  (with-cl-graph (g)
+    (cl-things g "a")
+    (let ((rel "mg-rel-val"))
+      (with-transaction (:graph g)
+        (make-mg-fact-binary
+         :graph g
+         :subject-namespace :cl-things :subject-key "a"
+         :relation rel
+         :object-namespace :literal :object-key "42"
+         :producer "p" :standing :observed))
+      (create-claim-link 'mg-fact 'mg-rel-val)
+      (is (null (unresolved-link-ends g)))
+      (multiple-value-bind (done counts)
+          (move-link-claims g)
+        (is (eq t done))
+        (is (= 0 (getf counts :moved)))
+        (is (typep (first (claims-by-relation g 'mg-fact rel))
+                   'graph-db:vertex))))))
+
+(test mg-bounded-keep-revisions
+  "Bounded :keep-revisions starts the link at the retained revision."
+  (with-cl-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (cl-things g "a" "b")
+      (let* ((rel "mg-rel-bounded")
+             (c (with-transaction (:graph g)
+                  (make-mg-bounded-binary
+                   :graph g
+                   :subject-namespace :cl-things :subject-key "a"
+                   :relation rel
+                   :object-namespace :cl-things :object-key "b"
+                   :producer "p" :standing :observed))))
+        (with-transaction (:graph g)
+          (let ((v2 (graph-db:copy c)))
+            (setf (claim-standing v2) :inferred)
+            (graph-db:update-node v2 g)))
+        (create-claim-link 'mg-bounded 'mg-rel-bounded)
+        (move-link-claims g)
+        (let ((edge (first (claims-by-relation g 'mg-bounded rel))))
+          (is (typep edge 'graph-db:edge))
+          (is (<= 1 (length (graph-db:edge-history g (graph-db:id edge))))))))))
+
+(test mg-interrupted-and-resumed
+  "An interrupted move resumes and writes every version once, in order."
+  (with-cl-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (cl-things g "a" "b")
+      (let* ((rel "mg-rel-resume")
+             (c (mg-make-vertex-claim g "a" rel "b" :standing :observed)))
+        (with-transaction (:graph g)
+          (let ((v2 (graph-db:copy c)))
+            (setf (claim-standing v2) :inferred)
+            (graph-db:update-node v2 g)))
+        (create-claim-link 'mg-fact 'mg-rel-resume)
+        (let ((tx-count 0))
+          (let ((graph-db::*after-commit-hook*
+                  (lambda (graph tx)
+                    (declare (ignore graph tx))
+                    (incf tx-count)
+                    (when (= tx-count 1)
+                      (error "simulated crash")))))
+            (ignore-errors (move-link-claims g))))
+        (move-link-claims g)
+        (let* ((edge (first (claims-by-relation g 'mg-fact rel)))
+               (hist (graph-db:edge-history g (graph-db:id edge))))
+          (is (= 2 (length hist)))
+          (is (equal '(:observed :inferred)
+                     (mapcar (lambda (h) (claim-standing (car h)))
+                             hist))))))))
+
+(test mg-peer-store-refused
+  "A peer-graph with work signals MIGRATION-REFUSED-ON-PEER-STORE."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (mg-make-vertex-claim g "a" "mg-rel-peer" "b")
+    (create-claim-link 'mg-fact 'mg-rel-peer)
+    (change-class g 'graph-db::peer-graph)
+    (signals migration-refused-on-peer-store
+      (move-link-claims g))))
+
+(test mg-epochs-carried
+  "Each moved version's CLAIM-COMMIT-EPOCH equals the old version's."
+  (with-temp-directory (cdir)
+    (with-temp-directory (gdir)
+      (let* ((graph-db::*cache-enabled* nil)
+             (clock (graph-db:open-system-clock (namestring cdir)))
+             (g (make-graph *cl-graph-name* (namestring gdir)
+                            :buffer-pool-size 1000
+                            :system-clock clock)))
+        (unwind-protect
+             (let ((graph-db:*graph* g))
+               (cl-things g "a" "b")
+               (let ((c (mg-make-vertex-claim g "a" "mg-rel-ep" "b")))
+                 (let ((ep1 (claim-commit-epoch c)))
+                   (with-transaction (:graph g)
+                     (let ((v2 (graph-db:copy c)))
+                       (setf (claim-standing v2) :inferred)
+                       (graph-db:update-node v2 g)))
+                   (let ((ep2 (claim-commit-epoch
+                               (graph-db:lookup-vertex (graph-db:id c)
+                                                       :graph g))))
+                     (create-claim-link 'mg-fact 'mg-rel-ep)
+                     (move-link-claims g)
+                     (let* ((edge (first (claims-by-relation g 'mg-fact
+                                                             "mg-rel-ep")))
+                            (hist (graph-db:edge-history g (graph-db:id edge))))
+                       (is (= 2 (length hist)))
+                       (is (= ep1 (claim-commit-epoch (car (first hist)))))
+                       (is (= ep2 (claim-commit-epoch
+                                   (car (second hist))))))))))
+          (ignore-errors (close-graph g))
+          (collect-garbage))))))
+
+(test mg-old-id-resolves
+  "RESOLVE-MOVED-NODE resolves the old vertex id after move-link-claims."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (let* ((v (mg-make-vertex-claim g "a" "mg-rel-id" "b"))
+           (old-id (graph-db:id v)))
+      (create-claim-link 'mg-fact 'mg-rel-id)
+      (move-link-claims g)
+      (let ((edge (graph-db:resolve-moved-node g old-id)))
+        (is (typep edge 'graph-db:edge))))))
+
+(test mg-later-link-declaration-is-pending-again
+  "Declaring a new link relation makes the step pending again."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (mg-make-vertex-claim g "a" "mg-rel-later" "b")
+    (graph-db:migrate-store g)
+    (is (null (graph-db::pending-store-migrations g)))
+    (create-claim-link 'mg-fact 'mg-rel-later)
+    (is (not (null (graph-db::pending-store-migrations g))))
+    (graph-db:migrate-store g)
+    (is (null (graph-db::pending-store-migrations g)))))
+
+(test mg-sweep-step-links-endpoints
+  "The endpoints sweep step links pending endpoints."
+  (with-cl-graph (g)
+    (cl-things g "a" "b")
+    (let ((graph-db.spacetime:*link-claims-at-write* nil))
+      (mg-make-vertex-claim g "a" "mg-rel-sweep" "b"))
+    (let ((step (find "graph-db.spacetime/endpoints"
+                      (graph-db:store-migration-order)
+                      :key #'graph-db::store-migration-name
+                      :test #'string=)))
+      (is (not (null step)))
+      (funcall (graph-db::store-migration-run step) g)
+      (is (= 0 (link-claim-endpoints g))))))
