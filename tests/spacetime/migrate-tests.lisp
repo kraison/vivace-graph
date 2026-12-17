@@ -750,3 +750,44 @@ did before the move (review I3)."
           (create-claim-link 'mg-bounded 'mg-rel-reaped)
           (move-link-claims g)
           (is (equal before (answer))))))))
+
+(test mg-a-gone-subject-stays
+  "A claim whose subject thing was deleted after the claim named it
+stays a vertex claim, as one whose object was (answer 6)."
+  (with-cl-graph (g)
+    (destructuring-bind (a b) (cl-things g "a" "b")
+      (declare (ignore b))
+      (let ((rel "mg-rel-gone-subject"))
+        (mg-make-vertex-claim g "a" rel "b")
+        (with-transaction (:graph g)
+          (graph-db:delete-node a g))
+        (create-claim-link 'mg-fact 'mg-rel-gone-subject)
+        (is (null (unresolved-link-ends g)))
+        (multiple-value-bind (done counts) (move-link-claims g)
+          (is (eq t done))
+          (is (= 1 (getf counts :stayed))))))))
+
+(test mg-an-unresolved-subject-is-listed
+  "A subject never made is listed by its role and refuses the move."
+  (with-cl-graph (g)
+    (cl-things g "b")
+    (let ((rel "mg-rel-no-subject"))
+      (mg-make-vertex-claim g "nobody" rel "b")
+      (create-claim-link 'mg-fact 'mg-rel-no-subject)
+      (let ((ends (unresolved-link-ends g)))
+        (is (= 1 (length ends)))
+        (is (eq :subject (getf (first ends) :role)))
+        (is (string= "nobody" (getf (first ends) :key)))
+        (is (eq :none (getf (first ends) :reason))))
+      (signals migration-unresolved-ends (move-link-claims g)))))
+
+(test mg-migration-conditions-report-what-they-carry
+  "The two refusals' reports name what they carry."
+  (is (search "1 unresolved"
+              (princ-to-string
+               (make-condition 'migration-unresolved-ends
+                               :ends (list (list :key "k"))))))
+  (is (search "graph-db.spacetime/link-claims"
+              (princ-to-string
+               (make-condition 'migration-refused-on-peer-store
+                               :steps '("graph-db.spacetime/link-claims"))))))
