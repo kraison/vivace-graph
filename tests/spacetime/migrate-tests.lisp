@@ -157,6 +157,25 @@ the relation the other way (answer 3): the first edge is refused."
 (def-claim-classes mg-bounded :graph-db-claim-link-test
   :links t :keep-revisions 1)
 
+(defun mg-reader-answers (g rel)
+  "What the claim readers answer for REL in G: identity keys and
+currency by subject \"a\", by object for each thing, current only, and
+all."
+  (flet ((rows (claims)
+           (sort (mapcar (lambda (c)
+                           (list (claim-identity-key c)
+                                 (and (claim-current-p c) t)))
+                         claims)
+                 #'string< :key #'first)))
+    (list (rows (claims-touching g 'mg-fact :cl-things "a"
+                                 :relation rel))
+          (rows (claims-touching g 'mg-fact :cl-things "a"
+                                 :relation rel :current t))
+          (loop for k in '("b" "c" "d")
+                collect (rows (claims-touching g 'mg-fact :cl-things k
+                                               :role :object
+                                               :relation rel))))))
+
 (test mg-moves-current-retracted-and-history
   "Moves current, retracted, and multi-version claims to link claims."
   (with-cl-graph (g)
@@ -189,7 +208,8 @@ the relation the other way (answer 3): the first edge is refused."
                         (graph-db:vertex-history g (graph-db:id c-ver))))
               (old-ret-period (claim-transaction-extent-sexp
                                (graph-db:lookup-vertex (graph-db:id c-ret)
-                                                       :graph g))))
+                                                       :graph g)))
+              (readers-before (mg-reader-answers g rel)))
           (create-claim-link 'mg-fact 'mg-rel-hist)
           (multiple-value-bind (done counts)
               (move-link-claims g)
@@ -214,20 +234,19 @@ the relation the other way (answer 3): the first edge is refused."
               (is (equal '(:asserted :inferred :observed)
                          (mapcar (lambda (h) (claim-standing (car h)))
                                  hist)))
-              (is (equalp old-versions
+              (is (equal (prin1-to-string old-versions)
+                         (prin1-to-string
                           (mapcar (lambda (h)
                                     (list (claim-version-stamp (car h))
                                           (claim-commit-epoch (car h))
                                           (claim-transaction-extent-sexp
                                            (car h))))
-                                  hist))))
-            (is (equalp old-ret-period
-                        (claim-transaction-extent-sexp e-ret)))
-            (is (= 2 (length (claims-touching g 'mg-fact :cl-things "a"
-                                              :relation rel))))
-            (is (= 1 (length (claims-touching g 'mg-fact :cl-things "b"
-                                              :role :object
-                                              :relation rel))))))))))
+                                  hist)))))
+            (is (string= (prin1-to-string old-ret-period)
+                         (prin1-to-string
+                          (claim-transaction-extent-sexp e-ret))))
+            ;; The readers answer as before the move.
+            (is (equal readers-before (mg-reader-answers g rel)))))))))
 
 (test mg-two-nodes-on-one-key
   "Two nodes on one identity key (retracted + current) each move to an edge."
