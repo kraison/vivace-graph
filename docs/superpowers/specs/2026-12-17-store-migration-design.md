@@ -191,24 +191,30 @@ knows the store is part-way through and where its way back is.
 
 ### 4.3 At open
 
-`open-graph` reads the record before it maps the store and compares it
-with the image's steps. A step is pending when it is not in the record
-or its fingerprint differs. A new keyword says what to do when a
+`open-graph` reads the record and compares it with the image's steps:
+a step not in the record, or recorded at another fingerprint, is a
+candidate. After the store is open it asks each candidate
+`:before-serving` step's `:pending-p`. A candidate with no work is
+not recorded by a plain open, which writes nothing (an open leaves a
+store's files as they were, #543), and is asked again at the next
+open; `migrate-store` records it. A step is pending when it is a
+candidate with work. A new keyword says what to do when a
 `:before-serving` step is pending:
 
-- `:if-migration-pending :error` (the default) signals
-  `store-migration-pending`, naming the pending steps, before the
-  store is opened. Like `store-not-closed-cleanly-error`, it stops a
+- `:if-migration-pending :error` (the default) closes the store
+  cleanly and signals `store-migration-pending`, naming the pending
+  steps. Like `store-not-closed-cleanly-error`, it stops a
   version bump that forgot the migration from serving a store whose
   link relations would refuse writes one commit at a time.
-- `:migrate` copies the closed store (4.6), opens it, runs every
-  pending `:before-serving` step to the end, records each, and
+- `:migrate` closes the store, copies it (4.6), opens it again, runs
+  every pending `:before-serving` step to the end, records each, and
   returns the open graph. The `:after-serving` steps are left for
   `migrate-store`.
 - `:open` opens it without migrating, for a tool that reads a copy;
   writes the old forms refuse are refused as they are today.
 
-Pending `:after-serving` steps never stop an open.
+Pending `:after-serving` steps never stop an open, and the open does
+not ask them for work: a sweep's check reads the whole store.
 
 A slave (`:slave-p`) skips the check: it applies its master's commits,
 the migration's among them (section 10).
@@ -235,7 +241,10 @@ was made costs one check.
 
 `make-graph` writes the record with every step the image declares, at
 its current fingerprint: a store today's code made holds nothing to
-move.
+move. Two paths fill a new store with old data and must not inherit
+that stamp: `migrate-graph` writes the source's record over it (none
+when the source has none), and `replay` into a store deletes its
+record before the first node is written.
 
 ### 4.6 The way back
 
@@ -265,8 +274,9 @@ with `.dirty` and no in-progress entry is refused as today, whatever
 **A refusal writes nothing.** The engine's first step resolves every
 end of every relation it will move before its first write (5.2), so
 the common first outcome, a list of ends the application must make,
-leaves the store exactly as it was. Its open then removes the
-in-progress entry and closes the store cleanly before signalling.
+leaves the store's data exactly as it was. On any error during the
+steps the open closes the store cleanly and keeps the in-progress
+entry, so the rerun reuses the copy, which is still the way back.
 
 ## 5. Moving claims to link claims
 
@@ -622,10 +632,12 @@ Each with what it costs if wrong.
 1. **In place, with a closed copy first,** taken by the open itself.
    Cost: a copy of the whole store at the first open after a version
    bump; on the measured store, 5.1 GB.
-2. **The open decides "pending" from the record and the image,**
-   before it maps the store, so it can copy first. Cost: a library
-   whose steps are new to a store makes the open take a copy even when
-   its steps turn out to have no work.
+2. **The open asks a candidate step for work on the opened store,**
+   and a `:migrate` open closes, copies and opens again. Changed while
+   planning: deciding from the record alone would have refused every
+   store made before this unit, work or none. Cost: a store with work
+   is opened twice; one with none pays each candidate's `:pending-p`
+   at every open until `migrate-store` records it.
 3. **`:before` as well as `:after`,** so an application orders its
    step ahead of an engine step without the engine naming it. Cost: a
    second ordering keyword to test.
