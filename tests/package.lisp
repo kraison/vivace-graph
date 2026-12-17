@@ -399,6 +399,26 @@
                 ;; and the multi-slot index (GH #107)
                 #:less-than
                 ;; misc helpers
-                #:gen-id)
+                #:gen-id
+                ;; store migration (#636)
+                #:def-store-migration
+                #:migrate-store
+                #:store-migration-pending
+                #:store-migration-pending-location
+                #:store-migration-pending-steps
+                #:*store-migration-preflight-checks*
+                #:store-migration-order-error
+                #:store-migration-order-error-reason
+                #:store-migration-order-error-step
+                #:store-migration-order-error-other
+                #:store-migration-failed
+                #:store-migration-failed-step
+                #:store-migration-failed-cause
+                #:read-store-migration-record
+                #:write-store-migration-record
+                #:store-migration-candidates
+                #:pending-store-migrations
+                #:store-migration-order
+                #:*store-migrations*)
   (:export #:run-tests
            #:graph-db-suite))

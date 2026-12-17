@@ -171,7 +171,8 @@
                ;; backend and the ordered-index factory; TRANSACTIONS.LISP,
                ;; GRAPH.LISP and SPATIAL-QUERY.LISP reach it through DECLAIM FTYPE
                ;; forward declarations.
-               (:file "spatial-registry" :depends-on ("index"))))
+               (:file "spatial-registry" :depends-on ("index"))
+               (:file "store-migration" :depends-on ("index"))))
 
 ;; REPLICATION: core + the usocket network transport, but NO HTTP server.  This is
 ;; the master/slave + hub/peer replication layer -- transaction-streaming (usocket
@@ -858,7 +859,8 @@ cl-temporal-extent."
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340
                (:file "codebase-notes-tests")
-               (:file "perf/check-tests"))      ; GH #253
+               (:file "perf/check-tests")       ; GH #253
+               (:file "store-migration-tests"))
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/test :run-tests)
                       (error "graph-db test suite failed."))))
