@@ -228,6 +228,27 @@ so its own stamps stay (GH #636, spec 5.3).  Returns how many."
                 (incf written)))))))
     written))
 
+(defun %order-moves-by-rank (moves)
+  "MOVES, (claim from-node to-node) each, with every claim after any
+claim of MOVES it ends at: a claim about a claim moved in the same
+transaction is created at its end's new edge, never re-homed from an
+edge with no committed history (GH #636, spec 5.4)."
+  (let ((pending (make-hash-table :test 'equalp))
+        (out '()))
+    (dolist (m moves)
+      (setf (gethash (graph-db:id (first m)) pending) m))
+    (labels ((visit (m)
+               (let ((id (graph-db:id (first m))))
+                 (when (gethash id pending)
+                   (remhash id pending)
+                   (dolist (end (rest m))
+                     (let ((dep (and end
+                                     (gethash (graph-db:id end) pending))))
+                       (when dep (visit dep))))
+                   (push m out)))))
+      (dolist (m moves) (visit m)))
+    (nreverse out)))
+
 (defun %move-vertex-claims (graph moves)
   "Move MOVES, a list of (claim from-node to-node), to link claims,
 re-homing citing link claims and carrying versions and epochs (GH #636).
@@ -286,7 +307,7 @@ Returns (values moved-count rehomed-count versions-count)."
                                        (if (equalp (graph-db:to citer) old-id)
                                            new-e ct)
                                        t))))))))
-          (dolist (m moves)
+          (dolist (m (%order-moves-by-rank moves))
             (destructuring-bind (claim from-node to-node) m
               (move-one claim from-node to-node nil))))))
     (let ((versions (%write-remaining-versions graph pending-versions)))

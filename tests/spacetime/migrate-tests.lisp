@@ -554,3 +554,31 @@ all."
       (is (not (null step)))
       (funcall (graph-db::store-migration-run step) g)
       (is (= 0 (link-claim-endpoints g))))))
+
+(test mg-citation-and-its-claim-in-one-batch
+  "A claim and a claim that cites it, both moved in one batch with the
+citation met first: the citation is created at the cited claim's new
+edge (Review focus 2)."
+  (with-cl-graph (g)
+    (let ((graph-db::*cache-enabled* nil))
+      (cl-things g "a" "b")
+      (let* ((target (mg-make-vertex-claim g "a" "mg-z-target" "b"))
+             (key (claim-identity-key target)))
+        ;; The citation's relation sorts first, so it is met first.
+        (with-transaction (:graph g)
+          (make-mg-fact-binary
+           :graph g :subject-namespace :cl-things :subject-key "a"
+           :relation "mg-a-cites" :object-namespace :claim
+           :object-key key :producer "p" :standing :observed))
+        (create-claim-link 'mg-fact 'mg-z-target)
+        (create-claim-link 'mg-fact 'mg-a-cites)
+        (multiple-value-bind (done counts) (move-link-claims g)
+          (is (eq t done))
+          (is (= 2 (getf counts :moved))))
+        (let ((moved-target (claim-by-identity-key g key))
+              (citation (first (claims-by-relation g 'mg-fact
+                                                   "mg-a-cites"))))
+          (is (typep moved-target 'graph-db:edge))
+          (is (typep citation 'graph-db:edge))
+          (is (equalp (graph-db:id moved-target)
+                      (graph-db:to citation))))))))
