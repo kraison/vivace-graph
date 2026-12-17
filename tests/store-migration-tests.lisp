@@ -866,3 +866,52 @@ done, so a store finished after an :OPEN open serves again."
                (is (null (getf (read-store-migration-record dir)
                                :in-progress))))
           (close-graph g))))))
+
+(test sm-conditions-report-what-they-carry
+  "Each condition's report names what it carries."
+  (is (search "sm-a"
+              (princ-to-string
+               (make-condition 'graph-db:store-migration-pending
+                               :location "/x/" :steps '("sm-a" "sm-b")))))
+  (is (search "MISSING-STEP"
+              (princ-to-string
+               (make-condition 'graph-db:store-migration-order-error
+                               :reason :missing-step :step "sm-a"
+                               :other "sm-b"))))
+  (let ((cause (make-condition 'simple-error :format-control "boom")))
+    (is (search "sm-a"
+                (princ-to-string
+                 (make-condition 'graph-db:store-migration-failed
+                                 :step "sm-a" :cause cause))))))
+
+(test sm-declare-refuses-an-unknown-phase
+  "A phase other than :BEFORE-SERVING or :AFTER-SERVING is refused at
+declaration."
+  (with-sm-steps '("sm-phase")
+    (signals simple-error
+      (def-store-migration "sm-phase" :phase :sometime
+        :pending-p (constantly nil) :run (constantly t)))))
+
+(test sm-order-refuses-a-missing-before-step
+  ":BEFORE naming a step the image lacks is refused when ordered."
+  (with-sm-steps '("sm-b1")
+    (def-store-migration "sm-b1" :phase :before-serving
+      :before '("sm-nowhere")
+      :pending-p (constantly nil) :run (constantly t))
+    (handler-case (progn (store-migration-order) (fail "Expected error"))
+      (store-migration-order-error (e)
+        (is (eq :missing-step (store-migration-order-error-reason e)))
+        (is (equal "sm-nowhere" (store-migration-order-error-other e)))))))
+
+(test sm-order-refuses-an-after-serving-step-before-one
+  "An after-serving step declared :BEFORE a before-serving one is
+refused: no before-serving step follows an after-serving one."
+  (with-sm-steps '("sm-late" "sm-early")
+    (def-store-migration "sm-early" :phase :before-serving
+      :pending-p (constantly nil) :run (constantly t))
+    (def-store-migration "sm-late" :phase :after-serving
+      :before '("sm-early")
+      :pending-p (constantly nil) :run (constantly t))
+    (handler-case (progn (store-migration-order) (fail "Expected error"))
+      (store-migration-order-error (e)
+        (is (eq :phase (store-migration-order-error-reason e)))))))
