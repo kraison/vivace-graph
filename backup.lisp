@@ -498,6 +498,18 @@ into v~D graph ~A" +storage-version+ new-location)
                      (when carried
                        (log:info "MIGRATE-GRAPH: carried peer sidecars ~S"
                                  carried)))
+                   (let ((src-rec (merge-pathnames
+                                   "migrations.sexp"
+                                   (uiop:ensure-directory-pathname
+                                    old-location)))
+                         (dst-rec (merge-pathnames
+                                   "migrations.sexp"
+                                   (uiop:ensure-directory-pathname
+                                    new-location))))
+                     (if (probe-file src-rec)
+                         (uiop:copy-file src-rec dst-rec)
+                         (when (probe-file dst-rec)
+                           (delete-file dst-rec))))
                    (values new unified))
                (error (c)
                  (close-graph new)

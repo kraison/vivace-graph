@@ -219,3 +219,55 @@ each call's counts; the record keeps their sum (spec 4.2)."
                    :step (store-migration-name step)
                    :cause e)))))
     record))
+
+(defun stamp-store-migration-record (graph)
+  "Write migrations.sexp with every declared step done (spec 4.5, #636)."
+  (unless (typep graph 'memory-graph)
+    (let* ((loc (location graph))
+           (epoch (%store-migration-epoch graph))
+           (now (get-universal-time))
+           (done (mapcar (lambda (step)
+                           (list (store-migration-name step)
+                                 :fingerprint (%step-fingerprint step)
+                                 :finished now
+                                 :epoch epoch
+                                 :counts nil))
+                         (store-migration-order))))
+      (write-store-migration-record loc (list :done done :in-progress nil)))))
+
+(defun %set-store-migration-in-progress (location step-name backup-dir)
+  "Record :IN-PROGRESS in LOCATION's migrations.sexp (#636)."
+  (let ((rec (read-store-migration-record location)))
+    (write-store-migration-record
+     location
+     (list :done (getf rec :done)
+           :in-progress (list :step step-name :backup backup-dir)))))
+
+(defun %clear-store-migration-in-progress (location)
+  "Clear :IN-PROGRESS in LOCATION's migrations.sexp (#636)."
+  (let ((rec (read-store-migration-record location)))
+    (write-store-migration-record
+     location
+     (list :done (getf rec :done) :in-progress nil))))
+
+(defun %directory-empty-p (dir)
+  "True when DIR has no files or subdirectories."
+  (let ((d (uiop:ensure-directory-pathname dir)))
+    (and (null (uiop:directory-files d))
+         (null (uiop:subdirectories d)))))
+
+(defun %copy-directory-tree (src dst)
+  "Copy every file in SRC recursively to DST (#636)."
+  (let ((s (uiop:ensure-directory-pathname src))
+        (d (uiop:ensure-directory-pathname dst)))
+    (ensure-directories-exist d)
+    (dolist (f (uiop:directory-files s))
+      (uiop:copy-file f (make-pathname :name (pathname-name f)
+                                       :type (pathname-type f)
+                                       :defaults d)))
+    (dolist (sub (uiop:subdirectories s))
+      (let* ((sub-name (car (last (pathname-directory sub))))
+             (sub-dst (merge-pathnames
+                       (make-pathname :directory (list :relative sub-name))
+                       d)))
+        (%copy-directory-tree sub sub-dst)))))

@@ -174,6 +174,11 @@ the cut and report success (GH #127, the #146 chain).  A legacy file
                :reason :truncated))))))
 
 (defmethod replay ((graph graph) txn-dir package-name &key (check-integrity-p t))
+  (let ((rec-path (merge-pathnames
+                   "migrations.sexp"
+                   (uiop:ensure-directory-pathname (location graph)))))
+    (when (probe-file rec-path)
+      (delete-file rec-path)))
   (let ((snapshot (find-newest-snapshot txn-dir)))
     (when snapshot
       (recreate-graph graph snapshot :package-name package-name))
