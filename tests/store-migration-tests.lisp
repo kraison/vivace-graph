@@ -9,10 +9,12 @@
 (in-suite store-migration-suite)
 
 (defmacro with-sm-steps (names &body body)
-  "Ensure NAMES are removed from *STORE-MIGRATIONS* after BODY."
-  `(unwind-protect (progn ,@body)
-     (dolist (n ,names)
-       (remhash n graph-db:*store-migrations*))))
+  "BODY with an empty *STORE-MIGRATIONS* of its own, so steps declared
+elsewhere in the image cannot change what it sees.  NAMES documents
+the steps BODY declares."
+  (declare (ignore names))
+  `(let ((graph-db:*store-migrations* (make-hash-table :test 'equal)))
+     ,@body))
 
 (test sm-order-by-after-and-before
   "Three steps with AFTER and BEFORE order as declared; ties by name."
@@ -269,3 +271,70 @@
                  (is (null ran))
                  (is (equal '(:done () :in-progress nil) rec)))
             (close-graph g)))))))
+
+(test sm-counts-sum-across-calls
+  "A RUN called twice records the sum of its two calls' counts."
+  (with-temp-directory (dir)
+    (with-sm-steps '("sm-sum")
+      (let ((calls 0))
+        (def-store-migration "sm-sum" :phase :before-serving
+          :pending-p (constantly t)
+          :run (lambda (g &key limit)
+                 (declare (ignore g limit))
+                 (incf calls)
+                 (values (= calls 2) (list :items (if (= calls 1) 2 3)
+                                           :note "x"))))
+        (let ((g (make-graph :sm-test-sum (namestring dir))))
+          (unwind-protect
+               (progn
+                 (migrate-store g)
+                 (let ((done (getf (read-store-migration-record dir)
+                                   :done)))
+                   (is (= 5 (getf (getf (cdr (assoc "sm-sum" done
+                                                    :test #'equal))
+                                        :counts)
+                                  :items)))))
+            (close-graph g)))))))
+
+(test sm-run-keeps-its-default-limit
+  "Without :LIMIT, MIGRATE-STORE passes none and a RUN keeps its own."
+  (with-temp-directory (dir)
+    (with-sm-steps '("sm-default")
+      (let ((seen :unset))
+        (def-store-migration "sm-default" :phase :before-serving
+          :pending-p (constantly t)
+          :run (lambda (g &key (limit 7))
+                 (declare (ignore g))
+                 (setf seen limit)
+                 t))
+        (let ((g (make-graph :sm-test-default (namestring dir))))
+          (unwind-protect
+               (progn
+                 (migrate-store g)
+                 (is (eql 7 seen)))
+            (close-graph g)))))))
+
+(test sm-pending-store-migrations-filters
+  "PENDING-STORE-MIGRATIONS: candidates whose PENDING-P is true, in
+order, restricted by :PHASE."
+  (with-temp-directory (dir)
+    (with-sm-steps '("sm-pa" "sm-pb" "sm-pc")
+      (def-store-migration "sm-pa" :phase :before-serving
+        :pending-p (constantly t) :run (constantly t))
+      (def-store-migration "sm-pb" :phase :before-serving
+        :pending-p (constantly nil) :run (constantly t))
+      (def-store-migration "sm-pc" :phase :after-serving
+        :pending-p (constantly t) :run (constantly t))
+      (let ((g (make-graph :sm-test-pending (namestring dir))))
+        (unwind-protect
+             (flet ((names (steps)
+                      (mapcar #'graph-db::store-migration-name steps)))
+               (is (equal '("sm-pa" "sm-pc")
+                          (names (pending-store-migrations g))))
+               (is (equal '("sm-pa")
+                          (names (pending-store-migrations
+                                  g :phase :before-serving))))
+               (is (equal '("sm-pc")
+                          (names (pending-store-migrations
+                                  g :phase :after-serving)))))
+          (close-graph g))))))

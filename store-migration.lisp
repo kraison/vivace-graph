@@ -175,6 +175,17 @@ steps, phase inversions, or cycles (spec 4.1)."
     (write-store-migration-record location new-rec)
     new-rec))
 
+(defun %sum-counts (total more)
+  "TOTAL plus MORE, two count plists: a RUN called several times reports
+each call's counts; the record keeps their sum (spec 4.2)."
+  (let ((sum (copy-list total)))
+    (loop for (k v) on more by #'cddr
+          do (setf (getf sum k)
+                   (if (and (numberp v) (numberp (getf sum k)))
+                       (+ (getf sum k) v)
+                       v)))
+    sum))
+
 (defun migrate-store (graph &key phase limit)
   "Run pending store migrations on GRAPH in order (spec 4.4)."
   (when (typep graph 'memory-graph)
@@ -195,8 +206,10 @@ steps, phase inversions, or cycles (spec 4.1)."
                 (let ((counts nil))
                   (loop
                     (multiple-value-bind (done-p step-counts)
-                        (funcall (store-migration-run step) graph :limit limit)
-                      (setf counts step-counts)
+                        ;; No :LIMIT unless given: a RUN keeps its default.
+                        (apply (store-migration-run step) graph
+                               (when limit (list :limit limit)))
+                      (setf counts (%sum-counts counts step-counts))
                       (when done-p (return))))
                   (setf record (%record-step-done
                                 loc record step counts
