@@ -17,7 +17,7 @@
    ;; the store schema (spec §5, §9)
    #:def-rules-schema #:rule #:make-rule #:rule-p #:rule-name
    #:rule-version #:rule-family #:rule-head #:rule-body
-   #:rule-extent-policy #:rule-enabled #:derivation
+   #:rule-extent-policy #:rule-enabled #:derivation #:derived-from
    #:rule-valid-from #:rule-valid-to #:find-rule
    ;; the in-image escape hatch (spec §5)
    #:def-rule #:undef-rule #:find-def-rule #:rule-spec #:rule-spec-p

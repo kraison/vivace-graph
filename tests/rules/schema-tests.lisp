@@ -69,7 +69,8 @@ violation; a new version is COPY, SETF, SAVE."
     (with-transaction ((graph-db::transaction-manager g))
       (graph-db.rules::make-derivation-binary
        :graph g :subject-namespace :claim :subject-key "a|b|c"
-       :relation "derived-from" :object-namespace :claim
+       :relation "derived-from" :object-namespace :claim-elsewhere
        :object-key "d|e|f" :producer "rule/x" :standing :inferred))
     (is (= 1 (length (claims-touching g 'graph-db.rules:derivation
-                                      :claim "d|e|f" :role :object))))))
+                                      :claim-elsewhere "d|e|f"
+                                      :role :object))))))

@@ -275,7 +275,8 @@ docs/rules.md; GH #304."
                (:file "blocker-tests")
                (:file "text-tests")      ; GH #531
                (:file "link-tests")      ; GH #630
-               (:file "producer-edge-tests")) ; GH #646
+               (:file "producer-edge-tests") ; GH #646
+               (:file "derivation-edge-tests")) ; GH #636
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)

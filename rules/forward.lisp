@@ -387,3 +387,13 @@ first.  T when it was enabled."
   (declare (ignore snapshot-p))
   (when (forward-rules-enabled-p graph)
     (disable-forward-rules graph)))
+
+(defun %check-no-forward-rules (graph)
+  "Refuse store migration while forward rules are enabled on GRAPH
+(GH #636)."
+  (when (forward-rules-enabled-p graph)
+    (error "MIGRATE-STORE refused while forward rules are enabled on ~A"
+           graph)))
+
+(pushnew '%check-no-forward-rules
+         graph-db:*store-migration-preflight-checks*)
