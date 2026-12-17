@@ -5,6 +5,12 @@
 
 (in-suite rules-suite)
 
+(defparameter *dm-head*
+  "(claim ?c rt-claim \"host\" ?s \"dm-q\" \"host\" ?o)")
+
+(defparameter *dm-body*
+  "(claim ?p rt-claim \"host\" ?s \"dm-p\" \"host\" ?o)")
+
 (defun dm-add-claim (g relation s-key o-key &key (producer "dm-seed"))
   (graph-db:with-transaction ((graph-db::transaction-manager g))
     (make-rt-claim-binary :graph g
@@ -35,13 +41,18 @@ from the derived claim to the premise."
                      'rtl-claim)))))))
 
 (test dm-premises-and-dependents-by-edge
-  "PREMISES-OF and DEPENDENTS-OF follow DERIVED-FROM edges, including
-retracted records for PREMISES-OF."
+  "PREMISES-OF and DEPENDENTS-OF follow DERIVED-FROM edges, a retracted
+record's included.  The body tracks its premise's currency, so a
+retracted premise loses the derivation (docs/rules.md)."
   (with-rules-graph (g)
     (let* ((p1 (dm-add-claim g "dm-p" "a" "b"))
-           (rule (write-rule g :name "dm-r1" :version "1" :family "rt-claim"
-                             :head "(claim ?c rt-claim \"host\" ?s \"dm-q\" \"host\" ?o)"
-                             :body "(claim ?p rt-claim \"host\" ?s \"dm-p\" \"host\" ?o)")))
+           (rule (write-rule
+                  g :name "dm-r1" :version "1" :family "rt-claim"
+                  :head *dm-head*
+                  :body (concatenate
+                         'string
+                         *dm-body*
+                         " (claim-current ?p)"))))
       (graph-db.rules:run-rule g rule)
       (let ((d (car (graph-db.spacetime:claims-by-producer
                      g 'rt-claim "rule/dm-r1"))))
@@ -52,22 +63,31 @@ retracted records for PREMISES-OF."
         (graph-db:with-transaction ((graph-db::transaction-manager g))
           (graph-db.spacetime:retract-claim p1))
         (graph-db.rules:run-rule g rule)
+        (is (not (graph-db.spacetime:claim-current-p
+                  (graph-db.spacetime:claim-by-identity-key
+                   g (graph-db.spacetime:claim-identity-key d)))))
         (is (rpe-set= (list p1) (graph-db.rules:premises-of g d)))
+        ;; The retracted record still names its dependent.
+        (is (= 1 (length (graph-db.rules:dependents-of g p1))))
         (is (null (graph-db.rules:dependents-of g p1 :current t)))))))
 
-(test dm-re-recorded-premise-moves-the-edge
-  "Review focus 1: when a premise is retracted and re-recorded as a new
-node on the same identity key, rerunning the rule moves the derivation
-edge to end at the current node."
+(test dm-regenerated-premise-gets-a-fresh-edge
+  "A premise deleted with the derivation edges that cite it, in one
+transaction, and written again on the same key: the next run's
+derivation is one current edge, ending at the new node (GH #636)."
   (with-rules-graph (g)
     (let* ((p1 (dm-add-claim g "dm-p" "a" "b"))
-           (rule (write-rule g :name "dm-r2" :version "1" :family "rt-claim"
-                             :head "(claim ?c rt-claim \"host\" ?s \"dm-q\" \"host\" ?o)"
-                             :body "(claim ?p rt-claim \"host\" ?s \"dm-p\" \"host\" ?o)")))
+           (rule (write-rule
+                  g :name "dm-r2" :version "1" :family "rt-claim"
+                  :head *dm-head*
+                  :body *dm-body*)))
       (graph-db.rules:run-rule g rule)
       (graph-db:with-transaction ((graph-db::transaction-manager g))
-        (graph-db.spacetime:retract-claim p1))
-      (let ((p2 (dm-add-claim g "dm-p" "a" "b" :producer "dm-seed-2")))
+        (dolist (e (graph-db.spacetime:claims-by-producer
+                    g 'graph-db.rules:derivation "rule/dm-r2"))
+          (graph-db:mark-deleted e))
+        (graph-db:mark-deleted p1))
+      (let ((p2 (dm-add-claim g "dm-p" "a" "b")))
         (is (not (equalp (graph-db:id p1) (graph-db:id p2))))
         (graph-db.rules:run-rule g rule)
         (let ((edges (remove-if-not
@@ -92,31 +112,37 @@ namespace :CLAIM-ELSEWHERE and METHOD naming that store."
                     (let* ((p1 (dm-add-claim g1 "dm-p" "a" "b"))
                            (rule (write-rule g2 :name "dm-cross" :version "1"
                                              :family "rt-claim"
-                                             :head "(claim ?c rt-claim \"host\" ?s \"dm-q\" \"host\" ?o)"
-                                             :body "(claim ?p rt-claim \"host\" ?s \"dm-p\" \"host\" ?o)")))
+                                             :head *dm-head*
+                                             :body *dm-body*)))
                       (graph-db.rules:run-rule g2 rule :scope (list g1 g2))
                       (let ((d (car (graph-db.spacetime:claims-by-producer
                                      g2 'rt-claim "rule/dm-cross")))
                             (recs (graph-db.spacetime:claims-by-producer
-                                   g2 'graph-db.rules:derivation "rule/dm-cross")))
+                                   g2 'graph-db.rules:derivation
+                                   "rule/dm-cross")))
                         (is (= 1 (length recs)))
                         (is (not (typep (car recs) 'graph-db:edge)))
                         (is (eq :claim-elsewhere
-                                (graph-db.spacetime:claim-object-namespace (car recs))))
-                        (is (null (graph-db.rules:premises-of g2 d :scope (list g2))))
+                                (graph-db.spacetime:claim-object-namespace
+                                 (car recs))))
+                        (is (null (graph-db.rules:premises-of
+                                   g2 d :scope (list g2))))
                         (is (rpe-set= (list p1)
-                                      (graph-db.rules:premises-of g2 d :scope (list g1 g2)))))))
+                                      (graph-db.rules:premises-of
+                                       g2 d :scope (list g1 g2)))))))
                (graph-db:close-graph g2)))
-        (uiop:delete-directory-tree dir2 :validate t :if-does-not-exist :ignore)))))
+        (uiop:delete-directory-tree dir2 :validate t
+                                         :if-does-not-exist :ignore)))))
 
 (test dm-cited-premise-not-deletable
   "DELETE-CLAIMS-BY-PRODUCER on a cited premise signals
 ENDPOINT-HAS-LINK-CLAIMS; RETIRE-RULE works."
   (with-rules-graph (g)
     (dm-add-claim g "dm-p" "a" "b" :producer "dm-del")
-    (let ((rule (write-rule g :name "dm-r3" :version "1" :family "rt-claim"
-                              :head "(claim ?c rt-claim \"dm\" ?s \"dm-q\" \"dm\" ?o)"
-                              :body "(claim ?p rt-claim \"host\" ?s \"dm-p\" \"host\" ?o)")))
+    (let ((rule (write-rule
+                 g :name "dm-r3" :version "1" :family "rt-claim"
+                 :head "(claim ?c rt-claim \"dm\" ?s \"dm-q\" \"dm\" ?o)"
+                 :body *dm-body*)))
       (graph-db.rules:run-rule g rule)
       (signals graph-db.spacetime:endpoint-has-link-claims
         (graph-db.spacetime:delete-claims-by-producer g 'rt-claim "dm-del"))
@@ -132,7 +158,7 @@ ENDPOINT-HAS-LINK-CLAIMS; RETIRE-RULE works."
            (graph-db:with-transaction ((graph-db::transaction-manager g))
              (graph-db.rules:make-production
               :graph g :name "dm-prod" :version "1" :family "rt-claim"
-              :body "(claim ?p rt-claim \"host\" ?s \"dm-p\" \"host\" ?o)"
+              :body *dm-body*
               :writes '("dm-q")
               :action "dm-noop"))
            (graph-db.rules:enable-forward-rules g)

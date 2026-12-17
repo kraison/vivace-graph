@@ -904,18 +904,21 @@ per producer (#457 spec §3).  The records of the claims in SPARED
                              (string= "derived-from"
                                       (graph-db.spacetime:claim-relation
                                        r))
-                             (if name
-                                 (not (typep r 'graph-db:edge))
-                                 (let ((cur (graph-db.spacetime:claim-by-identity-key
-                                             graph (cdr pair))))
-                                   (and (typep r 'graph-db:edge)
-                                        cur
-                                        (equalp (graph-db:to r)
-                                                (graph-db:id cur))))))
+                             (%record-in-form-p graph r name (cdr pair)))
                         (setf (gethash pair kept) t)
                         ;; No extent on a DERIVATION record, ever; NIL
                         ;; never differs from the NIL it stores.
                         (%refresh-kept r version nil name))
+                       ;; Wanted, but in the other form or ending at
+                       ;; another node: written again below (#636 6.1).
+                       ((and wanted-p
+                             (string= "derived-from"
+                                      (graph-db.spacetime:claim-relation
+                                       r))
+                             (not (%record-in-form-p graph r name
+                                                     (cdr pair)))
+                             (graph-db.spacetime:claim-current-p r))
+                        (graph-db.spacetime:retract-claim r))
                        ((gethash (graph-db.spacetime:claim-subject-key r)
                                  spared-keys))
                        ((and (graph-db.spacetime:claim-current-p r)
@@ -967,6 +970,18 @@ per producer (#457 spec §3).  The records of the claims in SPARED
                           :producer producer :rule-version version
                           :method nil :standing :inferred))))))
              wanted)))
+
+(defun %record-in-form-p (graph record name premise-key)
+  "True when derivation RECORD has the form its pair is written in now:
+a vertex record for a premise in another store (NAME), else an edge
+ending at the premise's current node in GRAPH (GH #636, spec 6.1)."
+  (if name
+      (not (typep record 'graph-db:edge))
+      (let ((cur (graph-db.spacetime:claim-by-identity-key
+                  graph premise-key)))
+        (and (typep record 'graph-db:edge)
+             cur
+             (equalp (graph-db:to record) (graph-db:id cur))))))
 
 (defun %derive (compiled graph report desired order
                 &key spare-ended-before)
@@ -2763,7 +2778,8 @@ targets and any :CLAIM-ELSEWHERE records' objects resolved in SCOPE."
                          (and (typep e 'graph-db:edge)
                               (string= "derived-from"
                                        (graph-db.spacetime:claim-relation e))))
-                       (graph-db.spacetime:node-claims claim :role :subject))))))
+                       (graph-db.spacetime:node-claims claim
+                                                       :role :subject))))))
          (records (graph-db.spacetime:claims-touching
                    graph 'derivation :claim
                    (graph-db.spacetime:claim-identity-key claim)
@@ -2788,16 +2804,21 @@ targets and any :CLAIM-ELSEWHERE records' objects resolved in SCOPE."
   "Every derived claim whose provenance names CLAIM (spec §9): incoming
 DERIVED-FROM edges plus :CLAIM-ELSEWHERE records naming CLAIM's key."
   (let* ((edge-deps
-           (remove nil
-                   (mapcar
-                    (lambda (e)
-                      (graph-db.spacetime:claim-endpoint e :subject))
-                    (remove-if-not
-                     (lambda (e)
-                       (and (typep e 'graph-db:edge)
-                            (string= "derived-from"
-                                     (graph-db.spacetime:claim-relation e))))
-                     (graph-db.spacetime:node-claims claim :role :object)))))
+           ;; Past the holds-now test: a retracted record still names
+           ;; its dependent, as a key record always did.
+           (let ((graph-db:*edge-liveness-only* t))
+             (remove nil
+                     (mapcar
+                      (lambda (e)
+                        (graph-db.spacetime:claim-endpoint e :subject))
+                      (remove-if-not
+                       (lambda (e)
+                         (and (typep e 'graph-db:edge)
+                              (string= "derived-from"
+                                       (graph-db.spacetime:claim-relation
+                                        e))))
+                       (graph-db.spacetime:node-claims claim
+                                                       :role :object))))))
          (records (graph-db.spacetime:claims-touching
                    graph 'derivation :claim-elsewhere
                    (graph-db.spacetime:claim-identity-key claim)
