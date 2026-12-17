@@ -175,6 +175,12 @@ open, never by a reader of claims.
 A store with no record file was made before this unit: every step is
 pending for it.
 
+While a run is under way the record also holds one **in-progress**
+entry: the step running and the directory its copy went to (4.6). It
+is written after the copy and before the first write, and removed when
+the last `:before-serving` step is recorded done. It is how a rerun
+knows the store is part-way through and where its way back is.
+
 ### 4.3 At open
 
 `open-graph` reads the record before it maps the store and compares it
@@ -228,11 +234,31 @@ move.
 `:migrate` copies the store's directory, closed, to
 `:migration-backup`, a directory the caller names, before it maps the
 store. The copy is taken only when a `:before-serving` step is
-pending, and only from a store closed cleanly (no `.dirty`). Without
-`:migration-backup` the open signals, unless the caller passes
-`:migration-backup nil` to say it has its own copy. Rolling back is
-pointing the application at the copy with the engine version it ran
-before.
+pending and the record has no in-progress entry, and only from a
+store closed cleanly (no `.dirty`), into a directory that does not
+exist or is empty. Without `:migration-backup` the open signals,
+unless the caller passes `:migration-backup nil` to say it has its own
+copy. Rolling back is pointing the application at the copy with the
+engine version it ran before.
+
+**A rerun takes no second copy.** When the record holds an
+in-progress entry, the first copy is still the way back: `:migrate`
+does not copy again, and a `:migration-backup` naming another
+directory is ignored with a warning naming the first. Overwriting the
+untouched copy with a half-moved store is the one thing this must
+never do.
+
+**A crash part-way.** A store left with `.dirty` and an in-progress
+entry was being migrated when the process died: `:migrate` recovers
+it, as `:if-not-closed :recover` does, and resumes (5.6). A store left
+with `.dirty` and no in-progress entry is refused as today, whatever
+`:if-migration-pending` says.
+
+**A refusal writes nothing.** The engine's first step resolves every
+end of every relation it will move before its first write (5.2), so
+the common first outcome, a list of ends the application must make,
+leaves the store exactly as it was. Its open then removes the
+in-progress entry and closes the store cleanly before signalling.
 
 ## 5. Moving claims to link claims
 
@@ -245,6 +271,9 @@ and each object namespace that is a thing (a registered source, or
 `:claim`): every stored binary vertex claim of that relation whose
 object is in that namespace, current and retracted alike. A deleted
 one does not move. A value object stays a vertex claim (5.4 of #630).
+The `derivation` family is left to its own step (6.4), which treats
+its records whose keys resolve to nothing, or to another store,
+differently.
 
 `:pending-p` reads the relation's count index and, when it is not
 zero, the relation's claims once, as `%relation-held-as-vertices-p`
@@ -252,11 +281,11 @@ does today.
 
 ### 5.2 Ends first
 
-Before it moves a relation, the step resolves both ends of every
-claim to move, the way a write does (`%link-end`; a `:claim` end by
-`claims-by-identity-key`, current over retracted). If any end has no
-node, several, or is in another store, the step moves nothing of that
-relation and signals `migration-unresolved-ends` with the list:
+Before its first write, the step resolves both ends of every claim of
+every relation it will move, the way a write does (`%link-end`; a
+`:claim` end by `claims-by-identity-key`, current over retracted). If
+any end has no node, several, or is in another store, the step moves
+nothing at all and signals `migration-unresolved-ends` with the list:
 namespace, key, role and count. `(unresolved-link-ends graph)`
 returns the same list without signalling, so an application's own
 step (Kevin's answer 3) can make exactly those nodes. The application
@@ -265,9 +294,16 @@ declares it `:before "graph-db.spacetime/link-claims"`, with
 fingerprint as its own, so it is asked again whenever a relation is
 newly declared a link.
 
-Nothing is written for a relation until all its ends resolve, so a
-refused run leaves that relation as it was; relations already moved
-stay moved, and the rerun goes on from there.
+The application's step makes nodes. It may write claims of relations
+that are not being moved (the blackboard's `exists` fact, a unary
+claim, is one); a claim of a relation being moved, in either form, is
+refused at its commit as today, since the exemption of 5.5 covers the
+engine's step alone. The porting guide says so.
+
+The ends are resolved again inside each batch's create transaction,
+since the application's step or a rerun may have changed them; a
+claim whose end no longer resolves there stops the run with the same
+condition, leaving earlier batches moved and resumable (5.6).
 
 ### 5.3 One claim's move
 
@@ -382,8 +418,12 @@ The engine's step `graph-db.rules/derivations`, `:before-serving`,
 derived claim is already in its final form. For each stored
 `derived-from` record: with `method` NIL, its two keys resolved
 current over retracted, as `premises-of` resolves them today, and
-moved as in 5.3; with `method` naming another store, rewritten in
-place to object namespace `:claim-elsewhere`, its versions carried.
+moved as in 5.3; with `method` naming another store, updated in place
+to object namespace `:claim-elsewhere` by one new version on the same
+node, so its id, its earlier versions and their epochs stay as they
+are (the earlier versions keep `:claim`; they are history). Its
+identity key changes with its namespace; nothing cites a derivation
+record by key.
 A record whose either key resolves to nothing is moved nowhere: it
 answers nothing today, and it is listed in the step's counts and
 left as it is.
@@ -474,7 +514,16 @@ the store that moves first, with the relations its application
 declares links, or, until it has, a set of its thing-to-thing
 relations declared for the measurement: claims moved a second, with
 and without history, the pause per 100,000 claims, and each sweep's
-time. The engine's write rate for a link claim, 416 a second on the
+time.
+
+Where the copy and its code come from: the consumer's own benchmark
+template, a snapshot of that store taken 2026-11-24, which one of its
+applications already opens on an engine with link claims, so its
+schema classes load there. The measurement runs in that image against
+this branch, through a private ASDF registry entry, on a fresh copy of
+the template; the store's own engine is not involved. If that image
+cannot be pointed at this branch, the measurement waits for the
+consumer's port, and acceptance says so rather than dropping it. The engine's write rate for a link claim, 416 a second on the
 #630 bench, would make 100,000 claims with no history about four
 minutes; that is derived from a bench, not measured for a move. No
 gate: the figure is reported, and Kevin decides whether a pause of
@@ -511,8 +560,13 @@ derivation edges. A CI step, as `tests/spacetime/adopt-links.sh` is.
   moved claim and of a moved derivation;
 - an interrupted run, stopped after the create and after a middle
   version, finished by a rerun;
-- the open: `:error`, `:migrate` with and without a backup,
-  `:migrate` on a store not closed cleanly, `:open`; a fresh store
+- the open: `:error`, `:migrate` with and without a backup, `:open`;
+  a refusal for unresolved ends writes nothing and leaves the store
+  clean; a rerun with an in-progress entry takes no second copy and
+  keeps the first; a crash between batches leaves `.dirty` and an
+  in-progress entry, and `:migrate` recovers and finishes; `.dirty`
+  with no in-progress entry is refused; a backup directory that is
+  not empty is refused; a fresh store
   stamped; a link relation declared later (the fingerprint); a step
   declared after the store was made with no work; an `:after` naming
   a missing step; a cycle;
@@ -571,6 +625,16 @@ Each with what it costs if wrong.
     `moved-claim`, so a bookmark keeps working. Cost: an index on
     `moved-from` and a lookup on the miss path of two routes; without
     it, a held id of a moved claim answers "not found".
+11. **Every end is resolved before the first write,** and again in
+    each batch. Cost: one pass over the claims to move before any
+    move; on a large relation, a second read of each.
+12. **The record's in-progress entry** makes a rerun reuse the first
+    copy and lets `:migrate` recover a store a crash left dirty
+    part-way. Cost: one more state in the open's check, tested on
+    each of its paths.
+13. **A cross-store derivation record is updated in place** by one
+    version, keeping its id and epochs. Cost: its earlier versions
+    show the `:claim` namespace.
 
 ## 15. Left to the builder
 
