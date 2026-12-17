@@ -847,5 +847,5 @@ order, restricted by :PHASE."
   (with-temp-directory (dir)
     (let ((g (make-graph :sm-resolve-nil-g (namestring dir))))
       (unwind-protect
-           (is (null (graph-db:resolve-moved-node g (uuid:make-v4-uuid))))
+           (is (null (graph-db:resolve-moved-node g (graph-db::gen-id))))
         (close-graph g)))))
