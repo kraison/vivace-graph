@@ -137,7 +137,8 @@ class, writing a copy via UPDATE-NODE inside a transaction (#636, spec 8)."
     (error 'no-transaction-in-progress))
   (let ((declared (data-slots (class-of node))))
     (dolist (name slot-names)
-      (when (find (symbol-name name) declared :key #'symbol-name :test #'string=)
+      (when (find (symbol-name name) declared
+                  :key #'symbol-name :test #'string=)
         (error "Slot ~S is still declared on ~S"
                name (class-name (class-of node)))))
     (let ((new-node (copy node)))

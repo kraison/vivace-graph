@@ -565,29 +565,30 @@ A malformed query or a resource-bound breach is a 400, a forbidden effect a 403.
   (with-rest-auth ((get-param params "username") (get-param params "password"))
     (with-rest-graph ((get-param params :graph-name))
       (let* ((id (get-param params :node-id))
-             (vertex (lookup-vertex id)))
-        (if (and vertex (not (deleted-p vertex)))
-            (json-encode vertex)
-            (let ((moved (resolve-moved-node *graph* id)))
-              (if moved
-                  (progn
-                    (setf (lack.response:response-status ningle:*response*)
-                          301)
-                    (setf (getf (lack.response:response-headers
-                                 ningle:*response*)
-                                :location)
-                          (format nil "/graph/~A/~A/~A"
-                                  (graph-name *graph*)
-                                  (if (typep moved 'edge) "edge" "vertex")
-                                  (string-id moved)))
-                    "")
-                  (progn
-                    (setf (lack.response:response-status ningle:*response*)
-                          404)
-                    (json:encode-json-to-string
-                     (list
-                      (cons :error
-                            (format nil "Unknown vertex ~A" id))))))))))))
+             (vertex (lookup-vertex id))
+             ;; RESOLVE-MOVED-NODE takes the 16-byte id (#636 spec 9).
+             (moved (and (or (null vertex) (deleted-p vertex))
+                         (resolve-moved-node
+                          *graph*
+                          (if vertex
+                              (id vertex)
+                              (ignore-errors
+                               (read-id-array-from-string id)))))))
+        (cond
+          (moved
+           (setf (lack.response:response-status ningle:*response*) 301
+                 (getf (lack.response:response-headers ningle:*response*)
+                       :location)
+                 (format nil "/graph/~A/~A/~A" (graph-name *graph*)
+                         (if (typep moved 'edge) "edge" "vertex")
+                         (string-id moved)))
+           "")
+          ;; A deleted vertex that was not moved answers as it always has.
+          (vertex (json-encode vertex))
+          (t
+           (setf (lack.response:response-status ningle:*response*) 404)
+           (json:encode-json-to-string
+            (list (cons :error (format nil "Unknown vertex ~A" id))))))))))
 
 (defun rest-post-vertex (params)
   (with-rest-auth ((get-param params "username") (get-param params "password"))
