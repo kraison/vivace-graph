@@ -65,6 +65,16 @@ subclass's (#585): give a small subclass an index of its own.
 the class, the slot or slot list and the value, and returns the holder
 or NIL (#415). `graph-db:def-unique` declares a tuple constraint.
 
+**A stored form that changes gets a migration step.** A change to what
+the code writes, over stores that already hold the old form, is moved
+by a step declared with `graph-db:def-store-migration`; each store
+records the steps it has had, `graph-db:open-graph` refuses one with
+work for a before-serving step unless told `:if-migration-pending
+:migrate`, and `graph-db:migrate-store` runs the rest (#636; manual,
+"Moving a store written before"). `graph-db:drop-stored-slots` drops
+the stored value of a slot a class no longer declares, which a save
+otherwise carries along.
+
 ## Efficient choices
 
 - **Name the type.** A typed or adjacency scan goes through an index and

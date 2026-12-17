@@ -157,6 +157,7 @@ migration signal.
 | `transaction-id.dat` | the highest committed id | commits |
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` |
 | `policy.dat` | the recovery policy | only with `:recovery-policy` |
+| `migrations.sexp` | the store migration steps the store has had, each at its fingerprint, and a run under way with the copy that is its way back (#636) | `make-graph` (every declared step done); `open-graph :if-migration-pending :migrate` and `migrate-store`, via `.tmp` and rename; a plain open never writes it |
 | peer sidecars, `applied-ops/`, `disclosed/` | Lamport counters, stamps, conflicts, rejections; on a hub, what each device was sent (#569) | the peer roles |
 | `pull-pending.dat`, `resync-needed.dat` | on a device, a pull not yet safe, and in memory a pull lost; an open that finds the first repairs the device (#573) | a device's pull and open |
 | `replacement.dat` | the store a replacement is of, and how far it got; also in `<dir>.replacement/` and `<dir>.replaced/` beside the directory, while `compact-device` replaces it | `compact-device`; an open or `make-graph` finishes or undoes a replacement a crash cut short (#570) |

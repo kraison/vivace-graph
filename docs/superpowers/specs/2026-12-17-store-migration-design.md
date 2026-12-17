@@ -674,6 +674,70 @@ Each with what it costs if wrong.
     version, keeping its id and epochs. Cost: its earlier versions
     show the `:claim` namespace.
 
+## As built
+
+Departures from the sections above, each with why.
+
+- **A gone end is found by the claim's edge** (5.2, answer 6): the
+  identity index drops a deleted node, so a deleted thing and one
+  never made look alike there. A thing end is gone when it has no live
+  node and the claim's `subject-of` or `object-of` edge ends at a
+  deleted vertex; a `:claim` end when its key has no live claim. A
+  thing deleted before the claim was ever linked to it reads as never
+  made, and stops the move.
+- **The carried epoch names its revision** (5.7, review C2, I3):
+  `carried-epoch` holds (revision, old epoch, old revision), and the
+  readers trust it only on that revision. A later write copies the
+  slot but gets another revision, so it reads its own epoch. The old
+  revision keeps a reaped read reaped. A create's revision is always
+  0, so `:revision` is not passed.
+- **A key whose holder the same transaction deletes is free at that
+  commit**, in general (review I4, and the move itself): the move
+  deletes a vertex claim and creates its link of the same identity in
+  one transaction, and the reconcile replaces a same-tuple derivation
+  record so. `uix-remove` drops only the deleted node's entry, so the
+  index ends holding the new node. The first build gated this on a
+  variable the mover bound.
+- **One closure, written once in rank order** (5.4, review I1, I2):
+  a move collects every link claim that ends, at any depth, at a
+  claim it moves, and writes each node once, cited before citing, its
+  ends through one map of old id to new node shared by a run's
+  batches. A claim moved before keeps the id it had first in
+  `moved-from`.
+- **Resume by epoch** (5.6, review I3): a part-way move writes the old
+  versions newer than the epoch its edge's head carries. By count it
+  lost a version on a bounded chain, where deleting the old node is a
+  version and drops the oldest.
+- **One RUN call moves everything** (4.1, review I6): the claim move
+  and the derivation step take `:limit` as their batch size and run
+  every batch in one call, so the store is read once; per call, the
+  rescan made a move quadratic (55 claims a second at 20,000).
+- **`moved-claim` has no index** (9): it finds the moved claim through
+  the old node, deleted but kept, by identity key; a compaction that
+  reclaims the old node ends the lookup.
+- **`migrate-store` wraps a step's error** in `store-migration-failed`,
+  naming the step, the step's own condition its cause.
+- **The rules layer, beyond 6.1:** a pair still asked for whose record
+  is in the wrong form is written again: one of the same identity
+  tuple is deleted in the run's transaction (a retracted one still
+  holds the tuple), one of another (its premise changed store) is
+  retracted. `dependents-of` of a deleted premise reads the derivation
+  edges deleted with it, so the forward step still finds what rested
+  on it; five existing tests that deleted a cited premise now delete
+  it with those edges (`delete-premise`), the only deletion answer 4
+  leaves. The derivation family's functors are classed for standing
+  queries.
+- **Paths that fill a store from old data**: `migrate-graph` opens its
+  source with `:if-migration-pending :open` and carries its record;
+  `make-graph` does not stamp a slave or a store replayed from a log.
+- **A test-only switch**, `*representation-checks-off*`, writes the
+  old form in the image that moves it.
+- **The measurement** (11): see `docs/perf-baselines.md`, "#636". It is
+  of the engine's own bench. On the store that moves first, Argus's
+  things have no nodes until its application's port makes them, and
+  which of its relations are links is that port's to decide, so its
+  pause is measured then.
+
 ## 15. Left to the builder
 
 The names; the record's exact form; `drop-stored-slots`' shape; the
