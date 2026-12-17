@@ -82,12 +82,14 @@ NIL when OLD-ID left no trace (GH #636, spec 9)."
                   (push (list c fam lc) out))))))))))
 
 (defun %end-resolution-status (graph ns key)
+  "The node NS and KEY resolve to in GRAPH, or NIL and why: :NONE,
+:AMBIGUOUS or :ANOTHER-STORE.  A :CLAIM key resolves current over
+retracted, as PREMISES-OF does (GH #636, spec 5.2)."
   (if (eq ns :claim)
-      (let ((cands (claims-by-identity-key graph key)))
-        (cond ((null cands) (values nil :none))
-              ((cdr cands) (values nil :ambiguous))
-              (t (values (first cands) nil))))
-      (let ((cands (%same-store-candidates graph ns key nil)))
+      (let ((c (claim-by-identity-key graph key)))
+        (if c (values c nil) (values nil :none)))
+      (let ((cands (remove-if #'graph-db:deleted-p
+                              (%same-store-candidates graph ns key nil))))
         (cond ((and cands (null (cdr cands)))
                (values (first cands) nil))
               ((cdr cands)
@@ -128,46 +130,37 @@ MOVE-LINK-CLAIMS would move in GRAPH, excluding gone ends (GH #636)."
                       :count (gethash k counts))))
             (nreverse entries))))
 
-(defun %claim-copy-slots (from-claim to-claim)
-  (dolist (slot '(standing confidence extent-sexp geometry
-                  precision-m fraction producer rule-version method
-                  recorded-at touched-at))
-    (when (and (slot-exists-p from-claim slot)
-               (slot-exists-p to-claim slot)
-               (slot-boundp from-claim slot)
-               (or (not (slot-boundp to-claim slot))
-                   (not (equal (slot-value from-claim slot)
-                               (slot-value to-claim slot)))))
-      (setf (slot-value to-claim slot) (slot-value from-claim slot)))))
+(defun %versions-of-id (graph id)
+  "The retained versions of node ID in GRAPH, a vertex or an edge,
+oldest first, its deletion left out (GH #636, spec 5.3)."
+  (reverse
+   (loop for (v . nil) in (or (graph-db:vertex-history graph id)
+                              (graph-db:edge-history graph id))
+         unless (graph-db:deleted-p v) collect v)))
 
-(defun %claim-to-link-args (graph claim from-node to-node moved-from)
-  (let ((args (list :graph graph
-                    :subject-namespace (claim-subject-namespace claim)
-                    :subject-key (claim-subject-key claim)
-                    :relation (claim-relation claim)
-                    :object-namespace (claim-object-namespace claim)
-                    :object-key (claim-object-key claim)
-                    :producer (claim-producer claim)
-                    :standing (claim-standing claim)
-                    :subject-node from-node
-                    :object-node to-node
-                    :moved-from moved-from
-                    :carried-epoch (claim-commit-epoch claim)
-                    :revision (graph-db::revision claim))))
-    (when (and (slot-exists-p claim 'confidence)
-               (slot-boundp claim 'confidence))
-      (setf args (append args (list :confidence (claim-confidence claim)))))
-    (when (and (slot-exists-p claim 'extent-sexp)
-               (slot-boundp claim 'extent-sexp))
-      (setf args (append args (list :extent-sexp (claim-extent-sexp claim)))))
-    (when (and (slot-exists-p claim 'rule-version)
-               (slot-boundp claim 'rule-version))
-      (setf args (append args
-                         (list :rule-version (claim-rule-version claim)))))
-    (when (and (slot-exists-p claim 'method)
-               (slot-boundp claim 'method))
-      (setf args (append args (list :method (claim-method claim)))))
-    args))
+(defun %version-slot-args (version link-class)
+  "VERSION's stored slot values that LINK-CLASS also stores, as
+constructor keywords: every claim slot, a family's own included,
+but not the two a move sets itself (GH #636, spec 5.3)."
+  (let ((wanted (graph-db::data-slots (find-class link-class))))
+    (loop for slot in (graph-db::data-slots (class-of version))
+          when (and (member slot wanted)
+                    (not (member slot '(moved-from carried-epoch)))
+                    (slot-boundp version slot))
+            nconc (list (intern (symbol-name slot) :keyword)
+                        (slot-value version slot)))))
+
+(defun %claim-to-link-args (graph version link-class from-node to-node
+                            moved-from)
+  "%MAKE-LINK-CLAIM's arguments for the link a move creates from
+VERSION, the oldest retained one: its slots, revision and epoch."
+  (list* :graph graph
+         :subject-node from-node
+         :object-node to-node
+         :moved-from moved-from
+         :carried-epoch (claim-commit-epoch version)
+         :revision (graph-db::revision version)
+         (%version-slot-args version link-class)))
 
 (defun %delete-claim-own-edges (graph claim)
   (dolist (e (append (graph-db:outgoing-edges claim :graph graph)
@@ -208,8 +201,9 @@ MOVE-LINK-CLAIMS would move in GRAPH, excluding gone ends (GH #636)."
            *claim-families*))
 
 (defun %write-remaining-versions (graph pending-versions)
-  "Write PENDING-VERSIONS, a list of (edge . rest-of-history), one
-transaction per version depth. Returns the number of versions written."
+  "Write PENDING-VERSIONS, a list of (edge . later-versions oldest
+first), one transaction per version depth, each through UPDATE-NODE
+so its own stamps stay (GH #636, spec 5.3).  Returns how many."
   (let ((written 0)
         (max-depth (reduce #'max pending-versions
                            :key (lambda (p) (length (cdr p)))
@@ -217,16 +211,19 @@ transaction per version depth. Returns the number of versions written."
     (loop for d from 0 below max-depth do
       (graph-db:with-transaction (:graph graph)
         (dolist (pair pending-versions)
-          (let ((edge (car pair))
-                (vd (nth d (cdr pair))))
-            (when vd
-              (let ((node (car vd))
-                    (next (graph-db:copy edge)))
-                (%claim-copy-slots node next)
-                (when (not (claim-current-p node))
-                  (setf (slot-value next 'transaction-extent-sexp)
-                        (slot-value node 'transaction-extent-sexp)))
-                (setf (claim-carried-epoch next) (claim-commit-epoch node))
+          (let ((version (nth d (cdr pair))))
+            (when version
+              (let* ((edge (graph-db:lookup-edge (graph-db:id (car pair))
+                                                 :graph graph))
+                     (next (graph-db:copy edge)))
+                (dolist (slot (graph-db::data-slots (class-of version)))
+                  (when (and (slot-exists-p next slot)
+                             (not (member slot '(moved-from carried-epoch)))
+                             (slot-boundp version slot))
+                    (setf (slot-value next slot)
+                          (slot-value version slot))))
+                (setf (claim-carried-epoch next)
+                      (claim-commit-epoch version))
                 (graph-db:update-node next graph)
                 (incf written)))))))
     written))
@@ -251,12 +248,8 @@ Returns (values moved-count rehomed-count versions-count)."
                    (or (gethash (graph-db:id node) moved-map) node))
                  (move-one (claim from-node to-node is-rehome)
                    (let* ((old-id (graph-db:id claim))
-                          (hist (remove-if
-                                 (lambda (h) (graph-db:deleted-p (car h)))
-                                 (if (typep claim 'graph-db:vertex)
-                                     (graph-db:vertex-history graph old-id)
-                                     (graph-db:edge-history graph old-id))))
-                          (v0 (car (first hist)))
+                          (hist (%versions-of-id graph old-id))
+                          (v0 (first hist))
                           (citers (%citing-link-claims graph claim)))
                      (multiple-value-bind (fam lc)
                          (%claim-link-class-for claim)
@@ -265,8 +258,12 @@ Returns (values moved-count rehomed-count versions-count)."
                        (let ((new-e (%make-link-claim
                                      fam lc
                                      (%claim-to-link-args
-                                      graph v0 (resolve-end from-node)
+                                      graph v0 lc (resolve-end from-node)
                                       (resolve-end to-node) old-id))))
+                         ;; A period that predates the axis stays NIL:
+                         ;; the constructor would stamp it now.
+                         (unless (claim-transaction-extent-sexp v0)
+                           (setf (claim-transaction-extent-sexp new-e) nil))
                          (setf (gethash old-id moved-map) new-e)
                          (if is-rehome (incf rehomed) (incf moved))
                          (when (cdr hist)
@@ -305,35 +302,21 @@ Returns (values moved-count rehomed-count versions-count)."
               (when (and (typep c 'graph-db:edge)
                          (slot-exists-p c 'moved-from)
                          (claim-moved-from c))
-                (let* ((vhist (remove-if
-                               (lambda (h) (graph-db:deleted-p (car h)))
-                               (graph-db:vertex-history
-                                graph (claim-moved-from c))))
-                       (ehist (graph-db:edge-history
-                               graph (graph-db:id c))))
+                (let ((vhist (%versions-of-id graph (claim-moved-from c)))
+                      (ehist (%versions-of-id graph (graph-db:id c))))
                   (when (< (length ehist) (length vhist))
                     (push (cons c (nthcdr (length ehist) vhist))
                           out)))))))))))
 
 (defun %link-claims-pending-p (graph)
+  "True when GRAPH holds a claim the link-claims step would move, an end
+gone aside, or a move left unfinished (GH #636, spec 5.1, 5.6)."
   (or (not (null (%unfinished-link-moves graph)))
-      (some (lambda (fam)
-              (let ((parent (claim-family-parent fam)))
-                (some (lambda (lc)
-                        (let ((rel (claim-link-relation lc)))
-                          (and (plusp (graph-db:count-index-lookup
-                                       graph parent '(relation) rel))
-                               (some (lambda (c)
-                                       (and (typep c 'graph-db:vertex)
-                                            (typep c (claim-family-binary fam))
-                                            (not (graph-db:deleted-p c))
-                                            (%link-thing-namespace-p
-                                             (claim-object-namespace c))
-                                            (not (%gone-end-p graph c :subject))
-                                            (not (%gone-end-p graph c :object))))
-                                     (claims-by-relation graph parent rel)))))
-                      (claim-link-classes parent))))
-            (%migratable-link-families graph))))
+      (some (lambda (item)
+              (let ((c (first item)))
+                (not (or (%gone-end-p graph c :subject)
+                         (%gone-end-p graph c :object)))))
+            (%vertex-claims-to-move graph))))
 
 (defun move-link-claims (graph &key (limit 500))
   "Move up to LIMIT vertex claims of declared link relations in GRAPH to
@@ -358,12 +341,12 @@ link claims (GH #636, spec 5). Returns (values done-p counts)."
           (if (or (%gone-end-p graph claim :subject)
                   (%gone-end-p graph claim :object))
               (incf stayed)
-              (let ((sub (%link-end graph :subject
-                                    (claim-subject-namespace claim)
-                                    (claim-subject-key claim) nil nil))
-                    (obj (%link-end graph :object
-                                    (claim-object-namespace claim)
-                                    (claim-object-key claim) nil nil)))
+              (let ((sub (%end-resolution-status
+                          graph (claim-subject-namespace claim)
+                          (claim-subject-key claim)))
+                    (obj (%end-resolution-status
+                          graph (claim-object-namespace claim)
+                          (claim-object-key claim))))
                 (push (list claim sub obj) moves)
                 (incf taken)))))
       (multiple-value-bind (moved rehomed v2)
@@ -371,9 +354,12 @@ link claims (GH #636, spec 5). Returns (values done-p counts)."
               (%move-vertex-claims graph (nreverse moves))
               (values 0 0 0))
         (incf versions v2)
-        (values (not (%link-claims-pending-p graph))
-                (list :moved moved :rehomed rehomed
-                      :versions versions :stayed stayed))))))
+        ;; Gone-end claims are seen by every call; the last call, which
+        ;; scans them all, reports them, so MIGRATE-STORE's sum is right.
+        (let ((done (not (%link-claims-pending-p graph))))
+          (values done
+                  (list :moved moved :rehomed rehomed :versions versions
+                        :stayed (if done stayed 0))))))))
 
 (graph-db:def-store-migration "graph-db.spacetime/link-claims"
   :phase :before-serving
