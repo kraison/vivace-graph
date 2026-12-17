@@ -179,7 +179,17 @@ the relation the other way (answer 3): the first edge is refused."
             (graph-db:update-node v3 g)))
         (let ((k-cur (claim-identity-key c-cur))
               (k-ret (claim-identity-key c-ret))
-              (k-ver (claim-identity-key c-ver)))
+              (k-ver (claim-identity-key c-ver))
+              ;; Each old version's stamp and epoch, newest first.
+              (old-versions
+                (mapcar (lambda (h)
+                          (list (claim-version-stamp (car h))
+                                (claim-commit-epoch (car h))
+                                (claim-transaction-extent-sexp (car h))))
+                        (graph-db:vertex-history g (graph-db:id c-ver))))
+              (old-ret-period (claim-transaction-extent-sexp
+                               (graph-db:lookup-vertex (graph-db:id c-ret)
+                                                       :graph g))))
           (create-claim-link 'mg-fact 'mg-rel-hist)
           (multiple-value-bind (done counts)
               (move-link-claims g)
@@ -200,9 +210,19 @@ the relation the other way (answer 3): the first edge is refused."
             (is (claim-current-p e-ver))
             (let ((hist (graph-db:edge-history g (graph-db:id e-ver))))
               (is (= 3 (length hist)))
-              (is (equal '(:observed :inferred :asserted)
+              ;; EDGE-HISTORY is newest first, as VERTEX-HISTORY is.
+              (is (equal '(:asserted :inferred :observed)
                          (mapcar (lambda (h) (claim-standing (car h)))
-                                 hist))))
+                                 hist)))
+              (is (equalp old-versions
+                          (mapcar (lambda (h)
+                                    (list (claim-version-stamp (car h))
+                                          (claim-commit-epoch (car h))
+                                          (claim-transaction-extent-sexp
+                                           (car h))))
+                                  hist))))
+            (is (equalp old-ret-period
+                        (claim-transaction-extent-sexp e-ret)))
             (is (= 2 (length (claims-touching g 'mg-fact :cl-things "a"
                                               :relation rel))))
             (is (= 1 (length (claims-touching g 'mg-fact :cl-things "b"
@@ -388,11 +408,18 @@ the relation the other way (answer 3): the first edge is refused."
           (let ((v2 (graph-db:copy c)))
             (setf (claim-standing v2) :inferred)
             (graph-db:update-node v2 g)))
-        (create-claim-link 'mg-bounded 'mg-rel-bounded)
-        (move-link-claims g)
-        (let ((edge (first (claims-by-relation g 'mg-bounded rel))))
-          (is (typep edge 'graph-db:edge))
-          (is (<= 1 (length (graph-db:edge-history g (graph-db:id edge))))))))))
+        (let ((oldest (graph-db::revision
+                       (car (car (last (graph-db:vertex-history
+                                        g (graph-db:id c))))))))
+          (create-claim-link 'mg-bounded 'mg-rel-bounded)
+          (move-link-claims g)
+          (let ((edge (first (claims-by-relation g 'mg-bounded rel))))
+            (is (typep edge 'graph-db:edge))
+            ;; The link starts at the oldest retained revision.
+            (is (= oldest
+                   (graph-db::revision
+                    (car (car (last (graph-db:edge-history
+                                     g (graph-db:id edge))))))))))))))
 
 (test mg-interrupted-and-resumed
   "An interrupted move resumes and writes every version once, in order."
@@ -406,19 +433,25 @@ the relation the other way (answer 3): the first edge is refused."
             (setf (claim-standing v2) :inferred)
             (graph-db:update-node v2 g)))
         (create-claim-link 'mg-fact 'mg-rel-resume)
+        ;; The create commits, then a hook signals: the versions after
+        ;; it are never written (spec 5.6).
         (let ((tx-count 0))
-          (let ((graph-db::*after-commit-hook*
-                  (lambda (graph tx)
-                    (declare (ignore graph tx))
-                    (incf tx-count)
-                    (when (= tx-count 1)
-                      (error "simulated crash")))))
+          (let ((graph-db:*after-commit-hooks*
+                  (cons (lambda (tx)
+                          (declare (ignore tx))
+                          (when (= (incf tx-count) 1)
+                            (error "simulated crash")))
+                        graph-db:*after-commit-hooks*)))
             (ignore-errors (move-link-claims g))))
+        (let ((edge (first (claims-by-relation g 'mg-fact rel))))
+          (is (typep edge 'graph-db:edge))
+          (is (= 1 (length (graph-db:edge-history g (graph-db:id edge))))))
         (move-link-claims g)
         (let* ((edge (first (claims-by-relation g 'mg-fact rel)))
                (hist (graph-db:edge-history g (graph-db:id edge))))
           (is (= 2 (length hist)))
-          (is (equal '(:observed :inferred)
+          ;; Newest first.
+          (is (equal '(:inferred :observed)
                      (mapcar (lambda (h) (claim-standing (car h)))
                              hist))))))))
 
@@ -459,8 +492,9 @@ the relation the other way (answer 3): the first edge is refused."
                                                              "mg-rel-ep")))
                             (hist (graph-db:edge-history g (graph-db:id edge))))
                        (is (= 2 (length hist)))
-                       (is (= ep1 (claim-commit-epoch (car (first hist)))))
-                       (is (= ep2 (claim-commit-epoch
+                       ;; Newest first.
+                       (is (= ep2 (claim-commit-epoch (car (first hist)))))
+                       (is (= ep1 (claim-commit-epoch
                                    (car (second hist))))))))))
           (ignore-errors (close-graph g))
           (collect-garbage))))))
