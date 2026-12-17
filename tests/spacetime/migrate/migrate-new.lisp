@@ -19,10 +19,12 @@
 (def-claim-link xv-fact noted :xv-store)
 (graph-db.rules:def-rules-schema :xv-store)
 
-(defvar *expected*
+(defvar *record*
   (with-open-file (in *expected*)
-    (let ((*read-eval* nil)) (read in))))
-(defun want (key) (getf *expected* key))
+    (let ((*read-eval* nil)) (read in)))
+  "What image one's readers answered (common.lisp's *EXPECTED* names
+the file).")
+(defun want (key) (getf *record* key))
 (defvar *backup* (concatenate 'string *root* "/backup/"))
 
 (xv-open-clock)

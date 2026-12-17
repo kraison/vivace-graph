@@ -21,10 +21,12 @@ BASE=c2a61ca2a076895e77d047f5032a44af65040ce1
 HERE="$(cd "$(dirname "$0")/../.." && pwd -P)"
 DEPS="${MIGRATE_DEPS_REGISTRY:-}"
 
-ROOT="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-migrate-XXXXXX")"
+ROOT="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-migrate-XXXXXX")" ||
+  { echo "migrate: cannot make a scratch directory"; exit 1; }
+# ${ROOT:?} aborts the removal if ROOT is ever empty: never rm -rf /.
 cleanup() {
-  git -C "$HERE" worktree remove --force "$ROOT/old" >/dev/null 2>&1
-  rm -rf "$ROOT"
+  git -C "$HERE" worktree remove --force "${ROOT:?}/old" >/dev/null 2>&1
+  rm -rf "${ROOT:?}"
 }
 trap cleanup EXIT
 export MIGRATE_ROOT="$ROOT"
