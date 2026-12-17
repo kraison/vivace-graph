@@ -849,3 +849,20 @@ order, restricted by :PHASE."
       (unwind-protect
            (is (null (graph-db:resolve-moved-node g (graph-db::gen-id))))
         (close-graph g)))))
+
+(test sm-migrate-store-clears-a-run
+  "MIGRATE-STORE ends a run under way when every before-serving step is
+done, so a store finished after an :OPEN open serves again."
+  (with-temp-directory (dir)
+    (with-sm-steps '("sm-clear")
+      (let ((g (make-graph :sm-clear-g (namestring dir))))
+        (unwind-protect
+             (progn
+               (def-store-migration "sm-clear" :phase :before-serving
+                 :pending-p (constantly t) :run (constantly t))
+               (graph-db::%set-store-migration-in-progress
+                dir "sm-clear" nil)
+               (migrate-store g)
+               (is (null (getf (read-store-migration-record dir)
+                               :in-progress))))
+          (close-graph g))))))
