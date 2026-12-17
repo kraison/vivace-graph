@@ -2800,6 +2800,15 @@ targets and any :CLAIM-ELSEWHERE records' objects resolved in SCOPE."
                     records))))
     (append edge-premises elsewhere-premises)))
 
+(defun %claim-gone-p (graph claim)
+  "True when CLAIM is deleted in GRAPH.  Asked of the store, not of the
+object: a commit's delta names a deleted claim by its old version, on
+which DELETED-P is false (rules/delta.lisp)."
+  (let* ((id (graph-db:id claim))
+         (head (or (graph-db:lookup-vertex id :graph graph)
+                   (graph-db:lookup-edge id :graph graph))))
+    (or (null head) (graph-db:deleted-p head))))
+
 (defun %dependents-of-deleted (graph claim)
   "The claims whose DERIVED-FROM edges end at CLAIM, a deleted premise:
 those edges went with it in its transaction, the only way it could go
@@ -2819,7 +2828,7 @@ those edges went with it in its transaction, the only way it could go
   "Every derived claim whose provenance names CLAIM (spec §9): incoming
 DERIVED-FROM edges plus :CLAIM-ELSEWHERE records naming CLAIM's key."
   (let* ((edge-deps
-           (if (graph-db:deleted-p claim)
+           (if (%claim-gone-p graph claim)
                (%dependents-of-deleted graph claim)
                ;; Past the holds-now test: a retracted record still
                ;; names its dependent, as a key record always did.
