@@ -7627,7 +7627,127 @@ claim, whether the claim is a vertex or itself a link:
   return a link claim that lives in another store.
 - In a store that already holds vertex claims of a link relation whose
   object is in ~:claim~, that relation can be written in neither form
-  until they are migrated (GH #636), as for any thing.
+  until the store is moved, as for any thing (below, "Moving a store
+  written before").
+
+*** Moving a store written before: the store's migration (GH #636)
+
+A store written by an earlier engine can hold what today's code no
+longer writes: a link relation's claims as vertices, the rules
+layer's derivations as key records. Today's code refuses to add to
+those forms, so such a store is moved once, before it serves, by the
+store's migration.
+
+**Steps, and the store's record.** A step is declared by the system
+that owns the form it moves:
+
+#+begin_src lisp
+(graph-db:def-store-migration "my-app/make-things"
+  :phase :before-serving
+  :before '("graph-db.spacetime/link-claims")
+  :fingerprint #'my-link-declarations
+  :pending-p (lambda (g) (graph-db.spacetime:unresolved-link-ends g))
+  :run #'make-missing-things)
+#+end_src
+
+- ~:phase~ is ~:before-serving~, for a step that must finish before
+  the store serves, or ~:after-serving~, for one that may run beside a
+  serving store (a sweep). ~:after~ and ~:before~ order steps; a
+  cycle, or a name the image does not have, signals
+  ~store-migration-order-error~ when the steps are ordered.
+- ~:pending-p~, of the graph, says whether the store has work for the
+  step. ~:run~, of the graph and ~&key limit~, does at most ~limit~
+  units in short transactions and answers true when it has finished;
+  its second value, a plist of counts, is summed into the record.
+  Every run is idempotent: run again after an interruption, it does
+  what is left.
+- ~:fingerprint~, of no arguments, is what the step's work depends on
+  in the image. A step recorded at another fingerprint is pending
+  again: the engine's claim move fingerprints the declared link
+  relations, so a relation declared a link later is moved then.
+- Each store keeps ~migrations.sexp~: the steps done, each with its
+  fingerprint, when it finished, the epoch then and its counts, and,
+  while a run is under way, the step running and where its copy went.
+  ~read-store-migration-record~ reads it. ~make-graph~ writes it with
+  every declared step done: a store today's code made has nothing to
+  move.
+
+**At open.** ~open-graph~ compares the record with the image's steps
+and asks each step it has not recorded for work.
+
+#+begin_src lisp
+(open-graph :my-store "/data/my-store/"
+            :if-migration-pending :migrate
+            :migration-backup "/data/my-store.pre-636/")
+#+end_src
+
+- ~:if-migration-pending :error~, the default, closes the store and
+  signals ~store-migration-pending~, naming the steps, when a
+  ~:before-serving~ step has work. A store with no work opens as
+  before and nothing is written.
+- ~:migrate~ closes the store, copies its directory to
+  ~:migration-backup~ (a directory that does not exist or is empty),
+  opens it again, runs every pending ~:before-serving~ step and
+  returns the graph. ~:migration-backup nil~ says the caller has its
+  own copy. The copy is the way back: point the application at it,
+  with the engine it ran before.
+- ~:open~ opens without migrating, for a tool that reads a copy.
+- A rerun after an error or a crash takes no second copy: the record
+  names the first, which stays the way back, and ~:migrate~ recovers a
+  store a crash left dirty part-way. A store left dirty with no run
+  under way is refused as always.
+- A slave and a shadow open skip the check: a slave applies its
+  master's commits, the migration's among them.
+- ~migrate-graph~ carries the source's record; ~replay~ into a store
+  deletes it, since what is replayed may be old.
+
+~(migrate-store graph &key phase limit)~ runs the pending steps
+itself: the ~:after-serving~ ones on a thread of the application's
+own once it serves, or all of them on a store opened with ~:open~. It
+refuses inside a transaction, and its preflight checks
+(~*store-migration-preflight-checks*~) refuse, among others, a graph
+with forward rules enabled: a production would hear each moved claim
+as one lost and one added.
+
+**What the engine moves.**
+
+- ~"graph-db.spacetime/link-claims"~ (~:before-serving~): each stored
+  binary vertex claim of a declared link relation whose object is a
+  thing becomes the link claim between its ends, current and
+  retracted alike. Its identity key is unchanged, and so is
+  everything that names it by key. Its retained versions are written
+  onto the edge oldest first, each keeping its own stamps, and each
+  carries the epoch of the commit that wrote the old version, which
+  ~claim-commit-epoch~ and an ~:as-of-epoch~ read prefer: an epoch read
+  from before the move answers as before. The vertex goes, with its
+  ~subject-of~, ~object-of~ and ~producer-of~ edges; a link claim that
+  ended at it is written again ending at the new edge. The link keeps
+  the vertex's id in ~claim-moved-from~, and ~(moved-claim graph
+  old-id)~ finds it; REST's vertex route redirects an old id to the
+  edge, and the GUI's node lookup resolves it.
+- Before its first write it resolves every end. An end with no node,
+  several, or in another store, stops it with
+  ~migration-unresolved-ends~, nothing written; ~unresolved-link-ends~
+  lists the same, for an application's own step, declared ~:before~
+  this one, that makes the missing things as it makes a thing at
+  first mention. An end that existed and is gone (a thing deleted
+  after the claim named it, a cited claim whose key resolves to
+  nothing) does not stop it: that claim stays a vertex claim, as
+  history, and no longer counts against the relation's first edge.
+- On a peer store it refuses with ~migration-refused-on-peer-store~: a
+  peer-replicated family does not take links (GH #630).
+- ~"graph-db.rules/derivations"~ (~:before-serving~, after the claim
+  move): the rules layer's ~derived-from~ records become edges (see
+  docs/rules.md, "Provenance").
+- ~"graph-db.spacetime/endpoints"~ (~:after-serving~):
+  ~link-claim-endpoints~ until it links nothing, for the
+  ~producer-of~ edges and the end edges of claims written before
+  their thing.
+
+A library declares its own steps the same way; cl-llm's memory moves
+its endpoint vectors and banners so. ~drop-stored-slots~ removes the
+stored value of a slot a class no longer declares, which a save
+otherwise carries along.
 
 *** Vocabulary: what a family names (GH #350)
 
