@@ -626,12 +626,13 @@ JSON object with the slot values intact; in/out edge counts are right."
 (test api-node-resolves-a-moved-id
   "GET /api/graphs/:g/node/:id resolves a moved id with movedFrom."
   (with-gui-fixture ()
-    (let* ((graph (graph-db:find-graph :gui-test-graph))
-           (alice (getf *fixture* :alice))
-           (bob (getf *fixture* :bob))
-           (edge (graph-db:with-transaction ()
-                   (make-gui-visited alice bob :year 2024)))
-           (old-uuid (uuid:make-v4-uuid))
+    (let* ((graph (lookup-graph *gui-graph-name*))
+           (*graph* graph)
+           (edge (with-transaction ()
+                   (make-gui-visited :from (getf *fixture* :alice)
+                                     :to (getf *fixture* :paris)
+                                     :year 2024)))
+           (old-uuid (graph-db::gen-id))
            (old-id (graph-db:string-id old-uuid))
            (method (defmethod graph-db:resolve-moved-node
                        ((g (eql graph)) id)
