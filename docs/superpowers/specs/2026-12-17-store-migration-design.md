@@ -691,13 +691,16 @@ Departures from the sections above, each with why.
   slot but gets another revision, so it reads its own epoch. The old
   revision keeps a reaped read reaped. A create's revision is always
   0, so `:revision` is not passed.
-- **A key whose holder the same transaction deletes is free at that
-  commit**, in general (review I4, and the move itself): the move
-  deletes a vertex claim and creates its link of the same identity in
-  one transaction, and the reconcile replaces a same-tuple derivation
-  record so. `uix-remove` drops only the deleted node's entry, so the
-  index ends holding the new node. The first build gated this on a
-  variable the mover bound.
+- **A transaction may replace a node under its own key** (review I4,
+  and the move itself): `allow-same-key-replacement` marks a node the
+  transaction deletes, and the unique check then treats that node's
+  keys as free at this commit. The move deletes a vertex claim and
+  creates its link of the same identity in one transaction, and the
+  reconcile replaces a same-tuple derivation record so. Unmarked, a
+  delete and a re-insert of one key in one transaction still collide,
+  as #131 pins. `uix-remove` drops only the deleted node's entry, so
+  the index ends holding the new node. The first build gated this on
+  a variable the mover bound; a general rule broke #131's test.
 - **One closure, written once in rank order** (5.4, review I1, I2):
   a move collects every link claim that ends, at any depth, at a
   claim it moves, and writes each node once, cited before citing, its
