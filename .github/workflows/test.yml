@@ -197,6 +197,13 @@ jobs:
         run: |
           CL_SOURCE_REGISTRY="$PWD//:$HOME/ci-deps-vivace-graph/cl-temporal-extent/:" \
             tests/spacetime/adopt-links.sh
+      # A store written by the engine at the unit's base commit, migrated
+      # by this one: two images, two engines (GH #636).
+      - name: a store migrates across engine versions
+        run: |
+          git fetch --depth 1 origin c2a61ca
+          MIGRATE_DEPS_REGISTRY="$HOME/ci-deps-vivace-graph/cl-temporal-extent/:" \
+            tests/spacetime/migrate-across-versions.sh
 
   arm64-advisory:
     # `mac-m3max-1` (the infra repository's host notes): an advisory lane whose value
