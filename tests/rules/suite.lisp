@@ -119,6 +119,20 @@ temporal rules intersect.  Returns nothing."
                            :extent (interval (ts 2026 5 1)
                                              (ts 2026 5 31)))))
 
+(defun delete-premise (claim)
+  "Delete CLAIM, in the open transaction, with the derivation edges that
+end at it: a claim a rule concluded from is not deleted alone (GH #636,
+answer 4; docs/rules.md, Provenance)."
+  (let* ((graph (graph-db::node-graph claim))
+         (class (graph-db.spacetime:claim-link-class
+                 'graph-db.rules:derivation "derived-from")))
+    (when class
+      (let ((graph-db:*edge-liveness-only* t))
+        (dolist (e (graph-db:incoming-edges claim :graph graph
+                                                  :edge-type class))
+          (graph-db:mark-deleted e))))
+    (graph-db:mark-deleted claim)))
+
 (defun write-rule (g &rest args)
   "A RULE record written in its own transaction; ARGS are MAKE-RULE's
 keywords.  Returns the record."

@@ -74,6 +74,16 @@
    #:malformed-claim-identity-key
    #:claim-version-stamp                               ; GH #300
    #:claim-commit-epoch                                ; GH #347
+   #:claim-moved-from                                  ; GH #636
+   #:claim-carried-epoch                               ; GH #636
+   #:moved-claim                                       ; GH #636
+   #:*migration-excluded-families*                     ; GH #636
+   #:unresolved-link-ends                              ; GH #636
+   #:migration-unresolved-ends                         ; GH #636
+   #:migration-unresolved-ends-ends                    ; GH #636
+   #:migration-refused-on-peer-store                   ; GH #636
+   #:migration-refused-on-peer-store-steps             ; GH #636
+   #:move-link-claims                                  ; GH #636
    #:epoch-axis-unavailable                            ; GH #347
    #:epoch-axis-unavailable-graph-name
    #:reaped-claim #:reaped-claim-p #:reaped-claim-id   ; GH #300

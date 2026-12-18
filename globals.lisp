@@ -639,3 +639,11 @@ foreign call, say) ends only when it next makes one."
   ((reason :initarg :reason :reader query-precondition-error-reason))
   (:report (lambda (c s)
              (format s "~A" (query-precondition-error-reason c)))))
+
+;;; Store migration specials (#636).
+(defvar *store-migrations* (make-hash-table :test 'equal)
+  "Registry of declared store migration steps, name -> STORE-MIGRATION.")
+
+(defvar *store-migration-preflight-checks* nil
+  "List of (graph) -> ignored functions run before MIGRATE-STORE;
+each signals to refuse.")

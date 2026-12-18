@@ -45,10 +45,21 @@
         #'string<))
 
 (defvar *g* nil)
+;; The store holds KNOWS as vertex claims, work for the store's
+;; migration (GH #636): a plain open refuses it; this script is about
+;; adopting the form without moving it, so it opens with :OPEN.
+(check "a plain open refuses a store with a relation to move"
+       (handler-case
+           (progn (graph-db:open-graph
+                   :graph-db-adopt-test
+                   (concatenate 'string *root* "/store/"))
+                  nil)
+         (graph-db:store-migration-pending () t)))
 (check "the store opens with the family in the new form"
        (setf *g* (graph-db:open-graph
                   :graph-db-adopt-test
-                  (concatenate 'string *root* "/store/"))))
+                  (concatenate 'string *root* "/store/")
+                  :if-migration-pending :open)))
 (unless *g* (uiop:quit 1))
 
 (defun touching (key &rest keys)

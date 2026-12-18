@@ -1207,28 +1207,42 @@ and does not depend on the order the solutions arrived.
 A blocker is not a premise: no `derived-from` record names it, and
 `premises-of` does not list it.
 
-Every (derived claim, premise) pair is one binary claim of the
-`derivation` family (spec §9): subject `(:claim . <derived identity
-key>)`, relation `"derived-from"`, object `(:claim . <premise identity
-key>)`, producer `rule/<name>`, the rule's `rule-version`, standing
-`:inferred`. Identity keys, not node ids, so provenance survives a
-premise's retraction and regeneration. The records reconcile exactly as
-the claims do: a pair still asked for is kept and re-versioned, one no
-longer asked for is retracted (`retract-claim`, `rules/run.lisp`). **One record per pair**: the records
+Every (derived claim, premise) pair is one claim of the `derivation`
+family (spec §9): subject `(:claim . <derived identity key>)`,
+relation `"derived-from"`, object the premise, producer `rule/<name>`,
+the rule's `rule-version`, standing `:inferred`. **A premise in the
+rule's own store is an edge** (GH #636): `derivation` is a family
+with links and `derived-from` its link, so the record is the edge from
+the derived claim to the premise, either of which may itself be an
+edge (GH #632). What rests on a claim is its incoming `derived-from`
+edges, and what it rests on its outgoing ones. The records reconcile
+exactly as the claims do: a pair still asked for is kept and
+re-versioned, one no longer asked for is retracted (`retract-claim`,
+`rules/run.lisp`); a pair still asked for whose record is in the other
+form, or ends at another node than its premise's current one, is
+retracted and written again. **One record per pair**: the records
 `rule/<name>` holds are the rule's alone, so a second record naming a
 pair already kept, or a record under that producer whose relation is
 not `derived-from`, is swept with them.
 
-**`method` names the premise's store (spec §10, GH #332).** A record
-whose premise came from another store in the scope carries that store's
-name -- the downcased graph name, cl-llm's `store-name` convention --
-and one whose premise is in the rule's own store carries `nil`. A kept
-record's `method` is **refreshed** to the store its premise now comes
-from, in the same `copy`/`save` as its `rule-version`. Refreshed and
-not swept-and-rewritten: `method` is *not* part of the family's
-identity tuple, so rewriting a record whose pair is unchanged would
-collide on `def-unique` exactly as the reconcile order above avoids
-for the claims themselves.
+**A premise cited by a derivation cannot be deleted** (GH #636, as
+GH #632 ruled for any cited claim): retract it. A producer that
+regenerates by `delete-claims-by-producer` is refused for a claim a
+rule concluded from (`endpoint-has-link-claims`); it retracts and
+re-opens instead, or deletes the claims about it in the same
+transaction. Retracting a premise is unaffected, and so is
+`retire-rule`.
+
+**A premise in another store stays a key record (spec §10, GH #332,
+#636).** Its record is a binary vertex claim whose object is
+`(:claim-elsewhere . <premise identity key>)` and whose `method` is
+that store's name -- the downcased graph name, cl-llm's `store-name`
+convention: the relation is an edge to a claim of this store and a
+vertex to one elsewhere, as any link relation is an edge to a thing
+and a vertex to a value. A kept record's `method` is **refreshed** to
+the store its premise now comes from, in the same `copy`/`save` as its
+`rule-version`; a premise that moves into or out of the rule's own
+store changes the record's form, and the pair is written again.
 
 That `method` is outside the identity tuple has a second consequence:
 two stores holding one identity key contribute **one** record. The
@@ -1247,10 +1261,10 @@ record of another relation -- one a foreign writer left under the
 producer, which the next run sweeps -- is never read as provenance.
 
 - `(premises-of graph claim &key scope) => claims` -- the claims
-  `claim` was derived from. `scope` defaults to `(list graph)`, and
-  each record's `method` decides where its premise is resolved: the
-  store of that name in `scope`, `graph` when `method` is `nil`, and
-  **nowhere when the named store is not in `scope`** -- the premise is
+  `claim` was derived from: the far ends of its `derived-from` edges,
+  a retracted record's included, and each record of a premise
+  elsewhere resolved in the store its `method` names. `scope` defaults
+  to `(list graph)`, and a premise whose store is **not in `scope`** is
   dropped, never looked for in `graph` instead, so a caller who forgets
   the scope sees fewer premises and never wrong ones. A premise whose
   identity no longer exists in the store it resolves in is dropped too,
@@ -1259,10 +1273,11 @@ producer, which the next run sweeps -- is never read as provenance.
   `graph` is an operator error, signalled before any record is read
   (GH #53, ruling S3-F1).
 - `(dependents-of graph claim &key current) => claims` -- every derived
-  claim whose provenance names `claim`. With `:current`, only those
-  still believed. No `scope`: the records and their subjects are
-  `graph`'s whatever store `claim` lives in, and a premise is named by
-  its identity key.
+  claim whose provenance names `claim`: the near ends of its incoming
+  `derived-from` edges, a retracted record's included, and the claims
+  whose records name it from another store by its identity key. With
+  `:current`, only those still believed. No `scope`: the records and
+  their subjects are `graph`'s whatever store `claim` lives in.
 
 **Retracting a premise does not re-derive anything.** Its dependents
 stay current and stay findable through `dependents-of`; deciding what

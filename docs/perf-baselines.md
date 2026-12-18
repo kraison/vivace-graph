@@ -889,3 +889,28 @@ GH #255.)
   495 a second where it ran first, 445 to 452 elsewhere at the same
   load); in round 1 that is name, which lowers that round's ratios,
   and the rotation spreads it across the ways.
+
+- **#636: the store's migration, the claim move** (`bench-store-migration`,
+  at 246812f): `linux-xen-1`, SBCL 2.6.6, 2026-12-17, three rounds of 20,000
+  claims between 2,000 things in one image, the one- and three-version
+  cases by turns, each on a fresh store, then one round of 5,000 for the
+  slope. Other sessions held the load between 25 and 28 on 30 cores
+  throughout. Each claim a binary vertex claim of a link relation,
+  written in the old form; the move is `move-link-claims` to the end,
+  batches of 500.
+
+  | Claims moved a second | 20,000 claims | 5,000 claims |
+  |---|---|---|
+  | one version each | 121, 124, 125 | 154 |
+  | three versions each | 52, 52, 52 | 55 |
+
+  Close to linear: four times the claims, a fifth slower a claim with
+  one version, the same with three. At the 20,000 rate, 100,000 claims
+  with one version take about 14 minutes and with three about 32: the
+  pause at one restart, per 100,000. A move writes its link with every
+  slot, deletes the vertex and its own edges, and writes each later
+  version in a commit of its own, so versions dominate. The first build
+  rescanned the store for each batch and moved 55 a second with one
+  version (review I6). Not yet measured on a real store: the first one
+  to move holds its things as keys, with no nodes, until its
+  application's port makes them.

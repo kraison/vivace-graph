@@ -748,7 +748,7 @@ of an update."
 ;;; ---------------------------------------------------------------------------
 
 (defun %check-unique-key (uix key owner-name slot-designator raw-value
-                           node-id intra)
+                           node-id intra &optional deleted-ids)
   "Signal UNIQUE-CONSTRAINT-VIOLATION if KEY is held by another node -- either
 (a) an already-committed row in UIX (the index reflects it, since prior
 commits' APPLY ran under this same lock), or (b) another write earlier in
@@ -757,7 +757,9 @@ null-exempt case).  Shared by VALIDATE-UNIQUE-CONSTRAINTS's single-slot
 (:UNIQUE) and multi-slot (DEF-UNIQUE) passes (GH #107)."
   (when key
     (let ((holder (uix-lookup uix key)))
-      (when (and holder (not (equalp holder node-id)))
+      (when (and holder
+                 (not (equalp holder node-id))
+                 (not (and deleted-ids (gethash holder deleted-ids))))
         (error 'unique-constraint-violation
                :class-name owner-name :slot-name slot-designator
                :value raw-value :existing-id holder)))
@@ -769,6 +771,27 @@ null-exempt case).  Shared by VALIDATE-UNIQUE-CONSTRAINTS's single-slot
                :value raw-value :existing-id claimant))
       (setf (gethash ik intra) node-id))))
 
+(defun allow-same-key-replacement (node)
+  "In the open transaction, which deletes NODE: its unique keys are free
+for a node this transaction writes, at this commit (GH #636).  A delete
+and a create of one key in one transaction otherwise collide (#131).
+Apply order is safe: UIX-REMOVE drops only the deleted node's entry."
+  (when (typep *transaction* 'tx)
+    (push (id node) (replaced-ids *transaction*))))
+
+(defun %replaced-holders (tx)
+  "An EQUALP set of the ids TX deletes after ALLOW-SAME-KEY-REPLACEMENT,
+or NIL."
+  (when (and (typep tx 'tx) (replaced-ids tx))
+    (let ((marked (make-hash-table :test 'equalp))
+          (out (make-hash-table :test 'equalp)))
+      (dolist (id (replaced-ids tx))
+        (setf (gethash id marked) t))
+      (dolist (write (writes tx) out)
+        (let ((n (node write)))
+          (when (and (deleted-p n) (gethash (id n) marked))
+            (setf (gethash (id n) out) t)))))))
+
 (defun validate-unique-constraints (tx graph)
   "Signal UNIQUE-CONSTRAINT-VIOLATION if any write in TX would duplicate
 another live node's unique value/tuple, or duplicate another write in the
@@ -776,7 +799,8 @@ same transaction.  Called in %COMMIT's manager-locked region, after
 VALIDATE and before durability, so a violation aborts before anything is
 journaled.  Checks both the single-slot (:UNIQUE) and multi-slot
 (DEF-UNIQUE, GH #107) forms."
-  (let ((intra (make-hash-table :test 'equal)))
+  (let ((intra (make-hash-table :test 'equal))
+        (deleted-ids (%replaced-holders tx)))
     (dolist (write (writes tx))
       (let ((node (node write)))
         (unless (deleted-p node)              ; a delete/mark-deleted claims nothing
@@ -786,7 +810,7 @@ journaled.  Checks both the single-slot (:UNIQUE) and multi-slot
                    (key (%unique-key uix val node graph)))
               (%check-unique-key uix key (unique-index-owner-name uix)
                                   (unique-index-slot-name uix) val
-                                  (id node) intra)))
+                                  (id node) intra deleted-ids)))
           (dolist (d (class-unique-tuple-specs (class-of node) graph))
             (let ((uix (%unique-tuple-index-for graph d)))
               (if (null uix)
@@ -802,7 +826,7 @@ journaled.  Checks both the single-slot (:UNIQUE) and multi-slot
                        (unique-index-slot-names uix)
                        (mapcar (lambda (s) (slot-value node s))
                                (unique-index-slot-names uix))
-                       (id node) intra)))))))))))
+                       (id node) intra deleted-ids)))))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The public read (GH #415)

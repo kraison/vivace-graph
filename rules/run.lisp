@@ -865,7 +865,8 @@ per producer (#457 spec §3).  The records of the claims in SPARED
          (wanted (make-hash-table :test 'equal))
          (kept (make-hash-table :test 'equal))
          (touched (make-hash-table :test 'equal))
-         (spared-keys (make-hash-table :test 'equal)))
+         (spared-keys (make-hash-table :test 'equal))
+         (derived-nodes (make-hash-table :test 'equal)))
     (dolist (c spared)
       (setf (gethash (graph-db.spacetime:claim-identity-key c)
                      spared-keys)
@@ -882,7 +883,8 @@ per producer (#457 spec §3).  The records of the claims in SPARED
               t)))
     (loop for (key . claim) in standing
           for derived-key = (graph-db.spacetime:claim-identity-key claim)
-          do (dolist (p (cdr (gethash key desired)))
+          do (setf (gethash derived-key derived-nodes) claim)
+             (dolist (p (cdr (gethash key desired)))
                (let ((pair (cons derived-key (car p))))
                  (multiple-value-bind (name seen) (gethash pair wanted)
                    ;; Same rule as within a solution set (S3-P3).
@@ -901,11 +903,29 @@ per producer (#457 spec §3).  The records of the claims in SPARED
                              (not (gethash pair kept))
                              (string= "derived-from"
                                       (graph-db.spacetime:claim-relation
-                                       r)))
+                                       r))
+                             (%record-in-form-p graph r name (cdr pair)))
                         (setf (gethash pair kept) t)
                         ;; No extent on a DERIVATION record, ever; NIL
                         ;; never differs from the NIL it stores.
                         (%refresh-kept r version nil name))
+                       ;; Wanted, but in the other form or ending at
+                       ;; another node: written again below (#636 6.1).
+                       ;; A record of the same identity tuple goes, as a
+                       ;; retracted one still holds the tuple; one of the
+                       ;; other (a store changed) is retracted.
+                       ((and wanted-p
+                             (string= "derived-from"
+                                      (graph-db.spacetime:claim-relation
+                                       r))
+                             (not (%record-in-form-p graph r name
+                                                     (cdr pair))))
+                        (cond ((and (null name)
+                                    (%claim-object-in-claim-p r))
+                               (graph-db:mark-deleted r)
+                               (graph-db::allow-same-key-replacement r))
+                              ((graph-db.spacetime:claim-current-p r)
+                               (graph-db.spacetime:retract-claim r))))
                        ((gethash (graph-db.spacetime:claim-subject-key r)
                                  spared-keys))
                        ((and (graph-db.spacetime:claim-current-p r)
@@ -936,13 +956,44 @@ per producer (#457 spec §3).  The records of the claims in SPARED
             (reconcile-record r))))
     (maphash (lambda (pair name)
                (unless (gethash pair kept)
-                 (make-derivation-binary
-                  :graph graph :subject-namespace :claim
-                  :subject-key (car pair) :relation "derived-from"
-                  :object-namespace :claim :object-key (cdr pair)
-                  :producer producer :rule-version version
-                  :method name :standing :inferred)))
+                 (if name
+                     (make-derivation-binary
+                      :graph graph :subject-namespace :claim
+                      :subject-key (car pair) :relation "derived-from"
+                      :object-namespace :claim-elsewhere
+                      :object-key (cdr pair)
+                      :producer producer :rule-version version
+                      :method name :standing :inferred)
+                     (let ((subj (gethash (car pair) derived-nodes))
+                           (obj (graph-db.spacetime:claim-by-identity-key
+                                 graph (cdr pair))))
+                       (when (and subj obj)
+                         (graph-db.spacetime:make-claim
+                          'derivation :graph graph
+                          :subject-namespace :claim :subject-key (car pair)
+                          :subject-node subj :relation "derived-from"
+                          :object-namespace :claim :object-key (cdr pair)
+                          :object-node obj
+                          :producer producer :rule-version version
+                          :method nil :standing :inferred))))))
              wanted)))
+
+(defun %claim-object-in-claim-p (record)
+  "True when RECORD's object is in :CLAIM: the identity tuple an edge to
+a premise in this store has (GH #636)."
+  (eq :claim (graph-db.spacetime:claim-object-namespace record)))
+
+(defun %record-in-form-p (graph record name premise-key)
+  "True when derivation RECORD has the form its pair is written in now:
+a vertex record for a premise in another store (NAME), else an edge
+ending at the premise's current node in GRAPH (GH #636, spec 6.1)."
+  (if name
+      (not (typep record 'graph-db:edge))
+      (let ((cur (graph-db.spacetime:claim-by-identity-key
+                  graph premise-key)))
+        (and (typep record 'graph-db:edge)
+             cur
+             (equalp (graph-db:to record) (graph-db:id cur))))))
 
 (defun %derive (compiled graph report desired order
                 &key spare-ended-before)
@@ -2724,53 +2775,105 @@ nothing in the store has that identity now.  The claim layer's
   (graph-db.spacetime:claim-by-identity-key graph key))
 
 (defun premises-of (graph claim &key (scope (list graph)))
-  "The claims CLAIM was derived from (spec §9): its DERIVED-FROM records'
-objects, resolved back to claims.  A record's METHOD names the store its
-premise came from (spec §10): the premise resolves there when that store
-is in SCOPE, in GRAPH when METHOD is NIL, and is DROPPED when the named
-store is not in SCOPE -- fewer premises, never wrong ones (S3-P4,
-cl-llm's :ABSENT convention).  A premise whose identity no longer exists
-in its store is dropped too, and a DERIVATION record of any other
-relation is not provenance and is not read.  Trap: a foreign store in
-SCOPE is read here, so call this OUTSIDE a transaction -- inside one it
-is an operator error, not a report (GH #53, S3-F1)."
+  "The claims CLAIM was derived from (spec §9): the far ends of its
+DERIVED-FROM edges, a retracted record's included, and each record of a
+premise elsewhere resolved in the store its METHOD names, when that
+store is in SCOPE -- dropped otherwise, never looked for in GRAPH: fewer
+premises, never wrong ones (S3-P4).  Trap: a foreign store in SCOPE is
+read here, so call this OUTSIDE a transaction -- inside one it is an
+operator error, not a report (GH #53, S3-F1)."
   (%check-no-foreign-read-in-transaction
    "PREMISES-OF" (remove graph scope))
-  (let ((records (graph-db.spacetime:claims-touching
-                  graph 'derivation :claim
-                  (graph-db.spacetime:claim-identity-key claim)
-                  :role :subject :relation "derived-from")))
-    (remove nil
-            (mapcar
-             (lambda (r)
-               (let* ((name (graph-db.spacetime:claim-method r))
-                      (store (if name
-                                 (find name scope :key #'%store-name
-                                                  :test #'string=)
-                                 graph)))
-                 (when store
-                   (%claim-by-identity-key
-                    store (graph-db.spacetime:claim-object-key r)))))
-             records))))
-
-(defun dependents-of (graph claim &key current)
-  "Every derived claim whose provenance names CLAIM (spec §9) -- one
-CLAIMS-TOUCHING on the object endpoint, DERIVED-FROM records only, then
-the subjects resolved.  With CURRENT, only dependents still believed.
-Nothing is re-derived.  No scope: the records and the dependents are
-GRAPH's whatever store CLAIM lives in, and a premise is named by its
-identity key (spec §10)."
-  (let* ((records (graph-db.spacetime:claims-touching
+  (let* ((edge-premises
+           (let ((graph-db:*edge-liveness-only* t))
+             (remove nil
+                     (mapcar
+                      (lambda (e)
+                        (graph-db.spacetime:claim-endpoint e :object))
+                      (remove-if-not
+                       (lambda (e)
+                         (and (typep e 'graph-db:edge)
+                              (string= "derived-from"
+                                       (graph-db.spacetime:claim-relation e))))
+                       (graph-db.spacetime:node-claims claim
+                                                       :role :subject))))))
+         (records (graph-db.spacetime:claims-touching
                    graph 'derivation :claim
                    (graph-db.spacetime:claim-identity-key claim)
-                   :role :object :relation "derived-from"))
-         (claims (remove nil
-                         (mapcar
-                          (lambda (r)
+                   :role :subject :relation "derived-from"))
+         (elsewhere-premises
+           (remove nil
+                   (mapcar
+                    (lambda (r)
+                      (when (eq :claim-elsewhere
+                                (graph-db.spacetime:claim-object-namespace r))
+                        (let* ((name (graph-db.spacetime:claim-method r))
+                               (store (and name
+                                           (find name scope :key #'%store-name
+                                                            :test #'string=))))
+                          (when store
                             (%claim-by-identity-key
-                             graph
-                             (graph-db.spacetime:claim-subject-key r)))
-                          records))))
+                             store (graph-db.spacetime:claim-object-key r))))))
+                    records))))
+    (append edge-premises elsewhere-premises)))
+
+(defun %claim-gone-p (graph claim)
+  "True when CLAIM is deleted in GRAPH.  Asked of the store, not of the
+object: a commit's delta names a deleted claim by its old version, on
+which DELETED-P is false (rules/delta.lisp)."
+  (let* ((id (graph-db:id claim))
+         (head (or (graph-db:lookup-vertex id :graph graph)
+                   (graph-db:lookup-edge id :graph graph))))
+    (or (null head) (graph-db:deleted-p head))))
+
+(defun %dependents-of-deleted (graph claim)
+  "The claims whose DERIVED-FROM edges end at CLAIM, a deleted premise:
+those edges went with it in its transaction, the only way it could go
+(GH #636, answer 4), and the forward step still asks what rested on it."
+  (let ((class (graph-db.spacetime:claim-link-class 'derivation
+                                                    "derived-from")))
+    (when class
+      (remove nil
+              (mapcar (lambda (e)
+                        (graph-db:lookup-edge-end (graph-db:from e)
+                                                  :graph graph))
+                      (graph-db:incoming-edges claim :graph graph
+                                                     :edge-type class
+                                                     :include-deleted-p t))))))
+
+(defun dependents-of (graph claim &key current)
+  "Every derived claim whose provenance names CLAIM (spec §9): incoming
+DERIVED-FROM edges plus :CLAIM-ELSEWHERE records naming CLAIM's key."
+  (let* ((edge-deps
+           (if (%claim-gone-p graph claim)
+               (%dependents-of-deleted graph claim)
+               ;; Past the holds-now test: a retracted record still
+               ;; names its dependent, as a key record always did.
+               (let ((graph-db:*edge-liveness-only* t))
+                 (remove nil
+                         (mapcar
+                          (lambda (e)
+                            (graph-db.spacetime:claim-endpoint e :subject))
+                          (remove-if-not
+                           (lambda (e)
+                             (and (typep e 'graph-db:edge)
+                                  (string= "derived-from"
+                                           (graph-db.spacetime:claim-relation
+                                            e))))
+                           (graph-db.spacetime:node-claims
+                            claim :role :object)))))))
+         (records (graph-db.spacetime:claims-touching
+                   graph 'derivation :claim-elsewhere
+                   (graph-db.spacetime:claim-identity-key claim)
+                   :role :object :relation "derived-from"))
+         (rec-deps (remove nil
+                           (mapcar
+                            (lambda (r)
+                              (%claim-by-identity-key
+                               graph
+                               (graph-db.spacetime:claim-subject-key r)))
+                            records)))
+         (claims (append edge-deps rec-deps)))
     (if current
         (remove-if-not #'graph-db.spacetime:claim-current-p claims)
         claims)))

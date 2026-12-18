@@ -171,7 +171,8 @@
                ;; backend and the ordered-index factory; TRANSACTIONS.LISP,
                ;; GRAPH.LISP and SPATIAL-QUERY.LISP reach it through DECLAIM FTYPE
                ;; forward declarations.
-               (:file "spatial-registry" :depends-on ("index"))))
+               (:file "spatial-registry" :depends-on ("index"))
+               (:file "store-migration" :depends-on ("index"))))
 
 ;; REPLICATION: core + the usocket network transport, but NO HTTP server.  This is
 ;; the master/slave + hub/peer replication layer -- transaction-streaming (usocket
@@ -252,7 +253,8 @@ docs/rules.md; GH #304."
                (:file "compile") (:file "run") (:file "delta")
                (:file "forward") (:file "thresholds")
                (:file "productions") (:file "standing")
-               (:file "sequenced"))
+               (:file "sequenced")
+               (:file "migrate"))           ; GH #636
   :in-order-to ((test-op (test-op :graph-db/rules-test))))
 
 (defsystem graph-db/rules-test
@@ -274,7 +276,8 @@ docs/rules.md; GH #304."
                (:file "blocker-tests")
                (:file "text-tests")      ; GH #531
                (:file "link-tests")      ; GH #630
-               (:file "producer-edge-tests")) ; GH #646
+               (:file "producer-edge-tests") ; GH #646
+               (:file "derivation-edge-tests")) ; GH #636
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)
@@ -478,6 +481,8 @@ and read-only neighborhood exploration."
                (:file "edge-ends-bench")
                ;; a derived claim's edge to its rule, three ways (GH #646)
                (:file "rule-edge-bench")
+               ;; the store's migration: claims moved a second (GH #636)
+               (:file "store-migration-bench")
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
@@ -650,7 +655,8 @@ cl-temporal-extent."
                (:file "temporal")
                ;; RELATED/3 and CLAIMED/4 over the endpoint edges (GH
                ;; #369); needs claim-query's CLAIM-CURRENT-P.
-               (:file "functors")))
+               (:file "functors")
+               (:file "migrate")))
 
 (defsystem graph-db/spacetime-test
   :name "VivaceGraph spacetime test suite"
@@ -695,7 +701,8 @@ cl-temporal-extent."
                (:file "validity-index-tests")           ; GH #499
                (:file "claim-link-tests")               ; GH #630
                (:file "producer-edge-tests")            ; GH #646
-               (:file "source-node-tests"))             ; GH #647
+               (:file "source-node-tests")              ; GH #647
+               (:file "migrate-tests"))                 ; GH #636
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/spacetime-test
                                               :run-spacetime-tests)
@@ -858,7 +865,8 @@ cl-temporal-extent."
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340
                (:file "codebase-notes-tests")
-               (:file "perf/check-tests"))      ; GH #253
+               (:file "perf/check-tests")       ; GH #253
+               (:file "store-migration-tests"))
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/test :run-tests)
                       (error "graph-db test suite failed."))))

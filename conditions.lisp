@@ -350,3 +350,32 @@ transaction path\" this used to claim is not true of every case:
     fail, and both are documented at ENSURE-VECTOR-SEGMENT-CAPACITY.  Seeing
     this condition escape a commit rather than abort one means you are in one of
     them."))
+
+;;; Store migration conditions (#636).
+(define-condition store-migration-pending (error)
+  ((location :initarg :location :reader store-migration-pending-location)
+   (steps :initarg :steps :reader store-migration-pending-steps))
+  (:report (lambda (c s)
+             (format s "Store ~A has pending migrations: ~{~A~^, ~}"
+                     (store-migration-pending-location c)
+                     (store-migration-pending-steps c)))))
+
+(define-condition store-migration-order-error (error)
+  ((reason :initarg :reason :reader store-migration-order-error-reason)
+   (step :initarg :step :initform nil
+         :reader store-migration-order-error-step)
+   (other :initarg :other :initform nil
+          :reader store-migration-order-error-other))
+  (:report (lambda (c s)
+             (format s "Store migration order error (~S): step ~A~@[ / ~A~]"
+                     (store-migration-order-error-reason c)
+                     (store-migration-order-error-step c)
+                     (store-migration-order-error-other c)))))
+
+(define-condition store-migration-failed (error)
+  ((step :initarg :step :reader store-migration-failed-step)
+   (cause :initarg :cause :reader store-migration-failed-cause))
+  (:report (lambda (c s)
+             (format s "Store migration step ~A failed: ~A"
+                     (store-migration-failed-step c)
+                     (store-migration-failed-cause c)))))

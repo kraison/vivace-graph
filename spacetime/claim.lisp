@@ -594,7 +594,12 @@ A registered producer links to its record in the claim's store, with
                  :keep-revisions ,keep-revisions)
                (graph-db:def-vertex ,binary (,object) () ,graph-name
                  :keep-revisions ,keep-revisions)
-               (graph-db:def-edge ,link (,object) () ,graph-name
+               (graph-db:def-edge ,link (,object)
+                   ((moved-from :initarg :moved-from :initform nil
+                                :accessor claim-moved-from)
+                    (carried-epoch :initarg :carried-epoch :initform nil
+                                   :accessor claim-carried-epoch))
+                 ,graph-name
                  :keep-revisions ,keep-revisions)
                ;; What a walk sees: a link that holds (design 5.9).
                ;; Every reader of adjacency reaches an edge through

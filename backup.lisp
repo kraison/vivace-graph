@@ -462,7 +462,8 @@ an explicit path if you want a predictable one."
                                     ;; tolerate FOUND so a re-run is harmless
                                     :accept-versions
                                     (list found +storage-version+)
-                                    :gc-heap-p nil :buffer-pool-p t)))
+                                    :gc-heap-p nil :buffer-pool-p t
+                                    :if-migration-pending :open)))
                (unwind-protect
                     (let ((*graph* old)) ;; map-vertices' all-types branch reads *graph*
                       (setq old-schema (schema old))
@@ -498,6 +499,18 @@ into v~D graph ~A" +storage-version+ new-location)
                      (when carried
                        (log:info "MIGRATE-GRAPH: carried peer sidecars ~S"
                                  carried)))
+                   (let ((src-rec (merge-pathnames
+                                   "migrations.sexp"
+                                   (uiop:ensure-directory-pathname
+                                    old-location)))
+                         (dst-rec (merge-pathnames
+                                   "migrations.sexp"
+                                   (uiop:ensure-directory-pathname
+                                    new-location))))
+                     (if (probe-file src-rec)
+                         (uiop:copy-file src-rec dst-rec)
+                         (when (probe-file dst-rec)
+                           (delete-file dst-rec))))
                    (values new unified))
                (error (c)
                  (close-graph new)

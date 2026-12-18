@@ -883,35 +883,40 @@ remove it, or make the graph elsewhere." location))
   (let ((state (make-%graph-open-state)) (done nil))
     (unwind-protect
         (prog1
-            (%make-graph-1 name location state
-                           :master-p master-p :slave-p slave-p
-                           :master-host master-host
-                           :replication-port replication-port
-                           :replication-key replication-key
-                           :package package
-                           :replay-txn-dir replay-txn-dir
-                           :buffer-pool-p buffer-pool-p
-                           :buffer-pool-size buffer-pool-size
-                           :vertex-buckets vertex-buckets
-                           :edge-buckets edge-buckets
-                           :heap-size heap-size
-                           :index-size index-size
-                           :keep-revisions keep-revisions
-                           :spatial-precision spatial-precision
-                           :spatial-max-cells spatial-max-cells
-                           :replication-filter replication-filter
-                           :peer-role peer-role
-                           :origin-id origin-id
-                           :peer-host peer-host
-                           :export-predicate export-predicate
-                           :device-registry device-registry
-                           :merge-policy merge-policy
-                           :reference-classes reference-classes
-                           :peer-schema-version peer-schema-version
-                           :index-backend index-backend
-                           :spatial-index-backend spatial-index-backend
-                           :system-clock system-clock
-                           :recovery-policy recovery-policy)
+            (let ((g (%make-graph-1 name location state
+                                    :master-p master-p :slave-p slave-p
+                                    :master-host master-host
+                                    :replication-port replication-port
+                                    :replication-key replication-key
+                                    :package package
+                                    :replay-txn-dir replay-txn-dir
+                                    :buffer-pool-p buffer-pool-p
+                                    :buffer-pool-size buffer-pool-size
+                                    :vertex-buckets vertex-buckets
+                                    :edge-buckets edge-buckets
+                                    :heap-size heap-size
+                                    :index-size index-size
+                                    :keep-revisions keep-revisions
+                                    :spatial-precision spatial-precision
+                                    :spatial-max-cells spatial-max-cells
+                                    :replication-filter replication-filter
+                                    :peer-role peer-role
+                                    :origin-id origin-id
+                                    :peer-host peer-host
+                                    :export-predicate export-predicate
+                                    :device-registry device-registry
+                                    :merge-policy merge-policy
+                                    :reference-classes reference-classes
+                                    :peer-schema-version peer-schema-version
+                                    :index-backend index-backend
+                                    :spatial-index-backend spatial-index-backend
+                                    :system-clock system-clock
+                                    :recovery-policy recovery-policy)))
+              ;; A slave, or a store replayed from a log, holds what its
+              ;; source wrote: not stamped as today's (#636 spec 4.5).
+              (unless (or slave-p replay-txn-dir)
+                (stamp-store-migration-record g))
+              g)
           (setf done t))
       (unless done
         (%abort-graph-open state)
@@ -1313,6 +1318,18 @@ those apart (GH #518)."
         (merge-pathnames ".dirty"
                          (uiop:ensure-directory-pathname location)))))
 
+(declaim (ftype (function (t) t)
+                read-store-migration-record
+                store-migration-candidates
+                stamp-store-migration-record
+                %clear-store-migration-in-progress
+                %directory-empty-p
+                store-migration-name)
+         (ftype (function (t &key (:phase t)) t) pending-store-migrations)
+         (ftype (function (t &key (:phase t) (:limit t)) t) migrate-store)
+         (ftype (function (t t t) t) %set-store-migration-in-progress)
+         (ftype (function (t t) t) %copy-directory-tree))
+
 (defun open-graph (name location &key master-p slave-p master-host replication-port
                    replication-key package (buffer-pool-p t)
                    (gc-heap-p :recovery)
@@ -1334,7 +1351,9 @@ those apart (GH #518)."
                    (system-clock *system-clock*)
                    shadow-p recovery-policy
                    (initial-accepting-state t)
-                   (if-not-closed :error))
+                   (if-not-closed :error)
+                   (if-migration-pending :error)
+                   (migration-backup nil migration-backup-p))
   "Open the existing graph named NAME whose files live under directory
 LOCATION, register it, and return it.  Use this to reopen a graph created
 earlier with MAKE-GRAPH; the keyword arguments mirror MAKE-GRAPH's, including
@@ -1408,43 +1427,128 @@ accepting, as before)."
   ;; A store replacement a crash cut short (GH #570).
   (%recover-store-replacement location)
   (check-type if-not-closed (member :error :recover))
-  ;; GH #224: STATE (%GRAPH-OPEN-STATE) is what %OPEN-GRAPH-1 updates
-  ;; as it goes; DONE distinguishes a clean return from a non-local
-  ;; exit.  The original condition always propagates unchanged.
-  (let ((state (make-%graph-open-state)) (done nil))
-    (unwind-protect
-        (prog1
-            (%open-graph-1 name location state
-                          :master-p master-p :slave-p slave-p
-                          :master-host master-host
-                          :replication-port replication-port
-                          :replication-key replication-key
-                          :package package
-                          :buffer-pool-p buffer-pool-p
-                          :gc-heap-p gc-heap-p
-                          :buffer-pool-size buffer-pool-size
-                          :accept-versions accept-versions
-                          :keep-revisions keep-revisions
-                          :regenerate-views regenerate-views
-                          :peer-role peer-role
-                          :origin-id origin-id
-                          :peer-host peer-host
-                          :export-predicate export-predicate
-                          :device-registry device-registry
-                          :merge-policy merge-policy
-                          :reference-classes reference-classes
-                          :peer-schema-version peer-schema-version
-                          :index-backend index-backend
-                          :spatial-index-backend spatial-index-backend
-                          :spatial-precision spatial-precision
-                          :spatial-max-cells spatial-max-cells
-                          :system-clock system-clock
-                          :shadow-p shadow-p
-                          :recovery-policy recovery-policy
-                          :initial-accepting-state initial-accepting-state
-                          :if-not-closed if-not-closed)
-          (setf done t))
-      (unless done (%abort-graph-open state)))))
+  (check-type if-migration-pending (member :error :migrate :open))
+  (labels ((do-open (inc)
+             (let ((state (make-%graph-open-state)) (done nil))
+               (unwind-protect
+                   (prog1
+                       (%open-graph-1
+                        name location state
+                        :master-p master-p :slave-p slave-p
+                        :master-host master-host
+                        :replication-port replication-port
+                        :replication-key replication-key
+                        :package package
+                        :buffer-pool-p buffer-pool-p
+                        :gc-heap-p gc-heap-p
+                        :buffer-pool-size buffer-pool-size
+                        :accept-versions accept-versions
+                        :keep-revisions keep-revisions
+                        :regenerate-views regenerate-views
+                        :peer-role peer-role
+                        :origin-id origin-id
+                        :peer-host peer-host
+                        :export-predicate export-predicate
+                        :device-registry device-registry
+                        :merge-policy merge-policy
+                        :reference-classes reference-classes
+                        :peer-schema-version peer-schema-version
+                        :index-backend index-backend
+                        :spatial-index-backend spatial-index-backend
+                        :spatial-precision spatial-precision
+                        :spatial-max-cells spatial-max-cells
+                        :system-clock system-clock
+                        :shadow-p shadow-p
+                        :recovery-policy recovery-policy
+                        :initial-accepting-state initial-accepting-state
+                        :if-not-closed inc)
+                     (setf done t))
+                 (unless done (%abort-graph-open state))))))
+    ;; Step 1: :SLAVE-P or :SHADOW-P skips the migration check (#636).
+    (when (or slave-p shadow-p)
+      (return-from open-graph (do-open if-not-closed)))
+    ;; Step 2: read record; .dirty + :in-progress + :migrate recovers.
+    (let* ((rec (read-store-migration-record location))
+           (in-prog (getf rec :in-progress))
+           (dirty-p (probe-file (format nil "~A.dirty" location)))
+           (inc (if (and dirty-p in-prog (eq if-migration-pending :migrate))
+                    :recover
+                    if-not-closed))
+           ;; Step 3: open.
+           (graph (do-open inc))
+           (returned nil))
+      (unwind-protect
+           (progn
+             (when (and (null (store-migration-candidates location))
+                        (null in-prog))
+               (setf returned t)
+               (return-from open-graph graph))
+             ;; Step 4: ask pending :before-serving steps.
+             (let ((pending (pending-store-migrations
+                             graph :phase :before-serving)))
+               (when (and (null pending) (null in-prog))
+                 (setf returned t)
+                 (return-from open-graph graph))
+               ;; Step 5: :ERROR or :OPEN.
+               (case if-migration-pending
+                 (:error
+                  (close-graph graph :snapshot-p nil)
+                  (error 'store-migration-pending
+                         :location location
+                         :steps (or (mapcar #'store-migration-name pending)
+                                    (when in-prog
+                                      (list (getf in-prog :step))))))
+                 (:open
+                  (setf returned t)
+                  (return-from open-graph graph)))
+               ;; Step 6: :MIGRATE with no :IN-PROGRESS.
+               (unless in-prog
+                 (unless migration-backup-p
+                   (close-graph graph :snapshot-p nil)
+                   (error ":MIGRATION-BACKUP is required with ~
+                           :IF-MIGRATION-PENDING :MIGRATE"))
+                 (when migration-backup
+                   (when (and (probe-file migration-backup)
+                              (not (uiop:directory-exists-p migration-backup)))
+                     (close-graph graph :snapshot-p nil)
+                     (error ":MIGRATION-BACKUP ~A exists and is not a directory"
+                            migration-backup))
+                   (when (and (uiop:directory-exists-p migration-backup)
+                              (not (%directory-empty-p migration-backup)))
+                     (close-graph graph :snapshot-p nil)
+                     (error ":MIGRATION-BACKUP ~A exists and is not empty"
+                            migration-backup)))
+                 (close-graph graph :snapshot-p nil)
+                 (when migration-backup
+                   (%copy-directory-tree location migration-backup))
+                 (setf graph (do-open if-not-closed))
+                 (let ((bak-str (when migration-backup
+                                  (namestring
+                                   (uiop:ensure-directory-pathname
+                                    migration-backup)))))
+                   (%set-store-migration-in-progress
+                    location
+                    (store-migration-name (first pending))
+                    bak-str)))
+               ;; Step 7: :IN-PROGRESS already present.
+               (when (and in-prog migration-backup-p)
+                 (let ((rec-bak (getf in-prog :backup))
+                       (arg-bak (when migration-backup
+                                  (namestring
+                                   (uiop:ensure-directory-pathname
+                                    migration-backup)))))
+                   (unless (equal rec-bak arg-bak)
+                     (warn "Ignoring :MIGRATION-BACKUP ~A; ~
+                            using recorded backup ~A"
+                           arg-bak rec-bak))))
+               ;; Step 8: run :before-serving migrations and clear :in-progress.
+               (migrate-store graph :phase :before-serving)
+               (%clear-store-migration-in-progress location)
+               (setf returned t)
+               graph))
+        (unless returned
+          (when graph
+            (ignore-errors (close-graph graph :snapshot-p nil))))))))
 
 (defmethod close-graph ((graph graph) &key (snapshot-p t)
                                         (snapshot-keep *snapshot-keep*))

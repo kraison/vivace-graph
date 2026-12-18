@@ -3,7 +3,7 @@
 **Draft** (GH #635). Written from moving three layers onto link
 claims (GH #630): a memory library over the claim layer, a service
 over that, and an application platform over the service. Section 8,
-on stored data, waits for the migration (GH #636).
+on stored data, is the store's migration (GH #636).
 
 A link claim is a claim between two things, stored as the edge from
 its subject's node to its object's node. The design is
@@ -224,16 +224,47 @@ cannot be deleted: the commit is refused with
 
 ## 8. A store that already holds data
 
-- **It opens.** A store written with the family in its old form opens
-  with the family redeclared `:links t`. Three indexes change owner
-  and are built once at that first open; allow for the time on a
-  large store.
-- **Its stored relations stay as stored.** A relation the store
-  already holds, to things of a namespace, as vertex claims cannot
-  take edges to that namespace there: the first such edge is
-  refused.
-- **Migrating them** is GH #636, not built yet. This section is
-  written from it when it is.
+- **It opens, and then refuses.** A store written with the family in
+  its old form opens with the family redeclared `:links t` (three
+  indexes change owner and are built once at that first open; allow
+  for the time). Once a relation it holds as vertex claims is declared
+  a link, `open-graph` signals `store-migration-pending` until the
+  store is moved. A store with nothing to move opens as before.
+- **Move it once, at start, before it serves.** Open it with
+  `:if-migration-pending :migrate :migration-backup DIR` before your
+  application serves and before it enables forward rules: the engine
+  copies the closed store to DIR, moves each relation's claims to
+  edges with their history and epochs, and returns the graph. Then
+  run `(migrate-store graph)` on a thread of your own for the sweeps,
+  which may finish while you serve. The copy in DIR is the way back,
+  with the engine version you ran before. Manual, "Moving a store
+  written before".
+- **Make your things first.** An end with no node stops the move
+  before it writes anything, with the ends listed: the open signals
+  `store-migration-failed`, whose `store-migration-failed-cause` is a
+  `migration-unresolved-ends`; `unresolved-link-ends` lists the same. Declare a
+  step of your own that makes them as you make a thing at first
+  mention, ordered `:before "graph-db.spacetime/link-claims"`. It
+  makes nodes; it must not write claims of a relation being moved.
+  An end that existed and was deleted is not listed: that claim stays
+  a vertex claim, as history.
+- **What a move keeps.** Identity keys, every version's slots and
+  stamps, retractions, and each version's commit epoch, so reads by
+  key, by instant and by epoch answer as before. **What it changes:**
+  the node id. A moved claim records its old vertex's id
+  (`claim-moved-from`, `moved-claim`); REST and the GUI redirect an
+  old id. An id your application stored, or quoted in text, still
+  names the old vertex: look it up with `moved-claim`. A change feed
+  kept by commit epoch sees each moved claim once, as written.
+- **Rules.** A store with a rules schema moves its derivation records
+  to edges in the same run. A claim a rule concluded from cannot be
+  deleted while a derivation cites it: a producer that regenerates by
+  `delete-claims-by-producer` retracts and re-opens instead before
+  rules may cite its claims.
+- **Peer stores** are refused: a peer-replicated family does not take
+  links yet.
+- **Measure the pause** on a copy of your store before you move the
+  real one (`docs/perf-baselines.md`, "#636").
 
 ## 9. Check the port
 

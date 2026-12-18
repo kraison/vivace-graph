@@ -327,3 +327,37 @@ exercises the request-body reader the in-process tests bypass."
         (http-json "/graph/noSuchGraph" :parameters (auth-params))
       (declare (ignore j))
       (is (= 404 status)))))
+
+(test rest-vertex-redirects-a-moved-id
+  "GET /graph/:g/vertex/:id returns 301 with Location when moved."
+  (with-test-graph (g)
+    (let* ((a (with-transaction () (make-g-person :name "A")))
+           (b (with-transaction () (make-g-person :name "B")))
+           (e (with-transaction () (make-g-knows a b)))
+           (old-id (string-id a))
+           (old-uuid (id a))
+           (method (defmethod graph-db:resolve-moved-node
+                       ((graph (eql g)) id)
+                     (if (equalp id old-uuid)
+                         e
+                         (call-next-method)))))
+      (with-transaction () (mark-deleted a))
+      (unwind-protect
+           (with-http-rest ()
+             (multiple-value-bind (body status headers)
+                 (drakma:http-request
+                  (http-url (graph-path (format nil "/vertex/~A" old-id)))
+                  :parameters (auth-params)
+                  :redirect nil)
+               (declare (ignore body))
+               (is (= 301 status))
+               (let ((loc (cdr (assoc :location headers))))
+                 (is (stringp loc))
+                 (is (search (format nil "/edge/~A" (string-id e)) loc))
+                 ;; The redirect can be followed: the moved node answers.
+                 (multiple-value-bind (body2 status2)
+                     (drakma:http-request (http-url loc)
+                                          :parameters (auth-params))
+                   (declare (ignore body2))
+                   (is (= 200 status2))))))
+        (remove-method #'graph-db:resolve-moved-node method)))))

@@ -42,7 +42,8 @@ class's name as a string, HEAD and BODY guarded Prolog text."
      (graph-db.spacetime:def-producer-namespace "rule" :rule)
      (graph-db.spacetime:def-producer-namespace "production" :production)
      (graph-db.spacetime:def-claim-classes derivation ,graph-name
-       :producer-links nil)
+       :links t :producer-links nil)
+     (graph-db.spacetime:def-claim-link derivation derived-from ,graph-name)
      ;; Productions (forward-rules design §7): the record, and the
      ;; FIRING family their instantiations are recorded in.
      (graph-db.spacetime:def-source production ,graph-name
@@ -96,3 +97,5 @@ the setters' methods, once the classes exist."
        (defmethod (setf production-body) :around (new (record production))
          (call-next-method (rule-text new) record))))
     (setf *rule-text-setters* t)))
+
+(pushnew 'derivation graph-db.spacetime:*migration-excluded-families*)
