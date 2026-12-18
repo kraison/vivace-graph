@@ -336,10 +336,11 @@ def fig_disk():
           ["snap-<time>-<uuid>: a plist per node,",
            "written under in-progress/, renamed",
            "close-graph takes one; :keep prunes"], "store")
-    f.box(C0, 590, W0, 86, "small sidecars",
+    f.box(C0, 590, W0, 100, "small sidecars",
           [".dirty  while open; refuses a 2nd opener",
            "transaction-id.dat  the highest id",
-           "policy.dat  with :recovery-policy only"])
+           "policy.dat  with :recovery-policy only",
+           "migrations.sexp  migration steps had"])
     # the two allocator regions
     f.cyl(C1, 60, W1, 156, "heap.dat",
           ["the binned allocator: magic, version 3,",
@@ -425,10 +426,10 @@ def fig_disk():
 # The claim model: the claim family in the middle, the endpoints at the
 # right, the rules schema at the left, derivations and firings below.
 def fig_claims():
-    f = Fig("f4", 1240, 770,
+    f = Fig("f4", 1240, 784,
             "the spacetime claim model: a claim family's slots and keys, "
-            "its endpoints, the rules schema and the derivation and "
-            "firing records that name claims by identity key")
+            "its endpoints, the rules schema, the derivations that are "
+            "edges between claims and the firings that name them by key")
     D = "⇢"
     LX, LW = 24, 230
     CX, CW = 330, 350
@@ -470,16 +471,16 @@ def fig_claims():
            "an optional cache, made only for an",
            "unambiguous same-store match, or",
            "deferred (*link-claims-at-write*)"])
-    deriv = f.entity(CX, 330, "CLAIM FAMILY · derivation",
-                     "derivation  (binary claim)",
+    deriv = f.entity(CX, 330, "CLAIM FAMILY · derivation  (:links t)",
+                     "derived-from  (a link claim)",
                      "rule/NAME · subject · relation · object",
-                     [f"subject (:claim . derived identity key) {D}",
+                     ["from: the derived claim (subject in :claim)",
                       "relation \"derived-from\"",
-                      f"object (:claim . premise identity key) {D}",
+                      "to: the premise, a claim of this store",
                       f"producer rule/NAME {D} rule",
-                      "method: the premise's store (nil: own)",
+                      f"premise elsewhere: (:claim-elsewhere . key) {D}",
                       "standing :inferred · no extent"],
-                     "run-rules, forward steps", w=CW)
+                     "run-rules, forward steps, the migration", w=CW)
     fire = f.entity(CX, 570, "CLAIM FAMILY · firing", "firing  (binary claim)",
                     "production/NAME · subject · relation · object",
                     ["subject (:production . FNV-1a hash)",
@@ -503,9 +504,11 @@ def fig_claims():
            "compiled rules · forward state",
            "the compiled-query cache"], "note")
     # a family declared with :links (GH #630)
-    f.box(720, 560, 496, 142, "link claim  (def-claim-link)",
+    f.box(720, 560, 496, 156, "link claim  (def-claim-link)",
           ["a relation declared a link is an edge class named by the "
            "relation, under <parent>-link:",
+           "a claim the store's migration moved keeps moved-from and "
+           "carried-epoch (#636)",
            "one edge from the subject's node to the object's, the "
            "claim's slots on it and the relation's own",
            "<parent> and <parent>-object are then mix-ins: one index "
@@ -547,21 +550,24 @@ def fig_claims():
     f.label(292, y - 6, "rule-version", "middle")
     y = deriv["row"](3)
     f.edge([(cl, y), (134, y), (134, rule["b"])], cls="soft")
-    # derivation and firing keys name claims
+    # a derivation is an edge between claims (GH #636); a premise in
+    # another store is named by key
     y = deriv["row"](0)
-    f.edge([(cl, y), (306, y), (306, 250), (cl, 250)], cls="soft")
-    f.label(300, (y + 250) / 2, "names claims, any store", "middle",
+    f.edge([(cl, y), (306, y), (306, 250), (cl, 250)])
+    f.label(300, (y + 250) / 2, "from, to: claims", "middle",
             rotate=-90)
+    y = deriv["row"](4)
+    f.edge([(cl, y), (318, y), (318, 262), (cl, 262)], cls="soft")
     y = fire["row"](2)
     f.edge([(cr, y), (700, y), (700, 290), (600, 290), (600, cb)],
            cls="soft")
     y = fire["row"](1)
     f.edge([(cl, y), (prod["r"], y)], cls="soft")
     f.label(292, y - 6, "by name", "middle")
-    f.text(24, 726, "A solid arrow is an edge node the store can follow; "
+    f.text(24, 740, "A solid arrow is an edge node the store can follow; "
            "a dashed arrow is a value that names a record (an identity "
            "key, a producer string, a namespace and key), joined", "t3")
-    f.text(24, 740, "in code. The rule and derivation classes must be "
+    f.text(24, 754, "in code. The rule and derivation classes must be "
            "loaded before a store that holds them is opened.", "t3")
     return f.svg()
 

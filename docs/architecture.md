@@ -38,7 +38,10 @@ declaration's build under a mix-in owner, changes no figure), and
 against the #632 branch, 2026-12-16 (#632: an edge may end at an
 edge, and a link claim at a claim, in the claim model's link box), and
 against the #646 branch, 2026-12-16 (#646: a claim's `producer-of`
-edge to its rule's or production's record, in the claim model).
+edge to its rule's or production's record, in the claim model), and
+against fdc0d58, 2026-12-18 (#636: a derivation is a `derived-from`
+link claim between claims and a moved claim's two fields, in the claim
+model; `migrations.sexp` in the disk figure and its table).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -176,6 +179,8 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `unique-constraint.lisp:1062-1114`; `spatial-registry.lisp:117-125`;
 `transactions.lisp:1202-1226, 1688-1695, 2596-2635, 2678-2787,
 3342-3384, 3850-3856, 4058-4104`; `txn-log.lisp:7-86, 170-189`;
+`store-migration.lisp` (`write-store-migration-record`,
+`stamp-store-migration-record`) at fdc0d58;
 `backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 354-395,
 1059-1090, 1214-1228, 1353`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:155-158,
@@ -197,16 +202,19 @@ declared by `def-claim-link` is an edge class named by the relation,
 and a claim of it is the edge from its subject's node to its object's,
 with the claim's slots on the edge. Since #632 an edge may end at an
 edge, so a link claim's end may itself be a claim, named by namespace
-`:claim` and its identity key. The rules layer's derivation and
-firing records are not written that way yet and still name claims by
-key, as the figure shows. Since #646 a claim whose producer names a
+`:claim` and its identity key. Since #636 a derivation is such a
+link claim, `derived-from`, the edge from the derived claim to its
+premise; a premise in another store stays a key record, and a firing
+still names its premises by key, as the figure shows. A claim the
+store's migration moved keeps the id it had (`moved-from`) and each
+version's old epoch (`carried-epoch`). Since #646 a claim whose producer names a
 stored record (`rule/NAME`, `production/NAME`, or a prefix an
 application declares) also has a `producer-of` edge to it. The manual's spacetime chapters and
 `docs/rules.md` give the semantics.
 
 ![the spacetime claim model: a claim family's slots and keys, its
-endpoints, the rules schema and the derivation and firing records that
-name claims by identity key](architecture/claims.svg)
+endpoints, the rules schema, the derivations that are edges between
+claims and the firings that name them by key](architecture/claims.svg)
 
 A solid arrow is an edge node the store can follow: the `subject-of`,
 `object-of` and `producer-of` edges, which are an optional cache made
@@ -219,8 +227,9 @@ walk along a link edge sees it only while its claim holds
 (`active-edge-p`), and a node that is an end of a link claim cannot be
 deleted. A dashed arrow is a
 value: an endpoint is named by namespace and key and found through its
-class's key-slot index; a derivation's subject and object are identity
-keys, so a premise may sit in another store, named by `method`; a
+class's key-slot index; a derivation whose premise sits in another
+store names it by identity key in `:claim-elsewhere`, the store in
+`method`; a
 derived claim names its rule through the string `rule/NAME` and
 its `rule-version`, and since #646 also by a `producer-of` edge to
 the stored record, derived from that string as `subject-of` is from
@@ -242,7 +251,11 @@ heads, not an entity of the model.
 for the producer edge, `spacetime/claim.lisp` (`producer-of`,
 `def-producer-namespace`), `spacetime/link.lisp` (`%link-producer`,
 `%missing-endpoints`) and `rules/schema.lisp` (`def-rules-schema`) at
-the #646 branch;
+the #646 branch; for derivations as edges and a moved claim,
+`rules/schema.lisp` (`def-rules-schema`), `rules/run.lisp`
+(`%reconcile-provenance`, `premises-of`, `dependents-of`) and
+`spacetime/claim.lisp` (the link class's `moved-from` and
+`carried-epoch`) at fdc0d58;
 `spacetime/claim-query.lisp:29-131, 162-244,
 396-462, 520-581, 643-690`; `spacetime/source.lisp:16-45, 199-279`;
 `spacetime/resolve.lisp:9-72`; `spacetime/link.lisp:41-143, 285-300`;
