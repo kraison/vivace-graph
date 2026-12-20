@@ -114,9 +114,12 @@ GH #601) nightly on `experiment`, and on demand: `gh workflow run
 coverage.yml --ref <branch>`. Each suite runs in an image of its own
 and has a report of its own: a file the main suite never loads, such
 as `query/guard.lisp`, is measured by the suite that tests it. The
-run's summary is each report's per-file table of expressions and
-branches run, and the reports, browsable HTML, are its
-`coverage-report` artifact, kept 30 days. It does not run on every push: instrumented, the main suite
+run's log holds each report's per-file table of expressions and
+branches run (Forgejo discards a job's summary), and the reports,
+browsable HTML, are its `coverage-report` artifact, kept 30 days. The
+upload is Forgejo's fork of `upload-artifact`:
+`actions/upload-artifact@v4` refuses any server but github.com
+(kraison/infra#293). It does not run on every push: instrumented, the main suite
 takes about 47 minutes against about 36, and on the serial runner that would double every
 push's wait. A schedule runs the workflow as `master` holds it, so the
 nightly run begins once a release carries the file.
