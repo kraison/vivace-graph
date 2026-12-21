@@ -426,8 +426,8 @@ logged; a deleted node holds nothing.  Each in both forms."
 (def-vertex ucp-plain () ((k :initarg :k)) :ucp-plain-graph)
 
 (test an-open-without-a-sidecar-rebuilds-a-def-unique-alone
-  "The rebuild is skipped for a graph that declares no constraint, and a
-DEF-UNIQUE with no :UNIQUE slot beside it is one."
+  "A DEF-UNIQUE with no :UNIQUE slot beside it is reason enough to
+rebuild; a graph that declares no constraint gets no index."
   (flet ((built (graph-name type)
            ;; The indexes REBUILD-UNIQUE-INDEXES makes for one stored TYPE.
            (with-temp-directory (dir)
@@ -588,6 +588,7 @@ on enforcing (GH #651)."
       (eval `(def-unique ,tuple (k o) :ucp-graph))
       (graph-db:regenerate-unique-indexes g)
       (dolist (name (list tuple slot))
+        (is-true (%ucp-index g name (if (eq name tuple) '(k o) 'k)))
         (is-false (%ucp-refused-p name :k "a" :o "x"))
         (is-true (%ucp-refused-p name :k "a" :o "x")
                  "~A, memory ~S" name memory)))))
@@ -699,12 +700,24 @@ lookup (GH #653)."
                (%ucp-make name :k a)
                (%ucp-make name :k same)))))))
 
+(defun %ucp-sidecar-at-each-free (file thunk)
+  "Call THUNK; the owners the unique sidecar FILE named each time an
+index's pages were freed, as a list of lists."
+  (let ((original (fdefinition 'graph-db::delete-view-index)) (seen '()))
+    (setf (fdefinition 'graph-db::delete-view-index)
+          (lambda (&rest args)
+            (push (mapcar #'first (cl-store:restore file)) seen)
+            (apply original args)))
+    (unwind-protect (progn (funcall thunk) seen)
+      (setf (fdefinition 'graph-db::delete-view-index) original))))
+
 (test an-equalp-index-from-before-the-fix-is-rebuilt-once
   "The sidecar of an older store says EQUALP over keys that are not
 folded.  The open builds that index again, keeping the first of two
-values that now collide, and the next open restores it (GH #653)."
+values that now collide, and the next open restores it (GH #653).  The
+record goes before its pages do (GH #520)."
   (with-temp-directory (dir)
-    (let* ((path (namestring dir))
+    (let* ((path (namestring dir)) (g nil)
            (file (graph-db::unique-index-root-file path))
            (name (%ucp-type "UCP-OLDEQUALP-" t)))
       (let ((g (%ucp-make-graph nil path)))
@@ -721,9 +734,13 @@ values that now collide, and the next open restores it (GH #653)."
       (%uq-recording-slot-builds (built)
         (dolist (first-open '(t nil))
           (setf (built) nil)
-          (let ((g (%ucp-open-graph nil path)))
+          (let ((freed (%ucp-sidecar-at-each-free
+                        file
+                        (lambda () (setf g (%ucp-open-graph nil path))))))
             (unwind-protect
                  (let ((*graph* g))
+                   (is (= (if first-open 1 0) (length freed)))
+                   (is-false (member name (first freed)))
                    (is (eq first-open (and (member name (built)) t)))
                    (is (= 2 (graph-db::uix-count (%ucp-index g name 'k))))
                    (is-true (%ucp-holder g name 'k "foo"))
