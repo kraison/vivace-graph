@@ -153,15 +153,15 @@ graph, whose index removes an entry in its own way."
           (is-false (%ucp-refused-p name :k "b" :o "x")
                     "a deleted holder frees it, memory ~S" memory))))))
 
-(defun %ucp-replace (name id &key (mark t) (delete t))
-  "In one transaction, delete ID and create a NAME of the same K; the new
-id, or :REFUSED."
+(defun %ucp-replace (name id &key (mark (list id)) (change #'mark-deleted))
+  "In one transaction, mark the nodes of the ids MARK, CHANGE the node of
+ID, and create a NAME of K \"a\"; the new id, or :REFUSED."
   (handler-case
       (id (with-transaction ()
-            (let ((old (lookup-vertex id)))
-              (when mark (graph-db::allow-same-key-replacement old))
-              (when delete (mark-deleted old))
-              (%ucp-make name :k "a"))))
+            (dolist (m mark)
+              (graph-db::allow-same-key-replacement (lookup-vertex m)))
+            (funcall change (lookup-vertex id))
+            (%ucp-make name :k "a")))
     (unique-constraint-violation () :refused)))
 
 (test a-key-is-replaced-in-one-transaction-only-when-allowed
@@ -170,11 +170,24 @@ deletes, and of no other (GH #636).  Only the rules and spacetime suites
 ran it."
   (on-each-ucp-backend (g memory)
     (let* ((name (%ucp-type "UCP-REPL-" t))
-           (old (%ucp-add name :k "a")))
+           (old (%ucp-add name :k "a")) (other (%ucp-add name :k "b")))
       (is (eq :refused (%ucp-replace name old :mark nil))
           "a delete and a create of one key collide (GH #131)")
-      (is (eq :refused (%ucp-replace name old :delete nil))
-          "marked, but still live")
+      (is (eq :refused (%ucp-replace name old :change #'identity))
+          "marked, but untouched")
+      (is (eq :refused (%ucp-replace name old
+                                     :change (lambda (n)
+                                               (let ((c (copy n)))
+                                                 (setf (slot-value c 'k) "c")
+                                                 (save c)))))
+          "marked, but given another key and not deleted")
+      (is (eq :refused (%ucp-replace name old
+                                     :mark (list other)
+                                     :change (lambda (n)
+                                               (mark-deleted n)
+                                               (mark-deleted
+                                                (lookup-vertex other)))))
+          "a mark is for its own node alone")
       (let ((new (%ucp-replace name old)))
         (is (not (eq :refused new)))
         (is (equalp new (%ucp-holder g name 'k "a"))
@@ -207,7 +220,13 @@ own canonicalizer."
         (is (null (%ucp-holder g name '(k o) '("FOO" "x")))))
       (dolist (probe '(("foo") ("foo" "X" "y") "foo"))
         (signals query-precondition-error
-          (unique-lookup g name '(k o) probe))))))
+          (unique-lookup g name '(k o) probe))))
+    (let ((name (%ucp-type "UCP-PROBE1-")))
+      (eval `(def-unique ,name (k) :ucp-graph))
+      (let ((id (%ucp-add name :k "foo")))
+        (dolist (probe '("foo" ("foo")))
+          (is (equalp id (%ucp-holder g name 'k probe))
+              "one slot takes its value bare or in a list"))))))
 
 (test a-lookup-passes-over-other-types-and-stale-claims
   "Inside a transaction the search of its own nodes reads the slot of
