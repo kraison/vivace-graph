@@ -517,3 +517,47 @@ open goes on and its record is gone."
                         "the record after it was still restored"))
           (%ucp-close g nil)
           (collect-garbage))))))
+
+;;; --- Defects the triage found --------------------------------------------
+
+(defun %ucp-uncommitted (name &rest args)
+  "A NAME made in a transaction that was rolled back."
+  (let ((node nil))
+    (handler-case (with-transaction ()
+                    (setf node (apply #'%ucp-make name args))
+                    (error "undo"))
+      (simple-error () node))))
+
+(test a-read-or-a-check-creates-no-index
+  "UNIQUE-LOOKUP and VALIDATE-WRITES hold no lock, so an index either made
+could be published over the one a first commit had just claimed in.
+Neither makes one; both still answer for what is not committed (GH #650)."
+  (on-each-ucp-backend (g memory)
+    (let* ((name (%ucp-type "UCP-NOCREATE-" t))
+           (nodes (list (%ucp-uncommitted name :k "a")
+                        (%ucp-uncommitted name :k "a"))))
+      (flet ((unique-violations (nodes)
+               (count :unique
+                      (validation-report-violations
+                       (validate-writes
+                        g (mapcar (lambda (n) (list :create n)) nodes)))
+                      :key #'first)))
+        (is (null (%ucp-holder g name 'k "a")))
+        (is (= 0 (unique-violations (last nodes))))
+        (is (= 1 (unique-violations nodes)) "two of one value, no index")
+        (with-transaction ()
+          (let ((own (%ucp-make name :k "b")))
+            (is (equalp (id own) (%ucp-holder g name 'k "b"))))
+          (is (null (%ucp-index g name 'k)))
+          (rollback))
+        (is (null (%ucp-index g name 'k)) "memory ~S" memory)
+        (let ((id (%ucp-add name :k "a")))
+          (is (equalp id (%ucp-holder g name 'k "a")))
+          (is (= 1 (unique-violations (last nodes))))
+          (is-true (%ucp-refused-p name :k "a")))
+        (unless memory
+          (is-true (find name (cl-store:restore
+                               (graph-db::unique-index-root-file
+                                (graph-db::location g)))
+                         :key #'first)
+                   "the first commit saved the root (GH #520)"))))))
