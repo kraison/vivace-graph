@@ -198,6 +198,13 @@ between releases; cutting a release renames it to the new version and dates it.
   no number fails the goal and signals nothing. In the core beside
   `</2`, classed as tests for a forward rule, open to guarded text.
 
+- **Unique constraint tests** (#604).
+  `tests/unique-constraint-paths-tests.lisp` covers each form of a
+  `:unique` spec, releases and same-key replacement on both backends,
+  a `def-unique` build cut short or overtaken by a commit, an open with
+  no sidecar over stored duplicates, and what each build logs. The five
+  defects it found are under Fixed.
+
 - **Transaction tests** (#604). `tests/transactions-paths-tests.lisp`
   covers the paths of `transactions.lisp` no suite took: each
   condition's report and each printed form; `commit` and `rollback`

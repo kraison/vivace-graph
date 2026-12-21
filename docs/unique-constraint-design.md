@@ -103,11 +103,13 @@ really there.
 | Form | Meaning |
 |---|---|
 | `t` | Uniqueness on the raw slot value, compared as `equal` (VG's serializable content equality). The default. |
-| `equal` / `equalp` | The named standard equivalence. |
-| a function designator or lambda | A **1-arg canonicalizer**: `key := (funcall fn value)`; uniqueness is `equal` on `key`. |
+| `equal` | The same as `t`. |
+| `equalp` | A built-in canonicalizer: strings and characters lose their case, also inside lists and vectors (#653). |
+| a function designator or lambda | A **1-arg canonicalizer**: `key := (funcall fn value)`; uniqueness is on `key`. |
 
-The uniqueness comparison is therefore always **`equal` on a canonical key**, which is
-what a persistent index can enforce portably. Examples:
+The uniqueness comparison is therefore always **one equality on a canonical key**
+(`key-equal`: `equal`, with numbers, timestamps and UUIDs compared by value, #576),
+which is what a persistent index can enforce portably. Examples:
 
 ```lisp
 (username :unique t)                       ; exact
@@ -135,7 +137,7 @@ table. This choice is deliberate:
    standard test*. `equalp` is realized by canonicalizing (case-folding strings, etc.)
    before the byte key; a custom lambda by applying it before the byte key. So every
    `:unique` form reduces to "byte-equality of the serialized canonical key" on-disk,
-   or an `equal`/`equalp` hash in RAM — no per-index custom test required.
+   or an `equal` hash in RAM — no per-index custom test required.
 
 Note the canonicalizer is **1-arg** — it receives the *slot value*, not the node.
 Multi-slot (composite) uniqueness is a **class-level** declaration and is deferred (see

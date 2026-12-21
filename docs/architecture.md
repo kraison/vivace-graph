@@ -176,7 +176,8 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;
 `index.lisp:708-728`; `count-index.lisp:642-666`;
-`unique-constraint.lisp:1062-1114`; `spatial-registry.lisp:117-125`;
+`unique-constraint.lisp` (`save-unique-index-roots`);
+`spatial-registry.lisp:117-125`;
 `transactions.lisp:1202-1226, 1688-1695, 2596-2635, 2678-2787,
 3342-3384, 3850-3856, 4058-4104`; `txn-log.lisp:7-86, 170-189`;
 `store-migration.lisp` (`write-store-migration-record`,

@@ -2004,9 +2004,11 @@ A slot can carry a *uniqueness constraint*: no two live nodes of the same type m
 
 The value of ~:unique~ is the *uniqueness key* — it says how two values are compared:
 
-- ~t~ or ~equal~ — the value itself (identity).
-- ~equalp~ — case/relaxed equality.
-- a *canonicalizer* — a symbol, ~#'function~, or ~lambda~ of one argument that maps a value to its canonical form; two values collide when their canonical forms are ~equal~. ~string-downcase~ above makes ~"Bob@x.com"~ and ~"bob@x.com"~ the same email.
+- ~t~ or ~equal~ — the value itself.
+- ~equalp~ — strings and characters without regard to case, also inside lists and vectors (#653).
+- a *canonicalizer* — a symbol, ~#'function~, or ~lambda~ of one argument that maps a value to its canonical form; two values collide when their canonical forms are equal. ~string-downcase~ above makes ~"Bob@x.com"~ and ~"bob@x.com"~ the same email.
+
+In every form numbers, timestamps and UUIDs compare by value: ~5~ and ~5.0d0~ are one value.
 
 Semantics:
 
@@ -2025,7 +2027,7 @@ Handle a violation like any other condition (readers ~ucv-class-name~, ~ucv-slot
               (ucv-value c) (ucv-existing-id c))))
 #+END_SRC
 
-Read the constraint's index with ~unique-lookup~: the live node holding a value, or ~nil~ (GH #415). The canonicalizer applies to the probe, a null probe is nothing's value, and the holder may be of any class under the constraint's owner, since a parent's constraint is one index across its subclasses. A ~def-unique~ tuple is probed by its component list (see "Multi-slot (tuple) indexes and unique constraints" below); a one-slot ~def-unique~ is probed by the slot's name and its value, or by a one-element list of each, as a ~:unique~ slot is (#598). Inside a transaction the answer is what it will commit (Chapter 5, "What a transaction sees"). An undeclared slot signals ~query-precondition-error~.
+Read the constraint's index with ~unique-lookup~: the live node holding a value, or ~nil~ (GH #415). The probe is compared as a commit would compare it, canonicalizer included (#652); a null probe is nothing's value, and the holder may be of any class under the constraint's owner, since a parent's constraint is one index across its subclasses. A ~def-unique~ tuple is probed by its component list (see "Multi-slot (tuple) indexes and unique constraints" below); a one-slot ~def-unique~ is probed by the slot's name and its value, or by a one-element list of each, as a ~:unique~ slot is (#598). Inside a transaction the answer is what it will commit (Chapter 5, "What a transaction sees"). An undeclared slot signals ~query-precondition-error~.
 
 #+BEGIN_SRC lisp
   (unique-lookup *graph* 'user 'username "alice")         ; the holder, or NIL
@@ -8472,7 +8474,7 @@ This chapter provides a categorized reference for the most important exported sy
   Builds every vector segment again from the nodes and returns the number of vectors.  Commits wait for it.  Needed once on a device that synced with release 5.2.1 or older (Chapter 16).
 
 - ~regenerate-unique-indexes (graph)~ ::
-  Drops and rebuilds every ~:unique~ constraint index on the graph's *current* index backend, re-persisting each index's backend tag.  The unique-index half of an in-place skip-list→B+ tree migration (paired with ~regenerate-all-views~ and ~regenerate-spatial-indexes~; see Chapter 3).
+  Drops and rebuilds the index of every constraint the graph declares, ~:unique~ and ~def-unique~, on its *current* index backend, re-persisting each index's backend tag.  A type with no nodes gets its index too (#651).  A duplicate already stored is logged, and the first node keeps the value.  The unique-index half of an in-place skip-list→B+ tree migration (paired with ~regenerate-all-views~ and ~regenerate-spatial-indexes~; see Chapter 3).
 
 **** General ordered indexes (~:index~ / ~def-index~; see Chapter 8)
 - ~def-index (owner-class slot graph-name &key canonicalize)~ ::
