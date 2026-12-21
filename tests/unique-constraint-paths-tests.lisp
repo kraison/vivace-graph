@@ -602,3 +602,78 @@ constraint to read (GH #654)."
                ((m :initarg :m :unique t))
                (:metaclass graph-db::node-class)))
       (signals query-precondition-error (unique-lookup g name 'm "a")))))
+
+(defparameter *ucp-equalp-values*
+  '(("Foo" "fOO" "Fo")
+    (#\a #\A #\b)
+    (("Foo" 1) ("foo" 1) ("foo" 2))
+    (#("Foo" #\a) #("foo" #\A) #("foo" #\b)))
+  "A value, one EQUALP to it, and one that is not.")
+
+(test unique-equalp-compares-as-equalp-does
+  "On disk as in memory, across transactions and within one, and in a
+lookup (GH #653)."
+  (on-each-ucp-backend (g memory)
+    (loop
+      for (a same other) in *ucp-equalp-values*
+      for note = (format nil "~S ~S, memory ~S" a same memory)
+      do (let* ((name (%ucp-type "UCP-EQUALP-" 'equalp))
+                (id (%ucp-add name :k a)))
+           (is-true (%ucp-refused-p name :k same) "~A" note)
+           (is (equalp id (%ucp-holder g name 'k same)) "~A" note)
+           (is (null (%ucp-holder g name 'k other)) "~A" note)
+           (is-false (%ucp-refused-p name :k other) "~A" note)
+           (is (equalp a (slot-value (lookup-vertex id) 'k))
+               "the stored value is left as it was, ~A" note))
+         (let ((name (%ucp-type "UCP-EQUALP1-" 'equalp)))
+           (signals unique-constraint-violation
+             (with-transaction ()
+               (%ucp-make name :k a)
+               (%ucp-make name :k same)))))))
+
+(test an-equalp-index-from-before-the-fix-is-rebuilt-once
+  "The sidecar of an older store says EQUALP over keys that are not
+folded.  The open builds that index again, keeping the first of two
+values that now collide, and the next open restores it (GH #653)."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::unique-index-root-file path))
+           (name (%ucp-type "UCP-OLDEQUALP-" t)))
+      (let ((g (%ucp-make-graph nil path)))
+        (let ((*graph* g))
+          (dolist (k '("Foo" "Bar" "bar")) (%ucp-add name :k k)))
+        (%ucp-close g nil))
+      (cl-store:store (mapcar (lambda (r)
+                                (if (eq name (first r))
+                                    (substitute 'equalp t r :count 1)
+                                    r))
+                              (cl-store:restore file))
+                      file)
+      (%ucp-define name 'equalp)
+      (%uq-recording-slot-builds (built)
+        (dolist (first-open '(t nil))
+          (setf (built) nil)
+          (let ((g (%ucp-open-graph nil path)))
+            (unwind-protect
+                 (let ((*graph* g))
+                   (is (eq first-open (and (member name (built)) t)))
+                   (is (= 2 (graph-db::uix-count (%ucp-index g name 'k))))
+                   (is-true (%ucp-holder g name 'k "foo"))
+                   (is-true (%ucp-refused-p name :k "FOO"))
+                   (is-true (%ucp-refused-p name :k "BAR")))
+              (%ucp-close g nil)
+              (collect-garbage))))))))
+
+(test an-equalp-index-in-an-older-image-is-rebuilt
+  "The memory image's twin (GH #653)."
+  (with-ucp-graph (g t)
+    (let* ((name (%ucp-type "UCP-OLDIMAGE-" 'equalp))
+           (id (%ucp-add name :k "Foo"))
+           (graph-db::*memory-image-unique-loaded* nil))
+      (graph-db::%unregister-unique-tuple-index g name 'k)
+      (graph-db::%load-unique-indexes
+       g `((,name k equalp :local (("Foo" ,id)))))
+      (is (null (%ucp-index g name 'k)))
+      (graph-db::install-unique-slot-constraints g)
+      (is (equalp id (%ucp-holder g name 'k "foo")))
+      (is-true (%ucp-refused-p name :k "FOO")))))

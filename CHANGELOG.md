@@ -293,6 +293,34 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`:unique equalp` did not ignore case on disk, nor between two nodes
+  of one transaction on any store** (#653). It compared by `equalp` only
+  through a memory graph's hash table. It is now a canonicalizer, so
+  strings and characters lose their case, in lists and vectors too, on
+  both backends, within a transaction and in `unique-lookup`.
+  **Upgrading:** the first open of a store with a `:unique equalp` slot
+  builds that index again from its nodes. Two stored values that differ
+  only in case are logged and the first keeps the value.
+
+- **`unique-lookup` through a mix-in signalled that nothing declared the
+  constraint** (#654), when the mix-in was a bare `defclass` that nothing
+  had finalized. It finalizes the class first, as `index-lookup` has
+  since #631.
+
+- **`regenerate-unique-indexes` left a `def-unique` unenforced when its
+  type had no nodes** (#651). It rebuilt an index only on meeting a node,
+  and a commit against a constraint that is not built goes unchecked, so
+  duplicates were accepted until the next open. It now builds every
+  declared constraint, as an open does.
+
+- **`unique-lookup` beside a type's first commit could lose its claim, so
+  a duplicate was accepted** (#650). A read of a `:unique` slot whose
+  index did not exist yet made one, with no lock held, and could publish
+  it over the one a commit had just claimed in; `validate-writes` could
+  too. Neither makes an index now: only an open, or a commit's apply
+  under the lock, does. The first commit also saves the new index's root
+  at once again (#520), which it skipped when a read had made the index.
+
 - **`lookup-vertex` could answer an edge, and `lookup-edge` a
   vertex** (#632, #271). The node cache is keyed by id alone, so with
   the cache on, the id of the other kind returned that cached node.
