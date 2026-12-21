@@ -573,3 +573,32 @@ on enforcing (GH #651)."
         (is-false (%ucp-refused-p name :k "a" :o "x"))
         (is-true (%ucp-refused-p name :k "a" :o "x")
                  "~A, memory ~S" name memory)))))
+
+(defun %ucp-mixin (slot-options)
+  "The names of a fresh mix-in with a slot M, and a type inheriting it."
+  (let ((mixin (uq-fresh-class-name "UCP-MIXIN-"))
+        (name (uq-fresh-class-name "UCP-MIXED-")))
+    (eval `(defclass ,mixin () ((m :initarg :m ,@slot-options))
+             (:metaclass graph-db::node-class)))
+    (eval `(def-vertex ,name (,mixin) () :ucp-graph))
+    (values mixin name)))
+
+(test a-lookup-through-a-mixin-nothing-has-finalized
+  "A constraint declared on a mix-in is read through it, in both forms,
+though no one has finalized it; a class that cannot be finalized has no
+constraint to read (GH #654)."
+  (on-each-ucp-backend (g memory)
+    (dolist (tuple '(nil t))
+      (multiple-value-bind (mixin name)
+          (%ucp-mixin (unless tuple '(:unique t)))
+        (when tuple (eval `(def-unique ,mixin (m) :ucp-graph)))
+        (let ((id (%ucp-add name :m "a")))
+          (is-false (graph-db::class-finalized-p (find-class mixin))
+                    "control, tuple ~S" tuple)
+          (is (equalp id (%ucp-holder g mixin 'm "a")) "tuple ~S" tuple)
+          (is (null (%ucp-holder g mixin 'm "b"))))))
+    (let ((name (uq-fresh-class-name "UCP-FORWARD-")))
+      (eval `(defclass ,name (,(uq-fresh-class-name "UCP-MISSING-"))
+               ((m :initarg :m :unique t))
+               (:metaclass graph-db::node-class)))
+      (signals query-precondition-error (unique-lookup g name 'm "a")))))

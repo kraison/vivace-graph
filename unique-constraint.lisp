@@ -861,7 +861,11 @@ it creates no index (GH #650)."
 %UNIQUE-INDEX-TO-CONSULT answers it.  One slot name is a :UNIQUE slot's,
 else a one-slot DEF-UNIQUE's (GH #598).  Signals
 QUERY-PRECONDITION-ERROR when nothing declares the constraint."
-  (let* ((class (ignore-errors (find-class class-name nil)))
+  (let* ((class (ignore-errors
+                 (let ((c (find-class class-name nil)))
+                   ;; A mix-in may not be, until asked (GH #631, #654).
+                   (when c (%finalized-precedence-list c))
+                   c)))
          (descriptor
            (and class
                 (or (and (= 1 (length slot-names))
