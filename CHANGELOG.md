@@ -293,6 +293,11 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`unique-lookup` and `find-by-unique` did not find a stored
+  timestamp, uuid, or number of another type** (#652), such as `5` by
+  `5.0d0`, though a commit of the same value was refused. They compare by
+  value now, as the commit does.
+
 - **`:unique equalp` did not ignore case on disk, nor between two nodes
   of one transaction on any store** (#653). It compared by `equalp` only
   through a memory graph's hash table. It is now a canonicalizer, so

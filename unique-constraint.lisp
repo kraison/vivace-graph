@@ -946,15 +946,17 @@ transaction's own writes (GH #415)."
                  (let ((node (%node-by-id id graph)))
                    ;; The version resolved at a read snapshot must still
                    ;; hold VALUE: membership is live, versions are not
-                   ;; (GH #345).
+                   ;; (GH #345).  KEY-EQUAL, as the index compares: a key
+                   ;; read back is a new object (GH #652).
                    (and node (not (deleted-p node))
-                        (equal key (%node-unique-key uix node graph))
+                        (key-equal key (%node-unique-key uix node graph))
                         node))))
           (and ov
                (let ((owner (unique-index-owner-name uix)))
                  (find-if (lambda (n)
                             (and (typep n owner)
-                                 (equal key (%node-unique-key uix n graph))))
+                                 (key-equal key
+                                            (%node-unique-key uix n graph))))
                           (overlay-live-nodes ov))))))))
 
 ;;; ---------------------------------------------------------------------------

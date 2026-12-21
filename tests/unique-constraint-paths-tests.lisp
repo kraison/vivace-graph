@@ -603,11 +603,61 @@ constraint to read (GH #654)."
                (:metaclass graph-db::node-class)))
       (signals query-precondition-error (unique-lookup g name 'm "a")))))
 
+(defparameter *ucp-equal-by-value*
+  (list (list (lambda () (local-time:unix-to-timestamp 1000))
+              (lambda () (local-time:unix-to-timestamp 1000))
+              (lambda () (local-time:unix-to-timestamp 1001)))
+        (list (lambda () (uuid:make-uuid-from-string
+                          "6ba7b810-9dad-11d1-80b4-00c04fd430c8"))
+              (lambda () (uuid:make-uuid-from-string
+                          "6ba7b810-9dad-11d1-80b4-00c04fd430c8"))
+              (lambda () (uuid:make-uuid-from-string
+                          "6ba7b811-9dad-11d1-80b4-00c04fd430c8")))
+        (list (constantly 5) (constantly 5.0d0) (constantly 5.5d0))
+        (list (lambda () (list "a" (local-time:unix-to-timestamp 1000)))
+              (lambda () (list "a" (local-time:unix-to-timestamp 1000)))
+              (lambda () (list "b" (local-time:unix-to-timestamp 1000)))))
+  "Makers of a value, one equal to it that is not EQUAL, and another.")
+
+(test a-lookup-finds-a-value-a-commit-would-refuse
+  "UNIQUE-LOOKUP compares by value, as the commit does: timestamps, uuids
+and numbers of two types, in a slot or a tuple, committed or the open
+transaction's own (GH #652)."
+  (on-each-ucp-backend (g memory)
+    (let ((graph-db::*cache-enabled* nil))
+      (loop
+        for (stored same other) in *ucp-equal-by-value*
+        do (dolist (tuple '(nil t))
+             (let* ((name (%ucp-type "UCP-VALUE-" (not tuple)))
+                    (slot (if tuple '(k o) 'k))
+                    (note (format nil "~S, tuple ~S, memory ~S"
+                                  (funcall stored) tuple memory)))
+               (when tuple (eval `(def-unique ,name (k o) :ucp-graph)))
+               (flet ((holder (maker)
+                        (%ucp-holder g name slot
+                                     (if tuple
+                                         (list (funcall maker) "x")
+                                         (funcall maker)))))
+                 (with-transaction ()
+                   (let ((own (%ucp-make name :k (funcall stored) :o "x")))
+                     (is (equalp (id own) (holder same)) "own ~A" note)
+                     (is (null (holder other)) "own ~A" note)))
+                 (is-true (%ucp-refused-p name :k (funcall same) :o "x")
+                          "control: a commit refuses it, ~A" note)
+                 (is-true (holder same) "~A" note)
+                 (is (null (holder other)) "~A" note))))))
+    (let* ((name (%ucp-type "UCP-VALUEP-" t))
+           (at (local-time:unix-to-timestamp 1000)))
+      (%ucp-add name :k (local-time:unix-to-timestamp 1000))
+      (is (= 1 (length (eval `(select-flat (?n)
+                                (find-by-unique ?n ,name k ,at)))))))))
+
 (defparameter *ucp-equalp-values*
   '(("Foo" "fOO" "Fo")
     (#\a #\A #\b)
-    (("Foo" 1) ("foo" 1) ("foo" 2))
-    (#("Foo" #\a) #("foo" #\A) #("foo" #\b)))
+    (("Foo" 1) ("foo" 1.0d0) ("foo" 2))
+    (#("Foo" #\a) #("foo" #\A) #("foo" #\b))
+    (5 5.0d0 6))
   "A value, one EQUALP to it, and one that is not.")
 
 (test unique-equalp-compares-as-equalp-does
