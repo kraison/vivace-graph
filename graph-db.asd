@@ -827,6 +827,7 @@ cl-temporal-extent."
                (:file "prolog-stress-tests")
                (:file "memory-graph-tests")
                (:file "unique-constraint-tests")
+               (:file "unique-constraint-paths-tests") ; GH #604
                (:file "index-tests")
                (:file "key-order-tests")     ; GH #571
                (:file "count-index-tests")   ; GH #361

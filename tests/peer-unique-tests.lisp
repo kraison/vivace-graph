@@ -38,6 +38,13 @@
 
 (def-unique pu-claim (ns ky) :graph-db-peer-unique-test)
 
+;; The tuple form partitioned by author (GH #604).
+(def-vertex pu-lot ()
+  ((ns :initarg :ns) (ky :initarg :ky))
+  :graph-db-peer-unique-test)
+
+(def-unique pu-lot (ns ky) :graph-db-peer-unique-test :scope :origin)
+
 (defmacro with-pu-device ((g) &body body)
   "An on-disk DEVICE peer-graph named *PU-GRAPH-NAME* bound to G and *graph*."
   `(with-temp-directory (dir)
@@ -192,6 +199,42 @@ pulled tuple's constraint against a later local duplicate."
       (graph-db::apply-peer-purge g (list vid))
       (finishes (with-transaction () (make-pu-claim :ns "ops" :ky "p1"))))))
 
+(test origin-scope-partitions-a-tuple-by-author
+  "An :ORIGIN-scoped DEF-UNIQUE collides only within an origin, as a slot
+does; a read probes this device's own partition; and purging a pulled
+holder frees its author's key alone (GH #604)."
+  (with-pu-device (g)
+    (multiple-value-bind (op pulled)
+        (pu-authored-create g 'pu-lot '((:ns . "ops") (:ky . "s"))
+                            *pu-hub-origin*)
+      (is-true (graph-db::apply-peer-authored-op g op))
+      (is (null (unique-lookup g 'pu-lot '(ns ky) '("ops" "s")))
+          "the hub's claim is not in this device's partition")
+      (let ((own (with-transaction () (make-pu-lot :ns "ops" :ky "s"))))
+        (flet ((own-held-p ()
+                 (is (equalp (id own)
+                             (id (unique-lookup g 'pu-lot '(ns ky)
+                                                '("ops" "s")))))
+                 (signals graph-db:unique-constraint-violation
+                   (with-transaction () (make-pu-lot :ns "ops" :ky "s")))))
+          (own-held-p)
+          (is (= 2 (uq-index-size g 'pu-lot '(ns ky))))
+          (graph-db::apply-peer-purge g (list pulled))
+          (is (= 1 (uq-index-size g 'pu-lot '(ns ky)))
+              "the hub's key went with its node")
+          (own-held-p))))))
+
+(test origin-scope-partitions-a-slot-read
+  "UNIQUE-LOOKUP of an :ORIGIN-scoped slot answers this device's holder,
+not the hub's (GH #604)."
+  (with-pu-device (g)
+    (is-true (graph-db::apply-peer-authored-op
+              g (pu-authored-create g 'pu-user '((:code . "s"))
+                                    *pu-hub-origin*)))
+    (is (null (unique-lookup g 'pu-user 'code "s")))
+    (let ((own (with-transaction () (make-pu-user :code "s"))))
+      (is (equalp (id own) (id (unique-lookup g 'pu-user 'code "s")))))))
+
 (test node-origins-persist-and-release-across-reopen
   "The per-node :ORIGIN partition survives close/open (so enforcement AND release
 still compute the right key on a reopened graph)."
@@ -269,3 +312,22 @@ sidecar at close as before (GH #583)."
         (with-transaction () (make-pu-user :code "plain")))
       (close-graph g :snapshot-p nil))
     (is (probe-file (graph-db::unique-index-root-file (namestring dir))))))
+
+(test a-plain-graph-in-a-peers-store-writes-no-sidecar
+  "Beside a peer's node-origins.dat a plain graph leaves no unique
+sidecar, whether or not there is one to remove (GH #583, #604)."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::unique-index-root-file path))
+           (g (make-graph *pu-graph-name* path :buffer-pool-size 1000)))
+      (let ((*graph* g))
+        (with-transaction () (make-pu-user :code "plain"))
+        (is-true (probe-file file) "control: a plain store keeps it")
+        (with-open-file (out (merge-pathnames "node-origins.dat" dir)
+                             :direction :output)
+          (declare (ignorable out)))
+        (dotimes (i 2)
+          (graph-db::save-unique-index-roots g)
+          (is-false (probe-file file))))
+      (close-graph g :snapshot-p nil)
+      (is-false (probe-file file)))))

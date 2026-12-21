@@ -1,0 +1,519 @@
+;;;; The paths of unique-constraint.lisp no suite took (GH #604): each
+;;;; form of a :UNIQUE spec, a memory graph's releases, the builds and
+;;;; rebuilds around what they cannot take, and an open's edges.
+
+(in-package #:graph-db/test)
+
+(def-suite unique-constraint-paths-suite
+  :description "The paths of unique-constraint.lisp no other suite takes."
+  :in graph-db-suite)
+
+(in-suite unique-constraint-paths-suite)
+
+;; Its own graph name, cleared first so a reload registers the types
+;; once (type-id-width-tests).
+(eval-when (:load-toplevel :execute)
+  (setf (gethash :ucp-graph *schema-node-metadata*) nil))
+
+(def-vertex ucp-end () () :ucp-graph)
+
+(defun %ucp-make-graph (memory path)
+  (if memory
+      (graph-db::make-memory-graph :ucp-graph path)
+      (make-graph :ucp-graph path :buffer-pool-size 1000)))
+
+(defun %ucp-open-graph (memory path)
+  (if memory
+      (graph-db::open-memory-graph :ucp-graph path)
+      (open-graph :ucp-graph path :buffer-pool-size 1000)))
+
+(defun %ucp-close (g memory)
+  (close-graph g :snapshot-p memory))
+
+(defmacro with-ucp-graph ((g memory) &body body)
+  "A fresh graph bound to G and *GRAPH*, in memory when MEMORY is true."
+  (let ((dir (gensym "DIR")))
+    `(with-temp-directory (,dir)
+       (let ((,g (%ucp-make-graph ,memory (namestring ,dir))))
+         (unwind-protect (let ((*graph* ,g)) ,@body)
+           (ignore-errors (%ucp-close ,g nil))
+           (collect-garbage))))))
+
+(defmacro on-each-ucp-backend ((g memory) &body body)
+  "Run BODY on a fresh on-disk graph, then on a fresh memory graph."
+  `(dolist (,memory '(nil t))
+     (with-ucp-graph (,g ,memory) ,@body)))
+
+(defun %ucp-define (name &optional unique (kind :vertex))
+  "Define NAME with the slots K, :UNIQUE as UNIQUE when that is not NIL,
+and O."
+  (eval `(,(if (eq kind :edge) 'def-edge 'def-vertex) ,name ()
+           ((k :initarg :k ,@(when unique `(:unique ,unique)))
+            (o :initarg :o))
+           :ucp-graph)))
+
+(defun %ucp-type (prefix &optional unique (kind :vertex))
+  "The name of a fresh type, defined as %UCP-DEFINE does."
+  (let ((name (uq-fresh-class-name prefix)))
+    (%ucp-define name unique kind)
+    name))
+
+(defun %ucp-make (name &rest args)
+  (apply (intern (format nil "MAKE-~A" (symbol-name name)) :graph-db/test)
+         args))
+
+(defun %ucp-add (name &rest args)
+  "Commit one new NAME; its id, or :REFUSED for a unique violation."
+  (handler-case (id (with-transaction () (apply #'%ucp-make name args)))
+    (unique-constraint-violation () :refused)))
+
+(defun %ucp-refused-p (name &rest args)
+  (eq :refused (apply #'%ucp-add name args)))
+
+(defun %ucp-holder (g name slot value)
+  "The id UNIQUE-LOOKUP answers, or NIL."
+  (let ((n (unique-lookup g name slot value))) (and n (id n))))
+
+(defun %ucp-index (g owner slot)
+  (let ((reg (graph-db::unique-indexes g)))
+    (and reg (gethash (cons owner slot) reg))))
+
+(defun %ucp-logged (thunk)
+  "What the engine logs at WARN while THUNK runs.  The suites run at
+ERROR, where a LOG:WARN's arguments are not evaluated."
+  (let* ((out (make-string-output-stream))
+         (root log4cl:*root-logger*)
+         (appender (make-instance 'log4cl:fixed-stream-appender
+                                  :stream out)))
+    (log4cl:add-appender root appender)
+    (log4cl:set-log-level root log4cl:+log-level-warn+)
+    (unwind-protect (funcall thunk)
+      (log4cl:set-log-level root log4cl:+log-level-error+)
+      (log4cl:remove-appender root appender))
+    (get-output-stream-string out)))
+
+;;; --- The spec and the report ---------------------------------------------
+
+(test a-unique-violation-names-the-holder
+  "The report names the constraint, the value and the holding node.  The
+suites catch the condition by type, so nothing printed it."
+  (with-ucp-graph (g nil)
+    (let* ((name (%ucp-type "UCP-REPORT-" t))
+           (holder (%ucp-add name :k "a"))
+           (text (handler-case
+                     (progn (with-transaction () (%ucp-make name :k "a")) "")
+                   (unique-constraint-violation (c) (princ-to-string c)))))
+      (dolist (part (list (symbol-name name) ".K" "\"a\""
+                          (graph-db::string-id holder)))
+        (is (search part text) "~S lacks ~S" text part)))))
+
+(defun %ucp-trim (s) (string-trim " " s))
+
+(test each-form-of-a-unique-canonicalizer-is-applied
+  "A symbol, a #'FN form, a function object and a LAMBDA form each map a
+value before it is compared; T and EQUAL compare it as it is."
+  (on-each-ucp-backend (g memory)
+    (dolist (spec (list '%ucp-trim '#'%ucp-trim (fdefinition '%ucp-trim)
+                        '(lambda (s) (string-trim " " s))))
+      (let ((name (%ucp-type "UCP-SPEC-" spec)))
+        (%ucp-add name :k "a")
+        (is-true (%ucp-refused-p name :k " a ") "~S, memory ~S" spec memory)
+        (is-false (%ucp-refused-p name :k "A"))))
+    (dolist (spec '(t equal))
+      (let ((name (%ucp-type "UCP-SPEC-" spec)))
+        (%ucp-add name :k "a")
+        (is-false (%ucp-refused-p name :k " a "))
+        (is-true (%ucp-refused-p name :k "a"))))))
+
+(test a-unique-spec-that-is-no-designator-signals
+  "On the resolver itself: a type with such a spec would fail every later
+MAKE-GRAPH of its graph name in this image."
+  (dolist (spec '(42 "string-downcase" (string-downcase)))
+    (signals error (graph-db::%resolve-unique-canonicalizer spec))))
+
+;;; --- Releases and replacements -------------------------------------------
+
+(test an-update-and-a-delete-release-a-unique-value
+  "Both forms, on both backends.  No suite released a value on a memory
+graph, whose index removes an entry in its own way."
+  (on-each-ucp-backend (g memory)
+    (let ((slot (%ucp-type "UCP-REL-" t)) (tuple (%ucp-type "UCP-RELT-")))
+      (eval `(def-unique ,tuple (k o) :ucp-graph))
+      (dolist (name (list slot tuple))
+        (let ((id (%ucp-add name :k "a" :o "x")))
+          (with-transaction ()
+            (let ((c (copy (lookup-vertex id))))
+              (setf (slot-value c 'k) "b")
+              (save c)))
+          (is-false (%ucp-refused-p name :k "a" :o "x")
+                    "the old value is free, memory ~S" memory)
+          (is-true (%ucp-refused-p name :k "b" :o "x")
+                   "the new one is held, memory ~S" memory)
+          (with-transaction () (mark-deleted (lookup-vertex id)))
+          (is-false (%ucp-refused-p name :k "b" :o "x")
+                    "a deleted holder frees it, memory ~S" memory))))))
+
+(defun %ucp-replace (name id &key (mark t) (delete t))
+  "In one transaction, delete ID and create a NAME of the same K; the new
+id, or :REFUSED."
+  (handler-case
+      (id (with-transaction ()
+            (let ((old (lookup-vertex id)))
+              (when mark (graph-db::allow-same-key-replacement old))
+              (when delete (mark-deleted old))
+              (%ucp-make name :k "a"))))
+    (unique-constraint-violation () :refused)))
+
+(test a-key-is-replaced-in-one-transaction-only-when-allowed
+  "ALLOW-SAME-KEY-REPLACEMENT frees the keys of a node this transaction
+deletes, and of no other (GH #636).  Only the rules and spacetime suites
+ran it."
+  (on-each-ucp-backend (g memory)
+    (let* ((name (%ucp-type "UCP-REPL-" t))
+           (old (%ucp-add name :k "a")))
+      (is (eq :refused (%ucp-replace name old :mark nil))
+          "a delete and a create of one key collide (GH #131)")
+      (is (eq :refused (%ucp-replace name old :delete nil))
+          "marked, but still live")
+      (let ((new (%ucp-replace name old)))
+        (is (not (eq :refused new)))
+        (is (equalp new (%ucp-holder g name 'k "a"))
+            "the delete released only its own claim, memory ~S" memory)
+        (is-true (%ucp-refused-p name :k "a")))
+      (is (null (graph-db::allow-same-key-replacement (lookup-vertex old)))
+          "outside a transaction there is nothing to mark"))))
+
+(test two-names-for-one-tuple-are-one-constraint
+  "Two DEF-UNIQUEs of different :NAME on one slot list share an index: a
+node checked under both is no duplicate of itself."
+  (on-each-ucp-backend (g memory)
+    (let ((name (%ucp-type "UCP-TWICE-")))
+      (eval `(def-unique ,name (k o) :ucp-graph :name one))
+      (eval `(def-unique ,name (k o) :ucp-graph :name two))
+      (is-false (%ucp-refused-p name :k "a" :o "x"))
+      (is-true (%ucp-refused-p name :k "a" :o "x")))))
+
+;;; --- Reads ---------------------------------------------------------------
+
+(test a-tuple-probe-is-checked-and-canonicalized
+  "A probe of the wrong arity signals; each component passes through its
+own canonicalizer."
+  (on-each-ucp-backend (g memory)
+    (let ((name (%ucp-type "UCP-PROBE-")))
+      (eval `(def-unique ,name (k o) :ucp-graph
+               :canonicalize (string-downcase nil)))
+      (let ((id (%ucp-add name :k "Foo" :o "X")))
+        (is (equalp id (%ucp-holder g name '(k o) '("FOO" "X"))))
+        (is (null (%ucp-holder g name '(k o) '("FOO" "x")))))
+      (dolist (probe '(("foo") ("foo" "X" "y") "foo"))
+        (signals query-precondition-error
+          (unique-lookup g name '(k o) probe))))))
+
+(test a-lookup-passes-over-other-types-and-stale-claims
+  "Inside a transaction the search of its own nodes reads the slot of
+the owner's nodes only.  A claim whose node is deleted, as a reader
+beside a commit can see one, answers nothing."
+  (on-each-ucp-backend (g memory)
+    (let ((name (%ucp-type "UCP-READ-" t)))
+      (with-transaction ()
+        (make-ucp-end)
+        (let ((own (%ucp-make name :k "a")))
+          (is (equalp (id own) (%ucp-holder g name 'k "a")))
+          (is (null (%ucp-holder g name 'k "b")))))
+      (let ((id (%ucp-add name :k "gone")))
+        (with-transaction () (mark-deleted (lookup-vertex id)))
+        (graph-db::uix-put (%ucp-index g name 'k) "gone" id)
+        (is (null (%ucp-holder g name 'k "gone")))))))
+
+;;; --- What is declared ----------------------------------------------------
+
+(test a-sidecar-record-of-an-unknown-class-is-kept
+  "An open keeps the index of a class it cannot see whole: dropping one
+that is declared would be the worse mistake."
+  (with-ucp-graph (g nil)
+    (let ((unfinalized (uq-fresh-class-name "UCP-OPENCLASS-")))
+      (eval `(defclass ,unfinalized () ((k :initarg :k))
+               (:metaclass graph-db::node-class)))
+      (is-false (graph-db::class-finalized-p (find-class unfinalized)))
+      (is-true (graph-db::%unique-spec-declared-p unfinalized '(k) g))
+      (is-true (graph-db::%unique-spec-declared-p 'ucp-no-such-class '(k) g))
+      (is-false (graph-db::%unique-spec-declared-p 'ucp-end '(k) g)))))
+
+(test the-newest-of-two-registered-specs-of-one-identity-wins
+  "A registry filled by an older build may hold an identity twice."
+  (with-ucp-graph (g nil)
+    (flet ((spec (canonicalize)
+             (graph-db::make-unique-tuple-spec
+              :owner-name 'ucp-end :slot-names '(k) :graph-name :ucp-graph
+              :canonicalize canonicalize)))
+      (let ((new (spec '(string-downcase))) (old (spec nil))
+            (saved (gethash :ucp-graph
+                            graph-db::*schema-unique-metadata*)))
+        (unwind-protect
+             (progn
+               (setf (gethash :ucp-graph graph-db::*schema-unique-metadata*)
+                     (list* new old saved))
+               (is (equal (list new)
+                          (remove 'ucp-end
+                                  (graph-db::%registered-unique-tuple-specs
+                                   g)
+                                  :key #'graph-db::unique-tuple-spec-owner-name
+                                  :test-not #'eq))))
+          (setf (gethash :ucp-graph graph-db::*schema-unique-metadata*)
+                saved))))))
+
+;;; --- Builds --------------------------------------------------------------
+
+(defvar *ucp-on-canon* nil
+  "A function %UCP-HOOKED-CANON calls, once, before it answers.")
+
+(defun %ucp-hooked-canon (v)
+  (let ((hook *ucp-on-canon*))
+    (setf *ucp-on-canon* nil)
+    (when hook (funcall hook)))
+  v)
+
+(test a-commit-during-a-def-unique-build-is-not-its-own-duplicate
+  "The scan holds no lock, so a commit may claim a node the scan has yet
+to reach.  Reaching it is no duplicate, and the strict build does not
+signal."
+  (on-each-ucp-backend (g memory)
+    (let ((name (%ucp-type "UCP-MIDSCAN-")) (added nil))
+      (%ucp-add name :k "a" :o "x")
+      (%ucp-add name :k "b" :o "x")
+      (let ((ids (map-vertices #'id g :collect-p t :vertex-type name)))
+        (setf *ucp-on-canon*
+              (lambda ()
+                ;; As the commit's apply does, for the node scanned last.
+                (graph-db::%uix-claim
+                 (lookup-vertex (car (last ids))) g)
+                (setf added t))))
+      (finishes (eval `(def-unique ,name (k o) :ucp-graph
+                         :canonicalize (%ucp-hooked-canon nil))))
+      (is-true added "control: the claim ran inside the scan")
+      (is (= 2 (graph-db::uix-count (%ucp-index g name '(k o)))))
+      (is-true (%ucp-refused-p name :k "a" :o "x"))
+      (is-true (%ucp-refused-p name :k "b" :o "x")))))
+
+(defun %ucp-with-scan-cut-short (name thunk)
+  "Run THUNK with a scan of NAME's nodes failing at its second node."
+  (let ((original (fdefinition 'graph-db:map-vertices)))
+    (setf (fdefinition 'graph-db:map-vertices)
+          (lambda (fn graph &rest args &key vertex-type &allow-other-keys)
+            (let ((n 0))
+              (apply original
+                     (if (eq vertex-type name)
+                         (lambda (node)
+                           (when (= 2 (incf n))
+                             (error "injected: the scan is cut short"))
+                           (funcall fn node))
+                         fn)
+                     graph args))))
+    (unwind-protect (funcall thunk)
+      (setf (fdefinition 'graph-db:map-vertices) original))))
+
+(test a-def-unique-build-cut-short-leaves-no-index
+  "A scan that fails part way leaves no half-built constraint, and the
+declaration builds it whole when it is evaluated again.  The :UNIQUE
+slot's twin is A-LATE-UNIQUE-SLOT-BUILD-CUT-SHORT-LEAVES-NO-INDEX."
+  (on-each-ucp-backend (g memory)
+    (let ((name (%ucp-type "UCP-CUT-")))
+      (%ucp-add name :k "a" :o "x")
+      (%ucp-add name :k "b" :o "x")
+      (flet ((declare-it () (eval `(def-unique ,name (k o) :ucp-graph))))
+        (%ucp-with-scan-cut-short
+         name (lambda () (signals error (declare-it))))
+        (is (null (%ucp-index g name '(k o))) "memory ~S" memory)
+        (declare-it)
+        (is (= 2 (graph-db::uix-count (%ucp-index g name '(k o)))))
+        (is-true (%ucp-refused-p name :k "a" :o "x"))))))
+
+(test a-build-logs-what-it-leaves-out
+  "A duplicate and a value whose key cannot be built are logged by node,
+for a :UNIQUE slot built at an open and for a DEF-UNIQUE."
+  (dolist (tuple '(nil t))
+    (with-temp-directory (dir)
+      (let* ((path (namestring dir)) (name (%ucp-type "UCP-LOG-"))
+             (ids '()))
+        (let ((g (%ucp-make-graph nil path)))
+          (let ((*graph* g))
+            (dolist (k '("a" "a" "boom"))
+              (push (%ucp-add name :k k :o "x") ids)))
+          (%ucp-close g nil))
+        (if tuple
+            (eval `(def-unique ,name (k o) :ucp-graph
+                     :canonicalize (uq-boom-canon nil)))
+            (%ucp-define name 'uq-boom-canon))
+        (let* ((g nil)
+               (text (%ucp-logged
+                      (lambda () (setf g (%ucp-open-graph nil path))))))
+          (unwind-protect
+               (progn
+                 (is (= 1 (graph-db::uix-count
+                           (%ucp-index g name (if tuple '(k o) 'k)))))
+                 (is (search "pre-existing duplicate key" text))
+                 (is (search "keeping first" text))
+                 (is (search "key build failed: canonicalizer refuses" text))
+                 (dolist (id ids)
+                   (is (search (graph-db::string-id id) text)
+                       "~A not named, tuple ~S" (graph-db::string-id id)
+                       tuple)))
+            (%ucp-close g nil)
+            (collect-garbage)))))))
+
+(test a-commit-against-an-unbuilt-def-unique-is-logged
+  "A declared constraint that is not enforcing says so."
+  (with-ucp-graph (g nil)
+    (let ((name (%ucp-type "UCP-UNBUILT-")))
+      (eval `(def-unique ,name (k o) :ucp-graph))
+      (graph-db::%unregister-unique-tuple-index g name '(k o))
+      (let ((text (%ucp-logged (lambda () (%ucp-add name :k "a" :o "x")))))
+        (is (search (format nil "~A.(K O) is not built" name) text)
+            "~S" text)))))
+
+;;; --- Rebuilds ------------------------------------------------------------
+
+(defun %ucp-reopen-without-sidecar (path)
+  "Open the closed store at PATH after removing its unique sidecar, so the
+open rebuilds every unique index from the nodes."
+  (delete-file (graph-db::unique-index-root-file path))
+  (%ucp-open-graph nil path))
+
+(test an-open-without-a-sidecar-rebuilds-around-duplicates
+  "The first of two stored duplicates keeps the value, and the other is
+logged; a deleted node holds nothing.  Each in both forms."
+  (dolist (tuple '(nil t))
+    (with-temp-directory (dir)
+      (let* ((path (namestring dir)) (slot (if tuple '(k o) 'k))
+             (probe (lambda (k) (if tuple (list k "x") k)))
+             (name (%ucp-type "UCP-REBUILD-" nil :edge)))
+        (let ((g (%ucp-make-graph nil path)))
+          (let ((*graph* g))
+            (flet ((add (k)
+                     (with-transaction ()
+                       (id (%ucp-make name :k k :o "x"
+                                           :from (make-ucp-end)
+                                           :to (make-ucp-end))))))
+              (add "a") (add "a") (add "b")
+              (let ((gone (add "c")))
+                (with-transaction () (mark-deleted (lookup-edge gone))))))
+          (%ucp-close g nil))
+        (if tuple
+            (eval `(def-unique ,name (k o) :ucp-graph))
+            (%ucp-define name t :edge))
+        (let* ((g nil)
+               (text (%ucp-logged
+                      (lambda ()
+                        (setf g (%ucp-reopen-without-sidecar path))))))
+          (unwind-protect
+               (progn
+                 (is (search "pre-existing duplicate key" text))
+                 (is (= 2 (graph-db::uix-count (%ucp-index g name slot)))
+                     "a once, b once and not c, tuple ~S" tuple)
+                 (is-true (%ucp-holder g name slot (funcall probe "a")))
+                 (is (null (%ucp-holder g name slot (funcall probe "c")))))
+            (%ucp-close g nil)
+            (collect-garbage)))))))
+
+;; Graph names of their own: one with a DEF-UNIQUE and no :UNIQUE slot,
+;; one with neither.
+(eval-when (:load-toplevel :execute)
+  (setf (gethash :ucp-tuple-graph *schema-node-metadata*) nil
+        (gethash :ucp-plain-graph *schema-node-metadata*) nil))
+
+(def-vertex ucp-tuple-only () ((k :initarg :k)) :ucp-tuple-graph)
+(def-unique ucp-tuple-only (k) :ucp-tuple-graph)
+(def-vertex ucp-plain () ((k :initarg :k)) :ucp-plain-graph)
+
+(test an-open-without-a-sidecar-rebuilds-a-def-unique-alone
+  "The rebuild is skipped for a graph that declares no constraint, and a
+DEF-UNIQUE with no :UNIQUE slot beside it is one."
+  (flet ((built (graph-name type)
+           ;; The indexes REBUILD-UNIQUE-INDEXES makes for one stored TYPE.
+           (with-temp-directory (dir)
+             (let ((g (make-graph graph-name (namestring dir)
+                                  :buffer-pool-size 1000)))
+               (unwind-protect
+                    (let ((*graph* g))
+                      (with-transaction () (%ucp-make type :k "a"))
+                      (graph-db::drop-unique-indexes g)
+                      (graph-db:rebuild-unique-indexes g)
+                      (let ((reg (graph-db::unique-indexes g)))
+                        (if reg (hash-table-count reg) 0)))
+                 (close-graph g :snapshot-p nil)
+                 (collect-garbage))))))
+    (is (= 1 (built :ucp-tuple-graph 'ucp-tuple-only)))
+    (is (= 0 (built :ucp-plain-graph 'ucp-plain)))))
+
+(test regenerate-rebuilds-a-memory-graphs-indexes
+  "REGENERATE-UNIQUE-INDEXES drops and rebuilds on both backends; a memory
+index has no pages to free."
+  (on-each-ucp-backend (g memory)
+    (let ((slot (%ucp-type "UCP-REGEN-" t)) (tuple (%ucp-type "UCP-REGENT-")))
+      (eval `(def-unique ,tuple (k o) :ucp-graph))
+      (dolist (name (list slot tuple)) (%ucp-add name :k "a" :o "x"))
+      (graph-db:regenerate-unique-indexes g)
+      (dolist (name (list slot tuple))
+        (is-true (%ucp-refused-p name :k "a" :o "x")
+                 "~A, memory ~S" name memory)))))
+
+;;; --- The image and the sidecar -------------------------------------------
+
+(test an-image-record-without-its-slot-is-rebuilt
+  "A memory image from before GH #107 names no slot for a DEF-UNIQUE: the
+load warns and skips it, and the open's install builds it."
+  (with-ucp-graph (g t)
+    (let ((name (%ucp-type "UCP-NOSLOT-")))
+      (eval `(def-unique ,name (k o) :ucp-graph))
+      (let ((id (%ucp-add name :k "a" :o "x"))
+            (graph-db::*memory-image-unique-loaded* nil))
+        (graph-db::%unregister-unique-tuple-index g name '(k o))
+        (signals warning
+          (graph-db::%load-unique-indexes
+           g `((,name nil nil :local ((("a" "x") ,id))))))
+        (handler-bind ((warning #'muffle-warning))
+          (graph-db::%load-unique-indexes
+           g `((,name nil nil :local ((("a" "x") ,id))))))
+        (is-true graph-db::*memory-image-unique-loaded*)
+        (is (null (%ucp-index g name '(k o))))
+        (graph-db::install-unique-tuple-constraints g)
+        (is-true (%ucp-refused-p name :k "a" :o "x"))))))
+
+(test an-index-that-cannot-be-reclaimed-does-not-stop-the-open
+  "A withdrawn constraint whose pages cannot be freed is warned of; the
+open goes on and its record is gone."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (file (graph-db::unique-index-root-file path))
+           (name (%ucp-type "UCP-RECLAIM-" t)) (kept (%ucp-type "UCP-KEPT-" t)))
+      (let ((g (%ucp-make-graph nil path)))
+        (let ((*graph* g))
+          (%ucp-add name :k "a")
+          (%ucp-add kept :k "a"))
+        (%ucp-close g nil))
+      ;; Withdrawn, and its record names no index backend there is.
+      (%ucp-define name nil)
+      (cl-store:store
+       (mapcar (lambda (r)
+                 (if (eq name (first r))
+                     (append (butlast r) '(:no-such-backend))
+                     r))
+               (cl-store:restore file))
+       file)
+      (let* ((warned nil)
+             (g (handler-bind
+                    ((warning (lambda (w)
+                                (when (search "could not reclaim retired"
+                                              (princ-to-string w))
+                                  (push (princ-to-string w) warned))
+                                (muffle-warning w))))
+                  (%ucp-open-graph nil path))))
+        (unwind-protect
+             (let ((*graph* g))
+               (is (= 1 (length warned)))
+               (is (search (format nil "~A.K" name) (or (first warned) "")))
+               (is-false (find name (cl-store:restore file) :key #'first))
+               (is-true (%ucp-refused-p kept :k "a")
+                        "the record after it was still restored"))
+          (%ucp-close g nil)
+          (collect-garbage))))))
