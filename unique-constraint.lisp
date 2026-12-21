@@ -72,6 +72,8 @@ lists and vectors too; numbers and the rest are themselves (GH #653)."
     (vector (cons '%equalp-vector (map 'list #'%equalp-form x)))
     (t x)))
 
+;; NOTINLINE: a test counts the calls by swapping it (CLAUDE.md traps).
+(declaim (notinline %resolve-unique-canonicalizer))
 (defun %resolve-unique-canonicalizer (spec)
   "The canonicalizer a :UNIQUE SPEC names, a 1-arg function applied to the
 slot value before keying, or NIL for identity: T / EQUAL -> NIL; EQUALP ->
@@ -428,8 +430,7 @@ origin token, exactly mirroring %UNIQUE-KEY's single-slot :ORIGIN handling."
 (defun %make-uix-registry-table ()
   "An EQUAL-keyed hash table, thread-synchronized where the Lisp supports
 it -- the shape both a GRAPH's UNIQUE-INDEXES registry and a memory-backed
-UNIQUE-INDEX's own TABLE use.  Factored out so %UNIQUE-TUPLE-INDEX-FOR's
-two call sites below stay under 80 columns (GH #107)."
+UNIQUE-INDEX's own TABLE use (GH #107)."
   (make-hash-table :test 'equal
                    #+sbcl :synchronized #+sbcl t
                    #+ccl :shared #+ccl t
@@ -830,33 +831,42 @@ journaled.  Checks both the single-slot (:UNIQUE) and multi-slot
 (DEF-UNIQUE, GH #107) forms.  VALIDATE-WRITES calls it with no lock, so
 it creates no index (GH #650)."
   (let ((intra (make-hash-table :test 'equal))
-        (deleted-ids (%replaced-holders tx)))
-    (dolist (write (writes tx))
-      (let ((node (node write)))
-        (unless (deleted-p node)              ; a delete/mark-deleted claims nothing
-          (dolist (d (class-unique-slots (class-of node)))
-            (let* ((uix (%unique-index-to-consult graph d))
-                   (val (slot-value node (first d)))
-                   (key (%unique-key uix val node graph)))
-              (%check-unique-key uix key (unique-index-owner-name uix)
-                                  (unique-index-slot-name uix) val
-                                  (id node) intra deleted-ids)))
-          (dolist (d (class-unique-tuple-specs (class-of node) graph))
-            (let ((uix (%unique-tuple-index-for graph d)))
-              (if (null uix)
-                  ;; Unbuilt: consult-only, never conjure (GH #129).  Loud,
-                  ;; not silent -- a declared constraint is not enforcing.
-                  (log:warn "unique constraint ~S.~S is not built; this ~
-                             commit is unchecked against it"
-                            (second d) (first d))
-                  (let ((key (%unique-tuple-key uix node graph)))
-                    (when key
-                      (%check-unique-key
-                       uix key (unique-index-owner-name uix)
-                       (unique-index-slot-names uix)
-                       (mapcar (lambda (s) (slot-value node s))
-                               (unique-index-slot-names uix))
-                       (id node) intra deleted-ids)))))))))))
+        (deleted-ids (%replaced-holders tx))
+        (consulted '()))                ; ((descriptor . uix) ...)
+    (flet ((uix-for (d)
+             ;; Once a check: with no index built, each call resolves the
+             ;; spec, and a LAMBDA one is compiled.
+             (or (cdr (assoc d consulted :test #'equal))
+                 (let ((uix (%unique-index-to-consult graph d)))
+                   (push (cons d uix) consulted)
+                   uix))))
+      (dolist (write (writes tx))
+        (let ((node (node write)))
+          (unless (deleted-p node)      ; a delete/mark-deleted claims nothing
+            (dolist (d (class-unique-slots (class-of node)))
+              (let* ((uix (uix-for d))
+                     (val (slot-value node (first d)))
+                     (key (%unique-key uix val node graph)))
+                (%check-unique-key uix key (unique-index-owner-name uix)
+                                   (unique-index-slot-name uix) val
+                                   (id node) intra deleted-ids)))
+            (dolist (d (class-unique-tuple-specs (class-of node) graph))
+              (let ((uix (%unique-tuple-index-for graph d)))
+                (if (null uix)
+                    ;; Unbuilt: consult-only, never conjure (GH #129).
+                    ;; Loud, not silent -- a declared constraint is not
+                    ;; enforcing.
+                    (log:warn "unique constraint ~S.~S is not built; this ~
+                               commit is unchecked against it"
+                              (second d) (first d))
+                    (let ((key (%unique-tuple-key uix node graph)))
+                      (when key
+                        (%check-unique-key
+                         uix key (unique-index-owner-name uix)
+                         (unique-index-slot-names uix)
+                         (mapcar (lambda (s) (slot-value node s))
+                                 (unique-index-slot-names uix))
+                         (id node) intra deleted-ids))))))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The public read (GH #415)

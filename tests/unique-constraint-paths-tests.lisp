@@ -562,6 +562,24 @@ Neither makes one; both still answer for what is not committed (GH #650)."
                          :key #'first)
                    "the first commit saved the root (GH #520)"))))))
 
+(test a-first-commit-resolves-a-spec-once
+  "A constraint with no index yet is resolved once for the whole check,
+not once a node: a LAMBDA spec is compiled each time (GH #650)."
+  (on-each-ucp-backend (g memory)
+    (let* ((name (%ucp-type "UCP-ONCE-" '%ucp-trim)) (calls 0)
+           (original (fdefinition
+                      'graph-db::%resolve-unique-canonicalizer)))
+      (setf (fdefinition 'graph-db::%resolve-unique-canonicalizer)
+            (lambda (spec) (incf calls) (funcall original spec)))
+      (unwind-protect
+           (with-transaction ()
+             (dotimes (i 5) (%ucp-make name :k (format nil "~D" i))))
+        (setf (fdefinition 'graph-db::%resolve-unique-canonicalizer)
+              original))
+      (is (= 2 calls) "once to check, once to build: ~D, memory ~S"
+          calls memory)
+      (is-true (%ucp-refused-p name :k " 4 ")))))
+
 (test regenerate-keeps-a-constraint-whose-type-is-empty
   "A DEF-UNIQUE with no node of its type is built again, empty, and goes
 on enforcing (GH #651)."
