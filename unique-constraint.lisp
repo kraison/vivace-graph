@@ -208,10 +208,10 @@ origin, so :ORIGIN collapses to :LOCAL there."
 (defun %origin-token (origin)
   "A comparable, content-equal token for ORIGIN inside a composite unique key.  A
 16-byte id array has no LESS-THAN/EQUAL content semantics (both are identity-ish on
-raw ub8 vectors), so render it as its hex string; a keyword/NIL passes through."
-  (cond ((typep origin '(array (unsigned-byte 8) (*))) (peer-id->hex origin))
-        ((null origin) :graph)
-        (t origin)))
+raw ub8 vectors), so render it as its hex string; a keyword passes through."
+  (if (typep origin '(array (unsigned-byte 8) (*)))
+      (peer-id->hex origin)
+      origin))
 
 (defun %unique-key (uix value node graph)
   "The canonical key VALUE maps to in UIX (canonicalizer + scope applied), or NIL for
@@ -472,8 +472,9 @@ here may have been written by a path that never ran VALIDATE-UNIQUE-
 CONSTRAINTS (e.g. a peer/replication apply), and OPEN-GRAPH must not fail
 hard on that.
 
-ALL-OR-NOTHING, in two parts.  (1) A UIX this call created is unregistered
-again if the scan does not finish, so a mid-scan error leaves no partial
+ALL-OR-NOTHING, in two parts.  (1) The UIX, which must be absent before
+the call (%ENSURE-UNIQUE-TUPLE-BUILT checks), is unregistered again if
+the scan does not finish, so a mid-scan error leaves no partial
 constraint and %ENSURE-UNIQUE-TUPLE-BUILT can retry -- which works only
 because the read-side paths no longer get-or-create (GH #129).  (2) The
 strict duplicate signal fires only after the scan completes, so the
@@ -486,8 +487,6 @@ slots predate the declaration.  Scan-path only: the live commit path is
 deliberately intolerant (GH #129)."
   (let* ((owner (unique-tuple-spec-owner-name spec))
          (slot-names (unique-tuple-spec-slot-names spec))
-         (reg (unique-indexes graph))
-         (fresh (not (and reg (gethash (cons owner slot-names) reg))))
          (uix (%unique-tuple-index-for
                graph (list slot-names owner
                            (unique-tuple-spec-canonicalize spec)
@@ -497,38 +496,38 @@ deliberately intolerant (GH #129)."
          (dup nil)                       ; first (raw-value existing-id) seen
          (done nil))
     (flet ((index-node (node)
-             (unless (deleted-p node)
-               (let ((key (handler-case (%unique-tuple-key uix node graph)
-                            (error (e)
-                              (log:warn "unique-index ~S.~S: skipping ~A, ~
-                                         key build failed: ~A"
-                                        owner slot-names
-                                        (string-id (id node)) e)
-                              nil))))
-                 (when key
-                   (let ((existing (uix-lookup uix key)))
-                     (if (not (and existing
-                                   (not (equalp existing (id node)))))
-                         (uix-put uix key (id node))
-                         (progn
-                           (unless dup
-                             (setf dup
-                                   (list (mapcar (lambda (s)
-                                                   (slot-value node s))
-                                                 slot-names)
-                                         existing)))
-                           (log:warn "unique-index ~S.~S: pre-existing ~
-                                      duplicate key ~S (~A / ~A); keeping ~
-                                      first"
-                                     owner slot-names key
-                                     (string-id existing)
-                                     (string-id (id node)))))))))))
+             (let ((key (handler-case (%unique-tuple-key uix node graph)
+                          (error (e)
+                            (log:warn "unique-index ~S.~S: skipping ~A, ~
+                                       key build failed: ~A"
+                                      owner slot-names
+                                      (string-id (id node)) e)
+                            nil))))
+               (when key
+                 (let ((existing (uix-lookup uix key)))
+                   ;; NODE itself, when a commit claimed it mid-scan.
+                   (if (not (and existing
+                                 (not (equalp existing (id node)))))
+                       (uix-put uix key (id node))
+                       (progn
+                         (unless dup
+                           (setf dup
+                                 (list (mapcar (lambda (s)
+                                                 (slot-value node s))
+                                               slot-names)
+                                       existing)))
+                         (log:warn "unique-index ~S.~S: pre-existing ~
+                                    duplicate key ~S (~A / ~A); keeping ~
+                                    first"
+                                   owner slot-names key
+                                   (string-id existing)
+                                   (string-id (id node))))))))))
       (unwind-protect
            (progn
              ;; OWNER may be a mix-in over both kinds (GH #631).
              (map-nodes-inheriting #'index-node graph owner)
              (setf done t))
-        (when (and fresh (not done))
+        (unless done
           (%unregister-unique-tuple-index graph owner slot-names))))
     (when (and strict-p dup)
       (error 'unique-constraint-violation
@@ -947,12 +946,9 @@ transaction's own writes (GH #415)."
 (defun %graph-has-unique-slots-p (graph)
   "Cheap guard so a graph with no :UNIQUE slots or DEF-UNIQUE constraints pays
 nothing at open."
-  (or (dolist (nt (all-node-types graph) nil)
-        (let* ((name (if (node-type-p nt) (node-type-name nt) nt))
-               (c (and name (ignore-errors (find-class name nil)))))
-          (when (and c (class-finalized-p c) (class-unique-slots c))
-            (return t))))
-      (and (%registered-unique-tuple-specs graph) t)))
+  (and (or (%unique-slot-descriptors graph)
+           (%registered-unique-tuple-specs graph))
+       t))
 
 (defun rebuild-unique-indexes (graph)
   "v1 rebuild-on-open: (re)populate the unique indexes -- both the single-slot
@@ -1030,27 +1026,27 @@ the new backend tags to the sidecar."
 ;; OPEN-MEMORY-GRAPH, which loads before this file).
 
 (defun %dump-unique-indexes (graph)
-  "Self-contained snapshot of GRAPH's unique indexes for the checkpoint image:
-a list of (owner slot spec scope ((canonical-key id) ...)).  SLOT is a bare
-symbol for a single-slot (:UNIQUE) index or a LIST for a multi-slot
-(DEF-UNIQUE) one, the same shape SAVE-UNIQUE-INDEX-ROOTS writes to the on-disk
-sidecar -- %LOAD-UNIQUE-INDEXES dispatches on it.  Emitting the singular
-SLOT-NAME unconditionally wrote NIL for a multi-slot index and made the graph
-UNOPENABLE (GH #107).  Proper-list pairs so the image codec's tagged value
-writer handles the byte-array ids."
+  "Self-contained snapshot of a memory GRAPH's unique indexes for the
+checkpoint image: a list of (owner slot spec scope ((canonical-key id)
+...)).  SLOT is a bare symbol for a single-slot (:UNIQUE) index or a LIST
+for a multi-slot (DEF-UNIQUE) one, the same shape SAVE-UNIQUE-INDEX-ROOTS
+writes to the on-disk sidecar -- %LOAD-UNIQUE-INDEXES dispatches on it.
+Emitting the singular SLOT-NAME unconditionally wrote NIL for a multi-slot
+index and made the graph UNOPENABLE (GH #107).  Proper-list pairs so the
+image codec's tagged value writer handles the byte-array ids."
   (let ((acc '()))
     (when (unique-indexes graph)
       (maphash (lambda (k uix)
                  (declare (ignore k))
-                 (when (unique-index-table uix)   ; hash-backed (memory) indexes only
-                   (let ((pairs '()))
-                     (maphash (lambda (key id) (push (list key id) pairs))
-                              (unique-index-table uix))
-                     (push (list (unique-index-owner-name uix)
-                                 (or (unique-index-slot-names uix)
-                                     (unique-index-slot-name uix))
-                                 (unique-index-spec uix) (unique-index-scope uix) pairs)
-                           acc))))
+                 (let ((pairs '()))
+                   (maphash (lambda (key id) (push (list key id) pairs))
+                            (unique-index-table uix))
+                   (push (list (unique-index-owner-name uix)
+                               (or (unique-index-slot-names uix)
+                                   (unique-index-slot-name uix))
+                               (unique-index-spec uix)
+                               (unique-index-scope uix) pairs)
+                         acc)))
                (unique-indexes graph)))
     acc))
 
@@ -1122,16 +1118,15 @@ ROOTS)."
   (let ((roots '()))
     (maphash (lambda (k uix)
                (declare (ignore k))
-               (when (unique-index-skip-list uix)
-                 (push (list (unique-index-owner-name uix)
-                             (or (unique-index-slot-names uix)
-                                 (unique-index-slot-name uix))
-                             (unique-index-spec uix) (unique-index-scope uix)
-                             (view-index-address (unique-index-skip-list uix))
-                             ;; backend tag -> reopen with the right opener
-                             (view-index-backend-tag
-                              (unique-index-skip-list uix)))
-                       roots)))
+               (push (list (unique-index-owner-name uix)
+                           (or (unique-index-slot-names uix)
+                               (unique-index-slot-name uix))
+                           (unique-index-spec uix) (unique-index-scope uix)
+                           (view-index-address (unique-index-skip-list uix))
+                           ;; backend tag -> reopen with the right opener
+                           (view-index-backend-tag
+                            (unique-index-skip-list uix)))
+                     roots))
              (unique-indexes graph))
     (%atomic-cl-store roots (unique-index-root-file (location graph)))))
 
