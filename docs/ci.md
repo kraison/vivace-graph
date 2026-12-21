@@ -39,8 +39,10 @@ suite's fast tier and every other lane in full (see below).
   an arm64 mac lane, advisory only (`continue-on-error`) -- its
   value is the #218 class of bug, arm64-only failures.  It runs on a
   push to `experiment` or `master`, never on a pull request; to run it
-  on a branch before merging, `gh workflow run test.yml --ref <branch>`
-  (a `workflow_dispatch` also runs the Linux suite).
+  on a branch before merging, `forge api
+  repos/kraison/vivace-graph/actions/workflows/test.yml/dispatches -f
+  ref=<branch>`, or "Run workflow" on Forgejo's Actions tab (a
+  `workflow_dispatch` also runs the Linux suite).
 - **The habit this replaces**: running the 35-minute suite by hand
   on every change.  Local runs are the affected subsystem's suite;
   the push gets the full matrix; `experiment -> master` promotion
@@ -56,8 +58,8 @@ suite's fast tier and every other lane in full (see below).
   The cost: when merges land together, the earlier commit never gets a
   run of its own, so a red head does not say which merge broke it.
   Promotion is unaffected -- it gates on the head, which always runs.
-  Re-run a cancelled commit with `gh run rerun <id>` if you need to
-  bisect.
+  Re-run a cancelled commit from its run's page on Forgejo if you need
+  to bisect (Forgejo has no API for a rerun).
 - The runner neutralises quicklisp `local-projects` and pins the
   source registry to the workspace checkout plus
   `cl-temporal-extent` refreshed to master head each run (in
@@ -110,8 +112,9 @@ suite's fast tier and every other lane in full (see below).
 
 `.github/workflows/coverage.yml` runs the main suite, and the query,
 spacetime and rules suites, under SBCL's sb-cover (`tests/coverage.sh`,
-GH #601) nightly on `experiment`, and on demand: `gh workflow run
-coverage.yml --ref <branch>`. Each suite runs in an image of its own
+GH #601) nightly on `experiment`, and on demand: `forge api
+repos/kraison/vivace-graph/actions/workflows/coverage.yml/dispatches -f
+ref=<branch>`. Each suite runs in an image of its own
 and has a report of its own: a file the main suite never loads, such
 as `query/guard.lisp`, is measured by the suite that tests it. The
 run's log holds each report's per-file table of expressions and
