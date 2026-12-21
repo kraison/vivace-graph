@@ -1024,6 +1024,9 @@ stores first so the rebuild creates fresh ones on the new backend, then persists
 the new backend tags to the sidecar."
   (drop-unique-indexes graph)            ; %UNIQUE-INDEX-FOR now recreates fresh
   (rebuild-unique-indexes graph)                 ; repopulate on the current backend
+  ;; One whose type has no node, as an open's installs (GH #651).
+  (install-unique-slot-constraints graph)
+  (install-unique-tuple-constraints graph)
   (save-unique-index-roots graph)                ; persist new backend tags
   graph)
 

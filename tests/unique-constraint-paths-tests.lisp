@@ -561,3 +561,15 @@ Neither makes one; both still answer for what is not committed (GH #650)."
                                 (graph-db::location g)))
                          :key #'first)
                    "the first commit saved the root (GH #520)"))))))
+
+(test regenerate-keeps-a-constraint-whose-type-is-empty
+  "A DEF-UNIQUE with no node of its type is built again, empty, and goes
+on enforcing (GH #651)."
+  (on-each-ucp-backend (g memory)
+    (let ((tuple (%ucp-type "UCP-EMPTYT-")) (slot (%ucp-type "UCP-EMPTY-" t)))
+      (eval `(def-unique ,tuple (k o) :ucp-graph))
+      (graph-db:regenerate-unique-indexes g)
+      (dolist (name (list tuple slot))
+        (is-false (%ucp-refused-p name :k "a" :o "x"))
+        (is-true (%ucp-refused-p name :k "a" :o "x")
+                 "~A, memory ~S" name memory)))))
