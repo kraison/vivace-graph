@@ -229,27 +229,36 @@ at the call: past it may lie the end of the file (GH #661)."
   "Open the memory-mapped region at LOCATION.  ACCEPT-VERSIONS is the list of
 on-disk storage-format versions this open will tolerate (default: only the
 current build's version).  MIGRATE-GRAPH passes the older version(s) so it can
-read a pre-MVCC graph for logical backup."
+read a pre-MVCC graph for logical backup.  Signals, with the file unmapped, on
+one that is no memory file, of another version, or damaged (GH #662)."
   (let ((memory
          (make-memory :location location
                       :data-offset +memory-usable-offset+
                       :extent-size extent-size
                       :lock (make-rw-lock)
                       :mmap (mmap-file location :create-p nil))))
-    (when (memory-magic-byte-corrupt-p memory)
-      (munmap-file (memory-mmap memory))
-      (error "~A is not a memory file!" location))
-    (let ((found (get-byte (memory-mmap memory) +memory-storage-version-offset+)))
-      (unless (member found accept-versions)
-        (munmap-file (memory-mmap memory))
-        (error "~A is storage format v~D but this build expects v~D. ~
+    (flet ((refuse (control &rest args)
+             (munmap-file (memory-mmap memory))
+             (error "~A ~?" location control args)))
+      (when (memory-magic-byte-corrupt-p memory)
+        (refuse "is not a memory file!"))
+      (let ((found (get-byte (memory-mmap memory)
+                             +memory-storage-version-offset+)))
+        (unless (member found accept-versions)
+          (refuse "is storage format v~D but this build expects v~D. ~
 Older graphs must be migrated first -- see MIGRATE-GRAPH (snapshot + replay)."
-               location found +storage-version+)))
-    (setf (memory-pointer memory) (read-memory-pointer memory)
-          (memory-size memory) (size-of (memory-mmap memory)))
+                  found +storage-version+)))
+      (let ((pointer (read-memory-pointer memory))
+            (size (size-of (memory-mmap memory))))
+        ;; A file cut short would read as zeros past its end (GH #662).
+        (unless (<= (memory-data-offset memory) pointer size)
+          (refuse "is damaged: its allocation pointer, ~D, is not between ~D ~
+and the file's end at ~D.  Restore it from a backup."
+                  pointer (memory-data-offset memory) size))
+        (setf (memory-pointer memory) pointer
+              (memory-size memory) size)))
     (init-free-list memory)
     memory))
-
 
 (defun free (memory allocation-data-offset)
   ;; allocation-data-offset is the beginning of the user-accessible
@@ -303,9 +312,4 @@ Older graphs must be migrated first -- see MIGRATE-GRAPH (snapshot + replay)."
     (let ((allocation-offset
            (or (maybe-allocate-from-free-list memory data-size)
                (allocate-from-memory memory data-size))))
-      (unless (>= allocation-offset (memory-data-offset memory))
-        (log:error "SEGV: Tried to allocate at unsafe position ~S in ~S"
-                   allocation-offset memory)
-        (error "Tried to allocate at unsafe position ~S in ~S"
-               allocation-offset memory))
       (values allocation-offset data-size))))

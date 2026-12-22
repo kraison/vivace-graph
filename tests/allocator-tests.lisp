@@ -303,3 +303,46 @@ block ends with its file, on a page boundary, opens and goes on growing."
       (setf mem (%al-reopen mem))
       (is (equal (list address) (%al-blocks mem)))
       (is (equal (list address (allocate mem 16)) (%al-blocks mem))))))
+
+(test a-heap-file-cut-short-is-refused
+  "GH #662: OPEN-MEMORY refuses a file that ends before its allocation
+pointer, inside a page or at the end of one, and lets its mapping go.
+Cut inside a page it opened, and the blocks past the cut read as zeros."
+  (dolist (length '(20000 16384))
+    (with-temp-memory (mem)
+      (dotimes (i 400) (allocate mem 64))
+      (let ((path (graph-db::memory-location mem))
+            (pointer (memory-pointer mem)))
+        (is (< length pointer))
+        (close-memory mem)
+        (%truncate-file path length)
+        (multiple-value-bind (message unmapped) (%al-refusal path)
+          (is (search "is damaged" message))
+          (is (search (princ-to-string pointer) message))
+          (is (search (princ-to-string length) message))
+          (is (= 1 unmapped)))))))
+
+(test a-heap-pointer-below-its-blocks-is-refused
+  "GH #662: OPEN-MEMORY refuses an allocation pointer below the usable
+region, and the file keeps its header.  It opened, and the first ALLOCATE
+wrote over the magic byte.  An empty heap's pointer is the lowest one."
+  (with-temp-memory (mem)
+    (let ((path (graph-db::memory-location mem))
+          (lowest (memory-data-offset mem)))
+      (is (= lowest (memory-pointer mem)))
+      (setf mem (%al-reopen mem))
+      (is (null (%al-blocks mem)))
+      (dolist (pointer (list 0 (1- lowest)))
+        (graph-db::set-memory-pointer mem pointer)
+        (close-memory mem)
+        (multiple-value-bind (message unmapped) (%al-refusal path)
+          (is (search "is damaged" message))
+          (is (= 1 unmapped)))
+        ;; Put right by hand, the file is a heap again.
+        (with-open-file (out path :direction :io :if-exists :overwrite
+                                  :element-type '(unsigned-byte 8))
+          (is (= graph-db::+data-magic-byte+ (read-byte out)))
+          (file-position out graph-db::+memory-memory-pointer-offset+)
+          (dotimes (i 8) (write-byte (ldb (byte 8 (* 8 i)) lowest) out)))
+        (setf mem (open-memory path))
+        (is (= lowest (memory-pointer mem)))))))

@@ -1599,3 +1599,55 @@ it wrote, so the retried make is not refused (GH #587)."
         (is (graph-db::graph-open-p g))
         (close-graph g :snapshot-p nil)))
     (collect-garbage)))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #662: an allocator region that lost its end
+;;; ---------------------------------------------------------------------------
+
+(test a-store-whose-region-is-cut-short-is-refused
+  "GH #662: OPEN-GRAPH refuses a store whose heap.dat or indexes.dat ends
+before its allocation pointer, and leaves nothing behind: with the file
+put back, the store opens as it was.  Cut inside a page it opened, and
+what was lost read as zeros."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (g (make-graph :oh-graph path :buffer-pool-size 1000
+                                         :heap-size (* 1024 1024)
+                                         :index-size (* 1024 1024)))
+           (pointers (list (cons "heap.dat" 0) (cons "indexes.dat" 0))))
+      (unwind-protect
+           (let ((*graph* g))
+             (with-transaction () (make-oh-thing :label "kept"))
+             (loop for pair in pointers
+                   for memory in (list (graph-db::heap g)
+                                       (graph-db::indexes g))
+                   do (setf (cdr pair) (memory-pointer memory))))
+        (close-graph g :snapshot-p nil))
+      (loop for (name . pointer) in pointers
+            do (let ((file (merge-pathnames name dir))
+                     (whole (merge-pathnames "whole.bin" dir)))
+                 (uiop:copy-file file whole)
+                 (%truncate-file file (1- pointer))
+                 (let ((message
+                         (handler-case
+                             (progn (close-graph
+                                     (open-graph :oh-graph path
+                                                 :buffer-pool-size 1000)
+                                     :snapshot-p nil)
+                                    nil)
+                           (error (c) (princ-to-string c)))))
+                   (is (search (format nil "~A is damaged" name) message)
+                       "~A: ~A" name message))
+                 (is (null (probe-file (merge-pathnames ".dirty" dir))))
+                 (uiop:rename-file-overwriting-target whole file)
+                 (let ((g (open-graph :oh-graph path
+                                      :buffer-pool-size 1000)))
+                   (unwind-protect
+                        (is (equal '("kept")
+                                   (mapcar (lambda (v) (slot-value v 'label))
+                                           (map-vertices
+                                            'identity g
+                                            :collect-p t
+                                            :vertex-type 'oh-thing))))
+                     (close-graph g :snapshot-p nil))))))
+    (collect-garbage)))
