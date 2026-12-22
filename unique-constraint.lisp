@@ -58,23 +58,40 @@
 held by another node." (ucv-class-name c) (ucv-slot-name c) (ucv-value c)))
 
 ;;; ---------------------------------------------------------------------------
-;;; Spec resolution: :UNIQUE <spec> -> (values TEST CANONICALIZER)
+;;; Spec resolution: :UNIQUE <spec> -> CANONICALIZER
 ;;; ---------------------------------------------------------------------------
 
+(defun %equalp-form (x)
+  "The canonicalizer of :UNIQUE EQUALP: two values that are EQUALP have
+forms that are KEY-EQUAL.  Strings and characters lose their case, in
+lists and vectors too; numbers and the rest are themselves (GH #653)."
+  (typecase x
+    (string (string-downcase x))
+    (character (char-downcase x))
+    (cons (cons (%equalp-form (car x)) (%equalp-form (cdr x))))
+    (vector (cons '%equalp-vector (map 'list #'%equalp-form x)))
+    (t x)))
+
+;; NOTINLINE: a test counts the calls by swapping it (CLAUDE.md traps).
+(declaim (notinline %resolve-unique-canonicalizer))
 (defun %resolve-unique-canonicalizer (spec)
-  "Resolve a :UNIQUE SPEC to (values TEST CANONICALIZER).  TEST is the hash-table
-test for the index (EQUAL or EQUALP -- the only tests portable across SBCL/CCL/ECL).
-CANONICALIZER is a 1-arg function applied to the slot value before keying, or NIL
-for identity.  T/EQUAL -> (EQUAL nil); EQUALP -> (EQUALP nil); a symbol / #'fn /
-lambda form -> (EQUAL that-function)."
+  "The canonicalizer a :UNIQUE SPEC names, a 1-arg function applied to the
+slot value before keying, or NIL for identity: T / EQUAL -> NIL; EQUALP ->
+%EQUALP-FORM; a symbol / #'fn / lambda form -> that function."
   (cond
-    ((or (eq spec t) (eq spec 'equal))  (values 'equal nil))
-    ((eq spec 'equalp)                  (values 'equalp nil))
-    ((functionp spec)                   (values 'equal spec))
-    ((and (consp spec) (eq (car spec) 'function)) (values 'equal (fdefinition (cadr spec))))
-    ((and (consp spec) (eq (car spec) 'lambda))   (values 'equal (coerce spec 'function)))
-    ((symbolp spec)                     (values 'equal (fdefinition spec)))
+    ((or (eq spec t) (eq spec 'equal))            nil)
+    ((eq spec 'equalp)                            #'%equalp-form)
+    ((functionp spec)                             spec)
+    ((and (consp spec) (eq (car spec) 'function)) (fdefinition (cadr spec)))
+    ((and (consp spec) (eq (car spec) 'lambda))   (coerce spec 'function))
+    ((symbolp spec)                               (fdefinition spec))
     (t (error "Invalid :UNIQUE spec ~S" spec))))
+
+(defun %unfolded-equalp-p (slot spec)
+  "True of a stored index of a :UNIQUE EQUALP SLOT from before GH #653: its
+keys are not folded, so an open builds it again.  Since then the stored
+SPEC is %EQUALP-FORM (%MAKE-UIX)."
+  (and slot (symbolp slot) (eq spec 'equalp)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Per-class descriptors (MOP introspection)
@@ -96,7 +113,7 @@ enforces across its subclasses through one shared index)."
 (defun class-unique-slots (class)
   "List of (SLOT-NAME OWNER-NAME SPEC SCOPE) for CLASS's :UNIQUE effective slots.
 NIL for a class with none (the common case).  SPEC is the raw :UNIQUE value; the
-test + canonicalizer are resolved lazily when the index is created."
+canonicalizer is resolved lazily when the index is created."
   (when (class-finalized-p class)
     (loop for s in (class-slots class)
           for spec = (unique-spec s)
@@ -110,7 +127,7 @@ test + canonicalizer are resolved lazily when the index is created."
 ;;; ---------------------------------------------------------------------------
 
 (defstruct (unique-index (:constructor %make-unique-index))
-  owner-name slot-name spec test canonicalizer scope
+  owner-name slot-name spec canonicalizer scope
   ;; SLOT-NAMES / CANONICALIZERS are the DEF-UNIQUE (multi-slot) equivalent of
   ;; SLOT-NAME / CANONICALIZER above -- populated instead of, never alongside,
   ;; the singular pair, mirroring SLOT-INDEX (index.lisp, Task 3).  Which pair
@@ -127,6 +144,25 @@ test + canonicalizer are resolved lazily when the index is created."
   ;; by the existing :ORIGIN-scoped single-slot key, itself a 2-list -- so no
   ;; new comparator is needed here.
   table skip-list)
+
+(defun %make-uix (descriptor &rest store)
+  "The UNIQUE-INDEX of DESCRIPTOR = (slot owner spec scope), its SPEC
+resolved; a list for SLOT makes the multi-slot form.  STORE is :TABLE or
+:SKIP-LIST and its value; without one the index holds nothing."
+  (destructuring-bind (slot owner spec scope) descriptor
+    (if (listp slot)
+        (apply #'%make-unique-index
+               :owner-name owner :slot-names slot :spec spec :scope scope
+               :canonicalizers (%resolve-index-canonicalizers
+                                spec (length slot))
+               store)
+        (apply #'%make-unique-index
+               :owner-name owner :slot-name slot :scope scope
+               ;; Stored so, which tells it from an index whose keys
+               ;; EQUALP did not fold (%UNFOLDED-EQUALP-P).
+               :spec (if (eq spec 'equalp) '%equalp-form spec)
+               :canonicalizer (%resolve-unique-canonicalizer spec)
+               store))))
 
 ;;; Backend-agnostic operations over the backing store (K = canonical key).
 (defun make-unique-skip-list (graph)
@@ -145,14 +181,13 @@ codec as a view; REDUCE-COMP-LESSP order)."
 (defun uix-lookup (uix key)
   "The id currently holding canonical KEY in UIX, or NIL.  A memory
 graph's table is keyed by KEY-HASH-FORM: two keys equal in value are one
-(GH #577)."
-  (let ((tbl (unique-index-table uix)))
-    (if tbl
-        (gethash (key-hash-form key) tbl)
-        (let* ((cur (make-range-cursor (unique-index-skip-list uix)
-                                       (list key +null-key+) (list key +max-key+)))
-               (node (cursor-next cur)))
-          (when node (second (%sn-key node)))))))
+(GH #577).  A UIX with no store holds nothing (GH #416)."
+  (let ((tbl (unique-index-table uix)) (sl (unique-index-skip-list uix)))
+    (cond (tbl (gethash (key-hash-form key) tbl))
+          (sl (let* ((cur (make-range-cursor sl (list key +null-key+)
+                                             (list key +max-key+)))
+                     (node (cursor-next cur)))
+                (when node (second (%sn-key node))))))))
 
 (defun uix-put (uix key id)
   "Claim canonical KEY for node ID."
@@ -208,10 +243,10 @@ origin, so :ORIGIN collapses to :LOCAL there."
 (defun %origin-token (origin)
   "A comparable, content-equal token for ORIGIN inside a composite unique key.  A
 16-byte id array has no LESS-THAN/EQUAL content semantics (both are identity-ish on
-raw ub8 vectors), so render it as its hex string; a keyword/NIL passes through."
-  (cond ((typep origin '(array (unsigned-byte 8) (*))) (peer-id->hex origin))
-        ((null origin) :graph)
-        (t origin)))
+raw ub8 vectors), so render it as its hex string; a keyword passes through."
+  (if (typep origin '(array (unsigned-byte 8) (*)))
+      (peer-id->hex origin)
+      origin))
 
 (defun %unique-key (uix value node graph)
   "The canonical key VALUE maps to in UIX (canonicalizer + scope applied), or NIL for
@@ -225,32 +260,33 @@ a NULL/unbound value (which is exempt from the constraint, SQL-style)."
 
 (defun %unique-index-for (graph descriptor)
   "Get-or-create the (empty) UNIQUE-INDEX for DESCRIPTOR = (slot owner spec scope),
-keyed by (owner . slot) in GRAPH's registry.  Resolves the test + canonicalizer
-from SPEC on creation."
-  (destructuring-bind (slot-name owner-name spec scope) descriptor
+keyed by (owner . slot) in GRAPH's registry.  Resolves the canonicalizer
+from SPEC on creation.  Trap: only for an open or an apply.  A reader
+holds no lock, and would replace the index a commit had just claimed in:
+%UNIQUE-INDEX-TO-CONSULT is its call (GH #650)."
+  (destructuring-bind (slot-name owner-name &rest more) descriptor
+    (declare (ignore more))
     (let* ((reg (or (unique-indexes graph)
-                    (setf (unique-indexes graph)
-                          (make-hash-table :test 'equal
-                                           #+sbcl :synchronized #+sbcl t
-                                           #+ccl :shared #+ccl t
-                                           #+graph-db-ecl-sync-hash :synchronized
-                                           #+graph-db-ecl-sync-hash t))))
+                    (setf (unique-indexes graph) (%make-uix-registry-table))))
            (key (cons owner-name slot-name)))
       (or (gethash key reg)
-          (multiple-value-bind (test canon) (%resolve-unique-canonicalizer spec)
-            (let ((uix (%make-unique-index
-                        :owner-name owner-name :slot-name slot-name :spec spec
-                        :test test :canonicalizer canon :scope scope)))
-              ;; On-disk (a heap is present) -> a persistent skip-list; memory -> a hash.
-              (if (indexes graph)
-                  (setf (unique-index-skip-list uix) (make-unique-skip-list graph))
-                  (setf (unique-index-table uix)
-                        (make-hash-table :test test
-                                         #+sbcl :synchronized #+sbcl t
-                                         #+ccl :shared #+ccl t
-                                         #+graph-db-ecl-sync-hash :synchronized
-                                         #+graph-db-ecl-sync-hash t)))
-              (values (setf (gethash key reg) uix) t)))))))
+          (let ((uix (%make-uix descriptor)))
+            ;; On-disk (a heap is present) -> a persistent skip-list;
+            ;; memory -> a hash.
+            (if (indexes graph)
+                (setf (unique-index-skip-list uix)
+                      (make-unique-skip-list graph))
+                (setf (unique-index-table uix) (%make-uix-registry-table)))
+            (values (setf (gethash key reg) uix) t))))))
+
+(defun %unique-index-to-consult (graph descriptor)
+  "The UNIQUE-INDEX for DESCRIPTOR, of either form.  When none is built,
+one with no store: nothing committed holds a key in it, and a
+transaction's own writes can still be compared under it (GH #416).  Never
+registers one (GH #650)."
+  (let ((reg (unique-indexes graph)))
+    (or (and reg (gethash (cons (second descriptor) (first descriptor)) reg))
+        (%make-uix descriptor))))
 
 (defun %unique-index-for-write (graph descriptor)
   "%UNIQUE-INDEX-FOR on the commit path: an index a first write creates
@@ -394,8 +430,7 @@ origin token, exactly mirroring %UNIQUE-KEY's single-slot :ORIGIN handling."
 (defun %make-uix-registry-table ()
   "An EQUAL-keyed hash table, thread-synchronized where the Lisp supports
 it -- the shape both a GRAPH's UNIQUE-INDEXES registry and a memory-backed
-UNIQUE-INDEX's own TABLE use.  Factored out so %UNIQUE-TUPLE-INDEX-FOR's
-two call sites below stay under 80 columns (GH #107)."
+UNIQUE-INDEX's own TABLE use (GH #107)."
   (make-hash-table :test 'equal
                    #+sbcl :synchronized #+sbcl t
                    #+ccl :shared #+ccl t
@@ -414,7 +449,8 @@ absence has to mean \"not built yet\" to every path that only CONSULTS the
 index, or a read-side get-or-create conjures an empty one that enforces
 nothing and blocks %ENSURE-UNIQUE-TUPLE-BUILT's retry forever (GH #129).
 Only the three paths that go on to POPULATE the index pass CREATE-P T."
-  (destructuring-bind (slot-names owner-name spec scope) descriptor
+  (destructuring-bind (slot-names owner-name &rest more) descriptor
+    (declare (ignore more))
     (let* ((reg (if create-p
                     (or (unique-indexes graph)
                         (setf (unique-indexes graph)
@@ -423,12 +459,7 @@ Only the three paths that go on to POPULATE the index pass CREATE-P T."
            (key (cons owner-name slot-names)))
       (or (and reg (gethash key reg))
           (when create-p
-            (let* ((canonicalizers (%resolve-index-canonicalizers
-                                     spec (length slot-names)))
-                   (uix (%make-unique-index
-                         :owner-name owner-name :slot-names slot-names
-                         :spec spec :canonicalizers canonicalizers
-                         :scope scope)))
+            (let ((uix (%make-uix descriptor)))
               (if (indexes graph)
                   (setf (unique-index-skip-list uix)
                         (make-unique-skip-list graph))
@@ -472,8 +503,9 @@ here may have been written by a path that never ran VALIDATE-UNIQUE-
 CONSTRAINTS (e.g. a peer/replication apply), and OPEN-GRAPH must not fail
 hard on that.
 
-ALL-OR-NOTHING, in two parts.  (1) A UIX this call created is unregistered
-again if the scan does not finish, so a mid-scan error leaves no partial
+ALL-OR-NOTHING, in two parts.  (1) The UIX, which must be absent before
+the call (%ENSURE-UNIQUE-TUPLE-BUILT checks), is unregistered again if
+the scan does not finish, so a mid-scan error leaves no partial
 constraint and %ENSURE-UNIQUE-TUPLE-BUILT can retry -- which works only
 because the read-side paths no longer get-or-create (GH #129).  (2) The
 strict duplicate signal fires only after the scan completes, so the
@@ -486,8 +518,6 @@ slots predate the declaration.  Scan-path only: the live commit path is
 deliberately intolerant (GH #129)."
   (let* ((owner (unique-tuple-spec-owner-name spec))
          (slot-names (unique-tuple-spec-slot-names spec))
-         (reg (unique-indexes graph))
-         (fresh (not (and reg (gethash (cons owner slot-names) reg))))
          (uix (%unique-tuple-index-for
                graph (list slot-names owner
                            (unique-tuple-spec-canonicalize spec)
@@ -497,38 +527,38 @@ deliberately intolerant (GH #129)."
          (dup nil)                       ; first (raw-value existing-id) seen
          (done nil))
     (flet ((index-node (node)
-             (unless (deleted-p node)
-               (let ((key (handler-case (%unique-tuple-key uix node graph)
-                            (error (e)
-                              (log:warn "unique-index ~S.~S: skipping ~A, ~
-                                         key build failed: ~A"
-                                        owner slot-names
-                                        (string-id (id node)) e)
-                              nil))))
-                 (when key
-                   (let ((existing (uix-lookup uix key)))
-                     (if (not (and existing
-                                   (not (equalp existing (id node)))))
-                         (uix-put uix key (id node))
-                         (progn
-                           (unless dup
-                             (setf dup
-                                   (list (mapcar (lambda (s)
-                                                   (slot-value node s))
-                                                 slot-names)
-                                         existing)))
-                           (log:warn "unique-index ~S.~S: pre-existing ~
-                                      duplicate key ~S (~A / ~A); keeping ~
-                                      first"
-                                     owner slot-names key
-                                     (string-id existing)
-                                     (string-id (id node)))))))))))
+             (let ((key (handler-case (%unique-tuple-key uix node graph)
+                          (error (e)
+                            (log:warn "unique-index ~S.~S: skipping ~A, ~
+                                       key build failed: ~A"
+                                      owner slot-names
+                                      (string-id (id node)) e)
+                            nil))))
+               (when key
+                 (let ((existing (uix-lookup uix key)))
+                   ;; NODE itself, when a commit claimed it mid-scan.
+                   (if (not (and existing
+                                 (not (equalp existing (id node)))))
+                       (uix-put uix key (id node))
+                       (progn
+                         (unless dup
+                           (setf dup
+                                 (list (mapcar (lambda (s)
+                                                 (slot-value node s))
+                                               slot-names)
+                                       existing)))
+                         (log:warn "unique-index ~S.~S: pre-existing ~
+                                    duplicate key ~S (~A / ~A); keeping ~
+                                    first"
+                                   owner slot-names key
+                                   (string-id existing)
+                                   (string-id (id node))))))))))
       (unwind-protect
            (progn
              ;; OWNER may be a mix-in over both kinds (GH #631).
              (map-nodes-inheriting #'index-node graph owner)
              (setf done t))
-        (when (and fresh (not done))
+        (unless done
           (%unregister-unique-tuple-index graph owner slot-names))))
     (when (and strict-p dup)
       (error 'unique-constraint-violation
@@ -798,70 +828,72 @@ another live node's unique value/tuple, or duplicate another write in the
 same transaction.  Called in %COMMIT's manager-locked region, after
 VALIDATE and before durability, so a violation aborts before anything is
 journaled.  Checks both the single-slot (:UNIQUE) and multi-slot
-(DEF-UNIQUE, GH #107) forms."
+(DEF-UNIQUE, GH #107) forms.  VALIDATE-WRITES calls it with no lock, so
+it creates no index (GH #650)."
   (let ((intra (make-hash-table :test 'equal))
-        (deleted-ids (%replaced-holders tx)))
-    (dolist (write (writes tx))
-      (let ((node (node write)))
-        (unless (deleted-p node)              ; a delete/mark-deleted claims nothing
-          (dolist (d (class-unique-slots (class-of node)))
-            (let* ((uix (%unique-index-for-write graph d))
-                   (val (slot-value node (first d)))
-                   (key (%unique-key uix val node graph)))
-              (%check-unique-key uix key (unique-index-owner-name uix)
-                                  (unique-index-slot-name uix) val
-                                  (id node) intra deleted-ids)))
-          (dolist (d (class-unique-tuple-specs (class-of node) graph))
-            (let ((uix (%unique-tuple-index-for graph d)))
-              (if (null uix)
-                  ;; Unbuilt: consult-only, never conjure (GH #129).  Loud,
-                  ;; not silent -- a declared constraint is not enforcing.
-                  (log:warn "unique constraint ~S.~S is not built; this ~
-                             commit is unchecked against it"
-                            (second d) (first d))
-                  (let ((key (%unique-tuple-key uix node graph)))
-                    (when key
-                      (%check-unique-key
-                       uix key (unique-index-owner-name uix)
-                       (unique-index-slot-names uix)
-                       (mapcar (lambda (s) (slot-value node s))
-                               (unique-index-slot-names uix))
-                       (id node) intra deleted-ids)))))))))))
+        (deleted-ids (%replaced-holders tx))
+        (consulted '()))                ; ((descriptor . uix) ...)
+    (flet ((uix-for (d)
+             ;; Once a check: with no index built, each call resolves the
+             ;; spec, and a LAMBDA one is compiled.
+             (or (cdr (assoc d consulted :test #'equal))
+                 (let ((uix (%unique-index-to-consult graph d)))
+                   (push (cons d uix) consulted)
+                   uix))))
+      (dolist (write (writes tx))
+        (let ((node (node write)))
+          (unless (deleted-p node)      ; a delete/mark-deleted claims nothing
+            (dolist (d (class-unique-slots (class-of node)))
+              (let* ((uix (uix-for d))
+                     (val (slot-value node (first d)))
+                     (key (%unique-key uix val node graph)))
+                (%check-unique-key uix key (unique-index-owner-name uix)
+                                   (unique-index-slot-name uix) val
+                                   (id node) intra deleted-ids)))
+            (dolist (d (class-unique-tuple-specs (class-of node) graph))
+              (let ((uix (%unique-tuple-index-for graph d)))
+                (if (null uix)
+                    ;; Unbuilt: consult-only, never conjure (GH #129).
+                    ;; Loud, not silent -- a declared constraint is not
+                    ;; enforcing.
+                    (log:warn "unique constraint ~S.~S is not built; this ~
+                               commit is unchecked against it"
+                              (second d) (first d))
+                    (let ((key (%unique-tuple-key uix node graph)))
+                      (when key
+                        (%check-unique-key
+                         uix key (unique-index-owner-name uix)
+                         (unique-index-slot-names uix)
+                         (mapcar (lambda (s) (slot-value node s))
+                                 (unique-index-slot-names uix))
+                         (id node) intra deleted-ids))))))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The public read (GH #415)
 ;;; ---------------------------------------------------------------------------
 
 (defun %unique-index-for-read (graph class-name slot-names)
-  "The UNIQUE-INDEX a read of CLASS-NAME.SLOT-NAMES probes.  A DEF-UNIQUE
-tuple declared but not built (GH #129) gets a transient one -- owner,
-slots, canonicalizers, scope, no store -- so the transaction's own
-writes still answer (GH #416).  One slot name is a :UNIQUE slot's, else
-a one-slot DEF-UNIQUE's (GH #598).  Signals QUERY-PRECONDITION-ERROR when
-nothing declares the constraint."
-  (let ((class (ignore-errors (find-class class-name nil))))
-    (or (and class
-             (or (and (= 1 (length slot-names))
-                      (let ((d (find (first slot-names)
-                                     (class-unique-slots class)
-                                     :key #'first)))
-                        (and d (%unique-index-for graph d))))
-                 ;; A DEF-UNIQUE tuple, a one-slot one included (GH #598).
-                 (let ((d (find slot-names
-                                (class-unique-tuple-specs class graph)
-                                :key #'first :test #'equal)))
-                   (and d
-                        (or (%unique-tuple-index-for graph d)
-                            (destructuring-bind (slots owner spec scope) d
-                              (%make-unique-index
-                               :owner-name owner :slot-names slots
-                               :spec spec :scope scope
-                               :canonicalizers
-                               (%resolve-index-canonicalizers
-                                spec (length slots)))))))))
-        (error 'query-precondition-error
-               :reason (format nil "No unique constraint on ~S.~S in ~S"
-                               class-name slot-names (graph-name graph))))))
+  "The UNIQUE-INDEX a read of CLASS-NAME.SLOT-NAMES probes, as
+%UNIQUE-INDEX-TO-CONSULT answers it.  One slot name is a :UNIQUE slot's,
+else a one-slot DEF-UNIQUE's (GH #598).  Signals
+QUERY-PRECONDITION-ERROR when nothing declares the constraint."
+  (let* ((class (ignore-errors
+                 (let ((c (find-class class-name nil)))
+                   ;; A mix-in may not be, until asked (GH #631, #654).
+                   (when c (%finalized-precedence-list c))
+                   c)))
+         (descriptor
+           (and class
+                (or (and (= 1 (length slot-names))
+                         (find (first slot-names) (class-unique-slots class)
+                               :key #'first))
+                    (find slot-names (class-unique-tuple-specs class graph)
+                          :key #'first :test #'equal)))))
+    (unless descriptor
+      (error 'query-precondition-error
+             :reason (format nil "No unique constraint on ~S.~S in ~S"
+                             class-name slot-names (graph-name graph))))
+    (%unique-index-to-consult graph descriptor)))
 
 (defun %unique-probe-key (uix value graph)
   "The canonical key VALUE probes UIX with: the canonicalizers applied
@@ -918,26 +950,23 @@ transaction's own writes (GH #415)."
          (key (%unique-probe-key uix value graph))
          (ov (current-overlay graph)))
     (when key
-      (or (let ((id (and (or (unique-index-table uix)
-                             (unique-index-skip-list uix))
-                         (uix-lookup uix key))))
+      (or (let ((id (uix-lookup uix key)))
             (and id
                  (not (and ov (overlay-effective-write ov id)))
                  (let ((node (%node-by-id id graph)))
                    ;; The version resolved at a read snapshot must still
                    ;; hold VALUE: membership is live, versions are not
-                   ;; (GH #345).
+                   ;; (GH #345).  KEY-EQUAL, as the index compares: a key
+                   ;; read back is a new object (GH #652).
                    (and node (not (deleted-p node))
-                        (funcall (or (unique-index-test uix) #'equal)
-                                 key (%node-unique-key uix node graph))
+                        (key-equal key (%node-unique-key uix node graph))
                         node))))
           (and ov
-               (let ((test (or (unique-index-test uix) #'equal))
-                     (owner (unique-index-owner-name uix)))
+               (let ((owner (unique-index-owner-name uix)))
                  (find-if (lambda (n)
                             (and (typep n owner)
-                                 (funcall test key
-                                          (%node-unique-key uix n graph))))
+                                 (key-equal key
+                                            (%node-unique-key uix n graph))))
                           (overlay-live-nodes ov))))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -947,12 +976,9 @@ transaction's own writes (GH #415)."
 (defun %graph-has-unique-slots-p (graph)
   "Cheap guard so a graph with no :UNIQUE slots or DEF-UNIQUE constraints pays
 nothing at open."
-  (or (dolist (nt (all-node-types graph) nil)
-        (let* ((name (if (node-type-p nt) (node-type-name nt) nt))
-               (c (and name (ignore-errors (find-class name nil)))))
-          (when (and c (class-finalized-p c) (class-unique-slots c))
-            (return t))))
-      (and (%registered-unique-tuple-specs graph) t)))
+  (and (or (%unique-slot-descriptors graph)
+           (%registered-unique-tuple-specs graph))
+       t))
 
 (defun rebuild-unique-indexes (graph)
   "v1 rebuild-on-open: (re)populate the unique indexes -- both the single-slot
@@ -1017,6 +1043,9 @@ stores first so the rebuild creates fresh ones on the new backend, then persists
 the new backend tags to the sidecar."
   (drop-unique-indexes graph)            ; %UNIQUE-INDEX-FOR now recreates fresh
   (rebuild-unique-indexes graph)                 ; repopulate on the current backend
+  ;; One whose type has no node, as an open's installs (GH #651).
+  (install-unique-slot-constraints graph)
+  (install-unique-tuple-constraints graph)
   (save-unique-index-roots graph)                ; persist new backend tags
   graph)
 
@@ -1030,27 +1059,27 @@ the new backend tags to the sidecar."
 ;; OPEN-MEMORY-GRAPH, which loads before this file).
 
 (defun %dump-unique-indexes (graph)
-  "Self-contained snapshot of GRAPH's unique indexes for the checkpoint image:
-a list of (owner slot spec scope ((canonical-key id) ...)).  SLOT is a bare
-symbol for a single-slot (:UNIQUE) index or a LIST for a multi-slot
-(DEF-UNIQUE) one, the same shape SAVE-UNIQUE-INDEX-ROOTS writes to the on-disk
-sidecar -- %LOAD-UNIQUE-INDEXES dispatches on it.  Emitting the singular
-SLOT-NAME unconditionally wrote NIL for a multi-slot index and made the graph
-UNOPENABLE (GH #107).  Proper-list pairs so the image codec's tagged value
-writer handles the byte-array ids."
+  "Self-contained snapshot of a memory GRAPH's unique indexes for the
+checkpoint image: a list of (owner slot spec scope ((canonical-key id)
+...)).  SLOT is a bare symbol for a single-slot (:UNIQUE) index or a LIST
+for a multi-slot (DEF-UNIQUE) one, the same shape SAVE-UNIQUE-INDEX-ROOTS
+writes to the on-disk sidecar -- %LOAD-UNIQUE-INDEXES dispatches on it.
+Emitting the singular SLOT-NAME unconditionally wrote NIL for a multi-slot
+index and made the graph UNOPENABLE (GH #107).  Proper-list pairs so the
+image codec's tagged value writer handles the byte-array ids."
   (let ((acc '()))
     (when (unique-indexes graph)
       (maphash (lambda (k uix)
                  (declare (ignore k))
-                 (when (unique-index-table uix)   ; hash-backed (memory) indexes only
-                   (let ((pairs '()))
-                     (maphash (lambda (key id) (push (list key id) pairs))
-                              (unique-index-table uix))
-                     (push (list (unique-index-owner-name uix)
-                                 (or (unique-index-slot-names uix)
-                                     (unique-index-slot-name uix))
-                                 (unique-index-spec uix) (unique-index-scope uix) pairs)
-                           acc))))
+                 (let ((pairs '()))
+                   (maphash (lambda (key id) (push (list key id) pairs))
+                            (unique-index-table uix))
+                   (push (list (unique-index-owner-name uix)
+                               (or (unique-index-slot-names uix)
+                                   (unique-index-slot-name uix))
+                               (unique-index-spec uix)
+                               (unique-index-scope uix) pairs)
+                         acc)))
                (unique-indexes graph)))
     acc))
 
@@ -1060,13 +1089,15 @@ scan.  Sets *MEMORY-IMAGE-UNIQUE-LOADED* so OPEN skips the rebuild.  Dispatches
 on SLOT's shape exactly as RESTORE-UNIQUE-INDEX-ROOTS does for the on-disk
 sidecar.  A NIL SLOT is a multi-slot record from an image written before the
 dump was fixed: skip it, so the constraint is rebuilt by INSTALL-UNIQUE-TUPLE-
-CONSTRAINTS instead of crashing the open (GH #107)."
+CONSTRAINTS instead of crashing the open (GH #107).  One of unfolded EQUALP
+keys is skipped as well, for INSTALL-UNIQUE-SLOT-CONSTRAINTS (GH #653)."
   (dolist (u dump)
     (destructuring-bind (owner slot spec scope pairs) u
       (let ((uix (cond ((null slot)
                         (warn "Unique index ~S in the checkpoint image has no ~
 slot field; rebuilding it from live nodes." owner)
                         nil)
+                       ((%unfolded-equalp-p slot spec) nil)
                        ((listp slot)
                         (%unique-tuple-index-for
                          graph (list slot owner spec scope) :create-p t))
@@ -1122,16 +1153,15 @@ ROOTS)."
   (let ((roots '()))
     (maphash (lambda (k uix)
                (declare (ignore k))
-               (when (unique-index-skip-list uix)
-                 (push (list (unique-index-owner-name uix)
-                             (or (unique-index-slot-names uix)
-                                 (unique-index-slot-name uix))
-                             (unique-index-spec uix) (unique-index-scope uix)
-                             (view-index-address (unique-index-skip-list uix))
-                             ;; backend tag -> reopen with the right opener
-                             (view-index-backend-tag
-                              (unique-index-skip-list uix)))
-                       roots)))
+               (push (list (unique-index-owner-name uix)
+                           (or (unique-index-slot-names uix)
+                               (unique-index-slot-name uix))
+                           (unique-index-spec uix) (unique-index-scope uix)
+                           (view-index-address (unique-index-skip-list uix))
+                           ;; backend tag -> reopen with the right opener
+                           (view-index-backend-tag
+                            (unique-index-skip-list uix)))
+                     roots))
              (unique-indexes graph))
     (%atomic-cl-store roots (unique-index-root-file (location graph)))))
 
@@ -1161,8 +1191,9 @@ must not trigger a spurious rebuild -- hence T from the empty loop, not NIL."
             (%drop-retired-roots
              file records
              (lambda (r)
-               (not (%unique-spec-declared-p
-                     (first r) (%normalize-slots (second r)) graph))))
+               (or (%unfolded-equalp-p (second r) (third r))
+                   (not (%unique-spec-declared-p
+                         (first r) (%normalize-slots (second r)) graph)))))
             (dolist (r records t)
               ;; BACKEND is absent in pre-B+-tree sidecars (5-tuples) -> defaults to
               ;; :skip-list, so an existing graph reopens exactly as before.
@@ -1179,37 +1210,23 @@ must not trigger a spurious rebuild -- hence T from the empty loop, not NIL."
                 ;; REJECTING WRITES the current schema permits -- the very
                 ;; defect #139 reports, merely relocated from the registry to
                 ;; the sidecar.
-                (unless (%unique-spec-declared-p owner
-                                                 (%normalize-slots slot)
-                                                 graph)
-                  ;; Reclaim a withdrawn constraint's pages at the open
-                  ;; that drops its record (GH #147), as the secondary
-                  ;; index restore does.
-                  (handler-case
-                      (delete-view-index
-                       (%open-unique-skip-list graph address backend))
-                    (error (e)
-                      (warn "could not reclaim retired unique index ~
-~A.~A: ~A" owner slot e))))
-                (when (%unique-spec-declared-p owner (%normalize-slots slot)
-                                                graph)
-                  (if (listp slot)
-                      (setf (gethash (cons owner slot) reg)
-                            (%make-unique-index
-                             :owner-name owner :slot-names slot :spec spec
-                             :canonicalizers (%resolve-index-canonicalizers
-                                              spec (length slot))
-                             :scope scope
-                             :skip-list (%open-unique-skip-list
-                                         graph address backend)))
-                      (multiple-value-bind (test canon)
-                          (%resolve-unique-canonicalizer spec)
-                        (setf (gethash (cons owner slot) reg)
-                              (%make-unique-index
-                               :owner-name owner :slot-name slot :spec spec
-                               :test test :canonicalizer canon :scope scope
-                               :skip-list (%open-unique-skip-list
-                                           graph address backend)))))))))
+                (if (and (not (%unfolded-equalp-p slot spec))
+                         (%unique-spec-declared-p
+                          owner (%normalize-slots slot) graph))
+                    (setf (gethash (cons owner slot) reg)
+                          (%make-uix (list slot owner spec scope)
+                                     :skip-list (%open-unique-skip-list
+                                                 graph address backend)))
+                    ;; Reclaim a withdrawn constraint's pages at the open
+                    ;; that drops its record (GH #147), as the secondary
+                    ;; index restore does; or one the install after this
+                    ;; builds again (GH #653).
+                    (handler-case
+                        (delete-view-index
+                         (%open-unique-skip-list graph address backend))
+                      (error (e)
+                        (warn "could not reclaim retired unique index ~
+~A.~A: ~A" owner slot e)))))))
         (error (e)
           (warn "Unique index sidecar ~A is unreadable (~A); rebuilding ~
 from live nodes, which are authoritative." file e)
