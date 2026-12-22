@@ -100,23 +100,13 @@
 
 ;;; Allocations
 
-(defmacro with-locked-bin ((memory size &key wait-p) &body body)
-  (let ((lock (gensym)))
-    `(let ((bin (mod (sxhash ,size) +memory-bin-count+)))
-       (let ((,lock (aref (memory-bin-locks ,memory) bin)))
-         #+ccl
-         ;; FIXME: honor wait-p for CCL
-         (ccl:with-lock-grabbed (,lock)
-           ,@body)
-         #+lispworks
-         (with-recursive-lock-held (,lock)
-           ,@body)
-         #+ecl
-         (with-recursive-lock-held (,lock)
-           ,@body)
-         #+sbcl
-         (sb-thread:with-recursive-lock (,lock :wait-p ,wait-p)
-           ,@body)))))
+(defmacro with-locked-bin ((memory size) &body body)
+  "Run BODY holding the lock of SIZE's bin in MEMORY's free list.  Waits
+for it: a FREE that gave up lost its block (GH #659)."
+  `(with-recursive-lock-held
+       ((aref (memory-bin-locks ,memory)
+              (mod (sxhash ,size) +memory-bin-count+)))
+     ,@body))
 
 (defun deserialize-header (mmap allocation-offset)
   ;;(declare (optimize (speed 3) (safety 0)))
@@ -199,11 +189,6 @@
         (serialize-header (memory-mmap memory) allocation-offset data-size
                           :active-p t)))))
 
-(defun add-to-free-list (memory allocation-offset data-size)
-  ;; Use header offset, not user offset!
-  (with-locked-bin (memory data-size)
-    (push allocation-offset (gethash data-size (memory-free-list memory)))))
-
 (defmethod init-free-list ((memory memory))
   (dolist (pair (free-list memory))
     (destructuring-bind (allocation-data-offset . data-size)
@@ -267,20 +252,21 @@ Older graphs must be migrated first -- see MIGRATE-GRAPH (snapshot + replay)."
     (log:error "SEGV: Unsafe call to free: pointer ~S ~S"
                allocation-data-offset memory)
     (error "SEGV: Cannot free pointer ~S" allocation-data-offset))
-  (let ((allocation-offset (- allocation-data-offset +allocation-header-size+)))
-    (multiple-value-bind (size free-p)
-        (deserialize-header (memory-mmap memory) allocation-offset)
-      (when free-p
+  (let* ((allocation-offset (- allocation-data-offset +allocation-header-size+))
+         ;; A block's size never changes, so this names its bin.
+         (size (deserialize-header (memory-mmap memory) allocation-offset)))
+    (with-locked-bin (memory size)
+      ;; Under the lock, so that of two threads one is refused (GH #660).
+      (when (allocation-free-p memory allocation-offset)
         (log:error "FREE on already-freed allocation at ~S"
                    allocation-offset)
         (error "FREE on an already-freed allocation at ~S"
                allocation-offset))
-      ;;(log:debug "ADDING ~S TO ~A FREE LIST, SIZE ~S"
-      ;;           allocation-offset (m-path (memory-mmap memory)) size)
-      (serialize-header (memory-mmap memory) allocation-offset size :active-p nil)
+      (serialize-header (memory-mmap memory) allocation-offset size
+                        :active-p nil)
       ;; FIXME: zero the bytes?
-      (add-to-free-list memory allocation-offset size)
-      allocation-offset)))
+      (push allocation-offset (gethash size (memory-free-list memory))))
+    allocation-offset))
 
 (defun normalize-allocation-data-size (size)
   (cond ((<= size 16)

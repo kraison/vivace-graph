@@ -224,3 +224,64 @@ go."
       (multiple-value-bind (message unmapped) (%al-refusal path)
         (is (search "is not a memory file" message))
         (is (= 1 unmapped))))))
+
+;;; ---------------------------------------------------------------------------
+;;; The free list under two threads (GH #659, #660)
+;;; ---------------------------------------------------------------------------
+
+(defun %al-listed (memory size)
+  "The addresses of the blocks of SIZE that MEMORY's free list holds."
+  (mapcar (lambda (offset) (+ offset graph-db::+allocation-header-size+))
+          (gethash size (graph-db::memory-free-list memory))))
+
+(defun %al-free-behind-held-bins (memory addresses)
+  "Free each of ADDRESSES in a thread of its own while this thread holds
+every bin lock of MEMORY, then let them go; => for each address, T when
+its FREE answered and NIL when it signalled."
+  (let ((results (make-array (length addresses) :initial-element :unset))
+        (started (bt:make-semaphore))
+        (threads nil))
+    (labels ((call-holding (locks fn)
+               (if locks
+                   (bt:with-recursive-lock-held ((first locks))
+                     (call-holding (rest locks) fn))
+                   (funcall fn))))
+      (call-holding
+       (coerce (graph-db::memory-bin-locks memory) 'list)
+       (lambda ()
+         (loop for address in addresses
+               for i from 0
+               do (let ((address address) (i i))
+                    (push (bt:make-thread
+                           (lambda ()
+                             (bt:signal-semaphore started)
+                             (setf (aref results i)
+                                   (handler-case (and (free memory address) t)
+                                     (error () nil)))))
+                          threads)))
+         (dolist (thread threads)
+           (declare (ignorable thread))
+           (bt:wait-on-semaphore started :timeout 10))
+         ;; Time for each FREE to reach its lock.
+         (sleep 0.2))))
+    (mapc #'bt:join-thread threads)
+    (coerce results 'list)))
+
+(test a-free-waits-for-its-bin
+  "GH #659: a FREE that meets a held bin lock puts its block on the free
+list once the lock is let go.  It gave up, and the block was lost until
+the next open."
+  (with-temp-memory (mem)
+    (let ((address (allocate mem 64)))
+      (is (equal '(t) (%al-free-behind-held-bins mem (list address))))
+      (is (equal (list address) (%al-listed mem 64)))
+      (is (= address (allocate mem 64))))))
+
+(test two-frees-of-one-block-are-one-free
+  "GH #660: of two threads that free one block together, one is refused,
+and the block is on the free list once."
+  (with-temp-memory (mem)
+    (let ((address (allocate mem 64)))
+      (is (= 1 (count t (%al-free-behind-held-bins
+                         mem (list address address)))))
+      (is (equal (list address) (%al-listed mem 64))))))
