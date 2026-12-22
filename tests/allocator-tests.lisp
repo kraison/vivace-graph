@@ -234,11 +234,11 @@ go."
   (mapcar (lambda (offset) (+ offset graph-db::+allocation-header-size+))
           (gethash size (graph-db::memory-free-list memory))))
 
-(defun %al-free-behind-held-bins (memory addresses)
-  "Free each of ADDRESSES in a thread of its own while this thread holds
-every bin lock of MEMORY, then let them go; => for each address, T when
-its FREE answered and NIL when it signalled."
-  (let ((results (make-array (length addresses) :initial-element :unset))
+(defun %al-behind-held-bins (memory &rest functions)
+  "Call each of FUNCTIONS in a thread of its own while this thread holds
+every bin lock of MEMORY, then let them go; => what each answered, or
+:SIGNALLED."
+  (let ((results (make-array (length functions) :initial-element :unset))
         (started (bt:make-semaphore))
         (threads nil))
     (labels ((call-holding (locks fn)
@@ -249,20 +249,19 @@ its FREE answered and NIL when it signalled."
       (call-holding
        (coerce (graph-db::memory-bin-locks memory) 'list)
        (lambda ()
-         (loop for address in addresses
+         (loop for function in functions
                for i from 0
-               do (let ((address address) (i i))
+               do (let ((function function) (i i))
                     (push (bt:make-thread
                            (lambda ()
                              (bt:signal-semaphore started)
                              (setf (aref results i)
-                                   (handler-case (and (free memory address) t)
-                                     (error () nil)))))
+                                   (handler-case (funcall function)
+                                     (error () :signalled)))))
                           threads)))
-         (dolist (thread threads)
-           (declare (ignorable thread))
-           (bt:wait-on-semaphore started :timeout 10))
-         ;; Time for each FREE to reach its lock.
+         (loop repeat (length functions)
+               do (bt:wait-on-semaphore started :timeout 10))
+         ;; Time for each to reach its lock.
          (sleep 0.2))))
     (mapc #'bt:join-thread threads)
     (coerce results 'list)))
@@ -270,20 +269,24 @@ its FREE answered and NIL when it signalled."
 (test a-free-waits-for-its-bin
   "GH #659: a FREE that meets a held bin lock puts its block on the free
 list once the lock is let go.  It gave up, and the block was lost until
-the next open."
+the next open.  An ALLOCATE waits too, and takes the block."
   (with-temp-memory (mem)
     (let ((address (allocate mem 64)))
-      (is (equal '(t) (%al-free-behind-held-bins mem (list address))))
+      (is (equal (list (- address graph-db::+allocation-header-size+))
+                 (%al-behind-held-bins mem (lambda () (free mem address)))))
       (is (equal (list address) (%al-listed mem 64)))
-      (is (= address (allocate mem 64))))))
+      (is (equal (list address)
+                 (%al-behind-held-bins
+                  mem (lambda () (values (allocate mem 64))))))
+      (is (null (%al-listed mem 64))))))
 
 (test two-frees-of-one-block-are-one-free
   "GH #660: of two threads that free one block together, one is refused,
 and the block is on the free list once."
   (with-temp-memory (mem)
-    (let ((address (allocate mem 64)))
-      (is (= 1 (count t (%al-free-behind-held-bins
-                         mem (list address address)))))
+    (let* ((address (allocate mem 64))
+           (free (lambda () (free mem address))))
+      (is (= 1 (count :signalled (%al-behind-held-bins mem free free))))
       (is (equal (list address) (%al-listed mem 64))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -298,7 +301,8 @@ block ends with its file, on a page boundary, opens and goes on growing."
     (setf mem (%al-reopen mem))         ; its size is now the whole file's
     (let ((address (allocate mem (- (unallocated-memory-available mem)
                                     graph-db::+allocation-header-size+))))
-      (is (= 65536 (memory-pointer mem)))
+      (is (= 65536 (memory-pointer mem) (graph-db::memory-size mem))
+          "an exact fit does not grow the file")
       (is (equal (list address) (%al-blocks mem)))
       (setf mem (%al-reopen mem))
       (is (equal (list address) (%al-blocks mem)))
