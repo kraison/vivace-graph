@@ -285,3 +285,21 @@ and the block is on the free list once."
       (is (= 1 (count t (%al-free-behind-held-bins
                          mem (list address address)))))
       (is (equal (list address) (%al-listed mem 64))))))
+
+;;; ---------------------------------------------------------------------------
+;;; The heap walk and the allocation pointer (GH #661 to #663)
+;;; ---------------------------------------------------------------------------
+
+(test a-heap-full-to-a-page-boundary-opens
+  "GH #661: a walk ends at the allocation pointer, so a heap whose last
+block ends with its file, on a page boundary, opens and goes on growing."
+  ;; 64 KiB is a whole number of pages wherever a page is 4 or 16 KiB.
+  (with-temp-memory (mem :size (- 65536 graph-db::+memory-usable-offset+ 1))
+    (setf mem (%al-reopen mem))         ; its size is now the whole file's
+    (let ((address (allocate mem (- (unallocated-memory-available mem)
+                                    graph-db::+allocation-header-size+))))
+      (is (= 65536 (memory-pointer mem)))
+      (is (equal (list address) (%al-blocks mem)))
+      (setf mem (%al-reopen mem))
+      (is (equal (list address) (%al-blocks mem)))
+      (is (equal (list address (allocate mem 16)) (%al-blocks mem))))))

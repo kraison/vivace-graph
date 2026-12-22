@@ -145,21 +145,28 @@ for it: a FREE that gave up lost its block (GH #659)."
   (nth-value 1 (deserialize-header (memory-mmap memory) allocation-offset)))
 
 (defun map-memory (fn memory &key collect-p include-free-p)
-  (let ((allocation-offset (memory-data-offset memory)) (done-p nil) (r nil))
-    (loop until done-p
+  "Call FN with the address, the size and the free flag of each block of
+MEMORY; => with COLLECT-P, the list of what it answered.  A free block is
+left out unless INCLUDE-FREE-P.  Ends at the allocation pointer as it was
+at the call: past it may lie the end of the file (GH #661)."
+  (let ((allocation-offset (memory-data-offset memory))
+        (end (memory-pointer memory))
+        (r nil))
+    (loop while (< allocation-offset end)
        do
          (multiple-value-bind (size free-p)
              (deserialize-header (memory-mmap memory) allocation-offset)
-           ;;(log:debug "GOT BLOCK OF ~A BYTES AT OFFSET ~A" block-len allocation-offset)
-           (if (= 0 size)
-               (setq done-p t)
-               (let ((allocation-data-offset (+ +allocation-header-size+
-                                                allocation-offset)))
-                 (when (or include-free-p (not free-p))
-                   (if collect-p
-                       (push (funcall fn allocation-data-offset size free-p) r)
-                       (funcall fn allocation-data-offset size free-p)))
-                 (incf allocation-offset (+ +allocation-header-size+ size))))))
+           (when (= 0 size)
+             (log:warn "~A: no block at ~S, and the heap ends at ~S"
+                       (memory-location memory) allocation-offset end)
+             (return))
+           (let ((allocation-data-offset (+ +allocation-header-size+
+                                            allocation-offset)))
+             (when (or include-free-p (not free-p))
+               (if collect-p
+                   (push (funcall fn allocation-data-offset size free-p) r)
+                   (funcall fn allocation-data-offset size free-p)))
+             (incf allocation-offset (+ +allocation-header-size+ size)))))
     (when collect-p
       (nreverse r))))
 
@@ -208,7 +215,6 @@ for it: a FREE that gave up lost its block (GH #659)."
                                        :size (+ 1 +memory-usable-offset+ size)))))
     (set-byte (memory-mmap memory) +memory-magic-byte-offset+ +data-magic-byte+)
     (set-byte (memory-mmap memory) +memory-storage-version-offset+ +storage-version+)
-    (init-free-list memory)
     (set-memory-pointer memory (memory-pointer memory))
     memory))
 
