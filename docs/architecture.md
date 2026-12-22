@@ -171,7 +171,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
 *Drawn from:* `graph.lisp:537-709, 974-1281, 1442-1584`;
-`allocator.lisp:3-8, 229-240`; `linear-hash.lisp:61-64, 280-317, 658-779`;
+`allocator.lisp:3-8, 210-223`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
 `edge.lisp:3-8, 75-85`; `schema.lisp:110-120`; `views.lisp:190-244`;

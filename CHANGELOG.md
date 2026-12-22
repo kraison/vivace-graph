@@ -300,6 +300,30 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A `heap.dat` or `indexes.dat` cut short opened, and what was lost read
+  as zeros** (#662). A copy that ran out of disk is one way to get such a
+  file. The next allocation then grew it over the cut. `open-graph` now
+  refuses a file whose allocation pointer lies outside it, and names the
+  file: restore it from a backup.
+
+- **Freed space could be lost until the next open** (#659, SBCL). A `free`
+  that met another thread at the same free list marked its block free and
+  left it off the list. `delete-view` beside commits is one way there.
+
+- **Two threads that freed one block could both succeed** (#660), and the
+  block was then handed out twice. One is refused now. No caller in the
+  engine is known to do this.
+
+- **A store whose heap was exactly full, in a file that ends on a page
+  boundary, could not be opened again** (#661). It takes a `heap-size` or
+  `index-size` that is not a multiple of the page size, so not the
+  defaults.
+
+- **A process killed inside an allocation could hide every later block
+  from the heap walk** (#663), so freed space past it was not reused after
+  a reopen. No data was lost. A store that already has such a hole keeps
+  it, and logs a warning at open.
+
 - **`unique-lookup` and `find-by-unique` did not find a stored
   timestamp, uuid, or number of another type** (#652), such as `5` by
   `5.0d0`, though a commit of the same value was refused. They compare by
@@ -561,6 +585,11 @@ between releases; cutting a release renames it to the new version and dates it.
   before.
 
 ### Removed
+
+- **Allocator code nothing called** (#604): `test-allocator`, the
+  `memory` structure's `free-list-thread`, `cache` and `cache-lock`, and
+  `serialize-pointer` and `deserialize-pointer` on a `memory`. None was
+  exported.
 
 - **Transaction code nothing called** (#604). The single-shot
   persistence path `persist-transaction`, with `persist-tx`, its two

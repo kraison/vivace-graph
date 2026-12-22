@@ -434,6 +434,10 @@ This is not the Lisp runtime's heap; it is a separate, persistent heap implement
 
 - *Re-use:* The next time the `allocate` function is called for a new piece of data, it first checks the free list (in `maybe-allocate-from-free-list`) to see if an appropriately sized, reusable block is available. This recycling of space minimizes file growth and prevents fragmentation, which is critical for long-term performance. If no suitable block is found, the heap is extended.
 
+- *At open:* the free list is in memory only. ~open-memory~ walks the region from block to block, up to its allocation pointer, and lists the blocks marked free.
+
+- *A damaged region.* ~open-memory~ refuses a file that lacks the magic byte, is of another storage version, or has an allocation pointer outside the file (GH #662). The last is what a copy cut short looks like. ~open-graph~ then signals an error that names the file: restore it from a backup. ~indexes.dat~ is a region of the same kind and is checked the same way.
+
 *** The Primary Tables (~linear-hash.lisp~): How nodes are indexed by ID
 
 Given a node's 16-byte UUID, how does VivaceGraph quickly find its core metadata (like its type, revision number, and the data-pointer into the heap)? The answer is a persistent, on-disk hash table. VivaceGraph uses a classic data structure called a *Linear Hash Table* for this purpose, implemented in ~linear-hash.lisp~.
