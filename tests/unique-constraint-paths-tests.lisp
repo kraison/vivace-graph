@@ -434,6 +434,56 @@ logged; a deleted node holds nothing.  Each in both forms."
             (%ucp-close g nil)
             (collect-garbage)))))))
 
+;;; --- A sidecar readable in part ------------------------------------------
+
+(test an-open-on-a-partly-readable-sidecar-claims-nothing-twice
+  "The indexes read before a record of an unknown shape stay, and the
+rebuild runs over them: a value is held once, by its own node, and is
+free once that node is deleted.  Each form, on each on-disk backend."
+  (dolist (*index-backend* '(:skip-list :bplus-tree))
+    (dolist (tuple '(nil t))
+      (with-temp-directory (dir)
+        (let* ((path (namestring dir)) (g nil) (id nil) (warned 0)
+               (slot (if tuple '(k o) 'k))
+               (value (if tuple '("a" "x") "a"))
+               (name (%ucp-type "UCP-PARTLY-" (not tuple)))
+               (file (graph-db::unique-index-root-file path)))
+          (when tuple (eval `(def-unique ,name (k o) :ucp-graph)))
+          (setf g (%ucp-make-graph nil path))
+          (let ((*graph* g)) (setf id (%ucp-add name :k "a" :o "x")))
+          (%ucp-close g nil)
+          (let* ((records (cl-store:restore file))
+                 (address (fifth (find name records :key #'first)))
+                 (text nil))
+            (cl-store:store (append records '((:from-the-future))) file)
+            (setf text
+                  (%ucp-logged
+                   (lambda ()
+                     (handler-bind
+                         ((warning (lambda (w)
+                                     (when (search "is unreadable"
+                                                   (princ-to-string w))
+                                       (incf warned))
+                                     (muffle-warning w))))
+                       (setf g (%ucp-open-graph nil path))))))
+            (unwind-protect
+                 (let* ((*graph* g) (uix (%ucp-index g name slot)))
+                   (is (= 1 warned) "control: the rebuild ran")
+                   (is (eql address
+                            (graph-db::view-index-address
+                             (graph-db::unique-index-skip-list uix)))
+                       "control: over the index the sidecar named")
+                   (is-false (search "duplicate key" text)
+                             "~A, tuple ~S: ~A" *index-backend* tuple text)
+                   (is (= 1 (graph-db::uix-count uix)))
+                   (is (equalp id (%ucp-holder g name slot value)))
+                   (is-true (%ucp-refused-p name :k "a" :o "x"))
+                   (with-transaction () (mark-deleted (lookup-vertex id)))
+                   (is (= 0 (graph-db::uix-count uix)))
+                   (is-false (%ucp-refused-p name :k "a" :o "x")))
+              (%ucp-close g nil)
+              (collect-garbage))))))))
+
 ;; Graph names of their own: one with a DEF-UNIQUE and no :UNIQUE slot,
 ;; one with neither.
 (eval-when (:load-toplevel :execute)
@@ -612,14 +662,36 @@ on enforcing (GH #651)."
         (is-true (%ucp-refused-p name :k "a" :o "x")
                  "~A, memory ~S" name memory)))))
 
-(defun %ucp-mixin (slot-options)
-  "The names of a fresh mix-in with a slot M, and a type inheriting it."
-  (let ((mixin (uq-fresh-class-name "UCP-MIXIN-"))
-        (name (uq-fresh-class-name "UCP-MIXED-")))
+(defun %ucp-mixin-alone (slot-options)
+  "The name of a fresh mix-in with a slot M, not finalized."
+  (let ((mixin (uq-fresh-class-name "UCP-MIXIN-")))
     (eval `(defclass ,mixin () ((m :initarg :m ,@slot-options))
              (:metaclass graph-db::node-class)))
+    mixin))
+
+(defun %ucp-mixin (slot-options)
+  "The names of a fresh mix-in with a slot M, and a type inheriting it."
+  (let ((mixin (%ucp-mixin-alone slot-options))
+        (name (uq-fresh-class-name "UCP-MIXED-")))
     (eval `(def-vertex ,name (,mixin) () :ucp-graph))
     (values mixin name)))
+
+(test a-class-nothing-has-finalized-describes-no-constraint
+  "Its slots cannot be read yet: both descriptor lists are empty, not an
+error, until it is finalized."
+  (with-ucp-graph (g nil)
+    (dolist (tuple '(nil t))
+      (let* ((mixin (%ucp-mixin-alone (unless tuple '(:unique t))))
+             (class (find-class mixin)))
+        (when tuple (eval `(def-unique ,mixin (m) :ucp-graph)))
+        (flet ((described ()
+                 (if tuple
+                     (graph-db::class-unique-tuple-specs class g)
+                     (graph-db::class-unique-slots class))))
+          (is (null (described)) "tuple ~S" tuple)
+          (is-false (graph-db::class-finalized-p class))
+          (graph-db::%finalized-precedence-list class)
+          (is (= 1 (length (described))) "tuple ~S" tuple))))))
 
 (test a-lookup-through-a-mixin-nothing-has-finalized
   "A constraint declared on a mix-in is read through it, in both forms,
