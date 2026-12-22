@@ -122,3 +122,105 @@ skipped unless include-free-p is set)."
              (is (equalp #(10 11 12 13 14 15 16 17)
                          (get-bytes mem2 offset 8)))
           (close-memory mem2))))))
+
+;;; ---------------------------------------------------------------------------
+;;; The paths no other test takes (GH #604)
+;;; ---------------------------------------------------------------------------
+
+(defun %al-blocks (memory)
+  "The address of every block a walk of MEMORY sees, live and free."
+  (map-memory (lambda (address size free-p)
+                (declare (ignore size free-p))
+                address)
+              memory :collect-p t :include-free-p t))
+
+(defun %al-reopen (memory)
+  "Close MEMORY and open its file again."
+  (close-memory memory)
+  (open-memory (graph-db::memory-location memory)))
+
+(test a-heap-grows-by-whole-extents
+  "An allocation the heap has no room for grows its file by as many
+extents as it needs.  What was written stays, the new room takes writes
+to its last byte, and a reopen sees every block."
+  (with-temp-directory (dir)
+    (let* ((extent 65536)
+           (mem (create-memory (namestring (merge-pathnames "heap.dat" dir))
+                               8192 :extent-size extent))
+           (file (+ 8192 graph-db::+memory-usable-offset+ 1)))
+      (unwind-protect
+           (let ((first (allocate mem 64)) second third)
+             (set-byte mem first 42)
+             (is (= 8192 (graph-db::memory-size mem)))
+             (setf second (allocate mem 8000))
+             (is (= (+ file extent) (graph-db::memory-size mem)))
+             ;; Most of an extent is free, so two more are enough.
+             (setf third (allocate mem (* 3 extent)))
+             (is (= (+ file (* 3 extent)) (graph-db::memory-size mem)))
+             (set-byte mem (+ third (* 3 extent) -1) 43)
+             (setf mem (%al-reopen mem))
+             (is (= 42 (get-byte mem first)))
+             (is (= 43 (get-byte mem (+ third (* 3 extent) -1))))
+             (is (equal (list first second third) (%al-blocks mem))))
+        (ignore-errors (close-memory mem))))))
+
+(test an-allocation-past-the-reservation-takes-nothing
+  "An allocation larger than the address space kept for the file signals,
+and the heap goes on as it was."
+  (with-temp-memory (mem)
+    (let ((address (allocate mem 64)) (pointer (memory-pointer mem)))
+      (signals error (allocate mem (expt 2 40)))
+      (is (= pointer (memory-pointer mem)))
+      (is (equal (list address (allocate mem 64)) (%al-blocks mem))))))
+
+(test a-write-below-the-usable-region-is-refused
+  "SET-BYTE, SET-WORD and SERIALIZE-UINT64 refuse an offset inside the
+file's header, and the header keeps its bytes."
+  (with-temp-memory (mem)
+    (let ((offset (1- (memory-data-offset mem))))
+      (flet ((header ()
+               (graph-db::get-bytes (memory-mmap mem) 0 (1+ offset))))
+        (let ((before (header)))
+          (signals error (set-byte mem offset 255))
+          (signals error (graph-db::set-word mem offset 255))
+          (signals error (graph-db::serialize-uint64 mem 255 offset))
+          (is (equalp before (header))))))))
+
+(test a-header-of-no-size-is-refused
+  "SERIALIZE-HEADER refuses a size of 0: a walk would end there."
+  (with-temp-memory (mem)
+    (let ((address (allocate mem 64)))
+      (signals error
+        (graph-db::serialize-header
+         (memory-mmap mem) (- address graph-db::+allocation-header-size+) 0))
+      (is (equal (list address) (%al-blocks mem))))))
+
+(defun %al-refusal (path)
+  "Open the heap file at PATH; => (values MESSAGE UNMAPPED), the error's
+text or NIL, and how many mappings the open let go."
+  (let ((original (fdefinition 'graph-db::munmap-file)) (unmapped 0))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db::munmap-file)
+                 (lambda (&rest args)
+                   (incf unmapped)
+                   (apply original args)))
+           (values (handler-case
+                       (progn (close-memory (open-memory path)) nil)
+                     (error (c) (princ-to-string c)))
+                   unmapped))
+      (setf (fdefinition 'graph-db::munmap-file) original))))
+
+(test a-file-that-is-no-heap-is-refused
+  "OPEN-MEMORY refuses a file without the magic byte and lets its mapping
+go."
+  (with-temp-directory (dir)
+    (let ((path (namestring (merge-pathnames "zeros.dat" dir))))
+      (with-open-file (out path :direction :output
+                                :element-type '(unsigned-byte 8))
+        (write-sequence (make-array 8192 :element-type '(unsigned-byte 8)
+                                         :initial-element 0)
+                        out))
+      (multiple-value-bind (message unmapped) (%al-refusal path)
+        (is (search "is not a memory file" message))
+        (is (= 1 unmapped))))))

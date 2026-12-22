@@ -26,19 +26,10 @@
    #+ccl (make-hash-table :shared t)
    #+ecl (make-hash-table #+graph-db-ecl-sync-hash :synchronized
                            #+graph-db-ecl-sync-hash t))
-  free-list-thread
   (pointer 0 :type (UNSIGNED-BYTE 64))
   (lock (make-rw-lock))
   extent-size data-offset
-  (bin-locks (map-into (make-array +memory-bin-count+) 'make-recursive-lock))
-  (cache-lock (make-rw-lock))
-  (cache
-   #+sbcl (make-hash-table :synchronized t :weakness :value)
-   #+lispworks (make-hash-table :single-thread nil :weak-kind :value)
-   #+ccl (make-hash-table :shared t :weak :value)
-   #+ecl (make-hash-table :weakness :value
-                           #+graph-db-ecl-sync-hash :synchronized
-                           #+graph-db-ecl-sync-hash t)))
+  (bin-locks (map-into (make-array +memory-bin-count+) 'make-recursive-lock)))
 
 (defmethod set-byte ((memory memory) offset byte)
   (declare (type word offset))
@@ -80,12 +71,6 @@
 (defmethod deserialize-uint64 ((memory memory) offset)
   (declare (type word offset))
   (deserialize-uint64 (memory-mmap memory) offset))
-
-(defmethod serialize-pointer ((memory memory) int offset)
-  (serialize-uint64 memory int offset))
-
-(defmethod deserialize-pointer ((memory memory) offset)
-  (deserialize-uint64 memory offset))
 
 (defmethod incf-uint64 ((memory memory) offset)
   (declare (type word offset))
@@ -332,27 +317,3 @@ Older graphs must be migrated first -- see MIGRATE-GRAPH (snapshot + replay)."
         (error "Tried to allocate at unsafe position ~S in ~S"
                allocation-offset memory))
       (values allocation-offset data-size))))
-
-#+sbcl
-(defun test-allocator ()
-  (let ((memory (create-memory "/var/tmp/testmem.dat" 10240))
-        (pointers nil) (threads nil)
-        (gate (sb-concurrency:make-gate :open nil)))
-    (unwind-protect
-         (progn
-           (dotimes (i 100)
-             (push
-              (make-thread
-               (lambda ()
-                 (sb-concurrency:wait-on-gate gate)
-                 (let ((pointer (allocate memory 100)))
-                   (push pointer pointers))))
-              threads))
-           (sb-concurrency:open-gate gate)
-           (log:debug "THREAD: ~A" (length threads))
-           (loop until (notany 'thread-alive-p threads) do (sleep 1))
-           (dolist (p pointers)
-             (free memory p)))
-      (progn
-        (close-memory memory)
-        (delete-file "/var/tmp/testmem.dat")))))
