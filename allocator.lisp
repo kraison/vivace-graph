@@ -100,6 +100,10 @@
 
 ;;; Allocations
 
+;; NOTINLINE so a test can stop ALLOCATE at either with an FDEFINITION swap:
+;; ECL compiles a same-file call directly (see %MUNMAP-OR-WARN, mmap.lisp).
+(declaim (notinline serialize-header set-memory-pointer))
+
 (defmacro with-locked-bin ((memory size) &body body)
   "Run BODY holding the lock of SIZE's bin in MEMORY's free list.  Waits
 for it: a FREE that gave up lost its block (GH #659)."
@@ -295,16 +299,16 @@ and the file's end at ~D.  Restore it from a backup."
   (- (memory-size memory) (memory-pointer memory)))
 
 (defun allocate-from-memory (memory data-size)
-  (let ((current-pointer nil)
-        (allocation-size (+ +allocation-header-size+ data-size))
+  (let ((allocation-size (+ +allocation-header-size+ data-size))
         (available-size (unallocated-memory-available memory)))
     (when (< available-size allocation-size)
       (grow-memory memory (- allocation-size available-size)))
-    (setq current-pointer (memory-pointer memory))
-    (set-memory-pointer memory
-                        (+ (memory-pointer memory) allocation-size))
-    (serialize-header (memory-mmap memory) current-pointer data-size
-                      :active-p t)))
+    (let ((allocation-offset (memory-pointer memory)))
+      ;; The header before the pointer.  A process killed between the two
+      ;; then leaves it past the pointer, where no walk looks (GH #663).
+      (prog1 (serialize-header (memory-mmap memory) allocation-offset data-size
+                               :active-p t)
+        (set-memory-pointer memory (+ allocation-offset allocation-size))))))
 
 (defun allocate (memory data-size)
   (setq data-size (normalize-allocation-data-size data-size))

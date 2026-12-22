@@ -346,3 +346,48 @@ wrote over the magic byte.  An empty heap's pointer is the lowest one."
           (dotimes (i 8) (write-byte (ldb (byte 8 (* 8 i)) lowest) out)))
         (setf mem (open-memory path))
         (is (= lowest (memory-pointer mem)))))))
+
+(defun %al-allocate-killed-in (function memory size)
+  "Allocate SIZE bytes of MEMORY, stopped as FUNCTION is called, as a
+process killed there would be; => whether it was stopped."
+  (let ((original (fdefinition function)))
+    (unwind-protect
+         (catch 'killed
+           (setf (fdefinition function)
+                 (lambda (&rest args)
+                   (declare (ignore args))
+                   (throw 'killed t)))
+           (allocate memory size)
+           nil)
+      (setf (fdefinition function) original))))
+
+(test a-kill-inside-allocate-hides-no-block
+  "GH #663: whichever of its two writes a killed ALLOCATE did not reach,
+the next open's walk still sees every block, and the free list holds the
+free ones."
+  (dolist (function '(graph-db::set-memory-pointer
+                      graph-db::serialize-header))
+    (with-temp-memory (mem)
+      (let ((before (loop repeat 3 collect (allocate mem 64)))
+            after)
+        (is-true (%al-allocate-killed-in function mem 64))
+        (setf mem (%al-reopen mem)
+              after (loop repeat 5 collect (allocate mem 64)))
+        (is (equal (append before after) (%al-blocks mem))
+            "~A: the walk sees every block" function)
+        (dolist (address after) (free mem address))
+        (setf mem (%al-reopen mem))
+        (is (equal after (sort (%al-listed mem 64) #'<))
+            "~A: the freed blocks are listed again" function)))))
+
+(test a-walk-ends-at-a-hole
+  "A heap an older version was killed in holds a header of 0 inside its
+used region (GH #663).  A walk ends there, and the heap opens and
+allocates."
+  (with-temp-memory (mem)
+    (let ((address (allocate mem 64)))
+      (graph-db::set-memory-pointer mem (+ (memory-pointer mem) 72))
+      (setf mem (%al-reopen mem))
+      (is (equal (list address) (%al-blocks mem)))
+      (is (= (+ address 144) (allocate mem 64)))
+      (is (equal (list address) (%al-blocks mem))))))
