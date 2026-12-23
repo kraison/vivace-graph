@@ -127,7 +127,8 @@ each vertex final value must equal 40 with no lost updates."
       ;; Sort by offset, check no two ranges overlap
       (let* ((header-size 8)  ; +allocation-header-size+
              (pairs (remove nil (coerce results 'list)))
-             (sorted (sort pairs #'< :key #'car)))
+             ;; A copy: SORT may leave PAIRS any tail of the result.
+             (sorted (sort (copy-list pairs) #'< :key #'car)))
         (is (= (* n-threads n-allocs) (length pairs))
             "Expected ~D allocations; got ~D"
             (* n-threads n-allocs) (length pairs))

@@ -666,6 +666,157 @@ application, holds a .dirty: the open of the location leaves it."
       (setf g (pv-open #'open-graph dir))
       (is-false (uiop:directory-exists-p old) "gone once it was closed"))))
 
+(defun pcr-write (directory name)
+  "Make DIRECTORY with a file NAME in it."
+  (with-open-file (out (ensure-directories-exist
+                        (merge-pathnames name directory))
+                       :direction :output :if-exists :supersede)
+    (write-line "x" out)))
+
+(defmacro with-pcr-store ((store new old) &body body)
+  "Plain directories: STORE, holding a file \"old\", and the NEW and OLD a
+replacement of it uses, not made."
+  `(with-temp-directory (temp)
+     (pcr-write (merge-pathnames "store/" temp) "old")
+     (let* ((,store (graph-db::%store-directory
+                     (merge-pathnames "store/" temp)))
+            (,new (graph-db::%replacement-sibling ,store ".replacement"))
+            (,old (graph-db::%replacement-sibling ,store ".replaced")))
+       (declare (ignorable ,new ,old))
+       ,@body)))
+
+(defun pcr-names (directory)
+  (and (uiop:directory-exists-p directory)
+       (sort (graph-db::%posix-directory-names directory) #'string<)))
+
+(test a-replacement-whose-build-fails-leaves-the-store
+  "The build's error reaches the caller, and what it built is gone."
+  (with-pcr-store (store new old)
+    (is (equal "no" (handler-case
+                        (graph-db::%replace-store
+                         store (lambda (directory)
+                                 (pcr-write directory "built")
+                                 (error "no")))
+                      (error (c) (princ-to-string c)))))
+    (is (equal '("old") (pcr-names store)))
+    (is-false (uiop:directory-exists-p new))
+    (is-false (uiop:directory-exists-p old))))
+
+(test a-replacement-cut-short-before-its-first-rename-is-abandoned
+  "The store is still in its place: the next open drops the replacement and
+the store's marker, and the store is as it was."
+  (with-pcr-store (store new old)
+    (pcr-write new "built")
+    (graph-db::%write-replacement-marker new store :complete)
+    (graph-db::%write-replacement-marker store store :replaced)
+    (is (eq t (graph-db::%finish-store-replacement store)))
+    (is (equal '("old") (pcr-names store)))
+    (is-false (uiop:directory-exists-p new))
+    (is (null (graph-db::%finish-store-replacement store)))))
+
+(test a-marker-cut-short-in-the-store-is-removed
+  "A kill while the store's own marker was written, its replacement gone."
+  (with-pcr-store (store new old)
+    (pcr-write store "replacement.tmp")
+    (is (eq t (graph-db::%finish-store-replacement store)))
+    (is (equal '("old") (pcr-names store)))))
+
+(test an-obstacle-stops-a-replacement-before-it-builds
+  "%REPLACE-STORE checks for itself, not only COMPACT-DEVICE before it."
+  (with-pcr-store (store new old)
+    (pcr-write old "someone's")
+    (is (search "in the way"
+                (handler-case (graph-db::%replace-store
+                               store (lambda (d) (declare (ignore d))
+                                       (fail "it built")))
+                  (error (c) (princ-to-string c)))))
+    (is (equal '("old") (pcr-names store)))
+    (is (equal '("someone's") (pcr-names old)))
+    (is-false (uiop:directory-exists-p new))))
+
+(test another-stores-replacement-beside-a-store-is-left-alone
+  "Markers that name another store claim nothing here, though the names of
+the directories do."
+  (with-pcr-store (store new old)
+    (let ((other (merge-pathnames "other/" temp)))
+      (dolist (directory (list new old))
+        (pcr-write directory "theirs")
+        (graph-db::%write-replacement-marker directory other :complete))
+      (is (null (graph-db::%replacement-claim old store)))
+      (is (null (graph-db::%finish-store-replacement store)))
+      (dolist (directory (list new old))
+        (is (equal '("replacement.dat" "theirs") (pcr-names directory)))))))
+
+(test a-replacement-beside-an-unknown-old-directory-is-kept
+  "Which of the two is the store's is not known, so neither goes."
+  (with-pcr-store (store new old)
+    (pcr-write new "built")
+    (graph-db::%write-replacement-marker new store :complete)
+    (pcr-write old "someone's")
+    (is (null (graph-db::%finish-store-replacement store)))
+    (is (equal '("built" "replacement.dat") (pcr-names new)))
+    (is (equal '("someone's") (pcr-names old)))))
+
+(test a-marker-being-written-stays-beside-another-stores-marker
+  "The store is then a replacement of that other one, not finished here."
+  (with-pcr-store (store new old)
+    (graph-db::%write-replacement-marker
+     store (merge-pathnames "other/" temp) :building)
+    (pcr-write store "replacement.tmp")
+    (is (null (graph-db::%finish-store-replacement store)))
+    (is (equal '("old" "replacement.dat" "replacement.tmp")
+               (pcr-names store)))))
+
+(test links-beside-a-store-are-no-replacements-of-it
+  "Though what they reach is marked as one: nothing is deleted there."
+  (with-pcr-store (store new old)
+    (let ((elsewhere (merge-pathnames "elsewhere/" temp)))
+      (pcr-write elsewhere "precious")
+      (graph-db::%write-replacement-marker elsewhere store :complete)
+      (graph-db::%write-replacement-marker store store :complete)
+      (dolist (directory (list new old))
+        (pcd-link (graph-db::%directory-namestring-bare elsewhere)
+                  (graph-db::%directory-namestring-bare directory))
+        (is (null (graph-db::%replacement-state directory store)))
+        (is (null (graph-db::%replacement-claim directory store)))
+        (is (null (graph-db::%replacement-debris-p directory)))
+        (signals error
+          (graph-db::%delete-replacement-directory directory)))
+      (graph-db::%finish-store-replacement store)
+      (is (equal '("precious" "replacement.dat") (pcr-names elsewhere)))
+      (dolist (directory (list new old))
+        (is-true (graph-db::%link-p directory))))))
+
+(test an-old-store-that-cannot-be-read-does-not-stop-the-open
+  "Its marker is unreadable and the store is in its place: the old one is
+left, and nothing is signalled."
+  (with-pcr-store (store new old)
+    (pcr-write old "theirs")
+    (pcr-write old "replacement.dat")
+    (is (eq :unreadable (graph-db::%replacement-claim old store)))
+    (is (null (graph-db::%finish-store-replacement store)))
+    (is (equal '("old") (pcr-names store)))
+    (is (equal '("replacement.dat" "theirs") (pcr-names old)))))
+
+(test only-debris-is-removed-as-debris
+  "And a directory with no marker is still deleted whole when asked."
+  (with-pcr-store (store new old)
+    (is (null (graph-db::%remove-replacement-debris new)))
+    (pcr-write new "built")
+    (graph-db::%remove-replacement-debris new)
+    (is (equal '("built") (pcr-names new)))
+    (graph-db::%delete-replacement-directory new)
+    (is-false (uiop:directory-exists-p new))))
+
+(test a-stores-own-marker-does-not-make-it-a-leftover
+  "Only a marker naming another store does."
+  (with-pcr-store (store new old)
+    (graph-db::%write-replacement-marker store store :replaced)
+    (is-false (graph-db::%replacement-leftover-p store))
+    (graph-db::%write-replacement-marker
+     store (merge-pathnames "other/" temp) :replaced)
+    (is-true (graph-db::%replacement-leftover-p store))))
+
 (test make-graph-refuses-what-a-compaction-left
   "A kill during the clear left the old store's directory holding only its
 marker; a store made there would be taken for it and deleted."

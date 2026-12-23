@@ -94,6 +94,34 @@ cl-store-ecl.lisp relies on, and is verified on SBCL and ECL."
                 do (setf (slot-value copy name) new))
           copy))))
 
+(defun %backup-literalize-list (list)
+  "LIST, dotted or not, with each element and its end literalized; LIST
+itself when nothing changed, else a copy that shares the cells past the
+last change.  A loop: a slot may hold a list deeper than the stack
+(GH #10000)."
+  (let ((changed '()) (cell list))
+    (loop while (consp cell)
+          do (let ((new (backup-literalize (car cell))))
+               (unless (eq new (car cell))
+                 (push (cons cell new) changed)))
+             (setf cell (cdr cell)))
+    (let* ((end (backup-literalize cell))
+           (same-end (eq end cell)))
+      (if (and same-end (null changed))
+          list
+          (let ((rest (if same-end (cdr (car (first changed))) end))
+                (stop (and same-end (car (first changed))))
+                (copied '()))
+            (setf changed (nreverse changed))
+            (loop for c = list then (cdr c)
+                  while (consp c)
+                  do (push (if (eq c (car (first changed)))
+                               (cdr (pop changed))
+                               (car c))
+                           copied)
+                  until (eq c stop))
+            (nreconc copied rest))))))
+
 (defun backup-literalize (object)
   "OBJECT with every specialized vector wrapped for printing; OBJECT
 ITSELF (EQ) when nothing inside needed wrapping -- the common case, and
@@ -113,11 +141,7 @@ RECREATE-GRAPH's :PACKAGE-NAME."
     ;; specialized vector, and copying every cons of every alist made
     ;; the printer walk a per-node allocation for nothing.  EQ results
     ;; propagate bottom-up, so the common case allocates zero.
-    (cons (let ((head (backup-literalize (car object)))
-                (tail (backup-literalize (cdr object))))
-            (if (and (eq head (car object)) (eq tail (cdr object)))
-                object
-                (cons head tail))))
+    (cons (%backup-literalize-list object))
     (string object)
     (vector
      (if (eq (array-element-type object) t)
@@ -372,6 +396,18 @@ recorded location is stale after the copy and OPEN-LHASH resets it
               (carry (concatenate 'string name (file-namestring f))))))))
     (nreverse carried)))
 
+(defun %abandon-migration (graph directory kept)
+  "Close GRAPH, which a failed MIGRATE-GRAPH was filling, and delete what is
+in DIRECTORY, its native path, but the names in KEPT (GH #10001).  Signals
+no error: the failure that led here is the one to report.  A store that
+would not close is left, with its .dirty."
+  (handler-case
+      (progn (close-graph graph :snapshot-p nil)
+             (%delete-contents directory kept))
+    (error (c)
+      (log:warn "MIGRATE-GRAPH: what a failed migration made was left: ~A"
+                c))))
+
 (defun migrate-graph (name old-location new-location
                       &key (package :graph-db) include-deleted-p
                            (delete-snapshot-p t) renumber-p
@@ -425,22 +461,23 @@ live-node scan whenever its sidecar is absent (graph.lisp's
 RESTORE-*-INDEX-ROOTS -> REBUILD-*-INDEXES), and REBUILD-UNIQUE-INDEXES
 writes via UIX-PUT per node -- so a crashed source, or one from before its
 sidecar existed, is modified further by this open.
-NEW-LOCATION must not already hold a graph.  The CLOS classes for the graph's
-node types must already be defined in this image (load your DEF-VERTEX /
-DEF-EDGE forms first).  :INCLUDE-DELETED-P carries tombstoned nodes across
-too; :DELETE-SNAPSHOT-P (default T) removes the intermediate snapshot file on
-every exit, including a failed migration.
+NEW-LOCATION must not already hold a graph; a migration that fails deletes
+what it made there, and nothing else, so it can be run again.  The CLOS
+classes for the graph's node types must already be defined in this image
+(load your DEF-VERTEX / DEF-EDGE forms first).  :INCLUDE-DELETED-P carries
+tombstoned nodes across too; :DELETE-SNAPSHOT-P (default T) removes the
+intermediate snapshot file on every exit, including a failed migration.
 
 :SNAPSHOT-FILE defaults to a PER-RUN path under the temporary directory.  It is
 deliberately not keyed on NAME alone: such a path is constant across runs, users
 and processes on a host, so an aborted migration left a file behind that made
 every later migration of that name fail with a bare FILE-EXISTS (GH #98).  Pass
 an explicit path if you want a predictable one."
-  (when (equal (namestring (truename (ensure-directories-exist
-                                      (merge-pathnames "" old-location))))
-               (ignore-errors
-                (namestring (truename (merge-pathnames "" new-location)))))
-    (error "MIGRATE-GRAPH: old and new locations must differ (~A)" old-location))
+  (let ((old (uiop:directory-exists-p old-location))
+        (new (uiop:directory-exists-p new-location)))
+    (when (and old new (uiop:pathname-equal (truename old) (truename new)))
+      (error "MIGRATE-GRAPH: old and new locations must differ (~A)"
+             old-location)))
   (let ((old-schema nil))
     ;; The snapshot is removed on EVERY exit, not just the success path (GH #98):
     ;; an abort anywhere below used to leak it, and with the old name-only default
@@ -473,9 +510,15 @@ an explicit path if you want a predictable one."
                  (close-graph old :snapshot-p nil))))
            ;; 2. Create the v3 graph, install the schema (verbatim, or
            ;;    renumbered from the registry), replay.
-           (let ((new (let ((*schema-update-suppressed* t))
-                        (make-graph name new-location))))
-             (handler-case
+           (let* ((directory (%directory-namestring-bare
+                              (uiop:ensure-directory-pathname new-location)))
+                  ;; One path for the listing and the deletion.
+                  (kept (when (%posix-directory-p directory)
+                          (%posix-directory-names directory)))
+                  (new (let ((*schema-update-suppressed* t))
+                         (make-graph name new-location)))
+                  (done nil))
+             (unwind-protect
                  (multiple-value-bind (schema unified)
                      (if renumber-p
                          (renumber-schema old-schema (ensure-type-registry))
@@ -511,10 +554,10 @@ into v~D graph ~A" +storage-version+ new-location)
                          (uiop:copy-file src-rec dst-rec)
                          (when (probe-file dst-rec)
                            (delete-file dst-rec))))
+                   (setf done t)
                    (values new unified))
-               (error (c)
-                 (close-graph new)
-                 (error c)))))
+               (unless done
+                 (%abandon-migration new directory kept)))))
       (when delete-snapshot-p
         (ignore-errors (delete-file snapshot-file))))))
 
@@ -645,9 +688,9 @@ what a kill leaves before a marker is whole or after it is deleted."
 
 (defun %delete-contents (directory &optional keep)
   "Delete every entry of the directory at the native path DIRECTORY but the
-one named KEEP.  A link is unlinked, never followed."
+ones named in the list KEEP.  A link is unlinked, never followed."
   (dolist (name (%posix-directory-names directory))
-    (unless (equal name keep)
+    (unless (member name keep :test #'equal)
       (let ((path (concatenate 'string directory "/" name)))
         (cond ((%posix-readlink path) (%posix-unlink path))
               ((%posix-directory-p path)
@@ -664,7 +707,7 @@ store open there, or not closed."
   (let ((bare (%directory-namestring-bare directory)))
     (when (member ".dirty" (%posix-directory-names bare) :test #'string=)
       (error "~A holds a .dirty: a store open there, or not closed." bare))
-    (%delete-contents bare +replacement-marker+)
+    (%delete-contents bare (list +replacement-marker+))
     (when (member +replacement-marker+ (%posix-directory-names bare)
                   :test #'string=)
       (%posix-unlink (concatenate 'string bare "/" +replacement-marker+)))
