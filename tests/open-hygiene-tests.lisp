@@ -1782,6 +1782,34 @@ the close flushed, the ones it says it lost, and whether it left .dirty."
                     (values lost dirty-p))))
           "~A" name))))
 
+(test a-failed-snapshot-is-reported-unless-writes-were-lost
+  "GH #10021: the warning says that the data on disk is intact."
+  (dolist (lost-p '(nil t))
+    (with-temp-directory (dir)
+      (let ((g (make-graph :oh-graph (namestring dir) :buffer-pool-size 1000))
+            (warnings '()) (problem nil))
+        (handler-bind ((warning (lambda (c)
+                                  (push (princ-to-string c) warnings)
+                                  (muffle-warning c))))
+          (call-with-engine-function
+           'graph-db::snapshot
+           (lambda (old)
+             (declare (ignore old))
+             (lambda (&rest args)
+               (declare (ignore args))
+               (error "no snapshot today")))
+           (lambda ()
+             (with-lost-flushes (path (and lost-p (search "heap.dat" path)))
+               (handler-case (close-graph g)
+                 (close-lost-writes-error (c) (setf problem c)))))))
+        (is (eq lost-p (not (null problem))))
+        (is (= (if lost-p 0 1)
+               (count-if (lambda (w) (and (search "no snapshot today" w)
+                                          (search "intact" w)))
+                         warnings))
+            "~S" warnings)
+        (collect-garbage)))))
+
 (test a-second-close-leaves-the-marker
   "GH #10021: closing the graph again does not make its store clean."
   (with-temp-directory (dir)
@@ -1825,7 +1853,10 @@ once everything is saved and closed."
         (is (search "injected"
                     (princ-to-string (dirty-marker-left-cause problem))))
         (is (equal (namestring dir)
-                   (namestring (dirty-marker-left-location problem)))))
+                   (namestring (dirty-marker-left-location problem))))
+        (let ((text (princ-to-string problem)))
+          (is (search (namestring dir) text))
+          (is (search "injected" text))))
       (is-false warned)
       (is-false (graph-db::graph-open-p g))
       (is-true (probe-file (%oh-dirty-file dir)))

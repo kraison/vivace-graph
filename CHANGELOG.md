@@ -52,9 +52,9 @@ between releases; cutting a release renames it to the new version and dates it.
   `win32-map.lisp` for Windows. Nothing changes on Linux and macOS.
 
 - **A store can be made, committed to, closed and opened again on
-  Windows** (#10003), and moved to Linux and back while closed. Recovery
-  after a crash, copies, restore and backup are still to come:
-  `docs/windows.md`.
+  Windows** (#10003), and moved to Linux and back while closed. The next
+  open recovers what a killed process had committed (#10008). Copies,
+  restore and backup are still to come: `docs/windows.md`.
 
 - **A commit is refused while the disk is almost full, on Windows**
   (#10008): `disk-room-low-error`, with less free than

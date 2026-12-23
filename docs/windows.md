@@ -3,8 +3,9 @@
 **In progress** (#10003, on the branch `windows-port`), with SBCL only.
 A store can be made, committed to, closed and opened again there, by one
 process after another, and can be copied to Linux and back while it is
-closed. **Do not keep data in one yet:** recovery after a crash, copies,
-restore and backup are not ported. The design is
+closed. A killed process loses no commit it had reported as done: the next
+open recovers them. **Do not keep the only copy of anything in one yet:**
+copies, restore and backup are not ported (#10009). The design is
 `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
@@ -51,8 +52,20 @@ restore and backup are not ported. The design is
   bulk load that writes no log is asked for the 256 MB alone, so keep its
   transactions under 100 MB, or more room free.
 - **Still, do not let the disk fill.** A store's holes take no room until
-  they are written, so another program can fill the disk under a commit
-  or a close. A close that could not save everything signals
+  they are written, so another program can fill the disk under a commit.
+  Tried on a full 3 GB disk, 2026-12-24:
+  - A commit that finds no room for its log file signals error 112 and
+    changes nothing.
+  - One that has its log and finds no room for its data signals
+    `EXCEPTION_IN_PAGE_ERROR` in the thread that commits. The open graph
+    then shows part of it, and the log file stays. **Commit nothing more:
+    close the store, free some space and open it.** The open applies the
+    whole transaction, and would do so over anything committed since
+    (#10029).
+  - No commit that was reported as done was lost, and no close hid a
+    failure. Data written into a hole has its room from then on.
+  - With no space at all a store does not open: error 112.
+- A close that could not save everything signals
   `close-lost-writes-error` and leaves the store marked as not closed
   cleanly (#10021). Recovery does not bring such writes back; a backup
   does.

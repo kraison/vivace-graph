@@ -272,6 +272,63 @@ no open applies it.  Nor does a later transaction get its id."
       (is (equal '((1) (3) ()) (%rl-logged-ids g)))
       (is (null (%rl-files g "txn"))))))
 
+(test a-refused-commit-that-cannot-be-marked-is-still-removed
+  "The caller gets the append's error, not the mark's."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                              :buffer-pool-size 1000 *rl-master*))
+      (%sv-commit "one")
+      (signals %rl-disk-full
+        (%af-call-swapping
+         'graph-db::%flag-transaction-file
+         (lambda (old)
+           (declare (ignore old))
+           (lambda (&rest args)
+             (declare (ignore args))
+             (error "cannot be marked")))
+         (lambda () (%rl-fail-at g 60 (lambda () (%sv-commit "two"))))))
+      (is (null (%rl-files g "txn")))
+      (is (equal (list 1 '(1 nil) 1) (%ra-state g))))))
+
+(test a-commit-whose-log-file-cannot-be-written-leaves-none
+  "A full disk refuses the write: nothing is committed or left behind."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%af-make path))
+      (%af-add "x")
+      (signals %rl-disk-full
+        (%af-call-swapping
+         'graph-db::%posix-write-octets
+         (lambda (old)
+           (lambda (fd octets)
+             (funcall old fd (subseq octets 0 10))
+             (error '%rl-disk-full)))
+         (lambda () (%af-add "y"))))
+      (is (null (%rl-files g "txn")))
+      (is (null (%rl-files g "txn-tmp")))
+      (is (null (%af-find "y")))
+      (%af-add "y")
+      (is-true (%af-find "y")))))
+
+(test a-left-file-that-someone-deleted-is-forgotten
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%af-make path))
+      (let ((tm (graph-db::transaction-manager g)))
+        (with-kept-files () (%af-add "x"))
+        (is (= 1 (length (graph-db::left-files tm))))
+        (mapc #'delete-file (%rl-files g "txn"))
+        (%af-add "y")
+        (is (null (graph-db::left-files tm)))
+        (is (null (%rl-files g "txn")))))))
+
+(test a-log-file-cut-before-its-mark-is-not-marked
+  (with-temp-directory (dir)
+    (let ((file (merge-pathnames "0000000000000001.txn" dir)))
+      (dolist (length (list 0 graph-db::+tx-header-flags-offset+))
+        (with-open-file (s file :direction :output :if-exists :supersede
+                                :element-type '(unsigned-byte 8))
+          (dotimes (i length) (write-byte graph-db::+tx-applied+ s)))
+        (is-false (graph-db::transaction-file-flagged-p file))))))
+
 (test a-refused-commit-is-not-kept-as-committed
   "Where the files of commits are kept, under the type \"committed\"."
   (%rl-with-store (path)
@@ -522,6 +579,22 @@ rest stay, and the checkpoint is done."
     (%rl-with-graph (g (graph-db::open-memory-graph :af-graph path))
       (is-true (%af-find "x"))
       (is-true (%af-find "y")))))
+
+(test a-memory-checkpoint-goes-on-past-a-marked-file
+  "No open replays it, so the later ones need not stay for it."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (graph-db::make-memory-graph :af-graph path))
+      (%af-add "x")
+      (%af-add "y")
+      (let ((first (first (sort (%rl-files g "txn") #'string<
+                                :key #'pathname-name))))
+        (graph-db::%flag-transaction-file-at first)
+        (with-kept-files ((lambda (file)
+                            (equal (pathname-name first)
+                                   (pathname-name file))))
+          (graph-db::checkpoint-memory-graph g))
+        (is (equal (list (pathname-name first))
+                   (mapcar #'pathname-name (%rl-files g "txn"))))))))
 
 (test a-memory-checkpoint-leaves-no-gap
   "A memory graph's journal is its data: no file says it was applied.  One
