@@ -312,6 +312,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A string holding half a surrogate pair could be stored, and its node
+  never read again** (#10015). `serialize` signals now, so the transaction
+  that would store it fails. What is written for every other string is the
+  same.
+- **An empty value with octets after it was read as those octets** (#10016):
+  an index key or view key that was `:||`, `#()`, an empty octet vector or
+  the character of code 0.
+
 - **A `migrate-graph` that failed part way left a partial store that opened
   as a sound one**, and refused the retry (#10001). It now deletes what it
   made at the new location, and only that; the source is untouched as before.

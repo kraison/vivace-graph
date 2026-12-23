@@ -14,10 +14,7 @@
       (serialize v)))
 
 (defgeneric deserialize-help (become object))
-(defgeneric deserialize-help-mmap (become object length header-length))
-(defgeneric make-serialized-key (object))
 (defgeneric deserialize (object))
-(defgeneric serialized-equal (x y))
 
 (let ((length-table #+sbcl (make-hash-table :synchronized t)
                     #+lispworks (make-hash-table :single-thread nil)
@@ -79,6 +76,7 @@
   (let ((mf (mpointer-mmap p)) (offset (mpointer-loc p)))
     (let ((id-byte (or id-byte (get-byte mf offset))))
       (cond ((or (= id-byte +uuid+) ;; These are all fixed length
+                 (= id-byte +bit-vector+)
                  (= id-byte +positive-integer+)
                  (= id-byte +negative-integer+)
                  (= id-byte +character+)
@@ -120,46 +118,8 @@
   (multiple-value-bind (data-length header-length) (extract-length a)
     (values
      (deserialize-help (aref a 0)
-                       (if (> data-length 0)
-                           (subseq a header-length (+ header-length data-length))
-                           (subseq a header-length)))
+                       (subseq a header-length (+ header-length data-length)))
      (+ header-length data-length))))
-
-(defmethod deserialize ((p mpointer))
-  (let ((type-byte (get-byte (mpointer-mmap p) (mpointer-loc p))))
-    (multiple-value-bind (data-length header-length)
-        (extract-length-mmap p type-byte)
-      (incf (mpointer-loc p) header-length)
-      (values (deserialize-help-mmap type-byte p data-length header-length)
-              (+ data-length (mpointer-loc p))))))
-
-(defmethod serialized-equal ((x array) (y array))
-  (declare (type (array (unsigned-byte 8)) x y))
-  (let ((length (length x)))
-    (and (= length (length y))
-         (dotimes (i length t)
-           (let ((x-el (aref x i))
-                 (y-el (aref y i)))
-             (unless (= x-el y-el)
-               (return nil)))))))
-
-(defmethod serialized-equal ((x mpointer) (y mpointer))
-  (let ((type-x (get-byte (mpointer-mmap x) (mpointer-loc x)))
-        (type-y (get-byte (mpointer-mmap y) (mpointer-loc y))))
-    (and (= type-x type-y)
-         (multiple-value-bind (data-length-x header-length-x)
-             (extract-length-mmap y)
-           (multiple-value-bind (data-length-y header-length-y)
-               (extract-length-mmap y)
-             (= data-length-x data-length-y)
-             (= header-length-x header-length-y)
-             (dotimes (i data-length-x t)
-               (let ((x-el (get-byte (mpointer-mmap x)
-                                     (+ i header-length-x (mpointer-loc x))))
-                     (y-el (get-byte (mpointer-mmap y)
-                                     (+ i header-length-y (mpointer-loc y)))))
-                 (unless (= x-el y-el)
-                   (return nil)))))))))
 
 (defmethod deserialize :around (object)
   (handler-case
@@ -194,21 +154,6 @@
                            j
                            (apply #'+ (subseq serialized-slot-lengths 0 i))))
                 (aref (nth i serialized-slots) j))))
-      a)))
-
-(defmethod make-slot-key (id slot-name)
-  (if (symbolp slot-name) (setq slot-name (symbol-name slot-name)))
-  (let* ((serialized-id (serialize-raw-bytes id))
-         (serialized-slot-name (serialize slot-name))
-         (total-length (+ (length serialized-id) (length serialized-slot-name))))
-    (declare (type fixnum total-length))
-    (let ((a (make-array (+ 1 total-length) :element-type '(unsigned-byte 8))))
-      (setf (aref a 0) +slot-key+)
-      (dotimes (i (length serialized-id))
-        (setf (aref a (1+ i)) (aref serialized-id i)))
-      (dotimes (i (length serialized-slot-name))
-        (setf (aref a (+ 1 (length serialized-id) i))
-              (aref serialized-slot-name i)))
       a)))
 
 (defmethod serialize ((ts timestamp))
@@ -416,17 +361,6 @@ to match the layout extract-length / deserialize-help expect for +uuid+."
       (setq int (dpb (elt bytes i) (byte 8 (* i 8)) int)))
     int))
 
-(defmethod deserialize-help-mmap ((become (eql +positive-integer+)) (p mpointer)
-                                  n-bytes header-length)
-  "Decode a positive integer."
-  (declare (ignore header-length))
-  (declare (type integer become))
-  (let ((int 0))
-    (dotimes (i n-bytes)
-      (setq int (dpb (get-byte (mpointer-mmap p) (+ i (mpointer-loc p)))
-                     (byte 8 (* i 8)) int)))
-    int))
-
 (defmethod deserialize-help ((become (eql +negative-integer+)) (bytes array))
   "Decode a negative integer."
   (declare (type (array (unsigned-byte 8)) bytes))
@@ -516,12 +450,23 @@ to match the layout extract-length / deserialize-help expect for +uuid+."
   (%octets-to-string-fast bytes))
 
 
+(defun %refuse-surrogates (string)
+  "Signal when STRING holds a surrogate character: no UTF-8 reader takes
+its octets, and a node's data is read whole or not at all (GH #10015)."
+  (when (find-if (lambda (char) (<= #xD800 (char-code char) #xDFFF)) string)
+    (error "a surrogate character cannot be stored")))
+
 (defmethod serialize ((string string))
   "Unicode aware string encoding. Not as efficient as it could be: creates 2
 arrays: one to get lisp's internal byte representation of the string, and then
 another for prepending our code and the length of the object."
   (let* ((unicode (babel:string-to-octets string))
-         (vector-length (length unicode))
+         (vector-length
+           (let ((n (length unicode)))
+             ;; Longer than the string: not all ASCII.
+             (when (> n (length string))
+               (%refuse-surrogates string))
+             n))
          (encoded-length (encode-length vector-length))
          (length-of-encoded-length (length encoded-length))
          (vec (make-array (+ 1 length-of-encoded-length vector-length)

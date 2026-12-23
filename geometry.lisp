@@ -276,9 +276,3 @@ Restores the classic pre-6e5e368 list-of-pairs structure for callers and exporte
     (%make-geometry :kind kind
                     :coordinates (%normalize-coordinates kind raw-coords))))
 
-
-(defmethod deserialize-help-mmap ((become (eql +geometry+)) (p mpointer)
-                                  n-bytes header-length)
-  (declare (ignore header-length))
-  (deserialize-help +geometry+
-                    (get-bytes (mpointer-mmap p) (mpointer-loc p) n-bytes)))
