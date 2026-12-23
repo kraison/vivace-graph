@@ -61,9 +61,7 @@
 
 ;; MAP_FIXED_NOREPLACE (Linux 4.17+).  "Place the mapping at exactly ADDR, or
 ;; fail with EEXIST" -- the opposite of MAP_FIXED, which places it there by
-;; EVICTING whatever was already mapped.  Used by
-;; EXTEND-RESERVATION-IN-PLACE (mmap.lisp) to claim the range immediately after
-;; a reservation.
+;; EVICTING whatever was already mapped.  Used by %MAP-CLAIM.
 ;;
 ;; Darwin has no equivalent, so it contributes NO BIT there (0).  That is
 ;; deliberate and it is SAFE.  Do NOT be tempted to substitute +MAP-FIXED+ as a
@@ -363,6 +361,59 @@ pointer, signals on MAP_FAILED."
 
 (defun %posix-msync (addr length flags)
   (cffi:foreign-funcall "msync" :pointer addr :unsigned-long length :int flags :int))
+
+;;; The six operations mmap.lisp maps files with; win32-map.lisp has
+;;; Windows' (GH #10003).  The first four signal on failure and leave what
+;;; was mapped as it was.  NOTINLINE: tests swap them.
+(declaim (notinline %map-reserve %map-file %map-grow %map-claim %map-flush
+                    %map-release))
+
+(defun %map-reserve (length)
+  "Reserve LENGTH bytes of address space, without access or backing.
+Returns the window's base."
+  (%posix-mmap (cffi:null-pointer) length +prot-none+
+               (logior +map-private+ +map-anonymous+ +map-noreserve+)
+               -1 0))
+
+(defun %map-file (base length fd)
+  "Map the first LENGTH bytes of the file of FD at BASE, the head of a
+reserved window.  Returns BASE."
+  ;; MAP_FIXED replaces the window's pages there and keeps the address.
+  (%posix-mmap base length
+               (logior +prot-read+ +prot-write+)
+               (logior +map-shared+ +map-fixed+)
+               fd 0))
+
+(defun %map-grow (base old-length new-length fd)
+  "Map the file of FD, mapped at BASE for OLD-LENGTH bytes, for NEW-LENGTH.
+Readers of the old bytes are not disturbed.  Returns BASE."
+  (declare (ignore old-length))
+  ;; Again from offset 0: MAP_FIXED's replacement is atomic, so no reader
+  ;; sees an unmapped address (docs/mmap-remap-race-plan.md).
+  (%map-file base new-length fd))
+
+(defun %map-claim (address length)
+  "Reserve LENGTH bytes at ADDRESS, page-aligned, for a window that ends
+there.  Returns where the range landed.  Trap: that may be elsewhere, so
+compare, and release it if so."
+  ;; Never plain MAP_FIXED, which would silently replace whatever is there:
+  ;; another graph's file, the Lisp heap, a shared library.  See
+  ;; +MAP-FIXED-NOREPLACE+ for the platforms that only take a hint.
+  (%posix-mmap (cffi:make-pointer address) length +prot-none+
+               (logior +map-private+ +map-anonymous+ +map-noreserve+
+                       +map-fixed-noreplace+)
+               -1 0))
+
+(defun %map-flush (base length fd)
+  "Put what was written to the LENGTH bytes mapped at BASE from the file of
+FD on disk.  Returns 0, or -1 on failure."
+  (declare (ignore fd))
+  (%posix-msync base length +ms-sync+))
+
+(defun %map-release (base length)
+  "Unmap the LENGTH bytes at BASE and give the range back.  Returns 0, or
+-1 on failure."
+  (%posix-munmap base length))
 
 (defun %posix-page-size ()
   "getpagesize(3): the mapping granularity, in bytes.  Present on glibc, Bionic

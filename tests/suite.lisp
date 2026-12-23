@@ -123,6 +123,29 @@ Returns false where this user may not."
                                "CreateSymbolicLinkW" :pointer from
                                :pointer to :uint32 3 :uint32)))))))
 
+(defun %w32-occupy (address length)
+  "Take LENGTH bytes of memory at ADDRESS that are not the engine's, to
+read and write.  Returns where they landed; %W32-VACATE gives them back."
+  ;; A hint on POSIX, never MAP_FIXED: a test must not clobber anything.
+  #-win32
+  (graph-db::%posix-mmap (cffi:make-pointer address) length
+                         (logior graph-db::+prot-read+ graph-db::+prot-write+)
+                         (logior graph-db::+map-private+
+                                 graph-db::+map-anonymous+)
+                         -1 0)
+  #+win32
+  (cffi:foreign-funcall "VirtualAlloc" :uint64 address :uint64 length
+                                       :uint32 #x3000 ; reserve, commit
+                                       :uint32 4      ; read and write
+                                       :pointer))
+
+(defun %w32-vacate (pointer length)
+  #-win32 (graph-db::%posix-munmap pointer length)
+  #+win32 (progn length
+                 (cffi:foreign-funcall "VirtualFree" :pointer pointer
+                                                     :uint64 0
+                                                     :uint32 #x8000 :int)))
+
 (defmacro with-temp-directory ((var) &body body)
   "Bind VAR to a fresh scratch directory, run BODY, then delete the tree."
   `(let ((,var (make-temp-directory)))

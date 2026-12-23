@@ -621,28 +621,3 @@ Never signals; a caller treats NIL as matching nothing."
                (coerce (md5:md5sum-string
                         (format nil "~A ~D" machine (%boot-number)))
                        'list))))))
-
-;;; ---------------------------------------------------------------------------
-;;; Mapping.  For now only what mmap.lisp needs to compile.
-;;; ---------------------------------------------------------------------------
-
-(defconstant +prot-none+  0)
-(defconstant +prot-read+  1)
-(defconstant +prot-write+ 2)
-(defconstant +map-shared+    #x01)
-(defconstant +map-private+   #x02)
-(defconstant +map-fixed+     #x10)
-(defconstant +map-anonymous+ #x20)
-(defconstant +map-noreserve+ #x4000)
-(defconstant +map-fixed-noreplace+ #x100000)
-(defconstant +ms-sync+ #x04)
-
-(defun %posix-mmap (addr length prot flags fd offset)
-  (declare (ignore addr length prot flags fd offset))
-  (error "Mapping a file on Windows is not written yet (GH #10003)."))
-(defun %posix-munmap (addr length)
-  (declare (ignore addr length))
-  -1)
-(defun %posix-msync (addr length flags)
-  (declare (ignore addr length flags))
-  -1)

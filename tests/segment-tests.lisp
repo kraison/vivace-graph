@@ -641,50 +641,47 @@ fault."
                                                              (stage :reservation))
                                             &body body)
   "Run BODY with RELOCATE-VECTOR-SEGMENT-MAPPING's FAIL-ON'th relocation made to
-fail deterministically, at STAGE.  Restores the real %POSIX-MMAP on the way out,
-so a test can go on to prove the segment is still usable once the injected
-pressure is gone.
+fail deterministically, at STAGE.  Restores the real %MAP-RESERVE and
+%MAP-FILE on the way out, so a test can go on to prove the segment is still
+usable once the injected pressure is gone.
 
-STAGE :RESERVATION (the default) fails the anonymous PROT_NONE window — the
-first of the two mmaps, and the one address-space exhaustion really refuses.
-STAGE :FILE-MAP lets that window be reserved and fails the MAP_FIXED file map
-that follows, which is the ONLY way to reach the primitive's rollback arm (the
-one that has a window to release).
+STAGE :RESERVATION (the default) fails %MAP-RESERVE, the one address-space
+exhaustion really refuses.  STAGE :FILE-MAP lets that window be reserved and
+fails the %MAP-FILE that follows, which is the ONLY way to reach the
+primitive's rollback arm (the one that has a window to release).
 
 COUNTER-PLACE is INCF'd on every relocation attempt (failed or not), so a test
 can assert the injection actually fired instead of silently proving nothing.
 The caller establishes it; it survives the macro.
 
-HOW THE TWO MMAPS ARE TOLD APART: the reservation has a NULL address and fd -1;
-the file map is whatever call comes immediately after it.  EXTEND-MAPPED-FILE's
-re-map passes a non-null address and is not preceded by a reservation, so it is
-never touched.  MMAP-FILE's own reservation has the same shape as a relocation's,
-so create/open the segment OUTSIDE this macro."
-  (let ((orig (gensym "ORIG"))
+Only the file map that follows a chosen reservation fails, so growth inside a
+window is never touched.  MMAP-FILE reserves as a relocation does, so
+create/open the segment OUTSIDE this macro."
+  (let ((reserve (gensym "RESERVE"))
+        (map-file (gensym "MAP-FILE"))
         (pending (gensym "PENDING")))
-    `(let ((,orig (fdefinition 'graph-db::%posix-mmap))
+    `(let ((,reserve (fdefinition 'graph-db::%map-reserve))
+           (,map-file (fdefinition 'graph-db::%map-file))
            (,pending nil))
        (unwind-protect
             (progn
-              (setf (fdefinition 'graph-db::%posix-mmap)
-                    (lambda (addr length prot flags fd offset)
-                      (cond
-                        ((and (cffi:null-pointer-p addr) (= fd -1))
-                         (if (= (incf ,counter-place) ,fail-on)
-                             (ecase ,stage
-                               (:reservation
-                                (error "injected reservation failure for the test"))
-                               (:file-map
-                                (setf ,pending t)
-                                (funcall ,orig addr length prot flags fd offset)))
-                             (funcall ,orig addr length prot flags fd offset)))
-                        (,pending
-                         (setf ,pending nil)
-                         (error "injected file-map failure for the test"))
-                        (t
-                         (funcall ,orig addr length prot flags fd offset)))))
+              (setf (fdefinition 'graph-db::%map-reserve)
+                    (lambda (length)
+                      (when (= (incf ,counter-place) ,fail-on)
+                        (ecase ,stage
+                          (:reservation
+                           (error "injected reservation failure for the test"))
+                          (:file-map
+                           (setf ,pending t))))
+                      (funcall ,reserve length))
+                    (fdefinition 'graph-db::%map-file)
+                    (lambda (base length fd)
+                      (when (shiftf ,pending nil)
+                        (error "injected file-map failure for the test"))
+                      (funcall ,map-file base length fd)))
               ,@body)
-         (setf (fdefinition 'graph-db::%posix-mmap) ,orig)))))
+         (setf (fdefinition 'graph-db::%map-reserve) ,reserve
+               (fdefinition 'graph-db::%map-file) ,map-file)))))
 
 (test segment-relocation-failure-leaves-the-segment-consistent
   "A relocation that GENUINELY FAILS must signal
@@ -939,7 +936,7 @@ Returns the address the claim will ask for."
          (held (graph-db::%round-up (graph-db::m-reserved-size mmap) page))
          (keep (graph-db::%round-up (graph-db::mapped-file-length mmap) page)))
     (assert (< keep held))
-    (graph-db::%posix-munmap (cffi:make-pointer (+ base keep)) (- held keep))
+    (graph-db::%map-release (cffi:make-pointer (+ base keep)) (- held keep))
     (setf (graph-db::m-reserved-size mmap) keep)
     (+ base keep)))
 
@@ -1038,17 +1035,9 @@ only thing that will notice if someone adds one."
                         "test setup is broken: the carve and the claim disagree ~
                          about where the adjacent range starts (~D vs ~D)"
                         want (%seg-adjacent-address s))
-                    ;; Take the range the claim will want.  A HINT, never
-                    ;; MAP_FIXED: the test must not itself clobber anything.  The
-                    ;; carve above just freed this range, so the hint lands.
-                    (setf occupied (graph-db::%posix-mmap
-                                    (cffi:make-pointer want)
-                                    page
-                                    (logior graph-db::+prot-read+
-                                            graph-db::+prot-write+)
-                                    (logior graph-db::+map-private+
-                                            graph-db::+map-anonymous+)
-                                    -1 0))
+                    ;; Take the range the claim will want.  The
+                    ;; carve above just freed this range, so it lands there.
+                    (setf occupied (%w32-occupy want page))
                     (is (= want (cffi:pointer-address occupied))
                         "test setup is broken: could not place the occupant at ~D ~
                          (landed at ~D), so the adjacent claim would not collide ~
@@ -1083,7 +1072,7 @@ only thing that will notice if someone adds one."
                          munmap of the old window"))
                (close-vector-segment s)))
         (when occupied
-          (graph-db::%posix-munmap occupied page))
+          (%w32-vacate occupied page))
         (ignore-errors (delete-file path))))))
 
 (test segment-adjacent-claim-at-the-wrong-address-is-unmapped-and-falls-back
@@ -1093,24 +1082,17 @@ as a perfectly good mapping AT SOME OTHER ADDRESS.  The only thing that makes
 that safe is the post-hoc comparison of the address we got with the address we
 asked for.
 
-Fault-injects %POSIX-MMAP -- the same FDEFINITION-swap idiom as
+Fault-injects %MAP-CLAIM -- the same FDEFINITION-swap idiom as
 WITH-FAILING-SEGMENT-RESERVATION above -- so the adjacent claim ALWAYS comes
 back misplaced, on every platform including the one where the kernel would
 otherwise have honoured it.  Asserts we (a) gave the misplaced mapping back with
 the right length, (b) did NOT count it as a successful extension, and (c) fell
 through to relocation.
 
-The adjacent claim is told apart from every other mmap in the system by ADDR
-non-null AND FD -1: MMAP-FILE's and the relocation's reservations pass a NULL
-addr, and both file maps pass a real fd.
-
-The release is observed at %MUNMAP-OR-WARN rather than at %POSIX-MUNMAP because
-%POSIX-MUNMAP is DECLAIMED INLINE -- an FDEFINITION swap on it would compile
-away and silently observe nothing, which is exactly the kind of test that passes
-without testing."
+The release is observed at %MUNMAP-OR-WARN, where the claim path makes it."
   (with-adjacent-extension-enabled
     (let* ((path (%seg-path))
-           (orig-mmap (fdefinition 'graph-db::%posix-mmap))
+           (orig-claim (fdefinition 'graph-db::%map-claim))
            (orig-munmap (fdefinition 'graph-db::%munmap-or-warn))
            (claims 0)
            (blocker nil)
@@ -1131,40 +1113,29 @@ without testing."
                     (setf want (%seg-carve-adjacent-room s))
                     (unwind-protect
                          (progn
-                           (setf (fdefinition 'graph-db::%posix-mmap)
-                                 (lambda (addr length prot flags fd offset)
-                                   (if (and (not (cffi:null-pointer-p addr))
-                                            (= fd -1))
-                                       (let ((plain (logandc2
-                                                     flags
-                                                     graph-db::+map-fixed-noreplace+)))
-                                         (incf claims)
-                                         (setf asked-length length
-                                               blocked-length length)
-                                         ;; Take the requested range ourselves
-                                         ;; FIRST, so the kernel is forced to put
-                                         ;; the claim somewhere else.  Without
-                                         ;; this the kernel happily hands back the
-                                         ;; very address asked for (the carve just
-                                         ;; freed it), the claim is NOT misplaced,
-                                         ;; and the test proves nothing.
-                                         (setf blocker
-                                               (funcall orig-mmap addr length prot
-                                                        plain fd offset))
-                                         (setf misplaced
-                                               (funcall orig-mmap
-                                                        (cffi:null-pointer)
-                                                        length prot plain
-                                                        fd offset)))
-                                       (funcall orig-mmap addr length prot flags
-                                                fd offset))))
+                           (setf (fdefinition 'graph-db::%map-claim)
+                                 (lambda (address length)
+                                   (incf claims)
+                                   (setf asked-length length
+                                         blocked-length length)
+                                   ;; Take the requested range ourselves
+                                   ;; FIRST, so that what is handed back is
+                                   ;; somewhere else.  Without this a kernel
+                                   ;; happily reserves the very address asked
+                                   ;; for (the carve just freed it), the claim
+                                   ;; is NOT misplaced, and the test proves
+                                   ;; nothing.
+                                   (setf blocker
+                                         (funcall orig-claim address length))
+                                   (setf misplaced
+                                         (graph-db::%map-reserve length))))
                            (setf (fdefinition 'graph-db::%munmap-or-warn)
                                  (lambda (addr length what)
                                    (push (cons (cffi:pointer-address addr) length)
                                          munmaps)
                                    (funcall orig-munmap addr length what)))
                            (segment-put s (%id 32) (%vec 64 32.0)))
-                      (setf (fdefinition 'graph-db::%posix-mmap) orig-mmap
+                      (setf (fdefinition 'graph-db::%map-claim) orig-claim
                             (fdefinition 'graph-db::%munmap-or-warn) orig-munmap))
                     (is (= 1 claims)
                         "fault injection never reached the adjacent claim (~D ~
@@ -1202,9 +1173,9 @@ without testing."
                       (is (zerop bad)
                           "~D of 33 vectors did not survive the fallback" bad)))
                (close-vector-segment s)))
-        (setf (fdefinition 'graph-db::%posix-mmap) orig-mmap
+        (setf (fdefinition 'graph-db::%map-claim) orig-claim
               (fdefinition 'graph-db::%munmap-or-warn) orig-munmap)
-        (when blocker (graph-db::%posix-munmap blocker blocked-length))
+        (when blocker (graph-db::%map-release blocker blocked-length))
         (ignore-errors (delete-file path))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -1217,28 +1188,24 @@ without testing."
 
 (test mmap-file-closes-fd-on-failed-file-map
   "MMAP-FILE reserves the anonymous VA window, then maps the file over its
-head.  If that second mmap fails, the fd opened for the file must not be left
+head.  If that file map fails, the fd opened for the file must not be left
 open -- previously it was, on top of the anonymous window itself never being
-released.  Fault-injects the SECOND %POSIX-MMAP call (the file map; the first
-is the anonymous reservation) via an FDEFINITION swap -- same technique as
+released.  Fault-injects %MAP-FILE via an FDEFINITION swap -- same technique as
 tests/unique-constraint-tests.lisp -- so the failure is deterministic instead
 of relying on actually exhausting address space.  Verified directly: capture
 the exact fd MMAP-FILE was using when the injected failure hit, then try to
 close it again ourselves -- a second close on an fd MMAP-FILE already closed
 must fail (EBADF); succeeding would mean MMAP-FILE leaked it."
   (let* ((path (%seg-path))
-         (call-count 0)
          (captured-fd nil)
-         (orig (fdefinition 'graph-db::%posix-mmap)))
+         (orig (fdefinition 'graph-db::%map-file)))
     (unwind-protect
          (progn
-           (setf (fdefinition 'graph-db::%posix-mmap)
-                 (lambda (addr length prot flags fd offset)
-                   (incf call-count)
-                   (if (= call-count 2)
-                       (progn (setf captured-fd fd)
-                              (error "injected file-map failure for the test"))
-                       (funcall orig addr length prot flags fd offset))))
+           (setf (fdefinition 'graph-db::%map-file)
+                 (lambda (base length fd)
+                   (declare (ignore base length))
+                   (setf captured-fd fd)
+                   (error "injected file-map failure for the test")))
            (signals error (graph-db::mmap-file path :create-p t :size 4096))
            (is (integerp captured-fd)
                "fault injection never reached the file-map call -- test setup ~
@@ -1247,7 +1214,7 @@ must fail (EBADF); succeeding would mean MMAP-FILE leaked it."
                "MMAP-FILE leaked fd ~D on a failed file-map: closing it again ~
                 afterward succeeded, meaning MMAP-FILE never closed it"
                captured-fd))
-      (setf (fdefinition 'graph-db::%posix-mmap) orig)
+      (setf (fdefinition 'graph-db::%map-file) orig)
       (ignore-errors (delete-file path)))))
 
 (test posix-write-and-extend-file-backing-signals-on-error
@@ -1260,15 +1227,14 @@ must fail (EBADF); succeeding would mean MMAP-FILE leaked it."
   "MMAP-FILE unmaps reservation and closes fd if TRUENAME fails after mapping."
   (let* ((path (%seg-path))
          (captured-fd nil)
-         (orig-mmap (fdefinition 'graph-db::%posix-mmap))
+         (orig-map-file (fdefinition 'graph-db::%map-file))
          (orig-truename (fdefinition 'truename)))
     (unwind-protect
          (progn
-           (setf (fdefinition 'graph-db::%posix-mmap)
-                 (lambda (addr length prot flags fd offset)
-                   (when (and fd (not (minusp fd)))
-                     (setf captured-fd fd))
-                   (funcall orig-mmap addr length prot flags fd offset)))
+           (setf (fdefinition 'graph-db::%map-file)
+                 (lambda (base length fd)
+                   (setf captured-fd fd)
+                   (funcall orig-map-file base length fd)))
            #+sbcl
            (sb-ext:without-package-locks
              (setf (fdefinition 'truename)
@@ -1300,7 +1266,7 @@ must fail (EBADF); succeeding would mean MMAP-FILE leaked it."
                "fault injection reached mmap-file with open fd")
            (is (minusp (graph-db::%posix-close captured-fd))
                "MMAP-FILE leaked fd on truename failure: closing it again succeeded"))
-      (setf (fdefinition 'graph-db::%posix-mmap) orig-mmap)
+      (setf (fdefinition 'graph-db::%map-file) orig-map-file)
       #+sbcl
       (sb-ext:without-package-locks
         (setf (fdefinition 'truename) orig-truename))
