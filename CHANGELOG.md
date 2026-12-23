@@ -335,6 +335,23 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A process killed between two commits could bring an older value
+  back** (#10027). A commit deletes its log file after it lets the
+  manager lock go. A thread that had not come to it yet left an old file
+  behind, and the next open replayed that over what was newer. A
+  commit now marks its file as applied, in the header's flags byte,
+  before it lets the lock go, and no open replays a marked file. An
+  older release ignores the mark: let this one open a killed store
+  first. Not covered: a commit whose apply is interrupted (#10029).
+
+- **A log file that cannot be deleted no longer fails its commit**
+  (#10008), as when another program holds it on Windows. The commit
+  succeeds and logs a warning; a later commit, the close or the next open
+  deletes the file. A commit refused because it could not be logged
+  marks its file too, so that no open applies it. A memory graph's
+  checkpoint deletes its journal from the oldest file on, and stops at
+  one that stays.
+
 - **A store's second migration record on CCL** (#10014): its
   `rename-file` refuses a target that exists. The record, a slave's
   received transaction and a kept `.committed` file are now renamed by

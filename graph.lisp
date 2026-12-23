@@ -1223,13 +1223,19 @@ policy.dat's ~S; the file wins."
         ;; A non-empty WAL tail means this open is a CRASH RECOVERY: the .txn files
         ;; RECOVER-TRANSACTIONS is about to replay were durable but never cleanly
         ;; applied.  Capture that BEFORE the replay marks/consumes them.
-        (let ((crash-recovery-p (and (recovery-transaction-files graph) t))
+        ;; A flagged file is one of a kill's traces only where the store
+        ;; was not closed (GH #10027).
+        (let ((crash-recovery-p (and (if (%gos-inherited-marker state)
+                                         (transaction-files graph)
+                                         (recovery-transaction-files graph))
+                                     t))
               (count-scan-p nil))
           ;; The count roots are reopened before the replay too, and
           ;; the count journal says whether the replay may settle the
           ;; counts or a scan must (GH #521).
           (setf count-scan-p
                 (prepare-count-recovery graph crash-recovery-p))
+          (delete-left-files (transaction-manager graph) :wait t)
           (recover-transactions graph)
           ;; The heap is collected where a leak can be: on a recovering
           ;; open, or when the caller asks.  GC-HEAP walks every node,
@@ -1248,9 +1254,8 @@ policy.dat's ~S; the file wins."
           ;; .txn filename, not the counter).  Without this, the first
           ;; post-open transaction mints an id from the stale counter,
           ;; colliding with an id a replayed transaction already used.
-          ;; Reproduces TRANSACTION-MANAGER's own INITIALIZE-INSTANCE
-          ;; :AFTER formula verbatim; safe mid-open, no concurrency yet
-          ;; (GH #170, review round 2).
+          ;; As TRANSACTION-MANAGER's own INITIALIZE-INSTANCE :AFTER does;
+          ;; safe mid-open, no concurrency yet (GH #170, review round 2).
           ;;
           ;; The SAME :AFTER method also derives REPLICATION-LOG-FILE
           ;; from that (then pre-recovery) counter value -- re-seeding
@@ -1263,11 +1268,7 @@ policy.dat's ~S; the file wins."
           ;; #170, review round 3).
           (when crash-recovery-p
             (let ((tm (transaction-manager graph)))
-              (setf (tx-id-counter tm)
-                    (1+ (max (load-highest-transaction-id graph)
-                             (if (peer-graph-p graph)
-                                 (load-peer-pull-cursor graph)
-                                 0))))
+              (setf (tx-id-counter tm) (first-tx-id graph))
               (setf (replication-log-file tm)
                     (replication-log-pathname graph (tx-id-counter tm)))))
           ;; The spatial index restored above came from a sidecar written at the
@@ -1685,6 +1686,7 @@ a snapshot failure does NOT abort the close (GH #120)."
           (error ()
             (warn 'dirty-marker-already-gone-warning
                   :location (location graph)))))
+      (delete-left-files (transaction-manager graph) :wait t)
       (close-replication-log graph)
       (setf (graph-open-p graph) nil)
       ;; Warn only after the close is COMPLETE, so it cannot be mistaken for

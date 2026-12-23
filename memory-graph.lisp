@@ -1060,11 +1060,16 @@ RESTORE-VIEWS."
            :rebuilt))))))
 
 (defun clear-memory-journal (graph)
-  "Delete every retained .txn journal file (called after an image checkpoint)."
-  (dolist (f (directory (make-pathname
-                         :name :wild :type "txn"
-                         :defaults (persistent-transaction-directory graph))))
-    (ignore-errors (%delete-file f))))
+  "Delete every retained .txn journal file (called after an image checkpoint).
+The oldest first, up to one that stays: were a newer one deleted, an open
+would replay the older over the image (GH #10027).  The next checkpoint
+goes on."
+  (dolist (f (transaction-files graph))
+    (handler-case (%delete-file f)
+      (error (c)
+        (log:warn "~A cannot be deleted yet: ~A" f c)
+        (unless (transaction-file-flagged-p f)
+          (return))))))
 
 (defun %write-memory-checkpoint (graph)
   "Write GRAPH's image.  A device's pull-pending marker comes up with it,

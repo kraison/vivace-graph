@@ -10,6 +10,7 @@
 
 aggregation-suite
 allocator-suite
+applied-flag-suite
 backup-suite
 bplus-recovery-suite
 bplus-tree-suite

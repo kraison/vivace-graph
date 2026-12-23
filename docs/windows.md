@@ -29,6 +29,9 @@ restore and backup are not ported. The design is
   moment. A rename or a delete waits for up to a second, then signals
   a `win32-error` with code 32. Those of copies, restore and backup do
   not wait yet (#10009).
+- A commit does not wait for a held log file: it marks the file as
+  applied, logs a warning and goes on. Nothing replays a marked file, and
+  a later commit, the close or the next open deletes it (#10027).
 - A mapped file cannot be deleted or replaced by an ordinary delete, nor
   cut shorter. Close the graph first.
 - A junction counts as a link, as a symbolic link does: a backup that
