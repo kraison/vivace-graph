@@ -237,6 +237,24 @@ multibyte test pins (GH #191)."
     ;; ECL/CCL's RENAME-FILE signal on an existing target (GH #313).
     (%posix-rename (namestring tmp) (namestring file))))
 
+(defun %read-journal (file)
+  "FILE's records, oldest first, and the byte a torn final one starts at,
+or NIL.  Signals SYSTEM-JOURNAL-CORRUPT for damage anywhere else."
+  (with-open-file (s file :direction :input)
+    (with-sidecar-input ()
+      (let ((records nil))
+        (loop
+          (let* ((pos (file-position s))
+                 (r (handler-case (read s nil :eof)
+                      (error (e)
+                        (when (%journal-later-record-p file pos)
+                          (error 'system-journal-corrupt
+                                 :file file :position pos :cause e))
+                        (return (values (nreverse records) pos))))))
+            (when (eq r :eof)
+              (return (values (nreverse records) nil)))
+            (push r records)))))))
+
 (defun journal-records (clock)
   "Every lifecycle record, oldest first, as (values RECORDS TORN-P).
 Read with evaluation disabled -- the journal is data and must never
@@ -256,26 +274,14 @@ it.  That repeated warning is the accepted cost (GH #182, #191)."
       (when (system-clock-journal clock)
         (finish-output (system-clock-journal clock)))
       (when (probe-file file)
-        (with-open-file (s file :direction :input)
-          (with-sidecar-input ()
-            (let ((records nil)
-                  (torn-p nil))
-              (loop
-                (let* ((pos (file-position s))
-                       (r (handler-case (read s nil :eof)
-                            (error (e)
-                              (when (%journal-later-record-p file pos)
-                                (error 'system-journal-corrupt
-                                       :file file :position pos :cause e))
-                              (when (system-clock-lock-fd clock)
-                                (%journal-truncate-to clock file pos))
-                              (setq torn-p t)
-                              (warn 'system-journal-torn-tail
-                                    :file file :position pos)
-                              :eof))))
-                  (when (eq r :eof)
-                    (return (values (nreverse records) torn-p)))
-                  (push r records))))))))))
+        (multiple-value-bind (records torn-at) (%read-journal file)
+          ;; The reader's stream is closed by now: Windows refuses to
+          ;; rename over an open file (GH #10008).
+          (when torn-at
+            (when (system-clock-lock-fd clock)
+              (%journal-truncate-to clock file torn-at))
+            (warn 'system-journal-torn-tail :file file :position torn-at))
+          (values records (and torn-at t)))))))
 
 (defun %clock-reserve (clock needed)
   "Raise the durable ceiling so COUNTER + NEEDED stays below it.  Caller

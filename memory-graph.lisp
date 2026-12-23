@@ -250,7 +250,7 @@ NIL; never signals."
             (ignore-errors
               (unless dirty-preexisted
                 (let ((f (format nil "~A/.dirty" (location graph))))
-                  (when (probe-file f) (delete-file f)))))))
+                  (when (probe-file f) (%delete-file f)))))))
     (serious-condition () nil))
   nil)
 
@@ -1060,21 +1060,31 @@ RESTORE-VIEWS."
            :rebuilt))))))
 
 (defun clear-memory-journal (graph)
-  "Delete every retained .txn journal file (called after an image checkpoint)."
-  (dolist (f (directory (make-pathname
-                         :name :wild :type "txn"
-                         :defaults (persistent-transaction-directory graph))))
-    (ignore-errors (delete-file f))))
+  "Delete every retained .txn journal file (called after an image checkpoint).
+The oldest first, up to one that stays: were a newer one deleted, an open
+would replay the older over the image (GH #10027).  The next checkpoint
+goes on."
+  (dolist (f (transaction-files graph))
+    (handler-case (%delete-file f)
+      (error (c)
+        (log:warn "~A cannot be deleted yet: ~A" f c)
+        ;; One that cannot be read either may be to replay.
+        (unless (ignore-errors (transaction-file-flagged-p f))
+          (return))))))
+
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline write-memory-image))
 
 (defun %write-memory-checkpoint (graph)
-  "Write GRAPH's image.  A device's pull-pending marker comes up with it,
-under the manager lock so that no pulled write falls between the image and
-the marker (GH #573)."
-  (if (and (peer-graph-p graph) (eq (peer-role graph) :device))
-      (with-transaction-manager-lock ((transaction-manager graph))
-        (write-memory-image graph)
-        (clear-peer-pull-pending graph))
-      (write-memory-image graph)))
+  "Write GRAPH's image and clear the journal it supersedes.  A device's
+pull-pending marker comes up between.  Under the manager lock: a commit
+between the image and the clearing would lose its file, and be in neither;
+a pulled write, its marker (GH #573)."
+  (with-transaction-manager-lock ((transaction-manager graph))
+    (write-memory-image graph)
+    (when (and (peer-graph-p graph) (eq (peer-role graph) :device))
+      (clear-peer-pull-pending graph))
+    (clear-memory-journal graph)))
 
 (defun checkpoint-memory-graph (graph)
   "Persist GRAPH's current in-RAM state to its cl-store image now, then clear the
@@ -1089,7 +1099,6 @@ otherwise the next OPEN-MEMORY-GRAPH restores the last image, and the next
 PEER-SYNC is a full resync (GH #573).  Cheap: ~0.06 s / 0.2 MB for ~800 nodes."
   (check-type graph memory-graph-mixin)
   (%write-memory-checkpoint graph)
-  (clear-memory-journal graph)
   graph)
 
 (defun %open-memory-graph-1 (graph name path schema-file
@@ -1262,8 +1271,7 @@ as OPEN-GRAPH does (GH #176)."
 ;; so the graph is still fully recoverable on the next open (just not compacted).
 (defmethod close-graph :before ((graph memory-graph-mixin) &key (snapshot-p t))
   (when (and (graph-open-p graph) snapshot-p)
-    (%write-memory-checkpoint graph)
-    (clear-memory-journal graph)))
+    (%write-memory-checkpoint graph)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Step 2 -- node-op overrides for the mem-table path.

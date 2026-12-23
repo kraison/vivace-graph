@@ -131,6 +131,49 @@ gone (deleted mid-session, or a bug); the close itself completed ~
 (GH #246)."
                      (dirty-marker-already-gone-location c)))))
 
+(define-condition flush-failed-warning (warning)
+  ;; MUNMAP-FILE signals it; CLOSE-GRAPH collects them (GH #10021).
+  ((path :initarg :path :reader flush-failed-path))
+  (:report (lambda (c s)
+             (format s "~A was closed, but what was written to it last ~
+may not be on disk." (flush-failed-path c)))))
+
+(define-condition close-lost-writes-error (error)
+  ;; The close is complete; .dirty stays (GH #10021).
+  ((location :initarg :location :reader close-lost-writes-location)
+   (files :initarg :files :reader close-lost-writes-files))
+  (:report (lambda (c s)
+             (format s "~A is closed, but not all of it could be saved ~
+\(~{~A~^, ~}): what was written since it was last closed cleanly may be ~
+missing.  Its disk may be full or failing.  The store stays marked as not ~
+closed cleanly.  Recovery does not bring such writes back; if they matter, ~
+restore a backup."
+                     (close-lost-writes-location c)
+                     (close-lost-writes-files c)))))
+
+(define-condition dirty-marker-left-error (error)
+  ((location :initarg :location :reader dirty-marker-left-location)
+   (cause :initarg :cause :reader dirty-marker-left-cause))
+  (:report (lambda (c s)
+             (format s "~A is closed and saved, but its .dirty marker ~
+could not be deleted: ~A.  Delete the marker by hand, or the next open ~
+refuses the store (GH #10021)."
+                     (dirty-marker-left-location c)
+                     (dirty-marker-left-cause c)))))
+
+(define-condition disk-room-low-error (error)
+  ;; CHECK-DISK-ROOM: nothing was written (GH #10008).
+  ((location :initarg :location :reader disk-room-low-location)
+   (room :initarg :room :reader disk-room-low-room)
+   (needed :initarg :needed :reader disk-room-low-needed))
+  (:report (lambda (c s)
+             (format s "The disk of ~A has ~D MB free and ~D MB are needed ~
+(*MINIMUM-DISK-ROOM*, and room for what is to be written), so nothing was ~
+changed.  Free some space and try again."
+                     (disk-room-low-location c)
+                     (floor (disk-room-low-room c) (* 1024 1024))
+                     (ceiling (disk-room-low-needed c) (* 1024 1024))))))
+
 (define-condition store-registry-conflict (error)
   ;; A store's persisted type-ids and the image registry disagree, and no
   ;; open, write or handshake may paper over it: the losing id is already in

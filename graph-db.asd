@@ -856,6 +856,7 @@ cl-temporal-extent."
                (:file "replicated-apply-tests") ; GH #504
                (:file "slave-connection-tests") ; GH #547, #549
                (:file "recovered-log-tests") ; GH #551, #556
+               (:file "applied-flag-tests")  ; GH #10027
                (:file "mailbox-tests") ; GH #557
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140
@@ -877,6 +878,7 @@ cl-temporal-extent."
                (:file "peer-cut-pull-tests")   ; GH #573
                (:file "peer-compact-tests")    ; GH #570
                (:file "open-hygiene-tests")    ; GH #222, #224
+               (:file "disk-room-tests")       ; GH #10008
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340
                (:file "codebase-notes-tests")

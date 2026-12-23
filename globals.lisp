@@ -647,3 +647,9 @@ foreign call, say) ends only when it next makes one."
 (defvar *store-migration-preflight-checks* nil
   "List of (graph) -> ignored functions run before MIGRATE-STORE;
 each signals to refuse.")
+
+(defvar *minimum-disk-room* (* 256 1024 1024)
+  "The octets that must be free on a store's disk, beside room for the
+transaction, for a commit to write to it; below, it signals
+DISK-ROOM-LOW-ERROR.  NIL checks nothing.  Asked on Windows only, where a
+full disk can stop a commit half applied (GH #10008).")

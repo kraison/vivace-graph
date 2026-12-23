@@ -60,13 +60,14 @@ files as they were."
       (is (equalp (%octets 9) (%file-octets to)))
       (is (equalp (%octets 1 2 3) (%file-octets from))))))
 
-(defun %w32-hold (path)
-  "A handle on PATH, a file or a folder, that forbids its delete."
+(defun %w32-hold (path &optional (share 3))
+  "A handle on PATH, a file or a folder, that forbids its delete.  SHARE is
+what others may: 1 is to read, 2 to write."
   (graph-db::%with-wide-string (name (graph-db::%native-path path))
     (cffi:foreign-funcall "CreateFileW"
                           :pointer name
                           :uint32 #x80000000 ; to read
-                          :uint32 3 ; others may read and write
+                          :uint32 share
                           :pointer (cffi:null-pointer)
                           :uint32 3 ; one that exists
                           :uint32 #x02000000 ; a folder too
@@ -97,6 +98,30 @@ files as they were."
         (ensure-directories-exist folder)
         (waits folder (lambda () (graph-db::%posix-rmdir folder)))
         (is (null (uiop:directory-exists-p folder)))))))
+
+(test w32-delete-file-waits-for-a-holder
+  "Unless told not to: a commit does not wait for its log file."
+  (with-temp-directory (dir)
+    (let ((file (merge-pathnames
+                 (uiop:parse-native-namestring "held [1].bin") dir)))
+      (%w32-octet-file file 1)
+      (let ((handle (%w32-hold file)))
+        (is (/= -1 handle))
+        (multiple-value-bind (seconds e)
+            (%w32-seconds
+             (lambda () (graph-db::%delete-file file :wait nil)))
+          (is-true e "a held file cannot go")
+          (is (< seconds 0.04) "waited ~A s" seconds))
+        (let ((thread (bordeaux-threads:make-thread
+                       (lambda ()
+                         (sleep 0.3)
+                         (graph-db::%posix-close handle)))))
+          (multiple-value-bind (seconds e)
+              (%w32-seconds (lambda () (graph-db::%delete-file file)))
+            (bordeaux-threads:join-thread thread)
+            (is (null e) "refused: ~A" e)
+            (is (<= 0.2 seconds) "did not wait: ~A s" seconds))))
+      (is (null (probe-file file))))))
 
 (test w32-other-errors-are-not-retried
   "A missing file will not appear by waiting."
@@ -228,6 +253,18 @@ be wild is a plain name."
       (is (equalp (%octets) (%file-octets path)))
       (signals graph-db::win32-error (graph-db::%posix-open none flags))
       (is (null (probe-file none))))))
+
+(test w32-disk-room
+  "The room is asked of the disk the directory is on, named as a store
+names its own."
+  (with-temp-directory (dir)
+    (let ((room (graph-db::%disk-room (namestring dir))))
+      (is (< (* 1024 1024) room (ash 1 50)) "~D" room)))
+  (let ((none (find-if-not
+               (lambda (letter) (probe-file (format nil "~A:/" letter)))
+               "ZYXWVUTSRQPONMLKJIHGFEDB")))
+    (signals graph-db::win32-error
+      (graph-db::%disk-room (format nil "~A:/" none)))))
 
 (test w32-the-boot-identity-hides-the-machine-id
   "A store's files travel; the machine's id stays."
@@ -424,6 +461,61 @@ left as it is."
     (is (eql 0 (graph-db::%map-flush (graph-db::m-pointer mf) 4096
                                      (graph-db::m-fd mf))))))
 
+(test w32-flush-pieces-cover-the-range
+  "Joined end to end, in order, and none longer than a piece."
+  (let ((piece (* 64 1024 1024))
+        (low (+ (ash 1 40) 4096)))
+    (dolist (length (list 0 1 piece (1+ piece) (* 200 1024 1024)))
+      (let ((pieces (graph-db::%flush-pieces low (+ low length))))
+        (is (= (ceiling length piece) (length pieces)) "~D" length)
+        (is (= (+ low length)
+               (reduce (lambda (at piece)
+                         (is (= at (first piece)) "~D: ~S" length pieces)
+                         (is (<= 1 (second piece) (* 64 1024 1024)))
+                         (+ at (second piece)))
+                       pieces :initial-value low))
+            "~D: ~S" length pieces)))))
+
+(test w32-a-flush-of-many-pieces-reaches-the-file
+  "Each piece's pages, read back by a descriptor before the unmap."
+  (let* ((size (* 200 1024 1024))
+         (places (list 0 (* 70 1024 1024) (* 130 1024 1024) (1- size)))
+         (flushed '()))
+    (with-mp-file (mf :size size)
+      (loop for place in places
+            for octet from 1
+            do (graph-db::set-byte mf place octet))
+      (call-with-engine-function
+       'graph-db::%flush-view
+       (lambda (old)
+         (lambda (start size)
+           (push size flushed)
+           (funcall old start size)))
+       (lambda () (is (eql 0 (graph-db::sync-region mf)))))
+      (is (= 4 (length flushed)))
+      (is (= size (reduce #'+ flushed)))
+      (with-open-file (in (graph-db::m-path mf)
+                          :element-type '(unsigned-byte 8))
+        (is (equal '(1 2 3 4)
+                   (loop for place in places
+                         do (file-position in place)
+                         collect (read-byte in))))))))
+
+(test w32-a-flush-waits-while-ntfs-has-no-room-in-its-journal
+  "Error 1502, as in the crash of 2026-12-23: tried again, not lost."
+  (dolist (call '(graph-db::%flush-view graph-db::%flush-file))
+    (with-mp-file (mf)
+      (let ((tries 0))
+        (call-with-engine-function
+         call
+         (lambda (old)
+           (lambda (&rest args)
+             (when (< (incf tries) 3)
+               (error 'graph-db::win32-error :call "x" :code 1502))
+             (apply old args)))
+         (lambda () (is (eql 0 (graph-db::sync-region mf)))))
+        (is (= 3 tries) "~A" call)))))
+
 (test w32-retrying-waits-for-the-code-it-is-given
   "Windows refuses a flush with code 33 while it writes the same pages."
   (flet ((tries (code given)
@@ -434,7 +526,8 @@ left as it is."
                     (when (< (incf tries) 3)
                       (error 'graph-db::win32-error :call "x" :code code))
                     (list :done tries))
-                  :code given)
+                  :codes given)
                (graph-db::win32-error () (list :refused tries))))))
-    (is (equal '(:done 3) (tries 33 33)))
-    (is (equal '(:refused 1) (tries 32 33)))))
+    (is (equal '(:done 3) (tries 33 '(33))))
+    (is (equal '(:done 3) (tries 1502 '(33 1502))))
+    (is (equal '(:refused 1) (tries 32 '(33 1502))))))

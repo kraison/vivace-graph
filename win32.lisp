@@ -64,6 +64,7 @@
 (defconstant +error-sharing-violation+ 32)
 (defconstant +error-lock-violation+    33)
 (defconstant +error-more-data+        234)
+(defconstant +error-log-file-full+   1502) ; NTFS's own journal
 
 ;;; ---------------------------------------------------------------------------
 ;;; Errors
@@ -96,15 +97,17 @@ evaluated only then."
          (error 'win32-error :call ,name :path ,path :code ,code))
        ,result)))
 
-(defun %call-retrying (function &key (code +error-sharing-violation+))
-  "Call FUNCTION.  While it signals the Windows error CODE, call it again,
-every 50 ms for up to a second: another program, such as a virus scanner,
-may hold a new file for a moment (spec 4.3).  Any other error goes on."
+(defun %call-retrying (function
+                       &key (codes (list +error-sharing-violation+)))
+  "Call FUNCTION.  While it signals one of the Windows errors CODES, call it
+again, every 50 ms for up to a second: another program, such as a virus
+scanner, may hold a new file for a moment (spec 4.3).  Any other error goes
+on."
   (let ((deadline (+ (get-internal-real-time) internal-time-units-per-second)))
     (loop
       (handler-case (return (funcall function))
         (win32-error (e)
-          (unless (and (= (win32-error-code e) code)
+          (unless (and (member (win32-error-code e) codes)
                        (< (get-internal-real-time) deadline))
             (error e))
           (sleep 0.05))))))
@@ -444,22 +447,38 @@ it does not exist."
              (%plain-path (%wide-string buffer)))
         (%posix-close fd)))))
 
-(defun %posix-unlink (path)
+(defun %posix-unlink (path &key (wait t))
   "Remove the file or link at PATH itself, never what a link points to.
-Waits up to a second for a program that holds it, then signals."
+Waits up to a second for a program that holds it, if WAIT, then signals."
   (let* ((name (%native-path path))
          (attributes (or (%file-attributes name) 0)))
     (%with-wide-string (wide name)
-      (%call-retrying
-       (lambda ()
-         ;; A link to a directory is removed as one.  DeleteFileW refuses
-         ;; it, and a real directory too.
-         (if (and (logtest attributes +attribute-directory+)
-                  (logtest attributes +attribute-reparse-point+))
-             (%win32-checked ("RemoveDirectoryW" :path name)
-                             :pointer wide :int)
-             (%win32-checked ("DeleteFileW" :path name)
-                             :pointer wide :int)))))))
+      (flet ((remove-it ()
+               ;; A link to a directory is removed as one.  DeleteFileW
+               ;; refuses it, and a real directory too.
+               (if (and (logtest attributes +attribute-directory+)
+                        (logtest attributes +attribute-reparse-point+))
+                   (%win32-checked ("RemoveDirectoryW" :path name)
+                                   :pointer wide :int)
+                   (%win32-checked ("DeleteFileW" :path name)
+                                   :pointer wide :int))))
+        (if wait (%call-retrying #'remove-it) (remove-it))))))
+
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %delete-file))
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %posix-reopen))
+(defun %posix-reopen (path flags)
+  "%POSIX-OPEN of the file PATH, which exists.  Waits up to a second for a
+program that holds it, then signals."
+  (%call-retrying (lambda () (%posix-open path flags))))
+
+(defun %delete-file (path &key (wait t))
+  "Delete the file at PATH, a pathname or a Lisp namestring; signals when
+it cannot, a missing file included.  Unless WAIT is NIL it waits up to a
+second for a program that holds the file."
+  (%posix-unlink (%file-name path) :wait wait)
+  t)
 
 (defun %posix-rmdir (path)
   "Remove the empty directory at PATH.  Waits as %POSIX-UNLINK does."
@@ -606,6 +625,19 @@ volume cannot tell or PATH cannot be opened."
   "How many times this machine has started, which Windows keeps in the page
 it shares with every process (KUSER_SHARED_DATA's BootId)."
   (cffi:mem-ref (cffi:make-pointer #x7FFE02C4) :uint32))
+
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %disk-room))
+(defun %disk-room (path)
+  "The octets this user may still write to the disk of the directory PATH;
+signals when Windows cannot tell."
+  (cffi:with-foreign-object (room :uint64)
+    (%with-wide-string (wide (%native-path path))
+      (%win32-checked ("GetDiskFreeSpaceExW" :path path)
+                      :pointer wide :pointer room
+                      :pointer (cffi:null-pointer)
+                      :pointer (cffi:null-pointer) :int))
+    (cffi:mem-ref room :uint64)))
 
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline boot-identity))

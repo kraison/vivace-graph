@@ -22,6 +22,18 @@
            (ignore-errors (graph-db::munmap-file ,mf)))
          (ignore-errors (delete-file ,path))))))
 
+(test a-file-that-cannot-be-flushed-says-so-and-is-closed
+  (with-mp-file (mf)
+    (let ((path (namestring (graph-db::m-path mf))) (said nil))
+      (handler-bind ((graph-db::flush-failed-warning
+                       (lambda (c)
+                         (setf said (princ-to-string c))
+                         (muffle-warning c))))
+        (with-lost-flushes (file (equal file path))
+          (graph-db::munmap-file mf :save-p t)))
+      (is-true (and said (search path said)) "~S" said)
+      (is (null (graph-db::m-pointer mf))))))
+
 (test mmap-file-refuses-a-missing-file-without-create-p
   "Without :CREATE-P, a file that does not exist is refused with an
 error that says so, and none is made (GH #604).  open(2) would fail

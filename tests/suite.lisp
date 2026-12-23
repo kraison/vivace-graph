@@ -274,3 +274,29 @@ clause-indexing and tabling suites predate it (GH #123)."
                   :value-deserializer 'deserialize
                   :value-equal 'equal
                   :duplicates-allowed-p duplicates-allowed-p))
+
+;;; ---------------------------------------------------------------------------
+;;; Failures put into the engine
+;;; ---------------------------------------------------------------------------
+
+(defun call-with-engine-function (name wrap thunk)
+  "Call THUNK while the engine's function NAME is (WRAP old), in every
+thread.  NAME must not be inline."
+  (let ((old (fdefinition name)))
+    (unwind-protect
+         (progn (setf (fdefinition name) (funcall wrap old))
+                (funcall thunk))
+      (setf (fdefinition name) old))))
+
+(defmacro with-lost-flushes ((path test) &body body)
+  "Run BODY while the flush of a mapped file fails when TEST, a form over
+its PATH, is true."
+  (let ((old (gensym "OLD")) (file (gensym "FILE")) (args (gensym "ARGS")))
+    `(call-with-engine-function
+      'graph-db::sync-region
+      (lambda (,old)
+        (lambda (,file &rest ,args)
+          (if (let ((,path (namestring (graph-db::m-path ,file)))) ,test)
+              -1
+              (apply ,old ,file ,args))))
+      (lambda () ,@body))))

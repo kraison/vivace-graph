@@ -1693,3 +1693,245 @@ what was lost read as zeros."
              (is (equalp ids (list (from edge) (to edge)))))
         (close-graph g))
       (collect-garbage))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #10021: a close that could not save everything
+;;; ---------------------------------------------------------------------------
+
+(defun %oh-close-problem (graph)
+  "The error CLOSE-GRAPH of GRAPH signals, or NIL."
+  (handler-case (progn (close-graph graph :snapshot-p nil) nil)
+    (error (c) c)))
+
+(defun %oh-lost-p (name problem)
+  "True when PROBLEM says that a close lost the file NAME."
+  (and (typep problem 'close-lost-writes-error)
+       (find name (close-lost-writes-files problem)
+             :test (lambda (name file)
+                     (search name (substitute #\/ #\\ (namestring file)))))))
+
+(test a-close-that-lost-writes-says-so
+  "GH #10021: when a flush fails, the close is complete, signals, and
+leaves the store marked as not closed cleanly."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir))
+           (g (make-graph :oh-graph path :buffer-pool-size 1000))
+           (problem nil))
+      (let ((*graph* g))
+        (with-transaction () (make-oh-thing :label "kept")))
+      (call-with-engine-function
+       'graph-db::%map-flush
+       (lambda (old) (declare (ignore old)) (constantly -1))
+       (lambda () (setf problem (%oh-close-problem g))))
+      (is-true (%oh-lost-p "heap.dat" problem) "~S: ~A" problem problem)
+      (when (typep problem 'close-lost-writes-error)
+        (is (equal path (namestring (close-lost-writes-location problem))))
+        (is (search "backup" (princ-to-string problem))))
+      (is-true (probe-file (%oh-dirty-file path)))
+      (is-false (graph-db::graph-open-p g))
+      (is (null (graph-db:lookup-graph :oh-graph)))
+      (signals store-not-closed-cleanly-error
+        (open-graph :oh-graph path :buffer-pool-size 1000))
+      (setf g (open-graph :oh-graph path :buffer-pool-size 1000
+                                         :if-not-closed :recover))
+      (is (equal '("kept") (let ((*graph* g)) (%oh-labels g))))
+      (is (null (%oh-close-problem g)))
+      (is-false (probe-file (%oh-dirty-file path)))
+      (collect-garbage))))
+
+(defun %oh-name-in (dir path)
+  "The mapped file PATH as named from the store in DIR."
+  (let ((dir (substitute #\/ #\\ (namestring dir)))
+        (path (substitute #\/ #\\ path)))
+    (assert (eql 0 (search dir path)))
+    (string-left-trim "/" (subseq path (length dir)))))
+
+(defun %oh-lose-one-file (name)
+  "Close a new graph whose file NAME cannot be flushed.  Returns the files
+the close flushed, the ones it says it lost, and whether it left .dirty."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir) :buffer-pool-size 1000))
+          (flushed '()) problem)
+      (let ((*graph* g))
+        (with-transaction () (make-oh-thing :label "kept")))
+      (setf problem (with-lost-flushes
+                        (path (let ((file (%oh-name-in dir path)))
+                                (push file flushed)
+                                (equal file name)))
+                      (%oh-close-problem g)))
+      (collect-garbage)
+      (values flushed
+              (when (typep problem 'close-lost-writes-error)
+                (mapcar (lambda (file) (%oh-name-in dir file))
+                        (close-lost-writes-files problem)))
+              (not (null (probe-file (%oh-dirty-file dir))))))))
+
+(test each-mapped-file-a-close-loses-is-named
+  "GH #10021: every file a close flushes, on its own; the rest are saved."
+  (multiple-value-bind (names lost dirty-p) (%oh-lose-one-file nil)
+    (is (null lost))
+    (is-false dirty-p)
+    (is (subsetp '("heap.dat" "indexes.dat") names :test #'equal))
+    (is (< 15 (length names)) "~S" names)
+    (dolist (name names)
+      (is (equal (list (list name) t)
+                 (multiple-value-list
+                  (multiple-value-bind (flushed lost dirty-p)
+                      (%oh-lose-one-file name)
+                    (declare (ignore flushed))
+                    (values lost dirty-p))))
+          "~A" name))))
+
+(test a-failed-snapshot-is-reported-unless-writes-were-lost
+  "GH #10021: the warning says that the data on disk is intact."
+  (dolist (lost-p '(nil t))
+    (with-temp-directory (dir)
+      (let ((g (make-graph :oh-graph (namestring dir) :buffer-pool-size 1000))
+            (warnings '()) (problem nil))
+        (handler-bind ((warning (lambda (c)
+                                  (push (princ-to-string c) warnings)
+                                  (muffle-warning c))))
+          (call-with-engine-function
+           'graph-db::snapshot
+           (lambda (old)
+             (declare (ignore old))
+             (lambda (&rest args)
+               (declare (ignore args))
+               (error "no snapshot today")))
+           (lambda ()
+             (with-lost-flushes (path (and lost-p (search "heap.dat" path)))
+               (handler-case (close-graph g)
+                 (close-lost-writes-error (c) (setf problem c)))))))
+        (is (eq lost-p (not (null problem))))
+        (is (= (if lost-p 0 1)
+               (count-if (lambda (w) (and (search "no snapshot today" w)
+                                          (search "intact" w)))
+                         warnings))
+            "~S" warnings)
+        (collect-garbage)))))
+
+(test a-second-close-leaves-the-marker
+  "GH #10021: closing the graph again does not make its store clean."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir) :buffer-pool-size 1000)))
+      (is-true (with-lost-flushes (path (search "heap.dat" path))
+                 (%oh-close-problem g)))
+      (is (eq g (close-graph g :snapshot-p nil)))
+      (is-true (probe-file (%oh-dirty-file dir)))
+      (collect-garbage))))
+
+(test a-close-that-lost-writes-puts-a-missing-marker-back
+  "GH #10021: a marker deleted mid-session does not make it clean."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir) :buffer-pool-size 1000)))
+      (delete-file (%oh-dirty-file dir))
+      (is-true (%oh-lost-p "heap.dat"
+                           (with-lost-flushes (path (search "heap.dat" path))
+                             (%oh-close-problem g))))
+      (is-true (probe-file (%oh-dirty-file dir)))
+      (collect-garbage))))
+
+(test a-marker-that-stays-is-not-already-gone
+  "GH #10021: a .dirty marker that cannot be deleted is reported as that,
+once everything is saved and closed."
+  (with-temp-directory (dir)
+    (let ((g (make-graph :oh-graph (namestring dir) :buffer-pool-size 1000))
+          (warned nil) problem)
+      (call-with-engine-function
+       'graph-db::%delete-file
+       (lambda (old)
+         (lambda (file &rest args)
+           (if (search ".dirty" (namestring file))
+               (error "injected")
+               (apply old file args))))
+       (lambda ()
+         (handler-bind ((dirty-marker-already-gone-warning
+                          (lambda (c) (setf warned t) (muffle-warning c))))
+           (setf problem (%oh-close-problem g)))))
+      (is (typep problem 'dirty-marker-left-error) "~S" problem)
+      (when (typep problem 'dirty-marker-left-error)
+        (is (search "injected"
+                    (princ-to-string (dirty-marker-left-cause problem))))
+        (is (equal (namestring dir)
+                   (namestring (dirty-marker-left-location problem))))
+        (let ((text (princ-to-string problem)))
+          (is (search (namestring dir) text))
+          (is (search "injected" text))))
+      (is-false warned)
+      (is-false (graph-db::graph-open-p g))
+      (is-true (probe-file (%oh-dirty-file dir)))
+      (collect-garbage))))
+
+(test a-memory-close-that-lost-writes-says-so
+  "GH #10021: a memory graph maps its applied ops, on a peer, and no more."
+  (with-temp-directory (dir)
+    (let ((g (ppk-memory-device #'graph-db::make-memory-graph
+                                (namestring dir))))
+      (is-true (%oh-lost-p "applied-ops/"
+                           (with-lost-flushes
+                               (path (search "applied-ops" path))
+                             (%oh-close-problem g))))
+      (is-true (probe-file (%oh-dirty-file dir))))))
+
+(test a-peer-close-that-lost-its-op-ids
+  "GH #10021: a peer's applied ops are closed after the rest."
+  (with-pv-device (g dir)
+    (is-true (%oh-lost-p "applied-ops/"
+                         (with-lost-flushes (path (search "applied-ops" path))
+                           (%oh-close-problem g))))
+    (is-true (probe-file (%oh-dirty-file dir)))))
+
+(test a-peer-close-that-cannot-save-a-sidecar-says-so
+  "GH #10021: a full disk refuses the sidecars too.  Each is tried."
+  (loop for (function name) in '((graph-db::persist-field-stamps
+                                  "field-stamps.dat")
+                                 (graph-db::persist-node-origins
+                                  "node-origins.dat")
+                                 (graph-db::persist-peer-conflicts
+                                  "conflicts.dat")
+                                 (graph-db::persist-peer-rejections
+                                  "rejections.dat"))
+        do (with-pv-device (g dir)
+             (let ((problem
+                     (call-with-engine-function
+                      function
+                      (lambda (old)
+                        (declare (ignore old))
+                        (lambda (&rest args)
+                          (declare (ignore args))
+                          (error "injected")))
+                      (lambda () (%oh-close-problem g)))))
+               (is-true (%oh-lost-p name problem) "~A: ~S" name problem))
+             (is-true (probe-file (%oh-dirty-file dir)) "~A" name))))
+
+(test a-detach-that-lost-writes-returns-no-handle
+  "GH #10021: DETACH-STORE signals what its close did."
+  (with-clocked-store (g clock sys)
+    clock sys
+    (let ((dir (graph-db::location g)))
+      (signals close-lost-writes-error
+        (with-lost-flushes (path (search "heap.dat" path))
+          (graph-db:detach-store g)))
+      (is-true (probe-file (%oh-dirty-file dir))))))
+
+(test a-compaction-that-lost-writes-stops
+  "GH #10021: COMPACT-DEVICE replaces nothing when the old store, or the
+new one, could not be saved."
+  (dolist (part '("/" ".replacement"))
+    (with-pv-device (g dir)
+      (let ((id (pv-ship g (gen-id) (pv-data "kept" 0.5 0.5))))
+        (signals close-lost-writes-error
+          (with-lost-flushes
+              (path (let ((path (substitute #\/ #\\ path)))
+                      (and (search part path) (search "heap.dat" path))))
+            (graph-db::compact-device g)))
+        (is (eq (not (null (probe-file (%oh-dirty-file dir))))
+                (equal part "/"))
+            "~A" part)
+        (setf g (pv-open (lambda (&rest args)
+                           (apply #'open-graph
+                                  (append args '(:if-not-closed :recover))))
+                         dir))
+        (let ((*graph* g))
+          (is (equal "kept" (slot-value (lookup-vertex id) 'title))
+              "~A" part))))))

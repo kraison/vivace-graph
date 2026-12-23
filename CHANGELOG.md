@@ -52,9 +52,21 @@ between releases; cutting a release renames it to the new version and dates it.
   `win32-map.lisp` for Windows. Nothing changes on Linux and macOS.
 
 - **A store can be made, committed to, closed and opened again on
-  Windows** (#10003), and moved to Linux and back while closed. Recovery
-  after a crash, copies, restore and backup are still to come:
-  `docs/windows.md`.
+  Windows** (#10003), and moved to Linux and back while closed. The next
+  open recovers what a killed process had committed (#10008). Copies,
+  restore and backup are still to come: `docs/windows.md`.
+
+- **A commit is refused while the disk is almost full, on Windows**
+  (#10008): `disk-room-low-error`, with less free than
+  `*minimum-disk-room*` (256 MB) and twice the transaction's size; and an
+  open that has transactions to replay. Nothing is changed. There a
+  store's files have holes, and a write into one that the disk cannot
+  take would stop a commit half applied. Linux and macOS do not check yet
+  (#10031).
+
+- **A flush on Windows goes in pieces of 64 MB** and is tried again while
+  NTFS's own journal is full, error 1502 (#10008). A guess at what keeps
+  clear of the crash of 2026-12-23, when five images flushed at once.
 
 - **`COVER_SUITES` limits `tests/coverage.sh` to the named suites** of
   the main suite (#10003).
@@ -334,6 +346,65 @@ between releases; cutting a release renames it to the new version and dates it.
   which restores before its transaction manager exists.
 
 ### Fixed
+
+- **A close that could not save everything says so** (#10021).
+  `close-graph` ignored a failed flush, as on a full or failing disk,
+  and marked the store as closed cleanly. The close is still completed,
+  but then signals `close-lost-writes-error`, which names the files, and
+  `.dirty` stays: the next open refuses the store, unless given
+  `:if-not-closed :recover`. **That does not bring the lost writes
+  back**; restore a backup if they matter. A peer's sidecars that could
+  not be written count too; they were skipped silently. `detach-store`,
+  `migrate-graph` and `compact-device` stop at such a close and replace
+  nothing. A marker that cannot be deleted is `dirty-marker-left-error`;
+  it was reported as already gone. **Closing a graph a second time does
+  nothing now:** on a peer it wrote the old sidecars over the store's.
+  Vector segments are not flushed at close and are not covered.
+
+- **A process killed between two commits could bring an older value
+  back** (#10027). A commit deletes its log file after it lets the
+  manager lock go. A thread that had not come to it yet left an old file
+  behind, and the next open replayed that over what was newer. A
+  commit now marks its file as applied, in the header's flags byte,
+  before it lets the lock go, and no open replays a marked file. An
+  older release ignores the mark: let this one open a killed store
+  first. Not covered: a commit whose apply is interrupted (#10029).
+
+- **A log file that cannot be deleted no longer fails its commit**
+  (#10008), as when another program holds it on Windows. The commit
+  succeeds and logs a warning; a later commit, the close or the next open
+  deletes the file. A commit refused because it could not be logged
+  marks its file too, so that no open applies it. A memory graph's
+  checkpoint deletes its journal from the oldest file on, and stops at
+  one that stays.
+
+- **A transaction is replayed only when its file can be marked** (#10027).
+  An open, and a slave, open the file for writing first. One that cannot
+  is refused with nothing applied, where the store would have taken the
+  transaction and then failed, to take it again at the next open.
+
+- **A commit made while a memory graph is checkpointed is kept**
+  (#10034). `checkpoint-memory-graph` wrote the image and then deleted
+  every journal file, with that of a commit made in between, which was in
+  neither. Commits now wait until it is done.
+
+- **A slave killed before it drops a second copy of a transaction no
+  longer replays it over newer ones** (#10035). The copy is marked as
+  applied before it gets its name.
+
+- **The system journal is mended on Windows too** (#10008). Its torn last
+  record was cut off while the journal was still open for reading, which
+  Windows refuses. It is cut off after the read now, on every platform.
+
+- **A store's second migration record on CCL** (#10014): its
+  `rename-file` refuses a target that exists. The record, a slave's
+  received transaction and a kept `.committed` file are now renamed by
+  `rename(2)`, as the engine's other files are.
+
+- **A delete waits for a program that holds the file, on Windows**
+  (#10008), up to a second, as a rename does. The engine deletes a
+  store's files through `%delete-file`, which is `cl:delete-file` on
+  Linux and macOS. Copies, restore and backup follow with #10009.
 
 - **A `migrate-graph` that failed part way left a partial store that opened
   as a sound one**, and refused the retry (#10001). It now deletes what it

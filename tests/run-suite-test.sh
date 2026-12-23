@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Tests for tests/run-suite.sh, the one-suite-per-fresh-image runner, and
-# for how tests/windows.sh guards the disk.
+# Tests for tests/run-suite.sh, the one-suite-per-fresh-image runner, for
+# how tests/windows.sh guards the disk, and for tests/env.sh's program_of.
 #
 # Usage:
 #   tests/run-suite-test.sh
@@ -87,6 +87,24 @@ case "$line" in
   */tmp-no-such-suite/*) ok "windows.sh gives a suite its own folder" ;;
   *) fail "windows.sh gives a suite its own folder (got: $line)" ;;
 esac
+
+# 7. program_of tells the kill scripts what they are about to kill.
+sbcl --noinform --non-interactive --eval '(sleep 60)' >/dev/null 2>&1 &
+pid=$!
+for _ in $(seq 100); do
+  # Until it has replaced this shell's copy.
+  [ "$(program_of "$pid")" = sbcl ] && break
+  sleep 0.1
+done
+says="$(program_of "$pid")"
+kill -9 "$pid"
+wait "$pid" 2>/dev/null
+gone="$(program_of "$pid" 2>&1)"
+if [ "$says" = sbcl ] && [ -z "$gone" ]; then
+  ok "program_of names a live SBCL, and nothing once it is gone"
+else
+  fail "program_of names a live SBCL ('$says'), and nothing after ('$gone')"
+fi
 
 if [ "$fails" -ne 0 ]; then
   echo "$fails check(s) failed"

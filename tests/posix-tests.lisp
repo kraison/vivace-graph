@@ -525,3 +525,49 @@ still works."
     (is (<= 1 (length identity) 63))
     (is (every (lambda (c) (< 31 (char-code c) 127)) identity))
     (is (equal identity (graph-db::boot-identity)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Deletes and renames of a store's files (GH #10008): the Lisp's own fail
+;;; at once on Windows while a virus scanner holds the file.
+;;; ---------------------------------------------------------------------------
+
+(defun %plain-delete-lines (file)
+  "\"NAME:LINE\" for each line of FILE, comments aside, that deletes or
+renames by the Lisp's or UIOP's own function."
+  (with-open-file (in file :external-format :utf-8)
+    (loop for line = (read-line in nil)
+          for n from 1
+          while line
+          when (and (not (uiop:string-prefix-p
+                          ";" (string-left-trim " " line)))
+                    (some (lambda (call) (search call line))
+                          '("(delete-file" "#'delete-file" "(rename-file"
+                            "uiop:delete-directory-tree"
+                            "uiop:delete-file-if-exists")))
+            collect (format nil "~A:~D" (pathname-name file) n))))
+
+(test store-deletes-go-through-one-function
+  "Not yet in the files of copies, restore and backup (#10009), nor in
+those only tests call."
+  (let ((files (remove-if
+                (lambda (file)
+                  (let ((name (pathname-name file)))
+                    (or (uiop:string-prefix-p "test" name)
+                        (member name '("posix" "win32" "linear-hash"
+                                       "vev-index" "backup" "shadow-store"
+                                       "system-restore" "txn-log")
+                                :test #'string=))))
+                (directory (merge-pathnames
+                            "*.lisp"
+                            (asdf:system-source-directory :graph-db))))))
+    (is (< 50 (length files)))
+    (is (equal '() (mapcan #'%plain-delete-lines files)))))
+
+(test delete-file-says-when-there-is-none
+  (with-temp-directory (dir)
+    (let ((file (merge-pathnames "a file.txt" dir)))
+      (signals error (graph-db::%delete-file file))
+      (dolist (name (list file (namestring file)))
+        (with-open-file (out file :direction :output) (write-line "x" out))
+        (graph-db::%delete-file name)
+        (is (null (probe-file file)))))))

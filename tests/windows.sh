@@ -108,6 +108,9 @@ one() {
   done
   if [ -n "$low" ]; then
     echo "FAILED $1 (stopped: less than $MIN_FREE_GB GB free)"
+  elif [ "$status" -eq 124 ]; then
+    # timeout's; what the log says after that is the folder going away.
+    echo "FAILED $1 (stopped after ${SUITE_TIMEOUT:-900} s)"
   elif [ "$status" -eq 0 ]; then
     echo "ok $1 ($(sed -n 's/.*Did \([0-9]*\) check.*/\1/p' "$LOGS/$1.log" |
                    tail -1) checks)"

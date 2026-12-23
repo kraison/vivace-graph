@@ -3,8 +3,9 @@
 **In progress** (#10003, on the branch `windows-port`), with SBCL only.
 A store can be made, committed to, closed and opened again there, by one
 process after another, and can be copied to Linux and back while it is
-closed. **Do not keep data in one yet:** recovery after a crash, copies,
-restore and backup are not ported. The design is
+closed. A killed process loses no commit it had reported as done: the next
+open recovers them. **Do not keep the only copy of anything in one yet:**
+copies, restore and backup are not ported (#10009). The design is
 `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
@@ -26,16 +27,48 @@ restore and backup are not ported. The design is
 - Files take the permissions of their folder; there is no file mode.
 - Windows refuses to rename or delete a file that a program holds
   without sharing deletes, as virus scanners and backup tools may for a
-  moment. A rename waits for up to a second, then signals a
-  `win32-error` with code 32. Most deletes do not wait yet, and signal
-  the Lisp's own error at once (#10008).
+  moment. A rename or a delete waits for up to a second, then signals
+  a `win32-error` with code 32. Those of copies, restore and backup do
+  not wait yet (#10009).
+- A commit does not wait for a held log file: it marks the file as
+  applied, logs a warning and goes on. Nothing replays a marked file, and
+  a later commit, the close or the next open deletes it (#10027).
+- An open that has transactions to replay must be able to mark them. One
+  whose file a program lets nobody write to, for longer than a second,
+  is not applied: the open signals a `win32-error` with code 32 that names
+  the file, and the next open replays it. A slave connects again instead.
 - A mapped file cannot be deleted or replaced by an ordinary delete, nor
   cut shorter. Close the graph first.
+- A flush hands a mapped file over in pieces of 64 MB. While Windows is
+  writing the same pages, or NTFS's own journal is full, it tries again
+  for up to a second.
 - A junction counts as a link, as a symbolic link does: a backup that
   clears a directory removes it and leaves its target alone.
-- **Do not let the disk fill.** A close whose last pages could not be
-  written still marks the store clean (#10021), and a store's holes take
-  no room until they are written, so a full disk can show up that late.
+- A commit is refused with `disk-room-low-error`, with nothing changed,
+  while the store's disk has less free than 256 MB
+  (`*minimum-disk-room*`; NIL turns the check off) and twice the
+  transaction's size. So is an open that has transactions to replay.
+  Reading goes on. Free some space and try again: nothing needs repair. A
+  bulk load that writes no log is asked for the 256 MB alone, so keep its
+  transactions under 100 MB, or more room free.
+- **Still, do not let the disk fill.** A store's holes take no room until
+  they are written, so another program can fill the disk under a commit.
+  Tried on a full 3 GB disk, 2026-12-24:
+  - A commit that finds no room for its log file signals error 112 and
+    changes nothing.
+  - One that has its log and finds no room for its data signals
+    `EXCEPTION_IN_PAGE_ERROR` in the thread that commits. The open graph
+    then shows part of it, and the log file stays. **Commit nothing more:
+    close the store, free some space and open it.** The open applies the
+    whole transaction, and would do so over anything committed since
+    (#10029).
+  - No commit that was reported as done was lost, and no close hid a
+    failure. Data written into a hole has its room from then on.
+  - With no space at all a store does not open: error 112.
+- A close that could not save everything signals
+  `close-lost-writes-error` and leaves the store marked as not closed
+  cleanly (#10021). Recovery does not bring such writes back; a backup
+  does.
 
 ## TLS
 
@@ -71,7 +104,16 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
   that makes one pass adds it.
 - `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
 - CI has no Windows host. Run `tests/windows.sh` after every merge into
-  the branch.
+  the branch, and after one that touches commits or recovery also these,
+  one at a time:
+
+  ```
+  tests/count-journal-kill.sh
+  KJ_BACKEND=bplus-tree tests/count-journal-kill.sh
+  tests/lhash-split-kill.sh
+  tests/run-system-tests.sh graph-db/acid-test
+  ```
+
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
 - Each suite has a temporary folder of its own, deleted after it, and is
   stopped when less than 20 GB of the disk is free

@@ -335,8 +335,17 @@ file and without an error from the patch step (#422)."
                 (directory (merge-pathnames "tx/*.*" path)))
         #'string<))
 
-(defun %lowest-free-descriptor (dir)
-  "The descriptor open(2) hands out next: the lowest one free."
+(defun %open-descriptors (dir)
+  "A number that grows with each descriptor left open.  open(2) hands out
+the lowest one free: that one.  Windows promises no order: how many handles
+the process holds."
+  #+win32 (declare (ignore dir))
+  #+win32
+  (cffi:with-foreign-object (count :uint32)
+    (graph-db::%win32-checked ("GetProcessHandleCount")
+                              :int64 -1 :pointer count :int)
+    (cffi:mem-ref count :uint32))
+  #-win32
   (let ((fd (graph-db::%posix-open
              (merge-pathnames "probe.bin" dir)
              (logior graph-db::+o-creat+ graph-db::+o-rdwr+))))
@@ -375,7 +384,7 @@ no file, no node and no open descriptor, and the next commit is whole."
                  (with-transaction ()
                    (make-ac-item :value i :label "warm")))
                (let ((files (%tx-files path))
-                     (free (%lowest-free-descriptor dir)))
+                     (free (%open-descriptors dir)))
                  (with-refusing (name)
                    (signals error
                      (with-transaction ()
@@ -388,7 +397,7 @@ no file, no node and no open descriptor, and the next commit is whole."
                      "~A: the transaction is not committed" what)
                  (is (null (lookup-vertex vid))
                      "~A: nothing of it was applied" what)
-                 (is (= free (%lowest-free-descriptor dir))
+                 (is (= free (%open-descriptors dir))
                      "~A: its descriptor was closed" what)
                  (with-transaction ()
                    (setq vid (id (make-ac-item :value 10 :label "next"))))
@@ -451,9 +460,8 @@ commit's file is its own bytes and nothing of the old file (#537)."
 
 (test commits-leave-no-descriptor-open
   "Each commit keeps its .txn file's descriptor from the prepare to the
-end of the commit and closes it there (#537).  open(2) hands out the
-lowest free descriptor, so the same number comes back after twenty
-commits only if each closed its own."
+end of the commit and closes it there (#537).  %OPEN-DESCRIPTORS gives
+the same number after twenty commits only if each closed its own."
   (with-temp-directory (dir)
     (let ((path (namestring dir)))
       (let ((g (make-graph *acid-graph-name* path :buffer-pool-size 1000)))
@@ -462,11 +470,11 @@ commits only if each closed its own."
                (dotimes (i 2)
                  (with-transaction ()
                    (make-ac-item :value i :label "warm")))
-               (let ((free (%lowest-free-descriptor dir)))
+               (let ((free (%open-descriptors dir)))
                  (dotimes (i 20)
                    (with-transaction ()
                      (make-ac-item :value (+ 10 i) :label "counted")))
-                 (is (= free (%lowest-free-descriptor dir)))))
+                 (is (= free (%open-descriptors dir)))))
           (ignore-errors (close-graph g :snapshot-p nil)))))))
 
 (test a-journal-entry-removed-before-the-patch-does-not-fail-the-commit
