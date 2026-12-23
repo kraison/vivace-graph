@@ -27,7 +27,8 @@ FIRST="${1:-1}"
 LAST="${2:-40}"
 HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
 TREE="${LK_TREE:-$HERE}"
-export CL_SOURCE_REGISTRY="$TREE//:"
+. "$HERE/tests/env.sh"
+export CL_SOURCE_REGISTRY="$(source_registry "$TREE")"
 
 bad=0
 TOP="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-lhash-kill-XXXXXX")"
@@ -35,13 +36,21 @@ trap '[ "$bad" = 0 ] && rm -rf "$TOP"' EXIT
 
 # exec, so that a backgrounded run's $! is SBCL itself.
 run () {
-  exec sbcl --dynamic-space-size 2048 --non-interactive \
-       --load "$HERE/tests/lhash-split-kill.lisp"
+  exec sbcl --core "$(native_path "$TOP/libraries.core")" \
+       --dynamic-space-size 2048 --non-interactive \
+       --load "$(native_path "$HERE/tests/lhash-split-kill.lisp")"
 }
 
+if ! library_image "$TREE" "$TOP/libraries.core" > "$TOP/image.log" 2>&1
+then
+  echo "the libraries could not be loaded"
+  tail -20 "$TOP/image.log"
+  exit 1
+fi
+
 for round in $(seq "$FIRST" "$LAST"); do
-  export LK_ROOT="$TOP/$round/"
-  mkdir -p "$LK_ROOT"
+  mkdir -p "$TOP/$round"
+  export LK_ROOT="$(native_path "$TOP/$round")/"
   log="$TOP/writer-$round.log"
   (LK_MODE=write LK_STOP="$round" run) > "$log" 2>&1 &
   writer=$!
@@ -62,13 +71,11 @@ for round in $(seq "$FIRST" "$LAST"); do
     break
   fi
   entries="$(sed -n 's/^STOPPED //p' "$log")"
-  # macOS prints the program's whole path, Linux its name.
-  case "$(ps -o comm= -p "$writer")" in
-    sbcl|*/sbcl) ;;
-    *) echo "round $round: process $writer is not the writer's SBCL"
-       bad=1
-       break ;;
-  esac
+  if [ "$(program_of "$writer")" != sbcl ]; then
+    echo "round $round: process $writer is not the writer's SBCL"
+    bad=1
+    break
+  fi
   kill -9 "$writer" 2>/dev/null
   wait "$writer" 2>/dev/null
   line="$( (LK_MODE=check LK_ENTRIES="$entries" run) 2>&1 | grep '^CHECK')"

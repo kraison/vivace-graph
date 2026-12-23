@@ -84,7 +84,10 @@ and exits 0 only when every round's indexes agree with the scan. Run
 it after a change to the commit path, the replay, the skip list or
 `count-journal.lisp`. `KJ_BACKEND=bplus-tree` runs it on the B+ tree
 backend (#528): there the `marked` figure counts the trees an open
-found a killed writer had left marked, and rebuilt.
+found a killed writer had left marked, and rebuilt. Like the script
+below it runs on Windows too, in Git Bash, and starts every process from
+an image of the libraries alone: one that held the engine would make the
+same node ids at every start (#10028).
 
 `tests/lhash-split-kill.sh [FIRST [LAST]]` kills a process inside a
 linear hash's split, at one chosen store after another, and looks in

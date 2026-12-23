@@ -85,7 +85,16 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
   that makes one pass adds it.
 - `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
 - CI has no Windows host. Run `tests/windows.sh` after every merge into
-  the branch.
+  the branch, and after one that touches commits or recovery also these,
+  one at a time:
+
+  ```
+  tests/count-journal-kill.sh
+  KJ_BACKEND=bplus-tree tests/count-journal-kill.sh
+  tests/lhash-split-kill.sh
+  tests/run-system-tests.sh graph-db/acid-test
+  ```
+
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
 - Each suite has a temporary folder of its own, deleted after it, and is
   stopped when less than 20 GB of the disk is free

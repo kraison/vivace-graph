@@ -34,19 +34,30 @@ set -u
 ROUNDS="${1:-20}"
 HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
 TREE="${KJ_TREE:-$HERE}"
-export CL_SOURCE_REGISTRY="$TREE//:"
+. "$HERE/tests/env.sh"
+export CL_SOURCE_REGISTRY="$(source_registry "$TREE")"
+HEAP=4096
+if command -v cygpath >/dev/null 2>&1; then HEAP="$TEST_HEAP"; fi
 
 bad=0
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-kill-journal-XXXXXX")/"
 trap '[ "$bad" = 0 ] && rm -rf "$ROOT"' EXIT
-export KJ_ROOT="$ROOT"
+export KJ_ROOT="$(native_path "$ROOT")"
 
 # exec, so that a backgrounded run's $! is SBCL itself: killing a
 # subshell would leave the writer alive and writing under the checker.
 run () {
-  exec sbcl --dynamic-space-size 4096 --non-interactive \
-       --load "$HERE/tests/count-journal-kill.lisp"
+  exec sbcl --core "$(native_path "$ROOT/libraries.core")" \
+       --dynamic-space-size "$HEAP" --non-interactive \
+       --load "$(native_path "$HERE/tests/count-journal-kill.lisp")"
 }
+
+if ! library_image "$TREE" "$ROOT/libraries.core" > "$ROOT/image.log" 2>&1
+then
+  echo "the libraries could not be loaded"
+  tail -20 "$ROOT/image.log"
+  exit 1
+fi
 
 # The first load may compile the system; it also makes the store.
 (KJ_MODE=check run) > "$ROOT/warm-up.log" 2>&1
@@ -72,13 +83,12 @@ for round in $(seq 1 "$ROUNDS"); do
     break
   fi
   sleep "$(awk -v r="$RANDOM" 'BEGIN { printf "%.2f", 0.2 + (r % 200) / 100 }')"
-  # macOS prints the program's whole path, Linux its name.
-  case "$(ps -o comm= -p "$writer")" in
-    sbcl|*/sbcl) ;;
-    *) echo "round $round: process $writer is $(ps -o comm= -p "$writer"), not the writer's SBCL"
-       bad=1
-       break ;;
-  esac
+  program="$(program_of "$writer")"
+  if [ "$program" != sbcl ]; then
+    echo "round $round: process $writer is '$program', not the writer's SBCL"
+    bad=1
+    break
+  fi
   kill -9 "$writer" 2>/dev/null
   wait "$writer" 2>/dev/null
   rm -rf "$ROOT/killed"
