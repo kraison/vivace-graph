@@ -341,6 +341,11 @@ between releases; cutting a release renames it to the new version and dates it.
   (#658). A claim written later in that transaction, naming the thing,
   got an edge to the deleted node.
 
+- **A claim moved to another subject is held to what it finds there**
+  (#658). `def-disjoint-membership` did not count a claim whose subject
+  an update had changed, and two dated claims moved to one subject in one
+  transaction were not compared with each other.
+
 - **A bit vector can no longer be stored: `serialize` signals** (#10017).
   It was stored without its length, so `#*0010` came back as `#*10`. One
   already in a store, or sent by a peer, is still read. A snapshot that
