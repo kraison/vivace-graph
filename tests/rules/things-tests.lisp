@@ -464,6 +464,20 @@ under :THING-MAKER, the first thing made undone with the rest."
                                      (tk-thing graph "a"))))
       (is (search "full/" (tk-refused-making g))))))
 
+(test a-maker-runs-with-the-run-s-store-as-graph
+  "Whatever the caller had bound: a bare constructor makes it there."
+  (let ((bound '()))
+    (with-tk-store (g (lambda (graph namespace key)
+                        (declare (ignore namespace))
+                        (push (eq graph graph-db:*graph*) bound)
+                        (tk-maker graph nil key)))
+      (tk-make-things g "a")
+      (tk-mark g "a")
+      (let ((rule (tk-write g))
+            (graph-db:*graph* nil))
+        (graph-db.rules:run-rule g rule))
+      (is (equal '(t) bound)))))
+
 (test makers-are-kept-by-namespace
   (is (null (graph-db.rules:thing-maker :tk-none)))
   (graph-db.rules:register-thing-maker :tk-none 'tk-maker)
@@ -590,3 +604,469 @@ transactions it was called in."
           (is (eq :refused (graph-db.rules:rule-report-outcome report)))
           (is (= 1 calls))
           (is (equal '("full/a") (tk-open g))))))))
+
+;;; --- every way into the write (section 8) -----------------------------------
+
+;; Two stores of their own: a source, a second class of its namespace, a
+;; plain family, a temporal one.
+(eval-when (:load-toplevel :execute)
+  (dolist (name '(:graph-db-rules-things-b :graph-db-rules-things))
+    (setf (gethash name graph-db::*schema-node-metadata*) nil)))
+
+(macrolet ((source (class slot name)
+             `(graph-db.spacetime:def-source ,class ,name
+                  ((,slot :initarg ,(intern (symbol-name slot) :keyword)
+                          :accessor ,(intern (format nil "TW-~A" slot))))
+                :identity     (:namespace :tw-items :key-slot ,slot)
+                :space        :none
+                :time         :none
+                :attribution  (:licence "CC0-1.0" :citation "TW fixtures")
+                :sensitivity  (:class :public)
+                :registration :none
+                :indexed-text :none))
+           (schema (name)
+             `(progn
+                (source tw-item item-id ,name)
+                (source tw-other other-id ,name)
+                (def-claim-classes twp-claim ,name)
+                (def-claim-classes twt-claim ,name :temporal t)
+                (graph-db.rules:def-rules-schema ,name))))
+  (schema :graph-db-rules-things-b)
+  (schema :graph-db-rules-things))
+
+(defun tw-maker (graph namespace key)
+  (declare (ignore namespace))
+  (push key *tk-made*)
+  (make-tw-item :graph graph :item-id key))
+
+(defun tw-open-store (name)
+  "=> a fresh store NAME and its directory."
+  (let ((dir (namestring (graph-db-test-scratch:make-scratch-directory
+                          "graph-db-rules-things"))))
+    (values (make-graph name dir :buffer-pool-size 1000) dir)))
+
+(defmacro with-tw-store ((g &optional b) &body body)
+  "A fresh store G, and B when named; the node cache off, the maker of
+TW-ITEMS registered."
+  `(let ((graph-db::*cache-enabled* nil)
+         (,g (tw-open-store :graph-db-rules-things))
+         ,@(when b `((,b (tw-open-store :graph-db-rules-things-b)))))
+     (setf *tk-made* '())
+     (graph-db.rules:register-thing-maker :tw-items #'tw-maker)
+     (unwind-protect (let ((graph-db:*graph* ,g)) ,@body)
+       (graph-db.rules:unregister-thing-maker :tw-items)
+       ,@(when b `((ignore-errors (close-graph ,b))))
+       (ignore-errors (close-graph ,g)))))
+
+(defvar *tw-scan* 0
+  "Numbers each fact's producer: a retracted fact keeps its identity, so
+the same one again is another scan's.")
+
+(defun tw-fact (g subject relation &optional object from to)
+  "A fact about the item SUBJECT, over [FROM, TO] in the temporal
+family when FROM is given."
+  (with-transaction ((graph-db::transaction-manager g))
+    (apply (cond ((and from object) #'make-twt-claim-binary)
+                 (from #'make-twt-claim-unary)
+                 (object #'make-twp-claim-binary)
+                 (t #'make-twp-claim-unary))
+           :graph g :subject-namespace :tw-items :subject-key subject
+           :relation relation :standing :observed
+           :producer (format nil "scan-~D" (incf *tw-scan*))
+           (append (when object
+                     (list :object-namespace :tw-items
+                           :object-key object))
+                   (when from (list :extent (interval from to)))))))
+
+(defun tw-end (g subject relation &optional (family 'twp-claim) object)
+  "Retract the current facts that say so."
+  (with-transaction ((graph-db::transaction-manager g))
+    (dolist (c (graph-db.spacetime:claims-touching
+                g family :tw-items subject :role :subject
+                                           :relation relation))
+      (when (or (null object) (equal object (claim-object-key c)))
+        (retract-claim c)))))
+
+(defun tw-things (g)
+  "The keys of G's live items, sorted."
+  (sort (mapcar #'tw-item-id
+                (graph-db:map-vertices #'identity g :vertex-type 'tw-item
+                                                    :collect-p t))
+        #'string<))
+
+(defun tw-thing-id (g key)
+  (graph-db:id (graph-db.spacetime:source-node g :tw-items key)))
+
+(defun tw-said (g relation &optional (family 'twp-claim))
+  "RELATION's current claims as (subject . object) keys, sorted; each is
+checked to be linked to its subject's node."
+  (let ((claims (remove-if-not #'claim-current-p
+                               (graph-db.spacetime:claims-by-relation
+                                g family relation))))
+    (dolist (c claims)
+      (let ((node (graph-db.spacetime:claim-endpoint c :subject)))
+        (is (equal (claim-subject-key c) (and node (tw-item-id node)))
+            "~A of ~A has no subject node" relation
+            (claim-subject-key c))))
+    (sort (mapcar (lambda (c)
+                    (cons (claim-subject-key c)
+                          (and (slot-exists-p
+                                c 'graph-db.spacetime::object-key)
+                               (claim-object-key c))))
+                  claims)
+          #'string< :key (lambda (pair)
+                           (format nil "~A ~A" (car pair) (cdr pair))))))
+
+(defparameter *tw-body*
+  "(claim ?p twp-claim \"tw-items\" ?s \"full\" nil nil)
+   (claim-current ?p)")
+
+(defun tw-head (relation &optional (object "nil nil")
+                           (key "(thing-key \"full\" ?s)")
+                           (family "twp-claim"))
+  (format nil "(claim ?c ~A \"tw-items\" ~A ~S ~A)"
+          family key relation object))
+
+(defun tw-rule (g name &rest args)
+  "WRITE-RULE of NAME, whose relation it is; ARGS override."
+  (apply #'write-rule g
+         (append args (list :name name :version "1" :family "twp-claim"
+                            :head (tw-head name) :body *tw-body*))))
+
+(defun tw-incident-rules (g)
+  "Three rules of one body about one incident: section 7's shape."
+  (tw-rule g "open")
+  (tw-rule g "about" :head (tw-head "about" "\"tw-items\" ?s"))
+  (tw-rule g "severity" :head (tw-head "severity" "\"tag\" \"high\"")))
+
+(defun tw-made (reports)
+  (reduce #'+ reports :key #'graph-db.rules:rule-report-made))
+
+(defun tw-last-reports (g)
+  "The reports of G's last forward step."
+  (graph-db.rules::forward-state-last-reports
+   (graph-db.rules::%forward-state g)))
+
+(test run-rules-makes-one-thing-for-several-rules
+  (with-tw-store (g)
+    (tw-incident-rules g)
+    (tw-fact g "a" "full")
+    (tw-fact g "b" "full")
+    (is (= 2 (tw-made (graph-db.rules:run-rules g))))
+    (is (equal '("full/a" "full/b") (tw-things g)))
+    (is (equal '(("full/a") ("full/b")) (tw-said g "open")))
+    (is (equal '(("full/a" . "a") ("full/b" . "b")) (tw-said g "about")))
+    (is (equal '(("full/a" . "high") ("full/b" . "high"))
+               (tw-said g "severity")))
+    (is-true (run-rules-is-quiet g))
+    (is (= 2 (length *tk-made*)))))
+
+(test a-forward-step-makes-the-thing
+  (with-tw-store (g)
+    (tw-incident-rules g)
+    (graph-db.rules:enable-forward-rules g)
+    (tw-fact g "a" "full")
+    (is (= 1 (tw-made (tw-last-reports g))))
+    (is (equal '("full/a") (tw-things g)))
+    (is (equal '(("full/a")) (tw-said g "open")))
+    (is (equal '(("full/a" . "a")) (tw-said g "about")))
+    (is-true (run-rules-is-quiet g))))
+
+(test a-conclusion-that-ends-leaves-its-thing-and-returns-to-it
+  "By a forward step and by full runs."
+  (dolist (forward '(t nil))
+    (with-tw-store (g)
+      (tw-incident-rules g)
+      (when forward (graph-db.rules:enable-forward-rules g))
+      (flet ((settle ()
+               (unless forward (graph-db.rules:run-rules g))))
+        (tw-fact g "a" "full")
+        (settle)
+        (let ((id (tw-thing-id g "full/a")))
+          (tw-end g "a" "full")
+          (settle)
+          (is (null (tw-said g "open")))
+          (is (null (tw-said g "about")))
+          (is (equal '("full/a") (tw-things g)))
+          (tw-fact g "a" "full")
+          (settle)
+          (is (equal '(("full/a")) (tw-said g "open")))
+          (is (equalp id (tw-thing-id g "full/a")))
+          (is (equal '("full/a") *tk-made*)))))))
+
+(test forward-and-full-runs-leave-the-same-things
+  "Forty facts gained and lost at random; the full-run store runs every
+rule after each."
+  (let ((ops (let ((x 649))
+               ;; Its own generator: the same facts on every Lisp.
+               (flet ((pick (n)
+                        (setf x (mod (+ (* x 1103515245) 12345)
+                                     (expt 2 31)))
+                        (mod (floor x 65536) n)))
+                 (loop repeat 40
+                       collect (cons (pick 2)
+                                     (nth (pick 5) '("a" "b/c" "b" "50%"
+                                                     "a/b")))))))
+        (kept '()))
+    (dolist (forward '(t nil))
+      (with-tw-store (g)
+        (tw-incident-rules g)
+        (when forward (graph-db.rules:enable-forward-rules g))
+        (let ((standing '()))
+          (loop for (gain . key) in ops
+                do (let ((stands (member key standing :test #'string=)))
+                     (cond ((and (= 1 gain) (not stands))
+                            (push key standing)
+                            (tw-fact g key "full"))
+                           ((and (= 0 gain) stands)
+                            (setf standing (remove key standing
+                                                   :test #'string=))
+                            (tw-end g key "full"))))
+                   (unless forward (graph-db.rules:run-rules g)))
+          (is (= (length standing) (length (tw-said g "open")))))
+        (push (list (tw-things g) (tw-said g "open") (tw-said g "about"))
+              kept)))
+    (is (equal (first kept) (second kept)))
+    (is (= 5 (length (first (first kept)))))))
+
+(defparameter *tw-merge-body*
+  "(claim ?p twt-claim \"tw-items\" ?s \"on\" \"tw-items\" ?h)
+   (claim-current ?p)")
+
+(defun tw-merge-rule (g &optional (extra ""))
+  "A merging rule: S is up while it is on some host.  Sequenced, unless
+EXTRA keeps it out."
+  (tw-rule g "up" :family "twt-claim"
+                  :head (tw-head "up" "nil nil" "(thing-key \"up\" ?s)"
+                                 "twt-claim")
+                  :body (concatenate 'string *tw-merge-body* extra)))
+
+(defparameter *tw-unsequenced*
+  " (once (claim ?q twt-claim \"tw-items\" ?s \"on\" \"tw-items\" ?h))")
+
+(defun tw-seed-merge (g)
+  "a is on h1 and h2, overlapping; one run."
+  (tw-fact g "a" "on" "h1" (ts 2020 1 1) (ts 2036 6 1))
+  (tw-fact g "a" "on" "h2" (ts 2021 1 1) (ts 2037 6 1)))
+
+(test a-merging-rule-makes-the-thing
+  "On the present pass, over all time, and where it is not sequenced."
+  (loop for (extra history) in `(("" nil) ("" t) (,*tw-unsequenced* nil))
+        do (with-tw-store (g)
+             (tw-seed-merge g)
+             (let* ((rule (tw-merge-rule g extra))
+                    (report (graph-db.rules:run-rule
+                             g rule :history history)))
+               (is (null (graph-db.rules:rule-report-refusals report)))
+               (is (= 1 (graph-db.rules:rule-report-made report)))
+               (is (equal '(("up/a")) (tw-said g "up" 'twt-claim)))
+               (is (equal '("up/a") (tw-things g)))))))
+
+(test a-merging-rule-s-forward-step-uses-the-one-thing
+  "A lost premise splits the run in two: a new claim, the same thing."
+  (with-tw-store (g)
+    (tw-merge-rule g)
+    (graph-db.rules:enable-forward-rules g)
+    (tw-fact g "a" "on" "h1" (ts 2020 1 1) (ts 2021 1 1))
+    (tw-fact g "a" "on" "h2" (ts 2020 6 1) (ts 2023 6 1))
+    (tw-fact g "a" "on" "h3" (ts 2023 1 1) (ts 2036 1 1))
+    (is (equal '(("up/a")) (tw-said g "up" 'twt-claim)))
+    (tw-end g "a" "on" 'twt-claim "h2")
+    (is (equal '(("up/a") ("up/a")) (tw-said g "up" 'twt-claim)))
+    (is (equal '("up/a") *tk-made*))
+    (is (equal '("up/a") (tw-things g)))))
+
+(test a-stated-rule-makes-the-thing
+  (dolist (history '(nil t))
+    (with-tw-store (g)
+      (tw-fact g "a" "digest" "d1" (ts 2026 2 1) (ts 2026 2 28))
+      (tw-fact g "a" "digest" "d2" (ts 2026 3 1) (ts 2036 3 31))
+      (let* ((rule (tw-rule
+                    g "changed" :family "twt-claim"
+                    :extent-policy :stated
+                    :valid-from "?start" :valid-to "?until"
+                    :head (tw-head "changed" "nil nil"
+                                   "(thing-key \"changed\" ?s)"
+                                   "twt-claim")
+                    :body
+                    "(claim ?new twt-claim \"tw-items\" ?s \"digest\"
+                                           ?n2 ?d2)
+                     (claim-current ?new) (claim-valid-from ?new ?start)
+                     (claim ?old twt-claim \"tw-items\" ?s \"digest\"
+                                           ?n1 ?d1)
+                     (/= ?d1 ?d2)
+                     (claim-valid-to ?old ?end) (instant< ?end ?start)
+                     (claim-valid-to ?new ?until)"))
+             (report (graph-db.rules:run-rule g rule :history history)))
+        (is (null (graph-db.rules:rule-report-refusals report)))
+        (is (= 1 (graph-db.rules:rule-report-made report)))
+        (is (equal '(("changed/a")) (tw-said g "changed" 'twt-claim)))))))
+
+(defun tw-closure-rules (g)
+  "SET/A reaches what a leads to: the base makes the thing and shares the
+recursive rule's stratum, reading none of its relation."
+  (tw-rule g "tw-base"
+           :head (tw-head "reaches" "\"tw-items\" ?b"
+                          "(thing-key \"set\" ?a)")
+           :body "(claim ?p twp-claim \"tw-items\" ?a \"next\"
+                                      \"tw-items\" ?b)
+                  (claim-current ?p)")
+  (tw-rule g "tw-step"
+           :head (tw-head "reaches" "\"tw-items\" ?b" "?a")
+           :body "(claim ?q twp-claim \"tw-items\" ?a \"reaches\"
+                                      \"tw-items\" ?m)
+                  (claim-current ?q)
+                  (claim ?p twp-claim \"tw-items\" ?m \"next\"
+                                      \"tw-items\" ?b)
+                  (claim-current ?p)"))
+
+(test a-rule-in-a-recursive-stratum-makes-the-thing
+  "In one store, forward, and round by round across stores."
+  (flet ((check (g reports)
+           (is (= 2 (tw-made reports)))
+           (is (equal '("set/x" "set/y") (tw-things g)))
+           (is (equal '(("set/x" . "y") ("set/x" . "z") ("set/y" . "z"))
+                      (tw-said g "reaches")))))
+    (with-tw-store (g)
+      (tw-closure-rules g)
+      (tw-fact g "x" "next" "y")
+      (tw-fact g "y" "next" "z")
+      (check g (graph-db.rules:run-rules g)))
+    (with-tw-store (g)
+      (tw-closure-rules g)
+      (graph-db.rules:enable-forward-rules g)
+      (tw-fact g "x" "next" "y")
+      (let ((first (tw-last-reports g)))
+        (tw-fact g "y" "next" "z")
+        (check g (append first (tw-last-reports g)))))
+    (with-tw-store (g b)
+      (tw-closure-rules g)
+      (tw-fact g "x" "next" "y")
+      (tw-fact b "y" "next" "z")
+      (check g (graph-db.rules:run-rules g :scope (list g b)))
+      (is (null (tw-things b))))))
+
+(test a-cross-store-run-makes-the-thing-in-its-own-store
+  "The other store's node of that key is not used."
+  (with-tw-store (g b)
+    (tw-fact b "a" "full")
+    (with-transaction ((graph-db::transaction-manager b))
+      (make-tw-item :graph b :item-id "full/a"))
+    (let ((report (graph-db.rules:run-rule g (tw-rule g "open")
+                                           :scope (list g b))))
+      (is (= 1 (graph-db.rules:rule-report-made report)))
+      (is (equal '("full/a") (tw-things g)))
+      (is (equal '(("full/a")) (tw-said g "open")))
+      (is (not (equalp (tw-thing-id g "full/a")
+                       (tw-thing-id b "full/a"))))))
+  ;; the present pass of a merging rule
+  (with-tw-store (g b)
+    (tw-seed-merge b)
+    (let ((report (graph-db.rules:run-rule g (tw-merge-rule g)
+                                           :scope (list g b))))
+      (is (= 1 (graph-db.rules:rule-report-made report)))
+      (is (equal '("up/a") (tw-things g)))
+      (is (equal '(("up/a")) (tw-said g "up" 'twt-claim))))))
+
+(test a-maker-of-another-store-s-node-refuses-the-run
+  (with-tw-store (g b)
+    (tw-fact g "a" "full")
+    (with-transaction ((graph-db::transaction-manager b))
+      (make-tw-item :graph b :item-id "full/a"))
+    ;; Read beforehand: in the run's transaction the read is refused.
+    (graph-db.rules:register-thing-maker
+     :tw-items (constantly (graph-db.spacetime:source-node
+                            b :tw-items "full/a")))
+    (let ((report (graph-db.rules:run-rule g (tw-rule g "open"))))
+      (is (eq :thing-maker (refusal-tag report)))
+      (is (search "another store" (refusal-text report))))))
+
+(test two-nodes-of-one-key-refuse-the-run
+  "Two source classes of one namespace may each hold the key."
+  (with-tw-store (g)
+    (tw-fact g "a" "full")
+    (with-transaction ((graph-db::transaction-manager g))
+      (make-tw-item :graph g :item-id "full/a")
+      (make-tw-other :graph g :other-id "full/a"))
+    (let ((report (graph-db.rules:run-rule g (tw-rule g "open"))))
+      (is (eq :thing-maker (refusal-tag report)))
+      (is (search "2 live nodes" (refusal-text report)))
+      (is (null *tk-made*)))))
+
+(test a-run-inside-a-transaction-commits-its-thing-alone
+  "A run opens its own transaction: what it makes stands though the
+caller's is given up."
+  (with-tw-store (g)
+    (tw-fact g "a" "full")
+    (let ((rule (tw-rule g "open")))
+      (block given-up
+        (with-transaction ((graph-db::transaction-manager g))
+          (is (= 1 (graph-db.rules:rule-report-made
+                    (graph-db.rules:run-rule g rule))))
+          (return-from given-up)))
+      (is (equal '("full/a") (tw-things g)))
+      (is (equal '(("full/a")) (tw-said g "open"))))))
+
+(test a-retired-rule-s-things-stay
+  (with-tw-store (g)
+    (tw-incident-rules g)
+    (tw-fact g "a" "full")
+    (graph-db.rules:run-rules g)
+    (graph-db.rules:retire-rule g "open")
+    (is (null (tw-said g "open")))
+    (is (equal '(("full/a" . "a")) (tw-said g "about")))
+    (is (equal '("full/a") (tw-things g)))))
+
+(defun tw-rewrite (g name head)
+  "The stored rule NAME at version 2, with HEAD."
+  (with-transaction ((graph-db::transaction-manager g))
+    (let ((c (copy (graph-db.rules:find-rule g name))))
+      (setf (graph-db.rules:rule-version c) "2"
+            (graph-db.rules:rule-head c) head)
+      (save c))))
+
+(test a-rule-rewritten-to-thing-key
+  "A new key ends the old conclusion and makes the thing.  The same key
+keeps the claim as it stands, unlinked: section 7 leaves that to
+LINK-CLAIM-ENDPOINTS."
+  (with-tw-store (g)
+    (tw-fact g "a" "full")
+    (tw-rule g "open" :head (tw-head "open" "nil nil" "\"full/a\""))
+    (graph-db.rules:run-rules g)
+    (is (null (tw-things g)))
+    (tw-rewrite g "open" (tw-head "open"))
+    (let ((report (first (graph-db.rules:run-rules g))))
+      (is (= 1 (graph-db.rules:rule-report-kept report)))
+      (is (= 0 (graph-db.rules:rule-report-made report)))
+      (is (null (tw-things g))))
+    (tw-rewrite g "open" (tw-head "open" "nil nil"
+                                  "(thing-key \"disk\" ?s)"))
+    (let ((report (first (graph-db.rules:run-rules g))))
+      (is (= 1 (graph-db.rules:rule-report-swept report)))
+      (is (= 1 (graph-db.rules:rule-report-made report)))
+      (is (equal '(("disk/a")) (tw-said g "open"))))))
+
+(test things-outlive-the-process
+  "Closed and opened again: found, not made; and forward rules go on."
+  (let ((graph-db::*cache-enabled* nil))
+    (multiple-value-bind (g dir) (tw-open-store :graph-db-rules-things)
+      (setf *tk-made* '())
+      (graph-db.rules:register-thing-maker :tw-items #'tw-maker)
+      (unwind-protect
+           (let (id)
+             (tw-rule g "open")
+             (graph-db.rules:enable-forward-rules g)
+             (tw-fact g "a" "full")
+             (setf id (tw-thing-id g "full/a"))
+             (tw-end g "a" "full")
+             (close-graph g)
+             (setf g (open-graph :graph-db-rules-things dir))
+             (graph-db.rules:enable-forward-rules g)
+             (tw-fact g "a" "full")
+             (tw-fact g "b" "full")
+             (is (equalp id (tw-thing-id g "full/a")))
+             (is (equal '("full/b" "full/a") *tk-made*))
+             (is (equal '(("full/a") ("full/b")) (tw-said g "open")))
+             (is-true (run-rules-is-quiet g)))
+        (graph-db.rules:unregister-thing-maker :tw-items)
+        (ignore-errors (close-graph g))))))

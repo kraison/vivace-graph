@@ -88,10 +88,8 @@ Returns NAMESPACE."
 
 (defstruct (things (:constructor %make-things ()))
   "What one attempt of a write transaction knows of things.  TABLE:
-(namespace . key) -> node.  CREATES: the nodes the transaction had
-created when first asked, or :UNREAD.  MADE: (report key . node)
-for each node made."
-  (table (make-hash-table :test 'equal)) (creates :unread) (made '()))
+(namespace . key) -> node.  MADE: (report key . node) for each made."
+  (table (make-hash-table :test 'equal)) (made '()))
 
 (defvar *things* nil
   "The THINGS of the write transaction being filled
@@ -105,15 +103,9 @@ for each node made."
 
 (defun %thing-there (graph namespace key)
   "The live node of the thing, or NIL; two of them refuse the run."
-  ;; Not SOURCE-NODE: it walks the write set at every call.
-  (when (eq :unread (things-creates *things*))
-    (setf (things-creates *things*)
-          (remove graph (graph-db.spacetime::%transaction-creates)
-                  :key #'graph-db::node-graph :test-not #'eq)))
-  (let ((nodes (remove-if #'graph-db:deleted-p
-                          (graph-db.spacetime::%same-store-candidates
-                           graph namespace key
-                           (things-creates *things*)))))
+  ;; No creates given: INDEX-LOOKUP sees the transaction's own (#408).
+  (let ((nodes (graph-db.spacetime::%same-store-candidates
+                graph namespace key '())))
     (when (rest nodes)
       (%refuse-thing namespace key "~D live nodes have this key"
                      (length nodes)))
@@ -124,15 +116,10 @@ for each node made."
   (let* ((maker (or (thing-maker namespace)
                     (%refuse-thing namespace key
                                    "no maker for ~(~S~)" namespace)))
-         (node (handler-bind
-                   ((error
-                      (lambda (c)
-                        ;; The transaction's own: it retries on it.
-                        (unless (typep c 'graph-db::validation-conflict)
-                          (%refuse-thing namespace key
-                                         "its maker failed: ~A" c)))))
-                 (let ((graph-db:*graph* graph))
-                   (funcall maker graph namespace key)))))
+         (node (handler-case (funcall maker graph namespace key)
+                 (error (c)
+                   (%refuse-thing namespace key
+                                  "its maker failed: ~A" c)))))
     (handler-case (graph-db.spacetime::%verify-endpoint-node
                    node namespace key)
       (graph-db.spacetime:endpoint-mismatch (c)
