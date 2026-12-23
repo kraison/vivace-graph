@@ -60,13 +60,14 @@ files as they were."
       (is (equalp (%octets 9) (%file-octets to)))
       (is (equalp (%octets 1 2 3) (%file-octets from))))))
 
-(defun %w32-hold (path)
-  "A handle on PATH, a file or a folder, that forbids its delete."
+(defun %w32-hold (path &optional (share 3))
+  "A handle on PATH, a file or a folder, that forbids its delete.  SHARE is
+what others may: 1 is to read, 2 to write."
   (graph-db::%with-wide-string (name (graph-db::%native-path path))
     (cffi:foreign-funcall "CreateFileW"
                           :pointer name
                           :uint32 #x80000000 ; to read
-                          :uint32 3 ; others may read and write
+                          :uint32 share
                           :pointer (cffi:null-pointer)
                           :uint32 3 ; one that exists
                           :uint32 #x02000000 ; a folder too

@@ -2851,6 +2851,9 @@ of its merge."
             (set-node-field-stamp graph (id (node w)) slot
                                   lamport origin))))))
 
+(defvar *delete-committed-transaction-files* t
+  "NIL keeps a commit's .txn file, under the type \"committed\".")
+
 (defun withdraw-transaction-file (transaction fd)
   "Undo the rename that committed TRANSACTION, which could not be logged.
 FD is its file's descriptor."
@@ -2860,7 +2863,9 @@ FD is its file's descriptor."
         (log:error "Transaction ~D was refused, but ~A cannot be marked ~
 (~A): if it cannot be deleted either, the next open will apply it"
                    (transaction-id transaction) file c)))
-    (discard-transaction-file file (transaction-manager transaction))))
+    ;; Never kept as "committed".
+    (let ((*delete-committed-transaction-files* t))
+      (discard-transaction-file file (transaction-manager transaction)))))
 
 (defun prepare-tx-persistence (transaction)
   "Serialize TRANSACTION into its BYTES slot and write them to a temp file.
@@ -3752,8 +3757,6 @@ a memory graph, the graphs WITH-AS-OF refuses for the same reason
 
 ;;; Commit sequence
 
-(defvar *delete-committed-transaction-files* t)
-
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline %flag-transaction-file))
 (defun %flag-transaction-file (fd &optional (flags +tx-applied+))
@@ -3808,13 +3811,20 @@ still cannot go.  WAIT is %DELETE-FILE's."
                  (error () (when (probe-file file) (return))))
                (pop (left-files tm))))))
 
-(defun retire-transaction-file (file tm)
-  "Flag FILE, a .txn file just replayed or received and applied, and
-delete it.  One that is flagged and cannot go is added to TM's
-LEFT-FILES; one that is neither signals, or an open would apply it over
-what is newer (GH #10027)."
-  (let ((flagged-p (handler-case (progn (%flag-transaction-file-at file) t)
-                     (error () nil))))
+(defun apply-transaction-file (function file fd tm)
+  "Call FUNCTION, which applies FILE, a .txn file replayed or received, then
+flag FILE and delete it.  FD is its descriptor, closed here: opened before
+the apply, so that a file nobody may write to is refused with nothing
+applied.  One that is flagged and cannot go is added to TM's LEFT-FILES; one
+that is neither signals, or an open would apply it over what is newer (GH
+#10027)."
+  (let ((flagged-p nil))
+    (unwind-protect
+         (progn
+           (funcall function)
+           (setf flagged-p (handler-case (progn (%flag-transaction-file fd) t)
+                             (error () nil))))
+      (%posix-close fd))
     (if flagged-p
         (discard-transaction-file file tm)
         (mark-as-committed file))))
@@ -3855,16 +3865,20 @@ may have no head yet."
                       :stale-epoch (commit-epoch old)
                       :current-revision nil)))))))
 
-(defun check-disk-room (graph)
-  "Signal DISK-ROOM-LOW-ERROR when the disk of GRAPH's store has less than
-*MINIMUM-DISK-ROOM* free.  A write into a hole of a mapped file that the
-disk cannot take would stop a commit half applied (GH #10008).  Passes when
-the room is not known, and for a memory graph, which maps no nodes."
+(defun check-disk-room (graph &optional (size 0))
+  "Signal DISK-ROOM-LOW-ERROR when the disk of GRAPH's store has less free
+than *MINIMUM-DISK-ROOM* and twice SIZE, the octets of the log files to be
+applied.  A write into a hole of a mapped file that the disk cannot take
+would stop a commit half applied (GH #10008).  Passes when the room is not
+known, and for a memory graph, which maps no nodes."
   (when (and *minimum-disk-room* (not (memory-graph-p graph)))
-    (let ((room (ignore-errors (%disk-room (location graph)))))
-      (when (and room (< room *minimum-disk-room*))
+    (let ((room (ignore-errors (%disk-room (location graph))))
+          ;; Measured: large nodes take the size again, small indexed ones
+          ;; up to 2.7 times it; the minimum covers the difference.
+          (needed (+ *minimum-disk-room* (* 2 size))))
+      (when (and room (< room needed))
         (error 'disk-room-low-error :location (location graph)
-                                    :room room)))))
+                                    :room room :needed needed)))))
 
 (defmethod %commit ((tx tx))
   (when (eql (state tx) :active)
@@ -3884,6 +3898,9 @@ the room is not known, and for a memory graph, which maps no nodes."
              (when (writes tx)
                (check-disk-room (graph tx)))
              (multiple-value-setq (tmp fd) (prepare-tx-persistence tx))
+             ;; A bulk load without a log file has no size to go by.
+             (when (and fd (writes tx))
+               (check-disk-room (graph tx) (length (bytes tx))))
              (with-transaction-manager-lock (tm)
                ;; finish-tx-id is read under the manager lock so no commit of
                ;; THIS store can allocate an epoch between the read and VALIDATE
@@ -4073,23 +4090,26 @@ the newest file's count work can be in doubt (GH #521, design C3)."
          (*count-replay*
            (count-replay-mode graph (transaction-id transaction)
                               newest-p)))
-    (apply-transaction transaction graph)
-    (when (and op (peer-graph-p graph)
-               (not (op-applied-p graph (first op))))
-      (record-applied-op graph (first op) (third op)))
-    ;; A memory-graph keeps its journal until a clean-close checkpoint
-    ;; clears it, so replay must not consume the tail (a crash between
-    ;; open and the next checkpoint would otherwise lose it).
-    (unless (retain-committed-transaction-p graph)
-      (retire-transaction-file transaction-file
-                               (transaction-manager graph)))))
+    (flet ((replay ()
+             (apply-transaction transaction graph)
+             (when (and op (peer-graph-p graph)
+                        (not (op-applied-p graph (first op))))
+               (record-applied-op graph (first op) (third op)))))
+      ;; A memory-graph keeps its journal until a clean-close checkpoint
+      ;; clears it, so replay must not consume the tail (a crash between
+      ;; open and the next checkpoint would otherwise lose it).
+      (if (retain-committed-transaction-p graph)
+          (replay)
+          (apply-transaction-file #'replay transaction-file
+                                  (%posix-reopen transaction-file +o-wronly+)
+                                  (transaction-manager graph))))))
 
 (defgeneric recover-transactions (graph)
   (:method (graph)
     (let* ((files (recovery-transaction-files graph))
            (newest (car (last files))))
       (when files
-        (check-disk-room graph))
+        (check-disk-room graph (reduce #'+ files :key #'%file-size)))
       (when (and files (journals-own-feed-p graph))
         (log-recovered-transactions graph files))
       (dolist (transaction-file files)

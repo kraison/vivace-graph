@@ -378,6 +378,11 @@ included: whatever connects to the port decides those (GH #549)."
               (write-sequence packet stream)
               (push (deserialize-tx-write-vector packet)
                     (writes transaction)))))
+        ;; A second copy (GH #504) is dropped.  Flagged first: killed
+        ;; before that, an open would replay it over what is newer.
+        (when (<= (transaction-id transaction)
+                  (load-highest-transaction-id graph))
+          (%flag-transaction-file-at temporary-name))
         (%posix-rename (uiop:native-namestring temporary-name)
                        (uiop:native-namestring permanent-name))
         (setf (writes transaction) (nreverse (writes transaction)))
@@ -511,10 +516,13 @@ brings no transaction.  Set it globally: the slave has its own thread.")
 
 (defun receive-transaction (socket graph)
   "Read a transaction from SOCKET and save it to GRAPH's disk.  => the
-transaction."
+transaction, and a descriptor to write to its file."
   (let ((packet (read-packet socket)))
     (check-packet-type packet +tx-header-type-code+)
-    (stream-transaction-to-disk packet socket graph)))
+    (let ((transaction (stream-transaction-to-disk packet socket graph)))
+      (values transaction
+              (%posix-reopen (transaction-pathname transaction)
+                             +o-wronly+)))))
 
 (defun follow-master (graph)
   "Connect the slave GRAPH to its master and apply what it sends, until
@@ -543,14 +551,14 @@ repeat is signalled: a handshake that does not match, or a failed apply
                   (log:info "Master session initiated"))))
              (loop while (from-master
                           (lambda () (wait-for-master socket graph)))
-                   do (let ((transaction
-                              (from-master
-                               (lambda ()
-                                 (receive-transaction socket graph)))))
+                   do (multiple-value-bind (transaction fd)
+                          (from-master
+                           (lambda () (receive-transaction socket graph)))
                         (incf received)
-                        (apply-replicated-transaction transaction graph)
-                        (retire-transaction-file
-                         (transaction-pathname transaction)
+                        (apply-transaction-file
+                         (lambda ()
+                           (apply-replicated-transaction transaction graph))
+                         (transaction-pathname transaction) fd
                          (transaction-manager graph))))
              received)
         (when socket

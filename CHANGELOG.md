@@ -57,11 +57,12 @@ between releases; cutting a release renames it to the new version and dates it.
   `docs/windows.md`.
 
 - **A commit is refused while the disk is almost full, on Windows**
-  (#10008): `disk-room-low-error`, below `*minimum-disk-room*` (256 MB),
-  before anything is written; and an open that has transactions to
-  replay. There a store's files have holes, and a write into one that the
-  disk cannot take would stop a commit half applied. Linux and macOS do
-  not check yet (#10031).
+  (#10008): `disk-room-low-error`, with less free than
+  `*minimum-disk-room*` (256 MB) and twice the transaction's size; and an
+  open that has transactions to replay. Nothing is changed. There a
+  store's files have holes, and a write into one that the disk cannot
+  take would stop a commit half applied. Linux and macOS do not check yet
+  (#10031).
 
 - **A flush on Windows goes in pieces of 64 MB** and is tried again while
   NTFS's own journal is full, error 1502 (#10008). A guess at what keeps
@@ -376,6 +377,20 @@ between releases; cutting a release renames it to the new version and dates it.
   marks its file too, so that no open applies it. A memory graph's
   checkpoint deletes its journal from the oldest file on, and stops at
   one that stays.
+
+- **A transaction is replayed only when its file can be marked** (#10027).
+  An open, and a slave, open the file for writing first. One that cannot
+  is refused with nothing applied, where the store would have taken the
+  transaction and then failed, to take it again at the next open.
+
+- **A commit made while a memory graph is checkpointed is kept**
+  (#10034). `checkpoint-memory-graph` wrote the image and then deleted
+  every journal file, with that of a commit made in between, which was in
+  neither. Commits now wait until it is done.
+
+- **A slave killed before it drops a second copy of a transaction no
+  longer replays it over newer ones** (#10035). The copy is marked as
+  applied before it gets its name.
 
 - **The system journal is mended on Windows too** (#10008). Its torn last
   record was cut off while the journal was still open for reading, which

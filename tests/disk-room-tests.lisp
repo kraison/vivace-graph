@@ -23,6 +23,9 @@
         (lambda (,path) (declare (ignore ,path)) ,octets))
       (lambda () ,@body))))
 
+(defvar *dr-enough* (+ *minimum-disk-room* (expt 2 20))
+  "The minimum, and room for a small transaction.")
+
 (defun %dr-transaction-files (g)
   (append (%rl-files g "txn") (%rl-files g "txn-tmp")))
 
@@ -41,11 +44,34 @@
         (is (null (%dr-transaction-files g)))
         (is (null (%af-find "x")))
         (is (null (%af-state g)))
-        (with-disk-room (*minimum-disk-room*) (%af-add "x"))
+        (with-disk-room (*dr-enough*) (%af-add "x"))
         (is-true (%af-find "x"))
         (with-disk-room (low)
           (let ((*minimum-disk-room* nil)) (%af-add "y")))
         (is-true (%af-find "y"))))))
+
+(test a-commit-asks-for-room-by-its-size
+  "Applied, one takes about its log file's size again, small nodes with
+indexes more.  Refused once the file is written, which goes again."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%af-make path))
+      (let ((label (make-string (expt 2 20) :initial-element #\a)))
+        (handler-case
+            (progn (with-disk-room (*dr-enough*) (%af-add "x" :label label))
+                   (fail "the commit was not refused"))
+          (disk-room-low-error (c)
+            (is (eql *dr-enough* (disk-room-low-room c)))
+            (is (< (* 2 (expt 2 20))
+                   (- (disk-room-low-needed c) *minimum-disk-room*)
+                   (* 2.1 (expt 2 20))))
+            (is (search "257 MB free" (princ-to-string c)))
+            (is (search "259 MB" (princ-to-string c)))))
+        (is (null (%dr-transaction-files g)))
+        (is (null (%af-find "x")))
+        (with-disk-room (*dr-enough*) (%af-add "y"))
+        (with-disk-room ((+ *dr-enough* (* 2 (expt 2 20))))
+          (%af-add "x" :label label))
+        (is (equal label (%af-label "x")))))))
 
 (test a-bulk-load-on-a-low-disk-is-refused
   "It writes no log file that would fail."
@@ -82,9 +108,10 @@ room replays it."
         (%af-add "x")))
     (flet ((files () (directory (merge-pathnames "tx/*.txn" path))))
       (is (= 1 (length (files))))
-      (signals disk-room-low-error
-        (with-disk-room (0) (close-graph (%af-open path))))
-      (is (= 1 (length (files))))
+      (dolist (room (list 0 *minimum-disk-room*))
+        (signals disk-room-low-error
+          (with-disk-room (room) (close-graph (%af-open path))))
+        (is (= 1 (length (files)))))
       (%rl-with-graph (g (%af-open path))
         (is-true (%af-find "x"))
         (is (null (files))))

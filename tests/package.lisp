@@ -248,6 +248,7 @@
                 #:disk-room-low-error
                 #:disk-room-low-location
                 #:disk-room-low-room
+                #:disk-room-low-needed
                 #:store-already-exists-error                 ; GH #587
                 #:store-registry-conflict
                 #:store-registry-conflict-reason

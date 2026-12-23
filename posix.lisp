@@ -300,6 +300,13 @@ points to."
 
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline %delete-file))
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %posix-reopen))
+(defun %posix-reopen (path flags)
+  "%POSIX-OPEN of the file PATH, which exists.  On Windows (win32.lisp) it
+waits up to a second for a program that holds the file."
+  (%posix-open path flags))
+
 (defun %delete-file (path &key (wait t))
   "Delete the file at PATH, a pathname or a namestring; signals when it
 cannot, a missing file included.  WAIT is Windows' alone (win32.lisp)."

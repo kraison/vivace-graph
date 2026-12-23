@@ -466,6 +466,13 @@ Waits up to a second for a program that holds it, if WAIT, then signals."
 
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline %delete-file))
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %posix-reopen))
+(defun %posix-reopen (path flags)
+  "%POSIX-OPEN of the file PATH, which exists.  Waits up to a second for a
+program that holds it, then signals."
+  (%call-retrying (lambda () (%posix-open path flags))))
+
 (defun %delete-file (path &key (wait t))
   "Delete the file at PATH, a pathname or a Lisp namestring; signals when
 it cannot, a missing file included.  Unless WAIT is NIL it waits up to a

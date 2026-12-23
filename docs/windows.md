@@ -32,6 +32,10 @@ restore and backup are not ported. The design is
 - A commit does not wait for a held log file: it marks the file as
   applied, logs a warning and goes on. Nothing replays a marked file, and
   a later commit, the close or the next open deletes it (#10027).
+- An open that has transactions to replay must be able to mark them. One
+  whose file a program lets nobody write to, for longer than a second,
+  is not applied: the open signals a `win32-error` with code 32 that names
+  the file, and the next open replays it. A slave connects again instead.
 - A mapped file cannot be deleted or replaced by an ordinary delete, nor
   cut shorter. Close the graph first.
 - A flush hands a mapped file over in pieces of 64 MB. While Windows is
@@ -39,11 +43,13 @@ restore and backup are not ported. The design is
   for up to a second.
 - A junction counts as a link, as a symbolic link does: a backup that
   clears a directory removes it and leaves its target alone.
-- A commit is refused with `disk-room-low-error`, before it writes
-  anything, while the store's disk has less than 256 MB free
-  (`*minimum-disk-room*`; NIL turns the check off). So is an open that
-  has transactions to replay. Reading goes on. Free some space and try
-  again: nothing needs repair.
+- A commit is refused with `disk-room-low-error`, with nothing changed,
+  while the store's disk has less free than 256 MB
+  (`*minimum-disk-room*`; NIL turns the check off) and twice the
+  transaction's size. So is an open that has transactions to replay.
+  Reading goes on. Free some space and try again: nothing needs repair. A
+  bulk load that writes no log is asked for the 256 MB alone, so keep its
+  transactions under 100 MB, or more room free.
 - **Still, do not let the disk fill.** A store's holes take no room until
   they are written, so another program can fill the disk under a commit
   or a close. A close that could not save everything signals

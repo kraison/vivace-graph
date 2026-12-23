@@ -153,6 +153,7 @@
            #:disk-room-low-error
            #:disk-room-low-location
            #:disk-room-low-room
+           #:disk-room-low-needed
            ;; edge store-occupancy sidecar (GH #167)
            #:edge-type-stores
            ;; image-level store-id registry (GH #169)
