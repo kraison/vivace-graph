@@ -332,3 +332,25 @@ sidecar, whether or not there is one to remove (GH #583, #604)."
                (is-false (probe-file file))))
         (close-graph g :snapshot-p nil))
       (is-false (probe-file file)))))
+
+(test an-own-write-is-found-under-a-per-author-constraint
+  "UNIQUE-LOOKUP inside the transaction that makes the node, single-slot
+and tuple form, beside another author's node of the same value: this
+device's own answers, and a changed value answers at the new one only
+(GH #658)."
+  (with-pu-device (g)
+    (is-true (graph-db::apply-peer-authored-op
+              g (pu-authored-create g 'pu-user '((:code . "s"))
+                                    *pu-hub-origin*)))
+    (with-transaction ()
+      (let ((user (make-pu-user :code "s"))
+            (lot (make-pu-lot :ns "ops" :ky "k")))
+        (flet ((found (type slot value)
+                 (let ((n (unique-lookup g type slot value)))
+                   (and n (id n)))))
+          (is (equalp (id user) (found 'pu-user 'code "s")))
+          (is (equalp (id lot) (found 'pu-lot '(ns ky) '("ops" "k"))))
+          (is (null (found 'pu-user 'code "t")))
+          (setf (pu-code user) "t")
+          (is (null (found 'pu-user 'code "s")))
+          (is (equalp (id user) (found 'pu-user 'code "t"))))))))
