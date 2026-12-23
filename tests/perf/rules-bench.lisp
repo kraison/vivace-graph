@@ -205,6 +205,90 @@ the second run compiles it and the rest run compiled.  Runs per second."
           (dotimes (i k)
             (graph-db.rules:run-rule g rule)))))))
 
+;;;; Things a rule makes (#649): one rule concluding about THING-KEY
+;;;; "inc"/K for each base claim, over things already there and over
+;;;; things it must make.  Reported, not gated: the numbers go to #649.
+
+(defun pm-key (i) (format nil "inc/k~7,'0D" i))
+
+(defun pm-insert-things (g from to &key (batch 500))
+  (let ((i from))
+    (loop while (< i to) do
+      (graph-db:with-transaction ((graph-db::transaction-manager g))
+        (dotimes (k (min batch (- to i)))
+          (make-pf-thing :graph g :thing-id (pm-key i))
+          (incf i))))))
+
+(defun pm-make-rule (g)
+  (graph-db:with-transaction ((graph-db::transaction-manager g))
+    (graph-db.rules:make-rule
+     :graph g :name "pm-open" :version "1" :family "pf-claim"
+     :head (format nil "(claim ?c pf-claim \"pf-things\" ~
+(thing-key \"inc\" ?k) \"open\" nil nil)")
+     :body "(claim ?p pf-claim \"pf-things\" ?k \"base\" nil nil)")))
+
+(defmacro with-pm-limits ((n) &body body)
+  "BODY with the rails wide enough for N conclusions and PF-THINGS'
+maker registered."
+  `(let ((graph-db.rules::*rules-max-solutions* (* 2 ,n))
+         (graph-db::*query-default-max-inferences* (* 100 ,n))
+         (graph-db::*query-default-timeout* 600))
+     (graph-db.rules:register-thing-maker
+      :pf-things (lambda (graph namespace key)
+                   (declare (ignore namespace))
+                   (make-pf-thing :graph graph :thing-id key)))
+     (unwind-protect (progn ,@body)
+       (graph-db.rules:unregister-thing-maker :pf-things))))
+
+(defun pm-full-run-ms (n there-p)
+  "One full run of N conclusions, the things made first when THERE-P."
+  (with-perf-forward-graph (g)
+    (with-pm-limits (n)
+      (pf-insert-base g 0 n)
+      (when there-p (pm-insert-things g 0 n))
+      (let* ((rule (pm-make-rule g))
+             (start (get-internal-real-time))
+             (report (graph-db.rules:run-rule g rule)))
+        (prog1 (/ (- (get-internal-real-time) start)
+                  (/ internal-time-units-per-second 1000.0d0))
+          (unless (and (= n (graph-db.rules:rule-report-derived report))
+                       (= (if there-p 0 n)
+                          (graph-db.rules:rule-report-made report)))
+            (error "made-things run at N=~D: ~S" n report)))))))
+
+(defun pm-forward-step-ms (n steps there-p)
+  "The median commit of one base claim, its forward step included, on a
+store of N conclusions."
+  (with-perf-forward-graph (g)
+    (with-pm-limits (n)
+      (pf-insert-base g 0 n)
+      (pm-insert-things g 0 (if there-p (+ n steps) n))
+      (pm-make-rule g)
+      (graph-db.rules:enable-forward-rules g)
+      (prog1
+          (pu-median
+           (loop for i from n below (+ n steps)
+                 collect (let ((start (get-internal-real-time)))
+                           (pf-insert-base g i (1+ i))
+                           (/ (- (get-internal-real-time) start)
+                              (/ internal-time-units-per-second
+                                 1000.0d0)))))
+        (let ((open (length (graph-db.spacetime:claims-by-producer
+                             g 'pf-claim "rule/pm-open"))))
+          (unless (= open (+ n steps))
+            (error "made-things steps at N=~D: ~D open" n open)))))))
+
+(defun bench-rule-made-things (&key (n (scale 400)) (steps (scale 40)))
+  "GH #649: a full run of N conclusions and a forward step of one, over
+things that are there and things the rule makes.  N is small: a run that
+derives many claims is quadratic in them (#658)."
+  (record "rule-things-there-run" :ms (float-3 (pm-full-run-ms n t)))
+  (record "rule-things-made-run" :ms (float-3 (pm-full-run-ms n nil)))
+  (record "rule-things-there-step"
+          :ms (float-3 (pm-forward-step-ms n steps t)))
+  (record "rule-things-made-step"
+          :ms (float-3 (pm-forward-step-ms n steps nil))))
+
 ;;;; A forward step whose rule merges several derivations of one base
 ;;;; tuple into a run (#509): on the forward and lost-premise paths the
 ;;;; step re-derives the whole tuple, so its cost grows with that

@@ -250,6 +250,7 @@ docs/rules.md; GH #304."
   :pathname "rules/"
   :serial t
   :components ((:file "package") (:file "facts") (:file "schema")
+               (:file "things")          ; GH #649
                (:file "compile") (:file "run") (:file "delta")
                (:file "forward") (:file "thresholds")
                (:file "productions") (:file "standing")
@@ -277,7 +278,8 @@ docs/rules.md; GH #304."
                (:file "text-tests")      ; GH #531
                (:file "link-tests")      ; GH #630
                (:file "producer-edge-tests") ; GH #646
-               (:file "derivation-edge-tests")) ; GH #636
+               (:file "derivation-edge-tests") ; GH #636
+               (:file "things-tests"))   ; GH #649
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)
