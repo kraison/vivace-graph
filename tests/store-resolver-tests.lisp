@@ -182,6 +182,31 @@ CORRECTED (task-4), controller notes:
                                forms)
                       "the dangling edge is IN the backup")))))))
 
+;; Detached or in another store is what the warning is for (backup.lisp).
+(test an-endpoint-missing-from-its-own-store-is-not-called-detached
+  "An id tagged with the store backed up names no other store to attach."
+  (with-two-stores (g1 g2 sys)
+    (let ((v (with-transaction ((graph-db::transaction-manager g1))
+               (graph-db:make-vertex :generic nil :graph g1)))
+          (other (with-transaction ((graph-db::transaction-manager g2))
+                   (graph-db:make-vertex :generic nil :graph g2))))
+      (let ((e (with-transaction ((graph-db::transaction-manager g1))
+                 (graph-db:make-edge :generic (id v) (id v) 1.0 nil
+                                     :graph g1)))
+            (gone (copy-seq (id v))))
+        (setf (aref gone 0) (logxor 1 (aref gone 0)))
+        (is (null (lookup-vertex gone :graph g1)))
+        (is (eq g1 (graph-db:resolve-node-graph gone)))
+        (flet ((warned (endpoint)
+                 (handler-case
+                     (progn (graph-db::%warn-if-dangling-endpoint
+                             e endpoint g1)
+                            nil)
+                   (graph-db:dangling-edge-warning () t))))
+          (is-false (warned gone))
+          (is-false (warned (graph-db::gen-vertex-id)) "no store known")
+          (is-true (warned (id other)) "open, but not this backup's"))))))
+
 (test traverse-gate-is-node-graph-not-tag
   "TRAVERSE's same-store enqueue gate must trust NODE-GRAPH (stamped by
 every read), not a tag-vs-STORE-ID comparison: a store reopened under a

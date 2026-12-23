@@ -4131,6 +4131,10 @@ real, unmodified old-version engine (no shim) and reopening a
 post-migration source directory with it: every vertex and edge present,
 every type-id identical to before the migration.
 
+A migration that fails part way deletes what it made at the new location,
+and only that, so the same call can be run again (#10001). A store it could
+not close is left there, with its ~.dirty~.
+
 This guarantee assumes the source was *closed cleanly and still has its
 index sidecars*. ~open-graph~ rebuilds a spatial, unique, or secondary index
 from a live-node scan whenever its sidecar is missing, and rebuilding a
