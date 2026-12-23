@@ -298,7 +298,8 @@ the tiebreak, not just the final sort."
 (test segment-clean-shutdown-flag
   "A cleanly closed segment reopens reporting clean-shutdown; a segment left open
 (simulated crash) reopens reporting NOT clean."
-  (let ((path (%seg-path)))
+  (let ((path (%seg-path))
+        (crashed nil))
     (unwind-protect
          (progn
            ;; clean lifecycle
@@ -309,13 +310,16 @@ the tiebreak, not just the final sort."
              (is (segment-clean-shutdown-p s)
                  "a cleanly closed segment must reopen clean")
              ;; do NOT close -> simulate a crash: the flag was marked dirty on open
-             )
+             (setf crashed s))
            ;; reopen after the un-closed session
            (let ((s (open-vector-segment path)))
              (unwind-protect
                   (is (not (segment-clean-shutdown-p s))
                       "a segment left open (crash) must reopen NOT clean")
                (close-vector-segment s))))
+      ;; Windows deletes no file that is mapped.
+      (when crashed
+        (graph-db::munmap-file (graph-db::segment-mmap crashed)))
       (ignore-errors (delete-file path)))))
 
 ;;; ---------------------------------------------------------------------------
@@ -606,6 +610,9 @@ fault."
                                               (incf bad))))
                                (error (e) (setf err e))))
                            :name "segment-relocation-reader"))
+                    ;; The puts take less time than a thread may to start.
+                    (loop repeat 1000 until (or (plusp reads) err)
+                          do (sleep 0.01))
                     (dotimes (i 400)
                       (segment-put s (%id (1+ i)) (%vec 64 (float i 1.0))))
                     (setf done t)
@@ -906,7 +913,9 @@ back, so the range after the segment is KNOWN free.")
 (defmacro with-adjacent-room (&body body)
   "Reservation policy for the adjacent-claim tests: multiplier 1 and a
 *ADJACENT-ROOM*-sized floor, so a created segment holds one big contiguous
-window that %SEG-CARVE-ADJACENT-ROOM can then give most of back."
+window that %SEG-CARVE-ADJACENT-ROOM can then give most of back.  Its
+vectors have 512 floats: 32 of them pass one page and 64 pass two, even
+where %POSIX-PAGE-SIZE is 64 KiB, as on Windows."
   `(let ((graph-db::*mmap-min-reservation* 4096)
          (graph-db::*mmap-reservation-multiplier* 1)
          (graph-db::*segment-min-reservation* *adjacent-room*))
@@ -955,20 +964,20 @@ counter fired, NO relocation ran at all, and every vector still reads back."
                   (extensions-before graph-db::*segment-adjacent-extensions*)
                   (relocations-before graph-db::*segment-relocations*)
                   (s (with-adjacent-room
-                       (create-vector-segment path 64 :initial-capacity 32))))
+                       (create-vector-segment path 512 :initial-capacity 32))))
              (unwind-protect
                   (let* ((ignore (%seg-carve-adjacent-room s))
                          (base-before (%seg-base-address s))
                          (reserved-before
                            (graph-db::m-reserved-size (graph-db::segment-mmap s))))
                     (declare (ignore ignore))
-                    (is (> (graph-db::%seg-file-bytes 64 64) reserved-before)
+                    (is (> (graph-db::%seg-file-bytes 64 512) reserved-before)
                         "test setup is broken: the segment must start with ZERO ~
                          growth headroom (the first doubling needs ~D bytes and ~
                          ~D are reserved), or nothing would be extended"
-                        (graph-db::%seg-file-bytes 64 64) reserved-before)
+                        (graph-db::%seg-file-bytes 64 512) reserved-before)
                     (dotimes (i n)
-                      (segment-put s (%id i) (%vec 64 (float i 1.0))))
+                      (segment-put s (%id i) (%vec 512 (float i 1.0))))
                     (is (= n (segment-live-count s)))
                     (is (> graph-db::*segment-adjacent-extensions* extensions-before)
                         "the adjacent range was never claimed; either the kernel ~
@@ -989,7 +998,7 @@ counter fired, NO relocation ran at all, and every vector still reads back."
                     (let ((bad 0))
                       (dotimes (i n)
                         (let ((back (segment-get s (%id i)))
-                              (want (%vec 64 (float i 1.0))))
+                              (want (%vec 512 (float i 1.0))))
                           (unless (and back (every #'= want back)) (incf bad))))
                       (is (zerop bad)
                           "~D of ~D vectors did not survive the in-place extension"
@@ -1024,12 +1033,12 @@ only thing that will notice if someone adds one."
            (let* ((extensions-before graph-db::*segment-adjacent-extensions*)
                   (relocations-before graph-db::*segment-relocations*)
                   (s (with-adjacent-room
-                       (create-vector-segment path 64 :initial-capacity 32))))
+                       (create-vector-segment path 512 :initial-capacity 32))))
              (unwind-protect
                   (let* ((base-before (%seg-base-address s))
                          (want (progn (dotimes (i 32)
                                         (segment-put s (%id i)
-                                                     (%vec 64 (float i 1.0))))
+                                                     (%vec 512 (float i 1.0))))
                                       (%seg-carve-adjacent-room s))))
                     (is (= want (%seg-adjacent-address s))
                         "test setup is broken: the carve and the claim disagree ~
@@ -1045,7 +1054,7 @@ only thing that will notice if someone adds one."
                         want (cffi:pointer-address occupied))
                     (setf (cffi:mem-ref occupied :uint64) sentinel)
                     ;; This put grows, finds the range taken, and must relocate.
-                    (segment-put s (%id 32) (%vec 64 32.0))
+                    (segment-put s (%id 32) (%vec 512 32.0))
                     (is (= sentinel (cffi:mem-ref occupied :uint64))
                         "THE OCCUPANT WAS CLOBBERED: sentinel was ~X, is now ~X. ~
                          Something on the adjacent-claim path is passing MAP_FIXED."
@@ -1062,7 +1071,7 @@ only thing that will notice if someone adds one."
                     (let ((bad 0))
                       (dotimes (i 33)
                         (let ((back (segment-get s (%id i)))
-                              (expect (%vec 64 (float i 1.0))))
+                              (expect (%vec 512 (float i 1.0))))
                           (unless (and back (every #'= expect back)) (incf bad))))
                       (is (zerop bad)
                           "~D of 33 vectors did not survive the fallback" bad))
@@ -1104,12 +1113,12 @@ The release is observed at %MUNMAP-OR-WARN, where the claim path makes it."
            (let* ((extensions-before graph-db::*segment-adjacent-extensions*)
                   (relocations-before graph-db::*segment-relocations*)
                   (s (with-adjacent-room
-                       (create-vector-segment path 64 :initial-capacity 32))))
+                       (create-vector-segment path 512 :initial-capacity 32))))
              (unwind-protect
                   (let ((base-before (%seg-base-address s))
                         (want nil))
                     (dotimes (i 32)
-                      (segment-put s (%id i) (%vec 64 (float i 1.0))))
+                      (segment-put s (%id i) (%vec 512 (float i 1.0))))
                     (setf want (%seg-carve-adjacent-room s))
                     (unwind-protect
                          (progn
@@ -1134,7 +1143,7 @@ The release is observed at %MUNMAP-OR-WARN, where the claim path makes it."
                                    (push (cons (cffi:pointer-address addr) length)
                                          munmaps)
                                    (funcall orig-munmap addr length what)))
-                           (segment-put s (%id 32) (%vec 64 32.0)))
+                           (segment-put s (%id 32) (%vec 512 32.0)))
                       (setf (fdefinition 'graph-db::%map-claim) orig-claim
                             (fdefinition 'graph-db::%munmap-or-warn) orig-munmap))
                     (is (= 1 claims)
@@ -1168,7 +1177,7 @@ The release is observed at %MUNMAP-OR-WARN, where the claim path makes it."
                     (let ((bad 0))
                       (dotimes (i 33)
                         (let ((back (segment-get s (%id i)))
-                              (expect (%vec 64 (float i 1.0))))
+                              (expect (%vec 512 (float i 1.0))))
                           (unless (and back (every #'= expect back)) (incf bad))))
                       (is (zerop bad)
                           "~D of 33 vectors did not survive the fallback" bad)))

@@ -12,7 +12,8 @@ yet. The design is
 - Quicklisp. No C compiler and no OpenSSL.
 - **A local NTFS disk for the store.** A new store is about 12 GB long
   and holds almost nothing, which only works where files can be sparse.
-  Network drives are not supported.
+  Network drives are not supported. `make-graph` refuses a disk without
+  sparse files.
 - Paths up to 260 characters.
 
 ## Files
@@ -22,6 +23,8 @@ yet. The design is
   without sharing deletes, as virus scanners and backup tools may for a
   moment. The engine tries for up to a second, then signals a
   `win32-error` with code 32.
+- A mapped file cannot be deleted or replaced by an ordinary delete, nor
+  cut shorter. Close the graph first.
 - A junction counts as a link, as a symbolic link does: deleting a
   directory's contents removes it and leaves its target alone.
 
@@ -40,6 +43,9 @@ from Hunchentoot itself installs OpenSSL and loads Hunchentoot first.
   its limit. Give the machine a page file that covers the heap limit
   (`--dynamic-space-size`) of every Lisp on it.
 - The engine's mapped files are not counted against it.
+- A file that grows is not mapped again: each growth adds a view behind
+  the last, in address space reserved when the file was opened. So
+  readers take no lock, as elsewhere. `win32-map.lisp` has the calls.
 
 ## Running the tests
 

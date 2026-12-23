@@ -59,7 +59,10 @@
                (:file "queue" :depends-on ("utilities"))
                (:file "mailbox" :depends-on ("queue"))
                #+(or sbcl lispworks ecl) (:file "rw-lock" :depends-on ("queue"))
-               #+(or sbcl lispworks ecl) (:file "mmap" :depends-on ("rw-lock" "posix"))
+               #+win32 (:file "win32-map" :depends-on ("posix"))
+               #+(or sbcl lispworks ecl)
+               (:file "mmap" :depends-on ("rw-lock" "posix"
+                                          #+win32 "win32-map"))
                #-(or sbcl lispworks ecl) (:file "mmap" :depends-on ("queue" "posix"))
                (:file "pcons" :depends-on ("mmap"))
                (:file "node-id" :depends-on ("package" "posix"))

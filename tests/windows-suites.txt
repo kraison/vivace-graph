@@ -16,6 +16,12 @@ posix-suite
 type-registry-suite
 w32-suite
 
+# mapped files
+mmap-paths-suite
+segment-suite
+allocator-suite
+linear-hash-suite
+
 # tests of declarations, in no suite of their own
 a-cardinality-that-bounds-nothing-or-impossibly-is-refused
 a-class-not-yet-defined-may-be-named

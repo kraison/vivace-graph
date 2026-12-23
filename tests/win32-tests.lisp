@@ -179,3 +179,113 @@ be wild is a plain name."
     (is (= 36 (length id)))
     (is (null (search id (graph-db::boot-identity) :test #'char-equal)))
     (is (= 32 (length (graph-db::boot-identity))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Mapping (win32-map.lisp)
+;;; ---------------------------------------------------------------------------
+
+(defun %w32-kinds (mf)
+  "The kinds of region in MF's window, in address order."
+  (mapcar #'third (graph-db::%window-regions (graph-db::m-pointer mf)
+                                             (graph-db::m-reserved-size mf))))
+
+(test w32-growth-joins-a-claimed-range
+  "A growth across the seam between a window and a range claimed after it."
+  (let ((graph-db::*mmap-min-reservation* 4096)
+        (keep (* 4 65536)))
+    (with-mp-file (mf :size 100000 :reservation (* 16 65536))
+      (let ((base (cffi:pointer-address (graph-db::m-pointer mf))))
+        ;; Give the window's tail back, to have a free range after it.
+        (is (eql 0 (graph-db::%map-release (cffi:make-pointer (+ base keep))
+                                           (* 12 65536))))
+        (setf (graph-db::m-reserved-size mf) keep)
+        (is (equal '(:view :reserved) (%w32-kinds mf)))
+        (is (equal '(t :claimed)
+                   (multiple-value-list (graph-db::extend-reservation-in-place
+                                         mf (* 12 65536)))))
+        (is (equal '(:view :reserved :reserved) (%w32-kinds mf)))
+        (graph-db::extend-mapped-file mf 400000)
+        (is (equal '(:view :view :reserved) (%w32-kinds mf)))
+        (graph-db::set-byte mf (1- keep) 1)
+        (graph-db::set-byte mf keep 2)
+        (graph-db::set-byte mf 499999 3)
+        (is (eql 0 (graph-db::sync-region mf)))
+        (let ((octets (%file-octets (graph-db::m-path mf))))
+          (is (equalp (%octets 1 2) (subseq octets (1- keep) (1+ keep))))
+          (is (= 3 (aref octets 499999))))
+        (let ((held (graph-db::m-reserved-size mf)))
+          (graph-db::munmap-file mf)
+          (is (equal '(:free)
+                     (mapcar #'third (graph-db::%window-regions
+                                      (cffi:make-pointer base) held)))))))))
+
+(test w32-release-leaves-nothing
+  "Every view of a file grown 50 times goes, and the rest of its window."
+  (with-mp-file (mf :size 1000)
+    (let ((base (graph-db::m-pointer mf))
+          (held (graph-db::m-reserved-size mf)))
+      (dotimes (i 50)
+        (graph-db::extend-mapped-file mf 5000))
+      (is (< 40 (count :view (%w32-kinds mf))))
+      (graph-db::munmap-file mf)
+      (is (equal '(:free)
+                 (mapcar #'third (graph-db::%window-regions base held)))))))
+
+(test w32-a-refused-view-can-be-retried
+  "The window is whole again after a growth that failed."
+  (with-temp-directory (dir)
+    (let ((small (%w32-octet-file (merge-pathnames "small.bin" dir) 1 2 3)))
+      (with-mp-file (mf :size 100000)
+        (let ((other (graph-db::%posix-open small graph-db::+o-rdwr+))
+              (base (graph-db::m-pointer mf))
+              (new 900000))
+          (graph-db::%posix-extend-file-backing (graph-db::m-fd mf) new)
+          (unwind-protect
+               (progn
+                 ;; no file; and one that has nothing at that offset
+                 (signals graph-db::win32-error
+                   (graph-db::%map-grow base 100000 new -1))
+                 (signals graph-db::win32-error
+                   (graph-db::%map-grow base 100000 new other)))
+            (graph-db::%posix-close other))
+          (is (equal '(:view :reserved) (%w32-kinds mf)))
+          (is (cffi:pointer-eq
+               base (graph-db::%map-grow base 100000 new
+                                         (graph-db::m-fd mf))))
+          (graph-db::set-byte mf (1- new) 9)
+          (is (= 9 (graph-db::get-byte mf (1- new)))))))))
+
+(test w32-release-refuses-what-is-not-a-window
+  "A range that starts inside a view, or in memory of someone else's, is
+left as it is."
+  (with-mp-file (mf :size 100000)
+    (graph-db::set-byte mf 70000 5)
+    (is (eql -1 (graph-db::%map-release
+                 (cffi:inc-pointer (graph-db::m-pointer mf) 65536) 4096)))
+    (is (= 5 (graph-db::get-byte mf 70000))))
+  (let ((theirs (%w32-occupy 0 65536)))
+    (setf (cffi:mem-ref theirs :uint32) 1234)
+    (is (eql -1 (graph-db::%map-release theirs 65536)))
+    (is (= 1234 (cffi:mem-ref theirs :uint32)))
+    (%w32-vacate theirs 65536)))
+
+(test w32-a-refused-flush-says-so
+  (with-mp-file (mf)
+    (is (eql -1 (graph-db::%map-flush (graph-db::m-pointer mf) 4096 -1)))
+    (is (eql 0 (graph-db::%map-flush (graph-db::m-pointer mf) 4096
+                                     (graph-db::m-fd mf))))))
+
+(test w32-retrying-waits-for-the-code-it-is-given
+  "Windows refuses a flush with code 33 while it writes the same pages."
+  (flet ((tries (code given)
+           (let ((tries 0))
+             (handler-case
+                 (graph-db::%call-retrying
+                  (lambda ()
+                    (when (< (incf tries) 3)
+                      (error 'graph-db::win32-error :call "x" :code code))
+                    (list :done tries))
+                  :code given)
+               (graph-db::win32-error () (list :refused tries))))))
+    (is (equal '(:done 3) (tries 33 33)))
+    (is (equal '(:refused 1) (tries 32 33)))))

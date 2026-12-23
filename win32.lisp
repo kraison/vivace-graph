@@ -96,15 +96,15 @@ evaluated only then."
          (error 'win32-error :call ,name :path ,path :code ,code))
        ,result)))
 
-(defun %call-retrying (function)
-  "Call FUNCTION.  While it signals a sharing violation, call it again,
+(defun %call-retrying (function &key (code +error-sharing-violation+))
+  "Call FUNCTION.  While it signals the Windows error CODE, call it again,
 every 50 ms for up to a second: another program, such as a virus scanner,
 may hold a new file for a moment (spec 4.3).  Any other error goes on."
   (let ((deadline (+ (get-internal-real-time) internal-time-units-per-second)))
     (loop
       (handler-case (return (funcall function))
         (win32-error (e)
-          (unless (and (= (win32-error-code e) +error-sharing-violation+)
+          (unless (and (= (win32-error-code e) code)
                        (< (get-internal-real-time) deadline))
             (error e))
           (sleep 0.05))))))

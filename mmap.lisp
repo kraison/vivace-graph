@@ -182,14 +182,16 @@ and POINTER is stable for the life of the mapping."
   (log:debug "Opening mmap ~A" file)
   (when (and (not create-p) (not (probe-file file)))
     (error "mmap-file: ~A does not exist and create-p is not true." file))
-  (let ((fd (%posix-open
-             file
-             (if create-p
-                 (logior +o-creat+ +o-rdwr+)
-                 +o-rdwr+)))
-        (base nil)
-        (reserved nil)
-        (ok nil))
+  (let* ((existed (probe-file file))
+         (fd (%posix-open
+              file
+              (if create-p
+                  (logior +o-creat+ +o-rdwr+)
+                  +o-rdwr+)))
+         (base nil)
+         (reserved nil)
+         (dense nil)
+         (ok nil))
     ;; Unwind cleanly on any failure once FD is open: an interrupted create
     ;; step, or a failed file-map (%MAP-FILE below) after the
     ;; anonymous window was already reserved, must not leak the fd or the VA
@@ -200,7 +202,11 @@ and POINTER is stable for the life of the mapping."
     (unwind-protect
         (progn
           (when create-p
-            (%mark-sparse fd)
+            (handler-case (%mark-sparse fd)
+              (error (e)
+                (setf dense t)
+                (error "mmap-file: the disk of ~A has no sparse files, and a ~
+store there would take its whole length: ~A" file e)))
             (%posix-extend-file-backing fd size)
             ;; Belt-and-suspenders: set the mode explicitly to #o640 (owner rw,
             ;; group r) so database files are reopenable without being
@@ -225,7 +231,10 @@ and POINTER is stable for the life of the mapping."
             mf))
       (unless ok
         (when base (ignore-errors (%map-release base reserved)))
-        (ignore-errors (%posix-close fd))))))
+        (ignore-errors (%posix-close fd))
+        ;; Nothing was written to it yet.
+        (when (and dense (not existed))
+          (ignore-errors (delete-file file)))))))
 
 (defmethod sync-region ((mapped-file mapped-file) &key addr length)
   (%map-flush (or addr (m-pointer mapped-file))
