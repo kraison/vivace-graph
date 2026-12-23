@@ -2,6 +2,10 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status:** carried out on 2026-12-23 and merged into `windows-port`; the
+boxes below were not ticked one by one. What was decided differently on
+the way is listed on #10007.
+
 **Goal:** A graph store is made, committed to, closed and reopened with
 its data on Windows, with SBCL (#10003, phase 1, units 1 to 3).
 
