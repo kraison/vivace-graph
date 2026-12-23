@@ -258,9 +258,17 @@ explicitly afterward (the transaction-node path) or materialized lazily later
 ;;; refresh each re-derived it by hand, and the next path to forget would
 ;;; have logged and replicated stale data invisibly until a restart.
 
+(declaim (ftype function %note-own-change)) ; tx-overlay.lisp
+
+(defun %note-data-change (node)
+  "NODE's DATA changed: its BYTES are stale, and in a transaction that
+wrote it, so is where its reads have filed it (GH #658)."
+  (setf (bytes-stale-p node) t)
+  (when *transaction* (%note-own-change node)))
+
 (defmethod (setf data) :after (new-value (node node))
   (declare (ignore new-value))
-  (setf (bytes-stale-p node) t))
+  (%note-data-change node))
 
 (defmethod (setf bytes) :after (new-value (node node))
   (declare (ignore new-value))
@@ -405,7 +413,7 @@ stored reads as what was stored (GH #128)."
                          (type-of (data ,node)))))
            ;; DATA changed under BYTES; the PUSH branches went through (SETF
            ;; DATA) but the in-place (SETF CDR) branch did not (GH #136).
-           (setf (bytes-stale-p ,node) t)
+           (%note-data-change ,node)
            ,value))))
 
 (defun node-slot-boundp (node key &key (graph *graph*))

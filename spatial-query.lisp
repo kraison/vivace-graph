@@ -117,16 +117,19 @@ wrote is skipped in the index walk, and after it every own live node whose
 current geometry the apply pass will index under one of the scope's keys
 runs BODY -- not through SEEN, which the walk marks for a skipped id too."
   (let ((indexes (gensym "IX")) (types (gensym "TY")) (tags (gensym "TAGS"))
-        (keys (gensym "KEYS")) (ov (gensym "OV"))
+        (keys (gensym "KEYS")) (ov (gensym "OV")) (own (gensym "OWN"))
         (seen (gensym "SEEN")) (visit (gensym "VISIT"))
         (idx (gensym "I")) (id (gensym "ID")) (win (gensym "WINDOW"))
         (a (gensym "A")) (b (gensym "B")) (c (gensym "C")) (d (gensym "D")))
     `(multiple-value-bind (,indexes ,types ,tags ,keys)
          (%resolve-spatial-scope ,scope ,graph :slot ,slot)
        (when ,guard
-         (let ((,seen (make-hash-table :test 'equalp))
-               (,win ,(or bbox radius))
-               (,ov (current-overlay ,graph)))
+         (let* ((,seen (make-hash-table :test 'equalp))
+                (,win ,(or bbox radius))
+                (,ov (current-overlay ,graph))
+                ;; Before the walk: BODY may write (GH #658).
+                (,own (and ,ov (%overlay-spatial-candidates ,ov ,keys
+                                                            ,types))))
            (flet ((,visit (,id)
                     (unless (and ,ov (overlay-effective-write ,ov ,id))
                       (let ((,node-var (%node-by-id ,id ,graph)))
@@ -144,12 +147,10 @@ runs BODY -- not through SEEN, which the walk marks for a skipped id too."
                        (map-spatial-index-radius #',visit ,idx ,a ,b ,c
                                                  :tags ,tags
                                                  :seen ,seen))))
-             (when ,ov
-               (dolist (,node-var (%overlay-spatial-candidates ,ov ,keys
-                                                               ,types))
-                 (let ((,geom-var (%scope-geometry ,node-var ,keys)))
-                   (when ,geom-var
-                     ,@body))))))))))
+             (dolist (,node-var ,own)
+               (let ((,geom-var (%scope-geometry ,node-var ,keys)))
+                 (when ,geom-var
+                   ,@body)))))))))
 
 (defun find-nodes-within (scope area &key slot (graph *graph*))
   "Live nodes in SCOPE whose SLOT geometry lies within AREA (a :POLYGON or

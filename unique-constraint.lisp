@@ -930,6 +930,24 @@ UIX; NIL when exempt."
       (%unique-key uix (slot-value node (unique-index-slot-name uix))
                    node graph)))
 
+(defun %own-unique-candidates (ov uix key graph)
+  "The transaction's own live nodes that may hold KEY in UIX, the caller
+to check each.  Filed without an :ORIGIN key's origin, which a peer's
+apply can bind anew between two reads (GH #658)."
+  (let ((owner (unique-index-owner-name uix)))
+    (flet ((form (key)
+             (key-hash-form (if (eq (unique-index-scope uix) :origin)
+                                (rest key)
+                                key))))
+      (%own-filed ov (list :unique owner (unique-index-slot-name uix)
+                           (unique-index-slot-names uix))
+                  (form key)
+                  (lambda () (make-hash-table :test 'equal))
+                  (lambda (n)
+                    (when (and (not (deleted-p n)) (typep n owner))
+                      (let ((k (%node-unique-key uix n graph)))
+                        (and k (form k)))))))))
+
 (defun unique-lookup (graph class-name slot-name value)
   "The live node holding VALUE under the unique constraint on
 CLASS-NAME.SLOT-NAME, or NIL.  SLOT-NAME is a :UNIQUE slot, or a
@@ -962,12 +980,9 @@ transaction's own writes (GH #415)."
                         (key-equal key (%node-unique-key uix node graph))
                         node))))
           (and ov
-               (let ((owner (unique-index-owner-name uix)))
-                 (find-if (lambda (n)
-                            (and (typep n owner)
-                                 (key-equal key
-                                            (%node-unique-key uix n graph))))
-                          (overlay-live-nodes ov))))))))
+               (find-if (lambda (n)
+                          (key-equal key (%node-unique-key uix n graph)))
+                        (%own-unique-candidates ov uix key graph)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Rebuild on open (v1)
