@@ -1,6 +1,6 @@
 # A rule makes the thing it concludes about
 
-Design for GH #649. Written 2026-12-23 for Kevin's approval.
+Design for GH #649. Approved by Kevin, 2026-12-23.
 
 ## 1. Why
 
