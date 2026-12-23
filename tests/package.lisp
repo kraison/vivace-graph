@@ -39,7 +39,6 @@
                 ;; serialization
                 #:serialize
                 #:deserialize
-                #:serialized-equal
                 #:decode-length
                 #:+vector+
                 #:+float-vector+

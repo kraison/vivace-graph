@@ -32,7 +32,7 @@
      add-to-bucket read-from-bucket
      remove-from-bucket read-bucket
      clear-bucket rehash-bucket split-lhash
-     lhash-get lhash-remove serialized-equal
+     lhash-get lhash-remove
      uuid-array-equal))
 
   (defun unprofile-lhash ()
@@ -65,7 +65,7 @@
      add-to-bucket read-from-bucket
      remove-from-bucket read-bucket
      clear-bucket rehash-bucket split-lhash
-     lhash-get lhash-remove serialized-equal
+     lhash-get lhash-remove
      uuid-array-equal))
   (let ((random-states (list (make-random-state)
                              (progn (sleep 1) (make-random-state)))))
