@@ -1234,3 +1234,12 @@ Returns the node id."
                  "a :version 5 image re-derives every slot's index")
           (ignore-errors (close-graph g2 :snapshot-p nil))
           (collect-garbage))))))
+
+(test a-memory-graph-refuses-a-bit-vector
+  "As a disk graph does (#10017)."
+  (with-test-memory-graph (g)
+    (let ((*graph* g))
+      (signals error
+        (with-transaction ()
+          (graph-db:make-vertex :generic '((:name . #*0010)) :graph g)))
+      (is (null (map-vertices #'identity g :collect-p t))))))

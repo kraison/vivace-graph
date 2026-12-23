@@ -68,9 +68,28 @@ value (DESERIALIZE's primary value only)."
   (dolist (v (list #() #(1 2 3) #(:a "b" 3)))
     (is (equalp v (deserialized v)))))
 
-(test bit-vectors
-  (dolist (bv (list #*1 #*0 #*101010 #*1111111100000000))
-    (is (equal bv (deserialized bv)))))
+(test bit-vectors-are-refused
+  "Every one, not only those the encoding would lose bits of, wherever it
+is; a transaction that would store one changes nothing (#10017)."
+  (dolist (bv (list #*1 #*0 #* #*0010
+                    (make-array 3 :element-type 'bit :adjustable t
+                                  :initial-element 1)))
+    (signals serialization-error (serialize bv))
+    (signals serialization-error (serialize (list :a bv)))
+    (signals serialization-error (serialize (cons :a bv)))
+    (signals serialization-error (serialize (vector 1 bv))))
+  (let ((graph-db::*cache-enabled* nil))
+    (with-test-graph (g)
+      (signals error (with-transaction () (make-g-person :name #*0010)))
+      (is (null (map-vertices #'identity g :collect-p t))))))
+
+(test a-bit-vector-already-stored-is-read
+  "As stores and peers hold it: tag 29, a count, and the bits' integer."
+  (flet ((octets (&rest octets)
+           (coerce octets '(simple-array (unsigned-byte 8) (*)))))
+    (is (equal #*101010 (deserialize (octets 29 1 42))))
+    (is (equal #*0 (deserialize (octets 29 1 0))))
+    (is (equal #*1111111100000000 (deserialize (octets 29 2 0 255))))))
 
 ;; CCL has no surrogate characters: CODE-CHAR answers NIL there.
 (test a-string-that-cannot-be-read-back-is-refused

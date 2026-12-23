@@ -307,12 +307,6 @@ tag byte (+blob+ = 13), encoded length, followed by the octet payload."
            (vector-push-extend (aref item i) vec)))
        vec))))
 
-(defun bit-vector->integer (bit-vector)
-  "Create a positive integer from a bit-vector."
-  (reduce #'(lambda (first-bit second-bit)
-              (+ (* first-bit 2) second-bit))
-          bit-vector))
-
 (defun integer->bit-vector (integer)
   "Create a bit-vector from a positive integer."
   (labels ((integer->bit-list (int &optional accum)
@@ -323,12 +317,10 @@ tag byte (+blob+ = 13), encoded length, followed by the octet payload."
                    (t accum))))
     (coerce (integer->bit-list integer) 'bit-vector)))
 
-;; FIXME: write methods for bignum serialization, and use them here for larger
-;; bit vectors
 (defmethod serialize ((v bit-vector))
-  (let ((vec (serialize (bit-vector->integer v))))
-    (setf (aref vec 0) +bit-vector+)
-    vec))
+  "Signals: the encoding keeps no length, so leading zeros were lost
+(GH #10017).  One already stored is still read."
+  (error "a bit vector cannot be stored"))
 
 (defmethod deserialize-help ((become (eql +bit-vector+)) (bytes array))
   (integer->bit-vector (deserialize-help +positive-integer+ bytes)))

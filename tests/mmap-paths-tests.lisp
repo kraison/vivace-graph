@@ -27,11 +27,13 @@ and the array readers of a value's length agree."
   (with-mp-file (mf)
     (dolist (value (list nil t 0 -300 (expt 2 100) 1.5 -2.5d0 #\a "" "abc"
                          (make-string 300 :initial-element #\x)
-                         :key 'car '(1 "b" (2)) '(1 . 2) #(1 2) #*101
+                         :old-bit-vector :key 'car '(1 "b" (2)) '(1 . 2) #(1 2)
                          (uuid:make-v4-uuid) (local-time:now)
                          (coerce '(1.0 2.0) '(simple-array single-float (*)))
                          (coerce '(1 2) '(vector (unsigned-byte 8)))))
-      (let ((bytes (graph-db::serialize value)))
+      (let ((bytes (if (eq value :old-bit-vector)
+                       (coerce '(29 2 0 255) '(vector (unsigned-byte 8)))
+                       (graph-db::serialize value))))
         (dotimes (i 8)
           (graph-db::set-byte mf (+ 7 (length bytes) i) 255))
         (dotimes (i (length bytes))
