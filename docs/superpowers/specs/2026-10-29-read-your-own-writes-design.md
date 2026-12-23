@@ -367,6 +367,12 @@ removing the single overlay or cache call it protects. Beyond the table:
   the next write. That is most of D behind the same interface; full D
   (buckets maintained on every write) is a later unit if a bulk-import
   shape ever needs it.
+  **Done in #658 (2026-12-23):** a rule's first run was that shape. The
+  first build dropped its table at every write, so a transaction that
+  read after each write cost the square of its writes. `tx-overlay.lisp`
+  now keeps one OWN-WRITES a transaction and files nodes by type, end
+  and key at first use; ranges, prefix listings, the count index and the
+  spatial and vector reads still walk the write set.
 - The merge comparator for `map-index` (§4.3), confirmed from the skip
   list rather than assumed.
 - File order: the overlay functions live where `lookup-object` can call

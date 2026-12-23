@@ -49,6 +49,20 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A transaction's cost follows what it writes, not its square** (#658).
+  A read inside a transaction rebuilt a table of everything the
+  transaction had written, after every write, and then walked it. The
+  table is now kept as the writes arrive and filed by type, end and key,
+  so a lookup costs its answer. For claims, the checks at commit read a
+  subject's claims once for the whole transaction, compare neighbours by
+  start instead of every pair, and find a claim by its key in the
+  identity index. A rule's run and its forward steps read a subject's
+  claims once, not once a conclusion. A rule's first run to 1,000
+  conclusions takes a third of the time it did, and 400 dated ones about
+  one subject a ninth; one new fact costs the same
+  (`docs/perf-baselines.md`). `map-index`, `index-range` and
+  `map-index-prefixes` inside a transaction still cost its writes on top.
+
 - **Letting go of a write lock no longer makes a system call when no
   reader waits** (#664; SBCL, LispWorks and ECL). A commit of 100
   vertices with a view, an index and a unique slot made about 700 such
@@ -322,6 +336,15 @@ between releases; cutting a release renames it to the new version and dates it.
   which restores before its transaction manager exists.
 
 ### Fixed
+
+- **A thing made and deleted in one transaction is not linked to**
+  (#658). A claim written later in that transaction, naming the thing,
+  got an edge to the deleted node.
+
+- **A claim moved to another subject is held to what it finds there**
+  (#658). `def-disjoint-membership` did not count a claim whose subject
+  an update had changed, and two dated claims moved to one subject in one
+  transaction were not compared with each other.
 
 - **A bit vector can no longer be stored: `serialize` signals** (#10017).
   It was stored without its length, so `#*0010` came back as `#*10`. One

@@ -318,20 +318,24 @@ was reaped; :IF-REAPED :SKIP skips those reads and counts them
                                   (resolve-node-type-ids
                                    exclude-vertex-types :vertex
                                    :include-subclasses-p include-subclasses-p
-                                   :graph graph))))
+                                   :graph graph)))
+                      (own '()))
+                  (when ov
+                    ;; Before the walk: FN may write, and must not be
+                    ;; handed what it wrote (GH #658).
+                    (setf own (overlay-nodes
+                               ov :vertex
+                               (set-difference type-ids excluded)
+                               :include-deleted-p include-deleted-p)))
                   (dolist (tid type-ids)
                     (unless (member tid excluded)
                       (scan-type-id tid)))
-                  (when ov
-                    ;; Own nodes: no WRITTEN-P yet, so not the index
-                    ;; walk's filter; the deleted filter is OVERLAY-NODES'.
-                    (dolist (vertex (overlay-nodes
-                                     ov :vertex
-                                     (set-difference type-ids excluded)
-                                     :include-deleted-p include-deleted-p))
-                      (if collect-p
-                          (push (funcall fn vertex) result)
-                          (funcall fn vertex)))))
+                  ;; Own nodes: no WRITTEN-P yet, so not the index
+                  ;; walk's filter; the deleted filter is OVERLAY-NODES'.
+                  (dolist (vertex own)
+                    (if collect-p
+                        (push (funcall fn vertex) result)
+                        (funcall fn vertex))))
                 (progn
                   ;; fully untyped: live lhash scan (see NOTE), refused
                   ;; under an as-of snapshot (GH #115, R6)

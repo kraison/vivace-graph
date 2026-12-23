@@ -546,6 +546,25 @@ extensions, so the two paths disagreed on a short END (GH #107, #413)."
             do (funcall fn (butlast (%sn-key node))
                         (car (last (%sn-key node))))))))
 
+(defun %own-index-candidates (ov six key)
+  "The transaction's own live nodes whose tuple in SIX starts with KEY,
+the caller to check each.  Filed under SIX's definition: a transient SIX
+is a new one at each read (GH #416, #658)."
+  (let ((owner (slot-index-owner-name six))
+        (slots (slot-index-slot-names six))
+        (depth (length key)))
+    (remove-if
+     #'deleted-p
+     (%own-filed ov (list* :index owner depth
+                           (slot-index-canonicalizers six) slots)
+                 (key-hash-form key)
+                 (lambda () (make-hash-table :test 'equal))
+                 (lambda (n)
+                   (when (and (typep n owner) (%tuple-indexable-p n slots))
+                     (let ((k (%index-tuple-key six n)))
+                       (when (<= depth (length k))
+                         (key-hash-form (subseq k 0 depth))))))))))
+
 (defun overlay-index-members (ov six &key key prefix start end)
   "The open transaction's own live nodes that SIX indexes, as
 \(COMPOSITE . NODE) pairs -- COMPOSITE the (v1 ... vn id) key the index
@@ -554,7 +573,8 @@ starts with it, with PREFIX) or lies in [START, END], in the index's
 own order (GH #408, spec §4.3).  OV is a TX-OVERLAY (tx-overlay.lisp).
 The range is IX-MAP's: the composite against the padded cursor bounds
 each given bound would set, so a short END takes its extensions here
-too, with one bound or both (GH #413)."
+too, with one bound or both (GH #413).  Trap: a range walks the write
+set; only KEY is filed (GH #658)."
   (let* ((owner (slot-index-owner-name six))
          (slots (slot-index-slot-names six))
          (lo (and start (%index-bounds six start t)))
@@ -563,7 +583,9 @@ too, with one bound or both (GH #413)."
     (flet ((in-range-p (c)
              (and (or (null lo) (not (%index-comp-lessp c lo)))
                   (or (null hi) (not (%index-comp-lessp hi c))))))
-      (dolist (n (overlay-live-nodes ov))
+      (dolist (n (if key
+                     (%own-index-candidates ov six key)
+                     (overlay-live-nodes ov)))
         (when (and (typep n owner) (%tuple-indexable-p n slots))
           (let* ((k (%index-tuple-key six n))
                  (c (and k (append k (list (id n))))))

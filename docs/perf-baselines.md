@@ -936,3 +936,37 @@ GH #255.)
   500 conclusions, 38 s for 1,000, before and after alike).
   `bench-rule-made-things` measures the two `thing-key` cases in wall
   time.
+
+- **#658, a transaction's cost against its size** (at c767561, against
+  its base 5cff117): `linux-xen-1`, SBCL 2.6.6, 2026-12-23, both sides
+  at once in images of their own, processor time in ms. Other sessions
+  held the load near 35 on 30 cores. Two rounds to 500, one above.
+
+  | A rule's first run | Conclusions | Before | After |
+  |---|---|---|---|
+  | undated, a subject each | 250 | 3,900 | 2,090 |
+  | | 500 | 11,030 | 3,680 |
+  | | 1,000 | 24,230 | 8,120 |
+  | | 2,000 | not run | 13,070 |
+  | dated, a subject each | 200 | 2,850 | 1,610 |
+  | dated, one subject | 100 | 3,010 | 1,200 |
+  | | 200 | 9,010 | 1,510 |
+  | | 400 | 33,040 | 3,660 |
+  | | 800 | not run | 7,110 |
+
+  | Other work | Before | After |
+  |---|---|---|
+  | 500 claims in one transaction | 1,690 | 1,380 |
+  | 2,000 claims in one transaction | 9,480 | 3,990 |
+  | rerun of 500 undated, nothing changed | 965 | 113 |
+  | rerun of 200 dated, nothing changed (3 rounds) | 50.0 | 51.5 |
+  | one new fact and its conclusion (5 rounds) | 14.9 | 14.5 |
+
+  After, twice the conclusions cost twice the time. Four causes, each a
+  read repeated for every conclusion: the table of the transaction's own
+  writes, rebuilt after every write; the overlap and membership checks,
+  which read all of a subject's claims for each new one and compared all
+  pairs; a claim looked up by its key among all its subject's; and a
+  goal that binds both of a claim's ends, which read all its subject's.
+  `cost-*` in the spacetime suite and `rc-*` in the rules suite hold
+  each by counting reads, not time.

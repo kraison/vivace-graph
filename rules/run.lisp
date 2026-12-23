@@ -223,13 +223,14 @@ ruling P4)."))
     (let ((graph-db::*query-default-max-inferences* max-inferences)
           (graph-db::*query-default-timeout* timeout)
           (graph-db::*query-default-limit* cap))
-      (graph-db::run-query-goals
-       vars goals graph
-       :limit cap :format :raw
-       :callback (lambda (row)
-                   (setf (rule-report-inferences report)
-                         graph-db::*inference-count*)
-                   (push row rows))))
+      (graph-db::with-claim-files
+        (graph-db::run-query-goals
+         vars goals graph
+         :limit cap :format :raw
+         :callback (lambda (row)
+                     (setf (rule-report-inferences report)
+                           graph-db::*inference-count*)
+                     (push row rows)))))
     (when (> (length rows) *rules-max-solutions*)
       (error 'rule-run-refusal :tag :solutions
              :text (format nil "more than ~D solutions"
@@ -1056,11 +1057,19 @@ a vertex record for a premise in another store (NAME), else an edge
 ending at the premise's current node in GRAPH (GH #636, spec 6.1)."
   (if name
       (not (typep record 'graph-db:edge))
-      (let ((cur (graph-db.spacetime:claim-by-identity-key
-                  graph premise-key)))
-        (and (typep record 'graph-db:edge)
-             cur
-             (equalp (graph-db:to record) (graph-db:id cur))))))
+      ;; From the node the edge ends at, not from the key: a retracted
+      ;; premise's key is a read of its subject's claims (GH #658).
+      (let ((end (and (typep record 'graph-db:edge)
+                      (graph-db:lookup-edge-end (graph-db:to record)
+                                                :graph graph))))
+        (and end
+             (graph-db.spacetime::%claim-p end)
+             (not (graph-db:deleted-p end))
+             (equal premise-key
+                    (graph-db.spacetime:claim-identity-key end))
+             (or (graph-db.spacetime:claim-current-p end)
+                 (null (graph-db.spacetime::%current-claim-by-identity
+                        graph premise-key)))))))
 
 (defun %derive (compiled graph report desired order
                 &key spare-ended-before)
@@ -1338,35 +1347,50 @@ reconciled so far (derived validity §4)."
   "A rule's standing claims by dedupe key, as %ROUND-DELTA and the
 delta paths' reconcile resolve them (#457 spec §2): TABLE maps a key to
 its claim, or to NIL for a cached miss; under LAZY-P a key TABLE lacks
-is resolved through %CLAIM-BY-DEDUPE-KEY on GRAPH for COMPILED and
-remembered.  The full path seeds TABLE with the whole derivation
-(%SEEDED-EXISTING); the forward path starts empty (%LAZY-EXISTING)."
+is resolved on GRAPH for COMPILED through SUBJECTS and remembered.  The
+full path seeds TABLE with the whole derivation (%SEEDED-EXISTING); the
+forward path starts empty (%LAZY-EXISTING).  SUBJECTS maps (subject
+namespace, key, relation) to what %SUBJECT-CLAIMS-BY-KEY read for it,
+once for all its keys (GH #658)."
   (table (make-hash-table :test 'equal))
+  (subjects (make-hash-table :test 'equal))
   lazy-p graph compiled)
 
+;; A test swaps it (CLAUDE.md, engine traps).
+(declaim (notinline %map-producer-claims))
+(defun %map-producer-claims (fn graph compiled subject)
+  "Call FN on each claim COMPILED's producer holds under SUBJECT, a list
+\(namespace key relation), current or retracted, and on its dedupe key.
+Bounded by the subject, never by the derivation (#457): a caller with
+many keys of one subject files them in one pass (GH #658)."
+  (let ((family (compiled-rule-family compiled))
+        (producer (rule-producer (compiled-rule-spec compiled))))
+    (dolist (c (graph-db:index-lookup
+                graph (graph-db.spacetime:claim-family-parent family)
+                graph-db::+claim-subject-relation-index-slots+ subject))
+      (when (string= producer (graph-db.spacetime:claim-producer c))
+        (funcall fn c (%existing-key c family))))))
+
+(defun %subject-claims-by-key (graph compiled subject)
+  "%MAP-PRODUCER-CLAIMS' claims by dedupe key, a current one before a
+retracted one.  The identity constraint keeps the two from coexisting,
+so that is %CLAIM-BY-IDENTITY-KEY's guard, not a tested preference."
+  (let ((claims (make-hash-table :test 'equal)))
+    (%map-producer-claims
+     (lambda (c key)
+       (let ((old (gethash key claims)))
+         (when (or (null old)
+                   (and (graph-db.spacetime:claim-current-p c)
+                        (not (graph-db.spacetime:claim-current-p old))))
+           (setf (gethash key claims) c))))
+     graph compiled subject)
+    claims))
+
 (defun %claim-by-dedupe-key (graph compiled key)
-  "The claim of COMPILED's producer whose %EXISTING-KEY is KEY, through
-the subject-relation index -- the claims of one subject under one
-relation, bounded by the subject, never by the derivation; NIL when
-none stands (#457 spec §2).  The identity constraint keeps a current
-and a retracted claim of one identity from coexisting, so the current-
-first choice below is %CLAIM-BY-IDENTITY-KEY's guard, not a tested
-preference."
-  (let* ((family (compiled-rule-family compiled))
-         (producer (rule-producer (compiled-rule-spec compiled)))
-         (found (loop for c in (graph-db:index-lookup
-                                graph
-                                (graph-db.spacetime:claim-family-parent
-                                 family)
-                                graph-db::+claim-subject-relation-index-slots+
-                                (subseq key 0 3))
-                      when (and (string= producer
-                                         (graph-db.spacetime:claim-producer
-                                          c))
-                                (equal key (%existing-key c family)))
-                        collect c)))
-    (or (find-if #'graph-db.spacetime:claim-current-p found)
-        (first found))))
+  "The claim of COMPILED's producer whose %EXISTING-KEY is KEY, or NIL
+when none stands (#457 spec §2)."
+  (values (gethash key (%subject-claims-by-key graph compiled
+                                               (subseq key 0 3)))))
 
 (defun %existing-claim (existing key)
   "The claim EXISTING has under KEY, resolved and cached when it is
@@ -1374,10 +1398,16 @@ lazy; NIL when none stands."
   (multiple-value-bind (claim seen) (gethash key (%existing-table existing))
     (cond (seen claim)
           ((%existing-lazy-p existing)
-           (setf (gethash key (%existing-table existing))
-                 (%claim-by-dedupe-key (%existing-graph existing)
-                                       (%existing-compiled existing)
-                                       key)))
+           (let* ((subject (subseq key 0 3))
+                  (subjects (%existing-subjects existing))
+                  (claims (or (gethash subject subjects)
+                              (setf (gethash subject subjects)
+                                    (%subject-claims-by-key
+                                     (%existing-graph existing)
+                                     (%existing-compiled existing)
+                                     subject)))))
+             (setf (gethash key (%existing-table existing))
+                   (values (gethash key claims)))))
           (t nil))))
 
 (defun %note-existing (existing key claim)
@@ -2424,21 +2454,24 @@ identity."
      (and binary (graph-db.spacetime:claim-object-namespace claim))
      (and binary (graph-db.spacetime:claim-object-key claim)))))
 
-(defun %tuple-claims (graph compiled tuple)
-  "Every claim COMPILED's producer holds under base tuple TUPLE
-(%BASE-TUPLE-KEY), current or retracted, through the subject-relation
-index: bounded by the subject, never by the derivation (#457)."
-  (let ((family (compiled-rule-family compiled))
-        (producer (rule-producer (compiled-rule-spec compiled))))
-    (loop for c in (graph-db:index-lookup
-                    graph
-                    (graph-db.spacetime:claim-family-parent family)
-                    graph-db::+claim-subject-relation-index-slots+
-                    (subseq tuple 0 3))
-          when (and (string= producer
-                             (graph-db.spacetime:claim-producer c))
-                    (equal tuple (butlast (%existing-key c family))))
-            collect c)))
+(defun %current-tuple-keys (graph compiled tuples)
+  "The dedupe key of every current claim COMPILED's producer holds under
+one of the base tuples TUPLES (%BASE-TUPLE-KEY), as an EQUAL table of
+true.  One read a subject, however many of its tuples are asked for."
+  (let ((wanted (make-hash-table :test 'equal))
+        (subjects (make-hash-table :test 'equal))
+        (keys (make-hash-table :test 'equal)))
+    (dolist (tuple tuples)
+      (setf (gethash tuple wanted) t
+            (gethash (subseq tuple 0 3) subjects) t))
+    (loop for subject being the hash-keys of subjects
+          do (%map-producer-claims
+              (lambda (c key)
+                (when (and (graph-db.spacetime:claim-current-p c)
+                           (gethash (butlast key) wanted))
+                  (setf (gethash key keys) t)))
+              graph compiled subject))
+    keys))
 
 (defun %derive-tuples (graph compiled report tuples)
   "The tuple reconcile's evaluation (derived validity §4): each base
@@ -2453,19 +2486,20 @@ tuples' sum and adds to its disjoint count.
         (goals (%all-time-goals compiled))
         (inferences 0)
         (disjoint (rule-report-disjoint-premises report)))
-    (dolist (tuple tuples)
-      (destructuring-bind (sns skey rel ons okey) tuple
-        (declare (ignore rel))
-        (multiple-value-bind (table keys)
-            (%desired compiled graph report
-                      (append (%head-goals compiled sns skey ons okey)
-                              goals))
-          (incf inferences (rule-report-inferences report))
-          (incf disjoint (rule-report-disjoint-premises report))
-          (multiple-value-bind (head new-tail)
-              (%merge-desired desired order tail table keys)
-            (setf order head
-                  tail new-tail)))))
+    (graph-db::with-claim-files
+      (dolist (tuple tuples)
+        (destructuring-bind (sns skey rel ons okey) tuple
+          (declare (ignore rel))
+          (multiple-value-bind (table keys)
+              (%desired compiled graph report
+                        (append (%head-goals compiled sns skey ons okey)
+                                goals))
+            (incf inferences (rule-report-inferences report))
+            (incf disjoint (rule-report-disjoint-premises report))
+            (multiple-value-bind (head new-tail)
+                (%merge-desired desired order tail table keys)
+              (setf order head
+                    tail new-tail))))))
     (setf (rule-report-inferences report) inferences
           (rule-report-disjoint-premises report) disjoint)
     (values desired order)))
@@ -2477,12 +2511,7 @@ holds for TUPLES, each a candidate for retraction; one
 %RECONCILE-CLAIMS and one %RECONCILE-PROVENANCE over them all, the
 records of every run that stands reconciled in full.  Counts on
 REPORT.  => the (dedupe key . claim) alist now standing."
-  (let ((family (compiled-rule-family compiled))
-        (sweep (make-hash-table :test 'equal)))
-    (dolist (tuple tuples)
-      (dolist (c (%tuple-claims graph compiled tuple))
-        (when (graph-db.spacetime:claim-current-p c)
-          (setf (gethash (%existing-key c family) sweep) t))))
+  (let ((sweep (%current-tuple-keys graph compiled tuples)))
     ;; Each run was re-derived whole, so DESIRED names all its
     ;; premises: a claim re-opened here has its records pruned too.
     (dolist (key order)
@@ -2649,17 +2678,18 @@ reconciled under its own dedupe key."
         (sweep (make-hash-table :test 'equal))
         (inferences 0)
         (graph-db::*claim-scope* (list graph)))
-    (dolist (c claims)
-      (setf (gethash (%existing-key c family) sweep) t)
-      (multiple-value-bind (table keys)
-          (%desired compiled graph report
-                    (append (%head-binding-goals compiled c)
-                            (compiled-rule-goals compiled)))
-        (incf inferences (rule-report-inferences report))
-        (multiple-value-bind (head new-tail)
-            (%merge-desired desired order tail table keys)
-          (setf order head
-                tail new-tail))))
+    (graph-db::with-claim-files
+      (dolist (c claims)
+        (setf (gethash (%existing-key c family) sweep) t)
+        (multiple-value-bind (table keys)
+            (%desired compiled graph report
+                      (append (%head-binding-goals compiled c)
+                              (compiled-rule-goals compiled)))
+          (incf inferences (rule-report-inferences report))
+          (multiple-value-bind (head new-tail)
+              (%merge-desired desired order tail table keys)
+            (setf order head
+                  tail new-tail)))))
     (setf (rule-report-inferences report) inferences)
     (multiple-value-bind (standing swept)
         (%reconcile-claims compiled graph report desired order

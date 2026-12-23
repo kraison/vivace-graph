@@ -130,47 +130,85 @@ SCHEMA-WITHDRAWAL-MATCHED-NOTHING when nothing matches (GH #152)."
                  :test #'equal)
          (claim-current-p c))))
 
+(defun %extents-all-disjoint-p (extents)
+  "True when no two of EXTENTS can share an instant, in one pass by
+start: each is held against the one so far that may end last, which
+must end before it can start (GH #658).  False for a NIL among them,
+which makes no statement."
+  (flet ((starts (e) (bound-earliest (extent-start e)))
+         (ends (e) (bound-latest (extent-end e))))
+    (when (every #'identity extents)
+      (let ((sorted (sort (copy-list extents)
+                          (lambda (a b)
+                            (let ((a (starts a)) (b (starts b)))
+                              (cond ((eq b :unbounded) nil)
+                                    ((eq a :unbounded) t)
+                                    (t (local-time:timestamp< a b))))))))
+        ;; Once one is disjoint from the next by start, it ends first,
+        ;; so the next is the one that may end last.
+        (loop for (a b) on sorted
+              always (or (null b)
+                         (and (not (eq :unbounded (ends a)))
+                              (not (eq :unbounded (starts b)))
+                              (local-time:timestamp< (ends a)
+                                                     (starts b)))))))))
+
 (defun %conflicting-members (members family)
   "The MEMBERS that violate the set: for a temporal FAMILY, every member
 whose validity possibly overlaps another's -- disjointness holds PER
 INSTANT, so A during [a,b] and B during [c,d] may both be live (GH #296,
 design §2.4); otherwise all of them when there is more than one."
-  (if (claim-family-temporal-p family)
-      (remove-if-not
-       (lambda (a)
-         (some (lambda (b)
-                 (and (not (equalp (graph-db:id a) (graph-db:id b)))
-                      (not (extents-disjoint-p (claim-extent a)
-                                               (claim-extent b)))))
-               members))
-       members)
-      (and (cdr members) members)))
+  (cond ((null (cdr members)) nil)
+        ((not (claim-family-temporal-p family)) members)
+        ((%extents-all-disjoint-p (mapcar #'claim-extent members)) nil)
+        (t
+         (remove-if-not
+          (lambda (a)
+            (some (lambda (b)
+                    (and (not (equalp (graph-db:id a) (graph-db:id b)))
+                         (not (extents-disjoint-p (claim-extent a)
+                                                  (claim-extent b)))))
+                  members))
+          members))))
 
-(defun %post-commit-subject-claims (view graph family subject-ns
-                                    subject-key)
-  "The subject's claims as the committing transaction will leave them:
-the store's subject-index rows each mapped through the view (an updated
-or retracted row in its post-commit version, a deleted one absent), plus
-the claims this transaction CREATES for the subject, which the index
-does not hold yet.  The view-lookup shape the evaluator note deferred to
-the first unit needing it -- this one."
-  (let* ((store (graph-db:index-lookup graph (claim-family-parent family)
-                                       '(subject-namespace subject-key)
-                                       (list subject-ns subject-key)))
-         (post (loop for c in store
-                     for v = (graph-db:view-node view (graph-db:id c))
-                     when v collect v)))
-    (dolist (w (graph-db:view-writes view) post)
-      (let ((node (graph-db::node w)))
-        ;; There is NO shared CLAIM class -- each family's PARENT holds
-        ;; the spliced slots -- so membership in the family is the test.
-        (when (and (typep w 'graph-db::tx-create)
-                   (typep node (claim-family-parent family))
-                   (eq (claim-subject-namespace node) subject-ns)
-                   (equal (claim-subject-key node) subject-key)
-                   (not (member (graph-db:id node) post
-                                :key #'graph-db:id :test #'equalp)))
-          (push node post))))))
+(defun %post-commit-reader (view graph)
+  "A function of a FAMILY, a subject's namespace and key, and a RELATION:
+those claims as the committing transaction will leave them: the ones it
+writes, each under the names it is written with, whatever the store's
+index still files it under, and the store's own that it does not write.
+A family's writes are sorted once, not walked at each question (GH
+#658)."
+  (let ((written (make-hash-table :test 'eq))   ; parent -> name -> nodes
+        (own (make-hash-table :test 'eq)))      ; node -> true
+    (labels ((name (namespace key relation)
+               (list key relation namespace))
+             (written (parent)
+               ;; There is NO shared CLAIM class -- each family's PARENT
+               ;; holds the spliced slots -- so membership in the family
+               ;; is the test.
+               (or (gethash parent written)
+                   (let ((table (make-hash-table :test 'equal)))
+                     (dolist (w (graph-db:view-writes view))
+                       (let ((c (graph-db::node w)))
+                         (when (and (typep c parent)
+                                    (not (graph-db:deleted-p c)))
+                           (setf (gethash c own) t)
+                           (push c (gethash
+                                    (name (claim-subject-namespace c)
+                                          (claim-subject-key c)
+                                          (claim-relation c))
+                                    table)))))
+                     (setf (gethash parent written) table)))))
+      (lambda (family namespace key relation)
+        (let ((parent (claim-family-parent family)))
+          (append (gethash (name namespace key relation) (written parent))
+                  (loop for c in (graph-db:index-lookup
+                                  graph parent
+                                  '(subject-namespace subject-key relation)
+                                  (list namespace key relation))
+                        for v = (graph-db:view-node view (graph-db:id c))
+                        when (and v (not (gethash v own)))
+                          collect v)))))))
 
 (defun %validate-membership-disjointness (tx graph)
   "The commit validator (GRAPH-DB:*COMMIT-VALIDATORS*).  For every
@@ -179,7 +217,8 @@ left with at most one -- counted over post-commit state (GH #157 4b)."
   (let ((specs (gethash (graph-db:graph-name graph)
                         *membership-disjointness-metadata*)))
     (when specs
-      (let ((view (graph-db:make-commit-view graph tx))
+      (let ((claims-of (%post-commit-reader
+                        (graph-db:make-commit-view graph tx) graph))
             (seen (make-hash-table :test 'equal)))
         (dolist (w (graph-db::writes tx))
           (let ((node (graph-db::node w)))
@@ -192,7 +231,7 @@ left with at most one -- counted over post-commit state (GH #157 4b)."
                 (when (%membership-claim-p node spec)
                   (let* ((ns (claim-subject-namespace node))
                          (key (claim-subject-key node))
-                         (dedupe (list (mds-name spec) ns key)))
+                         (dedupe (list key ns (mds-name spec))))
                     (unless (gethash dedupe seen)
                       (setf (gethash dedupe seen) t)
                       (let* ((family (claim-family
@@ -201,8 +240,8 @@ left with at most one -- counted over post-commit state (GH #157 4b)."
                                (%conflicting-members
                                 (remove-if-not
                                  (lambda (c) (%membership-claim-p c spec))
-                                 (%post-commit-subject-claims
-                                  view graph family ns key))
+                                 (funcall claims-of family ns key
+                                          (mds-relation spec)))
                                 family)))
                         (when members
                           (error 'membership-disjointness-violation

@@ -279,7 +279,8 @@ docs/rules.md; GH #304."
                (:file "link-tests")      ; GH #630
                (:file "producer-edge-tests") ; GH #646
                (:file "derivation-edge-tests") ; GH #636
-               (:file "things-tests"))   ; GH #649
+               (:file "things-tests")    ; GH #649
+               (:file "cost-tests"))     ; GH #658
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)
@@ -704,6 +705,7 @@ cl-temporal-extent."
                (:file "claim-link-tests")               ; GH #630
                (:file "producer-edge-tests")            ; GH #646
                (:file "source-node-tests")              ; GH #647
+               (:file "cost-tests")                     ; GH #658
                (:file "migrate-tests"))                 ; GH #636
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/spacetime-test
