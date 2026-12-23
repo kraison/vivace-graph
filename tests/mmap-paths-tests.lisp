@@ -182,6 +182,34 @@ a pointer as its address."
                  ,@body)
        (setf (fdefinition 'graph-db::%map-file) original))))
 
+(defun %w32-fail-a-growth (mf length)
+  "Grow MF by LENGTH with the mapping refused: only its file gets longer."
+  (let ((original (fdefinition 'graph-db::%map-grow)))
+    (unwind-protect
+         (progn (setf (fdefinition 'graph-db::%map-grow)
+                      (lambda (&rest arguments)
+                        (declare (ignore arguments))
+                        (error "injected growth failure")))
+                (signals error (graph-db::extend-mapped-file mf length)))
+      (setf (fdefinition 'graph-db::%map-grow) original))))
+
+(test w32-a-growth-that-failed-can-be-repeated
+  "Growths that failed left the file longer than what is mapped; the next
+one maps it all."
+  (with-mp-file (mf :size 100000)
+    (graph-db::set-byte mf 99999 1)
+    (%w32-fail-a-growth mf 400000)
+    (%w32-fail-a-growth mf 300000)
+    (is (eql 0 (graph-db::sync-region mf)))
+    (graph-db::extend-mapped-file mf 100000)
+    (is (= 900000 (graph-db::mapped-file-length mf)))
+    (graph-db::set-byte mf 500000 2)
+    (graph-db::set-byte mf 899999 3)
+    (is (eql 0 (graph-db::sync-region mf)))
+    (let ((octets (%file-octets (graph-db::m-path mf))))
+      (is (equal '(1 0 2 3) (mapcar (lambda (at) (aref octets at))
+                                    '(99999 100000 500000 899999)))))))
+
 (test w32-a-refused-open-gives-its-window-back
   (let ((path (namestring (make-temp-file-name "graph-db-mmap" "dat"))))
     (unwind-protect

@@ -146,13 +146,28 @@ reserved window.  Returns BASE."
       (%place-view address size length 0 fd))
     base))
 
+(defun %views-end (base address)
+  "Where the views in the window at BASE end, at or before ADDRESS.  A
+growth that failed left the file longer than what is mapped."
+  (loop with start = (cffi:pointer-address base)
+        while (< start address)
+        do (multiple-value-bind (from whole next kind)
+               (%region-at (1- address))
+             (declare (ignore from next))
+             (if (eq kind :reserved)
+                 (setf address whole)
+                 (return))))
+  address)
+
 (defun %map-grow (base old-length new-length fd)
   "Map the file of FD, mapped at BASE for OLD-LENGTH bytes, for NEW-LENGTH.
 Readers of the old bytes are not disturbed.  Returns BASE."
   ;; The old views stay: a new one goes after them, from the first page
   ;; they do not hold.
-  (let* ((offset (%round-up old-length +mapping-page+))
-         (address (+ (cffi:pointer-address base) offset))
+  (let* ((start (cffi:pointer-address base))
+         (address (%views-end base (+ start (%round-up old-length
+                                                       +mapping-page+))))
+         (offset (- address start))
          (need (- (%round-up new-length +mapping-page+) offset)))
     (when (plusp need)
       (let* ((regions (%window-regions (cffi:make-pointer address) need))

@@ -160,8 +160,8 @@ otherwise carries along.
   either subclass is filtered to it. A scan cannot be typed by the
   mix-in, which is no node type: name the types, or use
   `graph-db::map-nodes-inheriting` (GH #631).
-- **Engine code reaches the operating system through `posix.lisp`** and
-  names no system call or constant itself. Windows has its own
+- **Engine code reaches files and mappings through `posix.lisp`** and
+  names no such call or constant itself. Windows has its own
   definitions of the same functions in `win32.lisp` and `win32-map.lisp`.
   A mapping is made, grown, flushed and given back by
   `graph-db::%map-reserve`, `graph-db::%map-file`, `graph-db::%map-grow`,

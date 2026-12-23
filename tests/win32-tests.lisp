@@ -60,6 +60,44 @@ files as they were."
       (is (equalp (%octets 9) (%file-octets to)))
       (is (equalp (%octets 1 2 3) (%file-octets from))))))
 
+(defun %w32-hold (path)
+  "A handle on PATH, a file or a folder, that forbids its delete."
+  (graph-db::%with-wide-string (name (graph-db::%native-path path))
+    (cffi:foreign-funcall "CreateFileW"
+                          :pointer name
+                          :uint32 #x80000000 ; to read
+                          :uint32 3 ; others may read and write
+                          :pointer (cffi:null-pointer)
+                          :uint32 3 ; one that exists
+                          :uint32 #x02000000 ; a folder too
+                          :int64 0 :int64)))
+
+(test w32-what-is-held-for-a-moment-is-waited-for
+  "A new file being renamed, and a file and a folder being deleted."
+  (with-temp-directory (dir)
+    (let ((new (merge-pathnames "new.bin" dir))
+          (to (merge-pathnames "to.bin" dir))
+          (folder (merge-pathnames "folder/" dir)))
+      (flet ((waits (path function)
+               (let* ((handle (%w32-hold path))
+                      (thread (bordeaux-threads:make-thread
+                               (lambda ()
+                                 (sleep 0.3)
+                                 (graph-db::%posix-close handle)))))
+                 (is (/= -1 handle))
+                 (multiple-value-bind (seconds e) (%w32-seconds function)
+                   (bordeaux-threads:join-thread thread)
+                   (is (null e) "~A refused: ~A" path e)
+                   (is (<= 0.2 seconds) "~A: only ~A s" path seconds)))))
+        (%w32-octet-file new 1 2 3)
+        (waits new (lambda () (graph-db::%posix-rename new to)))
+        (is (equalp (%octets 1 2 3) (%file-octets to)))
+        (waits to (lambda () (graph-db::%posix-unlink to)))
+        (is (null (probe-file to)))
+        (ensure-directories-exist folder)
+        (waits folder (lambda () (graph-db::%posix-rmdir folder)))
+        (is (null (uiop:directory-exists-p folder)))))))
+
 (test w32-other-errors-are-not-retried
   "A missing file will not appear by waiting."
   (with-temp-directory (dir)
@@ -236,6 +274,29 @@ be wild is a plain name."
           (is (equal '(:free)
                      (mapcar #'third (graph-db::%window-regions
                                       (cffi:make-pointer base) held)))))))))
+
+(test w32-a-failed-growth-to-a-claimed-range
+  "The file reaches the seam, or past it, and the views do not: the next
+growth starts where they end."
+  (dolist (past '(0 200000))
+    (let ((graph-db::*mmap-min-reservation* 4096)
+          (keep (* 4 65536)))
+      (with-mp-file (mf :size 100000 :reservation (* 16 65536))
+        (let ((base (cffi:pointer-address (graph-db::m-pointer mf))))
+          (is (eql 0 (graph-db::%map-release (cffi:make-pointer (+ base keep))
+                                             (* 12 65536))))
+          (setf (graph-db::m-reserved-size mf) keep)
+          (is-true (graph-db::extend-reservation-in-place mf (* 12 65536)))
+          (%w32-fail-a-growth mf (+ (- keep 100000) past))
+          (is (equal '(:view :reserved :reserved) (%w32-kinds mf)))
+          (graph-db::extend-mapped-file mf 1000)
+          (is (equal '(:view :view :reserved) (%w32-kinds mf)))
+          ;; A gap would fault here, not fail.
+          (when (equal '(:view :view :reserved) (%w32-kinds mf))
+            (graph-db::set-byte mf (1- keep) 1)
+            (graph-db::set-byte mf (+ keep past) 2)
+            (is (= 1 (graph-db::get-byte mf (1- keep))))
+            (is (= 2 (graph-db::get-byte mf (+ keep past))))))))))
 
 (test w32-release-leaves-nothing
   "Every view of a file grown 50 times goes, and the rest of its window."

@@ -44,8 +44,7 @@ between releases; cutting a release renames it to the new version and dates it.
   the suites that pass there; `docs/windows.md` says what Windows needs.
   `win32.lisp` stands in for `posix.lisp` there: files, locks, renames,
   links, sparse files, random bytes and the boot identity so far. A
-  rename or a delete waits up to a second for a program that holds the
-  file.
+  rename waits up to a second for a program that holds the file.
 
 - **Files are mapped, grown and flushed on Windows** (#10003,
   `win32-map.lisp`). `mmap.lisp` reaches the operating system through six

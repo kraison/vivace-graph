@@ -26,12 +26,16 @@ restore and backup are not ported. The design is
 - Files take the permissions of their folder; there is no file mode.
 - Windows refuses to rename or delete a file that a program holds
   without sharing deletes, as virus scanners and backup tools may for a
-  moment. The engine tries for up to a second, then signals a
-  `win32-error` with code 32.
+  moment. A rename waits for up to a second, then signals a
+  `win32-error` with code 32. Most deletes do not wait yet, and signal
+  the Lisp's own error at once (#10008).
 - A mapped file cannot be deleted or replaced by an ordinary delete, nor
   cut shorter. Close the graph first.
-- A junction counts as a link, as a symbolic link does: deleting a
-  directory's contents removes it and leaves its target alone.
+- A junction counts as a link, as a symbolic link does: a backup that
+  clears a directory removes it and leaves its target alone.
+- **Do not let the disk fill.** A close whose last pages could not be
+  written still marks the store clean (#10021), and a store's holes take
+  no room until they are written, so a full disk can show up that late.
 
 ## TLS
 
@@ -71,11 +75,13 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
 - Each suite has a temporary folder of its own, deleted after it, and is
   stopped when less than 20 GB of the disk is free
-  (`SUITE_MIN_FREE_GB`). **Do not run `detach-suite` there yet:** copying
-  a store loses its holes, so each copy takes 12 GB (#10009). `--rest`
-  leaves it out.
-- Two suites run at once; `SUITE_JOBS` sets another number. Each may
-  take the whole heap, so on 8 GB of RAM leave it at two.
+  (`SUITE_MIN_FREE_GB`). **Do not run `detach-suite` or
+  `system-restore-suite` there yet:** copying a store loses its holes, so
+  each copy takes 12 GB (#10009). `--rest` leaves them out.
+- One suite runs at a time; `SUITE_JOBS` sets another number. Five images
+  flushing mapped files at once ended in a blue screen in Windows' own
+  `ntfs.sys` (Windows 10 22H2, 2026-12-23), and each may take the whole
+  heap.
 - FiveAM and Drakma come from Quicklisp. The runners load
   `tests/features.lisp` first, which has Drakma leave OpenSSL out; do the
   same before loading a test system by hand.

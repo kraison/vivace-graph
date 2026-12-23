@@ -64,6 +64,9 @@ cat > "$WORK/run-suite.lisp" <<'LISP'
 ;; silent failure mode, so make it visible and checkable.
 (format t "graph-db from ~A~%"
         (asdf:system-source-directory :graph-db))
+;; A saved image still names the folder it was saved under.
+(uiop:setup-temporary-directory)
+(format t "temporary files in ~A~%" (uiop:temporary-directory))
 
 (let* ((name (uiop:getenv "RUN_SUITE_NAME"))
        (symbol (find-symbol (string-upcase name) "GRAPH-DB/TEST"))

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Run the suites that pass on Windows (tests/windows-suites.txt), each in
-# an image of its own, two at a time (#10003).  CI has no Windows host, so
+# an image of its own, one at a time (#10003).  CI has no Windows host, so
 # this is run by hand after every merge (docs/windows.md).
 #
 # Loading the tests takes far longer than most suites, so one image loads
@@ -17,7 +17,7 @@
 # exits 0 whatever it finds: it says what could join the list.
 #
 # SUITE_JOBS sets how many run at once, SUITE_TIMEOUT the seconds one may
-# take (default 2 and 900).
+# take (default 1 and 900).  Five at once crashed Windows (docs/windows.md).
 #
 # A new store is 12 GB long, and a copy that loses its holes takes all of
 # it: five filled a disk in half a minute.  So a suite stops when less
@@ -35,7 +35,7 @@ LOGS="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-windows-XXXXXX")"
 listed() { sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$LIST"; }
 
 # Left out of --rest: they copy whole stores without holes (#10009).
-FILLS_THE_DISK="detach-suite"
+FILLS_THE_DISK="$(printf '%s\n' detach-suite system-restore-suite)"
 
 rest=no
 case "${1:-}" in
@@ -73,7 +73,12 @@ if [ "$rest" = yes ]; then
   set -- $({ listed; echo "$FILLS_THE_DISK"; } | sort | comm -13 - <(tr -d '\r' <"$LOGS/children" | sort))
 fi
 
-free_gb() { df -Pk "$LOGS" | awk 'NR == 2 {print int($4 / 1048576)}'; }
+# From the right: the first column may hold a user's name with a space.
+# No answer counts as a full disk.
+free_gb() {
+  df -Pk "$LOGS" |
+    awk 'NR == 2 {gb = int($(NF - 2) / 1048576)} END {print gb + 0}'
+}
 
 one() {
   local tmp="$LOGS/tmp-$1" low="" pid status
@@ -114,7 +119,7 @@ export -f one free_gb native_path
 export HERE LOGS
 export MIN_FREE_GB="${SUITE_MIN_FREE_GB:-20}"
 
-printf '%s\n' "$@" | xargs -P "${SUITE_JOBS:-2}" -I{} bash -c 'one "$1"' _ {} |
+printf '%s\n' "$@" | xargs -P "${SUITE_JOBS:-1}" -I{} bash -c 'one "$1"' _ {} |
   tee "$LOGS/verdict"
 
 rm -f "$LOGS/test.core"
