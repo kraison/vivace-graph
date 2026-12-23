@@ -992,8 +992,19 @@ secondary-index entries stay right; ~copy~ of a node this transaction
 And code that composes its own "committed state plus write-set delta"
 -- the commit view's validators in ~%commit~ and ~validate-writes~ --
 reads with the overlay off, through ~*read-own-writes*~ (default ~t~),
-so the commit path counts an own edge once. A scan inside a transaction
-costs O(pending writes) extra; ~docs/perf-baselines.md~ has the number.
+so the commit path counts an own edge once.
+
+What such a read costs (#658): the transaction's own nodes are filed as
+they are written, by type, by end, and by index and unique key, each file
+made at its first use. A typed scan, an adjacency form, ~index-lookup~,
+~index-count~ and ~unique-lookup~ therefore cost what they find, however
+much the transaction has written. The rest walk the transaction's writes
+once a call: ~map-index~, ~index-range~, ~map-index-prefixes~, the count
+index, and the spatial and vector searches. In a loop inside a
+large transaction, prefer a lookup by key to one of those. A slot written
+with its accessor after ~copy~ is filed again under its new value. A
+value changed in place, an element of a stored vector set for instance,
+is not: a lookup by key finds the old one until the node is saved again.
 Design: ~docs/superpowers/specs/2026-10-29-read-your-own-writes-design.md~.
 
 *** The transaction contract, in five rules (GH #401)
