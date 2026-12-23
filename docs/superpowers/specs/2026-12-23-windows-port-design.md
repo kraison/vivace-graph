@@ -54,6 +54,11 @@ Each row was run in a throwaway script, not in the engine.
 | sparse files, and the list of their data runs | works, in runs of 64 KiB |
 | a number that names this boot | works |
 | written pages after the process is killed, or dies of a full heap | all there (64 MiB, never flushed) |
+| pages written through the mapping, in the list of data runs before any flush | all listed, so a sparse copy loses nothing |
+| a file grown 1,000 and 8,000 times, against one mapping of the whole | flushed no slower; reads the same once the pages are in memory; under 0.1 ms a growth |
+| usocket's wait on a connection (usocket 0.9.0) | misses bytes already in the stream's buffer, and never reports that the far end closed |
+| two listeners on one port, with `:reuse-address t` | both allowed; refused without it, and a port just closed can still be taken again |
+| a write to a connection the far end closed | the message is not "Broken pipe" |
 
 - **OpenSSL is not needed.** The engine uses no TLS. `cl+ssl` comes in
   with Hunchentoot, which leaves it out when `:hunchentoot-no-ssl` is in
@@ -145,10 +150,35 @@ now, and once in `win32.lisp`:
   before its directory is renamed. The code already does both where it
   was read (`segment.lisp`, `shadow-store.lisp`); each unit checks its own
   paths.
+- **One place renames over a file that its own stream has open:**
+  `journal-records` mends a torn journal from inside the read. The mend
+  moves to after the stream is closed, on every platform.
 - **A short retry.** Virus scanners and the search indexer open new files
   for a moment, and a rename or delete then fails with a sharing error. A
   rename, delete or directory removal is tried again for up to a second
   on that error alone, then signals.
+- The retry needs a function to live in. Most of the engine's deletes and
+  some renames are `cl:delete-file`, `cl:rename-file` and
+  `uiop:delete-directory-tree`. Those on a store's files go through named
+  functions, which on Linux and macOS call the same thing as today. The
+  four in `linear-hash.lisp` stay: only tests call them.
+- **A commit whose log file cannot be deleted.** The delete comes after
+  the commit is applied, and a file left behind is replayed at the next
+  open, over whatever was committed since. So when the retry runs out,
+  the commit writes an empty marker beside the file, warns, and succeeds.
+  Recovery passes over a marked file and deletes both. Where the delete
+  works, nothing changes.
+- **`.dirty` at close:** any failed delete is reported today as "already
+  gone". A marker that is still there is an error that says so.
+
+**Names.** `%native-path` and the link calls give forward slashes on
+Windows, which its file calls accept, so `backup.lisp`'s handling of a
+last slash holds as it is. A vector segment's file is named after its
+class and slot, and a Lisp name may hold characters that a Windows file
+name may not (`< > | : * ? "` and the backslash). On Windows those, and
+`%` itself, are written as `%` and two hex digits. A store moved between
+platforms with such a name has that segment rebuilt from its nodes at the
+first open, as any missing one is.
 
 ### 4.4 Locks
 
@@ -163,7 +193,6 @@ locks.
 | What | On Windows |
 |---|---|
 | random bytes (`utilities.lisp` reads `/dev/urandom`) | `BCryptGenRandom` |
-| the time of day | `GetSystemTimePreciseAsFileTime` |
 | `boot-identity` | the boot number Windows keeps in the page it shares with every process; it matched the registry's |
 | syncing a directory | `FlushFileBuffers` on a directory handle |
 | file modes (`fchmod`) | nothing: the file inherits its folder's permissions |
@@ -175,7 +204,8 @@ locks.
 
 - **The loader sets `:hunchentoot-no-ssl` on Windows,** before
   Hunchentoot is loaded. A program that wants TLS from Hunchentoot itself
-  loads it first.
+  loads it first. The tests also use Drakma, which loads OpenSSL unless
+  `:drakma-no-ssl` is set, so the test systems set that.
 - **The test scripts run in Git Bash.** They stop today because
   `CL_SOURCE_REGISTRY` is written with Unix paths and separators.
 - **`tests/windows.sh`** runs every suite that has passed on Windows, each
@@ -205,7 +235,8 @@ CHANGELOG and `docs/windows.md`, and the coverage of what it changed.
    both registries. The acid suite, and the two kill scripts.
 5. **Copies, restore and backup:** `shadow-store.lisp`,
    `system-restore.lisp`, `txn-log.lisp`, and `backup.lisp` once the work
-   on it under #604 has landed.
+   on it under #604 has landed. Every open already calls into
+   `backup.lisp`; units 2 to 4 run it unedited.
 6. **The rest of the engine:** the whole main suite, then concurrency,
    both stress suites, query, spacetime, rules and algorithms.
 
@@ -215,15 +246,34 @@ process was killed in the middle of commits recovers.
 
 ### Phase 2: replication
 
-The sockets, and the keep-alive options, whose numbers differ. The
-master and slave runs and the peer runs under `tests/`.
+The wire format does not change. What does, on Windows:
 
-Finished when they pass with both ends on Windows, and with a Linux
-master and a Windows slave.
+- **Waiting for the master.** usocket's wait there would leave a
+  transaction unread in the buffer, and a slave would never notice that
+  its master had gone. The engine waits on the socket itself, and looks
+  in the stream's buffer first.
+- **Listening** without `:reuse-address`, or two masters could share a
+  port.
+- **Keep-alive,** which is compiled only for Linux and macOS, with
+  Windows' own option numbers.
+- **A slave that drops** is recognised by the text "Broken pipe"; Windows
+  words it otherwise, and it would be logged as an error.
+
+Finished when the master and slave runs and the peer runs under `tests/`
+pass with both ends on Windows, and with a Linux master and a Windows
+slave; and when a slave whose master is killed reconnects.
 
 ### Phase 3: REST and the GUI
 
-- The listener, the REST suite, the GUI suite and its browser run.
+- **The GUI's static files: a security fix that comes first.** Its path
+  check knows only `/`. On Windows a request may name another machine
+  (`\\host\share\x`), a drive or a file's hidden stream, and the file
+  is looked up before the check that it is under the root. A request
+  path with a backslash or a colon is refused there before any lookup.
+- The listener, which must refuse a taken port as it promises:
+  Hunchentoot asks for `:reuse-address` too.
+- The REST suite, the GUI suite and its browser run.
+- `visualize` writes to the system's temporary folder, not `/var/tmp`.
 - **REST users** are written with `htpasswd` and checked with `openssl
   passwd`, two programs Windows does not have. Their paths become
   settings, and a missing one is an error that says so.
@@ -234,8 +284,10 @@ browser on Windows.
 ### The merge
 
 `windows-port` merges into `experiment` when all three phases are
-finished and CI is green on it for Linux and arm64. Until then nothing of
-it is on `experiment`.
+finished and CI is green on it for Linux and arm64. CI starts by itself
+only for `experiment` and `master`, so its runs on `windows-port` are
+started by hand after each push. Until the merge nothing of the port is
+on `experiment`.
 
 ## 6. Needs and limits
 
@@ -277,17 +329,20 @@ Mine, each open to change:
 3. A volume without sparse files is refused, and not only warned about.
 4. A rename or delete that meets another program's hold is retried for up
    to a second.
-5. `htpasswd` and `openssl` stay outside programs, and are not rewritten
+5. A commit that cannot delete its log file marks it and succeeds, and
+   recovery passes over a marked one. This is the one change to recovery,
+   and it is on every platform.
+6. `htpasswd` and `openssl` stay outside programs, and are not rewritten
    in Lisp.
-6. GEOS stays out.
+7. GEOS stays out.
 
 Needed from him during the work, each asked for when it comes up:
 
 - **Before unit 1:** installing the test libraries from Quicklisp on the
   laptop (FiveAM, Drakma and what they need).
-- **At unit 6:** perhaps a larger page file. The laptop has 8 GB of RAM
-  and can promise about 9 GB in all; the main suite is run with a 12 to 16
-  GB ceiling elsewhere. Running each suite in its own image may be enough.
+- **At unit 6:** perhaps a larger page file. The laptop has 8 GB of RAM.
+  The main suite passes with a 1 GB heap; what the others need is not
+  measured.
 - **At the end of each phase:** pushing `windows-port`, so that CI checks
   Linux and arm64. A push of this repository is public.
 
@@ -304,6 +359,6 @@ Needed from him during the work, each asked for when it comes up:
 - What the port costs in speed. The perf suite runs on the laptop at the
   end of phase 1, to record a baseline; there is nothing to compare it
   with.
-- Whether many growths of one file, each a view of its own, slow the
-  flush at close. Unit 3 measures 1,000.
+- How long another program holds a new file on a busy machine. The retry
+  of a second is a guess until the suites have run.
 - What a power loss leaves. Not tested on any platform by this port.
