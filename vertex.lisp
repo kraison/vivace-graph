@@ -168,7 +168,10 @@ the id on a duplicate-key collision."
                              (node-type-name type-meta)))
                (bytes (when data (serialize data)))
                (v (%make-vertex :class subclass
-                                :id id ;; (or id (gen-vertex-id))
+                                :id (or id
+                                         (mint-node-id
+                                          #'gen-vertex-id #'vertex-table
+                                          graph retry-p))
                                 :type-id (if (eq type-meta :generic)
                                              0
                                              (node-type-id type-meta))

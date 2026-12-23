@@ -9,11 +9,8 @@
   (muffle-warning))
 
 (defun get-random-bytes (&optional (count 16))
-  (with-open-file (in "/dev/urandom" :direction :input :element-type '(unsigned-byte 8))
-    (let ((bytes (make-byte-vector count)))
-      (dotimes (i count)
-        (setf (aref bytes i) (read-byte in)))
-      bytes)))
+  "COUNT random octets from the system, in a fresh vector."
+  (%system-random-bytes count))
 
 (defun print-byte-array (stream array
                          &optional colon amp (delimiter #\Space))
@@ -164,7 +161,8 @@ symbol.  Spelled from SYMBOL-NAME and ~D, not the printer, so a caller's
                          args))))
 
 (defun gen-id ()
-  (uuid:uuid-to-byte-array (uuid:make-v4-uuid)))
+  "A random version 4 uuid, as 16 octets."
+  (gen-v4-uuid))
 
 ;; The fold is as wide as a fixnum HERE: 62 bits on SBCL, 61 on ECL, 60
 ;; on CCL.  A wider fold returns bignums, and a CCL custom-hash table

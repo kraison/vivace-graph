@@ -356,7 +356,7 @@ failure mode this function exists to prevent.  See GH #100."
   (format nil "~Amigrate-~A-~A.snapshot"
           (or #+sbcl (sb-ext:native-namestring (uiop:temporary-directory))
               "/tmp/")
-          name (uuid:make-v4-uuid)))
+          name (string-id (gen-v4-uuid))))
 
 (defparameter +peer-sidecar-files+
   '("lamport.dat" "field-stamps.dat" "node-origins.dat" "conflicts.dat"

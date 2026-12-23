@@ -312,6 +312,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A program started from a saved image made the same node ids at every
+  start, and wrote its new nodes over the stored ones** (#10028).
+  `save-lisp-and-die` keeps the random states that ids were drawn from. The
+  ids of authored operations repeated too, and a hub takes an operation
+  whose id it has seen as one it already applied. Every id now comes from
+  the system's random source. As a second guard, a generated id that is
+  stored already signals `duplicate-key-error` in place of overwriting; an
+  id given with `:id` is taken as before. Rebuild an image saved with an
+  earlier version, and look in its stores for missing nodes.
+
 - **A bit vector can no longer be stored: `serialize` signals** (#10017).
   It was stored without its length, so `#*0010` came back as `#*10`. One
   already in a store, or sent by a peer, is still read. A snapshot that

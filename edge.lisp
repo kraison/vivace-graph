@@ -266,7 +266,8 @@ a :TO b)) instead.  :RETRY-P regenerates the id on a duplicate-key collision."
                (bytes (when data (serialize data)))
                (e (%make-edge
                    :class subclass
-                   :id id ;; (or id (gen-edge-id))
+                   :id (or id (mint-node-id #'gen-edge-id #'edge-table
+                                            graph retry-p))
                    :type-id (if (eq type-meta :generic)
                                 0
                                 (node-type-id type-meta))

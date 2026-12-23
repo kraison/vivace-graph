@@ -329,6 +329,29 @@ stored reads as what was stored (GH #128)."
               (bytes-stale-p node) nil))))
   node)
 
+(defgeneric id-stored-p (table id)
+  (:documentation "True when TABLE, a graph's vertex or edge table, holds
+a node of ID, a deleted one included.  Reads the table, not the cache or
+the open transaction.")
+  (:method ((table lhash) id)
+    (and (lhash-get table id) t)))
+
+(defun mint-node-id (generator table graph &optional retry-p)
+  "A new id from GENERATOR, GEN-VERTEX-ID or GEN-EDGE-ID, for a node of
+GRAPH.  TABLE is VERTEX-TABLE or EDGE-TABLE.  Signals DUPLICATE-KEY-ERROR
+when that table holds the id, for the create would write over its node
+(GH #10028); with RETRY-P, draws once more first."
+  (let ((id (funcall generator (and graph (store-id graph)))))
+    (cond ((not (and graph (id-stored-p (funcall table graph) id)))
+           id)
+          (retry-p
+           (log:error "Drew the id ~A, which is stored; drawing again"
+                      (string-id id))
+           (mint-node-id generator table graph))
+          (t
+           (error 'duplicate-key-error :instance (funcall table graph)
+                                       :key (string-id id))))))
+
 (defmethod lookup-node ((table lhash) (key array) (graph graph))
   (or (and *cache-enabled*
            (let ((node (gethash key (cache graph))))
