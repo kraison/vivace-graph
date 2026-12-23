@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** for review.
+**Status:** approved by Kevin on 2026-12-23.
 
 **Goal:** On Windows a commit survives a killed process, a held file or a
 low disk does not turn into lost or resurrected data, and the acid suite

@@ -232,7 +232,7 @@ locks.
 
 ### 4.7 A low disk
 
-Added on 2026-12-23 with the plan for unit 4, and open to change with it.
+Added on 2026-12-23 with the plan for unit 4.
 
 A store's files are full of holes, so writing to a mapped page can need
 room that the disk does not have. By then the commit is durable and half
@@ -372,7 +372,7 @@ Proposed in the design, approved with it on 2026-12-23:
    in Lisp.
 7. GEOS stays out.
 
-Proposed with the plan for unit 4 (2026-12-23), not approved yet:
+Proposed with the plan for unit 4, approved with it on 2026-12-23:
 
 8. A commit is refused on Windows while the disk has less than 256 MB.
 9. A close that could not save everything signals an error, on every
