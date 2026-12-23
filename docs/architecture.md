@@ -158,7 +158,7 @@ migration signal.
 | `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit, which marks its `.txn` as applied and then deletes it, so that a kill leaves one to replay at most (#10027); masters and peers log, and a killed one's next open completes its last log |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
 | `transaction-id.dat` | the highest committed id | commits |
-| `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` |
+| `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` as the last thing it does, unless some of the store could not be saved (#10021) |
 | `policy.dat` | the recovery policy | only with `:recovery-policy` |
 | `migrations.sexp` | the store migration steps the store has had, each at its fingerprint, and a run under way with the copy that is its way back (#636) | `make-graph` (every declared step done); `open-graph :if-migration-pending :migrate` and `migrate-store`, via `.tmp` and rename; a plain open never writes it |
 | peer sidecars, `applied-ops/`, `disclosed/` | Lamport counters, stamps, conflicts, rejections; on a hub, what each device was sent (#569) | the peer roles |

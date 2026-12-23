@@ -139,6 +139,15 @@
            #:store-already-exists-error                  ; GH #587
            #:store-already-exists-location
            #:dirty-marker-already-gone-location
+           ;; a close that lost something (GH #10021)
+           #:flush-failed-warning
+           #:flush-failed-path
+           #:close-lost-writes-error
+           #:close-lost-writes-location
+           #:close-lost-writes-files
+           #:dirty-marker-left-error
+           #:dirty-marker-left-location
+           #:dirty-marker-left-cause
            ;; edge store-occupancy sidecar (GH #167)
            #:edge-type-stores
            ;; image-level store-id registry (GH #169)

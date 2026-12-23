@@ -236,6 +236,13 @@
                 #:store-closed-cleanly-p
                 #:dirty-marker-already-gone-warning
                 #:dirty-marker-already-gone-location
+                ;; a close that lost something (GH #10021)
+                #:close-lost-writes-error
+                #:close-lost-writes-location
+                #:close-lost-writes-files
+                #:dirty-marker-left-error
+                #:dirty-marker-left-location
+                #:dirty-marker-left-cause
                 #:store-already-exists-error                 ; GH #587
                 #:store-registry-conflict
                 #:store-registry-conflict-reason

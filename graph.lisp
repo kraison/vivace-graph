@@ -1551,6 +1551,61 @@ accepting, as before)."
           (when graph
             (ignore-errors (close-graph graph :snapshot-p nil))))))))
 
+(defvar *unflushed-files* nil
+  "The files the CLOSE-GRAPH that is running could not save.")
+
+(defun %settle-dirty-marker (graph)
+  "Delete the .dirty marker of GRAPH, which is closed, unless the close lost
+writes.  Returns the error CLOSE-GRAPH is to signal, or NIL."
+  (let ((dirty-file (format nil "~A/.dirty" (location graph))))
+    (if *unflushed-files*
+        (progn
+          ;; Someone may have deleted it (GH #246).
+          (ignore-errors
+           (unless (probe-file dirty-file) (%touch-file dirty-file)))
+          (make-condition 'close-lost-writes-error
+                          :location (location graph)
+                          :files (reverse *unflushed-files*)))
+        ;; Attempt-and-catch, not probe-then-delete, so there is no TOCTOU
+        ;; window (GH #246).
+        (handler-case (progn (%delete-file dirty-file) nil)
+          (error (c)
+            (cond ((probe-file dirty-file)
+                   (make-condition 'dirty-marker-left-error
+                                   :location (location graph) :cause c))
+                  (t
+                   (warn 'dirty-marker-already-gone-warning
+                         :location (location graph))
+                   nil)))))))
+
+(defmethod close-graph :around ((graph graph) &key)
+  "Settle the .dirty marker once every other method has run, a peer's
+:AFTER among them, and only then signal what was lost (GH #10021).  A graph
+that is closed already is left alone: its store may be open again."
+  (if (graph-open-p graph)
+      (let* ((*unflushed-files* nil)
+             (values (multiple-value-list
+                      (handler-bind
+                          ((flush-failed-warning
+                             (lambda (c)
+                               (push (namestring (flush-failed-path c))
+                                     *unflushed-files*)
+                               (muffle-warning c))))
+                        (call-next-method))))
+             (snapshot-problem (second values))
+             (problem (%settle-dirty-marker graph)))
+        ;; Warn only after the close is COMPLETE, so it cannot be mistaken
+        ;; for the close having failed -- and never swallow it silently: the
+        ;; caller asked for a snapshot and did not get one.
+        (when (and snapshot-problem (null *unflushed-files*))
+          (warn "CLOSE-GRAPH: ~A closed cleanly, but its snapshot did not ~
+                 complete: ~A.  The graph's on-disk data is intact; the next ~
+                 REPLAY will start from an older snapshot plus more journal."
+                (graph-name graph) snapshot-problem))
+        (when problem (error problem))
+        (values-list values))
+      (values graph nil)))
+
 (defmethod close-graph ((graph graph) &key (snapshot-p t)
                                         (snapshot-keep *snapshot-keep*))
   "Cleanly close GRAPH: stop replication, flush and unmap all on-disk
@@ -1561,6 +1616,10 @@ snapshots beyond that many newest are deleted once it is written (GH #441).
 Must be called with *GRAPH* bound to GRAPH (the snapshot path relies on
 it).  Failing to close a graph leaves its .dirty marker in place, forcing
 recovery on the next OPEN-GRAPH.
+
+Signals CLOSE-LOST-WRITES-ERROR, once GRAPH is closed, when some of it could
+not be saved; .dirty then stays.  Signals DIRTY-MARKER-LEFT-ERROR when all
+was saved and only the marker could not be deleted (GH #10021).
 
 Returns (values GRAPH SNAPSHOT-PROBLEM).  SNAPSHOT-PROBLEM is NIL on the
 ordinary path; otherwise the condition the snapshot signalled, or
@@ -1677,26 +1736,9 @@ a snapshot failure does NOT abort the close (GH #120)."
       (setf (heap graph) nil
             (vertex-table graph) nil
             (edge-table graph) nil)
-      ;; A marker already gone here means someone deleted it mid-session
-      ;; (or a bug); the close itself succeeded, so warn rather than
-      ;; signal FILE-ERROR after a completed teardown.  Attempt-and-catch,
-      ;; not probe-then-delete, so there is no TOCTOU window (GH #246).
-      (let ((dirty-file (format nil "~A/.dirty" (location graph))))
-        (handler-case (%delete-file dirty-file)
-          (error ()
-            (warn 'dirty-marker-already-gone-warning
-                  :location (location graph)))))
       (delete-left-files (transaction-manager graph) :wait t)
       (close-replication-log graph)
-      (setf (graph-open-p graph) nil)
-      ;; Warn only after the close is COMPLETE, so it cannot be mistaken for
-      ;; the close having failed -- and never swallow it silently: the caller
-      ;; asked for a snapshot and did not get one.
-      (when snapshot-problem
-        (warn "CLOSE-GRAPH: ~A closed cleanly, but its snapshot did not ~
-               complete: ~A.  The graph's on-disk data is intact; the next ~
-               REPLAY will start from an older snapshot plus more journal."
-              (graph-name graph) snapshot-problem)))
+      (setf (graph-open-p graph) nil))
     (values graph snapshot-problem)))
 
 ;;; ---------------------------------------------------------------------------
@@ -1709,22 +1751,28 @@ a snapshot failure does NOT abort the close (GH #120)."
 
 (defmethod close-graph :after ((graph peer-graph) &key (snapshot-p t))
   (declare (ignore snapshot-p))
-  ;; B2b: snapshot the per-field Lamport stamps (v1 substrate persists on close).
-  (ignore-errors (persist-field-stamps graph))
-  ;; #6: snapshot the :ORIGIN-scope per-node origin partitions.
-  (ignore-errors (persist-node-origins graph))
-  ;; B3: snapshot the durable conflict records for the review surface.
-  (ignore-errors (persist-peer-conflicts graph))
-  ;; GH #151: refused pushes.
-  (ignore-errors (persist-peer-rejections graph))
-  ;; A disk device's pull is safe now, sidecars and all; a memory device's
-  ;; is with its checkpoint (GH #573).
-  (unless (memory-graph-p graph)
-    (clear-peer-pull-pending graph))
+  (flet ((save (persist file)
+           ;; One that fails must not keep the others from being saved.
+           (handler-case (funcall persist graph)
+             (error (c)
+               (log:error "~A was not saved: ~A" file c)
+               (push (namestring file) *unflushed-files*)))))
+    ;; B2b: the per-field Lamport stamps (v1 substrate persists on close).
+    (save 'persist-field-stamps (field-stamps-file graph))
+    ;; #6: the :ORIGIN-scope per-node origin partitions.
+    (save 'persist-node-origins (node-origins-file graph))
+    ;; B3: the durable conflict records for the review surface.
+    (save 'persist-peer-conflicts (peer-conflicts-file graph))
+    ;; GH #151: refused pushes.
+    (save 'persist-peer-rejections (peer-rejections-file graph)))
   (when (and (slot-boundp graph 'applied-op-ids)
              (lhash-p (applied-op-ids graph)))
     (close-lhash (applied-op-ids graph))
-    (setf (applied-op-ids graph) nil)))
+    (setf (applied-op-ids graph) nil))
+  ;; A disk device's pull is safe now, sidecars and all, if all of it was
+  ;; saved; a memory device's is with its checkpoint (GH #573).
+  (unless (or *unflushed-files* (memory-graph-p graph))
+    (clear-peer-pull-pending graph)))
 
 (defgeneric op-applied-p (graph op-id)
   (:documentation "True if the authored op identified by OP-ID (a 16-byte uuid) has

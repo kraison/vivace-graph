@@ -36,9 +36,11 @@ restore and backup are not ported. The design is
   cut shorter. Close the graph first.
 - A junction counts as a link, as a symbolic link does: a backup that
   clears a directory removes it and leaves its target alone.
-- **Do not let the disk fill.** A close whose last pages could not be
-  written still marks the store clean (#10021), and a store's holes take
-  no room until they are written, so a full disk can show up that late.
+- **Do not let the disk fill.** A store's holes take no room until they
+  are written, so a full disk can show up as late as the close. That then
+  signals `close-lost-writes-error` and leaves the store marked as not
+  closed cleanly (#10021). Recovery does not bring such writes back; a
+  backup does.
 
 ## TLS
 

@@ -335,6 +335,20 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A close that could not save everything says so** (#10021).
+  `close-graph` ignored a failed flush, as on a full or failing disk,
+  and marked the store as closed cleanly. The close is still completed,
+  but then signals `close-lost-writes-error`, which names the files, and
+  `.dirty` stays: the next open refuses the store, unless given
+  `:if-not-closed :recover`. **That does not bring the lost writes
+  back**; restore a backup if they matter. A peer's sidecars that could
+  not be written count too; they were skipped silently. `detach-store`,
+  `migrate-graph` and `compact-device` stop at such a close and replace
+  nothing. A marker that cannot be deleted is `dirty-marker-left-error`;
+  it was reported as already gone. **Closing a graph a second time does
+  nothing now:** on a peer it wrote the old sidecars over the store's.
+  Vector segments are not flushed at close and are not covered.
+
 - **A process killed between two commits could bring an older value
   back** (#10027). A commit deletes its log file after it lets the
   manager lock go. A thread that had not come to it yet left an old file

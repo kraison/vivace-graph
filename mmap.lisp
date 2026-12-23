@@ -242,16 +242,21 @@ store there would take its whole length: ~A" file e)))
               (m-fd mapped-file)))
 
 (defmethod munmap-file ((mapped-file mapped-file) &key (save-p nil))
-  (when save-p
-    ;; Only the file-backed head is dirty/syncable, not the reserved tail.
-    (sync-region mapped-file))
-  ;; Release the whole reserved window (file mapping + reserved tail).
-  (%map-release (m-pointer mapped-file)
-                (if (plusp (m-reserved-size mapped-file))
-                    (m-reserved-size mapped-file)
-                    (mapped-file-length mapped-file)))
-  (%posix-close (m-fd mapped-file))
-  (setf (m-pointer mapped-file) nil)
+  "Unmap and close MAPPED-FILE; with SAVE-P, flush it first.  Warns with
+FLUSH-FAILED-WARNING, once it is closed, when that failed."
+  (let ((lost-p (and save-p
+                     ;; Only the file-backed head is dirty/syncable, not the
+                     ;; reserved tail.
+                     (minusp (sync-region mapped-file)))))
+    ;; Release the whole reserved window (file mapping + reserved tail).
+    (%map-release (m-pointer mapped-file)
+                  (if (plusp (m-reserved-size mapped-file))
+                      (m-reserved-size mapped-file)
+                      (mapped-file-length mapped-file)))
+    (%posix-close (m-fd mapped-file))
+    (setf (m-pointer mapped-file) nil)
+    (when lost-p
+      (warn 'flush-failed-warning :path (m-path mapped-file))))
   nil)
 
 ;; There is no mremap and no munmap of the live region.  We grow the backing
