@@ -162,7 +162,7 @@
 (defun make-vertex-buffer ()
   (let ((*package* (load-time-value (find-package :graph-db))))
     ;;(log:debug "refreshing vertex buffer")
-    (let ((v (make-instance 'vertex :id (gen-vertex-id))))
+    (let ((v (make-instance 'vertex)))
       #+sbcl
       (sb-ext:atomic-push v (first (gethash :vertex *buffer-pool*)))
       #+lispworks
@@ -177,7 +177,7 @@
 (defun make-edge-buffer ()
   (let ((*package* (load-time-value (find-package :graph-db))))
     ;;(log:debug "refreshing edge buffer")
-    (let ((e (make-instance 'edge :id (gen-edge-id))))
+    (let ((e (make-instance 'edge)))
       #+sbcl
       (sb-ext:atomic-push e (first (gethash :edge *buffer-pool*)))
       #+lispworks

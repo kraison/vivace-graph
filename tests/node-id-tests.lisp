@@ -147,3 +147,25 @@ id is stored, and signal when the second is too."
         (is (not (equalp e (node edge '(8)))))
         (signals graph-db::duplicate-key-error (node vertex '(7 7)))
         (signals graph-db::duplicate-key-error (node edge '(8 8)))))))
+
+(test reading-and-pooling-draw-no-id
+  "A node read from the store takes the id it is stored under, and one in
+the buffer pool has none yet: neither draws an id to throw away."
+  (with-test-graph (g)
+    (let (a e (draws 0) (graph-db::*cache-enabled* nil))
+      (with-transaction ()
+        (let ((v (make-g-person :name "a")))
+          (setq a (id v)
+                e (id (make-g-knows :from v :to v)))))
+      (%call-drawing-octets
+       (lambda (count)
+         (incf draws)
+         (funcall (%filled-octets 9) count))
+       (lambda ()
+         (graph-db::make-vertex-buffer)
+         (graph-db::make-edge-buffer)
+         (is (equalp a (id (lookup-vertex a))))
+         (is (equalp e (id (lookup-edge e))))
+         (is (equalp (list a) (map-vertices #'id g :collect-p t)))
+         (is (equalp (list e) (map-edges #'id g :collect-p t)))))
+      (is (zerop draws)))))

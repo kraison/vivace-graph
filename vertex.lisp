@@ -26,11 +26,8 @@
   ;; persistent-slot init leaves the (empty) data alist alone.
   (let ((vertex #+ecl (let ((*initializing-node* t)) (make-instance class))
                 #-ecl (get-vertex-buffer)))
-    ;; GET-VERTEX-BUFFER may hand back a pool-warmed instance that already
-    ;; carries an untagged v5 id (MAKE-VERTEX-BUFFER has no graph to tag
-    ;; with) -- the +NULL-KEY+ check alone would never fire and every
-    ;; tagged store would silently get untagged ids.  A known store tag
-    ;; always wins and mints fresh, even over a pooled id (GH #169).
+    ;; A pooled instance has no id.  A known store tag goes into the id
+    ;; (GH #169).
     (cond (id
            (setf (id vertex) id))
           ((and graph (store-id graph))
@@ -77,7 +74,9 @@
                          (let ((type-meta (lookup-node-type-by-id
                                            type-id :vertex)))
                            (node-type-name type-meta))))
+           ;; The reader sets the id; none is drawn for it (GH #10028).
            (v (%make-vertex :class subclass
+                            :id +null-key+
                             :deleted-p deleted-p
                             :written-p written-p
                             :heap-written-p heap-written-p
