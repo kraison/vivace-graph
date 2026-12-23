@@ -707,6 +707,60 @@ dotted end is literalized too, and the list given is left as it was."
     (is (eql 1 (aref out 0)))
     (is (eq (aref vector 2) (aref out 2)))))
 
+(defun %bk-damage (node graph)
+  "Overwrite the type byte of NODE's stored data in GRAPH's heap."
+  (graph-db::set-byte (graph-db::heap graph)
+                      (graph-db::data-pointer node) 255))
+
+(test the-integrity-sweep-names-each-damaged-node
+  "A vertex and an edge whose data cannot be read are both reported, the
+sound ones are not, and a snapshot asked to sweep writes no file."
+  (let ((graph-db::*cache-enabled* nil))
+    (with-test-graph (g)
+      (let (a b e)
+        (with-transaction ()
+          (setf a (make-g-person :name "a") b (make-g-person :name "b")
+                e (make-bk-link :from a :to b :weight 1.0 :payload "x")))
+        (flet ((sweep ()
+                 (let ((*standard-output* (make-broadcast-stream)))
+                   (graph-db:check-data-integrity g))))
+          (is (null (sweep)))
+          (%bk-damage (lookup-vertex (id a)) g)
+          (%bk-damage (lookup-edge (id e)) g)
+          (let ((problems (sweep)))
+            (is (equal (sort (list (string-id a) (string-id e)) #'string<)
+                       (sort (mapcar #'car problems) #'string<)))
+            (is (every (lambda (p) (typep (cdr p) 'error)) problems)))
+          (let ((*standard-output* (make-broadcast-stream)))
+            (is (eq :data-integrity-issues
+                    (graph-db:snapshot g :check-data-integrity-p t))))
+          (is (null (%bk-snap-files (graph-db::location g)))))))))
+
+(test the-integrity-sweep-shows-its-progress
+  "One dot for each thousand nodes, vertices and edges counted together."
+  (with-test-graph (g)
+    (with-transaction ()
+      (let ((a (make-g-person :name "a")))
+        (loop repeat 999 do (make-g-person :name "p"))
+        (loop repeat 1000
+              do (make-bk-link :from a :to a :weight 1.0))))
+    (is (equal (format nil "..~%")
+               (with-output-to-string (*standard-output*)
+                 (graph-db:check-data-integrity g))))))
+
+(test backing-up-one-deleted-node-writes-it-only-when-asked
+  "BACKUP of a node given to it directly, not found by a graph's walk."
+  (with-test-graph (g)
+    (let ((v (with-transaction () (make-g-person :name "gone"))))
+      (with-transaction () (mark-deleted v))
+      (let ((v (lookup-vertex (id v))))
+        (is-true (graph-db::deleted-p v))
+        (flet ((text (&rest args)
+                 (with-output-to-string (out)
+                   (apply #'graph-db::backup v out args))))
+          (is (equal "" (text)))
+          (is (search "gone" (text :include-deleted-p t))))))))
+
 (test snapshot-integrity-sweep-is-opt-in
   "GH #119: SNAPSHOT's integrity sweep deserializes every node a second
 time, so it is opt-in -- the default snapshot must NOT run it, and
