@@ -3,6 +3,13 @@
 (defpackage :graph-db-system (:use :cl :asdf))
 (in-package :graph-db-system)
 
+;; Hunchentoot loads OpenSSL unless told not to, and Windows has none.  A
+;; program that wants TLS from Hunchentoot loads it before this file
+;; (docs/windows.md, #10003).
+#+win32
+(unless (find-package :hunchentoot)
+  (pushnew :hunchentoot-no-ssl *features*))
+
 ;; CORE: the embeddable engine -- storage (mmap), graph, spatial index, prolog
 ;; query, transactions, on-disk WAL/backup.  NO HTTP server and NO network
 ;; replication transport, so it drops :hunchentoot :ningle :clack :usocket.

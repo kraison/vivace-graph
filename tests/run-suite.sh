@@ -31,7 +31,8 @@ HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
 # local-projects resolves :graph-db to whichever checkout it links, so a
 # worktree would silently test another tree (CLAUDE.md, "Working in this
 # repo").
-export CL_SOURCE_REGISTRY="$HERE//:"
+. "$HERE/tests/env.sh"
+export CL_SOURCE_REGISTRY="$(source_registry "$HERE")"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-run-suite-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -84,4 +85,5 @@ cat > "$WORK/run-suite.lisp" <<'LISP'
     (uiop:quit code)))
 LISP
 
-sbcl --dynamic-space-size 16384 --non-interactive --load "$WORK/run-suite.lisp"
+sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
+  --load "$HERE/tests/features.lisp" --load "$WORK/run-suite.lisp"

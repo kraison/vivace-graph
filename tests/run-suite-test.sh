@@ -12,7 +12,10 @@
 
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$HERE/tests/env.sh"
 RUN="$HERE/tests/run-suite.sh"
+# The checkout as SBCL names it.
+TREE="$(native_path "$HERE")/"
 fails=0
 
 ok() { echo "ok   $*"; }
@@ -29,11 +32,11 @@ fi
 
 # 2. That run loaded this checkout, not another one found through Quicklisp.
 line="$(printf '%s\n' "$out" | grep -m1 '^graph-db from ')"
-if [ "$line" = "graph-db from $HERE/" ]; then
-  ok "graph-db from names this checkout ($HERE/)"
+if [ "$line" = "graph-db from $TREE" ]; then
+  ok "graph-db from names this checkout ($TREE)"
 else
   fail "graph-db from names this checkout"
-  echo "     want: graph-db from $HERE/"
+  echo "     want: graph-db from $TREE"
   echo "     got:  ${line:-no such line}"
 fi
 

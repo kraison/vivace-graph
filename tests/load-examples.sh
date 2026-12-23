@@ -15,7 +15,8 @@ set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
 # This checkout's graph-db.asd, not whichever Quicklisp's local-projects
 # links (CLAUDE.md, "Working in this repo").
-export CL_SOURCE_REGISTRY="${CL_SOURCE_REGISTRY:-$HERE//:}"
+. "$HERE/tests/env.sh"
+export CL_SOURCE_REGISTRY="${CL_SOURCE_REGISTRY:-$(source_registry "$HERE")}"
 
 if [ "$#" -ge 1 ]; then
   examples="$*"
@@ -30,8 +31,9 @@ for ex in $examples; do
   root="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-example-XXXXXX")/"
   log="$root/load.log"
   echo "=== loading examples/$ex.lisp (scratch $root)"
-  if GRAPH_DB_EXAMPLE_ROOT="$root" \
+  if GRAPH_DB_EXAMPLE_ROOT="$(native_path "$root")" \
      sbcl --dynamic-space-size 4096 --non-interactive \
+          --load "$HERE/tests/features.lisp" \
           --load "$HOME/quicklisp/setup.lisp" \
           --load "$file" > "$log" 2>&1; then
     echo "=== examples/$ex.lisp loaded"

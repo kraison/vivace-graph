@@ -36,6 +36,12 @@ between releases; cutting a release renames it to the new version and dates it.
   value of a slot a class no longer declares. Manual, "Moving a store
   written before"; the porting guide, section 8.
 
+- **The test runners work in Git Bash on Windows** (#10003, the port's
+  first step). They share `tests/env.sh` for the source registry and the
+  heap, which `GRAPH_DB_TEST_HEAP` sets (in MB; 16384 without it, 2048
+  on Windows). On Windows `graph-db.asd` has Hunchentoot leave out
+  OpenSSL, unless Hunchentoot is already loaded.
+
 ### Changed
 
 - **Letting go of a write lock no longer makes a system call when no
