@@ -38,7 +38,7 @@ written.
   10.5 s whole, in 64 MB pieces or in 8 MB pieces.
 - **The acid suite passes but for one check** (66 of 67). It expects
   Windows to hand out handle numbers as Linux does. No handle leaks: 182
-  before and after 840 commits.
+  before and after 740 commits.
 - **Asking for the disk's free space takes 0.03 ms;** a commit takes 7.8.
 - From Microsoft's documentation, not measured: a mapped write to a hole
   on a full disk raises an error at the write. Task 8 measures it.
