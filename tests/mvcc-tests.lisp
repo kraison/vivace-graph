@@ -185,6 +185,105 @@ snapshot and the replay leaked the file permanently.  It is now on every exit."
       (is (not (probe-file snap))
           "the snapshot must be removed even when the migration fails"))))
 
+(defun %migration-source (root)
+  "A closed store of one person under ROOT.  => its location."
+  (let* ((dir (namestring (merge-pathnames "source/" root)))
+         (g (make-graph *integration-graph-name* dir :buffer-pool-size 1000)))
+    (let ((*graph* g))
+      (with-transaction () (make-g-person :name "p")))
+    (close-graph g :snapshot-p nil)
+    dir))
+
+(defun %migrate (source destination)
+  "Migrate SOURCE and close the copy.  => the names of its people."
+  (let ((g (graph-db::migrate-graph *integration-graph-name*
+                                    source destination
+                                    :package :graph-db/test)))
+    (unwind-protect
+         (let ((*graph* g))
+           (map-vertices (lambda (v) (slot-value v 'name)) g :collect-p t))
+      (close-graph g :snapshot-p nil))))
+
+(defmacro with-replay-cut-short ((exit) &body body)
+  "BODY with RECREATE-GRAPH replaying whole and then running EXIT."
+  (let ((replay (gensym "REPLAY")))
+    `(let ((,replay (fdefinition 'graph-db::recreate-graph)))
+       (setf (fdefinition 'graph-db::recreate-graph)
+             (lambda (&rest args)
+               (apply ,replay args)
+               ,exit))
+       (unwind-protect (progn ,@body)
+         (setf (fdefinition 'graph-db::recreate-graph) ,replay)))))
+
+(test a-failed-migration-leaves-no-store-behind
+  "What it made at the destination goes, so nothing opens there as sound
+and a retry runs; what was there stays, and so does the source (#10001)."
+  (with-temp-directory (root)
+    (let* ((source (%migration-source root))
+           (new (namestring (merge-pathnames "new/" root)))
+           (keep (merge-pathnames "keep.txt" new)))
+      (flet ((names () (graph-db::%posix-directory-names new)))
+        (ensure-directories-exist keep)
+        (with-open-file (out keep :direction :output)
+          (write-line "not the migration's" out))
+        (with-replay-cut-short ((error "replay failed"))
+          (is (search "replay failed"
+                      (handler-case (progn (%migrate source new) "")
+                        (error (c) (princ-to-string c)))))
+          (is (equal '("keep.txt") (names))))
+        ;; An exit that is no error, as from an exhausted stack's handler.
+        (is (eq :out (catch 'out
+                       (with-replay-cut-short ((throw 'out :out))
+                         (%migrate source new)))))
+        (is (equal '("keep.txt") (names)))
+        (is (equal '("p") (%migrate source new)))
+        (is-true (probe-file keep))))))
+
+(test a-migration-onto-a-store-leaves-that-store
+  "MAKE-GRAPH refuses the destination: the store there is not the
+migration's to delete."
+  (with-temp-directory (root)
+    (let ((source (%migration-source root))
+          (new (namestring (merge-pathnames "new/" root))))
+      (is (equal '("p") (%migrate source new)))
+      (signals graph-db::store-already-exists-error (%migrate source new))
+      (let ((g (open-graph *integration-graph-name* new
+                           :buffer-pool-size 1000)))
+        (unwind-protect
+             (is (= 1 (length (map-vertices #'identity g :collect-p t))))
+          (close-graph g :snapshot-p nil))))))
+
+(test a-migration-refuses-a-source-it-cannot-read
+  "Its own destination, however spelled, a directory that is not there,
+which it does not create (#10002), and a format no reader knows."
+  (with-temp-directory (root)
+    (let* ((source (%migration-source root))
+           (missing (namestring (merge-pathnames "missing/" root)))
+           (new (namestring (merge-pathnames "new/" root))))
+      (flet ((refusal (from to)
+               (handler-case (progn (%migrate from to) "")
+                 (error (c) (princ-to-string c))))
+             (stamp (version)
+               (let ((heap (graph-db::mmap-file
+                            (concatenate 'string source "heap.dat")
+                            :create-p nil)))
+                 (graph-db::set-byte
+                  heap graph-db::+memory-storage-version-offset+ version)
+                 (graph-db::munmap-file heap))))
+        (is (search "must differ" (refusal source source)))
+        (is (search "must differ"
+                    (refusal source (string-right-trim "/" source))))
+        (is (search "does not exist" (refusal missing new)))
+        (is-false (uiop:directory-exists-p missing))
+        (is (search "does not exist" (refusal missing missing)))
+        (is-false (uiop:directory-exists-p missing))
+        (stamp 99)
+        (is (search "format v99 has no known migration"
+                    (refusal source new)))
+        (is-false (uiop:directory-exists-p new))
+        (stamp graph-db::+storage-version+)
+        (is (equal '("p") (%migrate source new)))))))
+
 (defparameter *migration-origin*
   (make-array 16 :element-type '(unsigned-byte 8) :initial-element 9)
   "A fixed device origin id for the sidecar-migration tests (GH #289).")

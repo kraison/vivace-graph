@@ -312,6 +312,12 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A `migrate-graph` that failed part way left a partial store that opened
+  as a sound one**, and refused the retry (#10001). It now deletes what it
+  made at the new location, and only that; the source is untouched as before.
+- **`migrate-graph` created a mistyped source path** as an empty directory
+  before it signalled (#10002).
+
 - **A node with a very long list in a slot could be stored but not
   written to a snapshot** (#10000). A list of 100,000 items exhausted the
   stack, and `snapshot` or `migrate-graph` of that store failed.
