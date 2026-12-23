@@ -270,13 +270,15 @@ type-safe for a non-simple array."
       (signals error (deserialize truncated)))))
 
 (test float-vector-rejects-what-it-did-not-write
-  "Doubles cut short, and an element type no version wrote."
-  (let ((bytes (serialize (make-array 2 :element-type 'double-float
+  "Floats cut short, and an element type no version wrote."
+  (let ((strange (serialize (fv 1.0))))
+    (dolist (vector (list (fv 1.0 2.0)
+                          (make-array 2 :element-type 'double-float
                                         :initial-element 1.5d0)))
-        (strange (serialize (fv 1.0))))
-    (signals error
-      (graph-db::deserialize-help graph-db::+float-vector+
-                                  (subseq bytes 3 (1- (length bytes)))))
+      (let ((bytes (serialize vector)))
+        (signals error
+          (graph-db::deserialize-help graph-db::+float-vector+
+                                      (subseq bytes 3 (1- (length bytes)))))))
     (setf (aref strange 3) 99)
     (signals error (deserialize strange))))
 
