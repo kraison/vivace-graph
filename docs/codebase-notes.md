@@ -160,6 +160,13 @@ otherwise carries along.
   either subclass is filtered to it. A scan cannot be typed by the
   mix-in, which is no node type: name the types, or use
   `graph-db::map-nodes-inheriting` (GH #631).
+- **Engine code reaches the operating system through `posix.lisp`** and
+  names no system call or constant itself. Windows has its own
+  definitions of the same functions in `win32.lisp` and `win32-map.lisp`.
+  A mapping is made, grown, flushed and given back by
+  `graph-db::%map-reserve`, `graph-db::%map-file`, `graph-db::%map-grow`,
+  `graph-db::%map-claim`, `graph-db::%map-flush` and
+  `graph-db::%map-release` (GH #10003).
 - **Pass `:collect-p t` only when you use the list,** since it builds one
   cons per edge.
 - **Key a hash table by an id, with `:test 'equalp`.** An id is a 16-byte

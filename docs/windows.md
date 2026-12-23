@@ -1,8 +1,10 @@
 # vivace-graph on Windows
 
-**In progress** (#10003, on the branch `windows-port`). The engine
-compiles and loads on Windows with SBCL; it cannot make a store there
-yet. The design is
+**In progress** (#10003, on the branch `windows-port`), with SBCL only.
+A store can be made, committed to, closed and opened again there, by one
+process after another, and can be copied to Linux and back while it is
+closed. **Do not keep data in one yet:** recovery after a crash, copies,
+restore and backup are not ported. The design is
 `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
@@ -15,6 +17,9 @@ yet. The design is
   Network drives are not supported. `make-graph` refuses a disk without
   sparse files.
 - Paths up to 260 characters.
+- To bring a store from another system, copy its folder and its system
+  directory with a tool that keeps holes. Most do not on Windows, and the
+  copy then takes the store's whole 12 GB; it still works.
 
 ## Files
 
@@ -60,6 +65,7 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
 
 - The suites that pass are listed in `tests/windows-suites.txt`. A change
   that makes one pass adds it.
+- `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
 - CI has no Windows host. Run `tests/windows.sh` after every merge into
   the branch.
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.

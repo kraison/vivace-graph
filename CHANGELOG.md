@@ -52,6 +52,14 @@ between releases; cutting a release renames it to the new version and dates it.
   operations, which `posix.lisp` has for Linux and macOS and
   `win32-map.lisp` for Windows. Nothing changes on Linux and macOS.
 
+- **A store can be made, committed to, closed and opened again on
+  Windows** (#10003), and moved to Linux and back while closed. Recovery
+  after a crash, copies, restore and backup are still to come:
+  `docs/windows.md`.
+
+- **`COVER_SUITES` limits `tests/coverage.sh` to the named suites** of
+  the main suite (#10003).
+
 ### Changed
 
 - **Letting go of a write lock no longer makes a system call when no

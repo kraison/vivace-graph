@@ -173,6 +173,24 @@ be wild is a plain name."
                    (mapcar #'car extents)))
         (is (= length (cdr (first (last extents)))))))))
 
+(test w32-allocated-size-of-no-file
+  "NIL, and no error, for a file that is not there."
+  (with-temp-directory (dir)
+    (is (null (graph-db::%posix-allocated-size
+               (merge-pathnames "none.bin" dir))))))
+
+(test w32-truncating-open
+  "+O-TRUNC+ alone empties a file that exists and makes none."
+  (with-temp-directory (dir)
+    (let ((path (merge-pathnames "old.bin" dir))
+          (none (merge-pathnames "none.bin" dir))
+          (flags (logior graph-db::+o-rdwr+ graph-db::+o-trunc+)))
+      (%w32-octet-file path 1 2 3)
+      (graph-db::%posix-close (graph-db::%posix-open path flags))
+      (is (equalp (%octets) (%file-octets path)))
+      (signals graph-db::win32-error (graph-db::%posix-open none flags))
+      (is (null (probe-file none))))))
+
 (test w32-the-boot-identity-hides-the-machine-id
   "A store's files travel; the machine's id stays."
   (let ((id (graph-db::%machine-id)))
@@ -254,6 +272,76 @@ be wild is a plain name."
                                          (graph-db::m-fd mf))))
           (graph-db::set-byte mf (1- new) 9)
           (is (= 9 (graph-db::get-byte mf (1- new)))))))))
+
+(test w32-a-window-filled-to-its-end
+  "A file as long as its window, mapped whole or grown to that, leaves no
+placeholder; a growth refused there leaves the window as it was."
+  (let ((graph-db::*mmap-min-reservation* 4096)
+        (graph-db::*mmap-reservation-multiplier* 1)
+        (all (* 4 65536)))
+    (with-mp-file (mf :size all)
+      (is (equal '(:view) (%w32-kinds mf)))
+      (graph-db::set-byte mf (1- all) 7)
+      (is (eql 0 (graph-db::sync-region mf)))
+      (is (= 7 (aref (%file-octets (graph-db::m-path mf)) (1- all)))))
+    (with-mp-file (mf :size 65536 :reservation all)
+      (is (equal '(:view :reserved) (%w32-kinds mf)))
+      ;; The file has nothing there yet.
+      (is (search "MapViewOfFile3"
+                  (handler-case
+                      (progn (graph-db::%map-grow (graph-db::m-pointer mf)
+                                                  65536 all
+                                                  (graph-db::m-fd mf))
+                             "")
+                    (graph-db::win32-error (e) (princ-to-string e)))))
+      (is (equal '(:view :reserved) (%w32-kinds mf)))
+      (graph-db::extend-mapped-file mf (- all 65536))
+      (is (equal '(:view :view) (%w32-kinds mf)))
+      (graph-db::set-byte mf (1- all) 8)
+      (is (= 8 (graph-db::get-byte mf (1- all)))))))
+
+(test w32-a-view-in-pieces-is-one-view
+  "Pages of a view that differ, here in what may be done with them, are
+still one view: flushed and released whole."
+  (with-mp-file (mf :size (* 4 65536))
+    (let ((base (graph-db::m-pointer mf))
+          (held (graph-db::m-reserved-size mf)))
+      (graph-db::set-byte mf 200000 6)
+      (cffi:with-foreign-object (old :uint32)
+        (is (/= 0 (cffi:foreign-funcall
+                   "VirtualProtect" :pointer (cffi:inc-pointer base 65536)
+                   :uint64 4096 :uint32 2 ; read only
+                   :pointer old :int))))
+      (is (equal '(:view :reserved) (%w32-kinds mf)))
+      (is (eql 0 (graph-db::sync-region mf)))
+      (is (= 6 (aref (%file-octets (graph-db::m-path mf)) 200000)))
+      (graph-db::munmap-file mf)
+      (is (equal '(:free)
+                 (mapcar #'third (graph-db::%window-regions base held)))))))
+
+(test w32-a-file-is-mapped-only-in-a-window
+  "Mapping where no window starts, and growing past a window's end, are
+refused by name, and what is there stays."
+  (flet ((refusal (function)
+           (handler-case (progn (funcall function) "")
+             (error (e) (princ-to-string e)))))
+    (let ((graph-db::*mmap-min-reservation* 4096)
+          (theirs (%w32-occupy 0 65536)))
+      (setf (cffi:mem-ref theirs :uint32) 1234)
+      (with-mp-file (mf :size 65536 :reservation (* 2 65536))
+        (let ((base (graph-db::m-pointer mf))
+              (fd (graph-db::m-fd mf)))
+          (dolist (at (list theirs base (cffi:inc-pointer base (* 65536 3/2))))
+            (is (search "no window starts"
+                        (refusal (lambda ()
+                                   (graph-db::%map-file at 65536 fd))))))
+          (is (search "is not free"
+                      (refusal (lambda ()
+                                 (graph-db::%map-grow base 65536 (* 4 65536)
+                                                      fd)))))
+          (is (equal '(:view :reserved) (%w32-kinds mf)))))
+      (is (= 1234 (cffi:mem-ref theirs :uint32)))
+      (%w32-vacate theirs 65536))))
 
 (test w32-release-refuses-what-is-not-a-window
   "A range that starts inside a view, or in memory of someone else's, is

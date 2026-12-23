@@ -132,6 +132,10 @@ checkout at a time. The main suite takes about 47 minutes under
 instrumentation on the CI host, against about 36 without it (measured
 once, under load, 2026-12-10; GH #601).
 
+`COVER_SUITES`, a space-separated list, runs only those suites (or lone
+tests) of the main suite: `COVER_SUITES="segment-suite posix-suite"
+tests/coverage.sh`. A name the main suite does not carry is refused.
+
 `tests/coverage-report.py` reads a report, or a directory of them
 such as `$COVER_DIR` after a run of several systems, from the checkout
 they measured:

@@ -2,6 +2,7 @@
 ;;;; (GH #601).  Loaded by tests/coverage.sh, which sets COVER_SYSTEM and
 ;;;; COVER_OUT and gives the image a FASL cache of its own: instrumented
 ;;;; FASLs must never be the ones a checkout's ordinary build loads.
+;;;; COVER_SUITES, if set, names the only suites of the main suite to run.
 
 (require :asdf)
 (require :sb-cover)
@@ -13,6 +14,20 @@
   (let ((name (asdf:component-name system)))
     (or (string= name "graph-db")
         (uiop:string-prefix-p "graph-db/" name))))
+
+(defun %cover-run-suites (names)
+  "Run only NAMES, children of the main suite.  Signals when a test failed
+or a name is no child's."
+  (asdf:load-system :graph-db/test)
+  (let* ((children (uiop:symbol-call
+                    :graph-db/test :suite-children
+                    (uiop:find-symbol* :graph-db-suite :graph-db/test)))
+         (wanted (loop for name in names
+                       collect (or (find name children :test #'string-equal)
+                                   (error "no suite ~A" name)))))
+    (unless (uiop:symbol-call :graph-db/test :run-tests
+                              :exclude (set-difference children wanted))
+      (error "a named suite failed"))))
 
 (let* ((name (uiop:getenv "COVER_SYSTEM"))
        (out (uiop:ensure-directory-pathname (uiop:getenv "COVER_OUT")))
@@ -38,7 +53,11 @@
   (format t "~&COVER: ~A loaded, instrumented, from ~A~%" name
           (asdf:system-source-directory :graph-db))
   (finish-output)
-  (handler-case (asdf:test-system system)
+  (handler-case
+      (let ((names (remove "" (uiop:split-string
+                               (or (uiop:getenv "COVER_SUITES") ""))
+                           :test #'string=)))
+        (if names (%cover-run-suites names) (asdf:test-system system)))
     (error (e)
       (setf failed t)
       (format t "~&COVER: ~A's tests failed: ~A~%" name e)))
