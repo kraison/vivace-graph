@@ -27,7 +27,8 @@
    #+ecl (make-hash-table #+graph-db-ecl-sync-hash :synchronized
                            #+graph-db-ecl-sync-hash t))
   (pointer 0 :type (UNSIGNED-BYTE 64))
-  (lock (make-rw-lock))
+  ;; A mutex, for nothing reads under it (GH #664).
+  (lock (make-recursive-lock))
   extent-size data-offset
   (bin-locks (map-into (make-array +memory-bin-count+) 'make-recursive-lock)))
 
@@ -86,7 +87,7 @@
     int))
 
 (defun close-memory (memory)
-  (with-write-lock ((memory-lock memory))
+  (with-recursive-lock-held ((memory-lock memory))
     (munmap-file (memory-mmap memory) :save-p t)
     (setf (memory-mmap memory) nil)))
 
@@ -214,7 +215,7 @@ at the call: past it may lie the end of the file (GH #661)."
                       :data-offset +memory-usable-offset+
                       :extent-size extent-size
                       :size size
-                      :lock (make-rw-lock)
+                      :lock (make-recursive-lock)
                       :mmap (mmap-file location
                                        :size (+ 1 +memory-usable-offset+ size)))))
     (set-byte (memory-mmap memory) +memory-magic-byte-offset+ +data-magic-byte+)
@@ -239,7 +240,7 @@ one that is no memory file, of another version, or damaged (GH #662)."
          (make-memory :location location
                       :data-offset +memory-usable-offset+
                       :extent-size extent-size
-                      :lock (make-rw-lock)
+                      :lock (make-recursive-lock)
                       :mmap (mmap-file location :create-p nil))))
     (flet ((refuse (control &rest args)
              (munmap-file (memory-mmap memory))
@@ -312,7 +313,7 @@ and the file's end at ~D.  Restore it from a backup."
 
 (defun allocate (memory data-size)
   (setq data-size (normalize-allocation-data-size data-size))
-  (with-write-lock ((memory-lock memory))
+  (with-recursive-lock-held ((memory-lock memory))
     (let ((allocation-offset
            (or (maybe-allocate-from-free-list memory data-size)
                (allocate-from-memory memory data-size))))

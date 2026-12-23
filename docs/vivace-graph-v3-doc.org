@@ -1047,6 +1047,7 @@ A read-write lock enforces a simple but powerful rule:
 
 VivaceGraph uses locks to protect critical, shared data structures:
 - *The Transaction Manager:* a recursive mutex (the manager's ~lock~ slot in ~transactions.lisp~), not a read-write lock, serializes transaction-id assignment and the commit itself; commit is the only critical section, so nothing reads under it.
+- *Heap Allocation:* a recursive mutex per allocator region (~heap.dat~, ~indexes.dat~) is held while a block is allocated or the region closed, and one mutex per bin of its free list while a block is taken from the list or freed (~allocator.lisp~).
 - *Hash Table Buckets:* each on-disk linear hash table keeps a vector of per-bucket mutexes for writes, and read-write locks on its count, split and overflow state (~linear-hash.lisp~).
 - *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index. It comes after the transaction manager's: a commit updates the views with the manager's lock held, so code that holds a view's lock must not open a snapshot or a transaction. ~map-view~ and ~map-reduced-view~ therefore let go of it before they call their function (#568).  A commit waits in the lock's queue, and holds off new readers while it waits, so readers cannot keep it out (#575).
 

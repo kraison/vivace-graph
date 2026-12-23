@@ -395,3 +395,125 @@ allocates."
       (is (equal (list address) (%al-blocks mem)))
       (is (= (+ address 144) (allocate mem 64)))
       (is (equal (list address) (%al-blocks mem))))))
+
+;;; ---------------------------------------------------------------------------
+;;; The region's lock (GH #664)
+;;; ---------------------------------------------------------------------------
+
+(defun %al-write-locks-taken (function)
+  "How many read-write locks FUNCTION takes for writing in this thread."
+  (let ((original (fdefinition 'graph-db::acquire-write-lock))
+        (self (bt:current-thread))
+        (taken 0))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db::acquire-write-lock)
+                 (lambda (&rest args)
+                   (when (eq self (bt:current-thread)) (incf taken))
+                   (apply original args)))
+           (funcall function)
+           taken)
+      (setf (fdefinition 'graph-db::acquire-write-lock) original))))
+
+(defun %al-beside-an-allocation (memory function)
+  "Call FUNCTION in a thread of its own while another is stopped inside an
+ALLOCATE of 64 bytes of MEMORY; => (values EARLY-P RESULT ADDRESS):
+whether it ended before that allocation did, what it answered, and the
+allocation's address.  Either of the last two is :SIGNALLED on an error."
+  (let ((original (fdefinition 'graph-db::set-memory-pointer))
+        (inside (bt:make-semaphore))
+        (go-on (bt:make-semaphore))
+        (allocator nil) (other nil) (early nil) (result :unset) (address nil))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db::set-memory-pointer)
+                 (lambda (&rest args)
+                   (when (eq allocator (bt:current-thread))
+                     (bt:signal-semaphore inside)
+                     (bt:wait-on-semaphore go-on))
+                   (apply original args)))
+           (let ((ready (bt:make-semaphore)))
+             (setf allocator (bt:make-thread
+                              (lambda ()
+                                (bt:wait-on-semaphore ready)
+                                ;; Unhandled, an error would end the run.
+                                (setf address
+                                      (handler-case (allocate memory 64)
+                                        (error () :signalled))))))
+             (bt:signal-semaphore ready))
+           (bt:wait-on-semaphore inside :timeout 10)
+           (setf other (bt:make-thread
+                        (lambda ()
+                          (setf result (handler-case (funcall function)
+                                         (error () :signalled))))))
+           (sleep 0.2)
+           (setf early (not (eq :unset result))))
+      (bt:signal-semaphore go-on)
+      (when allocator (bt:join-thread allocator))
+      (when other (bt:join-thread other))
+      (setf (fdefinition 'graph-db::set-memory-pointer) original))
+    (values early result address)))
+
+(test an-allocation-takes-no-read-write-lock
+  "GH #664: ALLOCATE holds a mutex, on a heap just made and on one opened.
+It took a read-write lock for writing, which nothing took for reading."
+  (with-temp-memory (mem)
+    (is (= 0 (%al-write-locks-taken (lambda () (allocate mem 64)))))
+    (setf mem (%al-reopen mem))
+    (is (= 0 (%al-write-locks-taken (lambda () (allocate mem 64)))))
+    (is (= 0 (%al-write-locks-taken (lambda () (close-memory mem)))))))
+
+(test an-allocation-waits-for-another
+  "While one thread is inside ALLOCATE a second one's waits, on a heap just
+made and on one opened, and the two get blocks of their own."
+  (with-temp-memory (mem)
+    (dotimes (i 2)
+      (multiple-value-bind (early second first)
+          (%al-beside-an-allocation mem (lambda ()
+                                          (values (allocate mem 64))))
+        (is-false early)
+        (is (eql (+ first 72) second)))
+      (setf mem (%al-reopen mem)))
+    (is (= 4 (length (%al-blocks mem))))))
+
+(test a-close-waits-for-an-allocation
+  "CLOSE-MEMORY waits for an ALLOCATE under way: the block is in the file."
+  (with-temp-memory (mem)
+    (multiple-value-bind (early result address)
+        (%al-beside-an-allocation mem (lambda () (close-memory mem) :closed))
+      (is-false early)
+      (is (eq :closed result))
+      (setf mem (open-memory (graph-db::memory-location mem)))
+      (is (equal (list address) (%al-blocks mem))))))
+
+(test threads-that-allocate-together-share-no-block
+  "Four threads that allocate and free at once, in a heap that grows
+meanwhile, are never given one block twice, and the walk sees them all."
+  (with-temp-directory (dir)
+    (let* ((mem (create-memory (namestring (merge-pathnames "heap.dat" dir))
+                               8192 :extent-size 65536))
+           (kept (make-array 4 :initial-element nil))
+           (threads
+             (loop for i below 4
+                   collect
+                   (let ((i i))
+                     (bt:make-thread
+                      (lambda ()
+                        (setf (aref kept i)
+                              (handler-case
+                                  (loop for n below 1000
+                                        for address = (allocate mem 64)
+                                        if (zerop (mod n 3))
+                                          do (free mem address)
+                                        else collect address)
+                                (error (c) (list c))))))))))
+      (unwind-protect
+           (progn
+             (mapc #'bt:join-thread threads)
+             (let ((all (reduce #'append kept)))
+               (is (= (* 4 666) (length all)))
+               (is (every #'integerp all))
+               (is (= (length all) (length (remove-duplicates all))))
+               (is (equal (sort (append all (%al-listed mem 64)) #'<)
+                          (%al-blocks mem)))))
+        (ignore-errors (close-memory mem))))))

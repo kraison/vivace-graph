@@ -45,6 +45,11 @@ between releases; cutting a release renames it to the new version and dates it.
   the machine: `docs/concurrency-scaling-investigation.md`, section
   5.1.2.
 
+- **The allocator's lock is a mutex** (#664). It was a read-write lock
+  that nothing took for reading. Threads that allocate in one heap at
+  once are many times faster; they no longer get their turns in the
+  order they asked. Commits are serialized, and gain little from it.
+
 - **A derivation is an edge** (#636): `derivation` is a family with
   links and `derived-from` its link, so a rule's derivation of a
   premise in its own store is the edge from the derived claim to the
