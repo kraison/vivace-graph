@@ -204,6 +204,7 @@ CORRECTED (task-4), controller notes:
                             nil)
                    (graph-db:dangling-edge-warning () t))))
           (is-false (warned gone))
+          (is-false (warned (graph-db::gen-vertex-id)) "no store known")
           (is-true (warned (id other)) "open, but not this backup's"))))))
 
 (test traverse-gate-is-node-graph-not-tag

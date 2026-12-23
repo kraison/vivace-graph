@@ -239,6 +239,26 @@ and a retry runs; what was there stays, and so does the source (#10001)."
         (is (equal '("p") (%migrate source new)))
         (is-true (probe-file keep))))))
 
+(test a-failed-migration-it-cannot-clear-reports-the-failure
+  "What stops the clearing is logged; the caller gets the replay's error."
+  (if (zerop (cffi:foreign-funcall "geteuid" :unsigned-int))
+      (skip "root deletes in spite of the mode")
+      (with-temp-directory (root)
+        (let* ((source (%migration-source root))
+               (new (namestring (merge-pathnames "new/" root)))
+               (locked (concatenate 'string new "vertex")))
+          (flet ((mode (mode)
+                   (cffi:foreign-funcall "chmod" :string locked
+                                                 :unsigned-int mode :int)))
+            (unwind-protect
+                 (with-replay-cut-short ((progn (mode #o500)
+                                                (error "replay failed")))
+                   (is (search "replay failed"
+                               (handler-case (progn (%migrate source new) "")
+                                 (error (c) (princ-to-string c)))))
+                   (is-true (uiop:directory-exists-p locked)))
+              (mode #o700)))))))
+
 (test a-migration-onto-a-store-leaves-that-store
   "MAKE-GRAPH refuses the destination: the store there is not the
 migration's to delete."

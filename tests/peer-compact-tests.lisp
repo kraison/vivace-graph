@@ -747,6 +747,26 @@ the directories do."
       (dolist (directory (list new old))
         (is (equal '("replacement.dat" "theirs") (pcr-names directory)))))))
 
+(test a-replacement-beside-an-unknown-old-directory-is-kept
+  "Which of the two is the store's is not known, so neither goes."
+  (with-pcr-store (store new old)
+    (pcr-write new "built")
+    (graph-db::%write-replacement-marker new store :complete)
+    (pcr-write old "someone's")
+    (is (null (graph-db::%finish-store-replacement store)))
+    (is (equal '("built" "replacement.dat") (pcr-names new)))
+    (is (equal '("someone's") (pcr-names old)))))
+
+(test a-marker-being-written-stays-beside-another-stores-marker
+  "The store is then a replacement of that other one, not finished here."
+  (with-pcr-store (store new old)
+    (graph-db::%write-replacement-marker
+     store (merge-pathnames "other/" temp) :building)
+    (pcr-write store "replacement.tmp")
+    (is (null (graph-db::%finish-store-replacement store)))
+    (is (equal '("old" "replacement.dat" "replacement.tmp")
+               (pcr-names store)))))
+
 (test links-beside-a-store-are-no-replacements-of-it
   "Though what they reach is marked as one: nothing is deleted there."
   (with-pcr-store (store new old)
