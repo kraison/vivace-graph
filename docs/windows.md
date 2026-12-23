@@ -34,6 +34,9 @@ restore and backup are not ported. The design is
   a later commit, the close or the next open deletes it (#10027).
 - A mapped file cannot be deleted or replaced by an ordinary delete, nor
   cut shorter. Close the graph first.
+- A flush hands a mapped file over in pieces of 64 MB. While Windows is
+  writing the same pages, or NTFS's own journal is full, it tries again
+  for up to a second.
 - A junction counts as a link, as a symbolic link does: a backup that
   clears a directory removes it and leaves its target alone.
 - A commit is refused with `disk-room-low-error`, before it writes

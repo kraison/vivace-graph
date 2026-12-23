@@ -63,6 +63,10 @@ between releases; cutting a release renames it to the new version and dates it.
   disk cannot take would stop a commit half applied. Linux and macOS do
   not check yet (#10031).
 
+- **A flush on Windows goes in pieces of 64 MB** and is tried again while
+  NTFS's own journal is full, error 1502 (#10008). A guess at what keeps
+  clear of the crash of 2026-12-23, when five images flushed at once.
+
 - **`COVER_SUITES` limits `tests/coverage.sh` to the named suites** of
   the main suite (#10003).
 

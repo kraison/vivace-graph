@@ -189,29 +189,50 @@ window that ends there.  Returns ADDRESS as a pointer; signals when any of
 the range is taken."
   (%reserve-placeholder address length))
 
+(defconstant +flush-piece+ (* 64 1024 1024)
+  "The most of a mapped file handed over in one call.")
+
+(defun %flush-pieces (low high)
+  "The addresses from LOW up to HIGH as a list of (START SIZE), in order,
+none longer than +FLUSH-PIECE+."
+  (loop for start from low below high by +flush-piece+
+        collect (list start (min +flush-piece+ (- high start)))))
+
+;; Tests swap these with (SETF FDEFINITION).
+(declaim (notinline %flush-view %flush-file))
+(defun %flush-view (start size)
+  "Hand the pages of the SIZE bytes mapped at the address START to their
+file."
+  (%win32-checked ("FlushViewOfFile") :uint64 start :uint64 size :int))
+
+(defun %flush-file (fd)
+  "Put what the file of FD was handed on disk."
+  (%win32-checked ("FlushFileBuffers") :int64 fd :int))
+
 (defun %map-flush (base length fd)
   "Put what was written to the LENGTH bytes mapped at BASE from the file of
 FD on disk.  Returns 0, or -1 on failure."
-  (handler-case
-      (let* ((from (cffi:pointer-address base))
-             (to (+ from length)))
-        (loop for (start size kind) in (%window-regions base length)
-              when (eq kind :view)
-                do (let ((low (max from start))
-                         (high (min to (+ start size))))
-                     ;; Refused while Windows writes the same pages itself.
-                     (%call-retrying
-                      (lambda ()
-                        (%win32-checked ("FlushViewOfFile")
-                                        :uint64 low
-                                        :uint64 (- high low) :int))
-                      :code +error-lock-violation+)))
-        ;; That only hands the pages to the file: now the disk.
-        (%win32-checked ("FlushFileBuffers") :int64 fd :int)
-        0)
-    (win32-error (e)
-      (log:error "flushing ~D bytes at ~A: ~A" length base e)
-      -1)))
+  ;; In pieces, and again while NTFS's journal is full: a guess at what keeps
+  ;; clear of the crash in docs/windows.md, "Running the tests".  It costs
+  ;; nothing.
+  (flet ((retrying (function)
+           ;; A lock violation: Windows is writing the same pages itself.
+           (%call-retrying function :codes (list +error-lock-violation+
+                                                 +error-log-file-full+))))
+    (handler-case
+        (let* ((from (cffi:pointer-address base))
+               (to (+ from length)))
+          (loop for (start size kind) in (%window-regions base length)
+                when (eq kind :view)
+                  do (loop for (low size)
+                             in (%flush-pieces (max from start)
+                                               (min to (+ start size)))
+                           do (retrying (lambda () (%flush-view low size)))))
+          (retrying (lambda () (%flush-file fd)))
+          0)
+      (win32-error (e)
+        (log:error "flushing ~D bytes at ~A: ~A" length base e)
+        -1))))
 
 (defun %map-release (base length)
   "Unmap the views and free the placeholders that start in the LENGTH bytes

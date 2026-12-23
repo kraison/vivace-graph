@@ -460,6 +460,61 @@ left as it is."
     (is (eql 0 (graph-db::%map-flush (graph-db::m-pointer mf) 4096
                                      (graph-db::m-fd mf))))))
 
+(test w32-flush-pieces-cover-the-range
+  "Joined end to end, in order, and none longer than a piece."
+  (let ((piece (* 64 1024 1024))
+        (low (+ (ash 1 40) 4096)))
+    (dolist (length (list 0 1 piece (1+ piece) (* 200 1024 1024)))
+      (let ((pieces (graph-db::%flush-pieces low (+ low length))))
+        (is (= (ceiling length piece) (length pieces)) "~D" length)
+        (is (= (+ low length)
+               (reduce (lambda (at piece)
+                         (is (= at (first piece)) "~D: ~S" length pieces)
+                         (is (<= 1 (second piece) (* 64 1024 1024)))
+                         (+ at (second piece)))
+                       pieces :initial-value low))
+            "~D: ~S" length pieces)))))
+
+(test w32-a-flush-of-many-pieces-reaches-the-file
+  "Each piece's pages, read back by a descriptor before the unmap."
+  (let* ((size (* 200 1024 1024))
+         (places (list 0 (* 70 1024 1024) (* 130 1024 1024) (1- size)))
+         (flushed '()))
+    (with-mp-file (mf :size size)
+      (loop for place in places
+            for octet from 1
+            do (graph-db::set-byte mf place octet))
+      (call-with-engine-function
+       'graph-db::%flush-view
+       (lambda (old)
+         (lambda (start size)
+           (push size flushed)
+           (funcall old start size)))
+       (lambda () (is (eql 0 (graph-db::sync-region mf)))))
+      (is (= 4 (length flushed)))
+      (is (= size (reduce #'+ flushed)))
+      (with-open-file (in (graph-db::m-path mf)
+                          :element-type '(unsigned-byte 8))
+        (is (equal '(1 2 3 4)
+                   (loop for place in places
+                         do (file-position in place)
+                         collect (read-byte in))))))))
+
+(test w32-a-flush-waits-while-ntfs-has-no-room-in-its-journal
+  "Error 1502, as in the crash of 2026-12-23: tried again, not lost."
+  (dolist (call '(graph-db::%flush-view graph-db::%flush-file))
+    (with-mp-file (mf)
+      (let ((tries 0))
+        (call-with-engine-function
+         call
+         (lambda (old)
+           (lambda (&rest args)
+             (when (< (incf tries) 3)
+               (error 'graph-db::win32-error :call "x" :code 1502))
+             (apply old args)))
+         (lambda () (is (eql 0 (graph-db::sync-region mf)))))
+        (is (= 3 tries) "~A" call)))))
+
 (test w32-retrying-waits-for-the-code-it-is-given
   "Windows refuses a flush with code 33 while it writes the same pages."
   (flet ((tries (code given)
@@ -470,7 +525,8 @@ left as it is."
                     (when (< (incf tries) 3)
                       (error 'graph-db::win32-error :call "x" :code code))
                     (list :done tries))
-                  :code given)
+                  :codes given)
                (graph-db::win32-error () (list :refused tries))))))
-    (is (equal '(:done 3) (tries 33 33)))
-    (is (equal '(:refused 1) (tries 32 33)))))
+    (is (equal '(:done 3) (tries 33 '(33))))
+    (is (equal '(:done 3) (tries 1502 '(33 1502))))
+    (is (equal '(:refused 1) (tries 32 '(33 1502))))))
