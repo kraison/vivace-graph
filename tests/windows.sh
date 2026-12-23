@@ -18,6 +18,11 @@
 #
 # SUITE_JOBS sets how many run at once, SUITE_TIMEOUT the seconds one may
 # take (default 2 and 900).
+#
+# A new store is 12 GB long, and a copy that loses its holes takes all of
+# it: five filled a disk in half a minute.  So a suite stops when less
+# than SUITE_MIN_FREE_GB is free (default 20), none starts below that, and
+# each has a temporary folder of its own, deleted after it.
 
 set -u
 export LC_ALL=C
@@ -28,6 +33,9 @@ LIST="$HERE/tests/windows-suites.txt"
 LOGS="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-windows-XXXXXX")"
 
 listed() { sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$LIST"; }
+
+# Left out of --rest: they copy whole stores without holes (#10009).
+FILLS_THE_DISK="detach-suite"
 
 rest=no
 case "${1:-}" in
@@ -62,20 +70,49 @@ if ! sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
 fi
 
 if [ "$rest" = yes ]; then
-  set -- $(listed | sort | comm -13 - <(tr -d '\r' <"$LOGS/children" | sort))
+  set -- $({ listed; echo "$FILLS_THE_DISK"; } | sort | comm -13 - <(tr -d '\r' <"$LOGS/children" | sort))
 fi
 
+free_gb() { df -Pk "$LOGS" | awk 'NR == 2 {print int($4 / 1048576)}'; }
+
 one() {
-  if timeout "${SUITE_TIMEOUT:-900}" "$HERE/tests/run-suite.sh" "$1" \
-       >"$LOGS/$1.log" 2>&1; then
+  local tmp="$LOGS/tmp-$1" low="" pid status
+  if [ "$(free_gb)" -lt "$MIN_FREE_GB" ]; then
+    echo "FAILED $1 (not run: less than $MIN_FREE_GB GB free)"
+    return
+  fi
+  mkdir "$tmp"
+  TMPDIR="$tmp" TEMP="$(native_path "$tmp")" TMP="$(native_path "$tmp")" \
+    timeout "${SUITE_TIMEOUT:-900}" "$HERE/tests/run-suite.sh" "$1" \
+    >"$LOGS/$1.log" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$(free_gb)" -lt "$MIN_FREE_GB" ]; then
+      low=yes
+      kill "$pid"
+      break
+    fi
+    sleep 1
+  done
+  wait "$pid"
+  status=$?
+  # A stopped SBCL holds its files a moment longer.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    rm -rf "$tmp" 2>/dev/null && break
+    sleep 1
+  done
+  if [ -n "$low" ]; then
+    echo "FAILED $1 (stopped: less than $MIN_FREE_GB GB free)"
+  elif [ "$status" -eq 0 ]; then
     echo "ok $1 ($(sed -n 's/.*Did \([0-9]*\) check.*/\1/p' "$LOGS/$1.log" |
                    tail -1) checks)"
   else
     echo "FAILED $1 ($LOGS/$1.log)"
   fi
 }
-export -f one
+export -f one free_gb native_path
 export HERE LOGS
+export MIN_FREE_GB="${SUITE_MIN_FREE_GB:-20}"
 
 printf '%s\n' "$@" | xargs -P "${SUITE_JOBS:-2}" -I{} bash -c 'one "$1"' _ {} |
   tee "$LOGS/verdict"

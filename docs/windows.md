@@ -63,6 +63,13 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
 - CI has no Windows host. Run `tests/windows.sh` after every merge into
   the branch.
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
+- Each suite has a temporary folder of its own, deleted after it, and is
+  stopped when less than 20 GB of the disk is free
+  (`SUITE_MIN_FREE_GB`). **Do not run `detach-suite` there yet:** copying
+  a store loses its holes, so each copy takes 12 GB (#10009). `--rest`
+  leaves it out.
+- Two suites run at once; `SUITE_JOBS` sets another number. Each may
+  take the whole heap, so on 8 GB of RAM leave it at two.
 - FiveAM and Drakma come from Quicklisp. The runners load
   `tests/features.lisp` first, which has Drakma leave OpenSSL out; do the
   same before loading a test system by hand.
