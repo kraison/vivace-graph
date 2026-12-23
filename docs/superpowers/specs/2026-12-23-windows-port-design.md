@@ -136,8 +136,8 @@ now, and once in `win32.lisp`:
 - **Growth keeps its order:** the file is lengthened first, and a failure
   leaves the mapping as it was. That does not prove the disk has room:
   NTFS can leave the zero written at the new end a hole (measured
-  2026-12-23), and all between is one on every platform. What a mapped
-  write or a commit does on a full disk is for unit 4.
+  2026-12-23), and all between is one on every platform. What a commit
+  does on a low disk is in 4.7.
 - **`linear-hash.lisp` does not change,** nor do the allocator's or the
   segment's callers of `extend-mapped-file`.
 - Every file the engine maps is marked sparse when it is created. A fresh
@@ -171,9 +171,15 @@ now, and once in `win32.lisp`:
   open, over whatever was committed since. So when the retry runs out,
   the commit writes an empty marker beside the file, warns, and succeeds.
   Recovery passes over a marked file and deletes both. Where the delete
-  works, nothing changes.
+  works, nothing changes. The same holds for the file of a commit that was
+  refused after its rename, and for a memory graph's journal after a
+  checkpoint. When not even the marker can be written, the store takes no
+  new transactions until it is opened again.
 - **`.dirty` at close:** any failed delete is reported today as "already
   gone". A marker that is still there is an error that says so.
+- **A close whose flush failed keeps `.dirty`** and signals, once it is
+  complete, on every platform (#10021). Today the failure is a line in the
+  log and the store is marked sound.
 
 **Names.** `%native-path` and the link calls give forward slashes on
 Windows, which its file calls accept, so `backup.lisp`'s handling of a
@@ -220,6 +226,27 @@ locks.
 - A test that cannot apply on Windows is skipped there by name, with its
   reason. No test is changed to pass. The segment tests that make `mmap`
   fail do so through the operation instead, and keep what they assert.
+
+### 4.7 A low disk
+
+Added on 2026-12-23 with the plan for unit 4, and open to change with it.
+
+A store's files are full of holes, so writing to a mapped page can need
+room that the disk does not have. By then the commit is durable and half
+applied, and Windows raises an error at the write (its documentation; not
+measured). So on Windows a commit asks first how much room the disk has
+(0.03 ms of a commit's 7.8), and is refused below a limit, 256 MB unless
+the program sets another, before anything is written. A replay at open
+asks too. A memory graph does not: its log write fails by itself.
+
+It lowers the risk and does not remove it, since another program can fill
+the disk after the question. Linux and macOS have the same weakness and
+are not changed here; that is an issue of its own.
+
+Flushes go out in pieces of 64 MB, and an error that says NTFS's own
+journal is full is waited out. That is a guess at what set off the crash
+of 2026-12-23, and it costs nothing. A commit flushes no mapped file; a
+close flushes every one.
 
 ## 5. Phases
 
@@ -341,10 +368,20 @@ Proposed in the design, approved with it on 2026-12-23:
    in Lisp.
 7. GEOS stays out.
 
+Proposed with the plan for unit 4 (2026-12-23), not approved yet:
+
+8. A commit is refused on Windows while the disk has less than 256 MB.
+9. A close that could not save everything signals an error, on every
+   platform, and leaves the store marked as not closed cleanly.
+10. A store that can neither delete a log file nor mark it takes no new
+    transactions until it is opened again.
+
 Needed from him during the work, each asked for when it comes up:
 
 - **Before unit 1:** installing the test libraries from Quicklisp on the
   laptop (FiveAM, Drakma and what they need).
+- **At the end of unit 4:** one command as administrator, to attach a 3
+  GB virtual disk that can be filled.
 - **At unit 6:** perhaps a larger page file. The laptop has 8 GB of RAM.
   The main suite passes with a 1 GB heap; what the others need is not
   measured.
