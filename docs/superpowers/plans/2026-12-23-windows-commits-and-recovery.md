@@ -10,7 +10,9 @@ and both kill scripts pass (#10008; phase 1, unit 4).
 
 **Architecture:** Deletes of a store's files go through one function,
 `%delete-file`, which on Windows waits for a program that holds the file.
-A commit log file that still cannot go gets a marker that recovery obeys.
+A commit writes into its log file that it has been applied, through the
+handle it still has open, and recovery passes over such a file. So a log
+file that cannot go stops nothing, and goes later by itself.
 An `:around` method of `close-graph` owns the `.dirty` marker, so every
 kind of graph and every way to a close is judged in one place. Windows
 refuses a commit while the disk has little room, before anything is
@@ -30,6 +32,18 @@ written.
 - **A commit whose log file is held signals an error although it is saved
   and visible.** A caller that tries again commits twice, and the file is
   replayed at the next open over whatever came later.
+- **An older log file that is replayed undoes a newer commit,** and no
+  file has to be held for it: thread A has applied its commit and not yet
+  deleted its file, thread B commits to the same node and deletes its own,
+  and the process dies. The next open brings A's value back (#10027).
+- **Replaying what was already applied is not clean either.** 300 files
+  replayed twice gave back the right nodes and indexes, and 34 "already
+  freed" errors from the reaper.
+- **A flag in the log file ends both.** Tried in a prototype: B's value
+  stays, 300 files that could not go were passed over, no reaper error. It
+  costs 0.03 ms a commit.
+- **A memory graph's checkpoint** that leaves the first of its files and
+  deletes the second loses the second's commit. Leaving both does not.
 - **A `.dirty` that is held is reported as "already gone"** and the close
   as complete. The next open refuses the store.
 - **A commit flushes no mapped file.** A close makes 19 flushes, 145 ms in
@@ -54,8 +68,8 @@ written.
 - **What changes on Linux and macOS is only this:**
   - three renames use `rename(2)`, as the others do (Task 1; it also fixes
     #10014);
-  - a log file that cannot be deleted gets a marker, and one that is gone
-    already counts as deleted (Task 2);
+  - a commit writes one byte more, into its log file, and recovery passes
+    over a file that has it (Task 2);
   - the journal is mended after its stream is closed (Task 3);
   - `.dirty` goes after a peer's last files are written, not before, and a
     close that lost writes or left its marker signals (Task 4).
@@ -75,18 +89,19 @@ written.
   pushed.
 - Every commit that changes source changes a doc: the CHANGELOG under
   "Unreleased", and `docs/windows.md` where it says otherwise today.
-- Task 4 is one commit that applies to `experiment` by itself, since its
-  bug (#10021) is not Windows' own.
+- Task 2 and Task 4 are one commit each that applies to `experiment` by
+  itself, since their bugs (#10027, #10021) are not Windows' own.
 
 "Linux check: SUITES" means what it does in the first plan
 (`2026-12-23-windows-first-store.md`, "The Linux check").
 
 ## Review focus
 
-1. **The log file is still held at the next open.** The store opens, the
-   file is passed over again, and a later open deletes it. Task 2.
+1. **A log file held for days in a store that is never closed.** Commits,
+   reads and closes go on; no commit waits; the file goes at the first
+   commit after it is let go. Task 2.
 2. **A refused commit whose file cannot be removed.** It does not come to
-   life at the next open, and its id is not given to another. Task 2.
+   life at the next open. Task 2.
 3. **A graph closed twice after a close that lost writes.** The second
    close does nothing: `.dirty` stays. Task 4.
 4. **Room comes back after a commit was refused for lack of it.** The same
@@ -101,12 +116,12 @@ written.
 | `posix.lisp`, `win32.lisp` | `%delete-file`, `%disk-room`; the flush's retry codes |
 | `win32-map.lisp` | flushing in pieces |
 | `mmap.lisp` | `munmap-file` reports a failed flush |
-| `transactions.lisp` | the marker, the disk-room check, its deletes |
+| `transactions.lisp` | the applied flag, the disk-room check, its deletes |
 | `system-clock.lisp` | the mend after the read |
 | `graph.lisp` | `close-graph :around`, `.dirty`, its deletes |
 | `memory-graph.lisp`, `segment.lisp`, `peer-streaming.lisp`, `store-migration.lisp`, `transaction-streaming.lisp`, `unique-constraint.lisp` | their deletes and renames |
 | `conditions.lisp`, `globals.lisp`, `package.lisp` | conditions, the limit, exports |
-| `tests/spent-transaction-tests.lisp` | new: Task 2's suite |
+| `tests/applied-flag-tests.lisp` | new: Task 2's suite |
 | `tests/env.sh`, both kill scripts | Git Bash; one saved image |
 
 ---
@@ -124,9 +139,10 @@ written.
 - Test: `tests/posix-tests.lisp`, `tests/win32-tests.lisp`
 
 **Interfaces:**
-- Produces: `(%delete-file path)`, PATH a pathname or a namestring,
-  `notinline`. Signals when it cannot, a missing file included. On POSIX
-  it calls `cl:delete-file`; on Windows `%posix-unlink`.
+- Produces: `(%delete-file path &key (wait t))`, PATH a pathname or a
+  namestring, `notinline`. Signals when it cannot, a missing file
+  included. On POSIX it calls `cl:delete-file`; on Windows
+  `%posix-unlink`, which tries again for a second unless WAIT is NIL.
 
 - [ ] **Step 1: Write the failing tests**
   - `store-deletes-go-through-one-function` (`posix-suite`): reads every
@@ -139,8 +155,8 @@ written.
   - `delete-file-says-when-there-is-none` (`posix-suite`): `signals error`
     for a name that does not exist; a file with a space in its name goes.
   - `w32-delete-file-waits-for-a-holder`: a thread holds the file for 0.3
-    s through `%w32-hold`; `(%delete-file file)` returns, and the file is
-    gone.
+    s through `%w32-hold`; `(%delete-file file :wait nil)` signals at once;
+    `(%delete-file file)` returns, and the file is gone.
 - [ ] **Step 2: Run them.** `tests/run-suite.sh posix-suite`, then
   `w32-suite`. Expected: FAIL, `%DELETE-FILE` undefined, and the first
   test lists 22 places.
@@ -155,91 +171,91 @@ written.
 - [ ] **Step 5: Commit** with the CHANGELOG and `docs/windows.md`
   ("Most deletes do not wait yet" goes).
 
-### Task 2: A log file that cannot be deleted
+### Task 2: A log file that says it was applied (#10027)
 
 **Files:**
-- Modify: `transactions.lisp` (`withdraw-transaction-file`,
-  `mark-as-committed`, `cleanup-transaction`,
-  `recovery-transaction-files`, `recover-transactions`),
-  `memory-graph.lisp` (`clear-memory-journal`), `conditions.lisp`,
-  `package.lisp`, `graph-db.asd`
-- Create: `tests/spent-transaction-tests.lisp`
-  (`spent-transaction-suite`, in `graph-db-suite`)
+- Modify: `transactions.lisp` (`%commit`, `finalize-tx-persistence`,
+  `withdraw-transaction-file`, `mark-as-committed`, `cleanup-transaction`,
+  `recovery-transaction-files`, `%recover-transaction-file`,
+  `transaction-manager`), `transaction-streaming.lisp` (the slave's
+  apply), `memory-graph.lisp` (`clear-memory-journal`), `graph.lisp`
+  (`close-graph`), `graph-db.asd`
+- Create: `tests/applied-flag-tests.lisp` (`applied-flag-suite`, in
+  `graph-db-suite`)
 
 **Interfaces:**
 - Consumes: `%delete-file`.
 - Produces:
-  - `(%spend-transaction-file file remove)`: calls the function REMOVE on
-    FILE. Returns `:gone` when FILE is no longer there, whatever REMOVE
-    signalled. Otherwise writes an empty file of the same name and type
-    `txn-spent`, warns `transaction-file-left-warning` and returns
-    `:marked`. When the marker cannot be written either, signals
-    `transaction-file-left-error`.
-  - Both conditions, exported, with the readers
-    `transaction-file-left-file` and `transaction-file-left-cause`.
-  - The `accepting-p` state `:log-file-left`.
+  - `+tx-header-flags-offset+`, 8: the header's flags byte, unused until
+    now, 0 in every file there is. `+tx-applied+`, 1.
+  - `(%flag-transaction-file fd)`: writes `+tx-applied+` there.
+  - `(transaction-file-flagged-p file)`.
+  - `left-files`, a slot of the transaction manager: flagged files whose
+    delete failed, oldest first, under a lock of its own.
+  - `(delete-left-files tm &key wait)`: deletes from the oldest on, and
+    stops at the first that stays. Never signals.
 
-Who calls it, and what a signal does there:
+What each does with it:
 
-| Caller | On `transaction-file-left-error` |
+| Where | What happens |
 |---|---|
-| `cleanup-transaction` (a commit) | warns, sets `:log-file-left`; the commit succeeds |
-| `withdraw-transaction-file` (a refused commit) | logs, sets `:log-file-left`; the commit's own error goes on |
-| `%recover-transaction-file`, the slave's apply | goes to the caller: the open or the session ends |
-| `clear-memory-journal` | goes to the caller: the checkpoint is written, the graph stays open |
+| A commit | flags its file under the manager lock, after the apply, through the handle it has open; then deletes it with `:wait nil`, or renames it to `.committed` where `*delete-committed-transaction-files*` is NIL. If that fails it logs a warning, adds the file to `left-files`, and has succeeded |
+| The next commit | `delete-left-files` first |
+| A close | `delete-left-files` with `:wait t`; what stays, stays flagged |
+| A refused commit | flags its file, then deletes it |
+| Recovery | deletes flagged files if it can and never replays one. For the rest: opens the file for writing before the replay, flags it after, deletes it |
+| A slave's apply | as recovery does |
+| A memory graph's commit | not flagged: its journal is its data |
+| A memory graph's checkpoint | deletes its journal from the oldest on and stops at the first that stays; the next checkpoint goes on |
 
-In the state `:log-file-left` the store refuses new transactions
-(`store-not-accepting-error`) until it is opened again. A log file left
-with no marker is harmless only while nothing newer is committed.
+So no commit waits for a held file, no store stops, and nobody has to do
+anything. What a stuck file costs is its own size on the disk.
 
-- [ ] **Step 1: Write the failing tests.** `with-kept-files ((&rest
-  types) &body)` swaps `%delete-file` and `%posix-rename` for ones that
-  signal for a source of one of the TYPES, and goes to the real one for
-  the rest. Each test closes, reopens and reads back.
-  - `a-commit-whose-log-file-stays-succeeds`: with `"txn"` kept, a commit
-    setting `label` to `"one"` returns and warns
-    `transaction-file-left-warning`; `tx/` holds one `.txn` and one
-    `.txn-spent`. Outside it a second commit sets `"two"`. After a reopen
-    the label is `"two"` and `tx/` holds neither.
-  - `a-kept-log-file-that-is-renamed`: the same with
-    `*delete-committed-transaction-files*` NIL.
-  - `a-spent-file-is-passed-over-again`: the reopen runs with `"txn"` kept
-    too; it opens, `"two"`, both files still there; the open after that
-    removes both.
-  - `a-refused-commit-stays-refused`: a master whose log append fails
-    (`%posix-pwrite-octets` signals on the log's descriptor, as
-    `%rl-fail-at` does) with `"txn"` kept. The commit signals. After a
-    reopen the node is absent, and the next commit's id is above the
-    refused one's.
-  - `no-marker-either-stops-the-store`: with `"txn"` kept and
-    `%posix-open` signalling for `txn-spent`, the commit returns and
-    warns, the value is visible, and the next `with-transaction` signals
-    `store-not-accepting-error`. After a reopen both work.
+If the flag cannot be written the disk itself is failing. The commit logs
+an error that names the file, and deletes it as ever.
+
+- [ ] **Step 1: Write the failing tests.** `with-kept-files (() &body)`
+  swaps `%delete-file` for one that signals for a `.txn` file and goes to
+  the real one for the rest. Each test closes, reopens and reads back.
+  - `a-newer-commit-outlives-an-older-ones-file`: thread A commits
+    `"one"` and stops in its delete; the main thread commits `"two"`; A's
+    file stays, as after a kill. After a reopen, `"two"`.
+  - `a-stuck-log-file-stops-nothing`: inside `with-kept-files`, 20 commits
+    return, `with-transaction`, `with-read-snapshot` and `map-vertices`
+    work, and `tx/` holds 20 files. After the first commit outside it,
+    `tx/` is empty. The same with `*delete-committed-transaction-files*`
+    NIL and the rename failing.
+  - `stuck-files-are-never-replayed`: 100 random creates, updates and
+    deletes over 20 unique keys, all kept; closed, reopened still kept,
+    then reopened free. The nodes, the unique index and the ordered index
+    are as before the close each time, the reaper logs no error, and
+    `tx/` ends empty.
+  - `a-refused-commit-stays-refused`: a master whose log append fails (as
+    `%rl-fail-at` makes it) with the file kept. The commit signals, and
+    after a reopen the node is absent.
   - `a-replayed-file-that-stays-is-not-replayed-again`: a `.txn` left by
-    `%rl-commit-uncleaned`; the open runs with `"txn"` kept; then
-    `"two"`; after another reopen, `"two"`.
-  - `a-memory-graph-checkpoint-with-a-kept-file`: `"one"` committed,
-    `"two"` committed, `checkpoint-memory-graph` with only the first
-    `.txn` kept, close with `:snapshot-p nil`; after a reopen `"two"`.
-  - `w32-a-commit-whose-log-file-is-held`: the first test with a real
-    holder (`%w32-hold`) in place of the swap.
-- [ ] **Step 2: Run** `tests/run-suite.sh spent-transaction-suite`.
-  Expected: FAIL. The first test's commit signals; the memory test reads
-  `"one"`.
-- [ ] **Step 3: Implement.** `recovery-transaction-files` leaves out what
-  has a marker, listing `*.txn-spent` once. `recover-transactions` first
-  tries to delete each marked file, then its marker, in that order, and
-  keeps both when the file stays. `withdraw-transaction-file` also calls
-  `persist-highest-transaction-id` with the id when it returns `:marked`:
-  a reopened store seeds its counter from that, and an id used again would
-  put a live commit under an old marker.
+    `%rl-commit-uncleaned`; the open runs kept; then `"two"`; after
+    another reopen, `"two"`.
+  - `a-slave-goes-on-past-a-stuck-file`: two transactions received with
+    files kept; both are applied, and a reopen has the second.
+  - `a-memory-checkpoint-leaves-no-gap`: `"one"`, `"two"`, a checkpoint in
+    which only the first file stays: both are there after it, and a reopen
+    reads `"two"`. The next checkpoint leaves none.
+  - `a-file-without-the-flag-is-replayed`: flags byte 0, as every file
+    before this has; the replay runs as today.
+  - `w32-a-held-log-file-costs-no-wait`: a real holder (`%w32-hold`); 20
+    commits take under a second in all.
+- [ ] **Step 2: Run** `tests/run-suite.sh applied-flag-suite`. Expected:
+  FAIL. The first reads `"one"`; the second's first commit signals.
+- [ ] **Step 3: Implement** as the table says.
 - [ ] **Step 4: Run** the suite, `recovered-log-suite`,
   `peer-recovery-suite`, `memory-graph-suite`. Expected: PASS.
-- [ ] **Step 5: Take the check away.** With the marker filter in
-  `recovery-transaction-files` removed, the first test must read `"one"`.
-  With the watermark line removed, `a-refused-commit-stays-refused` must
-  fail on the id. Put both back.
-- [ ] **Step 6: Commit.**
+- [ ] **Step 5: Take each part away** and see its test fail: the flag in
+  `%commit`, the flag of a refused commit, the stop at the first file that
+  stays in a checkpoint. Put them back.
+- [ ] **Step 6: Commit,** alone, and check that it applies to
+  `origin/experiment` as Task 4's does. The header's comment in
+  `transactions.lisp` says what the byte means now.
 
 ### Task 3: Mending the system journal
 
@@ -330,7 +346,8 @@ A peer's `:after` keeps its pull-pending marker while
 - Modify: `win32.lisp`, `posix.lisp`, `transactions.lisp` (`%commit`,
   `recover-transactions`), `globals.lisp`, `conditions.lisp`,
   `package.lisp`
-- Test: `tests/spent-transaction-tests.lisp`, `tests/win32-tests.lisp`
+- Test: `tests/disk-room-tests.lisp` (new, `disk-room-suite`),
+  `tests/win32-tests.lisp`
 
 **Interfaces:**
 - Produces:
@@ -360,8 +377,7 @@ phase 2 (#10011).
   - `reading-needs-no-room`: a `with-transaction` that only reads.
   - `w32-disk-room`: positive for the temporary folder; signals for a
     drive that does not exist.
-- [ ] **Step 2: Run** `spent-transaction-suite` and `w32-suite`. Expected:
-  FAIL.
+- [ ] **Step 2: Run** `disk-room-suite` and `w32-suite`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run them again.** Expected: PASS.
 - [ ] **Step 5: File the Linux and macOS twin** as an issue: a full disk
@@ -444,8 +460,9 @@ an error 1502 is now waited out and not lost.
 ### Task 8: The whole of it
 
 - [ ] **Step 1: On Windows** `tests/windows.sh`. Expected: every suite in
-  the list, `system-clock-suite` and `spent-transaction-suite` with them.
-- [ ] **Step 2: Linux check:** `spent-transaction-suite`,
+  the list, with `system-clock-suite`, `applied-flag-suite` and
+  `disk-room-suite`.
+- [ ] **Step 2: Linux check:** `applied-flag-suite`, `disk-room-suite`,
   `open-hygiene-suite`, `system-clock-suite`, `recovered-log-suite`,
   `peer-recovery-suite`, `peer-cut-pull-suite`, `memory-graph-suite`,
   `detach-suite`, `segment-suite`, `store-migration-suite`,
@@ -455,8 +472,10 @@ an error 1502 is now waited out and not lost.
   (`tests/coverage.sh`, `tests/coverage-report.py changed`). Each line no
   test ran gets a test or a reason.
 - [ ] **Step 4: Commits are no slower.** 1,000 single-node commits, three
-  runs before and after, one after the other. Before, once: 7.8 ms each.
-  Expected: within a tenth.
+  runs before and after, one after the other, on Windows and on Linux,
+  where the flag is new too. Before, once, on Windows: 7.8 ms each.
+  Expected: within a tenth on both; the flag alone is 0.03 ms on Windows
+  and not measured on Linux. If Linux is slower than that, stop and ask.
 - [ ] **Step 5: A disk that is really full.** Needs an administrator, so
   the user attaches a 3 GB NTFS virtual disk with one command. On it: fill
   the disk to 300 MB, commit until it is refused; then with

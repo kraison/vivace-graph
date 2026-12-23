@@ -168,13 +168,16 @@ now, and once in `win32.lisp`:
   four in `linear-hash.lisp` stay: only tests call them.
 - **A commit whose log file cannot be deleted.** The delete comes after
   the commit is applied, and a file left behind is replayed at the next
-  open, over whatever was committed since. So when the retry runs out,
-  the commit writes an empty marker beside the file, warns, and succeeds.
-  Recovery passes over a marked file and deletes both. Where the delete
-  works, nothing changes. The same holds for the file of a commit that was
-  refused after its rename, and for a memory graph's journal after a
-  checkpoint. When not even the marker can be written, the store takes no
-  new transactions until it is opened again.
+  open, over whatever was committed since. So a commit writes one byte
+  into its log file once it is applied, through the handle it still has
+  open: "applied". Recovery never replays such a file. The commit has
+  succeeded, waits for nobody, and the file goes at a later commit, at the
+  close or at the next open. A refused commit's file gets the same byte. A
+  memory graph's journal is deleted from the oldest on, stopping at the
+  first that stays, so no older file outlives a newer one.
+- This replaces a marker file beside the log file, which could itself fail
+  and would then have had to stop the store. It also mends a loss that
+  needs no held file (#10027), on every platform.
 - **`.dirty` at close:** any failed delete is reported today as "already
   gone". A marker that is still there is an error that says so.
 - **A close whose flush failed keeps `.dirty`** and signals, once it is
@@ -361,7 +364,8 @@ Proposed in the design, approved with it on 2026-12-23:
 3. A volume without sparse files is refused, and not only warned about.
 4. A rename or delete that meets another program's hold is retried for up
    to a second.
-5. A commit that cannot delete its log file marks it and succeeds, and
+5. A commit that cannot delete its log file marks it and succeeds (since
+   the plan for unit 4: marks it inside the file, on every commit), and
    recovery passes over a marked one. This is the one change to recovery,
    and it is on every platform.
 6. `htpasswd` and `openssl` stay outside programs, and are not rewritten
@@ -373,8 +377,6 @@ Proposed with the plan for unit 4 (2026-12-23), not approved yet:
 8. A commit is refused on Windows while the disk has less than 256 MB.
 9. A close that could not save everything signals an error, on every
    platform, and leaves the store marked as not closed cleanly.
-10. A store that can neither delete a log file nor mark it takes no new
-    transactions until it is opened again.
 
 Needed from him during the work, each asked for when it comes up:
 
@@ -386,7 +388,8 @@ Needed from him during the work, each asked for when it comes up:
   The main suite passes with a 1 GB heap; what the others need is not
   measured.
 - **At the end of each phase:** pushing `windows-port`, so that CI checks
-  Linux and arm64. A push of this repository is public.
+  Linux and arm64. Of this repository's branches only `experiment` and
+  `master` are published.
 
 ## 10. Left to the builder
 
