@@ -312,6 +312,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A vector in an indexed or unique slot broke the index at the second
+  one** (#657). Vectors had no place in the key order. For `:index` the
+  commit signalled after it was durable and left the entry out, and a store
+  closed after that could refuse to open; a memory graph took duplicates in
+  a `:unique` slot. Vectors now compare item by item, in ordered, unique and
+  count indexes and in views, and sort after lists and before timestamps.
+  A store that met this opens again; run `rebuild-secondary-indexes` on it
+  once, and look for duplicates in a memory graph's unique slots.
+
 - **A bit vector can no longer be stored: `serialize` signals** (#10017).
   It was stored without its length, so `#*0010` came back as `#*10`. One
   already in a store, or sent by a peer, is still read. A snapshot that
