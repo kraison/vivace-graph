@@ -1651,3 +1651,44 @@ what was lost read as zeros."
                                             :vertex-type 'oh-thing))))
                      (close-graph g :snapshot-p nil))))))
     (collect-garbage)))
+
+;;; ---------------------------------------------------------------------------
+;;; A store whose folder's name is not plain (GH #10003): another alphabet,
+;;; a space, and brackets, which Lisp pathnames read as a wildcard.
+;;; ---------------------------------------------------------------------------
+
+(test w32-a-store-in-an-oddly-named-folder
+  "Make, commit, close and open again; everything is there."
+  (with-temp-directory (dir)
+    (let* ((path (concatenate
+                  'string (string-right-trim "/" (graph-db::%native-path dir))
+                  "/"
+                  ;; Kyiv, in Cyrillic
+                  (map 'string #'code-char '(#x41A #x438 #x457 #x432))
+                  " [1] x/"))
+           (location (uiop:parse-native-namestring path
+                                                   :ensure-directory t))
+           (g (make-graph :oh-graph location :buffer-pool-size 1000))
+           ids link)
+      (unwind-protect
+           (let ((*graph* g))
+             (with-transaction ()
+               (let ((a (make-oh-thing :label "a"))
+                     (b (make-oh-thing :label "b")))
+                 (setf link (id (make-oh-link :from a :to b :note "ab"))
+                       ids (list (id a) (id b))))))
+        (close-graph g))
+      (is (member "heap.dat" (graph-db::%posix-directory-names path)
+                  :test #'string=))
+      (setf g (open-graph :oh-graph location :buffer-pool-size 1000))
+      (unwind-protect
+           (let* ((*graph* g)
+                  (edge (lookup-edge link)))
+             (is (equal '("a" "b")
+                        (mapcar (lambda (id)
+                                  (slot-value (lookup-vertex id) 'label))
+                                ids)))
+             (is (equal "ab" (slot-value edge 'note)))
+             (is (equalp ids (list (from edge) (to edge)))))
+        (close-graph g))
+      (collect-garbage))))
