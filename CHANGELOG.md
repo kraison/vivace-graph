@@ -323,6 +323,17 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A bit vector can no longer be stored: `serialize` signals** (#10017).
+  It was stored without its length, so `#*0010` came back as `#*10`. One
+  already in a store, or sent by a peer, is still read. A snapshot that
+  holds one no longer replays.
+- **A string holding half a surrogate pair could be stored, and its node
+  never read again** (#10015). `serialize` signals now, so the transaction
+  that would store it fails. What is written for every other string is the
+  same.
+- **An empty value with octets after it was read as those octets** (#10016):
+  an index key or view key that was `:||`, `#()`, an empty octet vector or
+  the character of code 0.
 - **A rule's conclusion was lost when its key is an integer in the body**
   (#10024). Re-deriving one conclusion compared the stored text `"7"` with
   the body's `7`: a forward step retracted a conclusion that still had a

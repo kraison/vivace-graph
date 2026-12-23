@@ -325,6 +325,20 @@ graph-db wrote before the issue-#56 fix, and it must still restore."
       (format out "(:E G-KNOWS ~A ~A 1.5 ((:SINCE . 1999)) :ID ~A :REVISION 0 :DELETED-P NIL)~%"
               (bare a-id) (bare b-id) (bare e-id)))))
 
+(test a-snapshot-holding-a-bit-vector-does-not-replay
+  "From before they were refused (#10017): the replay signals, and does
+not leave the slot out."
+  (with-temp-directory (snapdir)
+    (with-open-file (out (merge-pathnames "snap-1" snapdir)
+                         :direction :output)
+      (let ((*package* (find-package :graph-db/test)))
+        (graph-db::write-backup-plist
+         (list :v 'g-person '((:name . #*0010))
+               :id (graph-db::gen-vertex-id) :revision 0 :deleted-p nil)
+         out)))
+    (with-test-graph (g)
+      (signals error (graph-db:replay g snapdir :graph-db/test)))))
+
 (test old-format-snapshot-still-replays
   "BACKWARD COMPATIBILITY GATE.  A snapshot written by a pre-fix graph-db --
 bare #(...) for the vertex ids and for the edge's FROM / TO -- still replays:
