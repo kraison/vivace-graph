@@ -83,6 +83,10 @@ then nothing in the node that holds it can be read."
               (graph-db::*cache-enabled* nil))
           (signals serialization-error (serialize bad))
           (signals serialization-error (serialize (list :a bad)))
+          ;; Not a simple string.
+          (signals serialization-error
+            (serialize (make-array 2 :element-type 'character :adjustable t
+                                     :initial-contents bad)))
           (signals serialization-error (serialize (make-symbol bad)))
           (signals serialization-error (serialize (intern bad :keyword)))
           (with-test-graph (g)

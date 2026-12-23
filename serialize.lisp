@@ -453,8 +453,14 @@ to match the layout extract-length / deserialize-help expect for +uuid+."
 (defun %refuse-surrogates (string)
   "Signal when STRING holds a surrogate character: no UTF-8 reader takes
 its octets, and a node's data is read whole or not at all (GH #10015)."
-  (when (find-if (lambda (char) (<= #xD800 (char-code char) #xDFFF)) string)
-    (error "a surrogate character cannot be stored")))
+  (macrolet ((scan ()
+               '(loop for char across string
+                      thereis (<= #xD800 (char-code char) #xDFFF))))
+    (when (typecase string
+            ;; Open-coded for the usual string.
+            ((simple-array character (*)) (scan))
+            (t (scan)))
+      (error "a surrogate character cannot be stored"))))
 
 (defmethod serialize ((string string))
   "Unicode aware string encoding. Not as efficient as it could be: creates 2
