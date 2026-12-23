@@ -1,0 +1,309 @@
+# The Windows port
+
+GH #10003. Written 2026-12-23 from Kevin's decisions of that day and from
+measurements on a Windows 10 laptop (22H2, x86-64, SBCL 2.6.11, NTFS,
+`windows-laptop-1`). For his approval; the plan follows it. The code is
+as it stood on `experiment` at f1f95b8.
+
+## 0. Why
+
+Programs built on the whole engine are to be available on Windows. The
+engine is what stops them: it compiles and loads there, and stops at the
+first file call, because `posix.lisp` calls C functions that Windows does
+not have.
+
+**Done means** that a program that uses any of the engine's systems but
+`graph-db/geos` runs on Windows with SBCL, that its suites pass there, and
+that Linux and macOS behave as before.
+
+## 1. Decided
+
+By Kevin on 2026-12-23:
+
+1. **Everything, in phases, starting with the engine.**
+2. **SBCL only.** CCL was tried on the same laptop: 2 to 42 times slower
+   on work like the engine's, and a heap filled with small objects
+   stalled it for 23 seconds or more before it died (#10003). Nothing
+   here prevents a CCL arm later.
+3. **One dedicated branch, `windows-port`,** with a small branch per unit
+   merged into it. It merges into `experiment` only when the port is
+   finished.
+
+Everything else below is a proposal, and section 9 lists the choices
+worth his eye.
+
+## 2. What was measured
+
+Each row was run in a throwaway script, not in the engine.
+
+| What the engine needs | On Windows |
+|---|---|
+| a reserved window that a file grows into, its base fixed | works: 200 growths with a reader running, no fault, in every run |
+| growth from a length that is no multiple of 64 KiB | works, at page steps and inside the last page; the bytes were on disk after closing |
+| more window claimed right after the old one | works, and one view can span both once they are joined |
+| rename over a file that is open and mapped | works with a POSIX-semantics rename; `MoveFileEx` is refused |
+| rename of a file while its own handle is open | works |
+| rename of a directory with a file open inside | refused; works once the file is closed |
+| delete of a file the engine has open | works |
+| delete of a file that is mapped | refused |
+| shrinking a mapped file | refused |
+| replacing or deleting a file a Lisp stream has open | refused |
+| Lisp streams on a file the engine has open | work, if the engine's handle did not ask for delete access |
+| `cl:rename-file` onto an existing file | works |
+| a lock that a second handle in the same process respects | works; a thread waiting for one does not hold up the collector |
+| sparse files, and the list of their data runs | works, in runs of 64 KiB |
+| a number that names this boot | works |
+| written pages after the process is killed, or dies of a full heap | all there (64 MiB, never flushed) |
+
+- **OpenSSL is not needed.** The engine uses no TLS. `cl+ssl` comes in
+  with Hunchentoot, which leaves it out when `:hunchentoot-no-ssl` is in
+  `*features*`. With that, `graph-db`, `graph-db/spacetime`,
+  `graph-db/rules`, `graph-db/gui` and `graph-db/algorithms` all load on
+  Windows today.
+- C's `long` is 4 bytes on Windows, so `posix.lisp`'s `:long` offsets
+  would be cut at 2 GiB even where a function exists.
+
+## 3. Approaches
+
+**How a mapped file grows.** This is the choice that shapes the port.
+
+- **A. Reserve a window, and add each growth to its tail.** Chosen here.
+  The base never moves, as on the other hosts, so readers still take no
+  lock. Existing pages are never touched, where on POSIX the whole file
+  is mapped again. It needs Windows 10 version 1803 or later.
+- **B. Create each file at its full window size, sparse, and map it once.**
+  Less code: nothing ever grows. But the allocator, the linear hash, the
+  segment and the type index all read a file's length as its capacity, a
+  store would show the size of its windows and not of its files, and a
+  copy by any tool that ignores sparse files would write all of it. A
+  store would no longer be the same on every platform.
+- **C. Read and write files without mapping them.** Works on any Windows,
+  and is a second storage engine.
+
+**Where the Windows code goes.**
+
+- **A file of its own, behind the names the engine already calls.** Chosen
+  here. Almost every caller stays as it is.
+- **Arms inside `posix.lisp`.** One file, but its every function would
+  hold two bodies that share nothing, and every fix to one would be a
+  diff to the other.
+- **A C library or Cygwin's layer.** SBCL for Windows is a native program
+  and the engine ships no C.
+
+## 4. The design
+
+### 4.1 Files
+
+- **`win32.lisp`** is loaded in place of `posix.lisp` when `:win32` is in
+  `*features*` (`:if-feature` in `graph-db.asd`). It defines the same
+  functions and the constants their callers use, over the Windows API,
+  called through CFFI as `posix.lisp` does. No C is compiled.
+- A descriptor stays an integer: on Windows it is the handle's value. No
+  caller looks inside one.
+- Offsets and sizes are `:int64` and `:uint64`, never `:long`.
+- Paths go to the wide-character calls, as native names.
+- An error names the call, the path and Windows' error code.
+
+### 4.2 Mapping
+
+`mmap.lisp` calls `mmap` in six places, with flags that mean nothing on
+Windows. Those calls, with its `munmap` and `msync`, become six
+operations, each written once in `posix.lisp` from the code that is there
+now, and once in `win32.lisp`:
+
+| Operation | POSIX, as today | Windows |
+|---|---|---|
+| reserve a window | anonymous, no access | a placeholder (`VirtualAlloc2`), its size rounded up to 64 KiB |
+| map the file at its head | `MAP_FIXED` | split the placeholder, map a view in its place (`MapViewOfFile3`) |
+| grow | map the whole file again at the base | split the tail, map only the new pages |
+| claim the range after the window | a hint, then compare | a placeholder at that address, joined to the tail |
+| flush | `msync` | each view (`FlushViewOfFile`), then the file (`FlushFileBuffers`) |
+| release | `munmap` | each view, then what is left of the placeholder |
+
+- On Windows a mapped file has several views, one per growth, and the
+  operations must know them. `mapped-file` is otherwise unchanged, and so
+  are its accessors: a read or a write is the same instruction.
+- A view's size is the file's exact length, not rounded up: Windows
+  refuses more. A growth that stays inside the last mapped page maps
+  nothing.
+- **Growth keeps its order:** the file is lengthened first, so a full disk
+  is found before anything is mapped. A failure leaves the mapping as it
+  was.
+- **`linear-hash.lisp` does not change,** nor do the allocator's or the
+  segment's callers of `extend-mapped-file`.
+- Every file the engine maps is marked sparse when it is created. A fresh
+  store is about 12 GB long and holds almost nothing.
+
+### 4.3 Renames, deletes and open files
+
+- `%posix-rename` replaces its target with a POSIX-semantics rename, so a
+  segment's rebuild swaps its file while readers still hold the old one.
+- **The engine's long-held handles do not ask for delete access** (a Lisp
+  stream could then not open the file), and share everything, so that a
+  rename or a delete by name still works.
+- A mapped file is unmapped before it is deleted, and a store is closed
+  before its directory is renamed. The code already does both where it
+  was read (`segment.lisp`, `shadow-store.lisp`); each unit checks its own
+  paths.
+- **A short retry.** Virus scanners and the search indexer open new files
+  for a moment, and a rename or delete then fails with a sharing error. A
+  rename, delete or directory removal is tried again for up to a second
+  on that error alone, then signals.
+
+### 4.4 Locks
+
+`flock` becomes `LockFileEx` on one byte far past any data, exclusive.
+Windows' locks shut other readers out of the bytes they cover, and the
+type registry reads the file it has locked. "Held elsewhere" is still NIL
+and any other failure still signals. Windows drops a dead process's
+locks.
+
+### 4.5 The rest of what the engine asks of the system
+
+| What | On Windows |
+|---|---|
+| random bytes (`utilities.lisp` reads `/dev/urandom`) | `BCryptGenRandom` |
+| the time of day | `GetSystemTimePreciseAsFileTime` |
+| `boot-identity` | the boot number Windows keeps in the page it shares with every process; it matched the registry's |
+| syncing a directory | `FlushFileBuffers` on a directory handle |
+| file modes (`fchmod`) | nothing: the file inherits its folder's permissions |
+| a file's data runs and allocated size | `FSCTL_QUERY_ALLOCATED_RANGES` |
+| a sparse copy (`shadow-store.lisp`) | the destination is marked sparse before it is written |
+| links and real paths (`backup.lisp`) | the reparse point's target; the path of an open handle |
+
+### 4.6 Building and testing
+
+- **The loader sets `:hunchentoot-no-ssl` on Windows,** before
+  Hunchentoot is loaded. A program that wants TLS from Hunchentoot itself
+  loads it first.
+- **The test scripts run in Git Bash.** They stop today because
+  `CL_SOURCE_REGISTRY` is written with Unix paths and separators.
+- **`tests/windows.sh`** runs every suite that has passed on Windows, each
+  in an image of its own, from a list in the repository. A unit adds the
+  suites it makes pass. It runs after every merge of `experiment` into
+  `windows-port`, because the CI hosts cannot see a Windows break.
+- A test that cannot apply on Windows is skipped there by name, with its
+  reason. No test is changed to pass. The segment tests that make `mmap`
+  fail do so through the operation instead, and keep what they assert.
+
+## 5. Phases
+
+Each unit is a branch off `windows-port`, with its tests, its lines in the
+CHANGELOG and `docs/windows.md`, and the coverage of what it changed.
+`experiment` is merged in before each unit.
+
+### Phase 1: the engine
+
+1. **The test runner, and loading.** The scripts run; the whole engine
+   loads without OpenSSL; `tests/windows.sh` exists with the suites that
+   touch no store.
+2. **File calls:** `win32.lisp` but for mapping, with the posix suite.
+3. **Mapping:** the six operations. Suites: mmap, segment, allocator,
+   linear hash, skip list, B+ tree. **The first goal is met here: a store
+   made, committed to, closed and reopened, with its data.**
+4. **Commits and recovery:** transactions, the replication log, the clock,
+   both registries. The acid suite, and the two kill scripts.
+5. **Copies, restore and backup:** `shadow-store.lisp`,
+   `system-restore.lisp`, `txn-log.lisp`, and `backup.lisp` once the work
+   on it under #604 has landed.
+6. **The rest of the engine:** the whole main suite, then concurrency,
+   both stress suites, query, spacetime, rules and algorithms.
+
+Finished when all of those pass on Windows, a store made on Linux opens
+and reads the same on Windows and the other way round, and a store whose
+process was killed in the middle of commits recovers.
+
+### Phase 2: replication
+
+The sockets, and the keep-alive options, whose numbers differ. The
+master and slave runs and the peer runs under `tests/`.
+
+Finished when they pass with both ends on Windows, and with a Linux
+master and a Windows slave.
+
+### Phase 3: REST and the GUI
+
+- The listener, the REST suite, the GUI suite and its browser run.
+- **REST users** are written with `htpasswd` and checked with `openssl
+  passwd`, two programs Windows does not have. Their paths become
+  settings, and a missing one is an error that says so.
+
+Finished when the suites pass and the workbench opens a store in a
+browser on Windows.
+
+### The merge
+
+`windows-port` merges into `experiment` when all three phases are
+finished and CI is green on it for Linux and arm64. Until then nothing of
+it is on `experiment`.
+
+## 6. Needs and limits
+
+- Windows 10 version 1803 or later, or a Server version with the same
+  calls; 64-bit x86.
+- **A store lives on a local NTFS volume.** A volume without sparse files
+  would hold 12 GB for an empty store, so `make-graph` refuses one and
+  says why. Network drives are not supported.
+- Paths up to 260 characters, Windows' ordinary limit, which SBCL's own
+  streams keep to.
+- A commit promises on Windows what it does elsewhere: it survives the
+  death of the process and not a power loss (#522).
+
+## 7. Memory
+
+The heap itself is the program's concern. What Windows changes, for
+`docs/windows.md`:
+
+- A full heap kills the process as on Linux, except for one large
+  allocation, which signals.
+- Windows counts every page of heap against RAM plus the page file, and
+  SBCL dies when that runs out, however empty its heap. The machine needs
+  a page file that covers the heap ceiling.
+- The engine's mapped files and windows are not counted against it.
+
+## 8. Not goals
+
+- Any Lisp but SBCL, 32-bit Windows, and Windows on ARM.
+- `graph-db/geos`, which needs a native library.
+- A Windows CI runner. It may be wanted after the merge.
+- Faster or slower paths on Linux and macOS: none changes there.
+
+## 9. Choices worth Kevin's eye
+
+Mine, each open to change:
+
+1. Growth adds to the tail (3, A), and not one full-size sparse file (B).
+2. OpenSSL is left out and not installed.
+3. A volume without sparse files is refused, and not only warned about.
+4. A rename or delete that meets another program's hold is retried for up
+   to a second.
+5. `htpasswd` and `openssl` stay outside programs, and are not rewritten
+   in Lisp.
+6. GEOS stays out.
+
+Needed from him during the work, each asked for when it comes up:
+
+- **Before unit 1:** installing the test libraries from Quicklisp on the
+  laptop (FiveAM, Drakma and what they need).
+- **At unit 6:** perhaps a larger page file. The laptop has 8 GB of RAM
+  and can promise about 9 GB in all; the main suite is run with a 12 to 16
+  GB ceiling elsewhere. Running each suite in its own image may be enough.
+- **At the end of each phase:** pushing `windows-port`, so that CI checks
+  Linux and arm64. A push of this repository is public.
+
+## 10. Left to the builder
+
+- How the operations keep track of a mapped file's views.
+- The names of the operations, and the split of `win32.lisp` if it grows
+  past one concern.
+- The order of suites inside a unit.
+- Which tests are skipped on Windows, each with its reason in the list.
+
+## 11. Not known yet
+
+- What the port costs in speed. The perf suite runs on the laptop at the
+  end of phase 1, to record a baseline; there is nothing to compare it
+  with.
+- Whether many growths of one file, each a view of its own, slow the
+  flush at close. Unit 3 measures 1,000.
+- What a power loss leaves. Not tested on any platform by this port.
