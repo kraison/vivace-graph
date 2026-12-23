@@ -2,8 +2,8 @@
 
 GH #10003. Written 2026-12-23 from Kevin's decisions of that day and from
 measurements on a Windows 10 laptop (22H2, x86-64, SBCL 2.6.11, NTFS,
-`windows-laptop-1`). For his approval; the plan follows it. The code is
-as it stood on `experiment` at f1f95b8.
+`windows-laptop-1`). Approved by him the same day, section 9 included. The
+code is as it stood on `experiment` at f1f95b8.
 
 ## 0. Why
 
@@ -29,8 +29,8 @@ By Kevin on 2026-12-23:
    merged into it. It merges into `experiment` only when the port is
    finished.
 
-Everything else below is a proposal, and section 9 lists the choices
-worth his eye.
+Everything else below was proposed to him and approved as a whole;
+section 9 lists the choices that were pointed out.
 
 ## 2. What was measured
 
@@ -320,9 +320,9 @@ The heap itself is the program's concern. What Windows changes, for
 - A Windows CI runner. It may be wanted after the merge.
 - Faster or slower paths on Linux and macOS: none changes there.
 
-## 9. Choices worth Kevin's eye
+## 9. Choices pointed out to Kevin
 
-Mine, each open to change:
+Proposed in the design, approved with it on 2026-12-23:
 
 1. Growth adds to the tail (3, A), and not one full-size sparse file (B).
 2. OpenSSL is left out and not installed.
