@@ -13,6 +13,9 @@
 # GRAPH-DB/TEST, binds them as RUN-TESTS does, runs just SUITE, and tears
 # the run's scratch parent down afterwards.
 #
+# RUN_SUITE_CORE names an SBCL core with GRAPH-DB/TEST already loaded, to
+# start from instead of loading it: tests/windows.sh makes one.
+#
 # It exits 0 when every check passed, 1 when one failed, and 2 when SUITE
 # names no FiveAM suite (or no argument was given).
 
@@ -53,7 +56,9 @@ cat > "$WORK/run-suite.lisp" <<'LISP'
     (when (probe-file setup)
       (load setup))))
 
-(asdf:load-system :graph-db/test)
+;; An image started from RUN_SUITE_CORE has it already.
+(unless (find-package "GRAPH-DB/TEST")
+  (asdf:load-system :graph-db/test))
 
 ;; Say which checkout got loaded: in a worktree the wrong graph-db is a
 ;; silent failure mode, so make it visible and checkable.
@@ -85,5 +90,6 @@ cat > "$WORK/run-suite.lisp" <<'LISP'
     (uiop:quit code)))
 LISP
 
-sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
+sbcl ${RUN_SUITE_CORE:+--core "$RUN_SUITE_CORE"} \
+  --dynamic-space-size "$TEST_HEAP" --non-interactive \
   --load "$HERE/tests/features.lisp" --load "$WORK/run-suite.lisp"

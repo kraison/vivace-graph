@@ -40,7 +40,8 @@ between releases; cutting a release renames it to the new version and dates it.
   first step). They share `tests/env.sh` for the source registry and the
   heap, which `GRAPH_DB_TEST_HEAP` sets (in MB; 16384 without it, 2048
   on Windows). On Windows `graph-db.asd` has Hunchentoot leave out
-  OpenSSL, unless Hunchentoot is already loaded.
+  OpenSSL, unless Hunchentoot is already loaded. `tests/windows.sh` runs
+  the suites that pass there; `docs/windows.md` says what Windows needs.
 
 ### Changed
 
