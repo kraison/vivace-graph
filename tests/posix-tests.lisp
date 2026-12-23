@@ -44,6 +44,9 @@ only honest one.  Ablate by restoring the plain FOREIGN-FUNCALL in
 the two conventions coincide -- that platform split is the whole of GH #218.
 ECL needs its own ablation: CFFI's varargs form drops MODE there too (mode
 000), so %POSIX-OPEN compiles a direct C call under #+ecl -- GH #306."
+  #+win32
+  (skip "Windows files have no mode; they inherit their folder's permissions")
+  #-win32
   (with-temp-directory (dir)
     (let* ((path (namestring (merge-pathnames "modeprobe" dir)))
            (fd (graph-db::%posix-open path (logior graph-db::+o-creat+
@@ -320,3 +323,60 @@ descriptor's position are as they were."
         (graph-db::%posix-close fd))
       (is (equalp (%octets 7 7 9 7 7 7 7 7 7 7 1 2 3 4 5 6 7 8 7 7)
                   (%file-octets path))))))
+
+;;; ---------------------------------------------------------------------------
+;;; GH #10003.  What a port must keep, asked of every platform.
+;;; ---------------------------------------------------------------------------
+
+(test w32-pwrite-past-four-gigabytes
+  "A file offset is 64 bits wide: octets written past 4 GiB land there,
+and not at the offset's low half."
+  (with-temp-directory (dir)
+    (let* ((path (merge-pathnames "far.bin" dir))
+           (at (+ (ash 1 32) 5))
+           (fd (%open-rw path)))
+      (unwind-protect
+           (progn
+             (graph-db::%mark-sparse fd)
+             (is (= 3 (graph-db::%posix-pwrite-octets
+                       fd (%octets 1 2 3) at)))
+             (is (= (+ at 3) (graph-db::%posix-file-size-fd fd))))
+        (graph-db::%posix-close fd))
+      (with-open-file (in path :element-type '(unsigned-byte 8))
+        (is (= 0 (read-byte in)))
+        (file-position in at)
+        (is (= 1 (read-byte in)))))))
+
+(test w32-extending-never-shortens
+  "Extending a file to less than its length leaves the length alone."
+  (with-temp-directory (dir)
+    (let ((fd (%open-rw (merge-pathnames "long.bin" dir))))
+      (unwind-protect
+           (progn
+             (graph-db::%posix-write-octets
+              fd (make-array 100 :element-type '(unsigned-byte 8)
+                                 :initial-element 7))
+             (graph-db::%posix-extend-file-backing fd 50)
+             (is (= 100 (graph-db::%posix-file-size-fd fd)))
+             (graph-db::%posix-extend-file-backing fd 150)
+             (is (= 150 (graph-db::%posix-file-size-fd fd))))
+        (graph-db::%posix-close fd)))))
+
+(test w32-rename-replaces-a-file-that-is-open
+  "The name has the new octets, and a descriptor on the replaced file
+still works."
+  (with-temp-directory (dir)
+    (let* ((old (merge-pathnames "old.bin" dir))
+           (new (merge-pathnames "new.bin" dir))
+           (held (%open-rw old)))
+      (unwind-protect
+           (progn
+             (graph-db::%posix-write-octets held (%octets 1 1))
+             (let ((fd (%open-rw new)))
+               (graph-db::%posix-write-octets fd (%octets 2 2 2))
+               (graph-db::%posix-close fd))
+             (graph-db::%posix-rename new old)
+             (is (equalp (%octets 2 2 2) (%file-octets old)))
+             (is (null (probe-file new)))
+             (is (= 2 (graph-db::%posix-file-size-fd held))))
+        (graph-db::%posix-close held)))))

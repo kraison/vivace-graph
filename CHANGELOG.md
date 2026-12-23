@@ -42,6 +42,9 @@ between releases; cutting a release renames it to the new version and dates it.
   on Windows). On Windows `graph-db.asd` has Hunchentoot leave out
   OpenSSL, unless Hunchentoot is already loaded. `tests/windows.sh` runs
   the suites that pass there; `docs/windows.md` says what Windows needs.
+  `win32.lisp` stands in for `posix.lisp` there: files, locks and
+  renames so far, a rename waiting up to a second for a program that
+  holds the file. No store can be made there yet.
 
 ### Changed
 

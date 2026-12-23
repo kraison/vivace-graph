@@ -244,6 +244,12 @@ Signals an error if lseek or write fails (e.g. ENOSPC)."
         (error "posix write failed to extend file fd ~D to ~D bytes (wrote ~D bytes)"
                fd new-length written)))))
 
+(defun %mark-sparse (fd)
+  "Let the file of FD have holes.  Returns T: every file here may.  On
+Windows (win32.lisp) one must be asked."
+  (declare (ignore fd))
+  t)
+
 (defun %posix-fchmod (fd mode)
   (cffi:foreign-funcall "fchmod" :int fd :unsigned-int mode :int))
 

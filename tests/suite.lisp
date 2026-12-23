@@ -94,10 +94,7 @@ everything."
   "ftruncate(2) PATH to LENGTH: extends with a hole that owns no block
 (#434; posix-tests and detach-tests use it)."
   (let ((fd (graph-db::%posix-open path graph-db::+o-rdwr+)))
-    (unwind-protect
-         (unless (zerop (cffi:foreign-funcall "ftruncate" :int fd
-                                              :long length :int))
-           (error "ftruncate failed for ~A" path))
+    (unwind-protect (graph-db::%posix-ftruncate fd length)
       (graph-db::%posix-close fd))))
 
 (defmacro with-temp-directory ((var) &body body)
