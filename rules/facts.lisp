@@ -132,6 +132,52 @@ arities."
                              (index-lookup g class-name slots value)
                            (query-precondition-error () '()))))))
 
+(defvar *claim-files* nil
+  "NIL, or an EQUAL hash table: the claims of each subject that goals with
+both ends bound have read, filed by object key (GH #658).  Bound by
+WITH-CLAIM-FILES around a part of a rule run that only reads.")
+
+(defmacro with-claim-files (&body body)
+  "Run BODY, which must write no claim, reading a subject's claims once
+for all its goals that bind the object too."
+  `(let ((*claim-files* (or *claim-files*
+                            (make-hash-table :test 'equal))))
+     ,@body))
+
+(defun %file-claims-by-object (claims binary)
+  "CLAIMS by object key, each key's in CLAIMS' order.  Unary ones, which
+no bound object matches, are left out.  NIL when a key is no string: a
+goal's string also equals a keyword's name (PROLOG-EQUAL), so no file
+answers for it."
+  (let ((file (make-hash-table :test 'equal)))
+    (dolist (c claims)
+      (when (typep c binary)
+        (let ((key (graph-db.spacetime:claim-object-key c)))
+          (unless (stringp key)
+            (return-from %file-claims-by-object nil))
+          (push c (gethash key file)))))
+    (maphash (lambda (key row) (setf (gethash key file) (nreverse row)))
+             file)
+    file))
+
+(defun %subject-claims (parent binary slots value okey)
+  "%SCOPE-LOOKUP of a subject's claims.  Of those, a goal that binds the
+object key OKEY too is spared the ones to other objects under
+WITH-CLAIM-FILES; a few claims are not worth a file."
+  (let* ((filing (and *claim-files* (stringp okey)))
+         (name (and filing (list* (second value) (third value) parent
+                                  (first value))))
+         (file (and filing (gethash name *claim-files*))))
+    (if file
+        (gethash okey file)
+        (let ((claims (%scope-lookup parent slots value)))
+          (when (and filing (nthcdr 16 claims))
+            (setf file (%file-claims-by-object claims binary)))
+          (cond (file
+                 (setf (gethash name *claim-files*) file)
+                 (gethash okey file))
+                (t claims))))))
+
 (defun %exclude-producers (candidates)
   "CANDIDATES with every claim matching a (PRODUCER . RELATION) pair of
 *CLAIM-EXCLUDE-PRODUCERS* removed -- both halves, so the producer's
@@ -454,16 +500,17 @@ candidate first, and a NIL return drops the candidate before
             (:subject-relation-index
              (mapc #'emit
                    (append (%exclude-producers
-                            (%scope-lookup
-                             parent +claim-subject-relation-index-slots+
-                             (list sns skey rel)))
+                            (%subject-claims
+                             parent binary
+                             +claim-subject-relation-index-slots+
+                             (list sns skey rel) okey))
                            (%derived-by-subject rel (cons sns skey)))))
             (:subject-index
              (mapc #'emit
                    (append (%exclude-producers
-                            (%scope-lookup parent
-                                           +claim-subject-index-slots+
-                                           (list sns skey)))
+                            (%subject-claims
+                             parent binary +claim-subject-index-slots+
+                             (list sns skey) okey))
                            (%derived-by-subject nil (cons sns skey)))))
             (:object-index
              (mapc #'emit
