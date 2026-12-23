@@ -366,3 +366,106 @@ key names, and the one: a current one if any is."
                                               (cost-day 1)))))
           (check "in the transaction"))
         (check "after it")))))
+
+;;; --- answers the shorter reads must keep --------------------------------
+
+(defun %cost-move (claim &key relation subject)
+  "CLAIM, saved under another RELATION or SUBJECT key."
+  (let ((c (graph-db:copy claim)))
+    (when relation (setf (claim-relation c) relation))
+    (when subject (setf (claim-subject-key c) subject))
+    (graph-db:save c)))
+
+(test cost-a-run-moved-onto-another-is-refused
+  "An update that changes a claim's relation or subject brings it to a
+base tuple the store does not file it under yet; a stored run there, one
+made beside it, and one moved with it are all its rivals."
+  (flet ((put (relation subject from to)
+           (%tt-run subject "x" (cost-day from) (cost-day to)
+                    :relation relation)))
+    (with-claim-graph (g)
+      (let (other elsewhere third fourth)
+        (with-transaction ()
+          (put "in-state" "s" 0 9)
+          (setf other (put "other" "s" 5 20)
+                elsewhere (put "in-state" "t" 5 20)
+                third (put "other" "u" 5 20)
+                fourth (put "in-state" "v" 15 30)))
+        (signals extent-disjointness-violation
+          (with-transaction () (%cost-move other :relation "in-state")))
+        (signals extent-disjointness-violation
+          (with-transaction () (%cost-move elsewhere :subject "s")))
+        (signals extent-disjointness-violation
+          (with-transaction ()
+            (%cost-move third :relation "in-state")
+            (put "in-state" "u" 0 9)))
+        (signals extent-disjointness-violation
+          (with-transaction ()
+            (%cost-move elsewhere :subject "w")
+            (%cost-move fourth :subject "w")))
+        (is (null (check-extent-disjointness g 'tt-claim)))
+        ;; Moved away, a run is no rival where it stood.
+        (finishes
+          (with-transaction ()
+            (%cost-move elsewhere :subject "w")
+            (put "in-state" "t" 0 30)))
+        (is (null (check-extent-disjointness g 'tt-claim)))))))
+
+(test cost-a-membership-moved-into-a-set-is-counted
+  "As above for a declared set: a claim whose relation or subject is
+changed joins the set's members of the subject it is moved to."
+  (%mb-with-decl
+    (with-claim-graph (g)
+      (flet ((member-of (subject relation class)
+               (make-ct-claim-binary
+                :subject-namespace :region :subject-key subject
+                :relation relation :object-namespace :classes
+                :object-key class :producer "p" :standing :observed)))
+        (let (maybe other)
+          (with-transaction ()
+            (member-of "s" "instance-of" "observation")
+            (setf maybe (member-of "s" "maybe" "fortification")
+                  other (member-of "t" "instance-of" "fortification")))
+          (signals membership-disjointness-violation
+            (with-transaction ()
+              (%cost-move maybe :relation "instance-of")))
+          (signals membership-disjointness-violation
+            (with-transaction () (%cost-move other :subject "s")))
+          ;; Saved where it stands, a member is still one member.
+          (finishes (with-transaction ()
+                      (%cost-move other :subject "t")))
+          (is (null (check-disjoint-memberships g))))))))
+
+(test cost-an-identity-key-is-matched-as-written
+  "A string that reads as a claim's key, but is not the key the claim
+has, names nothing."
+  (with-claim-graph (g)
+    (let (dated plain)
+      (with-transaction ()
+        (setf dated (%tt-run "s" "x" (cost-day 0) (cost-day 9))
+              plain (make-ct-claim-binary
+                     :subject-namespace :region :subject-key "s"
+                     :relation "has" :object-namespace :state
+                     :object-key "a|b" :producer "p"
+                     :standing :observed)))
+      (dolist (c (list dated plain))
+        (let ((key (claim-identity-key c)))
+          (is-true (claim-by-identity-key g key))
+          (dolist (bad (list (concatenate 'string key "|nil")
+                             (concatenate 'string "\\" key)
+                             (concatenate 'string key " junk")))
+            (is (null (claim-by-identity-key g bad)) "~S" bad)))))))
+
+(test cost-a-claim-is-linked-with-own-writes-off
+  "*READ-OWN-WRITES* turns a caller's reads off, not the edge from a claim
+to the thing its transaction makes."
+  (with-ee-graph (g)
+    (let ((claim (with-transaction ()
+                   (let ((graph-db:*read-own-writes* nil))
+                     (ee-thing "new")
+                     (make-ee-claim-unary
+                      :subject-namespace :ee-things :subject-key "new"
+                      :relation "seen" :producer "p"
+                      :standing :observed)))))
+      (is (= 1 (length (graph-db:outgoing-edges
+                        claim :graph g :edge-type 'subject-of)))))))

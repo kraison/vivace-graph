@@ -173,39 +173,42 @@ design §2.4); otherwise all of them when there is more than one."
 
 (defun %post-commit-reader (view graph)
   "A function of a FAMILY, a subject's namespace and key, and a RELATION:
-those claims as the committing transaction will leave them.  The store's
-index rows each mapped through VIEW (an updated or retracted row in its
-post-commit version, a deleted one absent), plus the claims this
-transaction CREATES, which the index does not hold yet.  A family's
-creates are sorted once, not walked at each question (GH #658)."
-  (let ((created (make-hash-table :test 'eq)))  ; parent -> name -> nodes
+those claims as the committing transaction will leave them: the ones it
+writes, each under the names it is written with, whatever the store's
+index still files it under, and the store's own that it does not write.
+A family's writes are sorted once, not walked at each question (GH
+#658)."
+  (let ((written (make-hash-table :test 'eq))   ; parent -> name -> nodes
+        (own (make-hash-table :test 'eq)))      ; node -> true
     (labels ((name (namespace key relation)
                (list key relation namespace))
-             (creates (parent)
+             (written (parent)
                ;; There is NO shared CLAIM class -- each family's PARENT
                ;; holds the spliced slots -- so membership in the family
                ;; is the test.
-               (or (gethash parent created)
+               (or (gethash parent written)
                    (let ((table (make-hash-table :test 'equal)))
                      (dolist (w (graph-db:view-writes view))
                        (let ((c (graph-db::node w)))
-                         (when (and (typep w 'graph-db::tx-create)
-                                    (typep c parent))
+                         (when (and (typep c parent)
+                                    (not (graph-db:deleted-p c)))
+                           (setf (gethash c own) t)
                            (push c (gethash
                                     (name (claim-subject-namespace c)
                                           (claim-subject-key c)
                                           (claim-relation c))
                                     table)))))
-                     (setf (gethash parent created) table)))))
+                     (setf (gethash parent written) table)))))
       (lambda (family namespace key relation)
         (let ((parent (claim-family-parent family)))
-          (append (gethash (name namespace key relation) (creates parent))
+          (append (gethash (name namespace key relation) (written parent))
                   (loop for c in (graph-db:index-lookup
                                   graph parent
                                   '(subject-namespace subject-key relation)
                                   (list namespace key relation))
                         for v = (graph-db:view-node view (graph-db:id c))
-                        when v collect v)))))))
+                        when (and v (not (gethash v own)))
+                          collect v)))))))
 
 (defun %validate-membership-disjointness (tx graph)
   "The commit validator (GRAPH-DB:*COMMIT-VALIDATORS*).  For every

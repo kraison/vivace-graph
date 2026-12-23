@@ -939,14 +939,16 @@ apply can bind anew between two reads (GH #658)."
              (key-hash-form (if (eq (unique-index-scope uix) :origin)
                                 (rest key)
                                 key))))
-      (%own-filed ov (list :unique owner (unique-index-slot-name uix)
-                           (unique-index-slot-names uix))
-                  (form key)
-                  (lambda () (make-hash-table :test 'equal))
-                  (lambda (n)
-                    (when (and (not (deleted-p n)) (typep n owner))
-                      (let ((k (%node-unique-key uix n graph)))
-                        (and k (form k)))))))))
+      (remove-if
+       #'deleted-p
+       (%own-filed ov (list :unique owner (unique-index-slot-name uix)
+                            (unique-index-slot-names uix))
+                   (form key)
+                   (lambda () (make-hash-table :test 'equal))
+                   (lambda (n)
+                     (when (typep n owner)
+                       (let ((k (%node-unique-key uix n graph)))
+                         (and k (form k))))))))))
 
 (defun unique-lookup (graph class-name slot-name value)
   "The live node holding VALUE under the unique constraint on

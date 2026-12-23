@@ -20,22 +20,25 @@
 CLASS with no index in GRAPH; INDEX-LOOKUP answers for any other."
   (let ((ov (graph-db::current-overlay graph)))
     (when ov
-      (graph-db::%own-filed
-       ov (list :source class slot) key
-       (lambda () (make-hash-table :test 'equal))
-       (lambda (n)
-         (when (and (not (graph-db:deleted-p n)) (typep n class)
-                    (slot-boundp n slot))
-           (let ((v (slot-value n slot)))
-             (and (stringp v) v))))))))
+      (remove-if #'graph-db:deleted-p
+                 (graph-db::%own-filed
+                  ov (list :source class slot) key
+                  (lambda () (make-hash-table :test 'equal))
+                  (lambda (n)
+                    (when (and (typep n class) (slot-boundp n slot))
+                      (let ((v (slot-value n slot)))
+                        (and (stringp v) v)))))))))
 
 (defun %same-store-candidates (graph namespace key)
   "Distinct nodes in GRAPH that are registered sources of NAMESPACE with
 identity key KEY, the open transaction's own among them (GH #408).  NIL,
 never a signal, for an unknown namespace (spec sec.4.1 steps 1-2).
 Reads *NAMESPACE-SOURCES* directly: an unregistered namespace is the
-common case and must not cost a condition per write (GH #369)."
-  (let ((hits '()))
+common case and must not cost a condition per write (GH #369).
+*READ-OWN-WRITES* is a caller's switch for its own reads: turned off, it
+must not cost a claim its edge."
+  (let ((hits '())
+        (graph-db:*read-own-writes* t))
     (dolist (class (gethash namespace *namespace-sources*))
       (let ((slot (%identity-slot class)))
         (dolist (n (handler-case

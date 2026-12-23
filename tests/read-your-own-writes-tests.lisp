@@ -896,3 +896,35 @@ commit applies them (GH #658: writes now arrive one at a time)."
                     (graph-db::overlay-of graph-db::*transaction*) (id a))
                    'graph-db::tx-delete))
         (is (null (index-lookup g 'ryow-node 'tag "t")))))))
+
+(test ryow-a-change-behind-the-files-back-is-seen
+  "A node's deleted flag set and cleared again without a write, and a
+key's own string changed in place and saved: the filed reads answer from
+the node as it is (GH #658)."
+  (with-ryow-graph (g)
+    (flet ((hits (tag)
+             (length (index-lookup g 'ryow-node 'tag tag))))
+      (with-transaction ()
+        (let ((n (make-ryow-node :k "a" :tag "t"))
+              (u (make-ryow-cost :ck "a" :cu "a")))
+          (is (= 1 (hits "t")))
+          (is-true (unique-lookup g 'ryow-cost 'cu "a"))
+          (setf (graph-db::deleted-p n) t
+                (graph-db::deleted-p u) t)
+          (is (= 0 (hits "t")))
+          (is (null (unique-lookup g 'ryow-cost 'cu "a")))
+          (setf (graph-db::deleted-p n) nil
+                (graph-db::deleted-p u) nil)
+          (is (= 1 (hits "t")))
+          (is-true (unique-lookup g 'ryow-cost 'cu "a"))))
+      (let ((stored (with-transaction ()
+                      (make-ryow-node :k "b" :tag (copy-seq "u")))))
+        (with-transaction ()
+          (let ((c (copy stored)) (tag (copy-seq "v")))
+            (setf (ryow-node-tag c) tag)
+            (save c)
+            (is (= 1 (hits "v")))
+            (setf (char tag 0) #\w
+                  (ryow-node-tag c) tag)
+            (is (= 0 (hits "v")))
+            (is (= 1 (hits "w")))))))))

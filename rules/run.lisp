@@ -1347,11 +1347,11 @@ reconciled so far (derived validity §4)."
   "A rule's standing claims by dedupe key, as %ROUND-DELTA and the
 delta paths' reconcile resolve them (#457 spec §2): TABLE maps a key to
 its claim, or to NIL for a cached miss; under LAZY-P a key TABLE lacks
-is resolved through %CLAIM-BY-DEDUPE-KEY on GRAPH for COMPILED and
-remembered.  The full path seeds TABLE with the whole derivation
-(%SEEDED-EXISTING); the forward path starts empty (%LAZY-EXISTING).
-SUBJECTS maps (subject namespace, key, relation) to what
-%SUBJECT-CLAIMS-BY-KEY read for it, once for all its keys (GH #658)."
+is resolved on GRAPH for COMPILED through SUBJECTS and remembered.  The
+full path seeds TABLE with the whole derivation (%SEEDED-EXISTING); the
+forward path starts empty (%LAZY-EXISTING).  SUBJECTS maps (subject
+namespace, key, relation) to what %SUBJECT-CLAIMS-BY-KEY read for it,
+once for all its keys (GH #658)."
   (table (make-hash-table :test 'equal))
   (subjects (make-hash-table :test 'equal))
   lazy-p graph compiled)

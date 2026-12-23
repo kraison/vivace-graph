@@ -284,7 +284,9 @@ claims the subject has (GH #658)."
                           ,relation ,@(when start (list extent))))
                      ;; A family this graph does not hold.
                      (graph-db:query-precondition-error () nil))))
-            (when (and c (claim-current-p c))
+            ;; The split reads more strings than the engine writes.
+            (when (and c (claim-current-p c)
+                       (string= key (claim-identity-key c)))
               (setf found c))))))))
 
 (defun claim-by-identity-key (graph key)

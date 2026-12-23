@@ -121,6 +121,14 @@ Trap: it walks the write set; a read with a key asks %OWN-FILED."
              (own-writes-effective (tx-overlay-own ov)))
     out))
 
+(defun %frozen-key (key)
+  "KEY with its strings copied: a slot's own string may be changed in
+place, and a hash table's key may not."
+  (typecase key
+    (string (copy-seq key))
+    (cons (cons (%frozen-key (car key)) (%frozen-key (cdr key))))
+    (t key)))
+
 (defun %file-own-writes (own file)
   "Bring FILE up to the end of OWN's log."
   (let ((log (own-writes-log own))
@@ -133,7 +141,8 @@ Trap: it walks the write set; a read with a key asks %OWN-FILED."
                     (old (gethash id filed)))
                (cond ((null key) (remhash id filed))
                      ((and old (equal key (cdr old))))
-                     (t (let ((entry (cons id key)))
+                     (t (let* ((key (%frozen-key key))
+                               (entry (cons id key)))
                           (push entry (gethash key entries))
                           (setf (gethash id filed) entry))))
                ;; Last: a KEY-FN that signals is asked again.
@@ -142,8 +151,9 @@ Trap: it walks the write set; a read with a key asks %OWN-FILED."
 (defun %own-filed (ov name key make-entries key-fn)
   "The own nodes that file NAME holds under KEY, newest first.  NAME, an
 EQUAL key, stands for KEY-FN, a function of a node; MAKE-ENTRIES makes a
-table for its keys.  Trap: in-place surgery on a slot's value, no slot
-set, goes unseen until the node is saved."
+table for its keys.  Deleted nodes are among them, the caller to drop.
+Trap: a change that sets no persistent slot, surgery on a slot's value or
+an edge's FROM or TO, goes unseen until the node is saved."
   (let* ((own (tx-overlay-own ov))
          (file (or (gethash name (own-writes-files own))
                    (setf (gethash name (own-writes-files own))

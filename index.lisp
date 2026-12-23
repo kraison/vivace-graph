@@ -553,16 +553,17 @@ is a new one at each read (GH #416, #658)."
   (let ((owner (slot-index-owner-name six))
         (slots (slot-index-slot-names six))
         (depth (length key)))
-    (%own-filed ov (list* :index owner depth
-                          (slot-index-canonicalizers six) slots)
-                (key-hash-form key)
-                (lambda () (make-hash-table :test 'equal))
-                (lambda (n)
-                  (when (and (not (deleted-p n)) (typep n owner)
-                             (%tuple-indexable-p n slots))
-                    (let ((k (%index-tuple-key six n)))
-                      (when (<= depth (length k))
-                        (key-hash-form (subseq k 0 depth)))))))))
+    (remove-if
+     #'deleted-p
+     (%own-filed ov (list* :index owner depth
+                           (slot-index-canonicalizers six) slots)
+                 (key-hash-form key)
+                 (lambda () (make-hash-table :test 'equal))
+                 (lambda (n)
+                   (when (and (typep n owner) (%tuple-indexable-p n slots))
+                     (let ((k (%index-tuple-key six n)))
+                       (when (<= depth (length k))
+                         (key-hash-form (subseq k 0 depth))))))))))
 
 (defun overlay-index-members (ov six &key key prefix start end)
   "The open transaction's own live nodes that SIX indexes, as
