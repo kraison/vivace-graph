@@ -1070,3 +1070,259 @@ LINK-CLAIM-ENDPOINTS."
              (is-true (run-rules-is-quiet g)))
         (graph-db.rules:unregister-thing-maker :tw-items)
         (ignore-errors (close-graph g))))))
+
+;;; --- a namespace variable as a part -----------------------------------------
+
+(defparameter *tw-ns-body*
+  "(claim ?p twp-claim ?ns ?m \"says\" \"tw-items\" ?s)
+   (claim-current ?p)")
+
+(test a-namespace-may-be-a-key-part
+  "Its wire name is the part, and the same variable may stand as a
+namespace of the head; one of three premises lost, and then the rest."
+  (with-tw-store (g)
+    (graph-db.rules:enable-forward-rules g)
+    (tw-rule g "nsk" :head (tw-head "nsk" "?ns ?s" "(thing-key ?ns ?s)")
+                     :body *tw-ns-body*)
+    (tw-fact g "m1" "says" "a")
+    (tw-fact g "m2" "says" "a")
+    (tw-fact g "m3" "says" "b")
+    (is (equal '(("tw-items/a" . "a") ("tw-items/b" . "b"))
+               (tw-said g "nsk")))
+    (with-transaction ((graph-db::transaction-manager g))
+      (dolist (m '("m1" "m3"))
+        (dolist (c (graph-db.spacetime:claims-touching
+                    g 'twp-claim :tw-items m :role :subject
+                                             :relation "says"))
+          (retract-claim c))))
+    (is (equal '(("tw-items/a" . "a")) (tw-said g "nsk")))
+    (is-true (run-rules-is-quiet g))
+    (tw-end g "m2" "says")
+    (is (null (tw-said g "nsk")))))
+
+(test a-merging-rule-may-spell-a-namespace
+  (with-tw-store (g)
+    (tw-rule g "up" :family "twt-claim"
+                    :head (tw-head "up" "?ns ?h" "(thing-key ?ns ?s)"
+                                   "twt-claim")
+                    :body "(claim ?p twt-claim ?ns ?s \"on\"
+                                  \"tw-items\" ?h)
+                           (claim-current ?p)")
+    (tw-fact g "a" "on" "h" (ts 2020 1 1) (ts 2036 1 1))
+    (let ((report (first (graph-db.rules:run-rules g))))
+      (is (eq :derived (graph-db.rules:rule-report-outcome report)))
+      (is (equal '(("tw-items/a" . "h")) (tw-said g "up" 'twt-claim))))))
+
+;;; --- reading its own conclusions, by any claim goal -------------------------
+
+(defun tw-own-refusal (g body)
+  "The text a rule \"mk\", of twp-claim, is refused with, or NIL."
+  (tk-refusal g :name "mk" :family "twp-claim"
+                :head (tw-head "mk" "nil nil" "(thing-key \"x\" ?s)")
+                :body body))
+
+(defparameter *tw-full* "(claim ?p twp-claim \"tw-items\" ?s \"full\"
+                                nil nil)")
+(defparameter *tw-mk* "(claim ?q twp-claim \"tw-items\" ?s \"mk\" nil nil)")
+
+(test a-making-rule-s-own-conclusions-are-found-at-any-nesting
+  (with-tw-store (g)
+    (is (null (tw-own-refusal g *tw-full*)))
+    (dolist (body (list
+                   (format nil "(or ~A ~A)" *tw-full* *tw-mk*)
+                   (format nil "~A (or (= ?s \"a\") (and ~A))"
+                           *tw-full* *tw-mk*)
+                   "(claim ?d derivation \"claim\" ?s \"derived-from\"
+                           ?n ?k)"
+                   (format nil "~A (claim-producer ?q \"rule/mk\")
+                                (or ~A (= ?s \"a\"))"
+                           *tw-full* *tw-mk*)
+                   "(claim-producer ?q \"rule/mk\")
+                    (node-slot-value ?q subject-key ?s)"
+                   (format nil "(or ~A (claim ?q twp-claim \"tw-items\" ?s
+                                              ?r nil nil))" *tw-full*)
+                   (format nil "(or ~A (claim ?q ?f \"tw-items\" ?s ?r
+                                              nil nil))" *tw-full*)
+                   (format nil "(or ~A (claim ?d derivation \"claim\" ?s ?r
+                                              ?n ?k))" *tw-full*)))
+      (is (search "its own" (tw-own-refusal g body)) "~A" body))
+    (is (null (tw-own-refusal
+               g (format nil "(or ~A (claim ?q twp-claim \"tw-items\" ?s
+                                            \"half\" nil nil))"
+                         *tw-full*))))))
+
+(test a-making-rule-s-own-conclusions-are-found-through-another-rule
+  (dolist (other `(("full" "twp-claim"
+                    ,(format nil "(or ~A (claim ?p twp-claim \"tw-items\"
+                                    ?s \"half\" nil nil))" *tw-mk*)
+                    ,*tw-full*)
+                   ("wide" "twt-claim" ,*tw-mk*
+                    "(claim ?p twt-claim \"tw-items\" ?s ?r nil nil)")
+                   ("full" "twp-claim"
+                    "(claim-producer ?q \"rule/mk\")
+                     (node-slot-value ?q subject-key ?s)"
+                    ,*tw-full*)
+                   ("full" "twp-claim" ,*tw-mk*
+                    "(claim-producer ?q \"rule/other\")
+                     (node-slot-value ?q subject-key ?s)")))
+    (destructuring-bind (relation family body mine) other
+      (with-tw-store (g)
+        (is (null (tw-own-refusal g mine)) "before: ~A" mine)
+        (tw-rule g "other" :family family
+                           :head (tw-head relation "nil nil" "?s" family)
+                           :body body)
+        (is (search "its own" (tw-own-refusal g mine)) "~A" body)))))
+
+(test a-making-rule-s-own-conclusions-are-found-through-a-production
+  "By what it declares it writes, its family named or not."
+  (dolist (write '("full" ("twp-claim" "full")))
+    (with-tw-store (g)
+      (setf (gethash "tw-act" graph-db.rules:*production-actions*)
+            (constantly nil))
+      (unwind-protect
+           (progn
+             (with-transaction ((graph-db::transaction-manager g))
+               (graph-db.rules:make-production
+                :graph g :name "act" :version "1" :action "tw-act"
+                :body *tw-mk* :writes (list write)))
+             (is (search "its own" (tw-own-refusal g *tw-full*)))
+             (is (search "its own"
+                         (tw-own-refusal
+                          g "(claim ?p twp-claim \"tw-items\" ?s \"full\"
+                                    nil nil)
+                             (or (= ?s \"a\") (claim ?q twp-claim
+                                \"tw-items\" ?s ?r nil nil))"))))
+        (remhash "tw-act" graph-db.rules:*production-actions*)))))
+
+(test a-loop-elsewhere-does-not-refuse-a-making-rule
+  "A recursive rule it reads, and a rule nothing leads back from."
+  (with-tw-store (g)
+    (tw-rule g "full" :head (tw-head "full" "nil nil" "?s")
+                      :body (format nil "(or (claim ?p twp-claim
+                         \"tw-items\" ?s \"half\" nil nil) ~A)" *tw-full*))
+    (tw-rule g "after" :head (tw-head "after" "nil nil" "?s")
+                       :body *tw-mk*)
+    (is (null (tw-own-refusal g *tw-full*)))))
+
+;;; --- the smaller ones -------------------------------------------------------
+
+(test a-violation-of-another-class-is-not-a-lost-thing
+  "An after-commit hook's own violation, of the same key: the run is not
+done again."
+  (with-tw-store (g)
+    (tw-fact g "a" "full")
+    (let* ((calls 0)
+           (rule (tw-rule g "open"))
+           (graph-db::*after-commit-hooks*
+             (append graph-db::*after-commit-hooks*
+                     (list (lambda (tx)
+                             (declare (ignore tx))
+                             (when (and *tk-made*
+                                        (= 0 (shiftf calls (1+ calls))))
+                               (error
+                                'graph-db:unique-constraint-violation
+                                :class-name 'tw-other
+                                :slot-name '(other-id)
+                                :value (list (first *tk-made*))
+                                :existing-id (graph-db::gen-id))))))))
+      (let ((report (graph-db.rules:run-rule g rule)))
+        (is (eq :refused (graph-db.rules:rule-report-outcome report)))
+        (is (equal '("full/a") *tk-made*))
+        (is (equal '(("full/a")) (tw-said g "open")))))))
+
+(test a-maker-s-own-transaction-refuses-the-run
+  "WITH-TRANSACTION never joins the run's: what it makes is committed at
+once, whatever becomes of the run."
+  (with-tw-store (g)
+    (graph-db.rules:register-thing-maker
+     :tw-items (lambda (graph namespace key)
+                 (declare (ignore namespace))
+                 (with-transaction ((graph-db::transaction-manager graph))
+                   (make-tw-item :graph graph :item-id key))))
+    (tw-fact g "a" "full")
+    (let ((report (graph-db.rules:run-rule g (tw-rule g "open"))))
+      (is (eq :refused (graph-db.rules:rule-report-outcome report)))
+      (is (search "transaction of its own"
+                  (princ-to-string
+                   (graph-db.rules:rule-report-refusals report)))))))
+
+(test a-head-with-no-relation-hurts-no-other-rule
+  "DEF-RULE does not check its text, so such a rule is refused at its own
+run, and only there."
+  (with-tw-store (g)
+    (dolist (rel '("(thing-key \"x\")" "5"))
+      (unwind-protect
+           (progn
+             (graph-db.rules::%register-def-rule
+              "bad" :version "1" :family 'twp-claim
+              :head (format nil "(claim ?c twp-claim \"tw-items\" ?s ~A
+                                        nil nil)" rel)
+              :body *tw-full*)
+             (is (null (tw-own-refusal g *tw-full*)) "~A" rel))
+        (remhash "bad" graph-db.rules::*def-rules*)))))
+
+;;; --- a key that is an integer in the body (#10024) --------------------------
+
+(defun ik-standing (g family)
+  "The subject keys of FAMILY's current \"counted\" claims, sorted."
+  (sort (loop for c in (claims-by-relation g family "counted")
+              when (claim-current-p c)
+                collect (claim-subject-key c))
+        #'string<))
+
+(defun ik-body (n)
+  (format nil "(claim ?p rt-claim \"host\" ?h \"runs\" \"app\" \"web\")
+               (claim-current ?p) (= ?n ~S)" n))
+
+(test an-integer-key-is-re-derived
+  "A key is stored as text; the body's value may be the integer it
+renders.  One of two supports withdrawn, the conclusion stands; both,
+and it ends.  A string of digits is itself, leading zeros and all."
+  (dolist (n '(7 -7 "7" "007"))
+    (with-rules-graph (g)
+      (write-rule g :name "ik" :version "1" :family "rt-claim"
+                    :head "(claim ?c rt-claim \"num\" ?n \"counted\"
+                                  nil nil)"
+                    :body (ik-body n))
+      (graph-db.rules:enable-forward-rules g)
+      (seed g)
+      (let ((key (princ-to-string n)))
+        (is (equal (list key) (ik-standing g 'rt-claim)))
+        (retract-claim (runs-web-premise g "h2"))
+        (is (equal (list key) (ik-standing g 'rt-claim)) "~S" n)
+        (is-true (run-rules-is-quiet g))
+        (retract-claim (runs-web-premise g "h1"))
+        (is (null (ik-standing g 'rt-claim)))))))
+
+(test a-merging-rule-derives-an-integer-key
+  "It re-derives every tuple with its head bound, so it concluded
+nothing."
+  (with-rules-graph (g)
+    (union-deploy g "web" "h1" (ts 2020 1 1) (ts 2036 1 1))
+    (let ((report
+            (graph-db.rules:run-rule
+             g (write-rule g :name "ik" :version "1" :family "rtt-claim"
+                             :head "(claim ?c rtt-claim \"app\" ?a
+                                           \"counted\" \"num\" ?n)"
+                             :body (concatenate 'string *union-body*
+                                                " (= ?n 7)")))))
+      (is (= 1 (graph-db.rules:rule-report-derived report)))
+      (is (equal '("web") (ik-standing g 'rtt-claim))))))
+
+(test an-integer-part-of-a-thing-key-is-re-derived
+  (with-tw-store (g)
+    (graph-db.rules:enable-forward-rules g)
+    (tw-rule g "open"
+             :head (tw-head "open" "nil nil"
+                            "(thing-key \"full\" ?n ?s ?n)")
+             :body (concatenate 'string *tw-body* " (= ?n 7)"))
+    (tw-fact g "a" "full")
+    (tw-fact g "a" "full")
+    (is (equal '(("full/7/a/7")) (tw-said g "open")))
+    (with-transaction ((graph-db::transaction-manager g))
+      (retract-claim (first (graph-db.spacetime:claims-touching
+                             g 'twp-claim :tw-items "a"
+                             :role :subject :relation "full"))))
+    (is (equal '(("full/7/a/7")) (tw-said g "open")))
+    (tw-end g "a" "full")
+    (is (null (tw-said g "open")))))

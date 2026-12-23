@@ -68,12 +68,14 @@ report says why.
 | Case | Refusal |
 |---|---|
 | No maker for the namespace | `:thing-maker`, naming the namespace |
-| The maker signals, or returns something that is not that thing | `:thing-maker`, with its text |
-| A part that is not a string or an integer, or an empty key | `:rule` |
+| The maker signals, returns something that is not that thing, or makes it in a transaction of its own | `:thing-maker`, with its text |
+| A part that is not a string, an integer or a namespace, or an empty key | `:rule` |
 | `thing-key` in a rule that reads its own conclusions | at compile |
 
 The last could make things from things without end, so it is not
-allowed until something needs it.
+allowed until something needs it. The check follows claim goals at any
+nesting; it cannot see a body that finds the made nodes themselves,
+which makes one more generation at each run (review, 2026-12-23).
 
 **Two writers making the same thing at once.** A source's key is unique,
 so the second commit fails. That is not the rule's fault, and in a

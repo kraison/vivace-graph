@@ -67,10 +67,10 @@ has fewer."
   "Let rules make things of NAMESPACE, a keyword: FUNCTION, called with
 (GRAPH NAMESPACE KEY) and *GRAPH* bound to GRAPH, returns the new node.
 It runs in the run's own transaction, only for a key with no live node,
-and may run again when that transaction is retried.  It makes the node
-and nothing else: forward rules do not hear a claim it writes.  It takes
-no lock a writer holds while committing.  Replaces an earlier maker.
-Returns NAMESPACE."
+and may run again when that transaction is retried; it opens none of its
+own.  It makes the node and nothing else: forward rules do not hear a
+claim it writes.  It takes no lock a writer holds while committing.
+Replaces an earlier maker.  Returns NAMESPACE."
   (check-type namespace keyword)
   (check-type function (and (or function symbol) (not null)))
   (setf (gethash namespace *thing-makers*) function)
@@ -128,6 +128,10 @@ Returns NAMESPACE."
     (unless (eq graph (graph-db::node-graph node))
       (%refuse-thing namespace key
                      "its maker made it in another store"))
+    (unless (graph-db::object-set-member-p
+             node (graph-db::create-set graph-db::*transaction*))
+      (%refuse-thing namespace key
+                     "its maker made it in a transaction of its own"))
     node))
 
 (defun %thing-for (graph report namespace key)
@@ -150,6 +154,7 @@ looked up once in an attempt."
 key of a node THINGS made (spec §4)."
   (loop for (nil key . node) in (things-made things)
           thereis (and (equal (list key) (graph-db:ucv-value violation))
+                       (typep node (graph-db:ucv-class-name violation))
                        (not (equalp (graph-db:id node)
                                     (graph-db:ucv-existing-id
                                      violation))))))

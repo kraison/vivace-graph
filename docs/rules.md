@@ -1059,8 +1059,9 @@ For machine `m-17` this concludes `open` about the incident
 
 - **`thing-key` stands only in the head**, as the subject's key or the
   object's. Each part is a string or a variable the body binds; a
-  variable's value is a string or an integer. A rule's body, a query and
-  a standing query refuse it.
+  variable's value is a string, an integer or a namespace, which is
+  spelled by its wire name. A rule's body, a query and a standing query
+  refuse it.
 - **The key** is the parts joined with `/`. In every part but the last,
   `%` is written `%25` and `/` is written `%2F`, so two lists of one
   length never spell one key, and a stored key splits back into its
@@ -1087,10 +1088,13 @@ registration and `unregister-thing-maker` drops it. The registry is the
 image's, like `def-rule`'s: register before the first run or
 `enable-forward-rules`.
 
-A maker keeps to three rules:
+A maker keeps to four rules:
 
 - it makes the node and nothing else. Forward rules do not hear a claim
   it writes, since a step's own commits are not queued;
+- it opens no transaction of its own. `with-transaction` never joins
+  the run's, so the node would stay when the run is given up; the run
+  is refused instead;
 - it may run again: a transaction is retried, and an attempt that
   failed leaves nothing;
 - it takes no lock that a writer holds while committing, for a forward
@@ -1114,7 +1118,15 @@ with `:thing-maker`.
   makes stands even if the caller's is given up.
 - A rule with `thing-key` may not read its own conclusions, alone or
   through other rules: it could make things from things without end. It
-  may share a stratum with a rule that does.
+  is refused at compile when a `claim/7`, `claim-absent/7` or
+  `claim-producer` goal, however deeply nested, leads back to it;
+  `derived-from` tells of every rule's conclusions, so it counts too.
+  It may read a recursive rule that does not lead back.
+
+**What that check cannot see:** a body that finds the made nodes
+themselves (`is-a`, a slot's value), or its own claims other than by
+those goals. Such a rule makes one more generation at each run. Read
+what the things are made from, not the things.
 
 One rule still concludes one fact. An incident with a state, a subject
 and a severity takes three rules with one body, each spelling the same

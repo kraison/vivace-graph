@@ -266,9 +266,11 @@ cannot come from a claim, so it is a refusal, not an intern."
 of this image" what value)))))
 
 (defun %key (value what)
-  "VALUE as a claim key: a string passes, an integer renders decimal."
+  "VALUE as a claim key: a string passes, an integer renders decimal, a
+namespace is its wire name, which is what CLAIM/7 binds."
   (cond ((stringp value) value)
         ((integerp value) (format nil "~D" value))
+        ((keywordp value) (graph-db::%keyword-string value))
         (t (error 'rule-run-refusal :tag :rule
                   :text (format nil "~A key must be a string, not ~S"
                                 what value)))))
@@ -2367,17 +2369,34 @@ reads: the blockers written, retracted or changed (derived validity
                  delta)))
     table))
 
+(defun %binding-goal (variable text)
+  "VARIABLE is the value %KEY rendered as TEXT: the text, or the integer
+it spells (#10024)."
+  (let ((n (parse-integer text :junk-allowed t)))
+    (if (and n (string= text (format nil "~D" n)))
+        `(or (= ,variable ,text) (= ,variable ,n))
+        `(= ,variable ,text))))
+
 (defun %head-goals (compiled sns skey ons okey)
   "Goals binding COMPILED's head variables to one base tuple's
-endpoints, so the body re-derives that tuple alone: =/2 on each
-variable term, a literal term left to the head's own check.  A
+endpoints, so the body re-derives that tuple alone: one goal for each
+variable, a literal term left to the head's own check.  A
 THING-KEY-TERM binds its parts from the key split back; a key it cannot
 have spelled gives a goal that fails (GH #649)."
-  (let ((goals '()))
-    (labels ((bind (term value)
+  (let ((goals '())
+        (bound '()))
+    (labels ((fail () (push '(= 0 1) goals))
+             (bind (term value)
                (cond ((thing-key-term-p term) (bind-parts term value))
                      ((and term (%variable-p term))
-                      (push (list '= term value) goals))))
+                      ;; As text: the body binds a namespace so too.
+                      (bind-text term (%key value "an endpoint")))))
+             (bind-text (variable text)
+               (let ((seen (assoc variable bound)))
+                 (cond ((null seen)
+                        (push (cons variable text) bound)
+                        (push (%binding-goal variable text) goals))
+                       ((string/= text (cdr seen)) (fail)))))
              (bind-parts (term key)
                (let* ((parts (thing-key-term-parts term))
                       (values (%split-thing-key key (length parts))))
@@ -2387,7 +2406,7 @@ have spelled gives a goal that fails (GH #649)."
                                        (string= part value)))
                                  parts values))
                      (mapc #'bind parts values)
-                     (push (list '= 0 1) goals)))))
+                     (fail)))))
       (bind (compiled-rule-head-sns compiled) sns)
       (bind (compiled-rule-head-skey compiled) skey)
       (unless (compiled-rule-unary-p compiled)

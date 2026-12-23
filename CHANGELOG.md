@@ -17,8 +17,9 @@ between releases; cutting a release renames it to the new version and dates it.
   PART...)` as the key of a rule head's subject or object spells the key
   from the body's values, and the run makes the node when the store has
   none, in the same transaction as the claim, through the function
-  `register-thing-maker` holds for the namespace. Such a rule may not
-  read its own conclusions. `rule-report-made` counts the nodes made; a
+  `register-thing-maker` holds for the namespace. Such a rule is refused
+  when a claim goal in its body leads back to its own conclusions.
+  `rule-report-made` counts the nodes made; a
   missing or failing maker refuses the run with the new tag
   `:thing-maker`, and so, instead of the class's own name, does a unique
   or value constraint of a class that is no claim's. Rules without
@@ -322,6 +323,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A rule's conclusion was lost when its key is an integer in the body**
+  (#10024). Re-deriving one conclusion compared the stored text `"7"` with
+  the body's `7`: a forward step retracted a conclusion that still had a
+  premise, until the next full run, and a merging rule derived nothing. A
+  namespace variable used as a key too refused the step, and now stands
+  for its wire name.
+- **A `def-rule` whose head has no relation broke every other rule's
+  compile.** It is now refused at its own run, and only there.
 - **A `migrate-graph` that failed part way left a partial store that opened
   as a sound one**, and refused the retry (#10001). It now deletes what it
   made at the new location, and only that; the source is untouched as before.
