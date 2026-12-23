@@ -664,6 +664,49 @@ spine above it is fresh, and the ORIGINAL structure is untouched."
     (is (eq (second alist) (second out))
         "the unchanged tail is shared, not copied")))
 
+(test a-long-list-is-written-to-a-snapshot
+  "A list as long as a slot may hold is literalized and printed whole: the
+walk recursed on each CDR and exhausted the stack."
+  (let* ((n 300000)
+         (plain (make-list n :initial-element 1))
+         (ends (append plain (list (%bk-bytes 1 2))))
+         (back (getf (%backup-text-round-trip (list :v ends)) :v)))
+    (is (eq plain (graph-db::backup-literalize plain)))
+    (is (= (1+ n) (length back)))
+    (is (equalp (%bk-bytes 1 2) (car (last back))))
+    (is (equal '(unsigned-byte 8)
+               (array-element-type (car (last back)))))))
+
+(test literalizing-a-list-copies-no-more-than-it-must
+  "The cells up to the last one changed are copied and the rest shared, a
+dotted end is literalized too, and the list given is left as it was."
+  (flet ((literal-p (x) (typep x 'graph-db::backup-vector-literal)))
+    (let* ((bytes (%bk-bytes 1 2))
+           (list (list* :a bytes :b bytes (list :c :d)))
+           (out (graph-db::backup-literalize list)))
+      (is (= 6 (length out)))
+      (is (literal-p (second out)))
+      (is (literal-p (fourth out)))
+      (is (eq (nthcdr 4 list) (nthcdr 4 out)))
+      (is (eq bytes (second list)))
+      (let ((dotted (graph-db::backup-literalize (list* :a :b bytes))))
+        (is (equal '(:a :b) (list (car dotted) (cadr dotted))))
+        (is (literal-p (cddr dotted))))
+      (let ((dotted (graph-db::backup-literalize (list* bytes :b 7))))
+        (is (literal-p (car dotted)))
+        (is (equal '(:b . 7) (cdr dotted)))))))
+
+(test literalizing-a-general-vector-wraps-what-it-holds
+  "Each specialized vector in a general one is wrapped, in a copy."
+  (let* ((bytes (%bk-bytes 1 2))
+         (vector (vector 1 bytes "s" bytes))
+         (out (graph-db::backup-literalize vector)))
+    (is (eq bytes (aref vector 1)))
+    (is (typep (aref out 1) 'graph-db::backup-vector-literal))
+    (is (typep (aref out 3) 'graph-db::backup-vector-literal))
+    (is (eql 1 (aref out 0)))
+    (is (eq (aref vector 2) (aref out 2)))))
+
 (test snapshot-integrity-sweep-is-opt-in
   "GH #119: SNAPSHOT's integrity sweep deserializes every node a second
 time, so it is opt-in -- the default snapshot must NOT run it, and

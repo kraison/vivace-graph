@@ -94,6 +94,34 @@ cl-store-ecl.lisp relies on, and is verified on SBCL and ECL."
                 do (setf (slot-value copy name) new))
           copy))))
 
+(defun %backup-literalize-list (list)
+  "LIST, dotted or not, with each element and its end literalized; LIST
+itself when nothing changed, else a copy that shares the cells past the
+last change.  A loop: a slot may hold a list deeper than the stack
+(GH #10000)."
+  (let ((changed '()) (cell list))
+    (loop while (consp cell)
+          do (let ((new (backup-literalize (car cell))))
+               (unless (eq new (car cell))
+                 (push (cons cell new) changed)))
+             (setf cell (cdr cell)))
+    (let* ((end (backup-literalize cell))
+           (same-end (eq end cell)))
+      (if (and same-end (null changed))
+          list
+          (let ((rest (if same-end (cdr (car (first changed))) end))
+                (stop (and same-end (car (first changed))))
+                (copied '()))
+            (setf changed (nreverse changed))
+            (loop for c = list then (cdr c)
+                  while (consp c)
+                  do (push (if (eq c (car (first changed)))
+                               (cdr (pop changed))
+                               (car c))
+                           copied)
+                  until (eq c stop))
+            (nreconc copied rest))))))
+
 (defun backup-literalize (object)
   "OBJECT with every specialized vector wrapped for printing; OBJECT
 ITSELF (EQ) when nothing inside needed wrapping -- the common case, and
@@ -113,11 +141,7 @@ RECREATE-GRAPH's :PACKAGE-NAME."
     ;; specialized vector, and copying every cons of every alist made
     ;; the printer walk a per-node allocation for nothing.  EQ results
     ;; propagate bottom-up, so the common case allocates zero.
-    (cons (let ((head (backup-literalize (car object)))
-                (tail (backup-literalize (cdr object))))
-            (if (and (eq head (car object)) (eq tail (cdr object)))
-                object
-                (cons head tail))))
+    (cons (%backup-literalize-list object))
     (string object)
     (vector
      (if (eq (array-element-type object) t)

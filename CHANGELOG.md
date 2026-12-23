@@ -312,6 +312,10 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A node with a very long list in a slot could be stored but not
+  written to a snapshot** (#10000). A list of 100,000 items exhausted the
+  stack, and `snapshot` or `migrate-graph` of that store failed.
+
 - **A `heap.dat` or `indexes.dat` cut short opened, and what was lost read
   as zeros** (#662). A copy that ran out of disk is one way to get such a
   file. The next allocation then grew it over the cut. `open-graph` now
