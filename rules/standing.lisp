@@ -267,6 +267,8 @@ reason, the guard's."
           (when (> (length premises) 8)
             (funcall add (format nil "~D premises; at most eight"
                                  (length premises))))
+          (when (%mentions-thing-key-p goals)
+            (funcall add "thing-key stands only in a rule's head"))
           (dolist (goal goals)
             (%classify-goal goal premises bound add)
             (setf bound (union bound (%goal-variables goal))))

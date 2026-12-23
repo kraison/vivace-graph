@@ -211,10 +211,22 @@ ruling P4)."))
 
 (defun %term-value (term row vars)
   "TERM's value in this solution: a literal passes, a variable reads its
-column."
-  (if (%variable-p term)
-      (nth (position term vars) row)
-      term))
+column, a THING-KEY-TERM is the key its parts spell."
+  (cond ((%variable-p term) (nth (position term vars) row))
+        ((thing-key-term-p term) (%thing-key-value term row vars))
+        (t term)))
+
+(defun %thing-key-value (term row vars)
+  "The key TERM, a THING-KEY-TERM, spells in this solution (GH #649)."
+  (let ((key (%join-thing-key
+              (mapcar (lambda (part)
+                        (%key (%term-value part row vars)
+                              "a thing-key part, as any"))
+                      (thing-key-term-parts term)))))
+    (when (zerop (length key))
+      (error 'rule-run-refusal :tag :rule
+                               :text "thing-key spells an empty key"))
+    key))
 
 (defun %namespace (value what)
   "VALUE -- a keyword, or the wire string a CLAIM/7 goal bound -- as the
@@ -2306,11 +2318,24 @@ reads: the blockers written, retracted or changed (derived validity
 (defun %head-goals (compiled sns skey ons okey)
   "Goals binding COMPILED's head variables to one base tuple's
 endpoints, so the body re-derives that tuple alone: =/2 on each
-variable term, a literal term left to the head's own check."
+variable term, a literal term left to the head's own check.  A
+THING-KEY-TERM binds its parts from the key split back; a key it cannot
+have spelled gives a goal that fails (GH #649)."
   (let ((goals '()))
-    (flet ((bind (term value)
-             (when (and term (%variable-p term))
-               (push (list '= term value) goals))))
+    (labels ((bind (term value)
+               (cond ((thing-key-term-p term) (bind-parts term value))
+                     ((and term (%variable-p term))
+                      (push (list '= term value) goals))))
+             (bind-parts (term key)
+               (let* ((parts (thing-key-term-parts term))
+                      (values (%split-thing-key key (length parts))))
+                 (if (and values
+                          (every (lambda (part value)
+                                   (or (%variable-p part)
+                                       (string= part value)))
+                                 parts values))
+                     (mapc #'bind parts values)
+                     (push (list '= 0 1) goals)))))
       (bind (compiled-rule-head-sns compiled) sns)
       (bind (compiled-rule-head-skey compiled) skey)
       (unless (compiled-rule-unary-p compiled)

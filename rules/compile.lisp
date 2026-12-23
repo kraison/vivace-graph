@@ -384,8 +384,9 @@ with more than eight premises is refused here, in those words."
   "How many goals the HEAD text alone is -- the guard refuses an empty
 text, which here is a refusal in its own words."
   (handler-case
-      (length (nth-value 1 (graph-db.query:guard-query-text
-                            (rule-spec-head spec) graph)))
+      (let ((graph-db.query:*guarding-rule-text* t))
+        (length (nth-value 1 (graph-db.query:guard-query-text
+                              (rule-spec-head spec) graph))))
     (graph-db.query:prolog-guard-error (c)
       (%refuse spec "head: ~A"
                (graph-db.query:prolog-guard-error-reason c)))))
@@ -430,8 +431,39 @@ rules that compile); a body variable passes; anything else refuses."
         (t (%refuse spec "~A namespace must be a string or a body ~
 variable, not ~(~A~)" what term))))
 
+(defun %thing-key-form-p (term)
+  (and (consp term) (eq (first term) 'graph-db::thing-key)))
+
+(defun %mentions-thing-key-p (form)
+  (and (consp form)
+       (or (%thing-key-form-p form)
+           (some #'%mentions-thing-key-p form))))
+
+(defun %head-thing-key (spec term body-vars what)
+  "TERM, a head's (THING-KEY PART...), as a THING-KEY-TERM (GH #649)."
+  (when (null (rest term))
+    (%refuse spec "~A key: thing-key needs at least one part" what))
+  (dolist (part (rest term))
+    (cond ((stringp part))
+          ((not (%variable-p part))
+           (%refuse spec "~A key: a part of thing-key must be a string ~
+or a body variable, not ~(~A~)" what part))
+          ((not (member part body-vars))
+           (%refuse spec "~A key: ~(~A~) is not bound by the body"
+                    what part))))
+  (%make-thing-key-term (rest term)))
+
+(defun %term-variables (term)
+  "The variables of a head term, a THING-KEY-TERM's parts included."
+  (remove-if-not #'%variable-p
+                 (if (thing-key-term-p term)
+                     (thing-key-term-parts term)
+                     (list term))))
+
 (defun %head-key (spec term body-vars what)
   (cond ((stringp term) term)
+        ((%thing-key-form-p term)
+         (%head-thing-key spec term body-vars what))
         ((and (%variable-p term) (member term body-vars)) term)
         ((%variable-p term)
          (%refuse spec "~A key ~(~A~) is not bound by the body"
@@ -442,7 +474,11 @@ not ~(~A~)" what term))))
 (defun %check-not-premise (spec term premise-vars what)
   "Refuse a head namespace or key bound to a body premise's ?c: that
 variable names a claim NODE, which is never a namespace or a key, so
-the rule is refused at compile rather than at run (#331)."
+the rule is refused at compile rather than at run (#331).  A part of a
+thing-key too (GH #649)."
+  (when (%thing-key-form-p term)
+    (dolist (part (rest term))
+      (%check-not-premise spec part premise-vars what)))
   (when (and (%variable-p term) (member term premise-vars))
     (%refuse spec "the head's ~A ~A is a body premise, and a premise ~
 names a claim, not a namespace or a key" what (%term-label term))))
@@ -1135,6 +1171,9 @@ with claim/7 first (#392)"))
         (%check-no-bare-var spec head)
         (when (null body)
           (%refuse spec "the body is empty"))
+        (when (%mentions-thing-key-p body)
+          (%refuse spec "thing-key stands only in the head, as the ~
+subject's key or the object's (#649)"))
         (let* ((premise-vars (%premise-vars body))
                (expanded (multiple-value-list
                           (%expand-claim-valid-now
@@ -1151,11 +1190,13 @@ with claim/7 first (#392)"))
                                   (and (member v body-vars)
                                        (not (member v synthesised))))
                                 vars))
-               (head-vars (remove-if-not #'%variable-p
-                                         (list (getf parsed :head-sns)
-                                               (getf parsed :head-skey)
-                                               (getf parsed :head-ons)
-                                               (getf parsed :head-okey)))))
+               (head-vars (mapcan #'%term-variables
+                                  (list (getf parsed :head-sns)
+                                        (getf parsed :head-skey)
+                                        (getf parsed :head-ons)
+                                        (getf parsed :head-okey))))
+               (makes (or (thing-key-term-p (getf parsed :head-skey))
+                          (thing-key-term-p (getf parsed :head-okey)))))
           (multiple-value-bind (reads families) (%body-reads body)
             (when (eq reads :any)
               (%refuse spec "a body claim/7 goal leaves its relation ~
@@ -1193,6 +1234,12 @@ relation unbound: bind the relation"))
                   (when bad
                     (%refuse spec "negation over the rule's own stratum ~
 ~{~A~^, ~}: a NOT may read only an earlier stratum" bad)))
+                ;; Things from things without end (#649, spec §4).
+                (let ((own (and makes (intersection reads relations
+                                                    :test #'string=))))
+                  (when own
+                    (%refuse spec "a rule that makes a thing may not ~
+read its own conclusions, ~{~A~^, ~}" own)))
                 (when (production-spec-p spec)
                   (setf relations (%production-relations
                                    spec reads families negative relations
