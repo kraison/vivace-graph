@@ -161,6 +161,16 @@ refuses the store (GH #10021)."
                      (dirty-marker-left-location c)
                      (dirty-marker-left-cause c)))))
 
+(define-condition disk-room-low-error (error)
+  ;; CHECK-DISK-ROOM: nothing was written (GH #10008).
+  ((location :initarg :location :reader disk-room-low-location)
+   (room :initarg :room :reader disk-room-low-room))
+  (:report (lambda (c s)
+             (format s "The disk of ~A has ~D MB free, less than ~
+*MINIMUM-DISK-ROOM*, so nothing was written.  Free some space and try again."
+                     (disk-room-low-location c)
+                     (floor (disk-room-low-room c) (* 1024 1024))))))
+
 (define-condition store-registry-conflict (error)
   ;; A store's persisted type-ids and the image registry disagree, and no
   ;; open, write or handshake may paper over it: the losing id is already in

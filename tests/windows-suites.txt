@@ -20,6 +20,7 @@ codebase-notes-suite
 count-index-suite
 count-journal-suite
 count-rebuild-suite
+disk-room-suite
 edge-ends-suite
 evaluator-suite
 geohash-suite

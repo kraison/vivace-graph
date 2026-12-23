@@ -253,6 +253,18 @@ be wild is a plain name."
       (signals graph-db::win32-error (graph-db::%posix-open none flags))
       (is (null (probe-file none))))))
 
+(test w32-disk-room
+  "The room is asked of the disk the directory is on, named as a store
+names its own."
+  (with-temp-directory (dir)
+    (let ((room (graph-db::%disk-room (namestring dir))))
+      (is (< (* 1024 1024) room (ash 1 50)) "~D" room)))
+  (let ((none (find-if-not
+               (lambda (letter) (probe-file (format nil "~A:/" letter)))
+               "ZYXWVUTSRQPONMLKJIHGFEDB")))
+    (signals graph-db::win32-error
+      (graph-db::%disk-room (format nil "~A:/" none)))))
+
 (test w32-the-boot-identity-hides-the-machine-id
   "A store's files travel; the machine's id stays."
   (let ((id (graph-db::%machine-id)))

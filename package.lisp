@@ -148,6 +148,11 @@
            #:dirty-marker-left-error
            #:dirty-marker-left-location
            #:dirty-marker-left-cause
+           ;; a disk that is almost full (GH #10008)
+           #:*minimum-disk-room*
+           #:disk-room-low-error
+           #:disk-room-low-location
+           #:disk-room-low-room
            ;; edge store-occupancy sidecar (GH #167)
            #:edge-type-stores
            ;; image-level store-id registry (GH #169)

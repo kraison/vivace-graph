@@ -878,6 +878,7 @@ cl-temporal-extent."
                (:file "peer-cut-pull-tests")   ; GH #573
                (:file "peer-compact-tests")    ; GH #570
                (:file "open-hygiene-tests")    ; GH #222, #224
+               (:file "disk-room-tests")       ; GH #10008
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340
                (:file "codebase-notes-tests")

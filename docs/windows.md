@@ -36,11 +36,17 @@ restore and backup are not ported. The design is
   cut shorter. Close the graph first.
 - A junction counts as a link, as a symbolic link does: a backup that
   clears a directory removes it and leaves its target alone.
-- **Do not let the disk fill.** A store's holes take no room until they
-  are written, so a full disk can show up as late as the close. That then
-  signals `close-lost-writes-error` and leaves the store marked as not
-  closed cleanly (#10021). Recovery does not bring such writes back; a
-  backup does.
+- A commit is refused with `disk-room-low-error`, before it writes
+  anything, while the store's disk has less than 256 MB free
+  (`*minimum-disk-room*`; NIL turns the check off). So is an open that
+  has transactions to replay. Reading goes on. Free some space and try
+  again: nothing needs repair.
+- **Still, do not let the disk fill.** A store's holes take no room until
+  they are written, so another program can fill the disk under a commit
+  or a close. A close that could not save everything signals
+  `close-lost-writes-error` and leaves the store marked as not closed
+  cleanly (#10021). Recovery does not bring such writes back; a backup
+  does.
 
 ## TLS
 

@@ -540,6 +540,14 @@ fails."
   nil)
 
 ;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %disk-room))
+(defun %disk-room (path)
+  "The octets free on the disk of the directory PATH, or NIL: not known
+here.  win32.lisp asks."
+  (declare (ignore path))
+  nil)
+
+;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline boot-identity))
 (defun boot-identity ()
   "A string naming this boot of the machine, or NIL when none can be

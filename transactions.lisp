@@ -3855,6 +3855,17 @@ may have no head yet."
                       :stale-epoch (commit-epoch old)
                       :current-revision nil)))))))
 
+(defun check-disk-room (graph)
+  "Signal DISK-ROOM-LOW-ERROR when the disk of GRAPH's store has less than
+*MINIMUM-DISK-ROOM* free.  A write into a hole of a mapped file that the
+disk cannot take would stop a commit half applied (GH #10008).  Passes when
+the room is not known, and for a memory graph, which maps no nodes."
+  (when (and *minimum-disk-room* (not (memory-graph-p graph)))
+    (let ((room (ignore-errors (%disk-room (location graph)))))
+      (when (and room (< room *minimum-disk-room*))
+        (error 'disk-room-low-error :location (location graph)
+                                    :room room)))))
+
 (defmethod %commit ((tx tx))
   (when (eql (state tx) :active)
     (let ((tm (transaction-manager tx))
@@ -3870,6 +3881,8 @@ may have no head yet."
              ;; commit-lock convoy on CCL/ECL).  Under the lock,
              ;; FINALIZE-TX-PERSISTENCE only writes its id and renames it
              ;; to its durable, recovery-visible, id-keyed name.
+             (when (writes tx)
+               (check-disk-room (graph tx)))
              (multiple-value-setq (tmp fd) (prepare-tx-persistence tx))
              (with-transaction-manager-lock (tm)
                ;; finish-tx-id is read under the manager lock so no commit of
@@ -4075,6 +4088,8 @@ the newest file's count work can be in doubt (GH #521, design C3)."
   (:method (graph)
     (let* ((files (recovery-transaction-files graph))
            (newest (car (last files))))
+      (when files
+        (check-disk-room graph))
       (when (and files (journals-own-feed-p graph))
         (log-recovered-transactions graph files))
       (dolist (transaction-file files)

@@ -617,6 +617,19 @@ it shares with every process (KUSER_SHARED_DATA's BootId)."
   (cffi:mem-ref (cffi:make-pointer #x7FFE02C4) :uint32))
 
 ;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %disk-room))
+(defun %disk-room (path)
+  "The octets this user may still write to the disk of the directory PATH;
+signals when Windows cannot tell."
+  (cffi:with-foreign-object (room :uint64)
+    (%with-wide-string (wide (%native-path path))
+      (%win32-checked ("GetDiskFreeSpaceExW" :path path)
+                      :pointer wide :pointer room
+                      :pointer (cffi:null-pointer)
+                      :pointer (cffi:null-pointer) :int))
+    (cffi:mem-ref room :uint64)))
+
+;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline boot-identity))
 (defun boot-identity ()
   "A string naming this boot of the machine, or NIL when none can be read.

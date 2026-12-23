@@ -56,6 +56,13 @@ between releases; cutting a release renames it to the new version and dates it.
   after a crash, copies, restore and backup are still to come:
   `docs/windows.md`.
 
+- **A commit is refused while the disk is almost full, on Windows**
+  (#10008): `disk-room-low-error`, below `*minimum-disk-room*` (256 MB),
+  before anything is written; and an open that has transactions to
+  replay. There a store's files have holes, and a write into one that the
+  disk cannot take would stop a commit half applied. Linux and macOS do
+  not check yet (#10031).
+
 - **`COVER_SUITES` limits `tests/coverage.sh` to the named suites** of
   the main suite (#10003).
 
