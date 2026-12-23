@@ -131,13 +131,23 @@ things' nodes the rule made and committed (#649)."
 (defun %call-writing-conclusions (graph thunk)
   "THUNK's value from one transaction on GRAPH, with a memory of the
 things it finds and makes (*THINGS*), new at each attempt.  The nodes
-made count on their reports once they are committed (GH #649)."
-  (let ((things nil))
-    (prog1 (graph-db:with-transaction (:graph graph)
-             (let ((*things* (setf things (%make-things))))
-               (funcall thunk)))
-      (loop for (report) in (things-made things)
-            do (incf (rule-report-made report))))))
+made count on their reports once they are committed.  Beaten to a thing
+by another writer, it runs THUNK again, +THING-TRIES+ times in all: THUNK
+repeats what it does, as under any transaction (GH #649)."
+  (loop for try from 1
+        do (let ((things nil))
+             (handler-case
+                 (let ((value (graph-db:with-transaction (:graph graph)
+                                (let ((*things*
+                                        (setf things (%make-things))))
+                                  (funcall thunk)))))
+                   (loop for (report) in (things-made things)
+                         do (incf (rule-report-made report)))
+                   (return value))
+               (graph-db:unique-constraint-violation (c)
+                 (unless (and (< try +thing-tries+)
+                              (%lost-thing-p things c))
+                   (error c)))))))
 
 (defmacro %writing-conclusions ((graph) &body body)
   "Every transaction of a run that may construct a conclusion."
@@ -1086,18 +1096,26 @@ itself."
              graph-db.spacetime::*claim-families*))))
     (if f (graph-db.spacetime:claim-family-parent f) class-name)))
 
+(defun %claim-parent-or-maker (class-name)
+  (let ((parent (%parent-of class-name)))
+    (if (gethash parent graph-db.spacetime::*claim-families*)
+        parent
+        :thing-maker)))
+
 (defun %violation-family (c)
   "The claim family a commit refusal names, as the report's tag, else
-:RULE.  The report's tag vocabulary is closed (docs/rules.md), so a
+:RULE; :THING-MAKER for a class that is no claim's, since in a run only
+a maker writes one (GH #649).  The report's tag vocabulary is closed
+(docs/rules.md), so a
 CONSTRAINT-VIOLATION none of the three name is the rule's own fault
 rather than a fourth kind of tag."
   (typecase c
     (graph-db.spacetime:extent-disjointness-violation
      (graph-db.spacetime:edv-claim-class c))
     (graph-db:unique-constraint-violation
-     (%parent-of (graph-db:ucv-class-name c)))
+     (%claim-parent-or-maker (graph-db:ucv-class-name c)))
     (graph-db:value-constraint-violation
-     (%parent-of (graph-db:vcv-class-name c)))
+     (%claim-parent-or-maker (graph-db:vcv-class-name c)))
     (t :rule)))
 
 (defun %under-snapshots (graphs thunk)

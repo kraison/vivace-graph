@@ -478,3 +478,115 @@ under :THING-MAKER, the first thing made undone with the rest."
     (graph-db.rules:register-thing-maker :tk-none 7))
   (signals type-error
     (graph-db.rules:register-thing-maker :tk-none nil)))
+
+;;; --- two writers, one thing (section 4) -------------------------------------
+
+(defun tk-rival (g key)
+  "Another thread commits the thing KEY, and is done."
+  (bordeaux-threads:join-thread
+   (bordeaux-threads:make-thread
+    (lambda () (tk-make-things g key)))))
+
+(defun tk-rival-maker (&key (attempts 1))
+  "A maker beaten by a rival at its first call in each of the first
+ATTEMPTS transactions.  Second value: a function of no arguments, the
+transactions it was called in."
+  (let ((seen '()))
+    (values (lambda (graph namespace key)
+              (unless (member graph-db::*transaction* seen)
+                (push graph-db::*transaction* seen)
+                (when (<= (length seen) attempts)
+                  (tk-rival graph key)))
+              (tk-maker graph namespace key))
+            (lambda () (length seen)))))
+
+(test a-run-beaten-to-a-thing-is-tried-again
+  (multiple-value-bind (maker tries) (tk-rival-maker)
+    (with-tk-store (g maker)
+      (tk-make-things g "a")
+      (tk-mark g "a")
+      (let ((report (graph-db.rules:run-rule g (tk-write g))))
+        (is (eq :derived (graph-db.rules:rule-report-outcome report))
+            "~S" (graph-db.rules:rule-report-refusals report))
+        (is (= 1 (graph-db.rules:rule-report-derived report)))
+        (is (= 0 (graph-db.rules:rule-report-made report)))
+        (is (= 1 (funcall tries)))
+        (is (= 1 (length (tk-concluded g "tk-open"))))
+        (is-true (tk-end-p g (first (tk-concluded g "tk-open"))
+                           :subject "full/a"))))))
+
+(test a-forward-step-beaten-to-a-thing-is-tried-again
+  "Else its conclusion is lost until the next full run."
+  (with-tk-store (g (tk-rival-maker))
+    (tk-make-things g "a")
+    (tk-write g)
+    (graph-db.rules:enable-forward-rules g)
+    (tk-mark g "a")
+    (is (equal '("full/a") (tk-open g)))
+    (is (null (getf (graph-db.rules:forward-rules-status g) :failures)))
+    (is-true (tk-end-p g (first (tk-concluded g "tk-open"))
+                       :subject "full/a"))))
+
+(test only-what-the-last-try-made-is-counted
+  "Beaten twice: the third try finds two things and makes the other two."
+  (multiple-value-bind (maker tries) (tk-rival-maker :attempts 2)
+    (with-tk-store (g maker)
+      (tk-make-things g "a" "b" "c" "d")
+      (tk-mark g "a" "b" "c" "d")
+      (let ((report (graph-db.rules:run-rule g (tk-write g))))
+        (is (= 4 (graph-db.rules:rule-report-derived report)))
+        (is (= 2 (graph-db.rules:rule-report-made report)))
+        (is (= 3 (funcall tries)))
+        (is (equal '("full/a" "full/b" "full/c" "full/d")
+                   (tk-open g)))))))
+
+(test a-run-beaten-three-times-is-refused
+  (multiple-value-bind (maker tries) (tk-rival-maker :attempts 9)
+    (with-tk-store (g maker)
+      (tk-make-things g "a" "b" "c" "d" "e")
+      (tk-mark g "a" "b" "c" "d" "e")
+      (let ((report (graph-db.rules:run-rule g (tk-write g))))
+        (is (eq :refused (graph-db.rules:rule-report-outcome report)))
+        (is (eq :thing-maker (refusal-tag report)))
+        (is (search "full/" (refusal-text report)))
+        (is (= 0 (graph-db.rules:rule-report-made report)))
+        (is (= 3 (funcall tries)))
+        (is (null (tk-open g)))))))
+
+(test another-unique-violation-is-refused-at-once
+  "A key this attempt did not make a thing of, as before."
+  (let ((calls 0))
+    (with-tk-store (g (lambda (graph namespace key)
+                        (incf calls)
+                        (make-rl-thing :graph graph :thing-id "a")
+                        (tk-maker graph namespace key)))
+      (tk-make-things g "a")
+      (tk-mark g "a")
+      (let ((report (graph-db.rules:run-rule g (tk-write g))))
+        (is (eq :refused (graph-db.rules:rule-report-outcome report)))
+        (is (eq :thing-maker (refusal-tag report)))
+        (is (= 1 calls))
+        (is (null (tk-thing g "full/a")))))))
+
+(test a-hook-that-fails-after-the-commit-does-not-repeat-the-run
+  "The violation names this run's own node: nothing was lost."
+  (let* ((calls 0)
+         (hook (lambda (tx)
+                 (declare (ignore tx))
+                 (when (and *tk-made* (= 0 (shiftf calls 1)))
+                   (error 'graph-db:unique-constraint-violation
+                          :class-name 'rl-thing :slot-name '(thing-id)
+                          :value (list (first *tk-made*))
+                          :existing-id
+                          (graph-db:id (tk-thing graph-db:*graph*
+                                                 (first *tk-made*))))))))
+    (with-tk-store (g)
+      (tk-make-things g "a")
+      (tk-mark g "a")
+      (let ((rule (tk-write g))
+            (graph-db::*after-commit-hooks*
+              (append graph-db::*after-commit-hooks* (list hook))))
+        (let ((report (graph-db.rules:run-rule g rule)))
+          (is (eq :refused (graph-db.rules:rule-report-outcome report)))
+          (is (= 1 calls))
+          (is (equal '("full/a") (tk-open g))))))))

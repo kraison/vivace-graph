@@ -89,8 +89,8 @@ Returns NAMESPACE."
 (defstruct (things (:constructor %make-things ()))
   "What one attempt of a write transaction knows of things.  TABLE:
 (namespace . key) -> node.  CREATES: the nodes the transaction had
-created when first asked, or :UNREAD.  MADE: (report . key) for each
-node made."
+created when first asked, or :UNREAD.  MADE: (report key . node)
+for each node made."
   (table (make-hash-table :test 'equal)) (creates :unread) (made '()))
 
 (defvar *things* nil
@@ -151,5 +151,19 @@ looked up once in an attempt."
     (or (gethash id table)
         (setf (gethash id table)
               (or (%thing-there graph namespace key)
-                  (prog1 (%make-thing graph namespace key)
-                    (push (cons report key) (things-made *things*))))))))
+                  (let ((node (%make-thing graph namespace key)))
+                    (push (list* report key node) (things-made *things*))
+                    node))))))
+
+(defconstant +thing-tries+ 3
+  "Transactions a run opens before a rival's thing refuses it.")
+
+(defun %lost-thing-p (things violation)
+  "True when VIOLATION, of a unique key, says another writer holds the
+key of a node THINGS made (spec §4)."
+  (loop for (nil key . node) in (things-made things)
+          thereis (and (equal (list key) (graph-db:ucv-value violation))
+                       (typep node (graph-db:ucv-class-name violation))
+                       (not (equalp (graph-db:id node)
+                                    (graph-db:ucv-existing-id
+                                     violation))))))
