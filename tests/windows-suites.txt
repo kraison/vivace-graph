@@ -1,0 +1,12 @@
+# The suites of graph-db-suite that pass on Windows, one a line, for
+# tests/windows.sh (#10003).  A unit of the port adds what it makes pass.
+
+# touch no store
+perf-check-suite
+codebase-notes-suite
+ci-tiering-suite
+peer-merge-suite
+geohash-suite
+geometry-ops-suite
+geometry-suite
+serialize-suite

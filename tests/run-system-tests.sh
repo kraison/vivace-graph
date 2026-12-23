@@ -22,12 +22,14 @@ if [ "$#" -lt 1 ]; then
 fi
 
 HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
-export CL_SOURCE_REGISTRY="$HERE//:"
+. "$HERE/tests/env.sh"
+export CL_SOURCE_REGISTRY="$(source_registry "$HERE")"
 
 status=0
 for system in "$@"; do
   echo "=== $system"
-  sbcl --dynamic-space-size 16384 --non-interactive \
+  sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
+    --load "$HERE/tests/features.lisp" \
     --eval '(require :asdf)' \
     --eval '(unless (find-package :ql)
               (let ((setup (merge-pathnames "quicklisp/setup.lisp"

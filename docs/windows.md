@@ -1,0 +1,52 @@
+# vivace-graph on Windows
+
+**In progress** (#10003, on the branch `windows-port`). The engine
+compiles and loads on Windows with SBCL; it cannot make a store there
+yet. The design is
+`docs/superpowers/specs/2026-12-23-windows-port-design.md`.
+
+## What it needs
+
+- 64-bit Windows 10 version 1803 or later, or a Server version with the
+  same calls, and SBCL. No other Lisp is supported there.
+- Quicklisp. No C compiler and no OpenSSL.
+- **A local NTFS disk for the store.** A new store is about 12 GB long
+  and holds almost nothing, which only works where files can be sparse.
+  Network drives are not supported.
+- Paths up to 260 characters.
+
+## TLS
+
+Windows has no OpenSSL, so loading `graph-db` there sets
+`:hunchentoot-no-ssl` before Hunchentoot loads. A program that wants TLS
+from Hunchentoot itself installs OpenSSL and loads Hunchentoot first.
+
+## Memory
+
+- A heap filled by many objects kills the process, as on Linux. One
+  allocation larger than what is left signals `heap-exhausted-error`.
+- Windows counts every page of heap in use against RAM plus the page
+  file. When that runs out SBCL dies, however far its own heap is from
+  its limit. Give the machine a page file that covers the heap limit
+  (`--dynamic-space-size`) of every Lisp on it.
+- The engine's mapped files are not counted against it.
+
+## Running the tests
+
+In Git Bash, from the checkout:
+
+```
+tests/windows.sh             # the suites that pass on Windows
+tests/windows.sh SUITE...    # named suites
+tests/windows.sh --rest      # the main suite's others: what fails yet
+tests/run-suite.sh SUITE     # one suite, loaded from scratch
+```
+
+- The suites that pass are listed in `tests/windows-suites.txt`. A change
+  that makes one pass adds it.
+- CI has no Windows host. Run `tests/windows.sh` after every merge into
+  the branch.
+- The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
+- FiveAM and Drakma come from Quicklisp. The runners load
+  `tests/features.lisp` first, which has Drakma leave OpenSSL out; do the
+  same before loading a test system by hand.

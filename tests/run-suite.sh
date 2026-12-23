@@ -13,6 +13,9 @@
 # GRAPH-DB/TEST, binds them as RUN-TESTS does, runs just SUITE, and tears
 # the run's scratch parent down afterwards.
 #
+# RUN_SUITE_CORE names an SBCL core with GRAPH-DB/TEST already loaded, to
+# start from instead of loading it: tests/windows.sh makes one.
+#
 # It exits 0 when every check passed, 1 when one failed, and 2 when SUITE
 # names no FiveAM suite (or no argument was given).
 
@@ -31,7 +34,8 @@ HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
 # local-projects resolves :graph-db to whichever checkout it links, so a
 # worktree would silently test another tree (CLAUDE.md, "Working in this
 # repo").
-export CL_SOURCE_REGISTRY="$HERE//:"
+. "$HERE/tests/env.sh"
+export CL_SOURCE_REGISTRY="$(source_registry "$HERE")"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-run-suite-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -52,7 +56,9 @@ cat > "$WORK/run-suite.lisp" <<'LISP'
     (when (probe-file setup)
       (load setup))))
 
-(asdf:load-system :graph-db/test)
+;; An image started from RUN_SUITE_CORE has it already.
+(unless (find-package "GRAPH-DB/TEST")
+  (asdf:load-system :graph-db/test))
 
 ;; Say which checkout got loaded: in a worktree the wrong graph-db is a
 ;; silent failure mode, so make it visible and checkable.
@@ -84,4 +90,6 @@ cat > "$WORK/run-suite.lisp" <<'LISP'
     (uiop:quit code)))
 LISP
 
-sbcl --dynamic-space-size 16384 --non-interactive --load "$WORK/run-suite.lisp"
+sbcl ${RUN_SUITE_CORE:+--core "$RUN_SUITE_CORE"} \
+  --dynamic-space-size "$TEST_HEAP" --non-interactive \
+  --load "$HERE/tests/features.lisp" --load "$WORK/run-suite.lisp"

@@ -47,6 +47,12 @@ in `tests/package.lisp` explicitly — don't assume `:use`-style visibility.
 (fiveam:run! 'graph-db/test::peer-unique-suite)
 ```
 
+`tests/windows.sh` runs the suites that pass on Windows, each in its own
+image, from Git Bash (`docs/windows.md`, #10003). Loading the tests takes
+longer than most suites, so it loads them once, saves the image, and
+starts each suite from it: `RUN_SUITE_CORE` names such an image to
+`tests/run-suite.sh`. It works on Linux too, for several suites at once.
+
 ## The replication harness is outside the FiveAM matrix
 
 `tests/replication/run-replication-test.sh` is a shell script, not a
