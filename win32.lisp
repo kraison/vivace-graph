@@ -444,22 +444,31 @@ it does not exist."
              (%plain-path (%wide-string buffer)))
         (%posix-close fd)))))
 
-(defun %posix-unlink (path)
+(defun %posix-unlink (path &key (wait t))
   "Remove the file or link at PATH itself, never what a link points to.
-Waits up to a second for a program that holds it, then signals."
+Waits up to a second for a program that holds it, if WAIT, then signals."
   (let* ((name (%native-path path))
          (attributes (or (%file-attributes name) 0)))
     (%with-wide-string (wide name)
-      (%call-retrying
-       (lambda ()
-         ;; A link to a directory is removed as one.  DeleteFileW refuses
-         ;; it, and a real directory too.
-         (if (and (logtest attributes +attribute-directory+)
-                  (logtest attributes +attribute-reparse-point+))
-             (%win32-checked ("RemoveDirectoryW" :path name)
-                             :pointer wide :int)
-             (%win32-checked ("DeleteFileW" :path name)
-                             :pointer wide :int)))))))
+      (flet ((remove-it ()
+               ;; A link to a directory is removed as one.  DeleteFileW
+               ;; refuses it, and a real directory too.
+               (if (and (logtest attributes +attribute-directory+)
+                        (logtest attributes +attribute-reparse-point+))
+                   (%win32-checked ("RemoveDirectoryW" :path name)
+                                   :pointer wide :int)
+                   (%win32-checked ("DeleteFileW" :path name)
+                                   :pointer wide :int))))
+        (if wait (%call-retrying #'remove-it) (remove-it))))))
+
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %delete-file))
+(defun %delete-file (path &key (wait t))
+  "Delete the file at PATH, a pathname or a Lisp namestring; signals when
+it cannot, a missing file included.  Unless WAIT is NIL it waits up to a
+second for a program that holds the file."
+  (%posix-unlink (%file-name path) :wait wait)
+  t)
 
 (defun %posix-rmdir (path)
   "Remove the empty directory at PATH.  Waits as %POSIX-UNLINK does."

@@ -335,6 +335,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A store's second migration record on CCL** (#10014): its
+  `rename-file` refuses a target that exists. The record, a slave's
+  received transaction and a kept `.committed` file are now renamed by
+  `rename(2)`, as the engine's other files are.
+
+- **A delete waits for a program that holds the file, on Windows**
+  (#10008), up to a second, as a rename does. The engine deletes a
+  store's files through `%delete-file`, which is `cl:delete-file` on
+  Linux and macOS. Copies, restore and backup follow with #10009.
+
 - **A `migrate-graph` that failed part way left a partial store that opened
   as a sound one**, and refused the retry (#10001). It now deletes what it
   made at the new location, and only that; the source is untouched as before.

@@ -378,7 +378,8 @@ included: whatever connects to the port decides those (GH #549)."
               (write-sequence packet stream)
               (push (deserialize-tx-write-vector packet)
                     (writes transaction)))))
-        (rename-file temporary-name permanent-name)
+        (%posix-rename (uiop:native-namestring temporary-name)
+                       (uiop:native-namestring permanent-name))
         (setf (writes transaction) (nreverse (writes transaction)))
         transaction))))
 

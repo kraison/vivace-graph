@@ -234,7 +234,7 @@ store there would take its whole length: ~A" file e)))
         (ignore-errors (%posix-close fd))
         ;; Nothing was written to it yet.
         (when (and dense (not existed))
-          (ignore-errors (delete-file file)))))))
+          (ignore-errors (%delete-file file)))))))
 
 (defmethod sync-region ((mapped-file mapped-file) &key addr length)
   (%map-flush (or addr (m-pointer mapped-file))

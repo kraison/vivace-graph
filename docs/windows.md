@@ -26,9 +26,9 @@ restore and backup are not ported. The design is
 - Files take the permissions of their folder; there is no file mode.
 - Windows refuses to rename or delete a file that a program holds
   without sharing deletes, as virus scanners and backup tools may for a
-  moment. A rename waits for up to a second, then signals a
-  `win32-error` with code 32. Most deletes do not wait yet, and signal
-  the Lisp's own error at once (#10008).
+  moment. A rename or a delete waits for up to a second, then signals
+  a `win32-error` with code 32. Those of copies, restore and backup do
+  not wait yet (#10009).
 - A mapped file cannot be deleted or replaced by an ordinary delete, nor
   cut shorter. Close the graph first.
 - A junction counts as a link, as a symbolic link does: a backup that

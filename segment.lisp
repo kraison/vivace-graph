@@ -665,7 +665,7 @@ traffic -- at open, before writes, like rebuild-spatial-indexes."
          (path (%segment-file graph owner-name slot-name))
          (tmp (concatenate 'string path ".rebuilding"))
          (old (gethash key table)))
-    (ignore-errors (delete-file tmp))
+    (ignore-errors (%delete-file tmp))
     ;; Counting pre-pass, so the fresh file is CREATED at its corpus size.
     ;;
     ;; WHY: a segment's mmap reservation is computed once, from the file's size
@@ -738,7 +738,7 @@ traffic -- at open, before writes, like rebuild-spatial-indexes."
           (progn
             (remhash key table)
             (when old (close-vector-segment old))
-            (ignore-errors (delete-file path))
+            (ignore-errors (%delete-file path))
             nil)
           ;; Build the replacement at TMP, then swap it in (GH #54): rename
           ;; into place, reopen at the final path (the mapping tracks its
@@ -840,7 +840,7 @@ a scan in flight and a reader holding the old object gets SEGMENT-CLOSED
        (let ((old (gethash key (vector-segments graph))))
          (remhash key (vector-segments graph))
          (when old (close-vector-segment old))
-         (ignore-errors (delete-file path))
+         (ignore-errors (%delete-file path))
          (and old t)))
      (transaction-manager graph))))
 

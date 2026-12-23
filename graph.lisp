@@ -514,7 +514,7 @@ condition unchanged."
       (ignore-errors
         (unless mutated
           (let ((dirty-file (format nil "~A/.dirty" (location graph))))
-            (when (probe-file dirty-file) (delete-file dirty-file)))))))
+            (when (probe-file dirty-file) (%delete-file dirty-file)))))))
   nil)
 
 (defun %make-graph-1
@@ -728,7 +728,7 @@ wrote them.  A retried make then runs (GH #587)."
   (dolist (name +store-files+)
     (let ((file (concatenate 'string location name)))
       (when (probe-file file)
-        (ignore-errors (delete-file file))))))
+        (ignore-errors (%delete-file file))))))
 
 (defun make-graph (name location &key master-p slave-p master-host
                                    replication-port replication-key package
@@ -1681,8 +1681,8 @@ a snapshot failure does NOT abort the close (GH #120)."
       ;; signal FILE-ERROR after a completed teardown.  Attempt-and-catch,
       ;; not probe-then-delete, so there is no TOCTOU window (GH #246).
       (let ((dirty-file (format nil "~A/.dirty" (location graph))))
-        (handler-case (delete-file dirty-file)
-          (file-error ()
+        (handler-case (%delete-file dirty-file)
+          (error ()
             (warn 'dirty-marker-already-gone-warning
                   :location (location graph)))))
       (close-replication-log graph)

@@ -98,6 +98,30 @@ files as they were."
         (waits folder (lambda () (graph-db::%posix-rmdir folder)))
         (is (null (uiop:directory-exists-p folder)))))))
 
+(test w32-delete-file-waits-for-a-holder
+  "Unless told not to: a commit does not wait for its log file."
+  (with-temp-directory (dir)
+    (let ((file (merge-pathnames
+                 (uiop:parse-native-namestring "held [1].bin") dir)))
+      (%w32-octet-file file 1)
+      (let ((handle (%w32-hold file)))
+        (is (/= -1 handle))
+        (multiple-value-bind (seconds e)
+            (%w32-seconds
+             (lambda () (graph-db::%delete-file file :wait nil)))
+          (is-true e "a held file cannot go")
+          (is (< seconds 0.04) "waited ~A s" seconds))
+        (let ((thread (bordeaux-threads:make-thread
+                       (lambda ()
+                         (sleep 0.3)
+                         (graph-db::%posix-close handle)))))
+          (multiple-value-bind (seconds e)
+              (%w32-seconds (lambda () (graph-db::%delete-file file)))
+            (bordeaux-threads:join-thread thread)
+            (is (null e) "refused: ~A" e)
+            (is (<= 0.2 seconds) "did not wait: ~A s" seconds))))
+      (is (null (probe-file file))))))
+
 (test w32-other-errors-are-not-retried
   "A missing file will not appear by waiting."
   (with-temp-directory (dir)

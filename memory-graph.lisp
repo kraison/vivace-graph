@@ -250,7 +250,7 @@ NIL; never signals."
             (ignore-errors
               (unless dirty-preexisted
                 (let ((f (format nil "~A/.dirty" (location graph))))
-                  (when (probe-file f) (delete-file f)))))))
+                  (when (probe-file f) (%delete-file f)))))))
     (serious-condition () nil))
   nil)
 
@@ -1064,7 +1064,7 @@ RESTORE-VIEWS."
   (dolist (f (directory (make-pathname
                          :name :wild :type "txn"
                          :defaults (persistent-transaction-directory graph))))
-    (ignore-errors (delete-file f))))
+    (ignore-errors (%delete-file f))))
 
 (defun %write-memory-checkpoint (graph)
   "Write GRAPH's image.  A device's pull-pending marker comes up with it,
