@@ -312,6 +312,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A memory graph killed while it wrote its image lost the whole store**
+  (#10036). The image was written over the old one, whose log files were
+  gone. It is now written beside it, flushed to disk and renamed into place.
+  `schema.dat` and `views.dat` were written in place too, and are replaced
+  whole now.
+- **A memory graph killed while a checkpoint cleared its log could come back
+  with an older value** (#10037). The log files are deleted oldest first,
+  and no further than the first that cannot be deleted.
+
 - **A bit vector can no longer be stored: `serialize` signals** (#10017).
   It was stored without its length, so `#*0010` came back as `#*10`. One
   already in a store, or sent by a peer, is still read. A snapshot that

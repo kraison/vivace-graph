@@ -168,6 +168,16 @@ on disk before what follows."
            (error "posix fsync failed: ~A (errno ~A)" path (%errno)))
       (%posix-close fd))))
 
+(declaim (notinline %posix-fsync-file))
+(defun %posix-fsync-file (path)
+  "fsync(2) on the file at PATH: what was written to it is on disk before
+what follows."
+  (let ((fd (%posix-open (%native-path path) +o-rdonly+)))
+    (unwind-protect
+         (when (minusp (cffi:foreign-funcall "fsync" :int fd :int))
+           (error "posix fsync failed: ~A (errno ~A)" path (%errno)))
+      (%posix-close fd))))
+
 (defun %posix-lseek (fd offset whence)
   (let ((r (cffi:foreign-funcall "lseek" :int fd :long offset :int whence :long)))
     (when (minusp r)
