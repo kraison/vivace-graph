@@ -914,3 +914,25 @@ GH #255.)
   version (review I6). Not yet measured on a real store: the first one
   to move holds its things as keys, with no nodes, until its
   application's port makes them.
+
+- **#649, things a rule makes** (at 5a9bceb, against its base abaedd6):
+  `linux-xen-1`, SBCL 2.6.6, 2026-12-23, medians of five rounds, the
+  four cases side by side in four images. Other sessions held the load
+  near 42 on 30 cores, so these are processor times, not wall times.
+  One rule, one unary conclusion for each of 400 facts, every thing's
+  node in the store beforehand except in the last row; then 40 more
+  facts, one to a commit, with forward rules on.
+
+  | | First full run | Run again | Forward step |
+  |---|---|---|---|
+  | a plain head, before | 7,360 ms | 501 ms | 14.0 ms |
+  | a plain head, after | 7,089 ms | 508 ms | 13.4 ms |
+  | `thing-key`, the things there | 7,132 ms | 543 ms | 12.4 ms |
+  | `thing-key`, the things made | 8,684 ms | 536 ms | 13.6 ms |
+
+  A rule that makes nothing costs what it did, and a node made adds
+  about 4 ms to the 18 ms a conclusion takes. Those 18 ms are #658: a
+  run is quadratic in what its transaction writes (12 s of wall time for
+  500 conclusions, 38 s for 1,000, before and after alike).
+  `bench-rule-made-things` measures the two `thing-key` cases in wall
+  time.
