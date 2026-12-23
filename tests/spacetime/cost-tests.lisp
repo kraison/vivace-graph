@@ -87,6 +87,9 @@ it, and one it deletes is not."
       (let ((n (make-sn-other-thing :thing-id "x" :graph g)))
         (is-true (same-node-p n (source-node g :sn-other-ns "x")))
         (is (null (source-node g :sn-other-ns "y")))
+        ;; A key that is no string is no thing's.
+        (make-sn-other-thing :thing-id 7 :graph g)
+        (is (null (source-node g :sn-other-ns "7")))
         (graph-db:mark-deleted n)
         (is (null (source-node g :sn-other-ns "x")))
         (is (null (graph-db:outgoing-edges
@@ -190,7 +193,10 @@ say yes only when no pair can share an instant, and should then."
           (push (list pairs pass extents) wrong))))
     (is (null wrong) "~D of 3000 differ; first ~S" (length wrong)
         (first wrong))
-    (is (< 100 yes) "the dice give disjoint sets too: ~D" yes)))
+    (is (< 100 yes) "the dice give disjoint sets too: ~D" yes)
+    ;; An extent that is missing makes no statement.
+    (is-false (graph-db.spacetime::%extents-all-disjoint-p
+               (list nil (cost-random-extent dice))))))
 
 (test cost-the-extent-check-still-refuses-what-overlaps
   "Stored runs, new ones, one retracted and one deleted in the same

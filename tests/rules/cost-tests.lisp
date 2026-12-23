@@ -234,3 +234,25 @@ are filed for belongs to one rule, one subject and one object."
                   (graph-db.spacetime:retract-claim c))))
             (is (equal '("hb" "hd" "ib" "id") (current "rule/rc-join")))
             (is (equal '("ha") (current "hand")))))))))
+
+(test rc-a-current-claim-stands-before-a-retracted-one
+  "Two claims of one key, which a replicated store may hold: the current
+one is the conclusion that stands, whichever is read first."
+  (with-rules-graph (g)
+    (let* ((rule (rc-join-rule g))
+           (compiled (graph-db.rules:compile-rule g rule))
+           (read #'graph-db.rules::%map-producer-claims)
+           (old (first (rc-premises g 1 "both")))
+           (new (first (rc-premises g 1 "has"))))
+      (with-transaction ((graph-db::transaction-manager g))
+        (setf old (graph-db.spacetime:retract-claim old)))
+      (unwind-protect
+           (dolist (order (list (list old new) (list new old)))
+             (setf (fdefinition 'graph-db.rules::%map-producer-claims)
+                   (lambda (fn &rest args)
+                     (declare (ignore args))
+                     (dolist (c order) (funcall fn c "key"))))
+             (is (eq new (gethash "key"
+                                  (graph-db.rules::%subject-claims-by-key
+                                   g compiled '(:host "h" "both"))))))
+        (setf (fdefinition 'graph-db.rules::%map-producer-claims) read)))))

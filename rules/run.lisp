@@ -1356,6 +1356,8 @@ SUBJECTS maps (subject namespace, key, relation) to what
   (subjects (make-hash-table :test 'equal))
   lazy-p graph compiled)
 
+;; A test swaps it (CLAUDE.md, engine traps).
+(declaim (notinline %map-producer-claims))
 (defun %map-producer-claims (fn graph compiled subject)
   "Call FN on each claim COMPILED's producer holds under SUBJECT, a list
 \(namespace key relation), current or retracted, and on its dedupe key.
