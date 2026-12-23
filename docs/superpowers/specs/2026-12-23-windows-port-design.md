@@ -133,9 +133,11 @@ now, and once in `win32.lisp`:
 - A view's size is the file's exact length, not rounded up: Windows
   refuses more. A growth that stays inside the last mapped page maps
   nothing.
-- **Growth keeps its order:** the file is lengthened first, so a full disk
-  is found before anything is mapped. A failure leaves the mapping as it
-  was.
+- **Growth keeps its order:** the file is lengthened first, and a failure
+  leaves the mapping as it was. That does not prove the disk has room:
+  NTFS can leave the zero written at the new end a hole (measured
+  2026-12-23), and all between is one on every platform. What a mapped
+  write or a commit does on a full disk is for unit 4.
 - **`linear-hash.lisp` does not change,** nor do the allocator's or the
   segment's callers of `extend-mapped-file`.
 - Every file the engine maps is marked sparse when it is created. A fresh

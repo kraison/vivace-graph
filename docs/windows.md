@@ -15,6 +15,16 @@ yet. The design is
   Network drives are not supported.
 - Paths up to 260 characters.
 
+## Files
+
+- Files take the permissions of their folder; there is no file mode.
+- Windows refuses to rename or delete a file that a program holds
+  without sharing deletes, as virus scanners and backup tools may for a
+  moment. The engine tries for up to a second, then signals a
+  `win32-error` with code 32.
+- A junction counts as a link, as a symbolic link does: deleting a
+  directory's contents removes it and leaves its target alone.
+
 ## TLS
 
 Windows has no OpenSSL, so loading `graph-db` there sets
@@ -50,3 +60,4 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
 - FiveAM and Drakma come from Quicklisp. The runners load
   `tests/features.lisp` first, which has Drakma leave OpenSSL out; do the
   same before loading a test system by hand.
+- The tests of symbolic links need Developer Mode, or skip.

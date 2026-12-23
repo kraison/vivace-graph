@@ -244,6 +244,12 @@ Signals an error if lseek or write fails (e.g. ENOSPC)."
         (error "posix write failed to extend file fd ~D to ~D bytes (wrote ~D bytes)"
                fd new-length written)))))
 
+(defun %mark-sparse (fd)
+  "Let the file of FD have holes.  Returns T: every file here may.  On
+Windows (win32.lisp) one must be asked."
+  (declare (ignore fd))
+  t)
+
 (defun %posix-fchmod (fd mode)
   (cffi:foreign-funcall "fchmod" :int fd :unsigned-int mode :int))
 
@@ -443,6 +449,15 @@ for MiB of data (GH #274)."
     (values (cffi:mem-ref tv :int64 0)
             #-graph-db-posix-linux (cffi:mem-ref tv :int32 8)  ; Darwin suseconds_t = 32-bit
             #+graph-db-posix-linux (cffi:mem-ref tv :int64 8)))) ; LP64 Linux = 64-bit
+
+(defun %system-random-bytes (count)
+  "COUNT random octets from the system, in a fresh vector."
+  (with-open-file (in "/dev/urandom" :direction :input
+                                     :element-type '(unsigned-byte 8))
+    (let ((bytes (make-array count :element-type '(unsigned-byte 8))))
+      (dotimes (i count)
+        (setf (aref bytes i) (read-byte in)))
+      bytes)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The boot identity (GH #521, the count journal's design C7).

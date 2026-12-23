@@ -50,7 +50,9 @@
                (:file "cl-store-ecl" :depends-on ("package"))
                (:file "globals" :depends-on ("package"))
                (:file "conditions" :depends-on ("package"))
-               (:file "posix" :depends-on ("package"))
+               ;; the operating system's calls: win32.lisp on Windows
+               (:file "posix" #+win32 :pathname #+win32 "win32"
+                :depends-on ("package"))
                ;; "posix" for %POSIX-GETTIMEOFDAY, the portable fallback arm of
                ;; GETTIMEOFDAY (GH #100).
                (:file "utilities" :depends-on ("globals" "posix"))
@@ -829,6 +831,8 @@ cl-temporal-extent."
                (:file "runtime-schema-tests")     ; GH #172
                (:file "sidecar-io-tests")         ; GH #226, #227
                (:file "posix-tests")              ; GH #182
+               #+win32
+               (:file "win32-tests")              ; GH #10003
                (:file "rest-tests")
                (:file "rest-http-tests")
                (:file "prolog-stress-tests")

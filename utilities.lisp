@@ -9,11 +9,8 @@
   (muffle-warning))
 
 (defun get-random-bytes (&optional (count 16))
-  (with-open-file (in "/dev/urandom" :direction :input :element-type '(unsigned-byte 8))
-    (let ((bytes (make-byte-vector count)))
-      (dotimes (i count)
-        (setf (aref bytes i) (read-byte in)))
-      bytes)))
+  "COUNT random octets from the system, in a fresh vector."
+  (%system-random-bytes count))
 
 (defun print-byte-array (stream array
                          &optional colon amp (delimiter #\Space))
