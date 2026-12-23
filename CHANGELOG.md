@@ -352,6 +352,10 @@ between releases; cutting a release renames it to the new version and dates it.
   checkpoint deletes its journal from the oldest file on, and stops at
   one that stays.
 
+- **The system journal is mended on Windows too** (#10008). Its torn last
+  record was cut off while the journal was still open for reading, which
+  Windows refuses. It is cut off after the read now, on every platform.
+
 - **A store's second migration record on CCL** (#10014): its
   `rename-file` refuses a target that exists. The record, a slave's
   received transaction and a kept `.committed` file are now renamed by

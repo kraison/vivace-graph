@@ -2,7 +2,6 @@
 # tests/windows.sh (#10003).  A change that makes another one pass adds it.
 #
 # Not here yet, each with the unit that will bring it:
-#   system-clock-suite                       #10008
 #   detach-suite, system-restore-suite       #10009, and they fill the disk
 #   mvcc-suite, peer-compact-suite, scratch-cleanup-suite  #10010
 #   slave-connection-suite                   #10011
@@ -102,6 +101,7 @@ store-registry-suite
 store-resolver-suite
 subclass-index-suite
 subset-replication-suite
+system-clock-suite
 tabling-suite
 tracer-explain-suite
 transaction-restore-suite
