@@ -282,6 +282,48 @@ green and users have a clear expectation.
     pre-existing intermittent** concurrent-stress flake (varying test each run) —
     that needs distinct work on CCL's native-lock / view-consistency path.
 
+### 5.1.2 Update 2026-12-23 — a release wakes readers only when one waits (#664)
+
+Fix #4 left one cost: a write release with no writer queued always broadcast
+the reader condition variable. On SBCL that is a system call, made whether or
+not a reader waits. One commit of 100 vertices with a view, an index and a
+unique slot takes 704 write locks, and 707 of its 726 system calls woke nobody.
+
+- **`rw-lock.lisp`:** a reader sets a flag under the lock's own mutex before it
+  parks; the release broadcasts only when the flag is set, then clears it. A
+  flag and not a count, because an interrupted reader may unwind without the
+  mutex and could not count itself out. A flag left set costs one spare
+  broadcast. Old ECL still polls.
+- **`allocator.lisp`:** the region's lock (the "allocator memory" of the lock
+  map above) is a recursive mutex now. Nothing took it for reading, and the
+  writers' strict turn order made each thread park and be woken for every
+  block.
+
+SBCL 2.6.6, five images of each by turns, median and range. The machine was
+`linux-xen-1`, with about 25 of its 32 cores busy with other work:
+
+| | before | after |
+|---|---|---|
+| write lock, alone (ns) | 11620 (11500-11800) | 770 (700-790) |
+| read lock, alone (ns) | 320 (290-320) | 310 (240-320) |
+| `allocate`, alone (ns) | 14100 (13880-14150) | 1200 (1170-1220) |
+| 4 threads, 5,000 allocations each (ms) | 1123 (1069-1293) | 54 (52-54) |
+| 1 writer beside 4 readers, 10,000 each (ms) | 272 (261-288) | 92 (70-114) |
+| 4 writers, 5,000 each (ms) | 1044 (934-1171) | 1050 (986-1184) |
+| commit of 1 vertex: view, index, unique (ms) | 1.00 (0.98-1.10) | 0.88 (0.84-0.93) |
+| commit of 100 plain vertices (ms) | 20.8 (18.5-22.2) | 15.4 (14.9-17.1) |
+| commit of 100 vertices: view, index, unique (ms) | 59.2 (51.2-60.0) | 45.8 (42.2-48.8) |
+| commit of 100 edges (ms) | 42.4 (39.4-44.4) | 32.8 (30.7-35.5) |
+| commit of 100 updates, one view (ms) | 81.5 (81.1-84.3) | 71.6 (68.7-73.1) |
+
+**Expect less on bare metal.** This is a paravirtual guest, where any system
+call takes about 9 microseconds; on a bare-metal host one took 0.39. Seven
+write locks a node would save about 3 microseconds a node there: an estimate,
+for no commit was timed on one.
+
+Writers that contend for one rw-lock gain nothing: each release still hands the
+lock to the next writer by a system call, which is what makes it fair.
+
 ### 5.2 Interim supported concurrency ceiling
 
 Until 1–3 land and are validated on a 32-core box with CCL 1.13 / ECL 26.5.5:

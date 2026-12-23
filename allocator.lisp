@@ -26,19 +26,11 @@
    #+ccl (make-hash-table :shared t)
    #+ecl (make-hash-table #+graph-db-ecl-sync-hash :synchronized
                            #+graph-db-ecl-sync-hash t))
-  free-list-thread
   (pointer 0 :type (UNSIGNED-BYTE 64))
-  (lock (make-rw-lock))
+  ;; A mutex, for nothing reads under it (GH #664).
+  (lock (make-recursive-lock))
   extent-size data-offset
-  (bin-locks (map-into (make-array +memory-bin-count+) 'make-recursive-lock))
-  (cache-lock (make-rw-lock))
-  (cache
-   #+sbcl (make-hash-table :synchronized t :weakness :value)
-   #+lispworks (make-hash-table :single-thread nil :weak-kind :value)
-   #+ccl (make-hash-table :shared t :weak :value)
-   #+ecl (make-hash-table :weakness :value
-                           #+graph-db-ecl-sync-hash :synchronized
-                           #+graph-db-ecl-sync-hash t)))
+  (bin-locks (map-into (make-array +memory-bin-count+) 'make-recursive-lock)))
 
 (defmethod set-byte ((memory memory) offset byte)
   (declare (type word offset))
@@ -81,12 +73,6 @@
   (declare (type word offset))
   (deserialize-uint64 (memory-mmap memory) offset))
 
-(defmethod serialize-pointer ((memory memory) int offset)
-  (serialize-uint64 memory int offset))
-
-(defmethod deserialize-pointer ((memory memory) offset)
-  (deserialize-uint64 memory offset))
-
 (defmethod incf-uint64 ((memory memory) offset)
   (declare (type word offset))
   (let ((int (deserialize-uint64 memory offset)))
@@ -101,7 +87,7 @@
     int))
 
 (defun close-memory (memory)
-  (with-write-lock ((memory-lock memory))
+  (with-recursive-lock-held ((memory-lock memory))
     (munmap-file (memory-mmap memory) :save-p t)
     (setf (memory-mmap memory) nil)))
 
@@ -115,23 +101,17 @@
 
 ;;; Allocations
 
-(defmacro with-locked-bin ((memory size &key wait-p) &body body)
-  (let ((lock (gensym)))
-    `(let ((bin (mod (sxhash ,size) +memory-bin-count+)))
-       (let ((,lock (aref (memory-bin-locks ,memory) bin)))
-         #+ccl
-         ;; FIXME: honor wait-p for CCL
-         (ccl:with-lock-grabbed (,lock)
-           ,@body)
-         #+lispworks
-         (with-recursive-lock-held (,lock)
-           ,@body)
-         #+ecl
-         (with-recursive-lock-held (,lock)
-           ,@body)
-         #+sbcl
-         (sb-thread:with-recursive-lock (,lock :wait-p ,wait-p)
-           ,@body)))))
+;; NOTINLINE so a test can stop ALLOCATE at either with an FDEFINITION swap:
+;; ECL compiles a same-file call directly (see %MUNMAP-OR-WARN, mmap.lisp).
+(declaim (notinline serialize-header set-memory-pointer))
+
+(defmacro with-locked-bin ((memory size) &body body)
+  "Run BODY holding the lock of SIZE's bin in MEMORY's free list.  Waits
+for it: a FREE that gave up lost its block (GH #659)."
+  `(with-recursive-lock-held
+       ((aref (memory-bin-locks ,memory)
+              (mod (sxhash ,size) +memory-bin-count+)))
+     ,@body))
 
 (defun deserialize-header (mmap allocation-offset)
   ;;(declare (optimize (speed 3) (safety 0)))
@@ -170,21 +150,28 @@
   (nth-value 1 (deserialize-header (memory-mmap memory) allocation-offset)))
 
 (defun map-memory (fn memory &key collect-p include-free-p)
-  (let ((allocation-offset (memory-data-offset memory)) (done-p nil) (r nil))
-    (loop until done-p
+  "Call FN with the address, the size and the free flag of each block of
+MEMORY; => with COLLECT-P, the list of what it answered.  A free block is
+left out unless INCLUDE-FREE-P.  Ends at the allocation pointer as it was
+at the call: past it may lie the end of the file (GH #661)."
+  (let ((allocation-offset (memory-data-offset memory))
+        (end (memory-pointer memory))
+        (r nil))
+    (loop while (< allocation-offset end)
        do
          (multiple-value-bind (size free-p)
              (deserialize-header (memory-mmap memory) allocation-offset)
-           ;;(log:debug "GOT BLOCK OF ~A BYTES AT OFFSET ~A" block-len allocation-offset)
-           (if (= 0 size)
-               (setq done-p t)
-               (let ((allocation-data-offset (+ +allocation-header-size+
-                                                allocation-offset)))
-                 (when (or include-free-p (not free-p))
-                   (if collect-p
-                       (push (funcall fn allocation-data-offset size free-p) r)
-                       (funcall fn allocation-data-offset size free-p)))
-                 (incf allocation-offset (+ +allocation-header-size+ size))))))
+           (when (= 0 size)
+             (log:warn "~A: no block at ~S, and the heap ends at ~S"
+                       (memory-location memory) allocation-offset end)
+             (return))
+           (let ((allocation-data-offset (+ +allocation-header-size+
+                                            allocation-offset)))
+             (when (or include-free-p (not free-p))
+               (if collect-p
+                   (push (funcall fn allocation-data-offset size free-p) r)
+                   (funcall fn allocation-data-offset size free-p)))
+             (incf allocation-offset (+ +allocation-header-size+ size)))))
     (when collect-p
       (nreverse r))))
 
@@ -214,11 +201,6 @@
         (serialize-header (memory-mmap memory) allocation-offset data-size
                           :active-p t)))))
 
-(defun add-to-free-list (memory allocation-offset data-size)
-  ;; Use header offset, not user offset!
-  (with-locked-bin (memory data-size)
-    (push allocation-offset (gethash data-size (memory-free-list memory)))))
-
 (defmethod init-free-list ((memory memory))
   (dolist (pair (free-list memory))
     (destructuring-bind (allocation-data-offset . data-size)
@@ -233,12 +215,11 @@
                       :data-offset +memory-usable-offset+
                       :extent-size extent-size
                       :size size
-                      :lock (make-rw-lock)
+                      :lock (make-recursive-lock)
                       :mmap (mmap-file location
                                        :size (+ 1 +memory-usable-offset+ size)))))
     (set-byte (memory-mmap memory) +memory-magic-byte-offset+ +data-magic-byte+)
     (set-byte (memory-mmap memory) +memory-storage-version-offset+ +storage-version+)
-    (init-free-list memory)
     (set-memory-pointer memory (memory-pointer memory))
     memory))
 
@@ -253,27 +234,36 @@
   "Open the memory-mapped region at LOCATION.  ACCEPT-VERSIONS is the list of
 on-disk storage-format versions this open will tolerate (default: only the
 current build's version).  MIGRATE-GRAPH passes the older version(s) so it can
-read a pre-MVCC graph for logical backup."
+read a pre-MVCC graph for logical backup.  Signals, with the file unmapped, on
+one that is no memory file, of another version, or damaged (GH #662)."
   (let ((memory
          (make-memory :location location
                       :data-offset +memory-usable-offset+
                       :extent-size extent-size
-                      :lock (make-rw-lock)
+                      :lock (make-recursive-lock)
                       :mmap (mmap-file location :create-p nil))))
-    (when (memory-magic-byte-corrupt-p memory)
-      (munmap-file (memory-mmap memory))
-      (error "~A is not a memory file!" location))
-    (let ((found (get-byte (memory-mmap memory) +memory-storage-version-offset+)))
-      (unless (member found accept-versions)
-        (munmap-file (memory-mmap memory))
-        (error "~A is storage format v~D but this build expects v~D. ~
+    (flet ((refuse (control &rest args)
+             (munmap-file (memory-mmap memory))
+             (error "~A ~?" location control args)))
+      (when (memory-magic-byte-corrupt-p memory)
+        (refuse "is not a memory file!"))
+      (let ((found (get-byte (memory-mmap memory)
+                             +memory-storage-version-offset+)))
+        (unless (member found accept-versions)
+          (refuse "is storage format v~D but this build expects v~D. ~
 Older graphs must be migrated first -- see MIGRATE-GRAPH (snapshot + replay)."
-               location found +storage-version+)))
-    (setf (memory-pointer memory) (read-memory-pointer memory)
-          (memory-size memory) (size-of (memory-mmap memory)))
+                  found +storage-version+)))
+      (let ((pointer (read-memory-pointer memory))
+            (size (size-of (memory-mmap memory))))
+        ;; A file cut short would read as zeros past its end (GH #662).
+        (unless (<= (memory-data-offset memory) pointer size)
+          (refuse "is damaged: its allocation pointer, ~D, is not between ~D ~
+and the file's end at ~D.  Restore it from a backup."
+                  pointer (memory-data-offset memory) size))
+        (setf (memory-pointer memory) pointer
+              (memory-size memory) size)))
     (init-free-list memory)
     memory))
-
 
 (defun free (memory allocation-data-offset)
   ;; allocation-data-offset is the beginning of the user-accessible
@@ -282,20 +272,21 @@ Older graphs must be migrated first -- see MIGRATE-GRAPH (snapshot + replay)."
     (log:error "SEGV: Unsafe call to free: pointer ~S ~S"
                allocation-data-offset memory)
     (error "SEGV: Cannot free pointer ~S" allocation-data-offset))
-  (let ((allocation-offset (- allocation-data-offset +allocation-header-size+)))
-    (multiple-value-bind (size free-p)
-        (deserialize-header (memory-mmap memory) allocation-offset)
-      (when free-p
+  (let* ((allocation-offset (- allocation-data-offset +allocation-header-size+))
+         ;; A block's size never changes, so this names its bin.
+         (size (deserialize-header (memory-mmap memory) allocation-offset)))
+    (with-locked-bin (memory size)
+      ;; Under the lock, so that of two threads one is refused (GH #660).
+      (when (allocation-free-p memory allocation-offset)
         (log:error "FREE on already-freed allocation at ~S"
                    allocation-offset)
         (error "FREE on an already-freed allocation at ~S"
                allocation-offset))
-      ;;(log:debug "ADDING ~S TO ~A FREE LIST, SIZE ~S"
-      ;;           allocation-offset (m-path (memory-mmap memory)) size)
-      (serialize-header (memory-mmap memory) allocation-offset size :active-p nil)
+      (serialize-header (memory-mmap memory) allocation-offset size
+                        :active-p nil)
       ;; FIXME: zero the bytes?
-      (add-to-free-list memory allocation-offset size)
-      allocation-offset)))
+      (push allocation-offset (gethash size (memory-free-list memory))))
+    allocation-offset))
 
 (defun normalize-allocation-data-size (size)
   (cond ((<= size 16)
@@ -309,50 +300,21 @@ Older graphs must be migrated first -- see MIGRATE-GRAPH (snapshot + replay)."
   (- (memory-size memory) (memory-pointer memory)))
 
 (defun allocate-from-memory (memory data-size)
-  (let ((current-pointer nil)
-        (allocation-size (+ +allocation-header-size+ data-size))
+  (let ((allocation-size (+ +allocation-header-size+ data-size))
         (available-size (unallocated-memory-available memory)))
     (when (< available-size allocation-size)
       (grow-memory memory (- allocation-size available-size)))
-    (setq current-pointer (memory-pointer memory))
-    (set-memory-pointer memory
-                        (+ (memory-pointer memory) allocation-size))
-    (serialize-header (memory-mmap memory) current-pointer data-size
-                      :active-p t)))
+    (let ((allocation-offset (memory-pointer memory)))
+      ;; The header before the pointer.  A process killed between the two
+      ;; then leaves it past the pointer, where no walk looks (GH #663).
+      (prog1 (serialize-header (memory-mmap memory) allocation-offset data-size
+                               :active-p t)
+        (set-memory-pointer memory (+ allocation-offset allocation-size))))))
 
 (defun allocate (memory data-size)
   (setq data-size (normalize-allocation-data-size data-size))
-  (with-write-lock ((memory-lock memory))
+  (with-recursive-lock-held ((memory-lock memory))
     (let ((allocation-offset
            (or (maybe-allocate-from-free-list memory data-size)
                (allocate-from-memory memory data-size))))
-      (unless (>= allocation-offset (memory-data-offset memory))
-        (log:error "SEGV: Tried to allocate at unsafe position ~S in ~S"
-                   allocation-offset memory)
-        (error "Tried to allocate at unsafe position ~S in ~S"
-               allocation-offset memory))
       (values allocation-offset data-size))))
-
-#+sbcl
-(defun test-allocator ()
-  (let ((memory (create-memory "/var/tmp/testmem.dat" 10240))
-        (pointers nil) (threads nil)
-        (gate (sb-concurrency:make-gate :open nil)))
-    (unwind-protect
-         (progn
-           (dotimes (i 100)
-             (push
-              (make-thread
-               (lambda ()
-                 (sb-concurrency:wait-on-gate gate)
-                 (let ((pointer (allocate memory 100)))
-                   (push pointer pointers))))
-              threads))
-           (sb-concurrency:open-gate gate)
-           (log:debug "THREAD: ~A" (length threads))
-           (loop until (notany 'thread-alive-p threads) do (sleep 1))
-           (dolist (p pointers)
-             (free memory p)))
-      (progn
-        (close-memory memory)
-        (delete-file "/var/tmp/testmem.dat")))))

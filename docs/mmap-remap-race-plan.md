@@ -56,10 +56,11 @@ mapping is shared by heap / lhash / type-index, each with different owner locks.
 
 ### Lock ordering (safety argument)
 
-`allocate` holds `memory-lock(write)` then, via `grow-memory → extend`, takes
-`remap-lock(write)` — order is always `memory-lock → remap-lock`. Byte
-accessors take **only** `remap-lock(read)` and hold nothing else across the
-dereference, calling nothing that re-takes `memory-lock` or `remap-lock(write)`.
+`allocate` holds `memory-lock` (a mutex since #664, before that a rw-lock taken
+for writing) then, via `grow-memory → extend`, takes `remap-lock(write)` — order
+is always `memory-lock → remap-lock`. Byte accessors take **only**
+`remap-lock(read)` and hold nothing else across the dereference, calling nothing
+that re-takes `memory-lock` or `remap-lock(write)`.
 No inversion, no cycle.
 
 ### Known cost

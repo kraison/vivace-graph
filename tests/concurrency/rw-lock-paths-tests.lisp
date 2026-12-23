@@ -311,3 +311,146 @@ writer never hold the lock at once (GH #617)."
     (is (equal '(nil 1) seen))
     (is (null (lock-writer lock)))
     (is (zerop (lock-readers lock)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Waking the readers (GH #664)
+;;; ---------------------------------------------------------------------------
+
+#+(or sbcl lispworks graph-db-ecl-modern-mp)
+(defmacro %rp-counting-wakes ((count lock &key (before nil)) &body body)
+  "Run BODY with COUNT the number of times LOCK's readers were called to
+wake.  The form BEFORE runs ahead of each call, which it may prevent by a
+non-local exit."
+  (let ((original (gensym "ORIGINAL")) (the-lock (gensym "LOCK")))
+    `(let ((,original (fdefinition 'graph-db::%broadcast-readers))
+           (,the-lock ,lock)
+           (,count 0))
+       (unwind-protect
+            (progn
+              (setf (fdefinition 'graph-db::%broadcast-readers)
+                    (lambda (rw-lock)
+                      (when (eq rw-lock ,the-lock)
+                        (incf ,count)
+                        ,before)
+                      (funcall ,original rw-lock)))
+              ,@body)
+         (setf (fdefinition 'graph-db::%broadcast-readers) ,original)))))
+
+#+(or sbcl lispworks graph-db-ecl-modern-mp)
+(defun %rp-parked-readers (lock n)
+  "N threads that each wait to read LOCK, whose write lock the caller
+holds, and then answer :READ; parked by the time this returns."
+  (let* ((started (bt:make-semaphore))
+         (threads (loop repeat n
+                        collect (%rp-thread
+                                 (lambda ()
+                                   (bt:signal-semaphore started)
+                                   (catch 'stop-reading
+                                     (with-read-lock (lock) :read)))))))
+    (loop repeat n do (bt:wait-on-semaphore started))
+    (sleep 0.1)                         ; each parks
+    threads))
+
+#+(or sbcl lispworks graph-db-ecl-modern-mp)
+(defun %rp-answers (threads)
+  "What each of THREADS answered, :STUCK for one that never ended."
+  (loop for thread in threads
+        collect (handler-case (%join-thread-with-timeout thread)
+                  (error () :stuck))))
+
+#+(or sbcl lispworks graph-db-ecl-modern-mp)
+(test a-release-no-reader-waits-for-wakes-none
+  "GH #664: a write lock let go with no reader parked makes no call to
+wake one: a plain release, a nested one, a downgrade, a try, and a writer
+aborted while it waited for a reader to drain."
+  (let ((lock (make-rw-lock)))
+    (%rp-counting-wakes (wakes lock)
+      (with-write-lock (lock) (with-write-lock (lock) t))
+      (is (= 0 wakes) "a release and a nested one")
+      (with-write-lock (lock :wait-p nil) t)
+      (is (= 0 wakes) "a try")
+      (with-read-lock (lock)
+        (with-write-lock (lock :reading-p t) t)
+        (is (= 0 wakes) "a downgrade")
+        (let ((writer (%rp-thread (lambda () (acquire-write-lock lock)))))
+          (is-true (%rp-wait-until (lambda () (lock-writer lock))))
+          (sleep 0.05)                  ; it waits for this reader
+          (bt:destroy-thread writer)
+          (is-true (%rp-wait-until
+                    (lambda () (null (lock-writer lock)))))
+          (is (= 0 wakes) "an aborted writer"))))))
+
+#+(or sbcl lispworks graph-db-ecl-modern-mp)
+(test one-wake-lets-in-every-parked-reader
+  "GH #664: readers parked behind two writers are let in, all by one
+wake, when the second writer releases; the release after that wakes none."
+  (let ((lock (make-rw-lock)) (readers nil) (second nil))
+    (%rp-counting-wakes (wakes lock)
+      (with-write-lock (lock)
+        (setf readers (%rp-parked-readers lock 3)
+              second (%rp-thread
+                      (lambda ()
+                        (with-write-lock (lock)
+                          (sleep 0.1)
+                          (list wakes (lock-readers lock))))))
+        (is-true (%rp-wait-until (lambda () (= 2 (%rp-queued lock)))))
+        (sleep 0.05))
+      (is (equal '((0 0)) (%rp-answers (list second)))
+          "the first release wakes the writer alone")
+      (is (equal '(:read :read :read) (%rp-answers readers)))
+      (is (= 1 wakes))
+      (with-write-lock (lock) t)
+      (is (= 1 wakes) "no reader is parked any longer"))))
+
+#+(or sbcl lispworks graph-db-ecl-modern-mp)
+(test an-aborted-writer-lets-in-a-parked-reader
+  "GH #664: a reader parked behind a writer that waits for another reader
+to drain gets in when that writer is aborted, the other still reading."
+  (let ((lock (make-rw-lock)))
+    (with-read-lock (lock)
+      (let ((writer (%rp-thread (lambda () (acquire-write-lock lock)))))
+        (is-true (%rp-wait-until (lambda () (lock-writer lock))))
+        (let ((readers (%rp-parked-readers lock 1)))
+          (is (= 1 (lock-readers lock)))
+          (bt:destroy-thread writer)
+          (is (equal '(:read) (%rp-answers readers))))))))
+
+#+(or sbcl lispworks graph-db-ecl-modern-mp)
+(test an-aborted-reader-leaves-its-neighbour-to-be-woken
+  "GH #664: of two parked readers one is aborted; the release still lets
+the other in.  A reader aborted alone costs one spare wake at most."
+  (let ((lock (make-rw-lock)) (readers nil))
+    (flet ((abort-reader (thread)
+             (bt:interrupt-thread thread
+                                  (lambda () (throw 'stop-reading :gone)))
+             (is (equal '(:gone) (%rp-answers (list thread))))))
+      (%rp-counting-wakes (wakes lock)
+        (with-write-lock (lock)
+          (setf readers (%rp-parked-readers lock 2))
+          (abort-reader (first readers)))
+        (is (equal '(:read) (%rp-answers (rest readers))))
+        (is (= 1 wakes))
+        (with-write-lock (lock)
+          (abort-reader (first (%rp-parked-readers lock 1))))
+        (is (<= 1 wakes 2))
+        (setf wakes 0)
+        (with-write-lock (lock) t)
+        (is (= 0 wakes))
+        (is (zerop (lock-readers lock)))))))
+
+#+(or sbcl lispworks graph-db-ecl-modern-mp)
+(test a-wake-cut-short-is-made-by-the-next-release
+  "GH #664: a writer unwound as its release was about to wake the parked
+readers leaves them to the next release, which lets them in."
+  (let ((lock (make-rw-lock)) (readers nil) (cut nil))
+    (%rp-counting-wakes (wakes lock :before (unless cut
+                                              (setf cut t)
+                                              (throw 'cut :cut)))
+      (is (eq :cut (catch 'cut
+                     (with-write-lock (lock)
+                       (setf readers (%rp-parked-readers lock 2)))
+                     :released)))
+      (is (null (lock-writer lock)))
+      (with-write-lock (lock) t)
+      (is (= 2 wakes))
+      (is (equal '(:read :read) (%rp-answers readers))))))

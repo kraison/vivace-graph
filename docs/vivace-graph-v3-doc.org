@@ -434,6 +434,10 @@ This is not the Lisp runtime's heap; it is a separate, persistent heap implement
 
 - *Re-use:* The next time the `allocate` function is called for a new piece of data, it first checks the free list (in `maybe-allocate-from-free-list`) to see if an appropriately sized, reusable block is available. This recycling of space minimizes file growth and prevents fragmentation, which is critical for long-term performance. If no suitable block is found, the heap is extended.
 
+- *At open:* the free list is in memory only. ~open-memory~ walks the region from block to block, up to its allocation pointer, and lists the blocks marked free.
+
+- *A damaged region.* ~open-memory~ refuses a file that lacks the magic byte, is of another storage version, or has an allocation pointer outside the file (GH #662). The last is what a copy cut short looks like. ~open-graph~ then signals an error that names the file: restore it from a backup. ~indexes.dat~ is a region of the same kind and is checked the same way.
+
 *** The Primary Tables (~linear-hash.lisp~): How nodes are indexed by ID
 
 Given a node's 16-byte UUID, how does VivaceGraph quickly find its core metadata (like its type, revision number, and the data-pointer into the heap)? The answer is a persistent, on-disk hash table. VivaceGraph uses a classic data structure called a *Linear Hash Table* for this purpose, implemented in ~linear-hash.lisp~.
@@ -1043,6 +1047,7 @@ A read-write lock enforces a simple but powerful rule:
 
 VivaceGraph uses locks to protect critical, shared data structures:
 - *The Transaction Manager:* a recursive mutex (the manager's ~lock~ slot in ~transactions.lisp~), not a read-write lock, serializes transaction-id assignment and the commit itself; commit is the only critical section, so nothing reads under it.
+- *Heap Allocation:* a recursive mutex per allocator region (~heap.dat~, ~indexes.dat~) is held while a block is allocated or the region closed, and one mutex per bin of its free list while a block is taken from the list or freed (~allocator.lisp~).
 - *Hash Table Buckets:* each on-disk linear hash table keeps a vector of per-bucket mutexes for writes, and read-write locks on its count, split and overflow state (~linear-hash.lisp~).
 - *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index. It comes after the transaction manager's: a commit updates the views with the manager's lock held, so code that holds a view's lock must not open a snapshot or a transaction. ~map-view~ and ~map-reduced-view~ therefore let go of it before they call their function (#568).  A commit waits in the lock's queue, and holds off new readers while it waits, so readers cannot keep it out (#575).
 
