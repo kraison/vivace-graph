@@ -286,6 +286,21 @@ fail at once, not a body run over the whole store."
         (is (= 0 (rows "empty/a")))
         (is (= 0 (rows "a")))))))
 
+(test a-variable-spelled-twice-must-agree
+  "One goal for the variable, and one that fails when its two parts
+differ."
+  (with-link-rules-graph (g)
+    (let ((compiled (graph-db.rules:compile-rule
+                     g (tk-write g :head "(claim ?c rtl-claim \"rl-things\"
+                                                (thing-key ?s ?s)
+                                                \"tk-open\" nil nil)"))))
+      (flet ((goals (key)
+               (length (graph-db.rules::%head-goals
+                        compiled :rl-things key nil nil))))
+        (is (= 1 (goals "a/a")))
+        (is (= 1 (goals "a%2Fb/a/b")))
+        (is (= 2 (goals "a/b")))))))
+
 ;;; --- the maker, and making in the run's write (section 3) -------------------
 
 (defvar *tk-made* '()
@@ -616,7 +631,8 @@ transactions it was called in."
 (macrolet ((source (class slot name)
              `(graph-db.spacetime:def-source ,class ,name
                   ((,slot :initarg ,(intern (symbol-name slot) :keyword)
-                          :accessor ,(intern (format nil "TW-~A" slot))))
+                          :accessor ,(intern (format nil "TW-~A" slot)))
+                   (tw-state :initarg :tw-state))
                 :identity     (:namespace :tw-items :key-slot ,slot)
                 :space        :none
                 :time         :none
@@ -628,6 +644,8 @@ transactions it was called in."
              `(progn
                 (source tw-item item-id ,name)
                 (source tw-other other-id ,name)
+                (graph-db:def-value-constraint tw-item tw-state ,name
+                  :one-of '("new") :name tw-state-vocabulary)
                 (def-claim-classes twp-claim ,name)
                 (def-claim-classes twt-claim ,name :temporal t)
                 (graph-db.rules:def-rules-schema ,name))))
@@ -1250,16 +1268,33 @@ once, whatever becomes of the run."
   "DEF-RULE does not check its text, so such a rule is refused at its own
 run, and only there."
   (with-tw-store (g)
-    (dolist (rel '("(thing-key \"x\")" "5"))
+    (dolist (head '("(claim ?c twp-claim \"tw-items\" ?s (thing-key \"x\")
+                            nil nil)"
+                    "(claim ?c twp-claim \"tw-items\" ?s 5 nil nil)"
+                    "(claim-current ?p)"))
       (unwind-protect
            (progn
              (graph-db.rules::%register-def-rule
-              "bad" :version "1" :family 'twp-claim
-              :head (format nil "(claim ?c twp-claim \"tw-items\" ?s ~A
-                                        nil nil)" rel)
+              "bad" :version "1" :family 'twp-claim :head head
               :body *tw-full*)
-             (is (null (tw-own-refusal g *tw-full*)) "~A" rel))
+             (is (null (tw-own-refusal g *tw-full*)) "~A" head))
         (remhash "bad" graph-db.rules::*def-rules*)))))
+
+(test a-value-the-thing-may-not-have-refuses-the-run
+  "As a unique key of the thing's class does: the commit is refused under
+the maker's tag, and nothing is written."
+  (with-tw-store (g)
+    (graph-db.rules:register-thing-maker
+     :tw-items (lambda (graph namespace key)
+                 (declare (ignore namespace))
+                 (make-tw-item :graph graph :item-id key
+                               :tw-state "old")))
+    (tw-fact g "a" "full")
+    (let ((report (graph-db.rules:run-rule g (tw-rule g "open"))))
+      (is (eq :refused (graph-db.rules:rule-report-outcome report)))
+      (is (eq :thing-maker (refusal-tag report)))
+      (is (null (tw-said g "open")))
+      (is (null (tw-things g))))))
 
 ;;; --- a key that is an integer in the body (#10024) --------------------------
 

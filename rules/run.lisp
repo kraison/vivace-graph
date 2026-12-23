@@ -1108,9 +1108,8 @@ itself."
   "The claim family a commit refusal names, as the report's tag, else
 :RULE; :THING-MAKER for a class that is no claim's, since in a run only
 a maker writes one (GH #649).  The report's tag vocabulary is closed
-(docs/rules.md), so a
-CONSTRAINT-VIOLATION none of the three name is the rule's own fault
-rather than a fourth kind of tag."
+(docs/rules.md), so a CONSTRAINT-VIOLATION none of the three name is the
+rule's own fault rather than a fourth kind of tag."
   (typecase c
     (graph-db.spacetime:extent-disjointness-violation
      (graph-db.spacetime:edv-claim-class c))
