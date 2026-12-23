@@ -150,7 +150,6 @@ looked up once in an attempt."
 key of a node THINGS made (spec §4)."
   (loop for (nil key . node) in (things-made things)
           thereis (and (equal (list key) (graph-db:ucv-value violation))
-                       (typep node (graph-db:ucv-class-name violation))
                        (not (equalp (graph-db:id node)
                                     (graph-db:ucv-existing-id
                                      violation))))))

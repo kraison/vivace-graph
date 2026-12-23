@@ -987,6 +987,7 @@ resolved.
 | `stratum` | its stratum's rules, its own name alone for a rule with none |
 | `condition` | the condition caught behind a `:refused` outcome, else NIL (#468) |
 | `records` | the `derived-from` records `retire-rule` retracted, 0 on every other path (#477) |
+| `made` | the nodes of things the rule made and committed (#649) |
 
 Every count is a total over the run: `disjoint-premises` included,
 across each variant and round of a recursive stratum.
@@ -1011,9 +1012,16 @@ else one of:
 - `:link-endpoint` -- the head's relation is a link (GH #630), and an
   end of a derived claim has no node, or more than one, in the store:
   a link claim is the edge between two nodes and is never written as a
-  vertex instead. `condition` is the `unresolved-link-endpoint`.
+  vertex instead. `condition` is the `unresolved-link-endpoint`;
+- `:thing-maker` -- the head spells a thing with `thing-key` (GH #649)
+  and its node could not be made: no maker for the namespace, a maker
+  that failed or returned something else, two live nodes of the key, or
+  a constraint a made node broke. See [Things a rule
+  makes](#things-a-rule-makes-gh-649).
 
-The vocabulary is closed: a `constraint-violation` none of the three
+The vocabulary is closed: a unique or value constraint of a class that
+is no claim's is tagged `:thing-maker`, since only a maker writes such a
+node in a run, and any other `constraint-violation` none of the three
 family cases name is tagged `:rule`, not with its own class name.
 
 **Nothing refuses by signalling.** Every refusal is reported and
@@ -1033,6 +1041,84 @@ error signals: no resource bound, no rule of that name in the store or
 the image, a `:scope` that is not a list of open, keyword-named
 stores, or a foreign store in `:scope` inside the caller's
 transaction.
+
+## Things a rule makes (GH #649)
+
+A rule may conclude something about a thing that has no node yet. Its
+head spells the thing's key with `thing-key`, and the run makes the
+node in the same transaction as the claim:
+
+```
+head: (claim ?c fact "incident" (thing-key "disk-full" ?m) "open" nil nil)
+body: (claim ?p fact "machine" ?m "disk" "state" "full")
+      (claim-current ?p)
+```
+
+For machine `m-17` this concludes `open` about the incident
+`disk-full/m-17`, and makes that incident if there is none.
+
+- **`thing-key` stands only in the head**, as the subject's key or the
+  object's. Each part is a string or a variable the body binds; a
+  variable's value is a string or an integer. A rule's body, a query and
+  a standing query refuse it.
+- **The key** is the parts joined with `/`. In every part but the last,
+  `%` is written `%25` and `/` is written `%2F`, so two lists of one
+  length never spell one key, and a stored key splits back into its
+  parts. That is how a lost premise re-derives its own conclusion alone.
+- **Only `thing-key` makes anything.** An end written any other way
+  behaves as before: a claim is stored unlinked when its thing has no
+  node, and a link is refused with `:link-endpoint`.
+
+**The application says how.** It registers one function per namespace:
+
+```lisp
+(graph-db.rules:register-thing-maker
+ :incident
+ (lambda (graph namespace key)
+   (declare (ignore namespace))
+   (make-incident :graph graph :incident-id key)))
+```
+
+The namespace needs a registered source (`def-source`), and the function
+returns a node of it whose identity key is the key. It is called only
+when the store has no live node of that key, once per thing in a
+transaction, with `*graph*` bound to the store. `thing-maker` reads the
+registration and `unregister-thing-maker` drops it. The registry is the
+image's, like `def-rule`'s: register before the first run or
+`enable-forward-rules`.
+
+A maker keeps to three rules:
+
+- it makes the node and nothing else. Forward rules do not hear a claim
+  it writes, since a step's own commits are not queued;
+- it may run again: a transaction is retried, and an attempt that
+  failed leaves nothing;
+- it takes no lock that a writer holds while committing, for a forward
+  step runs on the committing thread.
+
+**Two writers of one thing.** A source's key is unique, so the second
+commit fails. The run opens its transaction again, finds the other's
+node and concludes about that; after three transactions it is refused
+with `:thing-maker`.
+
+**What a run does not do:**
+
+- It never deletes a thing. When the conclusion ends, or the rule is
+  retired, the node stays with whatever else is said about it, and a
+  later conclusion uses it.
+- It makes no node for a conclusion it keeps. A claim stored before the
+  rule used `thing-key`, or whose thing was deleted since, stays
+  unlinked: make the node and run `link-claim-endpoints`.
+- It does not see a thing its caller made and has not committed: a run
+  opens its own transaction, whatever is open around it, and what it
+  makes stands even if the caller's is given up.
+- A rule with `thing-key` may not read its own conclusions, alone or
+  through other rules: it could make things from things without end. It
+  may share a stratum with a rule that does.
+
+One rule still concludes one fact. An incident with a state, a subject
+and a severity takes three rules with one body, each spelling the same
+key; the node is made by whichever comes first.
 
 ## Validity of a derived claim
 

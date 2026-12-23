@@ -13,6 +13,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **A rule can make the thing it concludes about** (#649). `(thing-key
+  PART...)` as the key of a rule head's subject or object spells the key
+  from the body's values, and the run makes the node when the store has
+  none, in the same transaction as the claim, through the function
+  `register-thing-maker` holds for the namespace. Such a rule may not
+  read its own conclusions. `rule-report-made` counts the nodes made; a
+  missing or failing maker refuses the run with the new tag
+  `:thing-maker`, and so, instead of the class's own name, does a unique
+  or value constraint of a class that is no claim's. Rules without
+  `thing-key` behave as before. `docs/rules.md`, "Things a rule makes".
 - **The store's migration** (#636): a store written before link
   claims, derivations as edges and producer edges is moved once, in
   place, before it serves. `def-store-migration` declares a step (its
