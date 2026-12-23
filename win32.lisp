@@ -10,7 +10,9 @@
 ;;;; are :INT64 or :UINT64.
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (cffi:load-foreign-library "kernel32.dll"))
+  (cffi:load-foreign-library "kernel32.dll")
+  (cffi:load-foreign-library "advapi32.dll")  ; the registry
+  (cffi:load-foreign-library "bcrypt.dll"))   ; random bytes
 
 ;;; ---------------------------------------------------------------------------
 ;;; Constants.  The first group is this engine's own, passed only to the
@@ -44,13 +46,24 @@
 (defconstant +open-reparse-point+ #x00200000) ; a link itself
 (defconstant +backup-semantics+   #x02000000) ; lets a directory open
 
-(defconstant +fsctl-set-sparse+ #x000900C4)
+(defconstant +fsctl-set-sparse+             #x000900C4)
+(defconstant +fsctl-get-reparse-point+      #x000900A8)
+(defconstant +fsctl-query-allocated-ranges+ #x000940CF)
+
+(defconstant +attribute-directory+     #x010)
+(defconstant +attribute-reparse-point+ #x400)
+(defconstant +invalid-attributes+ #xFFFFFFFF)
+
+(defconstant +reparse-tag-symlink+  #xA000000C)
+(defconstant +reparse-tag-junction+ #xA0000003)
 
 (defconstant +file-end-of-file-info+  6)
 (defconstant +file-rename-info-ex+   22)
 
+(defconstant +error-no-more-files+     18)
 (defconstant +error-sharing-violation+ 32)
 (defconstant +error-lock-violation+    33)
+(defconstant +error-more-data+        234)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Errors
@@ -112,8 +125,39 @@ that would parse as a wild pathname is a plain name already."
         (uiop:native-namestring pathname))))
 
 (defmacro %with-wide-string ((var string) &body body)
+  "Bind VAR, or (VAR SIZE), to STRING as Windows takes it, and SIZE to its
+octets with the closing null."
   `(cffi:with-foreign-string (,var ,string :encoding :utf-16le)
      ,@body))
+
+(defun %wide-string (pointer &optional octets)
+  "The Lisp string of OCTETS octets at POINTER, or up to a null."
+  (cffi:foreign-string-to-lisp
+   pointer :encoding :utf-16le
+           :count (or octets
+                      (loop for i from 0 by 2
+                            until (zerop (cffi:mem-ref pointer :uint16 i))
+                            finally (return i)))))
+
+(defun %plain-path (path)
+  "PATH, a full name from Windows, as this engine writes one: forward
+slashes, and without the prefix that turns name parsing off."
+  (let ((path (substitute #\/ #\\ path)))
+    (cond ((uiop:string-prefix-p "//?/UNC/" path)
+           (concatenate 'string "//" (subseq path 8)))
+          ((and (or (uiop:string-prefix-p "//?/" path)
+                    (uiop:string-prefix-p "/??/" path))
+                (< 5 (length path))
+                (char= #\: (char path 5)))
+           (subseq path 4))
+          (t path))))
+
+(defun %native-path (path)
+  "PATH as Windows reads it, with forward slashes: a string as it is, a
+pathname natively, so that a [ in a name is a character, not a wildcard."
+  (substitute #\/ #\\ (if (stringp path)
+                          path
+                          (uiop:native-namestring path))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Files
@@ -248,9 +292,10 @@ Returns its length; signals on a failure or a short write."
     count))
 
 (defun %posix-extend-file-backing (fd new-length)
-  "Extend the file of FD to NEW-LENGTH bytes by writing a zero as its last,
-so a full disk is found here.  A longer file keeps its length.  Mark the
-file sparse first, or Windows writes out all that lies between."
+  "Extend the file of FD to NEW-LENGTH bytes by writing a zero as its last.
+A longer file keeps its length.  Mark the file sparse first, or Windows
+writes out all that lies between.  Trap: that zero may stay a hole, so
+success does not say the disk has room."
   (%posix-lseek fd (1- new-length) +seek-set+)
   (cffi:with-foreign-object (zero :uint8)
     (setf (cffi:mem-ref zero :uint8) 0)
@@ -278,21 +323,19 @@ T; signals where the volume has no sparse files."
 replacing what is there even while it is open or mapped."
   ;; FILE_RENAME_INFO: the flags at 0 (replace, POSIX semantics), a null
   ;; directory at 8, the name's length in bytes at 16, the name at 20.
-  (let* ((octets (* 2 (length new)))
-         (size (+ 20 octets 2)))
-    (%with-wide-string (wide new)
-      (cffi:with-foreign-object (info :uint8 size)
-        (dotimes (i 20)
-          (setf (cffi:mem-aref info :uint8 i) 0))
-        (setf (cffi:mem-ref info :uint32 0) 3
-              (cffi:mem-ref info :uint32 16) octets)
-        (dotimes (i (+ octets 2))
-          (setf (cffi:mem-ref info :uint8 (+ 20 i))
-                (cffi:mem-ref wide :uint8 i)))
-        (%win32-checked ("SetFileInformationByHandle"
-                         :path (format nil "~A -> ~A" old new))
-                        :int64 handle :int +file-rename-info-ex+
-                        :pointer info :uint32 size :int)))))
+  (%with-wide-string ((wide octets) new)
+    (cffi:with-foreign-object (info :uint8 (+ 20 octets))
+      (dotimes (i 20)
+        (setf (cffi:mem-aref info :uint8 i) 0))
+      (setf (cffi:mem-ref info :uint32 0) 3
+            (cffi:mem-ref info :uint32 16) (- octets 2))
+      (dotimes (i octets)
+        (setf (cffi:mem-aref info :uint8 (+ 20 i))
+              (cffi:mem-aref wide :uint8 i)))
+      (%win32-checked ("SetFileInformationByHandle"
+                       :path (format nil "~A -> ~A" old new))
+                      :int64 handle :int +file-rename-info-ex+
+                      :pointer info :uint32 (+ 20 octets) :int))))
 
 (defun %posix-rename (old new)
   "Rename OLD to NEW, pathnames or Lisp namestrings, replacing NEW: atomic,
@@ -324,6 +367,260 @@ are smaller, 4096."
   (with-open-file (s path :element-type '(unsigned-byte 8)
                           :if-does-not-exist :error)
     (file-length s)))
+
+;;; ---------------------------------------------------------------------------
+;;; Directories and links.  Paths here are native: strings go as they are.
+;;; ---------------------------------------------------------------------------
+
+(defun %open-existing (name access &rest flags)
+  "A handle on the existing file or directory NAME."
+  (%create-file name access +open-existing+
+                (apply #'logior +backup-semantics+ flags)))
+
+(defun %posix-fsync-directory (path)
+  "What was renamed or created in the directory at PATH is on disk before
+what follows."
+  (let* ((name (%native-path path))
+         (fd (%open-existing name +generic-write+)))
+    (unwind-protect
+         (%win32-checked ("FlushFileBuffers" :path name) :int64 fd :int)
+      (%posix-close fd))))
+
+(defun %file-attributes (name)
+  "The attribute bits of what is at NAME, a link itself; NIL for nothing."
+  (let ((attributes (%with-wide-string (wide name)
+                      (cffi:foreign-funcall "GetFileAttributesW"
+                                            :pointer wide :uint32))))
+    (unless (= attributes +invalid-attributes+)
+      attributes)))
+
+(defun %reparse-target (buffer)
+  "The target in the REPARSE_DATA_BUFFER at BUFFER, or NIL when it is no
+link's: a cloud file has such data too."
+  (let ((names (let ((tag (cffi:mem-ref buffer :uint32 0)))
+                 (cond ((= tag +reparse-tag-symlink+) 20)
+                       ((= tag +reparse-tag-junction+) 16)))))
+    (when names
+      ;; Two names, by offset and length: the one to show, which some
+      ;; tools leave empty, and the one the kernel follows.
+      (flet ((name (at)
+               (%wide-string (cffi:inc-pointer
+                              buffer (+ names (cffi:mem-ref buffer :uint16
+                                                            at)))
+                             (cffi:mem-ref buffer :uint16 (+ at 2)))))
+        (let ((shown (name 12)))
+          (%plain-path (if (string= shown "") (name 8) shown)))))))
+
+(defun %posix-readlink (path)
+  "The target of the symbolic link or junction at PATH, a string, or NIL
+when PATH is no link.  A dangling link still has one."
+  (let* ((name (%native-path path))
+         (attributes (%file-attributes name)))
+    (when (and attributes (logtest attributes +attribute-reparse-point+))
+      (let ((fd (%open-existing name 0 +open-reparse-point+)))
+        (unwind-protect
+             (cffi:with-foreign-objects ((buffer :uint8 16384)
+                                         (returned :uint32))
+               (%win32-checked ("DeviceIoControl" :path name)
+                               :int64 fd :uint32 +fsctl-get-reparse-point+
+                               :pointer (cffi:null-pointer) :uint32 0
+                               :pointer buffer :uint32 16384
+                               :pointer returned
+                               :pointer (cffi:null-pointer) :int)
+               (%reparse-target buffer))
+          (%posix-close fd))))))
+
+(defun %posix-realpath (path)
+  "PATH with every link and . or .. resolved, a native string, or NIL when
+it does not exist."
+  (let ((fd (handler-case (%open-existing (%native-path path) 0)
+              (win32-error () nil))))
+    (when fd
+      (unwind-protect
+           (cffi:with-foreign-object (buffer :uint16 32768)
+             (%win32-checked ("GetFinalPathNameByHandleW" :path path)
+                             :int64 fd :pointer buffer :uint32 32768
+                             :uint32 0 :uint32)
+             (%plain-path (%wide-string buffer)))
+        (%posix-close fd)))))
+
+(defun %posix-unlink (path)
+  "Remove the file or link at PATH itself, never what a link points to.
+Waits up to a second for a program that holds it, then signals."
+  (let* ((name (%native-path path))
+         (attributes (or (%file-attributes name) 0)))
+    (%with-wide-string (wide name)
+      (%call-retrying
+       (lambda ()
+         ;; A link to a directory is removed as one.  DeleteFileW refuses
+         ;; it, and a real directory too.
+         (if (and (logtest attributes +attribute-directory+)
+                  (logtest attributes +attribute-reparse-point+))
+             (%win32-checked ("RemoveDirectoryW" :path name)
+                             :pointer wide :int)
+             (%win32-checked ("DeleteFileW" :path name)
+                             :pointer wide :int)))))))
+
+(defun %posix-rmdir (path)
+  "Remove the empty directory at PATH.  Waits as %POSIX-UNLINK does."
+  (let ((name (%native-path path)))
+    (%with-wide-string (wide name)
+      (%call-retrying
+       (lambda ()
+         (%win32-checked ("RemoveDirectoryW" :path name)
+                         :pointer wide :int))))))
+
+(defun %posix-directory-p (path)
+  "True when PATH is a directory, or a link to one."
+  (let ((real (%posix-realpath path)))
+    (and real
+         (logtest (or (%file-attributes real) 0) +attribute-directory+))))
+
+(defun %posix-directory-names (path)
+  "Every name in the directory at PATH but . and ..: dangling links and
+dotfiles too."
+  (let ((name (%native-path path))
+        (names '()))
+    ;; WIN32_FIND_DATAW: 592 octets, the name at 44.
+    (cffi:with-foreign-object (data :uint8 592)
+      (let ((search (%with-wide-string
+                        (wide (concatenate 'string
+                                           (string-right-trim "/" name)
+                                           "/*"))
+                      (%win32-checked ("FindFirstFileW" :path name
+                                                        :failure -1)
+                                      :pointer wide :pointer data
+                                      :int64))))
+        (unwind-protect
+             (loop
+               (let ((entry (%wide-string (cffi:inc-pointer data 44))))
+                 (unless (member entry '("." "..") :test #'string=)
+                   (push entry names)))
+               (multiple-value-bind (more code)
+                   (%win32 "FindNextFileW" :int64 search :pointer data :int)
+                 (when (zerop more)
+                   (if (= code +error-no-more-files+)
+                       (return (nreverse names))
+                       (error 'win32-error :call "FindNextFileW"
+                                           :path name :code code)))))
+          (cffi:foreign-funcall "FindClose" :int64 search :int))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Holes
+;;; ---------------------------------------------------------------------------
+
+(defun %data-runs-from (fd start end)
+  "The data runs of FD's file between START and END, as many as one call
+gives, and whether there are more.  :UNSUPPORTED on a volume without
+sparse files."
+  (let* ((room 256)                     ; runs, of an offset and a length
+         (size (* 16 room)))
+    (cffi:with-foreign-objects ((query :int64 2)
+                                (runs :int64 (* 2 room))
+                                (returned :uint32))
+      (setf (cffi:mem-aref query :int64 0) start
+            (cffi:mem-aref query :int64 1) (- end start))
+      (multiple-value-bind (all code)
+          (%win32 "DeviceIoControl"
+                  :int64 fd :uint32 +fsctl-query-allocated-ranges+
+                  :pointer query :uint32 16
+                  :pointer runs :uint32 size
+                  :pointer returned :pointer (cffi:null-pointer) :int)
+        (let ((more (and (zerop all) (= code +error-more-data+))))
+          (if (and (zerop all) (not more))
+              :unsupported
+              (values
+               (loop for i below (floor (cffi:mem-ref returned :uint32) 16)
+                     for from = (cffi:mem-aref runs :int64 (* 2 i))
+                     collect (cons from
+                                   (min end
+                                        (+ from (cffi:mem-aref
+                                                 runs :int64
+                                                 (1+ (* 2 i)))))))
+               more)))))))
+
+(defun %posix-data-extents (path)
+  "PATH's data runs: (values EXTENTS LENGTH SUPPORTED-P), EXTENTS a list of
+\(START . END) in file order.  SUPPORTED-P NIL means a volume without
+sparse files, and EXTENTS is NIL.  Signals when PATH cannot be opened."
+  (let ((fd (%posix-open path +o-rdonly+)))
+    (unwind-protect
+         (let ((size (%posix-file-size-fd fd))
+               (extents '())
+               (at 0))
+           (loop
+             (when (>= at size)
+               (return (values extents size t)))
+             (multiple-value-bind (runs more) (%data-runs-from fd at size)
+               (when (eq runs :unsupported)
+                 (return (values nil size nil)))
+               (setf extents (append extents runs)
+                     at (if more (cdr (first (last runs))) size)))))
+      (%posix-close fd))))
+
+(defun %posix-allocated-size (path)
+  "Bytes PATH actually occupies, the sum of its data runs, or NIL where the
+volume cannot tell or PATH cannot be opened."
+  (handler-case
+      (multiple-value-bind (extents length supported)
+          (%posix-data-extents path)
+        (declare (ignore length))
+        (when supported
+          (loop for (start . end) in extents sum (- end start))))
+    (error () nil)))
+
+;;; ---------------------------------------------------------------------------
+;;; Random bytes, and the boot identity (GH #521)
+;;; ---------------------------------------------------------------------------
+
+(defun %system-random-bytes (count)
+  "COUNT random octets from the system, in a fresh vector."
+  (let ((octets (make-array count :element-type '(unsigned-byte 8))))
+    (cffi:with-pointer-to-vector-data (pointer octets)
+      ;; no algorithm of ours: 2, the system's own
+      (let ((status (cffi:foreign-funcall
+                     "BCryptGenRandom"
+                     :pointer (cffi:null-pointer) :pointer pointer
+                     :uint32 count :uint32 2 :uint32)))
+        (unless (zerop status)
+          (error 'win32-error :call "BCryptGenRandom" :code status))))
+    octets))
+
+(defun %machine-id ()
+  "The id Windows' setup gave this machine, from the registry, or NIL."
+  (cffi:with-foreign-objects ((buffer :uint16 64)
+                              (size :uint32))
+    (setf (cffi:mem-ref size :uint32) 128)
+    (%with-wide-string (key "SOFTWARE\\Microsoft\\Cryptography")
+      (%with-wide-string (value "MachineGuid")
+        (when (zerop (cffi:foreign-funcall
+                      "RegGetValueW"
+                      :int64 (- #x80000002 (ash 1 32)) ; HKEY_LOCAL_MACHINE
+                      :pointer key :pointer value
+                      :uint32 #x10002   ; a string, in the 64-bit view
+                      :pointer (cffi:null-pointer)
+                      :pointer buffer :pointer size :int32))
+          (%wide-string buffer))))))
+
+(defun %boot-number ()
+  "How many times this machine has started, which Windows keeps in the page
+it shares with every process (KUSER_SHARED_DATA's BootId)."
+  (cffi:mem-ref (cffi:make-pointer #x7FFE02C4) :uint32))
+
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline boot-identity))
+(defun boot-identity ()
+  "A string naming this boot of the machine, or NIL when none can be read.
+Never signals; a caller treats NIL as matching nothing."
+  ;; Two machines may have the same boot number, so the machine's id is in
+  ;; it, hashed: a store's files travel (spec 4.5).
+  (ignore-errors
+   (let ((machine (%machine-id)))
+     (when machine
+       (format nil "~(~{~2,'0X~}~)"
+               (coerce (md5:md5sum-string
+                        (format nil "~A ~D" machine (%boot-number)))
+                       'list))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Mapping.  For now only what mmap.lisp needs to compile.

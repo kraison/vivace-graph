@@ -10,3 +10,37 @@ geohash-suite
 geometry-ops-suite
 geometry-suite
 serialize-suite
+
+# the operating system's calls
+posix-suite
+type-registry-suite
+w32-suite
+
+# tests of declarations, in no suite of their own
+a-cardinality-that-bounds-nothing-or-impossibly-is-refused
+a-class-not-yet-defined-may-be-named
+a-constraint-that-declares-nothing-is-refused
+a-disjointness-declaration-registers-once-in-either-order
+a-domain-range-that-constrains-neither-end-is-refused
+a-transition-that-is-not-a-name-is-refused
+an-unnamed-domain-range-is-one-per-edge-type
+an-unnamed-or-too-small-disjointness-is-refused
+cardinality-declaration-registers-one-spec
+declaring-a-class-disjoint-from-its-own-supertype-is-refused
+defining-a-class-under-two-disjoint-classes-is-refused
+domain-range-declaration-registers-one-spec
+one-of-is-evaluated-not-quoted
+redeclaring-a-named-cardinality-replaces-rather-than-stacks
+redeclaring-a-named-constraint-replaces-rather-than-stacks
+the-report-names-the-bound-and-the-count
+the-report-names-the-end-and-the-classes
+the-report-names-the-slot-as-required-when-missing
+the-report-names-the-vocabulary-it-expected
+undef-cardinality-withdraws-by-edge-type-and-direction
+undef-value-constraint-is-a-no-op-when-nothing-matches
+undef-value-constraint-withdraws-by-name
+undef-value-constraint-withdraws-by-slot
+unrelated-classes-may-be-declared-disjoint
+value-constraint-declaration-registers-one-spec
+write-once-and-transition-together-are-refused
+write-once-registers-as-a-transition-spec

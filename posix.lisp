@@ -450,6 +450,15 @@ for MiB of data (GH #274)."
             #-graph-db-posix-linux (cffi:mem-ref tv :int32 8)  ; Darwin suseconds_t = 32-bit
             #+graph-db-posix-linux (cffi:mem-ref tv :int64 8)))) ; LP64 Linux = 64-bit
 
+(defun %system-random-bytes (count)
+  "COUNT random octets from the system, in a fresh vector."
+  (with-open-file (in "/dev/urandom" :direction :input
+                                     :element-type '(unsigned-byte 8))
+    (let ((bytes (make-array count :element-type '(unsigned-byte 8))))
+      (dotimes (i count)
+        (setf (aref bytes i) (read-byte in)))
+      bytes)))
+
 ;;; ---------------------------------------------------------------------------
 ;;; The boot identity (GH #521, the count journal's design C7).
 ;;; ---------------------------------------------------------------------------

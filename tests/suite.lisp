@@ -97,6 +97,32 @@ everything."
     (unwind-protect (graph-db::%posix-ftruncate fd length)
       (graph-db::%posix-close fd))))
 
+(defun %make-sparse-file (path)
+  "Make PATH an empty file that may have holes.  On Windows a file must be
+marked for that, and no Lisp stream does so: open it with :IF-EXISTS
+:OVERWRITE (GH #10003)."
+  (let ((fd (graph-db::%posix-open path (logior graph-db::+o-creat+
+                                                graph-db::+o-trunc+
+                                                graph-db::+o-rdwr+))))
+    (unwind-protect (graph-db::%mark-sparse fd)
+      (graph-db::%posix-close fd))))
+
+(defun %make-directory-link (target link)
+  "Make LINK a symbolic link to the directory TARGET, native paths.
+Returns false where this user may not."
+  #-win32
+  (zerop (nth-value 2 (uiop:run-program (list "ln" "-s" target link)
+                                        :ignore-error-status t)))
+  #+win32
+  (cffi:with-foreign-string (to (substitute #\\ #\/ target)
+                                :encoding :utf-16le)
+    (cffi:with-foreign-string (from link :encoding :utf-16le)
+      ;; 3: to a directory, and without administrator's rights, which
+      ;; Developer Mode allows.
+      (not (zerop (logand 255 (cffi:foreign-funcall
+                               "CreateSymbolicLinkW" :pointer from
+                               :pointer to :uint32 3 :uint32)))))))
+
 (defmacro with-temp-directory ((var) &body body)
   "Bind VAR to a fresh scratch directory, run BODY, then delete the tree."
   `(let ((,var (make-temp-directory)))

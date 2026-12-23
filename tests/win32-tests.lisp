@@ -12,11 +12,6 @@
 ;;; the target stands in for one: it does not share delete access.
 ;;; ---------------------------------------------------------------------------
 
-(defun %w32-write (path &rest octets)
-  (with-open-file (out path :direction :output :if-exists :supersede
-                            :element-type '(unsigned-byte 8))
-    (write-sequence octets out)))
-
 (defun %w32-seconds (function)
   "FUNCTION's run time, and the WIN32-ERROR it signalled, or NIL."
   (let* ((start (get-internal-real-time))
@@ -31,8 +26,8 @@
   (with-temp-directory (dir)
     (let ((from (merge-pathnames "from.bin" dir))
           (to (merge-pathnames "to.bin" dir)))
-      (%w32-write from 1 2 3)
-      (%w32-write to 9)
+      (%w32-octet-file from 1 2 3)
+      (%w32-octet-file to 9)
       (let* ((holder (open to :element-type '(unsigned-byte 8)))
              (thread (bordeaux-threads:make-thread
                       (lambda () (sleep 0.3) (close holder)))))
@@ -50,8 +45,8 @@ files as they were."
   (with-temp-directory (dir)
     (let ((from (merge-pathnames "from.bin" dir))
           (to (merge-pathnames "to.bin" dir)))
-      (%w32-write from 1 2 3)
-      (%w32-write to 9)
+      (%w32-octet-file from 1 2 3)
+      (%w32-octet-file to 9)
       (with-open-file (holder to :element-type '(unsigned-byte 8))
         (declare (ignorable holder))
         (multiple-value-bind (seconds e)
@@ -122,3 +117,65 @@ be wild is a plain name."
         (is-true (probe-file
                   (merge-pathnames
                    (uiop:parse-native-namestring "br[1].bin") dir)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; backup.lisp deletes a directory's contents and stops at links, so what
+;;; Windows follows must read as a link, or the delete would empty its
+;;; target.
+;;; ---------------------------------------------------------------------------
+
+(test w32-a-junction-is-a-link
+  "Windows' older kind of link to a directory, which any user may make."
+  (with-temp-directory (dir)
+    (let* ((bare (%w32-bare dir))
+           (target (concatenate 'string bare "/target"))
+           (link (concatenate 'string bare "/junction")))
+      (ensure-directories-exist (merge-pathnames "target/" dir))
+      (%w32-octet-file (merge-pathnames "target/kept.txt" dir) 1)
+      (uiop:run-program (list "cmd" "/c" "mklink" "/J"
+                              (substitute #\\ #\/ link)
+                              (substitute #\\ #\/ target)))
+      (is (equal target (graph-db::%posix-readlink link)))
+      (is-true (graph-db::%posix-directory-p link))
+      (graph-db::%posix-unlink link)
+      (is (equal '("target") (graph-db::%posix-directory-names dir)))
+      (is (equal '("kept.txt")
+                 (graph-db::%posix-directory-names target))))))
+
+(test w32-plain-path
+  "The forms a full name comes back in from Windows."
+  (flet ((plain (path) (graph-db::%plain-path path)))
+    (is (equal "C:/a/b.txt" (plain "\\\\?\\C:\\a\\b.txt")))
+    (is (equal "C:/a/b.txt" (plain "\\??\\C:\\a\\b.txt")))
+    (is (equal "C:/a/b.txt" (plain "C:\\a\\b.txt")))
+    (is (equal "//host/share/b.txt"
+               (plain "\\\\?\\UNC\\host\\share\\b.txt")))
+    ;; a volume without a letter has no plainer name
+    (is (equal "//?/Volume{1}/b.txt"
+               (plain "\\\\?\\Volume{1}\\b.txt")))))
+
+(test w32-data-extents-of-many-runs
+  "More runs than one answer of Windows' holds."
+  (with-temp-directory (dir)
+    (let ((path (merge-pathnames "runs.bin" dir))
+          (step (* 1024 1024)))
+      (%make-sparse-file path)
+      (let ((fd (%open-rw path)))
+        (unwind-protect
+             (dotimes (i 300)
+               (graph-db::%posix-pwrite-octets fd (%octets 1) (* i step)))
+          (graph-db::%posix-close fd)))
+      (multiple-value-bind (extents length supported)
+          (graph-db::%posix-data-extents path)
+        (is-true supported)
+        (is (= (1+ (* 299 step)) length))
+        (is (equal (loop for i below 300 collect (* i step))
+                   (mapcar #'car extents)))
+        (is (= length (cdr (first (last extents)))))))))
+
+(test w32-the-boot-identity-hides-the-machine-id
+  "A store's files travel; the machine's id stays."
+  (let ((id (graph-db::%machine-id)))
+    (is (= 36 (length id)))
+    (is (null (search id (graph-db::boot-identity) :test #'char-equal)))
+    (is (= 32 (length (graph-db::boot-identity))))))
