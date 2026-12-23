@@ -151,7 +151,7 @@ migration signal.
 | `vertex-index.dat`, `edge-index.dat` | index-list heads by type id | commits; grows on demand |
 | `schema.dat` | the cl-store'd schema | `def-vertex`, `def-edge`, runtime schema |
 | `views.dat` | per view: code, root, backend | view creation and deletion |
-| `spatial-indexes.dat` | per spatial index: owner, slot, root, precision | make-graph, close, rebuilds |
+| `spatial-indexes.dat` | per spatial index: owner, slot, root, precision; whether a clean close wrote it | make-graph, open, close, rebuilds |
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520); a plain graph in a peer's store removes `unique-indexes.dat` instead (#583) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |

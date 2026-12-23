@@ -312,6 +312,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **After a kill between two commits, a spatial query could miss a large
+  geometry, and went on missing it** (#10030). Such a kill leaves no log
+  file, so the open trusted the last clean close's record of how coarsely
+  geometries are stored. A clean close now marks that record as settled and
+  an open takes the mark off, so the next open after a kill derives the
+  spatial indexes again, also when `.dirty` was deleted by hand. **The first
+  open of each store that may hold a geometry does so once**, for an earlier
+  release left no mark and its record may be wrong; it reads every node.
+
 - **A bit vector can no longer be stored: `serialize` signals** (#10017).
   It was stored without its length, so `#*0010` came back as `#*10`. One
   already in a store, or sent by a peer, is still read. A snapshot that
