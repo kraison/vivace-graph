@@ -100,7 +100,8 @@ Each row was run in a throwaway script, not in the engine.
 ### 4.1 Files
 
 - **`win32.lisp`** is loaded in place of `posix.lisp` when `:win32` is in
-  `*features*` (`:if-feature` in `graph-db.asd`). It defines the same
+  `*features*` (the same component in `graph-db.asd`, with another
+  pathname), and `win32-map.lisp` holds the mapping. They define the same
   functions and the constants their callers use, over the Windows API,
   called through CFFI as `posix.lisp` does. No C is compiled.
 - A descriptor stays an integer: on Windows it is the handle's value. No
@@ -125,9 +126,10 @@ now, and once in `win32.lisp`:
 | flush | `msync` | each view (`FlushViewOfFile`), then the file (`FlushFileBuffers`) |
 | release | `munmap` | each view, then what is left of the placeholder |
 
-- On Windows a mapped file has several views, one per growth, and the
-  operations must know them. `mapped-file` is otherwise unchanged, and so
-  are its accessors: a read or a write is the same instruction.
+- On Windows a mapped file has several views, one per growth. The
+  operations ask Windows for them (`VirtualQuery`; 1,001 views in 3.5
+  ms), so nothing keeps a list. `mapped-file` is unchanged, and so are its
+  accessors: a read or a write is the same instruction.
 - A view's size is the file's exact length, not rounded up: Windows
   refuses more. A growth that stays inside the last mapped page maps
   nothing.
@@ -193,7 +195,7 @@ locks.
 | What | On Windows |
 |---|---|
 | random bytes (`utilities.lisp` reads `/dev/urandom`) | `BCryptGenRandom` |
-| `boot-identity` | the boot number Windows keeps in the page it shares with every process; it matched the registry's |
+| `boot-identity` | a digest of the machine's id and the boot number Windows keeps in the page it shares with every process; the number alone is small, and two machines could have the same |
 | syncing a directory | `FlushFileBuffers` on a directory handle |
 | file modes (`fchmod`) | nothing: the file inherits its folder's permissions |
 | a file's data runs and allocated size | `FSCTL_QUERY_ALLOCATED_RANGES` |
@@ -205,7 +207,8 @@ locks.
 - **The loader sets `:hunchentoot-no-ssl` on Windows,** before
   Hunchentoot is loaded. A program that wants TLS from Hunchentoot itself
   loads it first. The tests also use Drakma, which loads OpenSSL unless
-  `:drakma-no-ssl` is set, so the test systems set that.
+  `:drakma-no-ssl` is set, so the test scripts set that. The engine does
+  not: a program that uses Drakma would lose TLS by loading a graph.
 - **The test scripts run in Git Bash.** They stop today because
   `CL_SOURCE_REGISTRY` is written with Unix paths and separators.
 - **`tests/windows.sh`** runs every suite that has passed on Windows, each
@@ -348,9 +351,7 @@ Needed from him during the work, each asked for when it comes up:
 
 ## 10. Left to the builder
 
-- How the operations keep track of a mapped file's views.
-- The names of the operations, and the split of `win32.lisp` if it grows
-  past one concern.
+- The names of the operations.
 - The order of suites inside a unit.
 - Which tests are skipped on Windows, each with its reason in the list.
 
