@@ -38,6 +38,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **Letting go of a write lock no longer makes a system call when no
+  reader waits** (#664; SBCL, LispWorks and ECL). A commit of 100
+  vertices with a view, an index and a unique slot made about 700 such
+  calls. How much a commit gains depends on what a system call costs on
+  the machine: `docs/concurrency-scaling-investigation.md`, section
+  5.1.2.
+
 - **A derivation is an edge** (#636): `derivation` is a family with
   links and `derived-from` its link, so a rule's derivation of a
   premise in its own store is the edge from the derived claim to the

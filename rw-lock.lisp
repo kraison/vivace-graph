@@ -13,7 +13,8 @@
 ;;;;       writer's semaphore (one wakeup, FIFO).  A semaphore is level-triggered,
 ;;;;       so a signal that lands before the writer parks is not lost.
 ;;;;     * If no writer is queued, we broadcast the reader cv once, letting all
-;;;;       waiting readers proceed together (O(R) once, never O(N^2)).
+;;;;       waiting readers proceed together (O(R) once, never O(N^2)); with no
+;;;;       reader parked we don't, for it is a system call (GH #664).
 ;;;;   The per-lock `semaphore' slot is unchanged: it is the "readers have
 ;;;;   drained" signal that the single ACTIVE writer waits on while readers exit.
 ;;;;
@@ -84,10 +85,15 @@
   (writer-queue (make-empty-queue) :type queue)
   (writer nil)
   ;; Reader condition variable: broadcast ONCE on the writer->free transition
-  ;; when no writer is queued.  Modern impls only; old ECL polls and never uses it.
+  ;; when no writer is queued and a reader may be parked.  Modern impls only;
+  ;; old ECL polls and never uses it.
   #+lispworks (reader-cv (mp:make-condition-variable) :type mp:condition-variable)
   #+sbcl (reader-cv (sb-thread:make-waitqueue) :type sb-thread:waitqueue)
-  #+(and ecl graph-db-ecl-modern-mp) (reader-cv (mp:make-condition-variable)))
+  #+(and ecl graph-db-ecl-modern-mp) (reader-cv (mp:make-condition-variable))
+  ;; True when a reader may be parked on READER-CV.  A flag and not a count:
+  ;; an interrupted reader may unwind without LOCK, so it could not count
+  ;; itself out (GH #664).
+  (readers-parked-p nil))
 
 (defun %next-in-queue-p (rw-lock thread)
   ;; Callers must already hold (lock-lock rw-lock).
@@ -110,6 +116,8 @@
   "Block the current reader on the reader cv (caller holds lock-lock).
 Modern impls only; old ECL never calls this (it spin-sleeps instead)."
   (declare (ignorable rw-lock))
+  #+(or sbcl lispworks graph-db-ecl-modern-mp)
+  (setf (lock-readers-parked-p rw-lock) t)
   #+sbcl      (sb-thread:condition-wait (lock-reader-cv rw-lock) (lock-lock rw-lock))
   #+lispworks (mp:condition-variable-wait (lock-reader-cv rw-lock) (lock-lock rw-lock))
   #+(and ecl graph-db-ecl-modern-mp)
@@ -124,15 +132,27 @@ Old ECL: the front writer polls, so nothing to signal."
   (ww-signal (queue-front (lock-writer-queue rw-lock)))
   #+(and ecl (not graph-db-ecl-modern-mp)) nil)
 
-(defun %wake-all-readers (rw-lock)
-  "Broadcast the reader cv once (caller holds lock-lock; no writer queued).
-Old ECL: readers poll, so nothing to signal."
+;; NOTINLINE so a test can count its calls with an FDEFINITION swap: ECL
+;; compiles a same-file call directly (see %MUNMAP-OR-WARN, mmap.lisp).
+(declaim (notinline %broadcast-readers))
+
+(defun %broadcast-readers (rw-lock)
+  "Wake every reader parked on the reader cv (caller holds lock-lock).  A
+system call, even when none is parked.  Old ECL: readers poll."
   (declare (ignorable rw-lock))
   #+sbcl      (sb-thread:condition-broadcast (lock-reader-cv rw-lock))
   #+lispworks (mp:condition-variable-broadcast (lock-reader-cv rw-lock))
   #+(and ecl graph-db-ecl-modern-mp)
   (mp:condition-variable-broadcast (lock-reader-cv rw-lock))
   #+(and ecl (not graph-db-ecl-modern-mp)) nil)
+
+(defun %wake-all-readers (rw-lock)
+  "Wake the readers, if any may be parked (caller holds lock-lock; no
+writer queued)."
+  (when (lock-readers-parked-p rw-lock)
+    (%broadcast-readers rw-lock)
+    ;; Last: unwound before this, the next release wakes them (GH #664).
+    (setf (lock-readers-parked-p rw-lock) nil)))
 
 (defun %wait-for-readers-to-drain (rw-lock)
   "We are the active writer; block until the remaining readers exit.  A
