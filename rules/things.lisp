@@ -57,3 +57,99 @@ has fewer."
                (push (%unescape-key-part (subseq key start slash)) parts)
                (setf start (1+ slash))))
     (nreverse (cons (subseq key start) parts))))
+
+;;; Who makes a thing's node (spec §3)
+
+(defvar *thing-makers* (make-hash-table :test 'eq)
+  "Namespace -> the function that makes a thing's node.")
+
+(defun register-thing-maker (namespace function)
+  "Let rules make things of NAMESPACE, a keyword: FUNCTION, called with
+(GRAPH NAMESPACE KEY) and *GRAPH* bound to GRAPH, returns the new node.
+It runs in the run's own transaction, only for a key with no live node,
+and may run again when that transaction is retried.  It makes the node
+and nothing else: forward rules do not hear a claim it writes.  It takes
+no lock a writer holds while committing.  Replaces an earlier maker.
+Returns NAMESPACE."
+  (check-type namespace keyword)
+  (check-type function (and (or function symbol) (not null)))
+  (setf (gethash namespace *thing-makers*) function)
+  namespace)
+
+(defun unregister-thing-maker (namespace)
+  "Forget NAMESPACE's maker; true when there was one."
+  (remhash namespace *thing-makers*))
+
+(defun thing-maker (namespace)
+  "NAMESPACE's maker as registered, or NIL."
+  (values (gethash namespace *thing-makers*)))
+
+;;; Finding or making one, inside a run's transaction
+
+(defstruct (things (:constructor %make-things ()))
+  "What one attempt of a write transaction knows of things.  TABLE:
+(namespace . key) -> node.  CREATES: the nodes the transaction had
+created when first asked, or :UNREAD.  MADE: (report . key) for each
+node made."
+  (table (make-hash-table :test 'equal)) (creates :unread) (made '()))
+
+(defvar *things* nil
+  "The THINGS of the write transaction being filled
+(%CALL-WRITING-CONCLUSIONS); never outlives an attempt.")
+
+(defun %refuse-thing (namespace key format &rest args)
+  (error 'rule-run-refusal
+         :tag :thing-maker
+         :text (format nil "thing (~(~S~) ~S): ~?"
+                       namespace key format args)))
+
+(defun %thing-there (graph namespace key)
+  "The live node of the thing, or NIL; two of them refuse the run."
+  ;; Not SOURCE-NODE: it walks the write set at every call.
+  (when (eq :unread (things-creates *things*))
+    (setf (things-creates *things*)
+          (remove graph (graph-db.spacetime::%transaction-creates)
+                  :key #'graph-db::node-graph :test-not #'eq)))
+  (let ((nodes (remove-if #'graph-db:deleted-p
+                          (graph-db.spacetime::%same-store-candidates
+                           graph namespace key
+                           (things-creates *things*)))))
+    (when (rest nodes)
+      (%refuse-thing namespace key "~D live nodes have this key"
+                     (length nodes)))
+    (first nodes)))
+
+(defun %make-thing (graph namespace key)
+  "The node NAMESPACE's maker makes, checked to be the thing."
+  (let* ((maker (or (thing-maker namespace)
+                    (%refuse-thing namespace key
+                                   "no maker for ~(~S~)" namespace)))
+         (node (handler-bind
+                   ((error
+                      (lambda (c)
+                        ;; The transaction's own: it retries on it.
+                        (unless (typep c 'graph-db::validation-conflict)
+                          (%refuse-thing namespace key
+                                         "its maker failed: ~A" c)))))
+                 (let ((graph-db:*graph* graph))
+                   (funcall maker graph namespace key)))))
+    (handler-case (graph-db.spacetime::%verify-endpoint-node
+                   node namespace key)
+      (graph-db.spacetime:endpoint-mismatch (c)
+        (%refuse-thing namespace key
+                       "its maker returned something else: ~A" c)))
+    (unless (eq graph (graph-db::node-graph node))
+      (%refuse-thing namespace key
+                     "its maker made it in another store"))
+    node))
+
+(defun %thing-for (graph report namespace key)
+  "The node of the thing, found or else made for REPORT's rule; each is
+looked up once in an attempt."
+  (let ((id (cons namespace key))
+        (table (things-table *things*)))
+    (or (gethash id table)
+        (setf (gethash id table)
+              (or (%thing-there graph namespace key)
+                  (prog1 (%make-thing graph namespace key)
+                    (push (cons report key) (things-made *things*))))))))

@@ -1190,11 +1190,10 @@ subject's key or the object's (#649)"))
                                   (and (member v body-vars)
                                        (not (member v synthesised))))
                                 vars))
-               (head-vars (mapcan #'%term-variables
-                                  (list (getf parsed :head-sns)
-                                        (getf parsed :head-skey)
-                                        (getf parsed :head-ons)
-                                        (getf parsed :head-okey))))
+               (head-vars (loop for place in '(:head-sns :head-skey
+                                               :head-ons :head-okey)
+                                append (%term-variables
+                                        (getf parsed place))))
                (makes (or (thing-key-term-p (getf parsed :head-skey))
                           (thing-key-term-p (getf parsed :head-okey)))))
           (multiple-value-bind (reads families) (%body-reads body)

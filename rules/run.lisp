@@ -121,10 +121,27 @@ CONDITION is the condition caught behind a :REFUSED outcome, or NIL --
 a PROLOG-COST-UNBOUNDED-ERROR tells a cost-unbounded goal from a
 budget overrun, both tagged :BUDGET (#468).  RECORDS is the
 DERIVED-FROM records RETIRE-RULE retracted behind its :RETIRED outcome,
-SWEPT then the claims (#477); 0 on every other path."
+SWEPT then the claims (#477); 0 on every other path.  MADE counts the
+things' nodes the rule made and committed (#649)."
   rule-name version (outcome :derived) (derived 0) (kept 0) (swept 0)
   (disjoint-premises 0) (refusals '()) (inferences 0) (elapsed 0)
-  (rounds 1) (stratum '()) (path nil) (condition nil) (records 0))
+  (rounds 1) (stratum '()) (path nil) (condition nil) (records 0)
+  (made 0))
+
+(defun %call-writing-conclusions (graph thunk)
+  "THUNK's value from one transaction on GRAPH, with a memory of the
+things it finds and makes (*THINGS*), new at each attempt.  The nodes
+made count on their reports once they are committed (GH #649)."
+  (let ((things nil))
+    (prog1 (graph-db:with-transaction (:graph graph)
+             (let ((*things* (setf things (%make-things))))
+               (funcall thunk)))
+      (loop for (report) in (things-made things)
+            do (incf (rule-report-made report))))))
+
+(defmacro %writing-conclusions ((graph) &body body)
+  "Every transaction of a run that may construct a conclusion."
+  `(%call-writing-conclusions ,graph (lambda () ,@body)))
 
 (defun %budget-or-stopped (condition)
   "The refusal tag of a Prolog error that ended a run: :STOPPED for a
@@ -751,6 +768,39 @@ when the rule lives only in the image (GH #646; spec §5.2)."
         (find-production graph name)
         (find-rule graph name))))
 
+(defun %thing-nodes (compiled graph report args)
+  "Constructor arguments naming the nodes of the ends COMPILED's head
+spells with THING-KEY, made where there is none (GH #649)."
+  (append
+   (when (thing-key-term-p (compiled-rule-head-skey compiled))
+     (list :subject-node
+           (%thing-for graph report (getf args :subject-namespace)
+                       (getf args :subject-key))))
+   (when (thing-key-term-p (compiled-rule-head-okey compiled))
+     (list :object-node
+           (%thing-for graph report (getf args :object-namespace)
+                       (getf args :object-key))))))
+
+(defun %conclusion-constructor (compiled graph report)
+  "A function of one identity's arguments (%DESIRED) that constructs its
+claim: the only way a run constructs one.  Build it once a batch; it
+holds the producer's record."
+  (let* ((spec (compiled-rule-spec compiled))
+         (ctor (%constructor (compiled-rule-family compiled)
+                             (compiled-rule-unary-p compiled)))
+         (producer-node (%producer-record graph compiled))
+         (common (list* :graph graph
+                        :relation (compiled-rule-relation compiled)
+                        :producer (rule-producer spec)
+                        :rule-version (rule-spec-version spec)
+                        :standing :inferred
+                        (when producer-node
+                          (list :producer-node producer-node)))))
+    (lambda (args)
+      (apply ctor (append common
+                          (%thing-nodes compiled graph report args)
+                          args)))))
+
 (defun %reconcile-claims (compiled graph report desired order
                           &key (sweep-keys nil sweep-p) existing
                                spare-ended-before)
@@ -836,17 +886,10 @@ retracted here, and the claims spared."
                              (%ended-before-p c spare-ended-before))
                         (push c spared))
                        (t (sweep c))))))))
-    (let ((ctor (%constructor family (compiled-rule-unary-p compiled)))
-          (producer-node (%producer-record graph compiled)))
+    (let ((construct (%conclusion-constructor compiled graph report)))
       (dolist (key order)
         (unless (gethash key seen)
-          (let ((claim (apply ctor :graph graph
-                              :relation (compiled-rule-relation compiled)
-                              :producer producer :rule-version version
-                              :standing :inferred
-                              (append (when producer-node
-                                        (list :producer-node producer-node))
-                                      (car (gethash key desired))))))
+          (let ((claim (funcall construct (car (gethash key desired)))))
             (incf (rule-report-derived report))
             (setf (gethash key seen) t)
             (%note-change claim 1)
@@ -1153,7 +1196,8 @@ identities this call actually added, in order."
                   (setf order-head cell))
               (setf order-tail cell)))))))
 
-(defun %round-delta (compiled graph desired existing new-keys)
+(defun %round-delta (compiled graph desired existing new-keys
+                     &optional report)
   "NEW-KEYS -- identities %MERGE-DESIRED reports as first seen this
 round -- resolved against EXISTING (already standing) or constructed.
 => (values new-claims constructed-count).  Never revisits an old key:
@@ -1164,12 +1208,10 @@ instead of re-incrementing it (I5, GH #333).  Trap: a kept claim is
 brought to this run's version and extent (%REFRESH-KEPT) BEFORE it
 enters the delta -- it is a premise for every claim a later round
 derives from it, and the extent it was first derived with may no
-longer be the one its own premises give (I1)."
-  (let ((ctor (%constructor (compiled-rule-family compiled)
-                            (compiled-rule-unary-p compiled)))
-        (producer (rule-producer (compiled-rule-spec compiled)))
+longer be the one its own premises give (I1).  REPORT is for a rule that
+makes things (GH #649)."
+  (let ((construct (%conclusion-constructor compiled graph report))
         (version (rule-spec-version (compiled-rule-spec compiled)))
-        (producer-node (%producer-record graph compiled))
         (constructed 0))
     (values
      (mapcar (lambda (key)
@@ -1184,16 +1226,7 @@ longer be the one its own premises give (I1)."
                                                  (getf args :extent))))
                         (unless was-current (%note-change kept 1))
                         kept)
-                      (let ((claim (apply ctor :graph graph
-                                          :relation
-                                          (compiled-rule-relation compiled)
-                                          :producer producer
-                                          :rule-version version
-                                          :standing :inferred
-                                          (append (when producer-node
-                                                    (list :producer-node
-                                                          producer-node))
-                                                  args))))
+                      (let ((claim (funcall construct args)))
                         (incf constructed)
                         (%note-change claim 1)
                         claim)))))
@@ -1648,7 +1681,8 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
                                       c graph
                                       (%stratum-run-desired run)
                                       (%stratum-run-existing run)
-                                      (%stratum-run-new-keys run)))))
+                                      (%stratum-run-new-keys run)
+                                      (%stratum-run-report run)))))
                             ;; A tuple run counts on its own report.
                             (when count
                               (setf (rule-report-derived
@@ -1685,7 +1719,7 @@ stratum but no CLAIM/7 goal there can carry the fixpoint delta"
                       (if foreign
                           (progn
                             (%under-snapshots scope #'evaluate-round)
-                            (graph-db:with-transaction (:graph graph)
+                            (%writing-conclusions (graph)
                               (construct-phase base-derived)))
                           (progn (evaluate-round)
                                  (construct-phase base-derived)))))
@@ -1747,13 +1781,13 @@ rounds" *rules-max-rounds*)))
              ;; A tuple run reconciled each tuple whole in its round.
              (let ((unfinished (remove-if #'tuple-run-p runs)))
                (if foreign
-                   (graph-db:with-transaction (:graph graph)
+                   (%writing-conclusions (graph)
                      (mapc #'finish-run unfinished))
                    (mapc #'finish-run unfinished)))))
         (handler-case
             (if foreign
                 (run-to-fixpoint)
-                (graph-db:with-transaction (:graph graph)
+                (%writing-conclusions (graph)
                   (run-to-fixpoint)))
           (rule-run-refusal (c)
             (%refuse-stratum runs (rule-run-refusal-tag c)
@@ -1924,11 +1958,11 @@ ended runs (derived validity §8.2, §8.3, §8.6)."
                       (foreign
                        (multiple-value-bind (desired order)
                            (%under-snapshots scope #'evaluate)
-                         (graph-db:with-transaction (:graph graph)
+                         (%writing-conclusions (graph)
                            (%derive compiled graph report desired order
                                     :spare-ended-before spare))))
                       (t
-                       (graph-db:with-transaction (:graph graph)
+                       (%writing-conclusions (graph)
                          (multiple-value-bind (desired order)
                              (evaluate)
                            (%derive compiled graph report desired order
@@ -2555,12 +2589,12 @@ docs/rules.md).  => REPORT."
                     (lambda ()
                       (let ((graph-db::*claim-scope* scope))
                         (%derive-tuples graph compiled report todo))))
-                 (graph-db:with-transaction (:graph graph)
+                 (%writing-conclusions (graph)
                    (reset)
                    (%write-tuples graph compiled report todo
                                   desired order))))
               (t
-               (graph-db:with-transaction (:graph graph)
+               (%writing-conclusions (graph)
                  (reset)
                  (setf (rule-report-disjoint-premises report) 0)
                  (%reconcile-tuple-set graph compiled report todo)))))
@@ -2627,7 +2661,7 @@ refusal is reported as RUN-RULE reports one.  => RULE-REPORT with PATH
                    (rule-report-condition report) condition
                    (rule-report-refusals report) (list (cons tag text)))))
       (handler-case
-          (graph-db:with-transaction (:graph graph)
+          (%writing-conclusions (graph)
             (setf (rule-report-derived report) 0
                   (rule-report-kept report) 0
                   (rule-report-swept report) 0

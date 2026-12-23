@@ -285,3 +285,196 @@ fail at once, not a body run over the whole store."
         (is (= 1 (rows "full/a")))
         (is (= 0 (rows "empty/a")))
         (is (= 0 (rows "a")))))))
+
+;;; --- the maker, and making in the run's write (section 3) -------------------
+
+(defvar *tk-made* '()
+  "The keys the test's maker was asked for, newest first.")
+
+(defun tk-maker (graph namespace key)
+  (declare (ignore namespace))
+  (push key *tk-made*)
+  (make-rl-thing :graph graph :thing-id key))
+
+(defmacro with-tk-store ((g &optional (maker '#'tk-maker)) &body body)
+  "The link tests' store, with MAKER for RL-THINGS."
+  `(with-link-rules-graph (,g)
+     (setf *tk-made* '())
+     (graph-db.rules:register-thing-maker :rl-things ,maker)
+     (unwind-protect (progn ,@body)
+       (graph-db.rules:unregister-thing-maker :rl-things))))
+
+(defun tk-thing (g key)
+  (graph-db.spacetime:source-node g :rl-things key))
+
+(defun tk-concluded (g relation)
+  "The current claims of RELATION."
+  (remove-if-not #'claim-current-p
+                 (graph-db.spacetime:claims-by-relation
+                  g 'rtl-claim relation)))
+
+(defun tk-end-p (g claim role key)
+  "True when CLAIM's ROLE end is the node of the thing KEY."
+  (let ((end (graph-db.spacetime:claim-endpoint claim role))
+        (thing (tk-thing g key)))
+    (and end thing (equalp (graph-db:id end) (graph-db:id thing)))))
+
+(defun tk-head-of (subject relation &optional (ons "nil") (okey "nil"))
+  (format nil "(claim ?c rtl-claim \"rl-things\" ~A ~S ~A ~A)"
+          subject relation ons okey))
+
+(test a-rule-makes-the-thing-it-concludes-about
+  "For each way a conclusion is stored -- a unary claim, a property, a
+link -- and at either end.  The claim has its edge to the thing."
+  (flet ((check (head relation subject object made)
+           (with-tk-store (g)
+             (tk-make-things g "a")
+             (tk-mark g "a")
+             (let* ((report (graph-db.rules:run-rule
+                             g (tk-write g :head head)))
+                    (claims (tk-concluded g relation)))
+               (is (null (graph-db.rules:rule-report-refusals report))
+                   "~A: ~S" head
+                   (graph-db.rules:rule-report-refusals report))
+               (is (= made (graph-db.rules:rule-report-made report)))
+               (is (= made (length *tk-made*)))
+               (is (= 1 (length claims)))
+               (when claims
+                 (is-true (tk-end-p g (first claims) :subject subject))
+                 (when object
+                   (is-true (tk-end-p g (first claims)
+                                      :object object))))))))
+    (check *tk-head* "tk-open" "full/a" nil 1)
+    (check (tk-head-of "(thing-key \"full\" ?s)" "tk-says"
+                       "\"tag\"" "\"x\"")
+           "tk-says" "full/a" nil 1)
+    (check (tk-head-of "(thing-key \"full\" ?s)" "rl-known-by"
+                       "\"rl-things\"" "?s")
+           "rl-known-by" "full/a" "a" 1)
+    (check (tk-head-of "?s" "rl-known-by"
+                       "\"rl-things\"" "(thing-key \"full\" ?s)")
+           "rl-known-by" "a" "full/a" 1)
+    (check (tk-head-of "(thing-key \"x\" ?s)" "rl-known-by"
+                       "\"rl-things\"" "(thing-key \"y\" ?s)")
+           "rl-known-by" "x/a" "y/a" 2)))
+
+(test a-second-run-makes-nothing
+  (with-tk-store (g)
+    (tk-make-things g "a")
+    (tk-mark g "a")
+    (let ((rule (tk-write g)))
+      (graph-db.rules:run-rule g rule)
+      (let ((id (graph-db:id (tk-thing g "full/a")))
+            (again (graph-db.rules:run-rule g rule)))
+        (is (= 1 (graph-db.rules:rule-report-kept again)))
+        (is (= 0 (graph-db.rules:rule-report-made again)))
+        (is (equal '("full/a") *tk-made*))
+        (is (equalp id (graph-db:id (tk-thing g "full/a"))))))))
+
+(test conclusions-about-one-thing-make-it-once
+  (with-tk-store (g)
+    (rl-seed g)
+    (with-transaction ((graph-db::transaction-manager g))
+      (rl-claim g "a" "rl-knows" "c"))
+    (let ((report
+            (graph-db.rules:run-rule
+             g (tk-write
+                g :head (tk-head-of "(thing-key \"of\" ?s)" "rl-known-by"
+                                    "\"rl-things\"" "?o")
+                  :body *known-by-body*))))
+      (is (= 3 (graph-db.rules:rule-report-derived report)))
+      (is (= 2 (graph-db.rules:rule-report-made report)))
+      (is (equal '("of/a" "of/b")
+                 (sort (copy-list *tk-made*) #'string<))))))
+
+(test a-thing-that-is-there-is-used
+  (with-tk-store (g)
+    (tk-make-things g "a" "full/a")
+    (tk-mark g "a")
+    (let ((report (graph-db.rules:run-rule g (tk-write g))))
+      (is (= 1 (graph-db.rules:rule-report-derived report)))
+      (is (= 0 (graph-db.rules:rule-report-made report)))
+      (is (null *tk-made*)))))
+
+(test a-deleted-thing-is-not-used
+  (with-tk-store (g)
+    (tk-make-things g "a" "full/a")
+    (tk-mark g "a")
+    (let ((old (graph-db:id (tk-thing g "full/a"))))
+      (with-transaction ((graph-db::transaction-manager g))
+        (graph-db:mark-deleted (tk-thing g "full/a")))
+      (let ((report (graph-db.rules:run-rule g (tk-write g))))
+        (is (= 1 (graph-db.rules:rule-report-made report)))
+        (is (not (equalp old (graph-db:id (tk-thing g "full/a")))))
+        (is-true (tk-end-p g (first (tk-concluded g "tk-open"))
+                           :subject "full/a"))))))
+
+(test an-end-not-spelled-with-thing-key-is-never-made
+  "Today's refusal stands, a maker registered or not (section 2)."
+  (with-tk-store (g)
+    (rl-seed g)
+    (let ((report
+            (graph-db.rules:run-rule
+             g (tk-write
+                g :head *known-by-head*
+                  :body "(claim ?p rtl-claim \"rl-things\" ?s
+                                \"rl-ghost\" \"rl-things\" ?o)"))))
+      (is (eq :link-endpoint (refusal-tag report)))
+      (is (null *tk-made*)))))
+
+(defun tk-refused-making (g)
+  "A run over the marked things a and b, refused: nothing it wrote
+stands.  => the refusal's text."
+  (tk-make-things g "a" "b")
+  (tk-mark g "a" "b")
+  (let ((report (graph-db.rules:run-rule g (tk-write g))))
+    (is (eq :refused (graph-db.rules:rule-report-outcome report)))
+    (is (eq :thing-maker (refusal-tag report)))
+    (is (= 0 (graph-db.rules:rule-report-made report)))
+    (is (null (tk-concluded g "tk-open")))
+    (is (null (tk-thing g "full/a")))
+    (is (null (tk-thing g "full/b")))
+    (refusal-text report)))
+
+(test a-namespace-with-no-maker-refuses-the-run
+  (with-link-rules-graph (g)
+    (let ((text (tk-refused-making g)))
+      (is (search "rl-things" text))
+      (is (search "no maker" text)))))
+
+(test a-maker-that-fails-refuses-the-run
+  "It signals, or answers with something that is not the thing: each
+under :THING-MAKER, the first thing made undone with the rest."
+  (flet ((second-time (answer)
+           ;; The first thing is made; the second asks ANSWER.
+           (lambda (graph namespace key)
+             (if *tk-made*
+                 (funcall answer graph key)
+                 (tk-maker graph namespace key)))))
+    (with-tk-store (g (second-time (lambda (graph key)
+                                     (declare (ignore graph key))
+                                     (error "you may not"))))
+      (is (search "you may not" (tk-refused-making g))))
+    (with-tk-store (g (second-time (constantly nil)))
+      (is (search "full/" (tk-refused-making g))))
+    (with-tk-store (g (second-time (constantly "a string")))
+      (is (search "full/" (tk-refused-making g))))
+    (with-tk-store (g (second-time (lambda (graph key)
+                                     (declare (ignore key))
+                                     (tk-thing graph "a"))))
+      (is (search "full/" (tk-refused-making g))))))
+
+(test makers-are-kept-by-namespace
+  (is (null (graph-db.rules:thing-maker :tk-none)))
+  (graph-db.rules:register-thing-maker :tk-none 'tk-maker)
+  (is (eq 'tk-maker (graph-db.rules:thing-maker :tk-none)))
+  (graph-db.rules:register-thing-maker :tk-none #'tk-maker)
+  (is (eq #'tk-maker (graph-db.rules:thing-maker :tk-none)))
+  (graph-db.rules:unregister-thing-maker :tk-none)
+  (is (null (graph-db.rules:thing-maker :tk-none)))
+  (signals type-error
+    (graph-db.rules:register-thing-maker "rl-things" #'tk-maker))
+  (signals type-error
+    (graph-db.rules:register-thing-maker :tk-none 7))
+  (signals type-error
+    (graph-db.rules:register-thing-maker :tk-none nil)))
