@@ -103,9 +103,8 @@ Replaces an earlier maker.  Returns NAMESPACE."
 
 (defun %thing-there (graph namespace key)
   "The live node of the thing, or NIL; two of them refuse the run."
-  ;; No creates given: INDEX-LOOKUP sees the transaction's own (#408).
   (let ((nodes (graph-db.spacetime::%same-store-candidates
-                graph namespace key '())))
+                graph namespace key)))
     (when (rest nodes)
       (%refuse-thing namespace key "~D live nodes have this key"
                      (length nodes)))

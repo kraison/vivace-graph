@@ -15,34 +15,24 @@
   "CLASS's identity key slot symbol (SOURCE-FACETS-IDENTITY :KEY-SLOT)."
   (getf (source-facets-identity (source-contract class)) :key-slot))
 
-(defun %transaction-creates ()
-  "Nodes GRAPH-DB::*TRANSACTION* is creating, computed once per claim
-write rather than per candidate class per endpoint: a fresh
-MAKE-COMMIT-VIEW is O(W) over the whole write set, quadratic over a bulk
-transaction (GH #369).  NIL when no transaction is open."
-  (let ((tx graph-db::*transaction*))
-    (when tx
-      (loop for w in (graph-db::writes tx)
-            when (typep w 'graph-db::tx-create)
-              collect (graph-db::node w)))))
+(defun %own-sources (graph class slot key)
+  "The open transaction's live nodes of CLASS whose SLOT is KEY, for a
+CLASS with no index in GRAPH; INDEX-LOOKUP answers for any other."
+  (let ((ov (graph-db::current-overlay graph)))
+    (when ov
+      (graph-db::%own-filed
+       ov (list :source class slot) key
+       (lambda () (make-hash-table :test 'equal))
+       (lambda (n)
+         (when (and (not (graph-db:deleted-p n)) (typep n class)
+                    (slot-boundp n slot))
+           (let ((v (slot-value n slot)))
+             (and (stringp v) v))))))))
 
-(defun %uncommitted-creates (class slot key creates)
-  "Nodes of CLASS in CREATES (see %TRANSACTION-CREATES) whose SLOT is
-KEY -- what INDEX-LOOKUP cannot see, because the index is written at
-commit apply (spec sec.4.1 'Same-transaction visibility'; the #324
-overlay).  An unbound SLOT is 'no key', not a candidate."
-  (loop for n in creates
-        when (and (typep n class)
-                  (slot-boundp n slot)
-                  (let ((v (slot-value n slot)))
-                    (and (stringp v) (string= v key))))
-          collect n))
-
-(defun %same-store-candidates (graph namespace key creates)
+(defun %same-store-candidates (graph namespace key)
   "Distinct nodes in GRAPH that are registered sources of NAMESPACE with
-identity key KEY: index hits unioned with CREATES, the open
-transaction's own creates.  NIL, never a signal, for an unknown
-namespace or a class with no index in GRAPH (spec sec.4.1 steps 1-2).
+identity key KEY, the open transaction's own among them (GH #408).  NIL,
+never a signal, for an unknown namespace (spec sec.4.1 steps 1-2).
 Reads *NAMESPACE-SOURCES* directly: an unregistered namespace is the
 common case and must not cost a condition per write (GH #369)."
   (let ((hits '()))
@@ -50,9 +40,8 @@ common case and must not cost a condition per write (GH #369)."
       (let ((slot (%identity-slot class)))
         (dolist (n (handler-case
                        (graph-db:index-lookup graph class (list slot) key)
-                     (graph-db:query-precondition-error () nil)))
-          (push n hits))
-        (dolist (n (%uncommitted-creates class slot key creates))
+                     (graph-db:query-precondition-error ()
+                       (%own-sources graph class slot key))))
           (push n hits))))
     (remove-duplicates hits :key #'graph-db:id :test #'equalp)))
 
@@ -63,14 +52,8 @@ NIL :AMBIGUOUS) when more than one live candidate matches.  Usable
 inside or outside a transaction, same store only; never signals for
 what it cannot find.  RESOLVE-ENDPOINT is the cross-store reader and
 refuses a transaction."
-  ;; GH #647: filter %TRANSACTION-CREATES to GRAPH so another store's
-  ;; open transaction cannot leak into GRAPH.
-  (let* ((creates (remove-if-not (lambda (n)
-                                   (eq (graph-db::node-graph n) graph))
-                                 (%transaction-creates)))
-         (cands (remove-if #'graph-db:deleted-p
-                           (%same-store-candidates
-                            graph namespace key creates))))
+  (let ((cands (remove-if #'graph-db:deleted-p
+                          (%same-store-candidates graph namespace key))))
     (cond ((null cands) nil)
           ((cdr cands) (values nil :ambiguous))
           (t (first cands)))))
@@ -94,12 +77,12 @@ unbound identity slot is a :KEY mismatch, not an error.  Reads
                                   :key key :reason :key)))
     node))
 
-(defun %single-same-store-candidate (claim graph namespace key creates)
+(defun %single-same-store-candidate (claim graph namespace key)
   "The one same-store source of NAMESPACE with identity KEY, or NIL for
 zero.  Several candidates is ambiguous: warns ENDPOINT-LINK-SKIPPED (a
 WARNING, so it still reaches the caller though the write never fails)
 and returns NIL (spec sec.4.1 step 3)."
-  (let ((cands (%same-store-candidates graph namespace key creates)))
+  (let ((cands (%same-store-candidates graph namespace key)))
     (cond ((null cands) nil)
           ((cdr cands)
            (warn 'endpoint-link-skipped
@@ -110,14 +93,14 @@ and returns NIL (spec sec.4.1 step 3)."
            nil)
           (t (first cands)))))
 
-(defun %link-endpoint (claim graph ctor namespace key given creates)
+(defun %link-endpoint (claim graph ctor namespace key given)
   "Never fail the claim write for a link failure: log and return NIL
 (GH #161, #369)."
   (let ((target (when given (%verify-endpoint-node given namespace key))))
     (handler-case
         (let ((node (or target
                          (%single-same-store-candidate
-                          claim graph namespace key creates))))
+                          claim graph namespace key))))
           (when node
             (funcall ctor :from claim :to (graph-db:id node) :graph graph)))
       (error (c)
@@ -125,7 +108,7 @@ and returns NIL (spec sec.4.1 step 3)."
                   namespace key (graph-db:id claim) c)
         nil))))
 
-(defun %link-producer (claim graph given creates)
+(defun %link-producer (claim graph given)
   "Verify GIVEN or link the producer record in GRAPH (GH #646, spec 4.3)."
   (when (or given *link-claims-at-write*)
     (let (namespace name verifying)
@@ -141,7 +124,7 @@ and returns NIL (spec sec.4.1 step 3)."
               (when *link-claims-at-write*
                 (let ((node (or given
                                 (%single-same-store-candidate
-                                 claim graph namespace name creates))))
+                                 claim graph namespace name))))
                   (when (and node
                              (eq (graph-db::node-graph node) graph)
                              (%live-producer-record-p (graph-db:id node)
@@ -179,21 +162,20 @@ pure: no candidate search, no transaction, no edge."
     (%verify-given-endpoints claim subject-node object-node)
     (when (and producer-links producer-node)
       (let ((*link-claims-at-write* nil))
-        (%link-producer claim nil producer-node nil)))
+        (%link-producer claim nil producer-node)))
     (return-from %link-claim-at-write claim))
   ;; NODE-GRAPH is internal to GRAPH-DB (not exported); GRAPH-DB::* is
   ;; the house idiom used elsewhere in this file for such symbols.
-  (let ((graph (graph-db::node-graph claim))
-        (creates (%transaction-creates)))
+  (let ((graph (graph-db::node-graph claim)))
     (%link-endpoint claim graph #'make-subject-of
                     (claim-subject-namespace claim)
-                    (claim-subject-key claim) subject-node creates)
+                    (claim-subject-key claim) subject-node)
     (when (%binary-claim-p claim)
       (%link-endpoint claim graph #'make-object-of
                       (claim-object-namespace claim)
-                      (claim-object-key claim) object-node creates))
+                      (claim-object-key claim) object-node))
     (when producer-links
-      (%link-producer claim graph producer-node creates))
+      (%link-producer claim graph producer-node))
     claim))
 
 (defun %strip-endpoint-node-args (args)
@@ -237,7 +219,7 @@ parent is a mix-in, and the sweep scans the family's vertex types (GH
         id
         (let ((nodes (remove-if #'graph-db:deleted-p
                                 (%same-store-candidates
-                                 graph namespace name nil))))
+                                 graph namespace name))))
           (setf (gethash producer memo)
                 (when (and nodes (null (rest nodes)))
                   (graph-db:id (first nodes))))))))

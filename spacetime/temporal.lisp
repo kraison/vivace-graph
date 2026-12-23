@@ -80,6 +80,36 @@ disjoint from NODE's; NODE itself excluded by id."
                           (not (extents-disjoint-p e (claim-extent c)))))
                    candidates)))
 
+(defun %rival-reader (view graph)
+  "A function of a FAMILY and one of its claims NODE: the live claims of
+NODE's base tuple after the commit, NODE among them; NIL when no two of
+them can overlap.  A subject's claims are read, sorted by tuple and
+passed over once for all of them (GH #658)."
+  (let ((claims-of (%post-commit-reader view graph))
+        (groups (make-hash-table :test 'equal)))  ; question -> tuple table
+    (lambda (family node)
+      (let* ((binary (claim-family-object family))
+             (question (list (claim-subject-key node) (claim-relation node)
+                             (claim-subject-namespace node)
+                             (claim-family-parent family)))
+             (table (or (gethash question groups)
+                        (setf (gethash question groups)
+                              (make-hash-table :test 'equal)))))
+        (flet ((tuple (c) (reverse (%base-tuple-key c binary))))
+          (when (zerop (hash-table-count table))
+            (dolist (c (funcall claims-of family
+                                (claim-subject-namespace node)
+                                (claim-subject-key node)
+                                (claim-relation node)))
+              (when (%live-claim-p c)
+                (push c (gethash (tuple c) table))))
+            (maphash (lambda (tuple claims)
+                       (when (%extents-all-disjoint-p
+                              (mapcar #'claim-extent claims))
+                         (setf (gethash tuple table) nil)))
+                     table))
+          (gethash (tuple node) table))))))
+
 (defun %validate-extent-disjointness (tx graph)
   "The commit validator (GRAPH-DB:*COMMIT-VALIDATORS*).  Every written
 live claim of a temporal family must be disjoint in validity from every
@@ -88,7 +118,7 @@ run retracted in this transaction does not count, one created in it
 does (GH #296, design §2.3)."
   (let ((families (%temporal-families)))
     (when families
-      (let ((view nil)
+      (let ((rivals-of nil)
             (seen (make-hash-table :test 'equalp)))
         (dolist (w (graph-db::writes tx))
           (let* ((node (graph-db::node w))
@@ -101,15 +131,13 @@ does (GH #296, design §2.3)."
                        (%live-claim-p node)
                        (not (gethash (graph-db:id node) seen)))
               (setf (gethash (graph-db:id node) seen) t)
-              (unless view
-                (setf view (graph-db:make-commit-view graph tx)))
+              (unless rivals-of
+                (setf rivals-of (%rival-reader
+                                 (graph-db:make-commit-view graph tx)
+                                 graph)))
               (let* ((binary (claim-family-object family))
                      (others (%overlapping-siblings
-                              node
-                              (%post-commit-subject-claims
-                               view graph family
-                               (claim-subject-namespace node)
-                               (claim-subject-key node))
+                              node (funcall rivals-of family node)
                               binary)))
                 (when others
                   (error 'extent-disjointness-violation
@@ -158,15 +186,17 @@ not the same as a clean audit."
            graph family)
           (maphash
            (lambda (key claims)
-             (let ((bad (remove-if-not
-                         (lambda (a)
-                           (some (lambda (b)
-                                   (and (not (eq a b))
-                                        (not (extents-disjoint-p
-                                              (claim-extent a)
-                                              (claim-extent b)))))
-                                 claims))
-                         claims)))
+             (let ((bad (and (not (%extents-all-disjoint-p
+                                   (mapcar #'claim-extent claims)))
+                             (remove-if-not
+                              (lambda (a)
+                                (some (lambda (b)
+                                        (and (not (eq a b))
+                                             (not (extents-disjoint-p
+                                                   (claim-extent a)
+                                                   (claim-extent b)))))
+                                      claims))
+                              claims))))
                (when bad
                  (destructuring-bind (producer ns key relation ons okey
                                       binary-p)

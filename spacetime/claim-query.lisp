@@ -236,14 +236,68 @@ subject-relation index of every family (GH #632)."
           ;; A family this graph does not index: none, not a fault.
           (graph-db:query-precondition-error () nil))))))
 
+(defun %start-key-extent-sexp (start)
+  "An extent sexp whose EXTENT-SEXP-START-KEY is START, or NIL for data
+that is no start key: what a temporal identity index is probed with."
+  (flet ((instant (x)
+           (if (eq x :unbounded)
+               x
+               (destructuring-bind (day sec nsec) x
+                 (local-time:make-timestamp :day day :sec sec
+                                            :nsec nsec)))))
+    (handler-case
+        (destructuring-bind (earliest latest) start
+          (extent->sexp (make-interval
+                         (make-bound (instant earliest) (instant latest))
+                         (unknown-bound))))
+      (error () nil))))
+
+(defun %current-claim-by-identity (graph key)
+  "A current claim KEY names, from the unique indexes the identity
+constraints keep, or NIL: none, or one they don't answer for -- a
+retracted claim, a key field that is no string, a store without the
+index -- so the caller must look on.  One probe a family, however many
+claims the subject has (GH #658)."
+  (multiple-value-bind (producer namespace subject relation
+                        object-namespace object start)
+      (handler-case (split-claim-identity-key key)
+        (malformed-claim-identity-key ()
+          (return-from %current-claim-by-identity nil)))
+    (let ((extent (and start (%start-key-extent-sexp start)))
+          (found nil))
+      (dolist (family (alexandria:hash-table-values *claim-families*)
+                      found)
+        (when (if (claim-family-temporal-p family) extent (null start))
+          (let ((c (handler-case
+                       (graph-db:unique-lookup
+                        graph
+                        (if object-namespace
+                            (claim-family-object family)
+                            (claim-family-unary family))
+                        `(producer subject-namespace subject-key
+                          ,@(when object-namespace
+                              '(object-namespace object-key))
+                          relation ,@(when start '(extent-sexp)))
+                        `(,producer ,namespace ,subject
+                          ,@(when object-namespace
+                              (list object-namespace object))
+                          ,relation ,@(when start (list extent))))
+                     ;; A family this graph does not hold.
+                     (graph-db:query-precondition-error () nil))))
+            (when (and c (claim-current-p c))
+              (setf found c))))))))
+
 (defun claim-by-identity-key (graph key)
   "The claim KEY names in GRAPH, a current one before a retracted one,
 or NIL.  What a record that cites a claim by its key resolves it with;
 a link claim's end in :CLAIM is stricter, and refuses a key two
-families hold (design 2026-12-16-edge-ends, section 6)."
-  (let ((found (claims-by-identity-key graph key)))
-    (or (find-if #'claim-current-p found)
-        (first found))))
+families hold (design 2026-12-16-edge-ends, section 6).  A current claim
+is one index probe; the rest cost CLAIMS-BY-IDENTITY-KEY's read of the
+subject's claims under the relation."
+  (or (%current-claim-by-identity graph key)
+      (let ((found (claims-by-identity-key graph key)))
+        (or (find-if #'claim-current-p found)
+            (first found)))))
 
 (defun claim-family-in-store-p (family graph)
   "True when GRAPH's schema carries FAMILY (a parent name or a
