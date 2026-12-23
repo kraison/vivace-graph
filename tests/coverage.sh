@@ -12,6 +12,9 @@
 # reads a report: `summary DIR` for the table, `changed DIR BASE` for
 # the forms no test ran in what a branch changed since BASE.
 #
+# COVER_SUITES, a space-separated list, runs only those suites of the main
+# suite: for a platform where the whole does not pass (docs/windows.md).
+#
 # The instrumented FASLs live in a cache of their own ($COVER_CACHE,
 # default ~/.cache/graph-db-coverage), kept between runs, so a checkout's
 # ordinary build never loads them.  As with that build, never run two

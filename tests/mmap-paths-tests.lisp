@@ -11,11 +11,12 @@
 
 (in-suite mmap-paths-suite)
 
-(defmacro with-mp-file ((mf &key (size 4096)) &body body)
+(defmacro with-mp-file ((mf &key (size 4096) reservation) &body body)
   "BODY with MF mapping a new scratch file of SIZE bytes, unmapped after."
   (let ((path (gensym "PATH")))
     `(let* ((,path (namestring (make-temp-file-name "graph-db-mmap" "dat")))
-            (,mf (graph-db::mmap-file ,path :create-p t :size ,size)))
+            (,mf (graph-db::mmap-file ,path :create-p t :size ,size
+                                            :reservation ,reservation)))
        (unwind-protect (progn ,@body)
          (when (graph-db::m-pointer ,mf)
            (ignore-errors (graph-db::munmap-file ,mf)))
@@ -47,6 +48,234 @@ too, but its error would not name the cause."
   (with-mp-file (mf)
     (graph-db::set-byte mf 10 42)
     (is (eql 0 (graph-db::sync-region mf)))))
+
+;;; Growth (GH #10003).  On Windows each growth maps a view of its own, in
+;;; pages of 4 KiB and windows of 64 KiB, so lengths that are no multiple of
+;;; either have their own paths.
+
+(test w32-growth-keeps-the-base-and-the-bytes
+  "Growth from lengths that are no multiple of a page (#10003)."
+  (with-mp-file (mf :size 10000)
+    (let ((base (cffi:pointer-address (graph-db::m-pointer mf)))
+          (length 10000))
+      (graph-db::set-byte mf 9999 1)
+      (dolist (more '(100 2000 5000 65536 1 300000))
+        (graph-db::extend-mapped-file mf more)
+        (incf length more)
+        (is (= length (graph-db::mapped-file-length mf)))
+        (graph-db::set-byte mf (1- length) 1))
+      (is (= base (cffi:pointer-address (graph-db::m-pointer mf))))
+      (is (eql 0 (graph-db::sync-region mf)))
+      (is (= 7 (count 1 (%file-octets (graph-db::m-path mf))))))))
+
+(test w32-growth-to-the-end-of-the-window
+  "The whole reservation can be used, and nothing past it."
+  (let ((graph-db::*mmap-min-reservation* 4096))
+    (with-mp-file (mf :size 5000 :reservation 300000)
+      (is (= 300000 (graph-db::m-reserved-size mf)))
+      (graph-db::extend-mapped-file mf 95000)
+      (graph-db::extend-mapped-file mf 200000)
+      (is (= 300000 (graph-db::mapped-file-length mf)))
+      (graph-db::set-byte mf 299999 77)
+      (is (= 77 (graph-db::get-byte mf 299999)))
+      (signals error (graph-db::extend-mapped-file mf 1))
+      (is (= 300000 (graph-db::mapped-file-length mf)))
+      (is (= 77 (graph-db::get-byte mf 299999))))))
+
+(test w32-growth-past-four-gigabytes
+  "An offset or a length cut to 32 bits would land elsewhere."
+  (let* ((far (+ (expt 2 32) 5))
+         (farther (+ far 8192)))
+    (with-mp-file (mf :reservation (* 5 (expt 2 30)))
+      ;; past it, and then on from beyond it
+      (graph-db::extend-mapped-file mf (+ (expt 2 32) 4096))
+      (graph-db::extend-mapped-file mf 4096)
+      (is (= (+ (expt 2 32) 12288) (graph-db::mapped-file-length mf)))
+      (graph-db::set-byte mf far 42)
+      (graph-db::set-byte mf farther 43)
+      (graph-db::set-byte mf 5 7)
+      (is (eql 0 (graph-db::sync-region mf)))
+      (with-open-file (in (graph-db::m-path mf)
+                          :element-type '(unsigned-byte 8))
+        (loop for (offset byte) in `((,far 42) (,farther 43) (5 7) (8197 0))
+              do (file-position in offset)
+                 (is (= byte (read-byte in)) "at ~D" offset))))))
+
+(test w32-readers-during-growth
+  "Reads of old offsets go on while the file grows, and none faults."
+  (dotimes (run 3)
+    (with-mp-file (mf :size 100000 :reservation (* 300 1024 1024))
+      (dotimes (i 100000)
+        (graph-db::set-byte mf i (mod i 251)))
+      (let* ((retries graph-db::*mmap-segv-retries*)
+             (stop nil)
+             (reads 0)
+             (outcome nil)
+             (reader (bt:make-thread
+                      (lambda ()
+                        (setf outcome
+                              (handler-case
+                                  (loop for i = (random 100000)
+                                        until stop
+                                        do (unless (= (mod i 251)
+                                                      (graph-db::get-byte mf i))
+                                             (return (list :wrong i)))
+                                           (incf reads)
+                                        finally (return :clean))
+                                (serious-condition (c) c)))))))
+        (unwind-protect
+             (dotimes (i 200)
+               (graph-db::extend-mapped-file mf (* 1024 1024))
+               (graph-db::set-byte mf (1- (graph-db::mapped-file-length mf))
+                                   1))
+          (setf stop t)
+          (bt:join-thread reader))
+        (is (eq :clean outcome) "run ~D: ~A" run outcome)
+        (is (plusp reads))
+        (is (= retries graph-db::*mmap-segv-retries*))))))
+
+;;; What a failure gives back.  A window is up to 16 GiB of address space,
+;;; and a lost one is lost for the life of the process.
+
+(defun %w32-call-recording (names function)
+  "Call FUNCTION with a function of no arguments that lists the calls so
+far of the mapping operations NAMES, oldest first: (NAME RESULT ARGUMENTS),
+a pointer as its address."
+  (let ((calls '())
+        (originals (mapcar #'fdefinition names)))
+    (flet ((plain (x) (if (cffi:pointerp x) (cffi:pointer-address x) x)))
+      (unwind-protect
+           (progn
+             (loop for name in names
+                   for original in originals
+                   do (let ((name name) (original original))
+                        (setf (fdefinition name)
+                              (lambda (&rest arguments)
+                                (let ((result (apply original arguments)))
+                                  (push (list name (plain result)
+                                              (mapcar #'plain arguments))
+                                        calls)
+                                  result)))))
+             (funcall function (lambda () (reverse calls))))
+        (loop for name in names
+              for original in originals
+              do (setf (fdefinition name) original))))))
+
+(defun %w32-window-given-back-p (calls)
+  "True when CALLS are one window reserved and the same one released."
+  (and (= 2 (length calls))
+       (destructuring-bind ((made base (length)) (gone rc (address released)))
+           calls
+         (and (eq made 'graph-db::%map-reserve)
+              (eq gone 'graph-db::%map-release)
+              (eql 0 rc)
+              (= base address)
+              (= length released)))))
+
+(defmacro %w32-with-refused-file-map (&body body)
+  `(let ((original (fdefinition 'graph-db::%map-file)))
+     (unwind-protect
+          (progn (setf (fdefinition 'graph-db::%map-file)
+                       (lambda (base length fd)
+                         (declare (ignore base length fd))
+                         (error "injected file-map failure")))
+                 ,@body)
+       (setf (fdefinition 'graph-db::%map-file) original))))
+
+(defun %w32-fail-a-growth (mf length)
+  "Grow MF by LENGTH with the mapping refused: only its file gets longer."
+  (let ((original (fdefinition 'graph-db::%map-grow)))
+    (unwind-protect
+         (progn (setf (fdefinition 'graph-db::%map-grow)
+                      (lambda (&rest arguments)
+                        (declare (ignore arguments))
+                        (error "injected growth failure")))
+                (signals error (graph-db::extend-mapped-file mf length)))
+      (setf (fdefinition 'graph-db::%map-grow) original))))
+
+(test w32-a-growth-that-failed-can-be-repeated
+  "Growths that failed left the file longer than what is mapped; the next
+one maps it all."
+  (with-mp-file (mf :size 100000)
+    (graph-db::set-byte mf 99999 1)
+    (%w32-fail-a-growth mf 400000)
+    (%w32-fail-a-growth mf 300000)
+    (is (eql 0 (graph-db::sync-region mf)))
+    (graph-db::extend-mapped-file mf 100000)
+    (is (= 900000 (graph-db::mapped-file-length mf)))
+    (graph-db::set-byte mf 500000 2)
+    (graph-db::set-byte mf 899999 3)
+    (is (eql 0 (graph-db::sync-region mf)))
+    (let ((octets (%file-octets (graph-db::m-path mf))))
+      (is (equal '(1 0 2 3) (mapcar (lambda (at) (aref octets at))
+                                    '(99999 100000 500000 899999)))))))
+
+(test w32-a-refused-open-gives-its-window-back
+  (let ((path (namestring (make-temp-file-name "graph-db-mmap" "dat"))))
+    (unwind-protect
+         (%w32-call-recording
+          '(graph-db::%map-reserve graph-db::%map-release)
+          (lambda (calls)
+            (%w32-with-refused-file-map
+              (signals error (graph-db::mmap-file path :size 4096)))
+            (is (%w32-window-given-back-p (funcall calls))
+                "~S" (funcall calls))))
+      (ignore-errors (delete-file path)))))
+
+(test w32-a-refused-relocation-gives-its-window-back
+  (with-mp-file (mf)
+    (graph-db::set-byte mf 7 7)
+    (let ((base (cffi:pointer-address (graph-db::m-pointer mf)))
+          (reserved (graph-db::m-reserved-size mf)))
+      (%w32-call-recording
+       '(graph-db::%map-reserve graph-db::%map-release)
+       (lambda (calls)
+         (%w32-with-refused-file-map
+           (signals error (graph-db::relocate-vector-segment-mapping
+                           mf (* 2 reserved))))
+         (is (%w32-window-given-back-p (funcall calls))
+             "~S" (funcall calls))))
+      (is (= base (cffi:pointer-address (graph-db::m-pointer mf))))
+      (is (= reserved (graph-db::m-reserved-size mf)))
+      (is (= 7 (graph-db::get-byte mf 7))))))
+
+(test w32-munmap-file-flushes-the-file-when-asked
+  "All of the file and none of the window's rest, before it is unmapped."
+  (dolist (save-p '(t nil))
+    (with-mp-file (mf :size 10000)
+      (let ((base (cffi:pointer-address (graph-db::m-pointer mf)))
+            (reserved (graph-db::m-reserved-size mf))
+            (fd (graph-db::m-fd mf)))
+        (%w32-call-recording
+         '(graph-db::%map-flush graph-db::%map-release)
+         (lambda (calls)
+           (graph-db::munmap-file mf :save-p save-p)
+           (is (equal `(,@(when save-p
+                            `((graph-db::%map-flush 0 (,base 10000 ,fd))))
+                        (graph-db::%map-release 0 (,base ,reserved)))
+                      (funcall calls)))))))))
+
+(test w32-a-disk-without-sparse-files-is-refused
+  "A new store there would take its whole length, 12 GB, on the disk."
+  (let ((path (namestring (make-temp-file-name "graph-db-mmap" "dat")))
+        (original (fdefinition 'graph-db::%mark-sparse)))
+    (unwind-protect
+         (flet ((message ()
+                  (handler-case
+                      (progn (graph-db::mmap-file path :create-p t) nil)
+                    (error (c) (princ-to-string c)))))
+           (setf (fdefinition 'graph-db::%mark-sparse)
+                 (lambda (fd) (declare (ignore fd)) (error "injected")))
+           (let ((text (message)))
+             (is (search "sparse" text))
+             (is (search (file-namestring path) text)))
+           (is (null (probe-file path)))
+           ;; A file that was there stays, as it was.
+           (%w32-octet-file path 1 2 3)
+           (is (stringp (message)))
+           (is (equalp (%octets 1 2 3) (%file-octets path))))
+      (setf (fdefinition 'graph-db::%mark-sparse) original)
+      (ignore-errors (delete-file path)))))
 
 (test extend-reservation-in-place-with-nothing-to-do
   "A reservation that already covers the size is left as it is, and a

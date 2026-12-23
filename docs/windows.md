@@ -1,8 +1,10 @@
 # vivace-graph on Windows
 
-**In progress** (#10003, on the branch `windows-port`). The engine
-compiles and loads on Windows with SBCL; it cannot make a store there
-yet. The design is
+**In progress** (#10003, on the branch `windows-port`), with SBCL only.
+A store can be made, committed to, closed and opened again there, by one
+process after another, and can be copied to Linux and back while it is
+closed. **Do not keep data in one yet:** recovery after a crash, copies,
+restore and backup are not ported. The design is
 `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
@@ -12,18 +14,28 @@ yet. The design is
 - Quicklisp. No C compiler and no OpenSSL.
 - **A local NTFS disk for the store.** A new store is about 12 GB long
   and holds almost nothing, which only works where files can be sparse.
-  Network drives are not supported.
+  Network drives are not supported. `make-graph` refuses a disk without
+  sparse files.
 - Paths up to 260 characters.
+- To bring a store from another system, copy its folder and its system
+  directory with a tool that keeps holes. Most do not on Windows, and the
+  copy then takes the store's whole 12 GB; it still works.
 
 ## Files
 
 - Files take the permissions of their folder; there is no file mode.
 - Windows refuses to rename or delete a file that a program holds
   without sharing deletes, as virus scanners and backup tools may for a
-  moment. The engine tries for up to a second, then signals a
-  `win32-error` with code 32.
-- A junction counts as a link, as a symbolic link does: deleting a
-  directory's contents removes it and leaves its target alone.
+  moment. A rename waits for up to a second, then signals a
+  `win32-error` with code 32. Most deletes do not wait yet, and signal
+  the Lisp's own error at once (#10008).
+- A mapped file cannot be deleted or replaced by an ordinary delete, nor
+  cut shorter. Close the graph first.
+- A junction counts as a link, as a symbolic link does: a backup that
+  clears a directory removes it and leaves its target alone.
+- **Do not let the disk fill.** A close whose last pages could not be
+  written still marks the store clean (#10021), and a store's holes take
+  no room until they are written, so a full disk can show up that late.
 
 ## TLS
 
@@ -40,6 +52,9 @@ from Hunchentoot itself installs OpenSSL and loads Hunchentoot first.
   its limit. Give the machine a page file that covers the heap limit
   (`--dynamic-space-size`) of every Lisp on it.
 - The engine's mapped files are not counted against it.
+- A file that grows is not mapped again: each growth adds a view behind
+  the last, in address space reserved when the file was opened. So
+  readers take no lock, as elsewhere. `win32-map.lisp` has the calls.
 
 ## Running the tests
 
@@ -54,9 +69,19 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
 
 - The suites that pass are listed in `tests/windows-suites.txt`. A change
   that makes one pass adds it.
+- `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
 - CI has no Windows host. Run `tests/windows.sh` after every merge into
   the branch.
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
+- Each suite has a temporary folder of its own, deleted after it, and is
+  stopped when less than 20 GB of the disk is free
+  (`SUITE_MIN_FREE_GB`). **Do not run `detach-suite` or
+  `system-restore-suite` there yet:** copying a store loses its holes, so
+  each copy takes 12 GB (#10009). `--rest` leaves them out.
+- One suite runs at a time; `SUITE_JOBS` sets another number. Five images
+  flushing mapped files at once ended in a blue screen in Windows' own
+  `ntfs.sys` (Windows 10 22H2, 2026-12-23), and each may take the whole
+  heap.
 - FiveAM and Drakma come from Quicklisp. The runners load
   `tests/features.lisp` first, which has Drakma leave OpenSSL out; do the
   same before loading a test system by hand.

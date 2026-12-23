@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Tests for tests/run-suite.sh, the one-suite-per-fresh-image runner.
+# Tests for tests/run-suite.sh, the one-suite-per-fresh-image runner, and
+# for how tests/windows.sh guards the disk.
 #
 # Usage:
 #   tests/run-suite-test.sh
@@ -57,6 +58,35 @@ if [ "$code" -eq 2 ] && printf '%s\n' "$err" | grep -qi 'usage'; then
 else
   fail "no argument prints usage to stderr and exits 2 (exit $code)"
 fi
+
+# 5. tests/windows.sh starts no suite on a full disk, also when df names
+# the disk with a space in it, or says nothing.
+fake="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-fake-df-XXXXXX")"
+trap 'rm -rf "$fake"' EXIT
+for says in 'C:/Users/An Na/Temp 104857600 94371840 10485760 90% /tmp' ''; do
+  : >"$fake/says"
+  [ -z "$says" ] || printf 'Filesystem\n%s\n' "$says" >"$fake/says"
+  printf '#!/bin/sh\ncat "%s"\n' "$fake/says" >"$fake/df"
+  chmod +x "$fake/df"
+  out="$(TMPDIR="$fake" PATH="$fake:$PATH" \
+         "$HERE/tests/windows.sh" perf-check-suite 2>&1)"
+  if printf '%s\n' "$out" | grep -q 'not run: less than 20 GB free'; then
+    ok "windows.sh starts nothing when df says '$says'"
+  else
+    fail "windows.sh starts nothing when df says '$says' (got: $out)"
+  fi
+done
+
+# 6. A suite's files go to the folder windows.sh deletes, though the image
+# was saved under another.  The log of a suite that fails is kept.
+rm "$fake/df"
+TMPDIR="$fake" "$HERE/tests/windows.sh" no-such-suite >/dev/null 2>&1
+line="$(grep -h '^temporary files in' \
+        "$fake"/graph-db-windows-*/no-such-suite.log)"
+case "$line" in
+  */tmp-no-such-suite/*) ok "windows.sh gives a suite its own folder" ;;
+  *) fail "windows.sh gives a suite its own folder (got: $line)" ;;
+esac
 
 if [ "$fails" -ne 0 ]; then
   echo "$fails check(s) failed"

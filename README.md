@@ -13,6 +13,8 @@ LispWorks support is currently **untested** for lack of access to a license; the
 
 A note on CCL: it works on Linux x86_64, but **not on Apple-Silicon macOS** — the Clozure ARM64 port has been stalled for several years and macOS support for Intel (x86_64) binaries is nearly gone, so there is no usable CCL on M-series Macs. On Apple Silicon, use SBCL or ECL.
 
+Windows support is **in progress**, for SBCL only: [`docs/windows.md`](docs/windows.md) says what works.
+
 To get started, please see [`examples/example.lisp`](examples/example.lisp) —
 the end-to-end walkthrough (schema, views, ordered/unique/vector indexes,
 transactions, Prolog and spatial queries). Two more walkthroughs live beside

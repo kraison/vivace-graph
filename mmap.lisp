@@ -13,7 +13,7 @@
   ;; (computed at open from the file's size then: see *mmap-reservation-multiplier*
   ;; and *mmap-min-reservation*).  POINTER is fixed at the base of that window
   ;; for the life of the mapping: the file is mapped into the head, and
-  ;; extend-mapped-file maps more of it into the reserved tail with MAP_FIXED.
+  ;; extend-mapped-file maps more of it into the reserved tail.
   ;; Because POINTER never moves and the reservation is never unmapped until
   ;; close, concurrent readers never fault and need no lock.  See
   ;; docs/mmap-remap-race-plan.md.
@@ -163,10 +163,10 @@ as one store; returns WORD."))
 (defun mmap-file (file &key (create-p t) (size (* 4096 25600)) reservation)
   "Use mmap() to map FILE into memory.
 
-Reserves a virtual-address window (PROT_NONE, anonymous, MAP_NORESERVE — address
-space only) and maps the file into the head of it with MAP_FIXED.  The returned
+Reserves a virtual-address window (address space only) and maps the file into
+the head of it.  The returned
 mapped-file's POINTER is the base of that window, and GROWTH NEVER MOVES IT:
-EXTEND-MAPPED-FILE grows by re-mapping the file into the reserved window, so
+EXTEND-MAPPED-FILE grows by mapping more of the file into the window, so
 concurrent readers never fault.  The file may grow up to the reservation, which
 defaults to *MMAP-RESERVATION-MULTIPLIER* times SIZE (floored at
 *MMAP-MIN-RESERVATION*); pass RESERVATION to override.
@@ -182,16 +182,18 @@ and POINTER is stable for the life of the mapping."
   (log:debug "Opening mmap ~A" file)
   (when (and (not create-p) (not (probe-file file)))
     (error "mmap-file: ~A does not exist and create-p is not true." file))
-  (let ((fd (%posix-open
-             file
-             (if create-p
-                 (logior +o-creat+ +o-rdwr+)
-                 +o-rdwr+)))
-        (base nil)
-        (reserved nil)
-        (ok nil))
+  (let* ((existed (probe-file file))
+         (fd (%posix-open
+              file
+              (if create-p
+                  (logior +o-creat+ +o-rdwr+)
+                  +o-rdwr+)))
+         (base nil)
+         (reserved nil)
+         (dense nil)
+         (ok nil))
     ;; Unwind cleanly on any failure once FD is open: an interrupted create
-    ;; step, or a MAP_FAILED file-map (the second %POSIX-MMAP below) after the
+    ;; step, or a failed file-map (%MAP-FILE below) after the
     ;; anonymous window was already reserved, must not leak the fd or the VA
     ;; window.  Before this, a failed file-map left both open -- ordinarily a
     ;; ~1 GiB leak per retry, now up to *SEGMENT-MIN-RESERVATION* (16 GiB) for
@@ -200,6 +202,11 @@ and POINTER is stable for the life of the mapping."
     (unwind-protect
         (progn
           (when create-p
+            (handler-case (%mark-sparse fd)
+              (error (e)
+                (setf dense t)
+                (error "mmap-file: the disk of ~A has no sparse files, and a ~
+store there would take its whole length: ~A" file e)))
             (%posix-extend-file-backing fd size)
             ;; Belt-and-suspenders: set the mode explicitly to #o640 (owner rw,
             ;; group r) so database files are reopenable without being
@@ -213,24 +220,8 @@ and POINTER is stable for the life of the mapping."
                               *mmap-min-reservation*
                               size))
           ;; Reserve the address window with no access and no backing.
-          (setq base (%posix-mmap
-                      (cffi:null-pointer)
-                      reserved
-                      +prot-none+
-                      (logior +map-private+
-                              +map-anonymous+
-                              +map-noreserve+)
-                      -1
-                      0))
-          ;; Map the file over the head of the reservation (replaces the
-          ;; PROT_NONE pages for [base, base+size); MAP_FIXED keeps the addr).
-          (let* ((pointer (%posix-mmap
-                           base
-                           size
-                           (logior +prot-read+ +prot-write+)
-                           (logior +map-shared+ +map-fixed+)
-                           fd
-                           0))
+          (setq base (%map-reserve reserved))
+          (let* ((pointer (%map-file base size fd))
                  (path (truename file))
                  (mf (make-mapped-file :path path
                                        :fd fd
@@ -239,39 +230,34 @@ and POINTER is stable for the life of the mapping."
             (setf ok t)
             mf))
       (unless ok
-        (when base (ignore-errors (%posix-munmap base reserved)))
-        (ignore-errors (%posix-close fd))))))
+        (when base (ignore-errors (%map-release base reserved)))
+        (ignore-errors (%posix-close fd))
+        ;; Nothing was written to it yet.
+        (when (and dense (not existed))
+          (ignore-errors (delete-file file)))))))
 
-(defmethod sync-region ((mapped-file mapped-file) &key addr length
-                        (sync +ms-sync+))
-  (%posix-msync (or addr (m-pointer mapped-file))
-                (or length (mapped-file-length mapped-file))
-                sync))
+(defmethod sync-region ((mapped-file mapped-file) &key addr length)
+  (%map-flush (or addr (m-pointer mapped-file))
+              (or length (mapped-file-length mapped-file))
+              (m-fd mapped-file)))
 
-(defmethod munmap-file ((mapped-file mapped-file) &key (save-p nil)
-                        (sync +ms-sync+))
+(defmethod munmap-file ((mapped-file mapped-file) &key (save-p nil))
   (when save-p
-    ;;(log:debug "Calling msync on ~S" mapped-file)
     ;; Only the file-backed head is dirty/syncable, not the reserved tail.
-    (%posix-msync (m-pointer mapped-file)
-                  (mapped-file-length mapped-file)
-                  sync))
-  ;;(log:debug "Calling munmap on ~S" mapped-file)
-  ;; Release the whole reserved window (file mapping + PROT_NONE tail).
-  (%posix-munmap (m-pointer mapped-file)
-                 (if (plusp (m-reserved-size mapped-file))
-                     (m-reserved-size mapped-file)
-                     (mapped-file-length mapped-file)))
+    (sync-region mapped-file))
+  ;; Release the whole reserved window (file mapping + reserved tail).
+  (%map-release (m-pointer mapped-file)
+                (if (plusp (m-reserved-size mapped-file))
+                    (m-reserved-size mapped-file)
+                    (mapped-file-length mapped-file)))
   (%posix-close (m-fd mapped-file))
   (setf (m-pointer mapped-file) nil)
   nil)
 
-;; One platform-independent implementation: there is no mremap and no munmap of
-;; the live region.  We grow the backing file, then re-map the whole file at the
-;; SAME base address (MAP_FIXED, offset 0).  MAP_FIXED replacement is atomic, so
-;; a concurrent reader of an existing offset never observes an unmapped address,
-;; and the base pointer is unchanged — no lock and no SEGV.  See
-;; docs/mmap-remap-race-plan.md.
+;; There is no mremap and no munmap of the live region.  We grow the backing
+;; file, then map more of it at the SAME base address (%MAP-GROW).  A reader
+;; of an existing offset never observes an unmapped address, and the base
+;; pointer is unchanged: no lock and no SEGV (docs/mmap-remap-race-plan.md).
 (defmethod extend-mapped-file ((mapped-file mapped-file) (length integer))
   (log:debug "EXTENDING MMAP ~A" mapped-file)
   (let* ((old-len (mapped-file-length mapped-file))
@@ -291,13 +277,7 @@ VECTOR-SEGMENT-CAPACITY-EXHAUSTED, not this."
              (m-path mapped-file) new-len (m-reserved-size mapped-file)))
     ;; Extend the backing file first so the newly mapped pages have storage.
     (%posix-extend-file-backing (m-fd mapped-file) new-len)
-    ;; Re-map [0, new-len) over the reserved window at the same base.
-    (%posix-mmap (m-pointer mapped-file)
-                 new-len
-                 (logior +prot-read+ +prot-write+)
-                 (logior +map-shared+ +map-fixed+)
-                 (m-fd mapped-file)
-                 0)
+    (%map-grow (m-pointer mapped-file) old-len new-len (m-fd mapped-file))
     mapped-file))
 
 ;;; ---------------------------------------------------------------------------
@@ -327,14 +307,13 @@ VECTOR-SEGMENT-CAPACITY-EXHAUSTED, not this."
 ;; entirely, so without this the fault injection in
 ;; SEGMENT-ADJACENT-CLAIM-AT-THE-WRONG-ADDRESS-IS-UNMAPPED-AND-FALLS-BACK
 ;; silently observed nothing on ECL and the test failed against correct code.
-;; (%POSIX-MUNMAP is declaimed INLINE and cannot be hooked at all; this wrapper
-;; is the supported observation point.)  Costs nothing: an error/teardown path.
+;; Costs nothing: an error/teardown path.
 (declaim (notinline %munmap-or-warn))
 (defun %munmap-or-warn (addr length what)
-  "munmap(2) LENGTH bytes at ADDR, reporting rather than ignoring a failure.
-Returns munmap's return code (0 on success, -1 on error).
+  "Release LENGTH bytes at ADDR, reporting rather than ignoring a failure.
+Returns %MAP-RELEASE's result (0 on success, -1 on error).
 
-WHY THIS IS NOT `(ignore-errors (%posix-munmap ...))'.  Both callers are on the
+WHY THIS IS NOT `(ignore-errors (%map-release ...))'.  Both callers are on the
 RELOCATION path, whose characteristic failure mode is address-space pressure
  (RLIMIT_AS, VA exhaustion) inside a process that stays up for months.  A munmap
 that the kernel refuses there leaks an ENTIRE reservation -- up to
@@ -345,7 +324,7 @@ otherwise do so with no trace at all.  It must be loud.
 It must also not SIGNAL: one caller runs in an UNWIND-PROTECT cleanup form while
 a real failure is already unwinding, where an error here would replace the
 diagnosis with itself.  Hence log + WARN, never ERROR."
-  (let ((rc (handler-case (%posix-munmap addr length)
+  (let ((rc (handler-case (%map-release addr length)
               (error (e)
                 (log:error "munmap of the ~A raised ~A" what e)
                 -1))))
@@ -374,14 +353,10 @@ window.  Returns TWO values, (SUCCESS-P REASON):
   (values T :CLAIMED)         -- the adjacent range was actually claimed; see
     below.
   (values NIL :OCCUPIED)      -- the requested address is occupied by
-    something else: either the kernel refused it outright (EEXIST under
-    +MAP-FIXED-NOREPLACE+), or -- on a platform that ignores the flag -- the
-    call silently placed the mapping elsewhere, which was then unmapped.
-    Either way the diagnosis is address CONTENTION, not a mapping failure.
-  (values NIL <condition>)    -- the mmap(2) call itself signalled, for a
-    reason that is NOT specifically about that one address (e.g. ENOMEM /
-    RLIMIT_AS).  The raw condition is returned so a caller can report the
-    actual cause instead of assuming occupancy.
+    something else, and the claim landed elsewhere, which was then released.
+  (values NIL <condition>)    -- the claim itself signalled: the platform
+    refused an occupied address, or has no room at all (ENOMEM, RLIMIT_AS).
+    The raw condition is returned so a caller can report the actual cause.
   (values NIL :NO-BASE)       -- MAPPED-FILE has no established mapping yet;
     there is nothing to extend adjacent to.
 
@@ -404,30 +379,20 @@ succeeds where the window happens to sit below a hole -- which does happen, but
 is not something to plan around.  The reason to keep it is that a miss costs one
 mmap on a path that is already rare; the reason not to rely on it is above.
 
-WHY THIS IS SAFE ON EVERY PLATFORM, INCLUDING THE ONES WITHOUT THE FLAG.  The
-claim asks for +MAP-FIXED-NOREPLACE+ where that constant exists (Linux 4.17+),
-which makes the kernel REJECT rather than place the mapping elsewhere.  Where it
-does not exist -- Darwin, and Linux before 4.17, which ignores the unknown bit
--- the address argument is merely an advisory HINT, so the mapping can land
-somewhere other than where we asked.  It does NOT degrade to MAP_FIXED and it
-does NOT evict the occupant; that was measured, see +MAP-FIXED-NOREPLACE+'s
-comment in posix.lisp.  PLAIN MAP_FIXED IS NEVER PASSED HERE and must never be
-added: it would silently replace whatever mapping already occupies the range --
-another mmapped graph file, the Lisp heap, a shared library -- and the corruption
-would be invisible until something read from it.
-
-The safety property is therefore the POST-HOC ADDRESS COMPARISON below, not the
-flag: if what came back is not exactly what was asked for, it is somebody else's
-neighbourhood, so unmap it and fail.  That check is unconditional, which is why
-this needs no kernel-version gate and no platform gate.
+WHY THIS IS SAFE ON EVERY PLATFORM.  Some refuse an occupied address and
+others take it as a hint, so the claim can land somewhere other than where we
+asked; none evicts the occupant (%MAP-CLAIM).  The safety property is the
+POST-HOC ADDRESS COMPARISON below: if what came back is not exactly what was
+asked for, it is somebody else's neighbourhood, so release it and fail.  That
+check is unconditional: no kernel-version gate and no platform gate.
 
 PAGE ALIGNMENT.  A reservation is whatever byte count the policy computed, so
 the true end of the window is the current size rounded UP to a page.  Claiming
 from anywhere else would either overlap the window's own last page or leave a
-hole, and an unaligned ADDR is an outright EINVAL under MAP_FIXED_NOREPLACE.
+hole, and %MAP-CLAIM takes no unaligned address.
 The new size is recorded as (rounded-up old + rounded-up claim), which is what
 MUNMAP-FILE and RELOCATE-VECTOR-SEGMENT-MAPPING must later release: a single
-munmap spans both mappings, since they are adjacent by construction."
+%MAP-RELEASE spans both, since they are adjacent by construction."
   (let* ((reserved (m-reserved-size mapped-file))
          (base (m-pointer mapped-file)))
     (cond
@@ -439,18 +404,9 @@ munmap spans both mappings, since they are adjacent by construction."
               (want (+ (cffi:pointer-address base) aligned-reserved))
               (length (%round-up (- new-reservation reserved) page))
               (mmap-error nil)
-              (got (handler-case
-                       (%posix-mmap (cffi:make-pointer want)
-                                    length
-                                    +prot-none+
-                                    (logior +map-private+
-                                            +map-anonymous+
-                                            +map-noreserve+
-                                            +map-fixed-noreplace+)
-                                    -1
-                                    0)
-                     ;; EEXIST where the flag is honoured, ENOMEM / RLIMIT_AS
-                     ;; anywhere.  Either way: no mapping was made, fall back --
+              (got (handler-case (%map-claim want length)
+                     ;; Occupied, where the platform refuses that, or ENOMEM
+                     ;; / RLIMIT_AS.  Either way no mapping was made: fall back,
                      ;; but keep the condition so the caller can distinguish an
                      ;; actual mapping failure from mere address contention.
                      (error (e)
@@ -461,7 +417,7 @@ munmap spans both mappings, since they are adjacent by construction."
          (cond
            ((null got) (values nil mmap-error))
            ((/= (cffi:pointer-address got) want)
-            ;; Hint placement on a kernel without the flag: we were given a
+            ;; Hint placement: we were given a
             ;; perfectly good mapping somewhere useless.  Give it back.  This IS
             ;; occupancy -- the kernel could not honour the hint precisely
             ;; because something else already lives at WANT.
@@ -481,8 +437,8 @@ unchanged)"
 
 (defun relocate-vector-segment-mapping (mapped-file new-reservation)
   "Move MAPPED-FILE's mapping into a fresh, larger reserved window: reserve
-NEW-RESERVATION bytes of PROT_NONE anonymous address space, MAP_FIXED the file
-into its head, publish the new base in M-POINTER, then munmap the old window.
+NEW-RESERVATION bytes of address space, map the file into its head, publish
+the new base in M-POINTER, then release the old window.
 Returns MAPPED-FILE.  A no-op (and not an error) if the current reservation
 already covers NEW-RESERVATION.
 
@@ -531,25 +487,10 @@ usable at its current reservation."
            (progn
              ;; Reserve the new window first.  If this fails (VA exhaustion,
              ;; RLIMIT_AS), the old mapping is untouched.
-             (setq new-base (%posix-mmap
-                             (cffi:null-pointer)
-                             reserved
-                             +prot-none+
-                             (logior +map-private+
-                                     +map-anonymous+
-                                     +map-noreserve+)
-                             -1
-                             0))
-             ;; Map the file over the head of the new window.  MAP_SHARED, so
-             ;; while both windows are live they are views of the same pages --
+             (setq new-base (%map-reserve reserved))
+             ;; While both windows are live they are views of the same pages --
              ;; there is no copy and no coherency window.
-             (let ((pointer (%posix-mmap
-                             new-base
-                             len
-                             (logior +prot-read+ +prot-write+)
-                             (logior +map-shared+ +map-fixed+)
-                             (m-fd mapped-file)
-                             0)))
+             (let ((pointer (%map-file new-base len (m-fd mapped-file))))
                ;; Publish, then release.  In this order: a stray reader that
                ;; sneaks past the caller's lock is far better off reading the
                ;; still-mapped old window than faulting on a freed one.

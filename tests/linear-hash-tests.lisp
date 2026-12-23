@@ -125,7 +125,9 @@ guaranteed; the count must still equal the number of remaining keys."
       (let ((h2 (open-lhash dir)))
         (is (= 30 (read-lhash-count h2)))
         (loop for (k . v) in entries
-              do (is (= v (lhash-get h2 k))))))))
+              do (is (= v (lhash-get h2 k))))
+        ;; Windows deletes no file that is mapped.
+        (close-lhash h2)))))
 
 (test a-copied-lhash-deletes-its-own-files-not-the-originals
   "GH #143: STRUCT.DAT carries the LOCATION the lhash was CREATED at, and
