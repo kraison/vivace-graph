@@ -181,6 +181,64 @@ vs a full type scan for the same equality query."
       (timed-ops ("commit-per-op-Ntxn" n)
         (dotimes (i n) (with-transaction () (make-p-node :val i :label "p")))))))
 
+;;; What a commit costs by the number of its writes and of its indexes
+;;; (GH #10042).  A schema of its own: the other cases keep theirs.
+
+(def-vertex pc-plain ()
+  ((val) (label))
+  :graph-db-perf-commit)
+
+(def-vertex pc-indexed ()
+  ((val :type integer :index t)
+   (tag :type string :unique t)
+   (label :type string)
+   (spot :type graph-db:geometry :index t)
+   (embedding :vector-index t))
+  :graph-db-perf-commit)
+
+(defun define-pc-view ()
+  (def-view pc-sum-by-label :lessp (pc-indexed :graph-db-perf-commit)
+    (:map (lambda (n) (yield (slot-value n 'label) (slot-value n 'val))))
+    (:reduce (lambda (keys values)
+               (declare (ignore keys))
+               (reduce #'+ values)))))
+
+(defun make-pc-node (kind i)
+  (if (eq kind :plain)
+      (make-pc-plain :val i :label "x")
+      (make-pc-indexed
+       :val i :tag (format nil "t-~D" i) :label (format nil "l-~D" (mod i 10))
+       :spot (graph-db:make-point (/ (mod i 3600) 10d0)
+                                  (- (/ (mod i 1700) 10d0) 85))
+       :embedding (map '(simple-array single-float (*))
+                       (lambda (k) (float (1+ (mod (* i k) 97)) 1.0))
+                       #(1 2 3 5 7 11 13 17)))))
+
+(defun bench-commit-steps ()
+  "Transactions of 1 and of 100 creates, on a type without an index and on
+one with a summing view and every kind of index.  Ops are transactions."
+  (loop for (label kind size transactions)
+          in `(("commit-1-plain" :plain 1 ,(scale 1000))
+               ("commit-1-indexed" :indexed 1 ,(scale 1000))
+               ("commit-100-plain" :plain 100 ,(scale 50))
+               ("commit-100-indexed" :indexed 100 ,(scale 50)))
+        do (with-temp-directory (d)
+             (let ((g (make-graph :graph-db-perf-commit (namestring d)
+                                  :buffer-pool-size 4000))
+                   (i 0))
+               (unwind-protect
+                    (let ((*graph* g))
+                      (define-pc-view)
+                      ;; The first commit makes the index files.
+                      (with-transaction () (make-pc-node kind (incf i)))
+                      (timed-ops (label transactions)
+                        (loop repeat transactions
+                              do (with-transaction ()
+                                   (loop repeat size
+                                         do (make-pc-node kind (incf i)))))))
+                 (ignore-errors (close-graph g :snapshot-p nil))
+                 (collect-garbage))))))
+
 (defun bench-concurrent-rw ()
   "T threads each doing M mixed insert+lookup ops on a shared graph."
   (let ((threads 8) (m (scale 4000)))
