@@ -3043,6 +3043,23 @@ suppression onto any OTHER graph committing on the same thread."
         (%note-own-write write transaction)))
     node))
 
+(defun %check-not-committing (operation node &optional slot)
+  "Signal when *TRANSACTION* is being committed: its log file is written,
+and what a function that the commit calls writes is not in it (GH #10053)."
+  (when (and (typep *transaction* 'tx)
+             (eql (state *transaction*) :committing))
+    (error 'write-during-commit-error
+           :operation operation :node node :slot slot)))
+
+(defun %check-node-not-committing (node slot)
+  "Signal when *TRANSACTION* is being committed and NODE is one it writes.
+A copy that was not saved is the function's own."
+  (when (typep *transaction* 'tx)
+    (let ((write (gethash (id node) (table (write-set *transaction*)))))
+      (when (or (and write (eq node (node write)))
+                (node-created-in-transaction-p node *transaction*))
+        (%check-not-committing :set node slot)))))
+
 (defgeneric create-node (node graph)
   (:method (node graph)
     ;; A read-write transaction is single-graph (GH #53).  ENSURE-TRANSACTION
@@ -3064,6 +3081,7 @@ suppression onto any OTHER graph committing on the same thread."
         (unless (eq graph txn-graph)
           (error 'cross-graph-transaction-error
                  :node node :transaction-graph txn-graph :node-graph graph))))
+    (%check-not-committing :make node)
     (%create-node node graph *transaction*)))
 
 (defmethod create-node :around (node graph)
@@ -3159,6 +3177,7 @@ NEW-NODE was not produced by COPY.")
     ;; anyway. That compound action inhibits auto-wrapping.
     (unless *transaction*
       (error 'no-transaction-in-progress))
+    (%check-not-committing :save new-node)
     (let ((old-node (gethash new-node (copies *transaction*))))
       (unless old-node
         (error 'modifying-non-copy
@@ -3194,6 +3213,7 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
       (when (and home (not (eq home txn-graph)))
         (error 'cross-graph-transaction-error
                :node node :transaction-graph txn-graph :node-graph home)))
+    (%check-not-committing :delete node)
     (let ((old-node (%transaction-pre-image node *transaction*))
           ;; %COPY, not the public COPY: same dispatch (so an edge's
           ;; FROM/TO/WEIGHT survive), minus the create-set guard -- a node
@@ -4021,9 +4041,17 @@ TX, for after the commit."
                ,@body))
          (setf (kept-warnings ,tx) (nreverse ,kept))))))
 
+(defvar *committing* nil
+  "The transaction that this thread is committing, or NIL.")
+
 (defmethod %commit ((tx tx))
   (when (eql (state tx) :active)
+    (when (and *committing* (writes tx)
+               (eq (transaction-manager tx)
+                   (transaction-manager *committing*)))
+      (error 'write-during-commit-error :operation :commit))
     (let ((tm (transaction-manager tx))
+          (*committing* tx)
           (tmp nil)
           (fd nil)
           (renamed nil))

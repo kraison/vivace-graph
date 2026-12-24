@@ -249,6 +249,8 @@
                 #:index-entry-error-key
                 #:index-entry-error-place
                 #:index-entry-error-reason
+                #:write-during-commit-error
+                #:write-during-commit-error-operation
                 #:disk-room-low-error
                 #:disk-room-low-location
                 #:disk-room-low-room
