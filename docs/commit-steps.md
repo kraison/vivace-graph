@@ -3,8 +3,8 @@
 What a commit does, in order, with the function that does each step, and
 the locks its writing takes. The steps are those of the design,
 `docs/superpowers/specs/2026-12-24-atomic-commit-design.md` (#10029).
-Of that design, #10042 is built: steps 2, 6, 9 and 10. Steps 4 and 5 are
-planned (#10043, #10044), and so is the store that stops and recovers
+Of that design, #10042 and #10043 are built: steps 2, 4, 6, 9 and 10.
+Step 5 is planned (#10044), and so is the store that stops and recovers
 when step 8 fails (#10045).
 
 All is in `transactions.lisp`, called from `%commit`, unless it says
@@ -20,11 +20,11 @@ end of the thread and a warning before each step;
 | | *Take the manager's lock* | `with-commit-lock` | |
 | 2 | Mark or delete an older log file that still says it is to be applied | `settle-unmarked-files` | refused, `older-transaction-unsettled-error` |
 | 3 | Validate | `validate`, `validate-live-heads`, the constraint checks, `*commit-validators*` | refused, or tried again after a conflict |
-| 4 | *Plan every row, key and total: #10043* | | |
-| 5 | Room and locks. Now: grow the vector segments, draw the id, open the id file. *The rest: #10044* | `ensure-vector-segment-capacity`, `tm-next-epoch`, `with-id-file` | refused |
+| 4 | Draw the id; call the application's code, and work out every row, key, cell, total and count | `tm-next-epoch`, `plan-writes` (`write-plan.lisp`, with `view-plan.lisp` and `count-journal.lisp`) | refused, with the code's own error, `index-entry-error` or `write-during-commit-error`; `withdraw-plan` gives the nodes their old heads back |
+| 5 | Room and locks. Now: grow the vector segments, open the id file. *The rest: #10044* | `ensure-vector-segment-capacity`, `with-id-file` | refused |
 | 6 | Hold off time limits, interrupts and the end of the thread | `holding-off-interrupts` (`utilities.lisp`) | |
 | 7 | Write the id into the log file and give the file its name; append to the replication log | `finalize-tx-persistence` | the name is taken back (`withdraw-transaction-file`): refused. On a peer, a failure to record the operation comes after the log's entry and takes nothing back: the caller gets an error, and the next open applies the transaction |
-| 8 | Write: counts planned, nodes and adjacency, views, spatial indexes, vector segments, unique indexes, ordered indexes, counts, old versions removed, the id file; then hand it to the slaves | `apply-transaction` | **part of it stays, and later commits still go ahead, until #10045.** The next open applies all of it, over anything newer: close the store and open it before another commit |
+| 8 | Write what was planned: the count journal, nodes and adjacency, views, spatial indexes, vector segments, unique indexes, ordered indexes, counts, old versions removed, the id file; then hand it to the slaves | `apply-transaction` | **part of it stays, and later commits still go ahead, until #10045.** The next open applies all of it, over anything newer: close the store and open it before another commit |
 | 9 | Mark the log file; let the limits through; release the lock | `%flag-transaction-file` | noted, and step 2 of the next commit settles it |
 | 10 | Delete the log file; call the hooks; issue the warnings that were kept | `cleanup-transaction`, `*after-commit-hooks*`, `call-with-transaction` | a file that cannot go yet is deleted later; a hook's error goes to the caller, and the commit stands. A limit that waited since step 6 leaves before the hooks: none is called, and the log says so |
 
@@ -41,12 +41,20 @@ no log file to mark: one that was cut is sent again. Planning them is
 **ECL lets time limits in all the same** (#10047): its
 `mp:without-interrupts` opens at many ordinary calls.
 
-**Application code in step 8** (a view's map and reduce functions, a
-`node-geometry` method, an index's `:canonicalize` function, a slave's
-`:replication-filter`) runs with limits held off and the manager's lock
-held. One that never returns stops every commit until the process is
-killed, and a time limit of its own does not go off. #10043 moves this code
-to step 4, where a limit still refuses the commit.
+**Application code runs in step 4** (a view's map and reduce functions, a
+`node-geometry` method, a `:canonicalize` or `:current-p` function, a
+slave's `:replication-filter`), and commit validators run in step 3. Both
+hold the manager's lock, so one that never returns stops all commits, but a
+time limit still ends it and refuses the commit. No view's lock is held
+while a view's function runs. Such code may only read: a node made, saved
+or deleted, a slot set in a node that the transaction writes, and a commit
+to the same store signal `write-during-commit-error` (#10053).
+
+**In step 8 it still runs for writes that are not planned** (#10046): the
+log files that an open applies, a slave's apply, a restore and a device's
+pull. There an error leaves part of the transaction, and limits are held
+off, except in a restore. `apply-transaction` without a plan does each pass
+as it goes; views are planned and stored one after the other in both cases.
 
 ## The locks of step 8
 
@@ -93,7 +101,8 @@ when the store has one, and lets go of it before the name.
 ## Order
 
 The manager's lock, then the system clock's; or the manager's, then a
-view group's (by class name), then what a skip list takes. A segment's
+view group's, one at a time, then what a skip list takes. Step 4 takes a
+view group's for reading while it looks up what is stored. A segment's
 comes after the manager's. **Nothing may wait for the manager's lock with
 one of the first three held**: a function run under them must not commit or
 open a snapshot.

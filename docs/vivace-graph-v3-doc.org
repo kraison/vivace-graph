@@ -862,9 +862,15 @@ Once ~with-transaction~ has committed, it calls each function on ~*after-commit-
 
 A warning signalled during the commit, by a view's map function for instance, is logged at once, and signalled again after the hooks, so a handler that leaves from it cannot leave a commit half done. It is in the log only when the attempt was refused, when a hook signals an error, or after a late limit.
 
-*Nothing cuts the writing, not even a limit of your own inside it.* A view's map and reduce functions, a ~node-geometry~ method, the ~:canonicalize~ function of a unique or ordered index and a slave's ~:replication-filter~ run there with interrupts held off and the commit lock held: one that never returns stops all commits until the process is killed, and a ~with-timeout~ inside it does not go off. Keep them short, and do no input or output in them. A lock that another thread keeps for long while the commit writes holds up the limit too (~docs/commit-steps.md~ lists the locks). On ECL a limit can still cut a commit (#10047).
+*Your own functions run before the commit takes effect* (#10043): a view's map and reduce functions, a ~node-geometry~ method, the ~:canonicalize~ function of an index, a count index's ~:current-p~ function, a commit validator and a slave's ~:replication-filter~. An error in one of them reaches the caller of ~with-transaction~ and nothing is stored; a time limit that goes off there does the same. The commit lock is held meanwhile, so one that never returns stops all other commits until a limit ends it. Keep them short, and do no input or output in them.
 
-~transaction-committed-p~ tells a late limit from an early one. *After an error in the writing itself* (a full disk, a view function that fails) it is NIL too, although part of the transaction is in the store and the next open applies all of it: close the store and open it again before another commit (#10045).
+- *They may only read.* One that makes, saves or deletes a node, sets a slot of a node that the transaction writes, or commits a transaction to the same store gets ~write-during-commit-error~, and the commit is refused (#10053).
+- *They see the transaction as if it were applied*: its new nodes and edges, and none that it deletes. A view is the exception: they read it as it was before the commit. A commit validator reads through ~make-commit-view~ instead.
+- *They must give keys that an index can hold.* One without an order, such as a hash table or a complex number, one that cannot be stored, or one too long for a B+ tree index (key and value together take at most about 2,000 octets there) signals ~index-entry-error~, which names the index and the key.
+
+*Nothing cuts the writing itself*, which comes after them. A lock that another thread keeps for long while the commit writes holds up a limit (~docs/commit-steps.md~ lists the locks). On ECL a limit can still cut a commit (#10047). When an open applies the log files that a kill left, and in a slave's apply, a restore and a device's pull, your functions still run during the writing (#10046): an error there leaves part of a transaction, and a limit does not go off.
+
+~transaction-committed-p~ tells a late limit from an early one. *After an error in the writing itself* (a full disk) it is NIL too, although part of the transaction is in the store and the next open applies all of it: close the store and open it again before another commit (#10045).
 
 *** The ~with-transaction~ Macro
 
@@ -1963,6 +1969,12 @@ Our view will operate on the ~follows~ edge class.
 3.  The reduce function is now invoked for the key `"<bob's-id>"`. It receives `keys` = `("<bob's-id>", "<bob's-id>")` and `values` = `(1, 1)`.
 4.  It computes `(apply #'+ '(1 1))`, which returns `2`.
 5.  The view stores the final aggregated result: the key `"<bob's-id>"` now maps to the reduced value `2`.
+
+*What the functions can count on:*
+- A key that the map function yields twice for one node is one row, with the value yielded last (#10040).
+- The reduce function gets a key's rows in no particular order, and one of its values may be a total it returned before. ~+~, ~max~ and the like allow for that; an average does not: yield sums and counts instead.
+- A key without rows has no total, and neither has a view without rows (#10040).
+- Both run before the commit takes effect, may only read, and see every view as it was before the commit (Chapter 5). While a view is rebuilt, its map function must not read a view of the same class (#10055).
 
 This follower count is now stored directly in the view's index and is updated automatically whenever a user gains or loses a follower.
 
@@ -4280,6 +4292,8 @@ Under the hood, indexing goes through the ~node-geometries~ generic function, wh
   (defmethod node-geometry ((o observation))
     (slot-value o 'location))
 #+END_SRC
+
+An error in the method refuses the commit, and the method may only read (Chapter 5, "A time limit round a transaction").
 
 *One index per declaring class per geometry slot.* Spatial indexes form a registry keyed ~(owner-class . slot)~, exactly like ~:unique~, ~:vector-index~ and ~:index~. Each spatially indexed class+slot gets its /own/ index, which is what lets a query be scoped to just one class (see /Querying/ below). Two consequences are worth stating:
 
