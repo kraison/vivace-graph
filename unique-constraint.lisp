@@ -1155,7 +1155,7 @@ instead, as %PLAIN-IN-A-PEER-STORE-P says (GH #583)."
   (when (and (indexes graph) (unique-indexes graph))
     (if (%plain-in-a-peer-store-p graph)
         (let ((file (unique-index-root-file (location graph))))
-          (when (probe-file file) (delete-file file)))
+          (when (probe-file file) (%delete-file file)))
         (%save-unique-index-roots graph))))
 
 (defun %plain-in-a-peer-store-p (graph)

@@ -1663,7 +1663,7 @@ its type index, and REPAIR-CUT-PULL finishes it (GH #573)."
         (dolist (n nodes) (when (typep n 'edge)   (peer-purge-node graph n)))
         (dolist (n nodes) (when (typep n 'vertex) (peer-purge-node graph n))))
       (when (probe-file file)
-        (delete-file file))
+        (%delete-file file))
       (forget-peer-conflicts graph ids))))
 
 (defun finish-cut-purge (graph)
@@ -1798,7 +1798,7 @@ GRAPH's place (%REPLACE-STORE)."
            (close-graph fresh :snapshot-p nil))
          (let ((sidecar (unique-index-root-file directory)))
            (when (probe-file sidecar)
-             (delete-file sidecar))))))))
+             (%delete-file sidecar))))))))
 
 (defun %compact-memory-device (graph)
   "COMPACT-DEVICE in memory: the checkpoint writes the image whole and clears
@@ -1808,7 +1808,7 @@ the journal, and every op the device made is pushed, so its logs go."
     (close-graph graph :snapshot-p nil)
     (dolist (log (directory (merge-pathnames "tx/replication-*.log"
                                              location)))
-      (delete-file log))
+      (%delete-file log))
     location))
 
 (defun make-unpushed-test (graph)
@@ -2151,7 +2151,7 @@ the hub's state of them is still to come"
                 (length deferred) *peer-sync-sessions*))
     ;; A deferred node holds back the purge of the full resync.
     (when (and lost-p (null deferred))
-      (delete-file lost-p))
+      (%delete-file lost-p))
     (list :created created :purged purged :deferred deferred)))
 
 (defun repair-cut-pull (graph)

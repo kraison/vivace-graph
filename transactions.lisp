@@ -2696,7 +2696,7 @@ pulled write that failed part way has left GRAPH to repair."
   (when (and (peer-graph-p graph) (not (pull-damaged-p graph)))
     (let ((file (peer-pull-pending-file graph)))
       (when (probe-file file)
-        (delete-file file)))
+        (%delete-file file)))
     (setf (pull-pending-p graph) nil)))
 
 ;;; Device push-ack (Branch B): the highest of the device's OWN feed-seqs that the
@@ -2883,7 +2883,7 @@ RECORD is PEER-RECORD's of CHANGES."
 (defun withdraw-transaction-file (transaction)
   "Undo the rename that committed TRANSACTION, which could not be logged."
   (let ((file (transaction-pathname transaction)))
-    (handler-case (delete-file file)
+    (handler-case (%delete-file file)
       (error (c)
         (log:error "Transaction ~D was refused, but ~A cannot be removed ~
 (~A): the next open will apply it"
@@ -2918,7 +2918,7 @@ the wire vector."
                     (setf written t))
           (unless written
             (%posix-close fd)
-            (ignore-errors (delete-file tmp))))))
+            (ignore-errors (%delete-file tmp))))))
     (values tmp fd)))
 
 ;;; The .txn header id is written under the manager lock, before the
@@ -3768,9 +3768,10 @@ a memory graph, the graphs WITH-AS-OF refuses for the same reason
 
 (defun mark-as-committed (file)
   (if *delete-committed-transaction-files*
-      (delete-file file)
+      (%delete-file file)
       (let ((committed (make-pathname :type "committed" :defaults file)))
-        (rename-file file committed))))
+        (%posix-rename (uiop:native-namestring file)
+                       (uiop:native-namestring committed)))))
 
 (defmethod %rollback ((tx tx))
   (unless (eql (state tx) :active)
@@ -3896,7 +3897,7 @@ may have no head yet."
         ;; On validation conflict (retry) or any error before the rename, drop
         ;; the orphan temp file so prepared-but-not-committed attempts don't leak.
         (when (and tmp (not renamed))
-          (ignore-errors (delete-file tmp)))))))
+          (ignore-errors (%delete-file tmp)))))))
 
 (defgeneric retain-committed-transaction-p (graph)
   (:documentation "When true, GRAPH keeps committed .txn files as its durable

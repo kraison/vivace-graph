@@ -251,7 +251,7 @@ NIL; never signals."
             (ignore-errors
               (unless dirty-preexisted
                 (let ((f (format nil "~A/.dirty" (location graph))))
-                  (when (probe-file f) (delete-file f)))))))
+                  (when (probe-file f) (%delete-file f)))))))
     (serious-condition () nil))
   nil)
 
@@ -962,7 +962,7 @@ until the new one is whole and on disk; an error leaves it (GH #10036)."
            (%posix-rename tmp file)
            (setf written-p t))
       (unless written-p
-        (ignore-errors (delete-file tmp))))
+        (ignore-errors (%delete-file tmp))))
     ;; The caller deletes the log next: the rename must be on disk first.
     (%posix-fsync-directory (location graph))))
 
@@ -1087,7 +1087,7 @@ RESTORE-VIEWS."
 
 (declaim (notinline %delete-journal-file))
 (defun %delete-journal-file (file)
-  (delete-file file))
+  (%delete-file file))
 
 (defun clear-memory-journal (graph)
   "Delete every retained .txn journal file (called after an image checkpoint),

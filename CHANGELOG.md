@@ -337,6 +337,11 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A store's second migration record on CCL** (#10014): its
+  `rename-file` refuses a target that exists. The record, a slave's
+  received transaction and a kept `.committed` file are now renamed by
+  `rename(2)`, as the engine's other files are.
+
 - **A killed peer forgot who had last edited what** (#10041). The stamp
   of each field, which says which of two edits is the later, was written
   only when a hub or a device was closed. After a kill the fields edited
