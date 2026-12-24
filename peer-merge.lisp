@@ -105,22 +105,22 @@ NIL origin sorts lowest (an unstamped local field always loses a real op)."
 folded into its .dat file, once it is also the larger of the two.")
 
 (declaim (notinline append-to-peer-log))
-(defun append-to-peer-log (file octets)
-  "Add OCTETS, a record, at the end of the log FILE.  => its new size.  One
-that is not written whole is taken out again: what follows a part of one is
-never read."
-  (let ((fd (%posix-open (%native-path file)
-                         (logior +o-creat+ +o-wronly+))))
+(defun append-to-peer-log (log octets)
+  "Add OCTETS, a record, at the end of LOG, a PEER-LOG, which stays open.
+=> its new size.  A record that is not written whole is taken out again:
+what follows a part of one is never read."
+  (let* ((fd (or (peer-log-fd log)
+                 (setf (peer-log-fd log)
+                       (%posix-open (%native-path (peer-log-file log))
+                                    (logior +o-creat+ +o-wronly+)))))
+         (end (%posix-lseek fd 0 2))
+         (written nil))
     (unwind-protect
-         (let ((end (%posix-lseek fd 0 2))
-               (written nil))
-           (unwind-protect
-                (progn (%posix-write-octets fd octets)
-                       (setf written t))
-             (unless written
-               (ignore-errors (%posix-ftruncate fd end))))
-           (+ end (length octets)))
-      (%posix-close fd))))
+         (progn (%posix-write-octets fd octets)
+                (setf written t))
+      (unless written
+        (ignore-errors (%posix-ftruncate fd end))))
+    (+ end (length octets))))
 
 (defun map-peer-log (fn file)
   "Call FN on each list in the log FILE, in order.  A part of a record at
@@ -145,29 +145,29 @@ its end, which a kill left, is cut off."
         (file-length s))
       0))
 
-(defun log-peer-changes (graph changes log file unlogged-p persist)
+(defun log-peer-changes (graph changes log file persist)
   "Add CHANGES, already in a table of GRAPH, to its LOG.  PERSIST writes
 the table whole to FILE, once LOG is long, or when a change before could
-not be logged.  The caller holds the table's lock.  => whether the table
-is on disk; it never signals, as the op CHANGES are of is committed."
+not be logged.  The caller holds the table's lock.  It never signals: the
+op CHANGES are of is committed."
   (handler-case
-      (progn
-        (if unlogged-p
-            (funcall persist graph)
-            (let ((size (append-to-peer-log log (peer-record changes))))
-              (when (and (> size *peer-log-limit*)
-                         (> size (peer-file-size file)))
-                (funcall persist graph))))
-        t)
+      (if (peer-log-unlogged-p log)
+          (funcall persist graph)
+          (let ((size (append-to-peer-log log (peer-record changes))))
+            (when (and (> size *peer-log-limit*)
+                       (> size (peer-file-size file)))
+              (funcall persist graph))))
     (error (c)
+      (setf (peer-log-unlogged-p log) t)
       (log:error "~A: ~A was not written (~A); a kill before the next ~
-change or close loses it" (graph-name graph) log c)
-      nil)))
+change or close loses it" (graph-name graph) (peer-log-file log) c))))
 
-(defun forget-peer-log (file)
-  "Delete the log FILE: the table it is of has been written whole."
-  (when (probe-file file)
-    (delete-file file)))
+(defun forget-peer-log (log)
+  "Close and delete LOG: the table it is of has been written whole."
+  (close-peer-log log)
+  (when (probe-file (peer-log-file log))
+    (delete-file (peer-log-file log)))
+  (setf (peer-log-unlogged-p log) nil))
 
 (defun ensure-field-stamps (graph)
   (or (field-stamps graph)
@@ -224,12 +224,9 @@ on this replica; or (NODE-ID): the node's stamps go."
                                     (%put-stamp-change table change))
                                   changes)))
         (when made
-          (setf (field-stamps-unlogged-p graph)
-                (not (log-peer-changes graph made
-                                       (field-stamps-log graph)
-                                       (field-stamps-file graph)
-                                       (field-stamps-unlogged-p graph)
-                                       #'persist-field-stamps))))))))
+          (log-peer-changes graph made (field-stamps-journal* graph)
+                            (field-stamps-file graph)
+                            #'persist-field-stamps))))))
 
 (defun set-node-field-stamp (graph node-id slot lamport origin)
   "Record that SLOT of NODE-ID was last written at (LAMPORT . ORIGIN) on this replica."
@@ -262,8 +259,15 @@ holds the lock of what FILE keeps."
 (defun field-stamps-log (graph)
   (make-pathname :type "log" :defaults (field-stamps-file graph)))
 
+(defun field-stamps-journal* (graph)
+  "GRAPH's PEER-LOG of its field stamps."
+  (or (field-stamps-journal graph)
+      (setf (field-stamps-journal graph)
+            (make-peer-log (field-stamps-log graph)))))
+
 (defun persist-field-stamps (graph)
-  "Write GRAPH's field stamps whole, which their log is then folded into."
+  "Write GRAPH's field stamps whole, which their log is then folded into.
+At any time, and at a clean close."
   (when (field-stamps graph)
     (with-recursive-lock-held ((field-stamps-lock graph))
       (replace-peer-file
@@ -276,11 +280,11 @@ holds the lock of what FILE keeps."
                                                (and origin
                                                     (peer-id->hex
                                                      origin)))))))
-      (forget-peer-log (field-stamps-log graph))
-      (setf (field-stamps-unlogged-p graph) nil)))
+      (forget-peer-log (field-stamps-journal* graph))))
   graph)
 
 (defun load-field-stamps (graph)
+  (close-peer-log (field-stamps-journal graph))
   (let ((tbl (make-hash-table :test 'equalp))
         (file (field-stamps-file graph)))
     (when (probe-file file)
@@ -320,12 +324,8 @@ holds the lock of what FILE keeps."
 
 (defun %log-node-origin (graph change)
   "Log CHANGE, (NODE-ID ORIGIN), or (NODE-ID) for one that goes."
-  (setf (node-origins-unlogged-p graph)
-        (not (log-peer-changes graph (list change)
-                               (node-origins-log graph)
-                               (node-origins-file graph)
-                               (node-origins-unlogged-p graph)
-                               #'persist-node-origins))))
+  (log-peer-changes graph (list change) (node-origins-journal* graph)
+                    (node-origins-file graph) #'persist-node-origins))
 
 (defun set-node-origin (graph node-id origin)
   "Record NODE-ID's creation ORIGIN once; a later call never overwrites it (the
@@ -359,6 +359,12 @@ partition is fixed at create).  No-op when ORIGIN is NIL."
 (defun node-origins-log (graph)
   (make-pathname :type "log" :defaults (node-origins-file graph)))
 
+(defun node-origins-journal* (graph)
+  "GRAPH's PEER-LOG of its node origins."
+  (or (node-origins-journal graph)
+      (setf (node-origins-journal graph)
+            (make-peer-log (node-origins-log graph)))))
+
 (defun persist-node-origins (graph)
   "PERSIST-FIELD-STAMPS of GRAPH's node origins."
   (when (node-origins graph)
@@ -368,11 +374,11 @@ partition is fixed at create).  No-op when ORIGIN is NIL."
        (loop for id being the hash-keys of (node-origins graph)
                using (hash-value origin)
              collect (cons (peer-id->hex id) (origin->printable origin))))
-      (forget-peer-log (node-origins-log graph))
-      (setf (node-origins-unlogged-p graph) nil)))
+      (forget-peer-log (node-origins-journal* graph))))
   graph)
 
 (defun load-node-origins (graph)
+  (close-peer-log (node-origins-journal graph))
   (let ((tbl (make-hash-table :test 'equalp))
         (file (node-origins-file graph)))
     (when (probe-file file)

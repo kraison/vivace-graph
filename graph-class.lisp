@@ -344,6 +344,19 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
 ;; STOP-REPLICATION on it, it inherits the base no-op methods and behaves like an
 ;; ordinary embedded graph.  The Branch A plan (WP-1) and full design
 ;; record (v2) live in the downstream application's repository.
+
+(defstruct (peer-log (:constructor make-peer-log (file)))
+  "The log of a peer's field stamps or node origins (peer-merge.lisp,
+GH #10041): its FILE, the descriptor FD it is open on, if any, and
+whether a change could not be written to it, UNLOGGED-P: the next one
+writes the table whole."
+  file (fd nil) (unlogged-p nil))
+
+(defun close-peer-log (log)
+  "Close the descriptor of LOG, a PEER-LOG or NIL, if it has one."
+  (when (and log (peer-log-fd log))
+    (%posix-close (peer-log-fd log))
+    (setf (peer-log-fd log) nil)))
 (defclass peer-graph (graph)
   ((peer-role :accessor peer-role :initarg :peer-role :initform :device
               :documentation "Either :HUB (the system of record many devices sync
@@ -396,10 +409,9 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                  that last wrote each field on THIS replica -- the LWW comparison
                  basis.  In memory, with field-stamps.dat and its log on disk
                  (peer-merge.lisp).  NIL until the peer branch inits it.")
-   (field-stamps-unlogged-p
-    :accessor field-stamps-unlogged-p :initform nil
-    :documentation "Whether a change of FIELD-STAMPS could not be logged:
-    the next one writes them whole (GH #10041).")
+   (field-stamps-journal
+    :accessor field-stamps-journal :initform nil
+    :documentation "The PEER-LOG of FIELD-STAMPS, once one is changed.")
    (field-stamps-lock :accessor field-stamps-lock :initarg :field-stamps-lock
                       :initform (make-recursive-lock "field-stamps")
                       :documentation "Serializes FIELD-STAMPS mutation/read (the hub
@@ -455,9 +467,9 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                  FIELD-STAMPS are.  NIL on a non-peer graph (which has
                  one origin, so :ORIGIN falls back to the graph origin).")
    (node-origins-lock :accessor node-origins-lock :initform (make-recursive-lock "node-origins"))
-   (node-origins-unlogged-p
-    :accessor node-origins-unlogged-p :initform nil
-    :documentation "FIELD-STAMPS-UNLOGGED-P of NODE-ORIGINS.")
+   (node-origins-journal
+    :accessor node-origins-journal :initform nil
+    :documentation "The PEER-LOG of NODE-ORIGINS, once one is changed.")
    (peer-schema-version :accessor peer-schema-version :initarg :peer-schema-version
                         :initform '(1 0)
                         :documentation "This replica's (MAJOR MINOR) schema version
@@ -490,6 +502,13 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
 ;; The fallback lives here, in core, not with the rest of the peer code: it is in
 ;; GRAPH-DB/REPLICATION, which a core-only consumer (GRAPH-DB/ALGORITHMS) never loads.
 (defmethod node-origins ((graph graph)) nil)
+
+(defun close-peer-logs (graph)
+  "Close the logs of GRAPH's field stamps and node origins, if it is a
+peer that has them open."
+  (when (typep graph 'peer-graph)
+    (close-peer-log (field-stamps-journal graph))
+    (close-peer-log (node-origins-journal graph))))
 ;; PEER-PURGE-NODE takes any graph, and drops the node's stamps (GH #569).
 (defmethod field-stamps ((graph graph)) nil)
 

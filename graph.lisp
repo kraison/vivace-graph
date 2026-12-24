@@ -520,6 +520,7 @@ condition unchanged."
                    (slot-boundp graph 'applied-op-ids)
                    (lhash-p (applied-op-ids graph)))
           (close-lhash (applied-op-ids graph))))
+      (ignore-errors (close-peer-logs graph))
       (ignore-errors
         (unless mutated
           (let ((dirty-file (format nil "~A/.dirty" (location graph))))
@@ -1729,6 +1730,8 @@ a snapshot failure does NOT abort the close (GH #120)."
   (ignore-errors (persist-field-stamps graph))
   ;; #6: snapshot the :ORIGIN-scope per-node origin partitions.
   (ignore-errors (persist-node-origins graph))
+  ;; Those two close their logs, unless they failed.
+  (ignore-errors (close-peer-logs graph))
   ;; B3: snapshot the durable conflict records for the review surface.
   (ignore-errors (persist-peer-conflicts graph))
   ;; GH #151: refused pushes.

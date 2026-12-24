@@ -274,8 +274,10 @@ stays in the log."
         (let ((before (sizes)))
           (finishes (%ps-with-full-disk (lambda () (both 2))))
           (is (equal before (sizes))))
-        (is-true (graph-db::field-stamps-unlogged-p g))
-        (is-true (graph-db::node-origins-unlogged-p g))
+        (is-true (graph-db::peer-log-unlogged-p
+                  (graph-db::field-stamps-journal g)))
+        (is-true (graph-db::peer-log-unlogged-p
+                  (graph-db::node-origins-journal g)))
         (both 3)
         (is (null (%ps-logs g)) "the tables were written whole")
         (both 4)
@@ -284,6 +286,26 @@ stays in the log."
           (is (= 4 (length (first state)) (length (second state))))
           (reload)
           (is (equalp state (%ps-state g))))))))
+
+(test a-peers-logs-are-closed-with-it
+  "After a clean close, and after a close that could not write the
+tables whole."
+  (dolist (fail-p '(nil t))
+    (%rl-with-store (path)
+      (let ((g (%pk-make path :hub nil)) (logs nil))
+        (let ((*graph* g))
+          (%pk-commit "one")
+          (setf logs (list (graph-db::field-stamps-journal g)
+                           (graph-db::node-origins-journal g)))
+          (is (every #'graph-db::peer-log-fd logs))
+          (flet ((shut () (close-graph g :snapshot-p nil)))
+            (if fail-p
+                (%pk-fail-rename
+                 "field-stamps"
+                 (lambda () (%pk-fail-rename "node-origins" #'shut)))
+                (shut))))
+        (is (notany #'graph-db::peer-log-fd logs) "failing ~A" fail-p)
+        (is (eq fail-p (and (%ps-logs g) t)))))))
 
 (test a-long-log-is-folded
   "Once it is past the limit and larger than the table's own file."
@@ -322,6 +344,7 @@ other origin with it."
         (is (member :graph origins :key #'cdr))
         (%rl-with-graph (g (hub #'open-graph))
           (is (equalp origins (second (%ps-state g))) "after a close")
+          (is (null (%ps-logs g)) "which wrote them whole")
           (%pk-commit "three")
           (setf origins (second (%ps-state g))
                 put-back (%pk-left g)))
