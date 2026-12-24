@@ -412,6 +412,13 @@ between releases; cutting a release renames it to the new version and dates it.
   (#10055), when the view was of the same class. It still does in a
   rebuild.
 
+- **A memory graph could not be opened again** (#10057) when it was killed
+  after a view was defined and before its next image, and a transaction in
+  between wrote a node of the view's class.
+
+- **A commit on a slave left rows in the views** (#10058) of a node that it
+  moved out of the `replication-filter`'s subset.
+
 - **A function that wrote during a commit lost what it wrote** (#10053), or
   left the node and its indexes disagreeing. The commit is now refused.
 
