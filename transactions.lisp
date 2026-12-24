@@ -1721,7 +1721,9 @@ CLOS slot, exactly as node-geometry does."
 %SEGMENT-KEY) -- NOT necessarily a node's exact runtime class.  One file per
 owner, spanning subclasses."
   (format nil "~A/vseg-~A-~A.dat"
-          (location graph) (string-downcase owner-name) (string-downcase slot-name)))
+          (location graph)
+          (%file-name-part (string-downcase owner-name))
+          (%file-name-part (string-downcase slot-name))))
 
 (defun %ensure-segment (graph owner-name slot-name dimension)
   "The segment for (OWNER-NAME, SLOT-NAME), created lazily if absent with

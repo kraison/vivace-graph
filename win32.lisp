@@ -166,6 +166,17 @@ pathname natively, so that a [ in a name is a character, not a wildcard."
       ;; SBCL gives a long one the prefix of %EXTENDED-NAME.
       (%plain-path (uiop:native-namestring path))))
 
+(defun %file-name-part (string)
+  "STRING as part of a file's name: each character that Windows refuses
+there, or that SBCL reads as a wildcard or an escape, and % itself, as % and
+two hex digits.  Two strings never give one name."
+  (with-output-to-string (out)
+    (loop for char across string
+          do (if (or (find char "<>|:*?\"\\/[]^%")
+                     (< (char-code char) 32))
+                 (format out "%~2,'0X" (char-code char))
+                 (write-char char out)))))
+
 (defun %extended-name (name)
   "The native name NAME for a call of Windows', which takes one of 260
 characters or more only with a prefix that turns parsing off."

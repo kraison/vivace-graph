@@ -287,6 +287,11 @@ PATH.  Any file here can have holes; on Windows (win32.lisp) one is made to."
 a * or [ in a name is a character, not a wildcard."
   (if (stringp path) path (uiop:native-namestring path)))
 
+(defun %file-name-part (string)
+  "STRING as part of a file's name: as it is.  Windows' differs
+(win32.lisp)."
+  string)
+
 (defun %posix-readlink (path)
   "The target of the symbolic link at PATH, a string, or NIL when PATH is no
 link.  A dangling link still has one."

@@ -529,6 +529,11 @@ between releases; cutting a release renames it to the new version and dates it.
   rename dropped the `^`. A shadow, a swap and a restore of a store whose
   folder has a `^` or a `[` made a second folder with an escape in its
   name. (`[`, `*` and `?` on Linux and macOS: #10020.)
+- **A class may have any name on Windows** (#10009). A class or slot with
+  a `<`, `:` or another character that Windows refuses in a file's name
+  could not have a vector index: its first commit failed. The segment
+  file's name has such a character as `%` and two hex digits there; a
+  store from Linux or macOS makes the file again at its first open.
 - **A swap that cannot finish puts the old store back** (#10009). When
   `swap-in-shadow` could not rename the shadow into place, the store was
   left closed under its `-retired-` name, and the reopen that followed

@@ -481,3 +481,78 @@ STORE; the clock and the registry go in DIR."
       (%sf-move-a-store dir (%sf-odd-folder dir "a^b" part)))
     (with-temp-directory (dir)
       (%sf-compact-a-device (%sf-odd-folder dir "a^b" part)))))
+
+;; Class names a file cannot be named after on Windows.  The first two would
+;; share a file if only the characters it refuses were replaced.
+(def-vertex odd<name ()
+  ((embedding :vector-index t))
+  :store-files-odd-test)
+
+#+win32
+(def-vertex odd%3cname ()
+  ((embedding :vector-index t))
+  :store-files-odd-test)
+
+(def-vertex |ODD:NAME| ()
+  ((embedding :vector-index t))
+  :store-files-odd-test)
+
+(defparameter *sf-odd-classes* '(odd<name #+win32 odd%3cname |ODD:NAME|))
+
+(defun %sf-segment-files (location)
+  (remove-if-not (lambda (name) (uiop:string-prefix-p "vseg-" name))
+                 (graph-db::%posix-directory-names location)))
+
+#+win32
+(test w32-file-name-parts
+  (loop for (name part) in '(("a<b" "a%3Cb") ("a%3Cb" "a%253Cb")
+                             ("a:b" "a%3Ab") ("a/b\\c" "a%2Fb%5Cc")
+                             ("a[1]^*?" "a%5B1%5D%5E%2A%3F")
+                             ("a\"b|c>" "a%22b%7Cc%3E")
+                             ("price-usd" "price-usd"))
+        do (is (equal part (graph-db::%file-name-part name))))
+  (is (equal "a%0Ab" (graph-db::%file-name-part
+                      (format nil "a~Ab" (code-char 10)))))
+  (let ((name (map 'string #'code-char '(#x446 #x435 #x43D #x430))))
+    (is (equal name (graph-db::%file-name-part name)))))
+
+(test vectors-of-classes-with-odd-names
+  "Each class has a file of its own, and its search finds its own node: at
+once, after an open, and when the files are gone, as when a store comes
+from Linux without them."
+  (with-temp-directory (dir)
+    (let ((location (namestring dir))
+          (ids '()))
+      (flet ((check (step)
+               (is (= (length *sf-odd-classes*)
+                      (length (%sf-segment-files dir)))
+                   "~A: ~S" step (%sf-segment-files dir))
+               (loop for class in *sf-odd-classes*
+                     for id in ids
+                     for hits = (vector-search *graph* class 'embedding
+                                               (%si-embedding 8 1.0) 5)
+                     do (is (equalp (list id)
+                                    (mapcar #'cdr hits))
+                            "~A: ~S found ~S" step class hits))))
+        (let ((*graph* (make-graph :store-files-odd-test location
+                                   :buffer-pool-size 1000)))
+          (unwind-protect
+               (progn
+                 (dolist (class *sf-odd-classes*)
+                   (with-transaction ()
+                     (push (id (funcall (intern (format nil "MAKE-~A" class)
+                                                :graph-db/test)
+                                        :embedding (%si-embedding 8 1.0)))
+                           ids)))
+                 (setf ids (nreverse ids))
+                 (check "commit"))
+            (close-graph *graph* :snapshot-p nil)))
+        (dolist (step '("open" "files gone"))
+          (when (equal step "files gone")
+            (dolist (name (%sf-segment-files dir))
+              (graph-db::%posix-unlink
+               (format nil "~A/~A" (%w32-bare dir) name))))
+          (let ((*graph* (open-graph :store-files-odd-test location
+                                     :buffer-pool-size 1000)))
+            (unwind-protect (check step)
+              (close-graph *graph* :snapshot-p nil))))))))
