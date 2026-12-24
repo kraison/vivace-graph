@@ -144,6 +144,10 @@
            #:index-entry-error-key
            #:index-entry-error-place
            #:index-entry-error-reason
+           #:write-during-commit-error
+           #:write-during-commit-error-operation
+           #:write-during-commit-error-node
+           #:write-during-commit-error-slot
            #:older-transaction-unsettled-error
            #:older-transaction-file
            #:older-transaction-cause

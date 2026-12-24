@@ -41,6 +41,7 @@ is the key.  Set, not bound: a commit may run in a thread of its own.")
   :name cp-labels :current-p cp-current-p :canonicalize cp-count-key)
 
 (def-edge cp-link () ((size :type integer)) :cp-graph)
+(def-vertex cp-note () ((text :type string)) :cp-other)
 
 (defmethod node-geometry ((node cp-item))
   (%cp-called :geometry node)
@@ -473,6 +474,106 @@ asks for them."
       (is (equal '((1 0) (1 1) (1 0) (1 1))
                  (mapcar #'%cp-count '("a" "b" "c" "d")))
           "~A" role))))
+
+;;; --- A function that writes -----------------------------------------------
+
+(defparameter *cp-ways-to-write*
+  `((:make ,(lambda (node other)
+              (declare (ignore node other))
+              (%cp-new "z" 9)))
+    (:set ,(lambda (node other)
+             (declare (ignore other))
+             (setf (slot-value node 'size) 44)))
+    (:set ,(lambda (node other)
+             (declare (ignore other))
+             (slot-makunbound node 'label)))
+    (:save ,(lambda (node other)
+              (declare (ignore node))
+              (save (copy other))))
+    (:delete ,(lambda (node other)
+                (declare (ignore node))
+                (mark-deleted other)))
+    (:commit ,(lambda (node other)
+                (declare (ignore node other))
+                (with-transaction () (%cp-new "z" 9)))))
+  "Each a function of the node that the commit makes, and of another.")
+
+(defun %cp-commit-that-writes (name write)
+  "Commit an item; its function NAME, or a commit validator, calls WRITE."
+  (let* ((other (%cp-find "a")) (node nil)
+         (graph-db:*commit-validators*
+           (cons (lambda (tx graph)
+                   (declare (ignore tx graph))
+                   (%cp-called :validator nil))
+                 graph-db:*commit-validators*)))
+    (%cp-commit (lambda (who argument)
+                  (declare (ignore argument))
+                  (when (eq who name) (funcall write node other))
+                  nil)
+                (lambda () (setf node (%cp-new "d" 4))))))
+
+(test a-function-that-writes-refuses-the-commit
+  "GH #10053.  Whichever function it is, and whatever it writes: the store
+reads as before, at once and after an open, and takes the next commit."
+  (loop
+    for (role . names) in '((:commit . #1=(:map :reduce :index :unique :count
+                                           :current-p :geometry :validator))
+                            (:memory . #1#) (:peer :map))
+    do (dolist (name names)
+         (with-cp-store (g path :role role)
+           (let ((before (%cp-state g)))
+             (loop for (operation write) in *cp-ways-to-write*
+                   for outcome = (%cp-commit-that-writes name write)
+                   do (is (typep outcome 'write-during-commit-error)
+                          "~A ~A ~A: ~A" role name operation outcome)
+                      (when (typep outcome 'write-during-commit-error)
+                        (is (eq operation
+                                (write-during-commit-error-operation
+                                 outcome))))
+                      (is (equal before (%cp-state g))
+                          "~A ~A ~A" role name operation))
+             (multiple-value-bind (then reopened)
+                 (%cp-reopened (shiftf g nil) role path)
+               (setf g reopened)
+               (is (equal before then) "~A ~A, opened again" role name)
+               (let ((*graph* g))
+                 (is (eq :ok (%cp-commit nil))))))))))
+
+(test a-weight-set-in-a-commit-refuses-it
+  "GH #10053.  An edge's weight is stored too, and is not in its data."
+  (with-cp-store (g path)
+    (let* ((link nil)
+           (graph-db:*commit-validators*
+             (cons (lambda (tx graph)
+                     (declare (ignore tx graph))
+                     (when *cp-act* (setf (weight link) 5.0)))
+                   graph-db:*commit-validators*)))
+      (is (typep (%cp-commit (constantly nil)
+                             (lambda ()
+                               (setf link (make-cp-link
+                                           :from (%cp-find "a")
+                                           :to (%cp-find "b") :size 1))))
+                 'write-during-commit-error))
+      (is (null (map-edges #'identity g :collect-p t :edge-type 'cp-link))))))
+
+(test a-function-may-commit-to-another-store
+  "It holds no lock of the other's, and the other's commit is whole."
+  (with-temp-directory (dir)
+    (let ((other (make-graph :cp-other (namestring dir)
+                             :buffer-pool-size 1000)))
+      (unwind-protect
+           (with-cp-store (g path)
+             (is (eq :ok
+                     (%cp-commit
+                      (lambda (who argument)
+                        (declare (ignore argument))
+                        (when (eq who :geometry)
+                          (with-transaction (:graph other)
+                            (make-cp-note :text "seen")))
+                        nil))))
+             (is (= 1 (length (map-vertices #'identity other
+                                            :collect-p t)))))
+        (let ((*graph* other)) (close-graph other :snapshot-p nil))))))
 
 ;;; --- A commit and its replay ----------------------------------------------
 

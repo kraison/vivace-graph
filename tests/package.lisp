@@ -240,6 +240,8 @@
                 #:index-entry-error-key
                 #:index-entry-error-place
                 #:index-entry-error-reason
+                #:write-during-commit-error
+                #:write-during-commit-error-operation
                 #:older-transaction-unsettled-error
                 #:older-transaction-file
                 #:older-transaction-cause

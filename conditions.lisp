@@ -131,6 +131,28 @@ gone (deleted mid-session, or a bug); the close itself completed ~
 (GH #246)."
                      (dirty-marker-already-gone-location c)))))
 
+(define-condition write-during-commit-error (error)
+  ;; %CHECK-NOT-COMMITTING, %COMMIT (GH #10053).  OPERATION is :MAKE, :SET,
+  ;; :SAVE, :DELETE or :COMMIT; SLOT is NIL unless it is :SET.
+  ((operation :initarg :operation :reader write-during-commit-error-operation)
+   (node :initarg :node :initform nil :reader write-during-commit-error-node)
+   (slot :initarg :slot :initform nil :reader write-during-commit-error-slot))
+  (:report (lambda (c s)
+             (format s "A function that a commit calls may only read, and ~
+this one was to ~A.  A view's map and reduce functions, a :CANONICALIZE or ~
+:CURRENT-P function, a NODE-GEOMETRY method and a commit validator are such ~
+functions."
+                     (let ((node (write-during-commit-error-node c)))
+                       (ecase (write-during-commit-error-operation c)
+                         (:make (format nil "make the node ~A" node))
+                         (:set (format nil "set ~A of ~A"
+                                       (write-during-commit-error-slot c)
+                                       node))
+                         (:save (format nil "save ~A" node))
+                         (:delete (format nil "delete ~A" node))
+                         (:commit "commit another transaction to the same ~
+store")))))))
+
 (define-condition index-entry-error (error)
   ;; CHECK-INDEX-ENTRY, CHECK-ENTRY-ORDER: nothing was written (GH #10043).
   ;; PLACE is (KIND CLASS NAME); REASON is :NO-ORDER, :NOT-STORABLE or
