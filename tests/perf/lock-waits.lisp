@@ -4,8 +4,9 @@
 ;;;;   WRITERS=16 tests/perf/run-bench.sh lock-waits
 ;;;;
 ;;;; with LOCK_TRIES=0 for the plain lock, LOCK_TRIERS=N for N threads
-;;;; trying at a time, SECONDS_=N for the length (4), SETTING=NAME for the
-;;;; line's label.  WRITERS threads each edit a node of their own; one more
+;;;; trying at a time, LOCK_PATIENCE=N and LOCK_FLOOR=N for a sleeper's
+;;;; patience, SECONDS_=N for the length (4), SETTING=NAME for the line's
+;;;; label.  WRITERS threads each edit a node of their own; one more
 ;;;; only begins and ends transactions, as a reader does.  A wait is the
 ;;;; time from the call of CALL-WITH-TRIED-LOCK to the start of its
 ;;;; function, for a thread that does not hold the lock.  One line:
@@ -39,6 +40,10 @@
        (name (or (env "SETTING") "?")))
   (when (env "LOCK_TRIES") (setf *lock-tries* (parse-integer
     (env "LOCK_TRIES"))))
+  (when (env "LOCK_PATIENCE")
+    (setf *lock-patience* (parse-integer (env "LOCK_PATIENCE"))))
+  (when (env "LOCK_FLOOR")
+    (setf *lock-patience-floor* (parse-integer (env "LOCK_FLOOR"))))
   (when (env "LOCK_TRIERS")
     (setf *lock-triers* (parse-integer (env "LOCK_TRIERS"))))
   (setf *system-directory* (concatenate 'string dir "sys/"))
