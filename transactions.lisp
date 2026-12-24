@@ -2970,6 +2970,10 @@ RECORD is PEER-RECORD's of CHANGES."
   (apply-stamp-changes graph changes record)
   (record-applied-op graph (first op) (third op)))
 
+;; Tests swap it with (SETF FDEFINITION).  Before its first caller: ECL
+;; calls a function of the same file directly.
+(declaim (notinline %flag-transaction-file))
+
 (defvar *delete-committed-transaction-files* t
   "NIL keeps a commit's .txn file, under the type \"committed\".")
 
@@ -3934,8 +3938,6 @@ a memory graph, the graphs WITH-AS-OF refuses for the same reason
 
 ;;; Commit sequence
 
-;; Tests swap it with (SETF FDEFINITION).
-(declaim (notinline %flag-transaction-file))
 (defun %flag-transaction-file (fd &optional (flags +tx-applied+))
   "Set the flags of the .txn file open as FD."
   (%posix-pwrite-octets fd

@@ -484,6 +484,7 @@ retryable network error, retries with an exponential retry timeout."
           (error "Failed to connect to master ~A:~A: ~A"
                  host port condition))))))
 
+(declaim (notinline apply-replicated-transaction)) ; a test swaps it
 (defun apply-replicated-transaction (transaction graph)
   "Apply TRANSACTION, which the master sent, to the slave GRAPH, unless
 GRAPH has applied it already.  => true when it was applied.  A master
