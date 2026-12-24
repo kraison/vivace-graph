@@ -1,0 +1,102 @@
+(in-package :graph-db)
+
+;;;; A recursive lock that a thread tries for before it sleeps on it.
+;;;;
+;;;; A thread woken from a sleep on a lock runs cold, and is then the one
+;;;; holding it: 16 writers made a third of one writer's commits (GH
+;;;; #10056, and docs/superpowers/specs/
+;;;; 2026-12-24-durable-commit-log-design.md, section 10).  SBCL only
+;;;; until it is measured elsewhere; there it is the plain lock.
+
+(defvar *lock-tries* 20000
+  "How many times a thread tries for a TRIED-LOCK before it sleeps on it.
+0 or NIL: it sleeps at once.  The value GH #10056 was measured with.")
+
+(defvar *processors-online* nil
+  "When a number, what PROCESSORS-ONLINE answers: for tests.")
+
+(defvar *processors-counted* nil)
+
+(defun processors-online ()
+  "The processors this machine has online, 1 when that cannot be asked."
+  (or *processors-online*
+      *processors-counted*
+      (setf *processors-counted*
+            (let ((count (ignore-errors
+                          (cffi:foreign-funcall
+                           "sysconf"
+                           ;; _SC_NPROCESSORS_ONLN
+                           :int #+graph-db-posix-linux 84
+                                #-graph-db-posix-linux 58
+                           :long))))
+              (if (and (integerp count) (plusp count)) count 1)))))
+
+(defstruct (tried-lock (:constructor %make-tried-lock (mutex)))
+  "A recursive lock, MUTEX, and in the car of WAITING how many threads
+are trying for it or asleep on it."
+  mutex
+  (waiting (list 0)))
+
+(defun make-tried-lock (name)
+  (%make-tried-lock (make-recursive-lock name)))
+
+(defvar *tried-lock-counts* (list 0 0)
+  "How often a lock was got by trying, and by sleeping.")
+
+(defun tried-lock-tries ()
+  "How many times a TRIED-LOCK was got by trying, in this image."
+  (first *tried-lock-counts*))
+
+(defun tried-lock-sleeps ()
+  "How many times a TRIED-LOCK was got by sleeping, in this image."
+  (second *tried-lock-counts*))
+
+(declaim (notinline call-with-tried-lock))
+(defun call-with-tried-lock (lock function)
+  "Call FUNCTION with LOCK, a TRIED-LOCK, held.  A thread that holds it
+already goes straight on.  => FUNCTION's values."
+  #-sbcl
+  (with-recursive-lock-held ((tried-lock-mutex lock))
+    (funcall function))
+  #+sbcl
+  (let ((mutex (tried-lock-mutex lock))
+        (waiting (tried-lock-waiting lock))
+        (counted nil))
+    (flet ((grab (by-trying)
+             ;; No interrupt between the grab and the protected call.
+             (sb-sys:without-interrupts
+               (when (sb-thread:grab-mutex mutex :waitp nil)
+                 (when by-trying
+                   (sb-ext:atomic-decf (car waiting))
+                   (setf counted nil)
+                   (sb-ext:atomic-incf (car *tried-lock-counts*)))
+                 (return-from call-with-tried-lock
+                   (unwind-protect
+                        (sb-sys:with-local-interrupts (funcall function))
+                     (sb-thread:release-mutex mutex)))))))
+      (when (sb-thread:holding-mutex-p mutex)
+        (return-from call-with-tried-lock (funcall function)))
+      (grab nil)
+      (unwind-protect
+           (progn
+             (sb-sys:without-interrupts
+               (sb-ext:atomic-incf (car waiting))
+               (setf counted t))
+             ;; A core is left for the thread that holds the lock.
+             (when (< (car waiting) (processors-online))
+               (loop repeat (or *lock-tries* 0)
+                     do (sb-ext:spin-loop-hint)
+                        (grab t)))
+             (sb-ext:atomic-incf (car (cdr *tried-lock-counts*)))
+             (with-recursive-lock-held (mutex)
+               ;; It waits no longer.
+               (sb-sys:without-interrupts
+                 (sb-ext:atomic-decf (car waiting))
+                 (setf counted nil))
+               (funcall function)))
+        (when counted
+          (sb-ext:atomic-decf (car waiting)))))))
+
+(defmacro with-tried-lock ((lock) &body body)
+  "BODY with LOCK, a TRIED-LOCK, held."
+  `(call-with-tried-lock ,lock (lambda () ,@body)))
