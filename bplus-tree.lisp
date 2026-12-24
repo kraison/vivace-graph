@@ -270,6 +270,13 @@ are dead the moment the next page is chosen."
         (+ 2 klen 2 (length (third entry)))  ; klen + key + vlen + val
         (+ 2 klen 8))))                       ; klen + key + child ptr
 
+(defun bpt-entry-limit (tree)
+  "The octets of the largest entry that always fits into TREE, whatever is
+there: half a page's.  An entry takes its key, its value and 6 octets in a
+leaf, and its key and 12 where it separates two pages.  Half, because what
+is on one side of a new entry in a full page is at most that."
+  (floor (- (%bpt-page-size tree) +bpt-p-slots-offset+) 2))
+
 (defun %bpt-encode-page (tree leaf-p link entries)
   "Encode ENTRIES into a fresh page buffer.  Return the buffer, or NIL if the
 entries do not fit in a page (caller must split)."
@@ -633,23 +640,37 @@ entry list, or :DUP if an equal key is already present."
             (progn (push (list dkey skey child) out) (setf placed t))
             (progn (push e out) (setf rest (cdr rest))))))))
 
-(defun %bpt-split-index (leaf-p entries)
+(defun %bpt-split-index (tree leaf-p entries)
   "Where to split ENTRIES: the first index whose earlier cells hold half
-the bytes, so a page of mixed sizes splits into two that fit (GH #404).
-Each side keeps at least one entry; an internal split keeps one each side
-of the entry that moves up."
-  (let* ((sizes (mapcar (lambda (e) (+ 2 (%bpt-entry-cell-size leaf-p e)))
-                        entries))
-         (half (/ (reduce #'+ sizes) 2))
-         (n (length entries))
-         (acc 0)
-         (i 0))
-    (dolist (s sizes)
-      (incf acc s)
-      (incf i)
-      (when (>= acc half)
-        (return)))
-    (max 1 (min i (- n (if leaf-p 1 2))))))
+the bytes, so a page of mixed sizes splits into two that fit (GH #404);
+where they do not, the nearest index at which both fit.  Each side keeps
+at least one entry; an internal split keeps one each side of the entry
+that moves up.  There is an index that fits for any entry within
+BPT-ENTRY-LIMIT, and in an internal page for any entry (GH #10043)."
+  (let* ((sizes (map 'vector (lambda (e) (+ 2 (%bpt-entry-cell-size leaf-p e)))
+                     entries))
+         (n (length sizes))
+         (last (max 1 (- n (if leaf-p 1 2))))
+         (room (- (%bpt-page-size tree) +bpt-p-slots-offset+))
+         (total (reduce #'+ sizes))
+         (left 0)
+         (half nil)
+         (fitting '()))
+    (loop for i from 1 to last
+          do (incf left (aref sizes (1- i)))
+             (when (and (null half) (>= (* 2 left) total))
+               (setf half i))
+             (when (and (<= left room)
+                        (<= (- total left (if (or leaf-p (= i n))
+                                              0
+                                              (aref sizes i)))
+                            room))
+               (push i fitting)))
+    (let ((half (or half last)))
+      (if fitting
+          (reduce (lambda (a b) (if (< (abs (- b half)) (abs (- a half))) b a))
+                  fitting)
+          half))))
 
 (defun %bpt-store-or-split (tree addr leaf-p link entries)
   "Write ENTRIES back to page ADDR, splitting if they overflow.  Return :NO-SPLIT
@@ -662,7 +683,7 @@ or (SEP-DKEY SEP-SKEY RIGHT-ADDR)."
         ;; encode returned NIL and the write signalled a type error, and
         ;; the right page leaked (GH #404).
         (let* ((n (length entries))
-               (mid (%bpt-split-index leaf-p entries)))
+               (mid (%bpt-split-index tree leaf-p entries)))
           (when (< n 2)
             (error "B+ tree: single entry too large for a ~A-byte page"
                    (%bpt-page-size tree)))

@@ -122,6 +122,85 @@ failed after 12, 9 and 6 inserts on a 4096-byte page and leaked a page."
         (is (equal (loop for k from 1 to 60 collect k)
                    (bpt-cursor-keys (graph-db::make-cursor tree))))))))
 
+(defun %bpt-numbers (seed)
+  "A function of N: the next number below N of a sequence SEED fixes."
+  (let ((state seed))
+    (lambda (n)
+      (setf state (mod (+ (* state 1103515245) 12345) (expt 2 31)))
+      (mod (ash state -8) n))))
+
+(defun %bpt-random-entry (next limit)
+  "A string key and an octet value whose entry is of 30 octets to LIMIT;
+one in four is of LIMIT itself, and one in four has nearly all in the key."
+  (let* ((size (if (zerop (funcall next 4))
+                   limit
+                   (+ 30 (funcall next (- limit 29)))))
+         (key (format nil "~8,'0D" (funcall next 100000000)))
+         (short (length (serialize key))))
+    (when (zerop (funcall next 4))
+      ;; As a separator an entry is its key and 12 octets.  A longer text
+      ;; may take an octet or two more to say how long it is.
+      (setf key (concatenate 'string key
+                             (make-string (max 0 (- size 12 short 4))
+                                          :initial-element #\x))))
+    (values key (make-array (max 0 (- size 6 (length (serialize key))))
+                            :element-type '(unsigned-byte 8)
+                            :initial-element 7))))
+
+(defun %bpt-fill-at-random (seed count larger)
+  "Insert COUNT entries of up to the limit, after LARGER ones of nearly a
+page.  => how many inserts signalled, and when none did, whether the tree
+then holds each key once, in order, with its value.  One that signalled on
+an inner page left its leaf split, and a scan of that never ends."
+  (with-temp-memory (heap)
+    (let* ((tree (graph-db::make-bplus-tree
+                  :heap heap :key-comparison 'string< :key-equal 'string=
+                  :value-equal 'equalp
+                  :key-serializer 'graph-db::serialize
+                  :key-deserializer 'graph-db::deserialize))
+           (next (%bpt-numbers seed))
+           (stored (make-hash-table :test 'equal))
+           (signalled 0))
+      (flet ((add (key value)
+               (unless (gethash key stored)
+                 (handler-case
+                     (progn (add-to-skip-list tree key value)
+                            (setf (gethash key stored) value))
+                   (error () (incf signalled))))))
+        (dotimes (i larger)
+          (add (format nil "~8,'0D" (funcall next 100000000))
+               (make-array 3900 :element-type '(unsigned-byte 8)
+                                :initial-element 9)))
+        (dotimes (i count)
+          (multiple-value-call #'add
+            (%bpt-random-entry next (graph-db::bpt-entry-limit tree)))))
+      (values signalled
+              (and (zerop signalled)
+                   (equal (sort (alexandria:hash-table-keys stored) #'string<)
+                          (bpt-cursor-keys (graph-db::make-cursor tree)))
+                   (loop for key being the hash-keys of stored
+                           using (hash-value value)
+                         always (equalp value (bpt-value tree key))))))))
+
+(test entries-of-up-to-half-a-page-always-fit
+  "An overfull page was split at half its octets, which could leave too
+much on one side (GH #10043)."
+  (with-temp-memory (heap)
+    (is (= 2040 (graph-db::bpt-entry-limit (make-integer-bplus-tree heap)))))
+  (loop for seed from 1 to 20
+        do (multiple-value-bind (signalled whole-p)
+               (%bpt-fill-at-random seed 1000 0)
+             (is (zerop signalled) "seed ~D: ~D signalled" seed signalled)
+             (is-true whole-p "seed ~D" seed))))
+
+(test a-half-page-entry-fits-beside-larger-ones
+  "As a store made before there was a limit has them."
+  (loop for seed from 21 to 40
+        do (multiple-value-bind (signalled whole-p)
+               (%bpt-fill-at-random seed 1000 100)
+             (is (zerop signalled) "seed ~D: ~D signalled" seed signalled)
+             (is-true whole-p "seed ~D" seed))))
+
 (test bplus-remove-by-value
   "GH #405: removing with a value removes only when the stored value
 matches.  The stored value was compared serialized with EQUAL, which
