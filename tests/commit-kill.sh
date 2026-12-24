@@ -66,6 +66,7 @@ round () {
   done
   if ! grep -q '^STOPPED' "$log" 2>/dev/null; then
     echo "round $n: FAILED, the writer did not stop ($log)"
+    kill -9 "$writer" 2>/dev/null
     return
   fi
   if [ "$(program_of "$writer")" != sbcl ]; then
