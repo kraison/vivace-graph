@@ -48,8 +48,7 @@ the one .tmp name.")
 same directory, then rename(2) (%POSIX-RENAME) into place.  A crash mid-write
 leaves only the .tmp file behind; PATH itself is always either the previous
 complete sidecar or the new one, never a partial write.  Shared by the
-spatial/unique/secondary index sidecar writers -- the only three that
-CL-STORE:STORE a live index sidecar in place."
+index sidecar writers, SAVE-SCHEMA and SAVE-VIEWS (GH #10036)."
   (let ((tmp (format nil "~A.tmp" (namestring path))))
     (with-recursive-lock-held (*sidecar-write-lock*)
       (cl-store:store object tmp)

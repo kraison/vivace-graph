@@ -232,7 +232,7 @@ that is declared; the caller must regenerate one that is not (GH
            (push (cons class-name views) blob)))
        (views graph))
       ;;(log:debug "SAVING VIEWS: ~S" blob)
-      (cl-store:store blob views-file)
+      (%atomic-cl-store blob views-file)
       blob)))
 
 (defmethod delete-view ((graph graph) (class-name symbol) (view-name symbol))

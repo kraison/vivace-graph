@@ -726,10 +726,10 @@ lookups return the live object).  Returns the node."
         (push (list owner slot (ri-pairs rc) precision max-cells counts) acc)))
     (nreverse acc)))
 
-(defun write-memory-image-native (graph)
-  "Write GRAPH's full state in the VG-native (v9) format: per-node blob records
-plus the same structural derived dumps.  Untouched LZNODEs pass their blob
-through."
+(defun write-memory-image-native (graph file)
+  "Write to FILE GRAPH's full state in the VG-native (v9) format: per-node
+blob records plus the same structural derived dumps.  Untouched LZNODEs pass
+their blob through."
   (let ((buf (ni-mkbuf)))
     ;; v4 added :unique; v5 = composite-key spatial pairs; v6 = one spatial record
     ;; per (owner . slot), each with its own precision/cap/histogram.  v7 is
@@ -759,7 +759,7 @@ through."
     (ni-spatial buf graph)
     (ni-views buf graph)
     (ni-val buf (%dump-unique-indexes graph))   ; unique constraints (#6)
-    (with-open-file (s (memory-image-file (location graph)) :direction :output
+    (with-open-file (s file :direction :output
                        :element-type '(unsigned-byte 8) :if-exists :supersede
                        :if-does-not-exist :create)
       (write-sequence buf s))))
@@ -947,33 +947,58 @@ was filed for).  Returns :STRUCTURAL and stashes the view dump in
     (when (< ver 9) (%rebuild-memory-spatial-indexes-from-nodes graph))
     :structural))
 
+(defun %call-writing-memory-image (graph writer)
+  "Replace GRAPH's image file by what WRITER writes to the path it is
+given.  The old one, which may be the only full copy of the graph, stays
+until the new one is whole and on disk; an error leaves it (GH #10036)."
+  (let* ((file (memory-image-file (location graph)))
+         (tmp (format nil "~A.tmp" file))
+         (written-p nil))
+    (unwind-protect
+         (progn
+           (funcall writer tmp)
+           (%posix-fsync-file tmp)
+           (%posix-rename tmp file)
+           (setf written-p t))
+      (unless written-p
+        (ignore-errors (delete-file tmp))))
+    ;; The caller deletes the log next: the rename must be on disk first.
+    (%posix-fsync-directory (location graph))))
+
 (defun write-memory-image (graph)
   "Persist GRAPH's full in-RAM state -- node tables AND every derived structure
 (ve/vev/type indexes, spatial grid, view ordered-maps) -- to its image file in one
 write.  A LAZY graph uses the VG-native format (per-node blobs, so open can defer
 materialization); otherwise the cl-store v2 format.  Persisting the derived
 structures (vs rebuilding on open) is what keeps OPEN-MEMORY-GRAPH fast."
-  (if (lazy-p graph)
-      (write-memory-image-native graph)
-      (cl-store:store
-       ;; v4: per-(owner . slot) spatial records (v3 wrote :spatial NIL).  v5 is
-       ;; v4's shape with a type tag on each spatial entry (GH #104); v6 is
-       ;; v5's shape with every geometry slot indexed (#60).
-       (list :version 6
-             :highest-tx-id (load-highest-transaction-id graph)
-             :vertices (map-mem-table #'identity (vertex-table graph) :collect-p t)
-             :edges (map-mem-table #'identity (edge-table graph) :collect-p t)
-             :type-vertex (%dump-mem-index (mem-type-index-data (vertex-index graph)))
-             :type-edge   (%dump-mem-index (mem-type-index-data (edge-index graph)))
-             :ve-in       (%dump-mem-index (mem-ve-index-data (ve-index-in graph)))
-             :ve-out      (%dump-mem-index (mem-ve-index-data (ve-index-out graph)))
-             :vev         (%dump-mem-index (mem-vev-index-data (vev-index graph)))
-             ;; One record per (owner-class . slot) index: cells + precision + cap +
-             ;; histogram, so restore recreates each index directly (no node scan).
-             :spatial     (%dump-mem-spatial-indexes graph)
-             :views       (%dump-views graph)
-             :unique      (%dump-unique-indexes graph))   ; #6
-       (memory-image-file (location graph)))))
+  (%call-writing-memory-image
+   graph
+   (if (lazy-p graph)
+       (lambda (file) (write-memory-image-native graph file))
+       (lambda (file) (%write-memory-image-cl-store graph file)))))
+
+(defun %write-memory-image-cl-store (graph file)
+  "Write GRAPH's full state to FILE in the cl-store format."
+  (cl-store:store
+   ;; v4: per-(owner . slot) spatial records (v3 wrote :spatial NIL).  v5 is
+   ;; v4's shape with a type tag on each spatial entry (GH #104); v6 is
+   ;; v5's shape with every geometry slot indexed (#60).
+   (list :version 6
+         :highest-tx-id (load-highest-transaction-id graph)
+         :vertices (map-mem-table #'identity (vertex-table graph) :collect-p t)
+         :edges (map-mem-table #'identity (edge-table graph) :collect-p t)
+         :type-vertex (%dump-mem-index
+                       (mem-type-index-data (vertex-index graph)))
+         :type-edge   (%dump-mem-index (mem-type-index-data (edge-index graph)))
+         :ve-in       (%dump-mem-index (mem-ve-index-data (ve-index-in graph)))
+         :ve-out      (%dump-mem-index (mem-ve-index-data (ve-index-out graph)))
+         :vev         (%dump-mem-index (mem-vev-index-data (vev-index graph)))
+         ;; One record per (owner-class . slot) index: cells + precision + cap +
+         ;; histogram, so restore recreates each index directly (no node scan).
+         :spatial     (%dump-mem-spatial-indexes graph)
+         :views       (%dump-views graph)
+         :unique      (%dump-unique-indexes graph))   ; #6
+   file))
 
 (defun %rebuild-derived-from-nodes (graph vertices edges)
   "v1 fallback: rebuild indexes + spatial from the restored nodes (idempotent;
@@ -1059,12 +1084,21 @@ RESTORE-VIEWS."
            (%rebuild-derived-from-nodes graph vertices edges)
            :rebuilt))))))
 
+(declaim (notinline %delete-journal-file))
+(defun %delete-journal-file (file)
+  (delete-file file))
+
 (defun clear-memory-journal (graph)
-  "Delete every retained .txn journal file (called after an image checkpoint)."
-  (dolist (f (directory (make-pathname
-                         :name :wild :type "txn"
-                         :defaults (persistent-transaction-directory graph))))
-    (ignore-errors (delete-file f))))
+  "Delete every retained .txn journal file (called after an image checkpoint),
+oldest first and up to the first that cannot be deleted.  What a kill or a
+failure leaves is then the newest ones in a row: an older one left without
+its successors would be replayed over the image (GH #10037)."
+  (dolist (f (recovery-transaction-files graph))
+    (handler-case (%delete-journal-file f)
+      (error (c)
+        (log:warn "Keeping the log from ~A on, which cannot be deleted: ~A"
+                  f c)
+        (return)))))
 
 (defun %write-memory-checkpoint (graph)
   "Write GRAPH's image.  A device's pull-pending marker comes up with it,
