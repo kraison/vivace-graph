@@ -130,7 +130,7 @@ free, whatever the machine is doing.  => T when both are back."
       (is (= (1+ sleeps) (graph-db::tried-lock-sleeps lock))))))
 
 #+sbcl
-(test no-tries-means-the-plain-lock
+(test with-no-tries-a-thread-only-sleeps
   (%tl-with ((graph-db::*processors-online* 8)
              (graph-db::*lock-tries* 0))
     (let* ((lock (graph-db::make-tried-lock "test"))
@@ -216,6 +216,12 @@ of fairness: SBCL's own lock is no fairer (GH #10056's review)."
 #+sbcl
 (test the-default-is-two-threads-trying
   (is (eql 2 graph-db::*lock-triers*)))
+
+;; Four times, the first design's, made the longest wait 2.3 times the
+;; plain lock's with 16 writers on 32 cores (GH #10063).
+(test a-sleeper-s-default-patience-is-twice-the-waiting-threads
+  (is (eql 2 graph-db::*lock-patience*))
+  (is (eql 8 graph-db::*lock-patience-floor*)))
 
 #+sbcl
 (test a-time-limit-never-leaves-a-tried-lock-held

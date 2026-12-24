@@ -3,9 +3,10 @@
 ;;;;
 ;;;;   WRITERS=16 tests/perf/run-bench.sh lock-waits
 ;;;;
-;;;; with LOCK_TRIES=0 for the plain lock, LOCK_TRIERS=N for N threads
-;;;; trying at a time, LOCK_PATIENCE=N and LOCK_FLOOR=N for a sleeper's
-;;;; patience, SECONDS_=N for the length (4), SETTING=NAME for the line's
+;;;; with LOCK_PLAIN=1 for the lock as it was before #10056,
+;;;; LOCK_TRIES=0 for nobody trying, LOCK_TRIERS=N for N threads trying,
+;;;; LOCK_PATIENCE=N and LOCK_FLOOR=N for a sleeper's patience,
+;;;; SECONDS_=N for the length (4), SETTING=NAME for the line's
 ;;;; label.  WRITERS threads each edit a node of their own; one more
 ;;;; only begins and ends transactions, as a reader does.  A wait is the
 ;;;; time from the call of CALL-WITH-TRIED-LOCK to the start of its
@@ -24,7 +25,14 @@
   (multiple-value-bind (s ns) (sb-unix:clock-gettime sb-unix:clock-monotonic)
     (+ (* s 1000000000) ns)))
 (defvar *waits* nil "A thread's list of its waits, in ns, in a cons.")
-(let ((plain (fdefinition 'call-with-tried-lock)))
+;; LOCK_PLAIN: the lock as it was before #10056, SBCL's own wait.  With
+;; LOCK_TRIES=0 nobody tries, and a thread still sleeps in the lock's
+;; own queue.
+(let ((plain (if (env "LOCK_PLAIN")
+                 (lambda (lock function)
+                   (sb-thread:with-recursive-lock ((tried-lock-mutex lock))
+                     (funcall function)))
+                 (fdefinition 'call-with-tried-lock))))
   (setf (fdefinition 'call-with-tried-lock)
         (lambda (lock function)
           (if (or (null *waits*)

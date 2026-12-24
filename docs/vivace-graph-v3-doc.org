@@ -1110,19 +1110,19 @@ A thread that goes to sleep on the transaction manager's lock is woken cold, and
 - ~*lock-triers*~ (2) :: how many threads may try at one time; the others sleep. One processor is always left for the thread that holds the lock, so on a machine with one processor nobody tries.
 - ~*lock-tries*~ (20,000) :: how many times a thread tries before it sleeps: about a millisecond.
 
-Either at 0 gives the plain lock. The engine counts the machine's processors, not those the process may run on: a process pinned to one of many (~taskset~, a container's CPU set) should set ~*lock-tries*~ to 0.
+With either at 0 nobody tries: a thread that finds the lock taken sleeps in the lock's queue and the oldest sleeper is woken first. The engine counts the machine's processors, not those the process may run on: a process pinned to one of many (~taskset~, a container's CPU set) should set ~*lock-tries*~ to 0.
 
-*Which value.* The default, two, was never slower than the plain lock on the three machines measured, and with 4 writers 1.3 to 2.2 times faster. With 16 writers it depends on whether every writer has a processor of its own:
+*Which value.* With the default, two, 4 writers made 1.3 to 1.9 times the commits of a lock that nobody tries for, on the three machines measured, and waited no longer for it. With 16 writers it depends on whether every writer has a processor of its own. Commits a second and the 99th centile of a writer's wait, against the lock with nobody trying:
 
 | Machine, 16 writers | Two trying | All 16 trying |
 |---+---+---|
-| 32 cores, idle | 1.4 times the plain lock | 3.3 times |
-| 4 cores and 8 threads, idle | 1.25 times | 0.75 times |
-| 30 cores, busy with other work | 1.16 times | 0.74 times |
+| 32 cores, idle | the same commits; a wait of 11.5 ms against 8.3 | 2.5 times the commits; 6.7 ms |
+| 4 cores and 8 threads, idle | 1.27 times; 3.3 ms against 3.4 | 0.8 times; 7.5 ms |
+| 30 cores, busy with other work | 1.2 times; 11 ms against 9 | 1.2 times; 15 ms, and single waits of 40 to 90 ms |
 
-So: on a machine that has a free processor for each writing thread, set ~*lock-triers*~ to the number of writing threads; anywhere else leave it. The gain comes when nobody sleeps on the lock at all, so a value between brings little. =docs/perf-baselines.md= has the tables, and ~tests/perf/run-bench.sh bench-commit-writers~ measures a machine (~PERF_SCALE=normal~, with ~LOCK_TRIERS=N~).
+So: on a machine that has a free processor for each writing thread, set ~*lock-triers*~ to the number of writing threads; anywhere else leave it: where the processors are not free, a sleeper that is handed the lock waits for one while the others spin. =docs/perf-baselines.md= has the tables, ~tests/perf/run-bench.sh bench-commit-writers~ measures a machine's commits (~PERF_SCALE=normal~, with ~LOCK_TRIERS=N~) and ~tests/perf/run-bench.sh lock-waits~ its waits.
 
-*Nobody waits for ever.* Threads that are trying would otherwise pass a thread that has gone to sleep on the lock again and again: SBCL's lock lets a running thread take it just before a woken sleeper does. So the lock counts its turns, and a sleeper that has been passed more than its patience is handed the lock: it is reserved for that sleeper, and nobody else runs under it first (#10063; =docs/tla/TriedLock.tla= is the model it was checked with). A sleeper's patience is ~*lock-patience*~ (4) times the threads that were waiting when it went to sleep, and at least 16 turns. It is counted in turns, not in time: sixteen writers make each other wait 3 ms with nobody starved. A smaller ~*lock-patience*~ shortens the longest wait and hands the lock over more often, each time to a thread that wakes cold.
+*Nobody waits for ever.* Threads that are trying would otherwise pass a thread that has gone to sleep on the lock again and again: SBCL's lock lets a running thread take it just before a woken sleeper does. So the lock counts its turns, and a sleeper that has been passed more than its patience is handed the lock: it is reserved for that sleeper, and nobody else runs under it first (#10063; =docs/tla/TriedLock.tla= is the model it was checked with). A sleeper's patience is ~*lock-patience*~ (2) times the threads that were waiting when it went to sleep, and at least 8 turns. It is counted in turns, not in time: sixteen writers make each other wait 3 ms with nobody starved. While two threads try, most sleepers wait all of their patience, so it sets the 99th centile of the wait: at 4 that was 2.3 times the wait with nobody trying, at 2 it is 1.4 times, and at 1 the same, for a few more commits than with nobody trying. A smaller ~*lock-patience*~ hands the lock over more often, each time to a thread that wakes cold.
 
 *What a store is doing.* ~graph-stats~ reports ~:manager-lock-tries~ and ~:manager-lock-sleeps~: how often the lock, when it was not free, was got by trying and by sleeping; and ~:manager-lock-handed~: how often it was kept for a sleeper. Sleeps that far outnumber tries mean writers are queueing asleep; if the machine has the processors, raise ~*lock-triers*~. ~WRITERS=16 tests/perf/run-bench.sh lock-waits~ measures how long one thread waits. Making the lock find its own limit of trying threads is #10063's other half.
 
@@ -8480,7 +8480,7 @@ This chapter provides a categorized reference for the most important exported sy
   Returns an alist of performance statistics for the graph, including free memory, cache size, read/write rates, and node counts, for an on-disk store or a memory graph (GH #642). The read and write rates are sampled: the engine counts every lookup, and every write a commit or a device's pull applies (GH #641), with a fixnum increment and advances the per-second histogram once every ~+stats-sample+~ (64) calls, so totals are exact to within one sample per graph and a graph touched fewer than 64 times reports no rate at all. The per-lookup clock read this replaced was half of an adjacency read's profile (GH #373). It also reports ~:manager-lock-tries~, ~:manager-lock-sleeps~ and ~:manager-lock-handed~ (#10056, #10063; "Tuning the manager lock", Chapter 5).
 
 - ~*lock-triers*~, ~*lock-tries*~, ~*lock-patience*~ ::
-  How many threads may try for the transaction manager's lock at one time (2), how many times each tries before it sleeps on it (20,000), and how often a sleeper may be passed before the lock is kept for it (4 times the waiting threads, at least 16 turns); SBCL only. "Tuning the manager lock" in Chapter 5 says which values suit which machine.
+  How many threads may try for the transaction manager's lock at one time (2), how many times each tries before it sleeps on it (20,000), and how often a sleeper may be passed before the lock is kept for it (2 times the waiting threads, at least 8 turns); SBCL only. "Tuning the manager lock" in Chapter 5 says which values suit which machine.
 
 **** Schema Definition
 - ~def-vertex (name (parent-classes) (slot-definitions) graph-name)~ ::

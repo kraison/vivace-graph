@@ -1,9 +1,8 @@
 # A tried lock that does not starve a sleeper
 
 GH #10063, after #10056. Designed 2026-12-24 with Kevin: his are the
-decisions of section 1. Not yet approved; nothing here is built. It
-replaces the inside of `tried-lock.lisp` on the branch
-`manager-lock-10056`, which is not merged.
+decisions of section 1. Approved and built that day on the branch
+`manager-lock-10056`; section 11 is what the measurements changed.
 
 ## 0. The problem
 
@@ -126,9 +125,9 @@ at, so sleepers that are owed the lock get it one after another with
 nobody between. A sleeper is passed at most its patience, plus one
 turn for each sleeper older than it.
 
-- **`*lock-patience*`** is 4: a sleeper's patience is that many times
-  the threads waiting (trying or asleep) when it joined, and at least
-  16. In turns, not in time: a lock held for 200 us by 16 threads
+- **`*lock-patience*`** is 2 (4 as first designed: section 11): a
+  sleeper's patience is that many times the threads waiting (trying
+  or asleep) when it joined, and at least 8. In turns, not in time: a lock held for 200 us by 16 threads
   makes everyone wait 3 ms with no starvation at all, so a bound in
   time (Go's is 1 ms) would have this lock handing over at every
   turn, which is the plain lock again.
@@ -268,7 +267,7 @@ code that takes the mutex in the plain way.
 Mine, for Kevin to confirm or change:
 
 1. Patience is counted in turns: 4 times the waiting threads, at
-   least 16.
+   least 16. (Changed to 2 and 8 by the measurements: section 11.)
 2. The measure of section 2: the longest wait within twice the plain
    lock's, the rate within a tenth of today's branch.
 3. A sleeper woken without a reservation competes and may lose; only
@@ -281,3 +280,33 @@ Mine, for Kevin to confirm or change:
    reserved.
 6. A sleeper looks again by itself after 50 ms: a guard, and what
    makes a plain take of the mutex by other code harmless.
+
+## 11. What the measurements changed
+
+Measured on the three machines on 2026-12-24 (#10063 has the tables;
+`tests/perf/lock-waits.lisp` is the harness).
+
+- **Patience is 2 times the waiting threads, at least 8** (Kevin,
+  2026-12-24). With two threads trying, they keep the lock between
+  them until a sleeper's patience is used up, so most sleepers wait
+  all of it: the 99th centile wait is the patience. At 4 it was 19.5
+  ms with 16 writers on the production host, 2.3 times the 8.3 ms of
+  the lock with nobody trying; at 2 it is 11.5 ms. With a patience of
+  2 and two trying, section 2's measure is met on all three machines.
+- **Sixteen trying does not meet it on a machine without free cores**:
+  a sleeper that is handed the lock waits for a processor while the
+  others spin, and the longest wait was 37 to 89 ms against 11. It
+  stays a setting for a machine that has the cores, where it made 2.5
+  times the commits with a 99th centile below the plain lock's.
+- **With `*lock-tries*` or `*lock-triers*` at 0 a thread still sleeps
+  in this lock's queue**, oldest woken first. That is not the lock as
+  it was before #10056, which slept in SBCL's mutex, and it is what
+  "the plain lock" means in the tables of #10063. It has to be so: a
+  thread that binds `*lock-tries*` to 0 beside threads that try is
+  only kept from starving by the queue. Measured against the lock as
+  it was (`LOCK_PLAIN=1`), with 16 writers, on the two machines where
+  that was run: the same commits a second or more, and a 99th centile
+  of 3.4 ms against 5 to 9 (`linux-i7-1`) and 9 against 14.5
+  (`linux-xen-1`).
+- **A wait of 0.35 to 1.8 s in the first measurements was no lock's**:
+  the default buffer pool's garbage collections (#10070).

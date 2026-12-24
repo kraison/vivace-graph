@@ -17,12 +17,14 @@
 sleep.  With more, writers on a machine with no free core were slower
 than with the plain lock (GH #10056).  0 or NIL: nobody tries.")
 
-(defvar *lock-patience* 4
+(defvar *lock-patience* 2
   "A take asleep on a TRIED-LOCK is handed the lock once it has been passed
 more than this many times the threads that were waiting when it went to
-sleep (GH #10063), and never fewer than *LOCK-PATIENCE-FLOOR*.")
+sleep (GH #10063), and never fewer than *LOCK-PATIENCE-FLOOR*.  Most
+sleepers wait all of it: 4 made the longest wait 2.3 times the plain
+lock's.")
 
-(defvar *lock-patience-floor* 16
+(defvar *lock-patience-floor* 8
   "The least patience of a sleeping take, in turns.")
 
 (defvar *lock-look* 0.05

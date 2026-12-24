@@ -1006,6 +1006,41 @@ GH #255.)
   the lock finds its own limit (#10063), an application that knows its
   machine sets `*lock-triers*`.
 
+- **#10063, a sleeper on the manager lock is not passed for ever**
+  (`WRITERS=16 tests/perf/run-bench.sh lock-waits`, a script of its
+  own; `LOCK_PLAIN=1` for the lock as it was before #10056,
+  `LOCK_TRIES=0` for nobody trying, `LOCK_TRIERS=N`, `LOCK_PATIENCE=N`
+  and `LOCK_FLOOR=N`). 16 writers, each editing a node of its own, and
+  one thread that only begins and ends transactions, for 4 s; a wait
+  is the time a thread that does not hold the lock takes to get it.
+  SBCL 2.6.6, 2026-12-24, at b848d8d, the settings by turns, three or
+  four rounds, mean; a store with a buffer pool of 4,000 (#10070).
+
+  | Machine | The lock | Commits a second | Median wait, ms | 99th centile | 99.9th | Longest |
+  |---|---|---|---|---|---|---|
+  | `linux-xeon-1`, 32 cores, idle | nobody trying | 2,015 | 3.6 | 8.3 | 9.1 | 9.9 |
+  | | 2 trying, patience 4 | 1,806 | 0.5 | 19.5 | 20.8 | 22.7 |
+  | | **2 trying, patience 2** | 1,914 | 1.2 | 11.5 | 12.5 | 14.3 |
+  | | 16 trying, patience 2 | 4,958 | 1.0 | 6.7 | 11.0 | 23.2 |
+  | `linux-i7-1`, 4 cores and 8 threads, idle | as before #10056 | 3,526 | 1.8 | 7.1 | 11.2 | 20.7 |
+  | | nobody trying | 4,316 | 2.5 | 3.4 | 3.9 | 12.7 |
+  | | **2 trying, patience 2** | 5,470 | 0.4 | 3.3 | 4.6 | 12.8 |
+  | | 16 trying, patience 2 | 3,414 | 0.4 | 7.9 | 9.5 | 14.6 |
+  | `linux-xen-1`, 30 cores, load 21 | as before #10056 | 1,527 | 4.5 | 14.4 | 22.1 | 29.4 |
+  | | nobody trying | 1,500 | 5.6 | 9.1 | 12.2 | 13.8 |
+  | | **2 trying, patience 2** | 1,812 | 1.2 | 11.1 | 13.6 | 16.5 |
+  | | 16 trying, patience 2 | 1,806 | 1.3 | 15.4 | 21.4 | 46.8 |
+
+  The default is in bold. The 16-trying row of `linux-xeon-1` has one
+  garbage collection of 15 ms in each run, which is its longest wait;
+  the slower rows do not reach one. On `linux-xen-1` the rounds that
+  other work on the machine disturbed (a 99th centile over 40 ms in
+  any setting) are left out, and its 16-trying row is one round. The
+  lock as it was before #10056 was not run on `linux-xeon-1` in this
+  harness. With 4 writers the default made 1.3 to 1.9 times the
+  commits of the lock with nobody trying, at the same 99th centile or
+  below.
+
 - **#10042, a commit that a time limit cannot cut** (at 88c93c2, against
   its base 57c15cf, of `windows-port`), 2026-12-24, both sides in turn.
   `bench-commit-steps`: one or 100 nodes to a commit, of a plain type or of
