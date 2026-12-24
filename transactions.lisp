@@ -2775,7 +2775,7 @@ moves (GH #564): TX-ID-COUNTER is re-seeded from both on open."
            (clock (tm-clock tm)))
       (if clock
           (clock-observe-epoch clock epoch)
-          (with-recursive-lock-held ((lock tm))
+          (with-tried-lock ((lock tm))
             (when (>= epoch (tx-id-counter tm))
               (setf (tx-id-counter tm) (1+ epoch)))))))
   graph)
@@ -3194,7 +3194,8 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
    (lock
     :initarg :lock
     :reader lock
-    :initform (make-recursive-lock "transaction manager lock"))
+    ;; Tried before a sleep: tried-lock.lisp, GH #10056.
+    :initform (make-tried-lock "transaction manager lock"))
    (replication-log-file
     :initarg :replication-log-file
     :accessor replication-log-file
@@ -3339,8 +3340,7 @@ that cannot be cut back takes no entry until it can."
 
 (defgeneric call-with-transaction-manager-lock (fun transaction-manager)
   (:method (fun transaction-manager)
-    (with-recursive-lock-held ((lock transaction-manager))
-      (funcall fun))))
+    (call-with-tried-lock (lock transaction-manager) fun)))
 
 (defmacro with-transaction-manager-lock ((transaction-manager) &body body)
   `(call-with-transaction-manager-lock (lambda () ,@body)
@@ -3570,7 +3570,7 @@ longer open (GH #171, spec R6)."
   ;; (refused under any non-T state) -- see PIN-READ-EPOCH (GH #170).
   ;; START-EPOCH: an as-of snapshot starts in the past (GH #115); it may
   ;; never start in the future, or the floor would rise above live data.
-  (with-recursive-lock-held ((lock transaction-manager))
+  (with-tried-lock ((lock transaction-manager))
     (let ((state (accepting-p transaction-manager)))
       (unless (or (eq state t)
                   (and allow-read-only (eq state :read-only)))
