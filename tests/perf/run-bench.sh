@@ -8,6 +8,8 @@
 #   tests/perf/run-bench.sh run-prolog-bench          # all five cases
 #   tests/perf/run-bench.sh bench-clause-assert       # one case
 #
+# bench-commit-steps takes BENCH_SCALE=:normal for numbers to keep.
+#
 # Exits 0 when the call returns, 1 on an unhandled error or a failed load,
 # 2 without an argument or with a FUNCTION this script does not know.
 
@@ -39,6 +41,9 @@ case "$1" in
   bench-count-commits)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-count-commits :scale :small)" ;;
+  bench-commit-steps)
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-commit-steps :scale ${BENCH_SCALE:-:small})" ;;
   bench-count-rebuild)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-count-rebuild :scale :small)" ;;
@@ -63,9 +68,10 @@ case "$1" in
 esac
 
 HERE="$(cd "$(dirname "$0")/../.." && pwd -P)"
-export CL_SOURCE_REGISTRY="$HERE//:"
+. "$HERE/tests/env.sh"
+export CL_SOURCE_REGISTRY="$(source_registry "$HERE")"
 
-exec sbcl --dynamic-space-size 16384 --non-interactive \
+exec sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
   --eval '(require :asdf)' \
   --eval '(unless (find-package :ql)
             (let ((setup (merge-pathnames "quicklisp/setup.lisp"
