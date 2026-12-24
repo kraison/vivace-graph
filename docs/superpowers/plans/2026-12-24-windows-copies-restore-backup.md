@@ -2,7 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by Kevin on 2026-12-24, with all five choices.
+**Status:** approved by Kevin and carried out on 2026-12-24, with all five
+choices, and merged into `windows-port`. What was decided on the way, the
+results and what is left open are on #10009.
 
 **Goal:** On Windows a store can be copied, swapped, restored to an earlier
 generation, compacted and backed up as on Linux, without filling the disk,
