@@ -13,9 +13,12 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 failed=0
 
-# label, expected, causes, rules: PlanFirst RoomFirst HoldStops OnFailure
-# UndoOrFinish MarkedFirst SetTotals SetAside.  "live" as the last word
-# checks ComesBack too, with at most LIMIT faults and kills.
+# label, expected, causes, then the rules that differ from the design's,
+# as NAME=VALUE.  Also: live=1 checks ComesBack, with at most LIMIT faults
+# and kills; slave=FALSE; break=SED-SCRIPT breaks the model itself, to
+# see that a rule can fail.
+now='PlanFirst=FALSE RoomFirst=FALSE HoldStops=FALSE UndoOrFinish=FALSE
+MarkedFirst=FALSE SetTotals=FALSE SetAside="no" KeepFile=FALSE'
 check() {
   local label="$1" expected="$2" causes="$3"; shift 3
   if [ "${#only[@]}" -gt 0 ]; then
@@ -23,12 +26,16 @@ check() {
     for o in "${only[@]}"; do [[ "$label" == *"$o"* ]] && hit=1; done
     [ -n "$hit" ] || return 0
   fi
-  local set='' c
+  local PlanFirst=TRUE RoomFirst=TRUE HoldStops=TRUE OnFailure='"stop"' \
+        UndoOrFinish=TRUE MarkedFirst=TRUE SetTotals=TRUE \
+        SetAside='"disk"' KeepFile=TRUE live='' slave="${SLAVE:-TRUE}" \
+        break='' set='' c r
+  for r in "$@"; do local "$r"; done
   for c in $causes; do set="$set${set:+, }\"$c\""; done
   local dir="$work/$RANDOM$RANDOM"; mkdir "$dir"
   {
-    [ "${9:-}" = live ] && echo 'SPECIFICATION FairSpec' \
-                        || echo 'SPECIFICATION Spec'
+    [ -n "$live" ] && echo 'SPECIFICATION FairSpec' \
+                   || echo 'SPECIFICATION Spec'
     cat <<CFG
 CONSTANTS
   Clients = {c1, c2}
@@ -36,26 +43,32 @@ CONSTANTS
   c2 = c2
   MaxTx = $n
   Causes = {$set}
-  Limit = $([ "${9:-}" = live ] && echo "${LIMIT:-2}" || echo 0)
-  PlanFirst = $1
-  RoomFirst = $2
-  HoldStops = $3
-  OnFailure = "$4"
-  UndoOrFinish = $5
-  MarkedFirst = $6
-  SetTotals = $7
-  SetAside = $8
-INVARIANTS Whole SeenIsDone ErrorMeansNothing OkMeansDone SlaveAgrees
+  Limit = $([ -n "$live" ] && echo "${LIMIT:-2}" || echo 0)
+  Slave = $slave
+  PlanFirst = $PlanFirst
+  RoomFirst = $RoomFirst
+  HoldStops = $HoldStops
+  OnFailure = $OnFailure
+  KeepFile = $KeepFile
+  UndoOrFinish = $UndoOrFinish
+  MarkedFirst = $MarkedFirst
+  SetTotals = $SetTotals
+  SetAside = $SetAside
+INVARIANTS Whole SeenIsDone ErrorMeansNothing OkMeansDone SlaveWhole
   FreshIds
 CFG
-    [[ "$causes" == *fault* ]] || [ "$4" = 'go on' ] ||
+    [[ "$causes" == *fault* ]] || [ "$OnFailure" = '"go on"' ] ||
       echo 'INVARIANT NeverStuck'
-    [ "${9:-}" = live ] && echo 'PROPERTY ComesBack' || echo 'SYMMETRY Same'
+    [ -n "$live" ] && echo 'PROPERTY ComesBack' || echo 'SYMMETRY Same'
   } > "$dir/case.cfg"
-  cp "$here/Commit.tla" "$dir/"
+  sed "$break" "$here/Commit.tla" > "$dir/Commit.tla"
+  if [ -n "$break" ] && cmp -s "$here/Commit.tla" "$dir/Commit.tla"; then
+    echo "UNEXPECTED $label: nothing was broken"; failed=1; return
+  fi
   (cd "$dir" && java -XX:+UseParallelGC -Xmx${HEAP:-4g} \
      -Djava.io.tmpdir="$dir" -cp "$jar" tlc2.TLC \
-     -deadlock ${COVERAGE:+-coverage 1} -workers "${WORKERS:-4}" -config case.cfg Commit.tla) \
+     -deadlock ${COVERAGE:+-coverage 1} \
+     -workers "${WORKERS:-4}" -config case.cfg Commit.tla) \
      > "$dir/out" 2>&1
   local got states steps mark
   if grep -q 'Model checking completed. No error' "$dir/out"; then
@@ -82,20 +95,30 @@ CFG
 only=("$@")
 
 all='data code stop room fault kill'
-#                                                   plan  room  hold  failure  undo  older total aside
-check 'now: data'                 Whole             'data'       FALSE FALSE FALSE 'go on' FALSE FALSE FALSE FALSE
-check 'now: a time limit'         Whole             'stop'       FALSE FALSE FALSE 'go on' FALSE FALSE FALSE FALSE
-check 'now: no room'              Whole             'room'       FALSE FALSE FALSE 'go on' FALSE FALSE FALSE FALSE
-check 'now: a kill'               Whole             'kill'       FALSE FALSE FALSE 'go on' FALSE FALSE FALSE FALSE
-check 'repair, with an error'     ErrorMeansNothing 'fault'      FALSE FALSE FALSE repair  FALSE FALSE TRUE  FALSE
-check 'designed: every cause'     passes            "$all"       TRUE  TRUE  TRUE  finish  TRUE  TRUE  TRUE  TRUE
-check 'designed: no fault'        passes 'data code stop room kill' TRUE TRUE TRUE finish  TRUE  TRUE  TRUE  TRUE
-check 'designed: it opens again'  passes            "$all"       TRUE  TRUE  TRUE  finish  TRUE  TRUE  TRUE  TRUE live
-check 'without the plan'          NeverStuck        'data'       FALSE TRUE  TRUE  finish  TRUE  TRUE  TRUE  TRUE
-check 'without room first'        NeverStuck        'room'       TRUE  FALSE TRUE  finish  TRUE  TRUE  TRUE  TRUE
-check 'without holding stops'     NeverStuck        'stop'       TRUE  TRUE  FALSE finish  TRUE  TRUE  TRUE  TRUE
-check 'without undo or finish'    ErrorMeansNothing 'fault kill' TRUE  TRUE  TRUE  finish  FALSE TRUE  TRUE  TRUE
-check 'without marked first'      Whole             'fault kill' TRUE  TRUE  TRUE  finish  TRUE  FALSE TRUE  TRUE
-check 'without set totals'        Whole             'kill'       TRUE  TRUE  TRUE  finish  TRUE  TRUE  FALSE TRUE
-check 'without set aside'         ComesBack         'code kill'  TRUE  TRUE  TRUE  finish  TRUE  TRUE  TRUE  FALSE live
+check 'now: data'                Whole             data  $now OnFailure='"go on"'
+check 'now: a time limit'        Whole             stop  $now OnFailure='"go on"'
+check 'now: no room'             Whole             room  $now OnFailure='"go on"'
+check 'now: a fault'             Whole             fault $now OnFailure='"go on"'
+check 'now: a kill'              Whole             kill  $now OnFailure='"go on"'
+check 'repaired, with an error'  ErrorMeansNothing fault $now OnFailure='"repair"' KeepFile=TRUE
+check 'redone in the open store' SlaveWhole        fault OnFailure='"again"'
+check 'designed: every cause'    passes            "$all"
+check 'designed: no fault'       passes 'data code stop room kill'
+check 'designed: it opens again' passes            "$all" live=1
+check 'without the plan'         NeverStuck        data   PlanFirst=FALSE
+check 'without room first'       NeverStuck        room   RoomFirst=FALSE
+check 'without holding stops'    NeverStuck        stop   HoldStops=FALSE
+check 'without undo or finish'   ErrorMeansNothing 'fault kill' UndoOrFinish=FALSE
+check 'without keeping the file' Whole             fault  KeepFile=FALSE
+check 'without marked first'     Whole             'fault kill' MarkedFirst=FALSE
+check 'without set totals'       Whole             kill   SetTotals=FALSE
+check 'without set aside'        ComesBack 'code kill' SetAside='"no"' live=1
+check 'without a lasting mark'   Whole     'code kill' SetAside='"memory"'
+# The model itself broken, one line each: every rule can fail.
+check 'broken: written early'    SeenIsDone  kill \
+  break='/^Name(c) ==/,/^$/{s/UNCHANGED <<places, sent/node'"'"' = cur[c] \/\\ UNCHANGED <<row, times, highest, aside, sent/}'
+check 'broken: ok, and withdrawn' OkMeansDone fault \
+  break='/^Withdraw(c) ==/,/^$/s/Answer(c, "error")/Answer(c, "ok")/'
+check 'broken: ids from one'     FreshIds    kill \
+  break="s/next' = 1 + Max({highest}.*/next' = 1/"
 exit "$failed"

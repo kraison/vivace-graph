@@ -74,34 +74,41 @@ data, a time limit, a lack of room, a fault of the disk and a kill may
 strike at any step, any number of times. The rules: whoever is let in
 finds every transaction whole (`Whole`); a plain read comes only upon
 what took effect (`SeenIsDone`); an error means that nothing happened
-(`ErrorMeansNothing`) and a return that it did (`OkMeansDone`); no
-slave can have what its master refused (`SlaveAgrees`); an id is given
-again only when nothing has it (`FreshIds`); without a fault of the
-machine the store always lets in (`NeverStuck`); and a store that is
-not open, opens (`ComesBack`).
+(`ErrorMeansNothing`) and a return that it did (`OkMeansDone`); a
+slave has every transaction up to its highest, and no other
+(`SlaveWhole`); an id is given again only when nothing has it
+(`FreshIds`); without a fault of the machine the store never stops
+(`NeverStuck`); and a store that is not open, opens (`ComesBack`).
 
 ```
 TLA2TOOLS=... docs/tla/check-commit.sh 2            # every case
 TLA2TOOLS=... docs/tla/check-commit.sh 3 designed   # by label
+SLAVE=FALSE TLA2TOOLS=... docs/tla/check-commit.sh 4 'every cause'
 TRACE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'now: a kill'
 COVERAGE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'every cause'
 ```
 
 | Version of the design | TLC, 3 transactions |
 |---|---|
-| **the code now**, with bad data, a time limit or no room | part of a transaction is seen |
+| **the code now**, with bad data, a time limit, no room or a fault | part of a transaction is seen |
 | the code now, with a kill | a view's total counts it twice (#10039) |
-| a repair, with an error for the caller | the error is for a commit that takes effect |
-| **as designed, every cause** | passes, in 318,816 states; with 4, in 5,643,424 |
+| repaired, with an error for the caller | the error is for a commit that takes effect |
+| done again in the open store | a connected slave misses it |
+| **as designed, every cause** | passes, in 1,033,904 states |
 | as designed, and it opens again | passes, with 2 transactions and at most two faults or kills |
-| without the plan, the room first, or holding stops off | the store closes its doors |
+| without the plan, the room first, or holding stops off | the store stops |
 | without finishing a name that cannot be withdrawn | an error for a commit that takes effect |
+| without keeping the log file of a commit that is not whole | part of it is left |
 | without settling an older file first | an older value over a newer one |
 | without setting totals | a total counts a transaction twice |
 | without setting a failing view aside | the store never opens again |
+| without a mark on the disk for such a view | rows are missing from it |
 
-`COVERAGE` prints how often each step was taken; in the designed case
-every step is, but `ApplyStopped`, which holding stops off removes.
+The cases named "broken" change the model and not the design: the
+rules that hold in every case above are seen to fail there.
+`COVERAGE` prints how often each step was taken. In the designed case
+every step is, but `ApplyStopped`, which holding stops off removes, and
+`DropOwed`, `Redo` and `RedoFails`, which belong to the other versions.
 
 | Step | Code, now or as designed |
 |---|---|
@@ -109,11 +116,14 @@ every step is, but `ApplyStopped`, which holding stops off removes.
 | `Name`, `Send` | `finalize-tx-persistence`: the rename, and `log-transaction` |
 | `Withdraw`, `WithdrawFails` | `withdraw-transaction-file` |
 | `Apply` 1 to 4 | `apply-transaction`: the nodes, a view's rows, its totals, `persist-highest-transaction-id` |
+| `Cast` | `replicate-transaction` |
 | `Mark`, `MarkOlder`, `Tidy` | `%flag-transaction-file`; as designed; `delete-left-files` and `discard-transaction-file` |
-| `Redo` | as designed |
+| `Recover` | as designed |
 | `Open` to `Opened` | `%open-graph-1`: `recover-transactions` |
+| `Connect`, `Deliver` | `SlaveCatchup.tla`, in one step; `apply-replicated-transaction` |
 
 Each step is atomic here and is not in the code: a kill inside one
 hash-table split or one page is for the structures' own tests (#543,
-#528). Not modelled: a power loss, a slave's or a peer's apply, a
-store with no log file.
+#528). `HasRoom` is taken to come in the end. Not modelled: a power
+loss, the old versions of a node, what a slave or a peer does inside
+its own apply, a store with no log file.
