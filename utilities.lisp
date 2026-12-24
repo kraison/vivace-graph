@@ -22,6 +22,28 @@ these it is BODY alone (GH #10029)."
   #+lispworks `(mp:with-interrupts-blocked ,@body)      ; not tried
   #-(or sbcl ccl ecl lispworks) `(progn ,@body))
 
+(defmacro keeping-warnings ((collect) &body body)
+  "BODY, with each warning it signals logged, handed to the function COLLECT
+and muffled, so that no handler outside leaves BODY.  A warning without a
+MUFFLE-WARNING restart, which SIGNAL makes, passes by (GH #10029)."
+  (let ((keep (gensym "KEEP")) (c (gensym "C")))
+    `(let ((,keep ,collect))
+       (handler-bind ((warning (lambda (,c)
+                                 (when (find-restart 'muffle-warning ,c)
+                                   (log:warn "~A" ,c)
+                                   (funcall ,keep ,c)
+                                   (muffle-warning ,c)))))
+         ,@body))))
+
+(defmacro with-warnings-after (&body body)
+  "BODY, and then the warnings it signalled.  => BODY's values."
+  (let ((kept (gensym "KEPT")))
+    `(let ((,kept '()))
+       (multiple-value-prog1
+           (keeping-warnings ((lambda (c) (push c ,kept)))
+             ,@body)
+         (mapc #'warn (nreverse ,kept))))))
+
 (defun get-random-bytes (&optional (count 16))
   "COUNT random octets from the system, in a fresh vector."
   (%system-random-bytes count))

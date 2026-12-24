@@ -388,6 +388,9 @@ until it is taken off the list."
     (graph-db::persist-highest-transaction-id 1))
   "Steps for the ways in and the faults that need not go through all.")
 
+(defparameter *cs-other-roles*
+  '(:memory :peer :replay :slave :pull :ship :purge))
+
 (defun %cs-few (role)
   "*CS-FEW*, or what ROLE does instead."
   (case role
@@ -445,10 +448,13 @@ until it is taken off the list."
   (is (null (%cs-broken :thread-end :steps *cs-few*))))
 
 (test a-time-limit-leaves-no-part-in-the-other-ways-in
-  (dolist (role '(:memory :peer :replay :slave :pull :ship :purge))
+  (dolist (role *cs-other-roles*)
     (let ((broken (%cs-broken :limit :role role :steps (%cs-few role))))
       (is (null broken) "~A: ~S" role broken))))
 
+;; Not on CCL: it runs a clean-up form, which a commit is in, with its
+;; interrupts off, so there a limit comes after any commit.
+#-ccl
 (test a-limit-that-waits-for-the-lock-refuses-the-commit
   "Nothing is held off before the commit takes effect."
   (with-cs-store (g before)
@@ -530,3 +536,99 @@ until it is taken off the list."
         (is (null inside))
         (is-true (said-with 'graph-db::apply-tx-write :limit))
         (is (null inside))))))
+
+;;; --- Warnings wait too ----------------------------------------------------
+
+(test a-warning-leaves-no-part-of-a-commit
+  (is (null (%cs-broken :warning))))
+
+(test a-warning-leaves-no-part-in-the-other-ways-in
+  (dolist (role *cs-other-roles*)
+    (let ((broken (%cs-broken :warning :role role :steps (%cs-few role))))
+      (is (null broken) "~A: ~S" role broken))))
+
+(defun %cs-commit-with (name before-call)
+  "%CS-COMMIT, with BEFORE-CALL called before each call of the engine's
+NAME.  => the transaction that committed, as a hook gets it, or NIL; the
+warnings heard, oldest first; and what each saw of the commit: whether the
+hook had run, and whether another thread could have the manager lock."
+  (let ((committed nil) (heard '()) (seen '())
+        (tm (graph-db::transaction-manager *graph*)))
+    (flet ((lock-free-p ()
+             (let ((had-it (bt:make-semaphore)))
+               (bt:make-thread
+                (lambda ()
+                  (graph-db::with-transaction-manager-lock (tm)
+                    (bt:signal-semaphore had-it))))
+               (and (bt:wait-on-semaphore had-it :timeout 2) t))))
+      (let ((graph-db:*after-commit-hooks*
+              (list (lambda (tx) (setf committed tx)))))
+        (%af-call-swapping
+         name
+         (lambda (old)
+           (lambda (&rest arguments)
+             (funcall before-call)
+             (apply old arguments)))
+         (lambda ()
+           (handler-bind ((cs-warning
+                            (lambda (c)
+                              (push c heard)
+                              (push (list (and committed t) (lock-free-p))
+                                    seen)
+                              (when (find-restart 'muffle-warning c)
+                                (muffle-warning c)))))
+             (%cs-commit))))))
+    (values committed (nreverse heard) (nreverse seen))))
+
+(defun %cs-once (function)
+  "A function that calls FUNCTION the first time only."
+  (let ((calls 0))
+    (lambda () (when (= 1 (incf calls)) (funcall function)))))
+
+(test a-warning-is-heard-after-the-hooks
+  "By then the commit is made, and the manager lock is free."
+  (with-cs-store (g before)
+    (multiple-value-bind (tx heard seen)
+        (%cs-commit-with 'graph-db::apply-tx-write
+                         (lambda () (warn 'cs-warning)))
+      (is (= 4 (length heard)))
+      (is (equal heard (graph-db::kept-warnings tx)))
+      (is (every (lambda (s) (equal '(t t) s)) seen))
+      (is (equal '(1 7 nil 4) (getf (%cs-state g) :unique))))))
+
+(test a-refused-attempts-warnings-are-not-repeated
+  (with-cs-store (g before)
+    (let ((attempts 0))
+      (multiple-value-bind (tx heard)
+          (%cs-commit-with 'graph-db::validate-live-heads
+                           (lambda ()
+                             (warn 'cs-warning)
+                             (when (= 1 (incf attempts))
+                               (error 'graph-db::validation-conflict
+                                      :transaction
+                                      graph-db::*transaction*))))
+        (is-true tx)
+        (is (= 2 attempts))
+        (is (= 1 (length heard)))))))
+
+(test a-warning-without-a-restart-passes-by
+  "SIGNAL makes none.  Kept, it could not be muffled where it came from."
+  (with-cs-store (g before)
+    (multiple-value-bind (tx heard seen)
+        (%cs-commit-with 'graph-db::apply-tx-write
+                         (%cs-once (lambda () (signal 'cs-warning))))
+      (is-true tx)
+      (is (= 1 (length heard)))
+      (is (eq nil (first (first seen))) "at once")
+      (is (null (graph-db::kept-warnings tx))))))
+
+(test a-warning-that-a-view-handles-itself-is-not-kept
+  (with-cs-store (g before)
+    (multiple-value-bind (tx heard)
+        (%cs-commit-with 'graph-db::add-to-views
+                         (lambda ()
+                           (handler-case (warn 'cs-warning)
+                             (cs-warning () nil))))
+      (is-true tx)
+      (is (null heard))
+      (is (null (graph-db::kept-warnings tx))))))
