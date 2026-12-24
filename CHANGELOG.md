@@ -337,6 +337,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A thread's first write of a type could fail while another saved the
+  schema, and a claim written then lost its edges** (#10049). `save-schema`
+  cleared the live schema's locks for as long as it wrote `schema.dat`;
+  #10036 made that as long as a flush to disk. A write that needed the lock
+  meanwhile signalled a type error, which a claim's linking catches: the
+  claim was stored without its producer or endpoint edge. The save now
+  writes a copy and leaves the live schema alone. A claim stored that way
+  gets its edges from `link-claim-endpoints`.
+
 - **A thing made and deleted in one transaction is not linked to**
   (#658). A claim written later in that transaction, naming the thing,
   got an edge to the deleted node.

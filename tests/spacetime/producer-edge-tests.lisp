@@ -263,6 +263,58 @@ PRODUCER-OF edge is still indexed (spec 4.6)."
         (dolist (claim claims)
           (pe-check-edge claim (id maker)))))))
 
+(test pe-a-claim-written-during-a-schema-save-keeps-its-edge
+  "A store's first claim adopts its types, and each needs the schema's
+lock.  Written while another thread has schema.dat half saved, it waits
+for that save; it is not stored without its producer edge (GH #10049)."
+  (pe-with-graph (g)
+    (let* ((maker (with-transaction () (pe-records)))
+           (system-directory graph-db::*system-directory*)
+           (type-registry graph-db::*type-registry*)
+           (rename (fdefinition 'graph-db::%posix-rename))
+           (saver nil)
+           (in-save (bt:make-semaphore))
+           (go-on (bt:make-semaphore))
+           (claim nil)
+           (failure nil)
+           (writer nil)
+           (save nil))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'graph-db::%posix-rename)
+                   (lambda (&rest args)
+                     (when (eq (bt:current-thread) saver)
+                       (bt:signal-semaphore in-save)
+                       (bt:wait-on-semaphore go-on :timeout 30))
+                     (apply rename args)))
+             (setf save
+                   (bt:make-thread
+                    (lambda ()
+                      (setf saver (bt:current-thread))
+                      (graph-db::save-schema (graph-db::schema g) g))))
+             (is-true (bt:wait-on-semaphore in-save :timeout 30))
+             (setf writer
+                   (bt:make-thread
+                    (lambda ()
+                      (let ((graph-db:*graph* g)
+                            (graph-db::*system-directory* system-directory)
+                            (graph-db::*type-registry* type-registry)
+                            (graph-db::*cache-enabled* nil))
+                        (handler-case
+                            (setf claim (with-transaction ()
+                                          (pe-write :unary)))
+                          (error (c) (setf failure c)))))))
+             ;; Long enough to reach the lock; the writer then waits.
+             (sleep 0.5)
+             (bt:signal-semaphore go-on)
+             (bt:join-thread save)
+             (bt:join-thread writer))
+        (bt:signal-semaphore go-on)
+        (setf (fdefinition 'graph-db::%posix-rename) rename))
+      (is (null failure) "~A" failure)
+      (when claim
+        (pe-check-edge claim (id maker))))))
+
 (test pe-producer-edge-on-the-memory-backend
   (pe-with-graph (g :memory t)
     (let (maker unary link)
