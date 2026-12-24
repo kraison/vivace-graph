@@ -65,7 +65,7 @@
                                           #+win32 "win32-map"))
                #-(or sbcl lispworks ecl) (:file "mmap" :depends-on ("queue" "posix"))
                (:file "pcons" :depends-on ("mmap"))
-               (:file "node-id" :depends-on ("package" "posix"))
+               (:file "node-id" :depends-on ("package" "globals" "posix"))
                (:file "buffer-pool" :depends-on ("pcons" "node-id"))
                (:file "serialize" :depends-on ("conditions" "buffer-pool" "cl-store-ecl"))
                ;; Shared print/read control-set macros for every line-
@@ -262,6 +262,7 @@ docs/rules.md; GH #304."
   :pathname "rules/"
   :serial t
   :components ((:file "package") (:file "facts") (:file "schema")
+               (:file "things")          ; GH #649
                (:file "compile") (:file "run") (:file "delta")
                (:file "forward") (:file "thresholds")
                (:file "productions") (:file "standing")
@@ -289,7 +290,9 @@ docs/rules.md; GH #304."
                (:file "text-tests")      ; GH #531
                (:file "link-tests")      ; GH #630
                (:file "producer-edge-tests") ; GH #646
-               (:file "derivation-edge-tests")) ; GH #636
+               (:file "derivation-edge-tests") ; GH #636
+               (:file "things-tests")    ; GH #649
+               (:file "cost-tests"))     ; GH #658
   :perform (test-op (op c)
              (unless (uiop:symbol-call :graph-db/rules-test
                                        :run-rules-tests)
@@ -714,6 +717,7 @@ cl-temporal-extent."
                (:file "claim-link-tests")               ; GH #630
                (:file "producer-edge-tests")            ; GH #646
                (:file "source-node-tests")              ; GH #647
+               (:file "cost-tests")                     ; GH #658
                (:file "migrate-tests"))                 ; GH #636
   :perform (test-op (op c)
                     (unless (uiop:symbol-call :graph-db/spacetime-test
@@ -840,6 +844,7 @@ cl-temporal-extent."
                (:file "rest-http-tests")
                (:file "prolog-stress-tests")
                (:file "memory-graph-tests")
+               (:file "node-id-tests")            ; GH #10028
                (:file "unique-constraint-tests")
                (:file "unique-constraint-paths-tests") ; GH #604
                (:file "index-tests")

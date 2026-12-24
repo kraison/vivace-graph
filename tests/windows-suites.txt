@@ -45,6 +45,7 @@ mixin-owner-suite
 mmap-paths-suite
 multi-graph-suite
 node-class-suite
+node-id-suite
 open-hygiene-suite
 package-namespace-suite
 peer-clock-suite

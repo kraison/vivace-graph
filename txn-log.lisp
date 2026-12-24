@@ -56,7 +56,7 @@ list deleted (GH #441)."
               ;; the timestamp here is only for humans reading the directory.
               (let* ((snap-file (format nil "~A/txn-log/snap-~D-~A"
                                         (location graph) (get-universal-time)
-                                        (uuid:make-v4-uuid)))
+                                        (string-id (gen-v4-uuid))))
                      ;; Written in an in-progress/ SUBDIRECTORY -- where
                      ;; FIND-NEWEST-SNAPSHOT's scan and the historical
                      ;; "txn-log/snap-*" glob never look -- and renamed up

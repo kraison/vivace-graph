@@ -41,7 +41,9 @@ against the #646 branch, 2026-12-16 (#646: a claim's `producer-of`
 edge to its rule's or production's record, in the claim model), and
 against fdc0d58, 2026-12-18 (#636: a derivation is a `derived-from`
 link claim between claims and a moved claim's two fields, in the claim
-model; `migrations.sexp` in the disk figure and its table).
+model; `migrations.sexp` in the disk figure and its table), and against
+the #649 branch, 2026-12-23 (#649: a rule's run may make the node its
+conclusion is about, in the claim model's text; no figure changes).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -151,7 +153,7 @@ migration signal.
 | `vertex-index.dat`, `edge-index.dat` | index-list heads by type id | commits; grows on demand |
 | `schema.dat` | the cl-store'd schema | `def-vertex`, `def-edge`, runtime schema |
 | `views.dat` | per view: code, root, backend | view creation and deletion |
-| `spatial-indexes.dat` | per spatial index: owner, slot, root, precision | make-graph, close, rebuilds |
+| `spatial-indexes.dat` | per spatial index: owner, slot, root, precision; whether a clean close wrote it | make-graph, open, close, rebuilds |
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520); a plain graph in a peer's store removes `unique-indexes.dat` instead (#583) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
@@ -208,7 +210,11 @@ link claim, `derived-from`, the edge from the derived claim to its
 premise; a premise in another store stays a key record, and a firing
 still names its premises by key, as the figure shows. A claim the
 store's migration moved keeps the id it had (`moved-from`) and each
-version's old epoch (`carried-epoch`). Since #646 a claim whose producer names a
+version's old epoch (`carried-epoch`). Since #649 a rule's run makes
+the node of a thing its head spells with `thing-key`, when the store has
+none, through the function the application registered for the namespace
+(`rules/things.lisp`); a rule makes no other node but its claims. Since
+#646 a claim whose producer names a
 stored record (`rule/NAME`, `production/NAME`, or a prefix an
 application declares) also has a `producer-of` edge to it. The manual's spacetime chapters and
 `docs/rules.md` give the semantics.

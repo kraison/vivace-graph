@@ -13,6 +13,17 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **A rule can make the thing it concludes about** (#649). `(thing-key
+  PART...)` as the key of a rule head's subject or object spells the key
+  from the body's values, and the run makes the node when the store has
+  none, in the same transaction as the claim, through the function
+  `register-thing-maker` holds for the namespace. Such a rule is refused
+  when a claim goal in its body leads back to its own conclusions.
+  `rule-report-made` counts the nodes made; a
+  missing or failing maker refuses the run with the new tag
+  `:thing-maker`, and so, instead of the class's own name, does a unique
+  or value constraint of a class that is no claim's. Rules without
+  `thing-key` behave as before. `docs/rules.md`, "Things a rule makes".
 - **The store's migration** (#636): a store written before link
   claims, derivations as edges and producer edges is moved once, in
   place, before it serves. `def-store-migration` declares a step (its
@@ -72,6 +83,20 @@ between releases; cutting a release renames it to the new version and dates it.
   the main suite (#10003).
 
 ### Changed
+
+- **A transaction's cost follows what it writes, not its square** (#658).
+  A read inside a transaction rebuilt a table of everything the
+  transaction had written, after every write, and then walked it. The
+  table is now kept as the writes arrive and filed by type, end and key,
+  so a lookup costs its answer. For claims, the checks at commit read a
+  subject's claims once for the whole transaction, compare neighbours by
+  start instead of every pair, and find a claim by its key in the
+  identity index. A rule's run and its forward steps read a subject's
+  claims once, not once a conclusion. A rule's first run to 1,000
+  conclusions takes a third of the time it did, and 400 dated ones about
+  one subject a ninth; one new fact costs the same
+  (`docs/perf-baselines.md`). `map-index`, `index-range` and
+  `map-index-prefixes` inside a transaction still cost its writes on top.
 
 - **Letting go of a write lock no longer makes a system call when no
   reader waits** (#664; SBCL, LispWorks and ECL). A commit of 100
@@ -406,6 +431,68 @@ between releases; cutting a release renames it to the new version and dates it.
   store's files through `%delete-file`, which is `cl:delete-file` on
   Linux and macOS. Copies, restore and backup follow with #10009.
 
+- **A thing made and deleted in one transaction is not linked to**
+  (#658). A claim written later in that transaction, naming the thing,
+  got an edge to the deleted node.
+
+- **A claim moved to another subject is held to what it finds there**
+  (#658). `def-disjoint-membership` did not count a claim whose subject
+  an update had changed, and two dated claims moved to one subject in one
+  transaction were not compared with each other.
+
+- **A program started from a saved image made the same node ids at every
+  start, and wrote its new nodes over the stored ones** (#10028).
+  `save-lisp-and-die` keeps the random states that ids were drawn from. The
+  ids of authored operations repeated too, and a hub takes an operation
+  whose id it has seen as one it already applied. Every id now comes from
+  the system's random source. As a second guard, a generated id that is
+  stored already signals `duplicate-key-error` in place of overwriting; an
+  id given with `:id` is taken as before. Rebuild an image saved with an
+  earlier version, and look in its stores for missing nodes.
+- **A vector in an indexed or unique slot broke the index at the second
+  one** (#657). Vectors had no place in the key order. For `:index` the
+  commit signalled after it was durable and left the entry out, and a store
+  closed after that could refuse to open; a memory graph took duplicates in
+  a `:unique` slot. Vectors now compare item by item, in ordered, unique and
+  count indexes and in views, and sort after lists and before timestamps.
+  A store that met this opens again; run `rebuild-secondary-indexes` on it
+  once, and look for duplicates in a memory graph's unique slots.
+- **After a kill between two commits, a spatial query could miss a large
+  geometry, and went on missing it** (#10030). Such a kill leaves no log
+  file, so the open trusted the last clean close's record of how coarsely
+  geometries are stored. A clean close now marks that record as settled and
+  an open takes the mark off, so the next open after a kill derives the
+  spatial indexes again, also when `.dirty` was deleted by hand. **The first
+  open of each store that may hold a geometry does so once**, for an earlier
+  release left no mark and its record may be wrong; it reads every node.
+- **A memory graph killed while it wrote its image lost the whole store**
+  (#10036). The image was written over the old one, whose log files were
+  gone. It is now written beside it, flushed to disk and renamed into place.
+  `schema.dat` and `views.dat` were written in place too, and are replaced
+  whole now.
+- **A memory graph killed while a checkpoint cleared its log could come back
+  with an older value** (#10037). The log files are deleted oldest first,
+  and no further than the first that cannot be deleted.
+
+- **A bit vector can no longer be stored: `serialize` signals** (#10017).
+  It was stored without its length, so `#*0010` came back as `#*10`. One
+  already in a store, or sent by a peer, is still read. A snapshot that
+  holds one no longer replays.
+- **A string holding half a surrogate pair could be stored, and its node
+  never read again** (#10015). `serialize` signals now, so the transaction
+  that would store it fails. What is written for every other string is the
+  same.
+- **An empty value with octets after it was read as those octets** (#10016):
+  an index key or view key that was `:||`, `#()`, an empty octet vector or
+  the character of code 0.
+- **A rule's conclusion was lost when its key is an integer in the body**
+  (#10024). Re-deriving one conclusion compared the stored text `"7"` with
+  the body's `7`: a forward step retracted a conclusion that still had a
+  premise, until the next full run, and a merging rule derived nothing. A
+  namespace variable used as a key too refused the step, and now stands
+  for its wire name.
+- **A `def-rule` whose head has no relation broke every other rule's
+  compile.** It is now refused at its own run, and only there.
 - **A `migrate-graph` that failed part way left a partial store that opened
   as a sound one**, and refused the retry (#10001). It now deletes what it
   made at the new location, and only that; the source is untouched as before.

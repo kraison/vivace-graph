@@ -48,6 +48,9 @@
    #:rule-report-refusals #:rule-report-inferences
    #:rule-report-elapsed #:rule-report-rounds #:rule-report-stratum
    #:rule-report-path #:rule-report-condition #:rule-report-records
+   ;; the things a rule makes (#649)
+   #:register-thing-maker #:unregister-thing-maker #:thing-maker
+   #:rule-report-made
    ;; provenance (spec §9), and withdrawing a rule's conclusions (#477)
    #:premises-of #:dependents-of #:retire-rule
    ;; productions (forward-rules design §7, #456)

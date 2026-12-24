@@ -91,7 +91,7 @@ retracted, as PREMISES-OF does (GH #636, spec 5.2)."
       (let ((c (claim-by-identity-key graph key)))
         (if c (values c nil) (values nil :none)))
       (let ((cands (remove-if #'graph-db:deleted-p
-                              (%same-store-candidates graph ns key nil))))
+                              (%same-store-candidates graph ns key))))
         (cond ((and cands (null (cdr cands)))
                (values (first cands) nil))
               ((cdr cands)

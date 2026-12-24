@@ -413,12 +413,15 @@ detach aborted and the store resumes its prior accepting state."
   (or (nth-value 1 (gethash id (table (create-set tx))))
       (nth-value 1 (gethash id (table (write-set tx))))))
 
-(defun %note-own-write (node tx)
-  "Make NODE -- which TX just created, saved or deleted -- what TX's own
-reads of its id return (GH #408 layer 1), and drop the cached overlay."
-  (setf (gethash (id node) (local-cache tx)) node
-        (%overlay-slot tx) nil)
-  node)
+(declaim (ftype function %own-writes-add)) ; tx-overlay.lisp
+
+(defun %note-own-write (write tx)
+  "Make WRITE's node -- which TX just created, saved or deleted -- what
+TX's own reads of its id return (GH #408 layer 1), and add WRITE to the
+overlay when one is in use (GH #658)."
+  (let ((own (%overlay-slot tx)))
+    (setf (gethash (id write) (local-cache tx)) (node write))
+    (when own (%own-writes-add own write))))
 
 (defgeneric write-object (object transaction))
 
@@ -544,8 +547,8 @@ inside the transaction, mutate the copy, then SAVE it."
    (overlay
     :initform nil
     :accessor %overlay-slot
-    :documentation "The cached TX-OVERLAY (tx-overlay.lisp, GH #408);
-    NIL until OVERLAY-OF builds it, reset by every write.")
+    :documentation "The OWN-WRITES (tx-overlay.lisp, GH #408); NIL
+    until a read asks for it, kept by every write from then on.")
    (copies
     :initarg :copies
     :reader copies
@@ -2578,7 +2581,7 @@ crash orphans one."
 (defun gen-op-id ()
   "A fresh 16-byte op-id (random v4 uuid) identifying an authored change event.
 Stable across re-homing -- the hub never re-mints it (design §3 #2)."
-  (uuid:uuid-to-byte-array (uuid:make-v4-uuid)))
+  (gen-v4-uuid))
 
 (defvar *peer-rehome-op* nil
   "Bound to (OP-ID ORIGIN LAMPORT) while a hub re-homes a device-pushed authored op
@@ -2968,10 +2971,10 @@ suppression onto any OTHER graph committing on the same thread."
 
 (defgeneric %create-node (node graph transaction)
   (:method (node graph transaction)
-    (add-to-object-set (make-instance 'tx-create :node node)
-                       (create-set *transaction*))
-    (when (typep transaction 'tx)
-      (%note-own-write node transaction))
+    (let ((write (make-instance 'tx-create :node node)))
+      (add-to-object-set write (create-set *transaction*))
+      (when (typep transaction 'tx)
+        (%note-own-write write transaction)))
     node))
 
 (defgeneric create-node (node graph)
@@ -3103,12 +3106,11 @@ NEW-NODE was not produced by COPY.")
                  :node new-node :transaction-graph txn-graph :node-graph home)))
       ;; NEW-NODE is a COPY whose slot writes marked its BYTES stale; the
       ;; .txn log and replication stream read them re-derived (GH #136).
-      (add-to-object-set (make-instance 'tx-update
-                                        :node new-node
-                                        :old-node old-node)
-                         (write-set *transaction*))
-      (when (typep *transaction* 'tx)
-        (%note-own-write new-node *transaction*))
+      (let ((write (make-instance 'tx-update :node new-node
+                                             :old-node old-node)))
+        (add-to-object-set write (write-set *transaction*))
+        (when (typep *transaction* 'tx)
+          (%note-own-write write *transaction*)))
       new-node)))
 
 (defgeneric delete-node (node graph)
@@ -3135,12 +3137,12 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
       ;; The tombstone carries NODE's bytes, as before the pre-image rule.
       (setf (bytes new-node) (bytes node))
       (setf (deleted-p new-node) t)
-      (add-to-object-set (make-instance 'tx-delete
-                                        :old-node old-node
-                                        :node new-node)
-                         (write-set *transaction*))
-      (when (typep *transaction* 'tx)
-        (%note-own-write new-node *transaction*)))))
+      (let ((write (make-instance 'tx-delete :old-node old-node
+                                             :node new-node)))
+        (add-to-object-set write (write-set *transaction*))
+        (when (typep *transaction* 'tx)
+          (%note-own-write write *transaction*))
+        new-node))))
 
 (defmethod delete-node :around (node graph)
   (ensure-transaction ((transaction-manager graph))

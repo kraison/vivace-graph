@@ -68,9 +68,73 @@ value (DESERIALIZE's primary value only)."
   (dolist (v (list #() #(1 2 3) #(:a "b" 3)))
     (is (equalp v (deserialized v)))))
 
-(test bit-vectors
-  (dolist (bv (list #*1 #*0 #*101010 #*1111111100000000))
-    (is (equal bv (deserialized bv)))))
+(test bit-vectors-are-refused
+  "Every one, not only those the encoding would lose bits of, wherever it
+is; a transaction that would store one changes nothing (#10017)."
+  (dolist (bv (list #*1 #*0 #* #*0010
+                    (make-array 3 :element-type 'bit :adjustable t
+                                  :initial-element 1)))
+    (signals serialization-error (serialize bv))
+    (signals serialization-error (serialize (list :a bv)))
+    (signals serialization-error (serialize (cons :a bv)))
+    (signals serialization-error (serialize (vector 1 bv))))
+  (let ((graph-db::*cache-enabled* nil))
+    (with-test-graph (g)
+      (signals error (with-transaction () (make-g-person :name #*0010)))
+      (is (null (map-vertices #'identity g :collect-p t))))))
+
+(test a-bit-vector-already-stored-is-read
+  "As stores and peers hold it: tag 29, a count, and the bits' integer."
+  (flet ((octets (&rest octets)
+           (coerce octets '(simple-array (unsigned-byte 8) (*)))))
+    (is (equal #*101010 (deserialize (octets 29 1 42))))
+    (is (equal #*0 (deserialize (octets 29 1 0))))
+    (is (equal #*1111111100000000 (deserialize (octets 29 2 0 255))))))
+
+;; CCL has no surrogate characters: CODE-CHAR answers NIL there.
+(test a-string-that-cannot-be-read-back-is-refused
+  "Half of a surrogate pair is written as octets no UTF-8 reader takes, and
+then nothing in the node that holds it can be read."
+  (let ((half (code-char #xD800)))
+    (if (null half)
+        (skip "no surrogate characters here")
+        (let ((bad (coerce (list #\a half) 'string))
+              (graph-db::*cache-enabled* nil))
+          (signals serialization-error (serialize bad))
+          (signals serialization-error (serialize (list :a bad)))
+          ;; Not a simple string.
+          (signals serialization-error
+            (serialize (make-array 2 :element-type 'character :adjustable t
+                                     :initial-contents bad)))
+          (signals serialization-error (serialize (make-symbol bad)))
+          (signals serialization-error (serialize (intern bad :keyword)))
+          (with-test-graph (g)
+            (let ((v (with-transaction () (make-g-person :name "sound"))))
+              (signals error
+                (with-transaction ()
+                  (let ((c (copy (lookup-vertex (id v)))))
+                    (setf (slot-value c 'name) bad)
+                    (save c))))
+              (is (equal "sound"
+                         (slot-value (lookup-vertex (id v)) 'name)))))))))
+
+(test an-empty-value-ends-where-it-ends
+  "DESERIALIZE of a value with more octets after it, as a key is read from
+the front of a stored pair."
+  (dolist (value (list "" #() :|| (code-char 0) (%bk-bytes) (fv) "a" 7 nil))
+    (let* ((bytes (serialize value))
+           (more (concatenate '(simple-array (unsigned-byte 8) (*))
+                              bytes (serialize "more"))))
+      (multiple-value-bind (back length) (deserialize more)
+        (is (equalp value back))
+        (is (= (length bytes) length)))))
+  ;; As an index key on disk, with what the skip list stores after it.
+  (let* ((id (gen-id))
+         (key (graph-db::%index-key-serialize (list :|| id))))
+    (is (equalp (list :|| id)
+                (values (graph-db::%index-key-deserialize
+                         (concatenate '(simple-array (unsigned-byte 8) (*))
+                                      key (serialize "more"))))))))
 
 (test uuids
   "A UUID object round-trips: serialize -> deserialize yields an equivalent
@@ -79,8 +143,7 @@ UUID (compared by string form, since uuid objects aren't EQUAL)."
     (is (string= (princ-to-string u)
                  (princ-to-string (deserialized u))))
     ;; and the serialization is stable / byte-identical on a second pass
-    (is-true (serialized-equal (serialize u)
-                               (serialize (deserialized u))))))
+    (is (equalp (serialize u) (serialize (deserialized u))))))
 
 (test timestamps
   (let ((ts (local-time:now)))
@@ -206,6 +269,19 @@ type-safe for a non-simple array."
     (let ((truncated (subseq bytes 0 (1- (length bytes)))))
       (signals error (deserialize truncated)))))
 
+(test float-vector-rejects-what-it-did-not-write
+  "Floats cut short, and an element type no version wrote."
+  (let ((strange (serialize (fv 1.0))))
+    (dolist (vector (list (fv 1.0 2.0)
+                          (make-array 2 :element-type 'double-float
+                                        :initial-element 1.5d0)))
+      (let ((bytes (serialize vector)))
+        (signals error
+          (graph-db::deserialize-help graph-db::+float-vector+
+                                      (subseq bytes 3 (1- (length bytes)))))))
+    (setf (aref strange 3) 99)
+    (signals error (deserialize strange))))
+
 (test float-vector-nan-and-infinity-behaviour
   "Pin whatever ieee-floats does with non-finite values, so a later change to
 that library cannot alter stored data silently. Embeddings must never contain
@@ -251,7 +327,9 @@ not silently corrupt non-finite data: it refuses to store it at all."
     (is (eq e-id (graph-db::serialize-raw-bytes e-id)))
     ;; Check raw blob serialization returns identity byte vector via serialize-raw-bytes
     (is (typep (graph-db::serialize-raw-bytes raw-blob) '(vector (unsigned-byte 8))))
-    (is (eq raw-blob (graph-db::serialize-raw-bytes raw-blob)))))
+    (is (eq raw-blob (graph-db::serialize-raw-bytes raw-blob)))
+    ;; A vector that is not octets has no raw form: its serialization.
+    (is (equalp (serialize #(1 2)) (graph-db::serialize-raw-bytes #(1 2))))))
 
 
 

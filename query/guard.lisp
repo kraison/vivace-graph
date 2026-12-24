@@ -453,6 +453,13 @@ binds the evaluation instant RUN-RULES and a forward step set, which a
 one-off query has no business reading as a fact (graph-db/rules,
 forward-rules design §5.2).")
 
+(defparameter *prolog-rule-only-terms*
+  '(("THING-KEY" . graph-db::thing-key))
+  "Heads of terms, name -> symbol, a rule's text may hold and free text
+may not.  The guard admits one wherever a goal or an argument stands,
+with any number of arguments; graph-db/rules' compiler says where it
+may (GH #649).")
+
 (defvar *guarding-rule-text* nil
   "Bound T by graph-db/rules' compiler around GUARD-QUERY-TEXT, which
 admits *PROLOG-RULE-ONLY-PREDICATES* then and only then.")
@@ -646,6 +653,14 @@ graph, or a ?variable" (string-downcase name))))))
         (when (and pkg (not (eq pkg (gc-package ctx))))
           (%refuse "package-qualified goal ~A::~A is not permitted"
                    (package-name pkg) name))
+        (let ((term (and *guarding-rule-text*
+                         (assoc name *prolog-rule-only-terms*
+                                :test #'string=))))
+          (when term
+            (return-from %guard-goal
+              (cons (cdr term)
+                    (mapcar (lambda (arg) (%guard-term arg ctx))
+                            (rest form))))))
         ;; Routing, not home: an excluded name is refused however it got
         ;; into the registry, because the compiler will route it to the
         ;; engine's macro by name anyway (GH #279).

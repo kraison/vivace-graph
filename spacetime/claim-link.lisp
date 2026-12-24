@@ -130,10 +130,10 @@ SYMBOL-NAME, not FORMAT: ~A on a symbol follows *PRINT-CASE*."
   (loop for family being the hash-values of *claim-families*
           thereis (typep node (claim-family-parent family))))
 
-(defun %link-end (graph role namespace key given creates)
+(defun %link-end (graph role namespace key given)
   "The one node a link claim's ROLE end is: GIVEN, verified against
-NAMESPACE and KEY, else the single source node of them in GRAPH or in
-CREATES, the open transaction's own.  None or several signals
+NAMESPACE and KEY, else the single source node of them in GRAPH, the
+open transaction's own among them.  None or several signals
 UNRESOLVED-LINK-ENDPOINT: a link never falls back to a vertex claim.
 An end in :CLAIM is a claim, a vertex or an edge, and KEY its identity
 key (GH #632)."
@@ -142,8 +142,7 @@ key (GH #632)."
                  (if given
                      (return-from %link-end
                        (%verify-endpoint-node given namespace key))
-                     (%same-store-candidates graph namespace key
-                                             creates)))
+                     (%same-store-candidates graph namespace key)))
                 ((null given) (claims-by-identity-key graph key))
                 ((not (%claim-p given))
                  (error 'endpoint-mismatch
@@ -192,15 +191,14 @@ a link claim's ends follow from its names (GH #630)." class))
       (check-standing (getf args :standing))
       (let* ((args (%claim-encode-version-stamp
                     (%claim-encode-transaction-arg args)))
-             (creates (%transaction-creates))
              (from (%link-end graph :subject
                               (getf args :subject-namespace)
                               (getf args :subject-key)
-                              subject-node creates))
+                              subject-node))
              (to (%link-end graph :object
                             (getf args :object-namespace)
                             (getf args :object-key)
-                            object-node creates))
+                            object-node))
              (claim (graph-db::make-edge
                      (graph-db::node-type-id
                       (graph-db::%ensure-type-in-store class :edge graph))
@@ -209,7 +207,7 @@ a link claim's ends follow from its names (GH #630)." class))
                      :id (getf args :id) :revision (getf args :revision)
                      :deleted-p (getf args :deleted-p) :graph graph)))
         (when (claim-family-producer-links family)
-          (%link-producer claim graph producer-node creates))
+          (%link-producer claim graph producer-node))
         claim))))
 
 (defvar *link-constructors* (make-hash-table :test 'eq)
@@ -318,7 +316,7 @@ linked to it, is not gone: the move refuses it (answer 3)."
           ;; The identity index drops a deleted node: a live hit means
           ;; the end is there, none means never made or deleted.
           ((some (lambda (n) (not (graph-db:deleted-p n)))
-                 (%same-store-candidates graph namespace key nil))
+                 (%same-store-candidates graph namespace key))
            nil)
           (t
            (some (lambda (e)
