@@ -745,6 +745,32 @@ ended, whether the hook was called, and what was logged."
         (is (eq (null step) (null (search "hooks" text))) "~A: ~A" step text))
       (is (not (equal before (%cs-state g))) "~A" step))))
 
+(test the-log-says-hooks-are-skipped-only-when-they-are
+  "Not of a transaction that did not take effect, nor where there are none."
+  (with-cs-store (g before)
+    (flet ((logged (hooks thunk)
+             (search "hooks"
+                     (%ucp-logged
+                      (lambda ()
+                        (let ((graph-db:*after-commit-hooks* hooks))
+                          (ignore-errors (funcall thunk))))))))
+      (is (null (logged '(identity)
+                        (lambda () (with-transaction () (error 'cs-error))))))
+      (is (null (logged '(identity)
+                        (lambda ()
+                          (with-transaction ()
+                            (make-cs-item :tag "a" :size 1 :label "a"))))))
+      (is (equal before (%cs-state g)) "a second \"a\" is refused")
+      (is (null (logged '()
+                        (lambda ()
+                          (%af-call-swapping
+                           'graph-db::cleanup-transaction
+                           (constantly (lambda (tx)
+                                         (declare (ignore tx))
+                                         (error 'cs-error)))
+                           #'%cs-commit)))))
+      (is (not (equal before (%cs-state g))) "committed"))))
+
 ;;; --- The id file is open before the commit point --------------------------
 
 (defun %cs-id-file-openings (role)
