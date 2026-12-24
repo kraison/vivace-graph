@@ -72,7 +72,7 @@ was opened."
 
 (defun %sx-make (root which)
   "Write what tests/store-exchange.sh packs of WHICH into the directory
-ROOT, and end the process: :CLOSED a store, with its snapshot; :OPEN one
+ROOT, and end the process at once: :CLOSED a store, with its snapshot; :OPEN one
 that nobody closed; :KILLED, given a closed one, that store half way through
 the writes of visit 1."
   (let ((root (uiop:ensure-directory-pathname root)))
@@ -95,13 +95,13 @@ the writes of visit 1."
               (lambda (old)
                 (lambda (&rest arguments)
                   (when (= (incf calls) 2)
-                    (sb-ext:exit :code 0 :abort t))
+                    (uiop:quit 0 nil))
                   (apply old arguments)))
               (lambda () (%sx-turn 1))))
            ;; Not reached.
-           (sb-ext:exit :code 1 :abort t)))
+           (uiop:quit 1 nil)))
         (finish-output)
-        (sb-ext:exit :code 0 :abort t)))))
+        (uiop:quit 0 nil)))))
 
 (defmacro with-moved-stores ((directory system) &body body)
   "Bind DIRECTORY to a scratch directory with the stores made on SYSTEM."
