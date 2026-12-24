@@ -379,31 +379,53 @@ refused once the file is written."
   (with-cp-store (g path :backend :bplus-tree)
     (multiple-value-bind (octets place) (%cp-log-file #'%cp-long-items)
       (%cp-close (shiftf g nil))
-      (%cs-write-file octets place)
+      (%rl-write-file octets place)
       (setf g (%cp-open :commit path)))
     (let ((*graph* g))
       (is (equal '(1 2 3 4) (getf (%cp-state g) :unique)))
       (is (= 5 (length (getf (%cp-state g) :rows)))))))
 
+(defun %cp-receive (g octets place)
+  "Apply the log file OCTETS as a slave does what its master sends."
+  (%rl-write-file octets place)
+  (let ((file (graph-db::load-tx-file place)))
+    (graph-db::apply-transaction-file
+     (lambda ()
+       (graph-db::apply-replicated-transaction
+        (make-instance 'graph-db::replicated-transaction
+                       :graph g
+                       :transaction-id (graph-db::transaction-id file)
+                       :writes (graph-db::writes file))
+        g))
+     place (graph-db::%posix-reopen place graph-db::+o-wronly+)
+     (graph-db::transaction-manager g))))
+
 (test a-slave-takes-a-long-key
   "Its master may keep its indexes in skip lists, which take any."
   (with-cp-store (g path :backend :bplus-tree)
     (multiple-value-bind (octets place) (%cp-log-file #'%cp-long-items)
-      (%cs-write-file octets place)
-      (let ((file (graph-db::load-tx-file place)))
-        (finishes
-          (graph-db::apply-transaction-file
-           (lambda ()
-             (graph-db::apply-replicated-transaction
-              (make-instance 'graph-db::replicated-transaction
-                             :graph g
-                             :transaction-id (graph-db::transaction-id file)
-                             :writes (graph-db::writes file))
-              g))
-           place (graph-db::%posix-reopen place graph-db::+o-wronly+)
-           (graph-db::transaction-manager g)))))
+      (finishes (%cp-receive g octets place)))
     (is (equal '(1 2 3 4) (getf (%cp-state g) :unique)))
     (is (= 5 (length (getf (%cp-state g) :rows))))))
+
+(test a-slave-filters-what-its-master-sends
+  "Such a transaction has no plan, where its own are filtered."
+  (with-cp-store (g path)
+    (multiple-value-bind (octets place)
+        (%cp-log-file (lambda ()
+                        (%cp-new "d" 4)
+                        (%cp-new "e" 9)
+                        (%cp-write :update)))
+      (change-class g 'graph-db::slave-graph)
+      (unwind-protect
+           (progn
+             (setf (graph-db:replication-filter g)
+                   (lambda (node) (> 5 (slot-value node 'size))))
+             (%cp-receive g octets place)
+             (is (equal '(1 nil 3 4) (getf (%cp-state g) :unique)))
+             (is (null (%cp-find "e")))
+             (is (equal '((("a" 1) ("c" 3) ("d" 4)) 8) (%cp-totals g))))
+        (change-class g 'graph-db::graph)))))
 
 (test a-device-takes-a-long-key-and-a-purge-of-it
   (with-temp-directory (dir)
@@ -417,7 +439,7 @@ refused once the file is written."
              (%cp-fill)
              (multiple-value-bind (octets place)
                  (%cp-log-file #'%cp-long-items)
-               (%cs-write-file octets place)
+               (%rl-write-file octets place)
                (let ((file (graph-db::load-tx-file place)))
                  (delete-file place)
                  (finishes
@@ -440,7 +462,7 @@ is so: the open has stored the node by then."
     (multiple-value-bind (octets place) (%cp-log-file (lambda ()
                                                         (%cp-new "d" 4)))
       (%cp-close (shiftf g nil))
-      (%cs-write-file octets place))
+      (%rl-write-file octets place))
     (setf *cp-act* (lambda (who node)
                      (declare (ignore node))
                      (when (eq who :map)
@@ -677,7 +699,7 @@ is to be put in its place."
            (lambda (o p) (setf octets o place p) (error 'cp-error)))
           (holds 1 2 nil nil)
           (%cp-close (shiftf g nil))
-          (%cs-write-file octets place)
+          (%rl-write-file octets place)
           (setf g (%cp-open role path)))
         (let ((*graph* g))
           (holds 1 7 nil nil)
@@ -1102,7 +1124,7 @@ it wrote before.  NUMBER keeps the tags apart."
   "Apply the log file NAME of OCTETS as an open does the one a kill left."
   (let ((place (merge-pathnames
                 name (graph-db::persistent-transaction-directory g))))
-    (%cs-write-file octets place)
+    (%rl-write-file octets place)
     (graph-db::%recover-transaction-file g place t)))
 
 (test a-commit-stores-what-its-replay-stores
@@ -1198,7 +1220,7 @@ before them."
         (let ((state (%cp-state g)))
           (%cp-close (shiftf g nil))
           ;; A memory graph's log files are its journal, and stay.
-          (unless (probe-file place) (%cs-write-file octets place))
+          (unless (probe-file place) (%rl-write-file octets place))
           (setf g (%cp-open role path)
                 *graph* g)
           (is (equal state (%cp-state g)) "~A ~A" *cp-kind* write)
@@ -1585,12 +1607,14 @@ reads in it, its tag, size and label."
                             (declare (ignore argument))
                             (when (eq who :map) (begin))
                             nil)))
+        ;; The first call of the apply into another file: ECL does not
+        ;; look up a function of the caller's own.
         (:writing (%af-call-swapping
-                   'graph-db::finalize-tx-persistence
+                   'graph-db::prepare-count-pass
                    (lambda (old)
                      (lambda (&rest arguments)
-                       (multiple-value-prog1 (apply old arguments)
-                         (begin))))
+                       (begin)
+                       (apply old arguments)))
                    (lambda () (change 10 nil)))))
       (change 11 nil)
       (dotimes (i 20)
@@ -1716,6 +1740,8 @@ declaration and the build."
                          nil))))
           (is (not (typep (bt:join-thread thread) 'error)))
           (is-true (%cp-declared-holds-p name g) "~A, in a commit" name))))
+    #+ecl (skip "ECL does not look up a function of the caller's own file")
+    #-ecl
     (with-cp-declaration (name)
       (with-cp-store (g path)
         (let ((thread nil))
