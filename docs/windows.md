@@ -1,13 +1,14 @@
 # vivace-graph on Windows
 
-**In progress** (#10003, on the branch `windows-port`), with SBCL only.
-The engine works there, with its queries, rules and spacetime layer, and
-their tests pass (#10010). A store can be made, committed to, closed and
-opened again, by one process after another. A killed process loses no
-commit it had reported as done: the next open recovers them. Copies of a
-store, swaps, restore, compaction and backup work (#10009). A store can
-be moved to Linux and back. Not ported yet: replication (#10011), REST and
-the GUI (#10012). **Keep a backup elsewhere of anything that matters.**
+**In progress** (#10003, on the branch `windows-port`), with SBCL only. The
+engine works there, with its queries, rules and spacetime layer, and their
+tests pass (#10010). A store can be made, committed to, closed and opened
+again, by one process after another. A killed process loses no commit it had
+reported as done: the next open recovers them. Copies of a store, swaps,
+restore, compaction and backup work (#10009). A store can be moved to Linux
+and back. Not ported yet: replication (#10011), REST and the GUI (#10012).
+Not tried as a whole yet: `graph-db/algorithms`, whose tests need two more
+libraries (#10010). **Keep a backup elsewhere of anything that matters.**
 The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
@@ -30,10 +31,12 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   directory while no process has it open, with a tool that keeps holes.
   Most do not on Windows, and the copy then takes the store's whole 12 GB;
   it still works. In Git Bash, `tar -S` packs the holes, and its `tar` and
-  Windows' own both leave them when they unpack such an archive.
-- It need not have been closed. A store whose process ended with it open,
-  or half way through a commit, is recovered by the next open on the other
-  system, with all of that commit or none of it.
+  Windows' own both leave them when they unpack such an archive. Windows'
+  own spoils a path with letters outside the system's code page: start it in
+  the folder, with the archive on its standard input.
+- It need not have been closed. Open a store whose process ended with it
+  open with `:if-not-closed :recover`, as on one system. A commit that was
+  half way through its writes is then finished.
 - A snapshot replays on the other system too.
 - Tested in both directions between Linux and Windows on x86-64
   (`store-exchange-suite`).
@@ -128,8 +131,8 @@ from Hunchentoot itself installs OpenSSL and loads Hunchentoot first.
 Operations a second unless the row says otherwise, from one full run of the
 speed suite on each machine (2026-12-25). `windows-1` is a laptop with two
 cores; `linux-xen-1` is a virtual server that was busy with other work.
-**The machines differ, so the ratio of the two columns is no measure of the
-port.** How they were taken: `docs/perf-baselines.md`.
+**The machines differ, and so do their SBCLs (2.6.11 and 2.6.6), so the
+ratio of the two columns is no measure of the port.** How they were taken: `docs/perf-baselines.md`.
 
 | | `windows-1` | `linux-xen-1` |
 |---|---|---|
@@ -144,13 +147,14 @@ port.** How they were taken: `docs/perf-baselines.md`.
 | commits of one node each | 294 | 1,514 |
 | commits to eight graphs at once | 418 | 10,869 |
 
-- **Commits.** What to plan for is the last two rows. A commit waits for the
-  disk, and on Windows each one waits several times longer (#10026), so put
-  many changes in one commit where the program allows it.
+- **Commits.** What to plan for is the last two rows. A commit takes about
+  3.4 ms on the laptop, most of it in calls to Windows about the commit's
+  files (#10026), and several graphs at once hardly do better. Put many
+  changes in one commit where the program allows it.
 - **Lookups by id** differ by the heap, which was 2 GB on the laptop and 16
   GB on the server. A garbage collection lets go of the nodes that the
   engine keeps in memory, and a small heap is collected more often. The
-  server with a 2 GB heap makes about 60,000 a second too.
+  server with a 2 GB heap made 59,000 to 70,000 a second in four tries.
 
 ## Running the tests
 

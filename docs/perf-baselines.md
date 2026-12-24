@@ -86,9 +86,10 @@ that change's review.
   Blessed 2026-12-25 at 8a975cd: the middle one of three runs by the
   geometric mean of the times, which are within 6% of each other. Single
   rows are not. The other two runs fail `check-perf` against it on 7 and
-  20 of 162 rows. Of the 81 rows that take less than a second, 41 differ
-  by more than 15% between the runs, `v5scan-f10-s4` by 2.5 times; of the
-  53 longer ones, 12 do, `insert-edges` by 1.5 times. The steady ones
+  20 of 162 rows; their reports are not kept. 134 rows are times. Of the
+  81 whose fastest run is under a second, 41 differ by more than 15%
+  between the runs, `v5scan-f10-s4` by 2.5 times; of the 53 longer ones,
+  12 do, `insert-edges` by 1.5 times. The steady ones
   include `commit-per-op-Ntxn` and `concurrent-rw`, within 2%. So a failed
   row counts on this host only when it fails in each of three runs. The
   tolerances are not widened for it.

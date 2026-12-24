@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # Tests for tests/run-suite.sh, the one-suite-per-fresh-image runner, for
-# how tests/windows.sh guards the disk and runs whole test systems, for
-# tests/run-system-tests.sh, and for tests/env.sh's program_of.
+# how tests/windows.sh guards the disk, runs whole test systems and misses
+# none, for tests/run-system-tests.sh, for tests/env.sh's program_of, and
+# for what tests/store-exchange.sh refuses.
 #
 # Usage:
 #   tests/run-suite-test.sh
@@ -153,10 +154,86 @@ for _ in $(seq 50); do
   sleep 0.1
 done
 if [ "$out" = "FAILED graph-db/query-test (stopped after 2 s)" ] &&
-   [ -z "$(program_of "$pid" 2>/dev/null)" ]; then
+   [ -n "$pid" ] && [ -z "$(program_of "$pid" 2>/dev/null)" ]; then
   ok "windows.sh stops a system that takes too long, and its SBCL"
 else
   fail "windows.sh stops a system that takes too long (got: $out)"
+fi
+
+rm "$fake/sbcl"
+
+# 11. A suite that checks nothing has failed.
+(cd "$fake" && CL_SOURCE_REGISTRY="$(source_registry "$HERE")" \
+   sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
+   --load "$HERE/tests/features.lisp" --eval '(require :asdf)' \
+   --eval '(unless (find-package :ql)
+             (load (merge-pathnames "quicklisp/setup.lisp"
+                                    (user-homedir-pathname))))' \
+   --eval '(asdf:load-system :graph-db/test)' \
+   --eval '(eval (read-from-string
+                  "(fiveam:def-suite graph-db/test::suite-of-nothing)"))' \
+   --eval '(sb-ext:save-lisp-and-die "nothing.core")') >/dev/null 2>&1
+out="$(cd "$fake" && RUN_SUITE_CORE=nothing.core "$RUN" suite-of-nothing 2>&1)"
+code=$?
+rm -f "$fake/nothing.core"
+if [ "$code" -eq 1 ] &&
+   printf '%s\n' "$out" | grep -q 'suite-of-nothing ran no checks'; then
+  ok "a suite that checks nothing exits 1"
+else
+  fail "a suite that checks nothing exits 1 (exit $code)"
+fi
+
+# 12. A suite that windows.sh never came to is not passed over: xargs stops
+# when what it runs is killed.  This one stops after the first; it
+# is bash's, as sh drops the functions that bash exports.
+printf '#!%s\nhead -n 1 | "%s" "$@"\nexit 125\n' "$(command -v bash)" \
+  "$(command -v xargs)" >"$fake/xargs"
+chmod +x "$fake/xargs"
+out="$(TMPDIR="$fake" PATH="$fake:$PATH" "$HERE/tests/windows.sh" \
+       geohash-suite perf-check-suite 2>&1)"
+code=$?
+rm "$fake/xargs"
+if [ "$code" -eq 1 ] && printf '%s\n' "$out" | grep -q '^ok geohash-suite (' &&
+   printf '%s\n' "$out" | grep -q '^FAILED perf-check-suite ('; then
+  ok "windows.sh fails a suite that it never came to"
+else
+  fail "windows.sh fails a suite that it never came to (exit $code, got: $out)"
+fi
+
+# 13. The temporary folder may be named from the current one.
+out="$(cd "$fake" && mkdir near && TMPDIR=near "$HERE/tests/windows.sh" \
+       geohash-suite 2>&1)"
+code=$?
+if [ "$code" -eq 0 ] && [ -z "$(ls "$fake/near")" ]; then
+  ok "windows.sh takes a relative TMPDIR"
+else
+  fail "windows.sh takes a relative TMPDIR (exit $code, got: $out)"
+fi
+
+# 14. store-exchange.sh writes no archive that it has not read to the end
+# and found clean, and leaves the one that was there.  These stores hold
+# the user's name, and in the second run gzip cannot unpack.
+printf '#!/bin/sh\nmkdir -p %s\nid -un >"%s/open/name"\n' \
+  "'$fake/made/closed' '$fake/made/open' '$fake/made/killed'" "$fake/made" \
+  >"$fake/sbcl"
+chmod +x "$fake/sbcl"
+echo old >"$fake/kept.tar.gz"
+named="$(TMPDIR="$fake" PATH="$fake:$PATH" "$HERE/tests/store-exchange.sh" \
+         "$fake/kept.tar.gz" "$fake/made" 2>&1)"
+code=$?
+printf '#!/bin/sh\ncase "$1" in -d*) exit 1 ;; esac\nexec "%s" "$@"\n' \
+  "$(command -v gzip)" >"$fake/gzip"
+chmod +x "$fake/gzip"
+unread="$(TMPDIR="$fake" PATH="$fake:$PATH" "$HERE/tests/store-exchange.sh" \
+          "$fake/kept.tar.gz" "$fake/made" 2>&1)"
+code="$code $?"
+rm "$fake/sbcl" "$fake/gzip"
+if [ "$code" = "1 1" ] && [ "$(cat "$fake/kept.tar.gz")" = old ] &&
+   printf '%s\n' "$named" | grep -q '^not kept: .* the name '; then
+  ok "store-exchange.sh keeps the old archive when the new one is refused"
+else
+  fail "store-exchange.sh keeps the old archive when the new one is refused" \
+       "(exits $code, got: $named; $unread)"
 fi
 
 if [ "$fails" -ne 0 ]; then

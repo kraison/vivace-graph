@@ -7,6 +7,8 @@
 #                                what DIR's graph-db/core depends on
 #   TEST_HEAP                    MB, for --dynamic-space-size
 #
+# And it makes a relative TMPDIR absolute.
+#
 # On Windows the runners run in Git Bash, and SBCL is a native program:
 # it reads C:/..., and splits CL_SOURCE_REGISTRY at ";".
 
@@ -59,6 +61,11 @@ library_image() {
     --eval '(asdf:operate (quote asdf:prepare-op) :graph-db/core)' \
     --eval "(sb-ext:save-lisp-and-die \"$(basename "$2")\")")
 }
+
+# The runners change folders, and a relative one would move with them.
+if [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ]; then
+  TMPDIR="$(cd "$TMPDIR" && pwd)"
+fi
 
 # Windows counts a heap against RAM and the page file (docs/windows.md).
 if command -v cygpath >/dev/null 2>&1; then

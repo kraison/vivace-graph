@@ -116,7 +116,7 @@ that never moved, and so it does after the next visit."
     ;; An error in place of a read is a symbol.
     (is-true (loop for state in home
                    always (loop for (nil read) on state by #'cddr
-                                always (listp read))))
+                                always (consp read))))
     (dolist (system *sx-systems*)
       (with-moved-stores (directory system)
         (let ((root (merge-pathnames which directory)))

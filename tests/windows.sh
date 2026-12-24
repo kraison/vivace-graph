@@ -16,8 +16,9 @@
 #   tests/windows.sh --rest      # every other child of graph-db-suite
 #
 # Prints "ok NAME (N checks)" or "FAILED NAME (its log)".  Exits 0 when
-# every one passed and 1 when one did not, or does not exist.  --rest
-# exits 0 whatever it finds: it says what could join the list.
+# every one passed and 1 when one did not, does not exist, checks nothing
+# or never came to an end, or when there is none to run.  --rest exits 0
+# whatever it finds: it says what could join the list.
 #
 # SUITE_JOBS sets how many suites run at once, SUITE_TIMEOUT the seconds
 # one name may take (default 1 and 900).  Five at once crashed Windows
@@ -156,6 +157,17 @@ export MIN_FREE_GB="${SUITE_MIN_FREE_GB:-20}"
 } | tee "$LOGS/verdict"
 
 rm -f "$LOGS/test.core"
+# xargs stops when what it runs is killed, and says so only here.
+missed="$(for name in ${suites[@]+"${suites[@]}"} \
+                      ${systems[@]+"${systems[@]}"}; do
+  awk -v name="$name" '$2 == name {seen = 1} END {exit !seen}' \
+    "$LOGS/verdict" || echo "FAILED $name (it has no verdict)"
+done)"
+if [ -n "$missed" ]; then
+  printf '%s\n' "$missed" | tee -a "$LOGS/verdict"
+elif ! [ -s "$LOGS/verdict" ]; then
+  echo "FAILED: nothing to run" | tee -a "$LOGS/verdict"
+fi
 if grep -q '^FAILED' "$LOGS/verdict"; then
   [ "$rest" = yes ]
   exit

@@ -136,6 +136,20 @@ the link itself survives too."
       (is-false (uiop:directory-exists-p run))
       (is-true (%sf-kept-p outside)))))
 
+(test a-scratch-tree-that-is-a-link-loses-only-the-link
+  "What it leads to stays (GH #10010)."
+  (with-temp-directory (root)
+    (let ((link (merge-pathnames "graph-db-test-link/" root))
+          (outside (merge-pathnames "outside/" root)))
+      (%sf-write (merge-pathnames "keep.txt" outside) "kept")
+      (if (%make-directory-link (%w32-bare outside) (%w32-bare link))
+          (progn
+            (graph-db-test-scratch:delete-scratch-tree link)
+            (is-true (%sf-kept-p outside))
+            (is (equal '("outside")
+                       (graph-db::%posix-directory-names root))))
+          (skip "No links without Developer Mode.")))))
+
 (test sweep-keeps-fresh-matching-entries
   "Entries younger than the age threshold survive the sweep, matching
 name or not -- the guard that makes the sweep safe beside live runs."

@@ -60,13 +60,27 @@ use (and again after CLEANUP-SCRATCH-RUN).")
                  (string= prefix name :end2 len))))
         *scratch-prefixes*))
 
+#-win32
+(defun %itself-a-link-p (dir)
+  "True when the directory DIR is a link; its parents may be."
+  (let ((real (uiop:truename* dir))
+        (parent (uiop:truename*
+                 (uiop:pathname-parent-directory-pathname dir))))
+    (and real parent
+         (not (equal (pathname-directory real)
+                     (append (pathname-directory parent)
+                             (last (pathname-directory dir))))))))
+
 (defun delete-scratch-tree (dir)
-  "Delete the directory DIR and all in it, never through a link."
+  "Delete the directory DIR and all in it, never through a link: when DIR
+itself is one, only the link goes."
   ;; On Windows UIOP's goes through one, and stops at one whose target is
   ;; gone (GH #10009, #10010).
   #+win32 (graph-db::%delete-store-tree dir)
-  #-win32 (uiop:delete-directory-tree dir :validate t
-                                          :if-does-not-exist :ignore))
+  #-win32 (if (%itself-a-link-p dir)
+              (delete-file (string-right-trim "/" (namestring dir)))
+              (uiop:delete-directory-tree dir :validate t
+                                              :if-does-not-exist :ignore)))
 
 (defun sweep-stale-scratch (&key (root (uiop:temporary-directory))
                               (max-age-seconds (* 24 60 60)))

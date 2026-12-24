@@ -5,6 +5,7 @@
 # Not here yet, each with the unit that will bring it:
 #   slave-connection-suite                   #10011
 #   rest-suite, rest-http-suite              #10012
+#   graph-db/algorithms-test                 #10010, needs two libraries
 
 aggregation-suite
 allocator-suite

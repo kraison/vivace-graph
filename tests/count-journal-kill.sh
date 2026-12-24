@@ -113,5 +113,9 @@ for round in $(seq 1 "$ROUNDS"); do
   esac
 done
 
+if [ -z "${round:-}" ]; then
+  echo "no round ran"
+  bad=1
+fi
 echo "rounds settled by the journal: $settled of $ROUNDS"
 exit "$bad"

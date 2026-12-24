@@ -87,5 +87,9 @@ for round in $(seq "$FIRST" "$LAST"); do
   esac
 done
 
+if [ -z "${round:-}" ]; then
+  echo "no round ran"
+  bad=1
+fi
 [ "$bad" = 0 ] || echo "kept: $TOP"
 exit "$bad"

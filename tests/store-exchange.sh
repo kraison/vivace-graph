@@ -13,8 +13,8 @@
 #
 # DIR must not exist: the stores are made there, packed into FILE and
 # deleted.  A store keeps the path it was made in, and the repository is
-# public, so take a DIR that says nothing.  FILE is refused, and deleted,
-# when it holds this user's name, home folder or machine's name, or is
+# public, so take a DIR that says nothing.  FILE is written last, and not
+# when it would hold this user's name, home folder or machine's name, or be
 # larger than 100 KB.
 #
 # Exits 0 when FILE is made, 1 when it is not, 2 without its arguments.
@@ -37,7 +37,8 @@ if ! mkdir "$DIR"; then
   exit 1
 fi
 LOG="$(mktemp "${TMPDIR:-/tmp}/graph-db-store-exchange-XXXXXX")"
-trap 'rm -rf "$DIR"' EXIT
+PACKED="$LOG.tar.gz"
+trap 'rm -rf "$DIR"; rm -f "$PACKED" "$LOG.tar"' EXIT
 
 # Each in a process of its own, which ends before a store is closed, and
 # not from a saved image: those make the same node ids (#10028).
@@ -60,30 +61,30 @@ if ! { make_store closed closed && make_store open open &&
 fi
 rm -f "$DIR/killed/moved.snap"
 
-# Deletes before it says so: nobody may be reading any more.
-refuse() {
-  rm -f "$FILE"
-  echo "$1"
-  exit 1
-}
-
 if ! (cd "$DIR" && tar -S --owner=0 --group=0 --numeric-owner -czf - \
-        closed open killed) >"$FILE"; then
-  refuse "the stores could not be packed"
+        closed open killed) >"$PACKED" ||
+   ! gzip -dc "$PACKED" >"$LOG.tar"; then
+  echo "the stores could not be packed"
+  exit 1
 fi
 
 # The list of files and all that is in them.
 for name in "$(id -un)" "${USERNAME:-}" "$(basename "$HOME")" \
             "$(hostname)" "${COMPUTERNAME:-}"; do
   [ -n "$name" ] || continue
-  if gzip -dc "$FILE" | LC_ALL=C grep -aiqF -e "$name"; then
-    refuse "not kept: $FILE would hold the name $name"
+  LC_ALL=C grep -aiqF -e "$name" "$LOG.tar"
+  # 1: read to its end, and not there.
+  if [ "$?" -ne 1 ]; then
+    echo "not kept: $FILE would hold the name $name"
+    exit 1
   fi
 done
 
-size="$(wc -c <"$FILE")"
+size="$(wc -c <"$PACKED")"
 if [ "$size" -gt 100000 ]; then
-  refuse "not kept: $FILE would be $size bytes"
+  echo "not kept: $FILE would be $size bytes"
+  exit 1
 fi
+cp "$PACKED" "$FILE" || exit 1
 rm -f "$LOG"
 echo "$FILE: $((size)) bytes"

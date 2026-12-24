@@ -97,10 +97,16 @@ if [ -z "$steps" ]; then
   exit 1
 fi
 
-seq "${1:-1}" "${2:-$steps}" |
+rounds="$(seq "${1:-1}" "${2:-$steps}")"
+printf '%s\n' "$rounds" |
   xargs -P "${CK_JOBS:-1}" -I{} bash -c 'round "$1"' _ {} | tee "$TOP/verdict"
 
-if grep -q FAILED "$TOP/verdict" || ! [ -s "$TOP/verdict" ]; then
+# xargs stops when what it runs is killed: every round needs its line.
+for n in ${rounds:-none}; do
+  grep -q "^round $n: " "$TOP/verdict" ||
+    echo "round $n: FAILED, it has no verdict" | tee -a "$TOP/verdict"
+done
+if grep -q FAILED "$TOP/verdict"; then
   echo "kept: $TOP"
   exit 1
 fi

@@ -85,7 +85,12 @@ cat > "$WORK/run-suite.lisp" <<'LISP'
       (unwind-protect
            (let ((results (fiveam:run suite)))
              (fiveam:explain! results)
-             (setf code (if (fiveam:results-status results) 0 1)))
+             ;; No results count as a pass to FiveAM.
+             (unless results
+               (format t "~A ran no checks~%" name))
+             (setf code (if (and results (fiveam:results-status results))
+                            0
+                            1)))
         ;; Everything this run scratched lives under the shared per-run
         ;; parent; drop it whole (GH #214).
         (graph-db-test-scratch:cleanup-scratch-run)))
