@@ -141,3 +141,54 @@ reopen because it was never written."
                      (slot-value n 'scratch))))
           (close-graph g2 :snapshot-p nil)
           (collect-garbage))))))
+
+(defun %reopen-locks-during-a-schema-save (g)
+  "The live schema's lock and class locks, read while SAVE-SCHEMA has
+schema.dat's bytes written and is about to rename them into place."
+  (let ((schema (graph-db::schema g))
+        (rename (fdefinition 'graph-db::%posix-rename))
+        (seen nil))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db::%posix-rename)
+                 (lambda (&rest args)
+                   (setf seen (list (graph-db::schema-lock schema)
+                                    (graph-db::schema-class-locks schema)))
+                   (apply rename args)))
+           (graph-db::save-schema schema g))
+      (setf (fdefinition 'graph-db::%posix-rename) rename))
+    seen))
+
+(test a-schema-save-leaves-the-live-schema-its-locks
+  "Another thread may need the schema's lock while schema.dat is written,
+so the save clears them in what it writes, not in the live schema; on
+both backends (GH #10049)."
+  (dolist (make (list (lambda (path)
+                        (make-graph *integration-graph-name* path
+                                    :buffer-pool-size 1000))
+                      (lambda (path)
+                        (graph-db::make-memory-graph
+                         *integration-graph-name* path))))
+    (with-temp-directory (dir)
+      (let ((g (funcall make (namestring dir))))
+        (unwind-protect
+             (let ((*graph* g))
+               (with-transaction () (make-g-person :name "typed"))
+               (destructuring-bind (lock class-locks)
+                   (%reopen-locks-during-a-schema-save g)
+                 (is-true lock)
+                 (is-true class-locks))
+               (let ((stored (cl-store:restore
+                              (format nil "~A/schema.dat"
+                                      (graph-db::location g)))))
+                 (is (null (graph-db::schema-lock stored)))
+                 (is (null (graph-db::schema-class-locks stored)))
+                 (is-true (graph-db::lookup-node-type-by-name
+                           'g-person :vertex :graph g))
+                 (is (= (hash-table-count
+                         (graph-db::schema-type-table stored))
+                        (hash-table-count
+                         (graph-db::schema-type-table
+                          (graph-db::schema g)))))))
+          (close-graph g :snapshot-p nil)
+          (collect-garbage))))))
