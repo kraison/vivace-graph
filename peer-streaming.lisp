@@ -1192,6 +1192,15 @@ until an open has repaired GRAPH (GH #573)."
          (unless ,done
            (setf (pull-damaged-p ,g) t))))))
 
+(defmacro with-pull-lock ((graph) &body body)
+  "BODY, which applies what GRAPH is sent, under its manager lock.  Its
+warnings come once the lock is released, and the pull is whole by then
+(GH #10029)."
+  `(with-warnings-after
+     (with-transaction-manager-lock ((transaction-manager ,graph))
+       (settle-unmarked-files (transaction-manager ,graph))
+       ,@body)))
+
 (defun apply-pulled-writes (writes graph epoch)
   "Put WRITES, pulled at the hub's EPOCH, in the heap of the device GRAPH, whose
 manager lock the caller holds.  The versions they replace are freed when
@@ -1271,7 +1280,7 @@ not here is applied even then: it hides nothing, and an edge may need it
     ;; No commit between the question and the write: it would be lost.  Nor
     ;; between the write and the indexes, which would keep an entry of the
     ;; shipped value (GH #564, #568).
-    (with-transaction-manager-lock ((transaction-manager graph))
+    (with-pull-lock (graph)
       (dolist (w writes)
         (let ((edited-p (funcall unpushed-p (id w))))
           (when edited-p
@@ -1280,15 +1289,17 @@ not here is applied even then: it hides nothing, and an edge may need it
             (push (shipped-node-write w graph) final))))
       (setf final (nreverse final))
       (when final
-        (with-pulled-writes (graph)
-          (apply-pulled-writes final graph tx-id)
-          ;; The stamps here are of values that are gone.  One could be
-          ;; past the hub's next edit of its field (GH #565).
-          (apply-stamp-changes graph
-                               (mapcar (lambda (w) (list (id w))) final))
-          ;; For a restart: the cursor moves only at the end of the pull.
-          (persist-highest-transaction-id tx-id graph)
-          (apply-pulled-writes-to-indexes final graph))))
+        (with-id-file (graph)
+          (holding-off-interrupts
+            (with-pulled-writes (graph)
+              (apply-pulled-writes final graph tx-id)
+              ;; The stamps here are of values that are gone.  One could be
+              ;; past the hub's next edit of its field (GH #565).
+              (apply-stamp-changes
+               graph (mapcar (lambda (w) (list (id w))) final))
+              ;; For a restart: the cursor moves only at the end of the pull.
+              (persist-highest-transaction-id tx-id graph)
+              (apply-pulled-writes-to-indexes final graph))))))
     again))
 
 (defun apply-peer-authored-op (graph op)
@@ -1314,7 +1325,7 @@ ops."
         ;; No commit until all of it is done, as in APPLY-PEER-CREATE-WRITES.
         ;; One before the stamps and the clock would be stamped below the
         ;; value it replaces (GH #564, #568).
-        (with-transaction-manager-lock ((transaction-manager graph))
+        (with-pull-lock (graph)
           ;; B2d: resolve each write through the merge policy (a no-op
           ;; overwrite when no policy is set or the node isn't held / not a
           ;; vertex update).
@@ -1330,15 +1341,17 @@ ops."
           (dolist (c conflicts)
             (setf (peer-conflict-op-id c) (peer-op-op-id op)))
           (record-peer-conflicts graph conflicts)
-          (with-pulled-writes (graph)
-            (apply-pulled-writes final-writes graph (peer-op-tx-id op))
-            (apply-pulled-writes-to-indexes final-writes graph))
-          ;; Stamp the fields that took a new value.
-          (apply-stamp-changes graph (stamp-changes stamp-updates))
-          (persist-peer-pull-cursor (peer-op-tx-id op) graph)
-          (record-applied-op graph (peer-op-op-id op) lamport)
-          ;; B1/PT-8: advance our Lamport clock past the stamp we just applied.
-          (peer-observe-lamport graph lamport))
+          (holding-off-interrupts
+            (with-pulled-writes (graph)
+              (apply-pulled-writes final-writes graph (peer-op-tx-id op))
+              (apply-pulled-writes-to-indexes final-writes graph))
+            ;; Stamp the fields that took a new value.
+            (apply-stamp-changes graph (stamp-changes stamp-updates))
+            (persist-peer-pull-cursor (peer-op-tx-id op) graph)
+            (record-applied-op graph (peer-op-op-id op) lamport)
+            ;; B1/PT-8: advance our Lamport clock past the stamp we just
+            ;; applied.
+            (peer-observe-lamport graph lamport)))
         t)))
 
 ;;; ---------------------------------------------------------------------------
@@ -1648,7 +1661,7 @@ endpoint it indexes on).  Missing ids are skipped (idempotent).  No commit comes
 in between: it would put entries back into the indexes.  The ids are written
 down first: a purge stopped part way can leave a node in its table and out of
 its type index, and REPAIR-CUT-PULL finishes it (GH #573)."
-  (with-transaction-manager-lock ((transaction-manager graph))
+  (with-pull-lock (graph)
     (let ((nodes (loop for id in ids
                        for node = (or (lookup-edge id :graph graph)
                                       (lookup-vertex id :graph graph))
@@ -1659,12 +1672,15 @@ its type index, and REPAIR-CUT-PULL finishes it (GH #573)."
                                   :if-does-not-exist :create)
           (with-standard-io-syntax
             (prin1 (mapcar #'string-id nodes) out))))
-      (with-pulled-writes (graph)
-        (dolist (n nodes) (when (typep n 'edge)   (peer-purge-node graph n)))
-        (dolist (n nodes) (when (typep n 'vertex) (peer-purge-node graph n))))
-      (when (probe-file file)
-        (delete-file file))
-      (forget-peer-conflicts graph ids))))
+      (holding-off-interrupts
+        (with-pulled-writes (graph)
+          (dolist (n nodes)
+            (when (typep n 'edge) (peer-purge-node graph n)))
+          (dolist (n nodes)
+            (when (typep n 'vertex) (peer-purge-node graph n))))
+        (when (probe-file file)
+          (%delete-file file))
+        (forget-peer-conflicts graph ids)))))
 
 (defun finish-cut-purge (graph)
   "Purge again the nodes of a purge that was stopped part way, if any."
@@ -1798,7 +1814,7 @@ GRAPH's place (%REPLACE-STORE)."
            (close-graph fresh :snapshot-p nil))
          (let ((sidecar (unique-index-root-file directory)))
            (when (probe-file sidecar)
-             (delete-file sidecar))))))))
+             (%delete-file sidecar))))))))
 
 (defun %compact-memory-device (graph)
   "COMPACT-DEVICE in memory: the checkpoint writes the image whole and clears
@@ -1808,7 +1824,7 @@ the journal, and every op the device made is pushed, so its logs go."
     (close-graph graph :snapshot-p nil)
     (dolist (log (directory (merge-pathnames "tx/replication-*.log"
                                              location)))
-      (delete-file log))
+      (%delete-file log))
     location))
 
 (defun make-unpushed-test (graph)
@@ -2151,7 +2167,7 @@ the hub's state of them is still to come"
                 (length deferred) *peer-sync-sessions*))
     ;; A deferred node holds back the purge of the full resync.
     (when (and lost-p (null deferred))
-      (delete-file lost-p))
+      (%delete-file lost-p))
     (list :created created :purged purged :deferred deferred)))
 
 (defun repair-cut-pull (graph)

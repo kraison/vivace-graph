@@ -90,6 +90,17 @@ stores. `LK_TREE` names another checkout to load: on a release
 before 5.2.1 every round loses entries. Run it after a change to
 `linear-hash.lisp`.
 
+`tests/commit-kill.sh` kills a process before each step of a commit,
+32 of them, and looks in a new process at the nodes, the edges and every
+index (#10029). Killed before the log file has its name, the transaction
+must not be there at all; after any later step, all of it must be.
+One round runs a commit to its end, to compare with. `CK_JOBS` sets how
+many rounds run at once. It takes 80 seconds with six. Run it after a
+change to the commit's steps, which `docs/commit-steps.md` lists.
+`commit-steps-suite` asks the same of an error, a time limit, the end of
+the thread and a warning. It is not loaded on ECL, where a time limit can
+still cut a commit (#10047).
+
 `tests/saved-image-ids.sh` saves an SBCL image with the engine in it,
 starts it three times on one store, and checks that every start's nodes
 are there and that no two starts made the same id (#10028). It takes

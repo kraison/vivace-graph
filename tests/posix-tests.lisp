@@ -320,3 +320,12 @@ descriptor's position are as they were."
         (graph-db::%posix-close fd))
       (is (equalp (%octets 7 7 9 7 7 7 7 7 7 7 1 2 3 4 5 6 7 8 7 7)
                   (%file-octets path))))))
+
+(test delete-file-says-when-there-is-none
+  (with-temp-directory (dir)
+    (let ((file (merge-pathnames "a file.txt" dir)))
+      (signals error (graph-db::%delete-file file))
+      (dolist (name (list file (namestring file)))
+        (with-open-file (out file :direction :output) (write-line "x" out))
+        (graph-db::%delete-file name)
+        (is (null (probe-file file)))))))

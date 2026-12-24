@@ -119,6 +119,8 @@
                (:file "gc" :depends-on ("edge" "vertex" "views"))
                (:file "transactions" :depends-on ("graph-class" "type-index" "vev-index" "ve-index" "edge" "vertex" "gc" "spatial-index" "posix" "system-clock"))
                (:file "tx-overlay" :depends-on ("transactions")) ; GH #408
+               ;; GH #10043: a commit's changes to the views.
+               (:file "view-plan" :depends-on ("views" "transactions"))
                (:file "transaction-restore" :depends-on ("transactions"))
                (:file "transaction-log-streaming" :depends-on ("transactions"))
                ;; Shadow generations (GH #170): quiesce/copy/reopen a store
@@ -150,6 +152,8 @@
                ;; slot, parallel to DEF-INDEX's.
                (:file "count-index" :depends-on ("index"))
                (:file "count-journal" :depends-on ("count-index"))
+               ;; GH #10043.
+               (:file "write-plan" :depends-on ("count-journal" "view-plan"))
                ;; Declarative value constraints (GH #149).  After INDEX for
                ;; %SPEC-IDENTITY; no index of its own to build.
                (:file "value-constraint" :depends-on ("index"))
@@ -847,6 +851,11 @@ cl-temporal-extent."
                (:file "replicated-apply-tests") ; GH #504
                (:file "slave-connection-tests") ; GH #547, #549
                (:file "recovered-log-tests") ; GH #551, #556
+               (:file "applied-flag-tests")  ; GH #10027
+               ;; GH #10029; ECL lets interrupts in (GH #10047).
+               #-ecl
+               (:file "commit-steps-tests")
+               (:file "commit-plan-tests")   ; GH #10043
                (:file "mailbox-tests") ; GH #557
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140

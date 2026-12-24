@@ -304,6 +304,20 @@ points to."
                                       :int))
     (error "posix unlink failed: ~A (errno ~A)" path (%errno))))
 
+;; Tests swap them with (SETF FDEFINITION).
+(declaim (notinline %posix-reopen %delete-file))
+(defun %posix-reopen (path flags)
+  "%POSIX-OPEN of the file PATH, which exists.  By this name for the port
+to Windows, where another program can hold the file (GH #10003)."
+  (%posix-open path flags))
+
+(defun %delete-file (path &key (wait t))
+  "Delete the file at PATH, a pathname or a namestring; signals when it
+cannot, a missing file included.  WAIT does nothing here: it is for the
+port to Windows (GH #10003)."
+  (declare (ignore wait))
+  (delete-file path))
+
 (defun %posix-rmdir (path)
   "rmdir(2): removes the empty directory at PATH."
   (when (minusp (cffi:foreign-funcall "rmdir" :string (%native-path path)

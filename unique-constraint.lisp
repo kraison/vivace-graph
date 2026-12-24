@@ -209,6 +209,20 @@ graph's table is keyed by KEY-HASH-FORM: two keys equal in value are one
         ;; the composite (key id) is specific to this node -- removes only its entry
         (remove-from-skip-list (unique-index-skip-list uix) (list key id)))))
 
+(defun %uix-place (uix)
+  (list :unique-index (unique-index-owner-name uix)
+        (or (unique-index-slot-names uix) (unique-index-slot-name uix))))
+
+(defun %uix-step (function uix key id)
+  "UIX-PUT or UIX-REMOVE, FUNCTION, now or in the plan that is being made,
+which refuses a key that UIX cannot hold.  A memory graph's table takes any."
+  (when (and (planning-p) (null (unique-index-table uix)))
+    (if (eq function 'uix-put)
+        (check-index-entry (unique-index-skip-list uix) (list key id) nil
+                           (%uix-place uix))
+        (check-entry-order key (%uix-place uix))))
+  (plan-or-do function uix key id))
+
 (defun uix-count (uix)
   "Number of live entries in UIX (backend-agnostic)."
   (let ((tbl (unique-index-table uix)))
@@ -680,8 +694,8 @@ null semantics a reader would assume were unchanged (GH #107)."
   "Runtime twin of DEF-UNIQUE (GH #378): declare the uniqueness
 constraint on OWNER-CLASS's SLOTS tuple in GRAPH-NAME from data, building
 it now -- STRICTLY, a pre-existing duplicate signals -- if the graph is
-open.  Idempotent; returns the UNIQUE-TUPLE-SPEC.  The macro expands to
-this."
+open: commits to it wait meanwhile.  Idempotent; returns the
+UNIQUE-TUPLE-SPEC.  The macro expands to this."
   (let ((spec (make-unique-tuple-spec
                :owner-name owner-class
                :slot-names (%normalize-slots slots)
@@ -689,9 +703,11 @@ this."
                :name name
                :canonicalize canonicalize
                :scope scope)))
-    (register-unique-tuple-spec spec)
+    ;; Or a commit planned before would not claim its keys (GH #10061).
     (let ((g (lookup-graph graph-name)))
-      (when g (%ensure-unique-tuple-built g spec :strict-p t)))
+      (with-commits-held-off (g)
+        (register-unique-tuple-spec spec)
+        (when g (%ensure-unique-tuple-built g spec :strict-p t))))
     spec))
 
 (defmacro undef-unique (owner-class graph-name &key slots name)
@@ -724,7 +740,8 @@ or tuple."
                        :key #'fourth)
                  (find :origin (class-unique-tuple-specs (class-of node) graph)
                        :key #'fourth)))
-    (set-node-origin graph (id node) (%current-authoring-origin graph))))
+    (plan-or-do 'set-node-origin graph (id node)
+                (%current-authoring-origin graph))))
 
 (defun %uix-claim (node graph)
   "Claim NODE's unique keys -- both the single-slot (:UNIQUE) and multi-slot
@@ -735,7 +752,7 @@ or tuple."
     (dolist (d slots)
       (let* ((uix (%unique-index-for-write graph d))
              (key (%unique-key uix (slot-value node (first d)) node graph)))
-        (when key (uix-put uix key (id node)))))
+        (when key (%uix-step 'uix-put uix key (id node)))))
     ;; A NIL UIX means the constraint is not built; claiming into a
     ;; conjured empty one is what GH #129 fixed.  The build that
     ;; eventually runs scans this node like any other.
@@ -743,7 +760,7 @@ or tuple."
       (let ((uix (%unique-tuple-index-for graph d)))
         (when uix
           (let ((key (%unique-tuple-key uix node graph)))
-            (when key (uix-put uix key (id node)))))))))
+            (when key (%uix-step 'uix-put uix key (id node)))))))))
 
 (defun %uix-release (node graph)
   "Release NODE's unique keys -- both forms (GH #107) -- on delete / old value
@@ -752,11 +769,11 @@ of an update."
     (let ((uix (%unique-tuple-index-for graph d)))   ; NIL = unbuilt, GH #129
       (when uix
         (let ((key (%unique-tuple-key uix node graph)))
-          (when key (uix-remove uix key (id node)))))))
+          (when key (%uix-step 'uix-remove uix key (id node)))))))
   (dolist (d (class-unique-slots (class-of node)))
     (let* ((uix (%unique-index-for-write graph d))
            (key (%unique-key uix (slot-value node (first d)) node graph)))
-      (when key (uix-remove uix key (id node))))))
+      (when key (%uix-step 'uix-remove uix key (id node))))))
 
 (defgeneric apply-tx-write-to-unique-indexes (write graph)
   (:method (write graph) (declare (ignore write graph)) nil))
@@ -790,6 +807,9 @@ this same transaction, tracked via INTRA.  A no-op when KEY is NIL (the
 null-exempt case).  Shared by VALIDATE-UNIQUE-CONSTRAINTS's single-slot
 (:UNIQUE) and multi-slot (DEF-UNIQUE) passes (GH #107)."
   (when key
+    (unless (unique-index-table uix)
+      (check-entry-order key (list :unique-index owner-name
+                                   slot-designator)))
     (let ((holder (uix-lookup uix key)))
       (when (and holder
                  (not (equalp holder node-id))
@@ -1061,13 +1081,14 @@ skip list -> B+ tree): reopen with :INDEX-BACKEND :BPLUS-TREE, then call this (t
 parallel of REGENERATE-ALL-VIEWS / REBUILD-SPATIAL-INDEX).  Unlike REBUILD-UNIQUE-
 INDEXES, which reuses whatever index is already present, this frees the old backing
 stores first so the rebuild creates fresh ones on the new backend, then persists
-the new backend tags to the sidecar."
-  (drop-unique-indexes graph)            ; %UNIQUE-INDEX-FOR now recreates fresh
-  (rebuild-unique-indexes graph)                 ; repopulate on the current backend
-  ;; One whose type has no node, as an open's installs (GH #651).
-  (install-unique-slot-constraints graph)
-  (install-unique-tuple-constraints graph)
-  (save-unique-index-roots graph)                ; persist new backend tags
+the new backend tags to the sidecar.  Commits to GRAPH wait meanwhile."
+  (with-commits-held-off (graph)
+    (drop-unique-indexes graph)          ; %UNIQUE-INDEX-FOR now recreates fresh
+    (rebuild-unique-indexes graph)       ; repopulate on the current backend
+    ;; One whose type has no node, as an open's installs (GH #651).
+    (install-unique-slot-constraints graph)
+    (install-unique-tuple-constraints graph)
+    (save-unique-index-roots graph))     ; persist new backend tags
   graph)
 
 ;;; ---------------------------------------------------------------------------
@@ -1155,7 +1176,7 @@ instead, as %PLAIN-IN-A-PEER-STORE-P says (GH #583)."
   (when (and (indexes graph) (unique-indexes graph))
     (if (%plain-in-a-peer-store-p graph)
         (let ((file (unique-index-root-file (location graph))))
-          (when (probe-file file) (delete-file file)))
+          (when (probe-file file) (%delete-file file)))
         (%save-unique-index-roots graph))))
 
 (defun %plain-in-a-peer-store-p (graph)

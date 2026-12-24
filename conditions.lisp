@@ -131,6 +131,62 @@ gone (deleted mid-session, or a bug); the close itself completed ~
 (GH #246)."
                      (dirty-marker-already-gone-location c)))))
 
+(define-condition write-during-commit-error (error)
+  ;; %CHECK-NOT-COMMITTING, %COMMIT (GH #10053).  OPERATION is :MAKE, :SET,
+  ;; :SAVE, :DELETE or :COMMIT; SLOT is NIL unless it is :SET.
+  ((operation :initarg :operation :reader write-during-commit-error-operation)
+   (node :initarg :node :initform nil :reader write-during-commit-error-node)
+   (slot :initarg :slot :initform nil :reader write-during-commit-error-slot))
+  (:report (lambda (c s)
+             (format s "A function that a commit calls may only read, and ~
+this one was to ~A.  A view's map and reduce functions, a :CANONICALIZE or ~
+:CURRENT-P function, a NODE-GEOMETRY method and a commit validator are such ~
+functions."
+                     (let ((node (write-during-commit-error-node c)))
+                       (ecase (write-during-commit-error-operation c)
+                         (:make (format nil "make the node ~A" node))
+                         (:set (format nil "set ~A of ~A"
+                                       (write-during-commit-error-slot c)
+                                       node))
+                         (:save (format nil "save ~A" node))
+                         (:delete (format nil "delete ~A" node))
+                         (:commit "commit another transaction to the same ~
+store")))))))
+
+(define-condition index-entry-error (error)
+  ;; CHECK-INDEX-ENTRY, CHECK-ENTRY-ORDER: nothing was written (GH #10043).
+  ;; PLACE is (KIND CLASS NAME); REASON is :NO-ORDER, :NOT-STORABLE or
+  ;; :TOO-LARGE; DETAIL says more, or is NIL.
+  ((key :initarg :key :reader index-entry-error-key)
+   (place :initarg :place :reader index-entry-error-place)
+   (reason :initarg :reason :reader index-entry-error-reason)
+   (detail :initarg :detail :initform nil :reader index-entry-error-detail))
+  (:report (lambda (c s)
+             (destructuring-bind (kind class name) (index-entry-error-place c)
+               (let* ((*print-length* 8) (*print-level* 3) (*print-pretty* nil)
+                      (key (prin1-to-string (index-entry-error-key c))))
+                 (format s "Nothing was changed: ~A~:[~;...~] cannot be a ~
+key of the ~(~A~) ~S of ~S.  ~A~@[ (~A)~]"
+                         (subseq key 0 (min 80 (length key)))
+                         (> (length key) 80)
+                         (substitute #\Space #\- (string kind)) name class
+                         (ecase (index-entry-error-reason c)
+                           (:no-order "It, or a part of it, has no order.")
+                           (:not-storable "It, or its value, cannot be stored.")
+                           (:too-large "It is too long for a B+ tree."))
+                         (index-entry-error-detail c)))))))
+
+(define-condition older-transaction-unsettled-error (error)
+  ;; SETTLE-UNMARKED-FILES: nothing was written (GH #10029).
+  ((file :initarg :file :reader older-transaction-file)
+   (cause :initarg :cause :reader older-transaction-cause))
+  (:report (lambda (c s)
+             (format s "Nothing was changed: the log file ~A of an older ~
+transaction can be neither marked nor deleted (~A), and an open would apply ~
+it again over anything newer.  Free the file and try again."
+                     (older-transaction-file c)
+                     (older-transaction-cause c)))))
+
 (define-condition store-registry-conflict (error)
   ;; A store's persisted type-ids and the image registry disagree, and no
   ;; open, write or handshake may paper over it: the losing id is already in
@@ -260,14 +316,6 @@ removed."
                (format stream
                        "No such graph view: ~A/~A"
                        class-name view-name)))))
-
-(define-condition view-lock-error (error)
-  ((message :initarg :message))
-  (:report (lambda (error stream)
-             (with-slots (message) error
-               (format stream
-                       "View locking error: '~A'"
-                       message)))))
 
 ;;; Spatial / GEOS conditions.  Defined in core (GEOS-free) so the refine seam
 ;;; and its callers can reference them whether or not the graph-db/geos add-on

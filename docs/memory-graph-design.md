@@ -179,7 +179,8 @@ is exactly why override-at-node-ops is the low-churn seam. `memory-graph-mixin`
 **Views / spatial**
 - `init-spatial-index` / `restore-spatial-index` `(memory-graph-mixin)` — create a
   `mem-spatial-index` (no heap address / `.root` sidecar); rebuilt on open in v1.
-- `add-to-views` / `update-in-views` / `remove-from-views` — maintain `mem-view`s.
+- `plan-view-writes` / `store-view-plans` / `remove-from-views` — maintain
+  `mem-view`s (`view-plan.lisp`).
 
 **Open / close / durability**
 - `make-memory-graph` / `open-memory-graph` — build empty `mem-*` structures,
@@ -214,7 +215,7 @@ geohash keys (a hashtable cannot do this). So we build one component —
   mirroring the cursor API (cleaner), or (b) parameterize `skip-list.lisp` to use
   in-RAM nodes instead of heap addresses (bigger refactor). Default to (a) for v1.
 
-- **Views (`mem-view`).** Maintained live on write (`add-to-views` etc. → the
+- **Views (`mem-view`).** Maintained live on write (`store-view-plans` → the
   view's `mem-ordered-map`) and, in v1, **rebuilt on open** by scanning all nodes
   through each `map-fn`. Trivial at target scale (767 vertices / 1527 edges) and
   it kills the ~23 s first-population on-disk skip-list rebuild.

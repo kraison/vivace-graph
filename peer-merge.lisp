@@ -166,7 +166,7 @@ change or close loses it" (graph-name graph) (peer-log-file log) c))))
   "Close and delete LOG: the table it is of has been written whole."
   (close-peer-log log)
   (when (probe-file (peer-log-file log))
-    (delete-file (peer-log-file log)))
+    (%delete-file (peer-log-file log)))
   (setf (peer-log-unlogged-p log) nil))
 
 (defun ensure-field-stamps (graph)

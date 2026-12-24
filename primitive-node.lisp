@@ -483,6 +483,9 @@ documents, and the heap read replaces them (stored values win)."
         (node-slot-value instance slot-keyword-name)
         (call-next-method))))
 
+;; transactions.lisp
+(declaim (ftype function %check-node-not-committing))
+
 (defun check-slot-mutation-allowed (node slot-name)
   "Signal MUTATING-UNREGISTERED-NODE unless the current transaction may write
 NODE's persistent slots: it may write a COPY it registered, or a node it
@@ -497,7 +500,8 @@ trusted unconditionally here, mirroring CREATE-NODE's own TYPEP guard
   (when (typep *transaction* 'tx)
     (unless (or (gethash node (copies *transaction*))
                 (node-created-in-transaction-p node *transaction*))
-      (error 'mutating-unregistered-node :node node :slot slot-name))))
+      (error 'mutating-unregistered-node :node node :slot slot-name))
+    (%check-node-not-committing node slot-name)))
 
 (defmethod (setf slot-value-using-class) :around
     (new-value (class node-class) instance slot)
@@ -559,6 +563,7 @@ values we just set."
          (slot-keyword-name (%persistent-slot-keyword class slot-name)))
     (if (and slot-keyword-name (not *initializing-node*))
         (progn
+          (when *transaction* (%check-node-not-committing instance slot-name))
           (maybe-init-node-data instance)
           (setf (data instance)
                 (delete slot-keyword-name (data instance) :key #'car))

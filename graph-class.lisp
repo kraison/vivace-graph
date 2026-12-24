@@ -317,6 +317,23 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                    (unpin-read-epoch ,tm ,tok)))
                (progn ,@body))))))
 
+;; Here for its callers, some of which are compiled before
+;; transactions.lisp.
+(defmacro with-commits-held-off ((graph) &body body)
+  "BODY with no commit of GRAPH under way.  GRAPH may be NIL, or have no
+transaction manager yet, in an open.  A commit has looked its indexes up
+before it stores: one that is made, dropped or built again must not come in
+between (GH #10061)."
+  `(call-with-commits-held-off (lambda () ,@body) ,graph))
+
+(defun call-with-commits-held-off (function graph)
+  (let ((tm (and graph
+                 (slot-boundp graph 'transaction-manager)
+                 (transaction-manager graph))))
+    (if tm
+        (call-with-transaction-manager-lock function tm)
+        (funcall function))))
+
 (defclass master-graph (graph)
   ((replication-mbox :accessor replication-mbox :initarg :replication-mbox)
    (replication-listener :accessor replication-listener :initarg :replication-listener)

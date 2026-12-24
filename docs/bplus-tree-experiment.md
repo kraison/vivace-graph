@@ -31,7 +31,9 @@ wiring is the next step; the benchmark exercises the tree directly).
 - **Write path is correctness-first:** insert/remove **read-modify-write the whole
   page** (a page is bounded, so this is O(1) in n). Splits propagate up; a root
   split grows height. A split point is chosen by accumulated bytes, not entry
-  count, so a page of small entries still takes large ones (GH #404).
+  count, so a page of small entries still takes large ones (GH #404). Where no
+  point leaves two halves that fit, a leaf is parted at the new entry, which
+  gets a page of its own: any entry within a page (4,080 octets) fits (#10043).
   `update-in-skip-list` holds the write lock across its remove and add, so a
   reader never sees the key absent in between; a cursor crosses leaves by
   re-seeking past the last key it emitted, never by the sibling link copied

@@ -270,6 +270,15 @@ are dead the moment the next page is chosen."
         (+ 2 klen 2 (length (third entry)))  ; klen + key + vlen + val
         (+ 2 klen 8))))                       ; klen + key + child ptr
 
+(defun bpt-entry-limit (tree)
+  "The octets of the largest entry that fits into TREE: a page's."
+  (- (%bpt-page-size tree) +bpt-p-slots-offset+))
+
+(defun bpt-entry-size (klen vlen)
+  "The most that an entry takes of a page, for a key of KLEN octets and a
+value of VLEN: both, in a leaf, or the key, where it separates two pages."
+  (max (+ klen vlen 6) (+ klen 12)))
+
 (defun %bpt-encode-page (tree leaf-p link entries)
   "Encode ENTRIES into a fresh page buffer.  Return the buffer, or NIL if the
 entries do not fit in a page (caller must split)."
@@ -602,6 +611,8 @@ a hole reclaimed on the next compaction.  Count decremented; free pointer unchan
 ;;;   :no-split                        inserted, page did not split
 ;;;   (SEP-DKEY SEP-SKEY RIGHT-ADDR)   page split; parent must insert this
 ;;;                                    separator pointing at the new right page.
+;;; and, second, true when the key is still to be inserted: a leaf was split
+;;; to make room for it (%BPT-SPLIT-LEAF).
 
 (defun %bpt-insert-sorted-leaf (tree entries dkey skey sval)
   "Insert (DKEY SKEY SVAL) into leaf ENTRIES keeping key order.  Return the new
@@ -633,23 +644,52 @@ entry list, or :DUP if an equal key is already present."
             (progn (push (list dkey skey child) out) (setf placed t))
             (progn (push e out) (setf rest (cdr rest))))))))
 
-(defun %bpt-split-index (leaf-p entries)
+(defun %bpt-split-index (tree leaf-p entries)
   "Where to split ENTRIES: the first index whose earlier cells hold half
-the bytes, so a page of mixed sizes splits into two that fit (GH #404).
-Each side keeps at least one entry; an internal split keeps one each side
-of the entry that moves up."
-  (let* ((sizes (mapcar (lambda (e) (+ 2 (%bpt-entry-cell-size leaf-p e)))
-                        entries))
-         (half (/ (reduce #'+ sizes) 2))
-         (n (length entries))
-         (acc 0)
-         (i 0))
-    (dolist (s sizes)
-      (incf acc s)
-      (incf i)
-      (when (>= acc half)
-        (return)))
-    (max 1 (min i (- n (if leaf-p 1 2))))))
+the bytes, so a page of mixed sizes splits into two that fit (GH #404);
+where they do not, the nearest index at which both fit.  Each side keeps
+at least one entry; an internal split keeps one each side of the entry
+that moves up.  In an internal page there always is one, the new entry's; in
+a leaf there may be none.  => the index, and whether both sides fit."
+  (let* ((sizes (map 'vector (lambda (e) (+ 2 (%bpt-entry-cell-size leaf-p e)))
+                     entries))
+         (n (length sizes))
+         (last (max 1 (- n (if leaf-p 1 2))))
+         (room (- (%bpt-page-size tree) +bpt-p-slots-offset+))
+         (total (reduce #'+ sizes))
+         (left 0)
+         (half nil)
+         (fitting '()))
+    (loop for i from 1 to last
+          do (incf left (aref sizes (1- i)))
+             (when (and (null half) (>= (* 2 left) total))
+               (setf half i))
+             (when (and (<= left room)
+                        (<= (- total left (if (or leaf-p (= i n))
+                                              0
+                                              (aref sizes i)))
+                            room))
+               (push i fitting)))
+    (let ((half (or half last)))
+      (if fitting
+          (values (reduce (lambda (a b)
+                            (if (< (abs (- b half)) (abs (- a half))) b a))
+                          fitting)
+                  t)
+          (values half nil)))))
+
+(defun %bpt-split-leaf-at (tree addr link entries mid)
+  "Write ENTRIES, a leaf's, to page ADDR and a new right page, which begins
+with entry MID; its key is copied up as the separator, and stays there."
+  (let* ((right (subseq entries mid))
+         (right-addr (%bpt-alloc-page tree))
+         (sep (first right)))
+    ;; Right's next is the old next, and left's is right.
+    (%bpt-write-page tree right-addr (%bpt-encode-page tree t link right))
+    (%bpt-write-page tree addr
+                     (%bpt-encode-page tree t right-addr
+                                       (subseq entries 0 mid)))
+    (list (first sep) (second sep) right-addr)))
 
 (defun %bpt-store-or-split (tree addr leaf-p link entries)
   "Write ENTRIES back to page ADDR, splitting if they overflow.  Return :NO-SPLIT
@@ -662,7 +702,7 @@ or (SEP-DKEY SEP-SKEY RIGHT-ADDR)."
         ;; encode returned NIL and the write signalled a type error, and
         ;; the right page leaked (GH #404).
         (let* ((n (length entries))
-               (mid (%bpt-split-index leaf-p entries)))
+               (mid (%bpt-split-index tree leaf-p entries)))
           (when (< n 2)
             (error "B+ tree: single entry too large for a ~A-byte page"
                    (%bpt-page-size tree)))
@@ -674,17 +714,7 @@ or (SEP-DKEY SEP-SKEY RIGHT-ADDR)."
             (error "B+ tree: entries too large for two ~A-byte pages"
                    (%bpt-page-size tree)))
           (if leaf-p
-              ;; Leaf split: right keeps the upper half; its first key is copied
-              ;; up as the separator (the key itself STAYS in the right leaf).
-              (let* ((left (subseq entries 0 mid))
-                     (right (subseq entries mid))
-                     (right-addr (%bpt-alloc-page tree))
-                     (sep (first right)))
-                (%bpt-write-page tree right-addr
-                                 (%bpt-encode-page tree t link right))   ; right.next = old next
-                (%bpt-write-page tree addr
-                                 (%bpt-encode-page tree t right-addr left)) ; left.next = right
-                (list (first sep) (second sep) right-addr))
+              (%bpt-split-leaf-at tree addr link entries mid)
               ;; Internal split: the middle entry moves UP (removed from this
               ;; level); its child becomes the right node's P0.
               (let* ((left (subseq entries 0 mid))
@@ -699,11 +729,16 @@ or (SEP-DKEY SEP-SKEY RIGHT-ADDR)."
 
 (defun %bpt-split-leaf (tree addr buf dkey skey sval)
   "Overflowing leaf: decode BUF, add the new entry, partition into two pages.
-Returns (SEP-DKEY SEP-SKEY RIGHT-ADDR)."
+=> (SEP-DKEY SEP-SKEY RIGHT-ADDR), and true when the entry is still to be
+inserted: it fits with neither the entries before it nor those after it, so
+the page is parted there, for the entry to have one of its own (GH #10043)."
   (multiple-value-bind (lp link entries) (%bpt-decode-page tree buf)
     (declare (ignore lp))
-    (%bpt-store-or-split tree addr t link
-                         (%bpt-insert-sorted-leaf tree entries dkey skey sval))))
+    (let* ((all (%bpt-insert-sorted-leaf tree entries dkey skey sval))
+           (at (position skey all :key #'second :test #'eq)))
+      (if (nth-value 1 (%bpt-split-index tree t all))
+          (values (%bpt-store-or-split tree addr t link all) nil)
+          (values (%bpt-split-leaf-at tree addr link entries at) t)))))
 
 (defun %bpt-split-internal (tree addr buf sep-dkey sep-skey right-addr)
   "Overflowing internal node: decode BUF, add the separator, partition."
@@ -728,44 +763,62 @@ Returns (SEP-DKEY SEP-SKEY RIGHT-ADDR)."
         ;; Internal: descend to the right child, then absorb any split it returns.
         (multiple-value-bind (idx exact) (%bpt-page-bsearch tree buf n dkey)
           (declare (ignore exact))
-          (let* ((child (if (< idx 0) (buf-u64 buf +bpt-p-link-offset+) (%bpt-slot-child buf idx)))
-                 (res (%bpt-insert tree child dkey skey sval)))
-            (cond ((eq res :dup) :dup)
-                  ((eq res :no-split) :no-split)
-                  (t
-                   (destructuring-bind (sep-dkey sep-skey right-addr) res
-                     ;; BUF is our snapshot; the recursion only touched descendants,
-                     ;; so it is still valid.  Insert the separator in place or split.
-                     (multiple-value-bind (sidx sx) (%bpt-page-bsearch tree buf n sep-dkey)
-                       (declare (ignore sx))
-                       (let ((sins (1+ sidx)))
-                         (if (%bpt-page-insert-at tree buf nil sins sep-skey right-addr)
-                             (progn (%bpt-write-page tree addr buf) :no-split)
-                             (%bpt-split-internal tree addr buf sep-dkey sep-skey right-addr))))))))))))
+          (let ((child (if (< idx 0)
+                           (buf-u64 buf +bpt-p-link-offset+)
+                           (%bpt-slot-child buf idx))))
+            (multiple-value-bind (res again)
+                (%bpt-insert tree child dkey skey sval)
+              (if (atom res)
+                  (values res again)
+                  (destructuring-bind (sep-dkey sep-skey right-addr) res
+                    ;; BUF is our snapshot; the recursion only touched
+                    ;; descendants, so it is still valid.  Insert the
+                    ;; separator in place or split.
+                    (let ((sins (1+ (%bpt-page-bsearch tree buf n
+                                                       sep-dkey))))
+                      (cond ((%bpt-page-insert-at tree buf nil sins
+                                                  sep-skey right-addr)
+                             (%bpt-write-page tree addr buf)
+                             (values :no-split again))
+                            (t
+                             (values (%bpt-split-internal
+                                      tree addr buf sep-dkey sep-skey
+                                      right-addr)
+                                     again))))))))))))
+
+(defun %bpt-check-entry-size (tree skey sval)
+  (let ((size (bpt-entry-size (length skey) (length sval))))
+    (when (> size (bpt-entry-limit tree))
+      (error "B+ tree: an entry of ~D octets, of the ~D that a page holds"
+             size (bpt-entry-limit tree)))))
 
 (defun bpt-insert (tree dkey skey sval)
   "Insert DKEY -> value.  DKEY is the deserialized key; SKEY / SVAL the serialized
 key / value bytes.  Duplicate keys are a no-op (returns NIL); returns T on insert."
+  (%bpt-check-entry-size tree skey sval)
   (with-bpt-write-lock (tree)
     (with-bpt-write (tree)
-      (let ((res (%bpt-insert tree (%bpt-root tree) dkey skey sval)))
-        (cond ((eq res :dup) nil)
-              (t
-               (when (consp res)
-                 ;; Root split: grow a new internal root.
-                 (destructuring-bind (sep-dkey sep-skey right-addr) res
-                   (let ((new-root (%bpt-alloc-page tree))
-                         (old-root (%bpt-root tree)))
-                     (%bpt-write-page
-                      tree new-root
-                      (%bpt-encode-page
-                       tree nil old-root
-                       (list (list sep-dkey sep-skey right-addr))))
-                     (setf (%bpt-root tree) new-root)
-                     (incf (%bpt-height tree)))))
-               (incf (%bpt-count tree))
-               (%bpt-sync-root tree)
-               t))))))
+      (loop
+        (multiple-value-bind (res again)
+            (%bpt-insert tree (%bpt-root tree) dkey skey sval)
+          (when (eq res :dup)
+            (return nil))
+          (when (consp res)
+            ;; Root split: grow a new internal root.
+            (destructuring-bind (sep-dkey sep-skey right-addr) res
+              (let ((new-root (%bpt-alloc-page tree))
+                    (old-root (%bpt-root tree)))
+                (%bpt-write-page
+                 tree new-root
+                 (%bpt-encode-page
+                  tree nil old-root
+                  (list (list sep-dkey sep-skey right-addr))))
+                (setf (%bpt-root tree) new-root)
+                (incf (%bpt-height tree)))))
+          (unless again
+            (incf (%bpt-count tree))
+            (%bpt-sync-root tree)
+            (return t)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Remove (with merge-on-delete rebalancing)
@@ -1052,6 +1105,19 @@ copied link is all there is (an empty first leaf)."
               key
               (funcall (%bpt-key-serializer tree) key)
               (funcall (%bpt-value-serializer tree) value)))
+
+(defmethod check-index-entry ((tree bplus-tree) key value place)
+  (call-next-method)
+  (multiple-value-bind (klen vlen)
+      (%check-storable key value (%bpt-key-serializer tree)
+                       (%bpt-value-serializer tree) place)
+    (let ((size (bpt-entry-size klen vlen))
+          (limit (bpt-entry-limit tree)))
+      (when (> size limit)
+        (error 'index-entry-error
+               :key key :place place :reason :too-large
+               :detail (format nil "~D octets with its value, of ~D"
+                               size limit))))))
 
 (defmethod remove-from-skip-list ((tree bplus-tree) key
                                   &optional (value nil value-p))
