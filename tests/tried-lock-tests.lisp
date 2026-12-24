@@ -378,8 +378,10 @@ runs under a lock that is kept for a sleeper."
 
 #+sbcl
 (test a-release-wakes-the-oldest-sleeper
-  "By the release, not by the sleeper's own look, which is out of reach."
-  (%tl-with ((graph-db::*lock-look* 30))
+  "By the release, not by the sleeper's own look, which is out of reach;
+and a sleeper that has not been passed its patience is handed nothing."
+  (%tl-with ((graph-db::*lock-look* 30)
+             (graph-db::*lock-patience-floor* most-positive-fixnum))
     (let ((lock (graph-db::make-tried-lock "test"))
           (got nil)
           (thread nil))
@@ -391,33 +393,44 @@ runs under a lock that is kept for a sleeper."
                             (setf got t))))))
         (is-true (%tl-sleeping lock 1)))
       (is-true (%tl-join thread))
-      (is-true got))))
+      (is-true got)
+      (is (zerop (graph-db::tried-lock-handed lock))))))
 
 #+sbcl
-(test a-patient-sleeper-is-not-handed-the-lock
-  "With patience without end it gets the lock as anyone does, woken at a
-release; nothing is kept for it."
-  (%tl-with ((graph-db::*processors-online* 8)
-             (graph-db::*lock-patience-floor* most-positive-fixnum))
-    (let ((lock (graph-db::make-tried-lock "test"))
-          (stop nil)
-          (takes 0))
-      (is-true
-       (%tl-threads
-        2 (lambda (i)
-            (if (zerop i)
-                (loop until stop
-                      do (graph-db::with-tried-lock (lock) (%tl-spin 2000))
-                         (%tl-spin 20000))
-                (unwind-protect
-                     (let ((graph-db:*lock-tries* 0))
-                       (dotimes (k 5)
-                         (graph-db::with-tried-lock (lock) (incf takes))
-                         (sleep 0.002)))
-                  (setf stop t))))
-        :timeout 60))
-      (is (= 5 takes))
-      (is (zerop (graph-db::tried-lock-handed lock))))))
+(test a-lock-reserved-meanwhile-is-let-go
+  "A thread looks, sees no reservation, and takes the mutex; the lock was
+reserved for another in between.  It lets go and runs nothing until the
+reservation is gone."
+  (let* ((lock (graph-db::make-tried-lock "test"))
+         (look (fdefinition 'graph-db::%reserved-for-another-p))
+         (other (bt:make-thread (lambda () (sleep 30))))
+         (wait (graph-db::make-lock-wait other 0 0))
+         (looks 0)
+         (ran-reserved :not-run)
+         (thread nil))
+    (setf (graph-db::tried-lock-reserved lock) wait)
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db::%reserved-for-another-p)
+                 (lambda (lock)
+                   ;; The first look is the one before the take.
+                   (and (< 1 (incf looks)) (funcall look lock))))
+           (setf thread
+                 (bt:make-thread
+                  (lambda ()
+                    (let ((graph-db:*lock-tries* 0))
+                      (graph-db::with-tried-lock (lock)
+                        (setf ran-reserved
+                              (graph-db::tried-lock-reserved lock)))))))
+           (is-true (%tl-sleeping lock 1) "it let go, and sleeps")
+           (is (eq :not-run ran-reserved))
+           (is (null (sb-thread:mutex-owner
+                      (graph-db::tried-lock-mutex lock))))
+           (setf (graph-db::tried-lock-reserved lock) nil)
+           (is-true (%tl-join thread) "its own look finds the lock")
+           (is (null ran-reserved)))
+      (setf (fdefinition 'graph-db::%reserved-for-another-p) look)
+      (sb-thread:terminate-thread other))))
 
 #+sbcl
 (test a-sleeper-joins-before-its-last-try

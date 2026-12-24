@@ -102,6 +102,7 @@ than its patience."
 #+sbcl
 (progn
 
+(declaim (notinline %reserved-for-another-p)) ; a test swaps it
 (defun %reserved-for-another-p (lock)
   "Is LOCK kept for a take of another thread?"
   (let ((wait (tried-lock-reserved lock)))
