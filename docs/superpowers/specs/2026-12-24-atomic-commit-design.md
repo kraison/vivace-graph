@@ -152,8 +152,11 @@ Then:
   Windows only (#10031). This is a check and not a reservation: if
   another program fills the disk in the moments after it, that is a
   case for section 7.
-- **`transaction-id.dat` is opened once**, with the store, and written
-  through that descriptor. Nobody can then hold it closed.
+- **`transaction-id.dat` is opened here**, and written in step 8
+  through that descriptor. A program that holds it closed, or a process
+  with no descriptor left, refuses the commit. (Changed while planning:
+  it was to stay open with the store. Then nothing could replace the
+  file on Windows, which a test does.)
 - **A file that must grow in step 8 after all does so**, and is logged
   and counted. The tests fail on a count above zero, so that an
   estimate that is too low is found there.
@@ -323,9 +326,9 @@ a slave or a peer does inside its own apply; a store with no log file.
   off first, so that bad data changes nothing. For what is left, the
   store stops too, and the marker of #573 has the open repair it. Now
   readers go on beside it.
-- **A replay on a peer** sets the field stamps of the op too. Now it
-  records the op alone. What a real kill loses of the stamps is
-  #10041, and not part of this.
+- **A replay on a peer** records the op alone now. That it sets the
+  field stamps too, and what a real kill loses of them, is #10041, a
+  fix of its own.
 - **A bulk load or restore without a log** does the same, but has
   nothing to go forward from. A failure in the writing stops it for
   good, with an error that says so, and it is built again, as now
@@ -390,12 +393,15 @@ The session's, approved by Kevin with the design:
 
 Each part ends with its tests, and is of use alone:
 
-1. The test points, the list of locks, and the speed before.
-2. Hold off, keep warnings, `transaction-id.dat` open, settle the
-   older file, finish a name that cannot be taken back.
+1. The test points, the list of locks, and the speed before. Planned
+   with part 2.
+2. Hold off, keep warnings, `transaction-id.dat` opened first, settle
+   the older file.
 3. The plan: ordered and unique indexes, spatial, then views and their
-   totals (#657, #10039, #10040).
+   totals (#657, #10039, #10040). Old versions are removed after the
+   mark.
 4. Room, on every system (#10031).
 5. The store that stops, the count of those inside for every read, and
-   its recovery.
+   its recovery; then a name that cannot be taken back, which ends
+   there.
 6. The open that sets aside; slaves; peers; restores.
