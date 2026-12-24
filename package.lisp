@@ -329,6 +329,7 @@
            #:delete-node
            #:commit
            #:rollback
+           #:transaction-committed-p
            #:*transaction*
            #:*read-snapshots*
            #:read-transaction

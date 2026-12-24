@@ -15,6 +15,7 @@
   (:shadowing-import-from #:graph-db #:!)
   (:import-from #:graph-db
                 #:rollback
+                #:transaction-committed-p
                 ;; the evaluator entry point (GH #301)
                 #:validate-writes #:validation-report
                 #:validation-report-violations

@@ -1274,15 +1274,16 @@ not here is applied even then: it hides nothing, and an edge may need it
             (push (shipped-node-write w graph) final))))
       (setf final (nreverse final))
       (when final
-        (with-pulled-writes (graph)
-          (apply-pulled-writes final graph tx-id)
-          ;; The stamps here are of values that are gone.  One could be
-          ;; past the hub's next edit of its field (GH #565).
-          (dolist (w final)
-            (remove-node-field-stamps graph (id w)))
-          ;; For a restart: the cursor moves only at the end of the pull.
-          (persist-highest-transaction-id tx-id graph)
-          (apply-pulled-writes-to-indexes final graph))))
+        (holding-off-interrupts
+          (with-pulled-writes (graph)
+            (apply-pulled-writes final graph tx-id)
+            ;; The stamps here are of values that are gone.  One could be
+            ;; past the hub's next edit of its field (GH #565).
+            (dolist (w final)
+              (remove-node-field-stamps graph (id w)))
+            ;; For a restart: the cursor moves only at the end of the pull.
+            (persist-highest-transaction-id tx-id graph)
+            (apply-pulled-writes-to-indexes final graph)))))
     again))
 
 (defun apply-peer-authored-op (graph op)
@@ -1324,17 +1325,19 @@ ops."
           (dolist (c conflicts)
             (setf (peer-conflict-op-id c) (peer-op-op-id op)))
           (record-peer-conflicts graph conflicts)
-          (with-pulled-writes (graph)
-            (apply-pulled-writes final-writes graph (peer-op-tx-id op))
-            (apply-pulled-writes-to-indexes final-writes graph))
-          ;; Stamp the fields that took a new value.
-          (dolist (s stamp-updates)
-            (destructuring-bind (nid slot lam org) s
-              (set-node-field-stamp graph nid slot lam org)))
-          (persist-peer-pull-cursor (peer-op-tx-id op) graph)
-          (record-applied-op graph (peer-op-op-id op) lamport)
-          ;; B1/PT-8: advance our Lamport clock past the stamp we just applied.
-          (peer-observe-lamport graph lamport))
+          (holding-off-interrupts
+            (with-pulled-writes (graph)
+              (apply-pulled-writes final-writes graph (peer-op-tx-id op))
+              (apply-pulled-writes-to-indexes final-writes graph))
+            ;; Stamp the fields that took a new value.
+            (dolist (s stamp-updates)
+              (destructuring-bind (nid slot lam org) s
+                (set-node-field-stamp graph nid slot lam org)))
+            (persist-peer-pull-cursor (peer-op-tx-id op) graph)
+            (record-applied-op graph (peer-op-op-id op) lamport)
+            ;; B1/PT-8: advance our Lamport clock past the stamp we just
+            ;; applied.
+            (peer-observe-lamport graph lamport)))
         t)))
 
 ;;; ---------------------------------------------------------------------------
@@ -1655,12 +1658,15 @@ its type index, and REPAIR-CUT-PULL finishes it (GH #573)."
                                   :if-does-not-exist :create)
           (with-standard-io-syntax
             (prin1 (mapcar #'string-id nodes) out))))
-      (with-pulled-writes (graph)
-        (dolist (n nodes) (when (typep n 'edge)   (peer-purge-node graph n)))
-        (dolist (n nodes) (when (typep n 'vertex) (peer-purge-node graph n))))
-      (when (probe-file file)
-        (%delete-file file))
-      (forget-peer-conflicts graph ids))))
+      (holding-off-interrupts
+        (with-pulled-writes (graph)
+          (dolist (n nodes)
+            (when (typep n 'edge) (peer-purge-node graph n)))
+          (dolist (n nodes)
+            (when (typep n 'vertex) (peer-purge-node graph n))))
+        (when (probe-file file)
+          (%delete-file file))
+        (forget-peer-conflicts graph ids)))))
 
 (defun finish-cut-purge (graph)
   "Purge again the nodes of a purge that was stopped part way, if any."

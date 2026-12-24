@@ -118,7 +118,7 @@ condition's type."
 
 (defvar *cs-origin* (id16 7) "The author of what a device pulls.")
 
-(defun %cs-peer-p (role) (member role '(:peer :pull)))
+(defun %cs-peer-p (role) (member role '(:peer :pull :ship :purge)))
 
 (defun %cs-make (role path)
   "A new store for ROLE at PATH, filled."
@@ -184,17 +184,39 @@ its place."
        (graph-db::%posix-reopen place graph-db::+o-wronly+)
        (graph-db::transaction-manager g)))))
 
-(defun %cs-pull (g)
-  "Apply %CS-COMMIT to the device G as an op of another's."
+(defun %cs-loaded (g)
+  "%CS-COMMIT on G, which is refused, as its log file reads."
   (multiple-value-bind (octets place) (%cs-log-file g)
     (%cs-write-file octets place)
-    (let ((file (graph-db::load-tx-file place)))
-      (delete-file place)
-      (graph-db::apply-peer-authored-op
-       g (graph-db::make-peer-op
-          :kind :authored :op-id (graph-db::gen-op-id) :origin *cs-origin*
-          :lamport 9 :tx-id (graph-db::transaction-id file)
-          :writes (graph-db::writes file))))))
+    (prog1 (graph-db::load-tx-file place)
+      (delete-file place))))
+
+(defun %cs-pull (g)
+  "Apply %CS-COMMIT to the device G as an op of another's."
+  (let ((file (%cs-loaded g)))
+    (graph-db::apply-peer-authored-op
+     g (graph-db::make-peer-op
+        :kind :authored :op-id (graph-db::gen-op-id) :origin *cs-origin*
+        :lamport 9 :tx-id (graph-db::transaction-id file)
+        :writes (graph-db::writes file)))))
+
+(defun %cs-ship (g)
+  "Apply what %CS-COMMIT writes to the device G as nodes a hub ships:
+each a create, and none that is deleted."
+  (let ((file (%cs-loaded g)))
+    (graph-db::apply-peer-create-writes
+     g (graph-db::transaction-id file)
+     (loop for write in (graph-db::writes file)
+           unless (typep write 'graph-db::tx-delete)
+             collect (make-instance 'graph-db::tx-create
+                                    :node (graph-db::node write)))
+     *cs-origin*)))
+
+(defun %cs-purge (g)
+  "Purge an item and an edge from the device G, as its hub asks."
+  (graph-db::apply-peer-purge
+   g (cons (id (%cs-find "c"))
+           (map-edges #'id g :collect-p t :edge-type 'cs-link))))
 
 (defun %cs-replay (g role path)
   "Close G, put the log file of %CS-COMMIT where a kill leaves it, and
@@ -292,6 +314,8 @@ what before all of it."
                  ((:commit :memory :peer) (%cs-commit) g)
                  (:slave (%cs-receive g) g)
                  (:pull (%cs-pull g) g)
+                 (:ship (%cs-ship g) g)
+                 (:purge (%cs-purge g) g)
                  (:replay (setf g (%cs-replay (shiftf g nil) role path))))))
         (multiple-value-bind (outcome)
             (if (null step)
@@ -354,3 +378,155 @@ an open; nothing when the caller got an error, all when it got none."
 until it is taken off the list."
   (is (equal *cs-broken-by-an-error*
              (mapcar #'first (%cs-broken :error)))))
+
+;;; --- What comes from outside waits ----------------------------------------
+
+(defparameter *cs-few*
+  '((graph-db::apply-tx-write 2)
+    (graph-db::add-to-views 1)
+    (graph-db::apply-tx-write-to-unique-indexes 1)
+    (graph-db::persist-highest-transaction-id 1))
+  "Steps for the ways in and the faults that need not go through all.")
+
+(defun %cs-few (role)
+  "*CS-FEW*, or what ROLE does instead."
+  (case role
+    (:pull (append (butlast *cs-few*)
+                   '((graph-db::persist-peer-pull-cursor 1)
+                     (graph-db::record-applied-op 1))))
+    (:purge '((graph-db::peer-purge-node 2)
+              (graph-db::forget-peer-conflicts 1)))
+    (t *cs-few*)))
+
+(defmacro with-cs-store ((g before) &body body)
+  "BODY with G a new store, *GRAPH* too, and BEFORE its state."
+  (let ((dir (gensym "DIR")))
+    `(with-temp-directory (,dir)
+       (let* ((,g (%cs-make :commit (namestring ,dir)))
+              (*graph* ,g)
+              (,before (%cs-state ,g)))
+         (declare (ignorable ,before))
+         (unwind-protect (progn ,@body)
+           (%cs-close ,g))))))
+
+(test held-off-work-is-finished-first
+  (dolist (fault '(:limit :thread-end))
+    (let ((done nil))
+      (is (eq (if (eq :limit fault) :limit :thread-ended)
+              (%cs-outcome (lambda ()
+                             (graph-db::holding-off-interrupts
+                               (%cs-fault fault)
+                               (setf done t))
+                             (sleep 1)))))
+      (is-true done "~A" fault))))
+
+#+sbcl
+(test a-deadline-does-not-cut-held-off-work
+  "A lock that is busy past the caller's deadline is waited for."
+  (let* ((lock (bt:make-lock)) (held (bt:make-semaphore))
+         (holder (bt:make-thread
+                  (lambda ()
+                    (bt:with-lock-held (lock)
+                      (bt:signal-semaphore held)
+                      (sleep 0.3))))))
+    (bt:wait-on-semaphore held :timeout 30)
+    (is (eq :had-it
+            (handler-case
+                (sb-sys:with-deadline (:seconds 0.05)
+                  (graph-db::holding-off-interrupts
+                    (bt:with-lock-held (lock) :had-it)))
+              (sb-sys:deadline-timeout () :cut))))
+    (bt:join-thread holder)))
+
+(test a-time-limit-leaves-no-part-of-a-commit
+  (is (null (%cs-broken :limit))))
+
+(test the-end-of-its-thread-leaves-no-part-of-a-commit
+  (is (null (%cs-broken :thread-end :steps *cs-few*))))
+
+(test a-time-limit-leaves-no-part-in-the-other-ways-in
+  (dolist (role '(:memory :peer :replay :slave :pull :ship :purge))
+    (let ((broken (%cs-broken :limit :role role :steps (%cs-few role))))
+      (is (null broken) "~A: ~S" role broken))))
+
+(test a-limit-that-waits-for-the-lock-refuses-the-commit
+  "Nothing is held off before the commit takes effect."
+  (with-cs-store (g before)
+    (let ((taken (bt:make-semaphore)) (let-go (bt:make-semaphore))
+          (holder nil))
+      (flet ((hold ()
+               (graph-db::with-transaction-manager-lock
+                   ((graph-db::transaction-manager g))
+                 (bt:signal-semaphore taken)
+                 (bt:wait-on-semaphore let-go :timeout 20))))
+        (is (eq :limit
+                (%af-call-swapping
+                 'graph-db::prepare-tx-persistence
+                 (lambda (old)
+                   (lambda (tx)
+                     (let ((me (bt:current-thread)))
+                       (setf holder (bt:make-thread #'hold))
+                       (bt:wait-on-semaphore taken :timeout 20)
+                       (bt:make-thread
+                        (lambda ()
+                          (sleep 0.3)
+                          (bt:interrupt-thread
+                           me (lambda ()
+                                (bt:signal-semaphore let-go)
+                                (error 'cs-time-limit))))))
+                     (funcall old tx)))
+                 (lambda () (%cs-outcome #'%cs-commit)))))
+        (bt:join-thread holder)
+        (is (equal before (%cs-state g)))
+        (is (null (%rl-files g "txn")))))))
+
+(test a-commit-inside-held-off-code-commits
+  "The caller's limit comes when the caller's code ends."
+  (with-cs-store (g before)
+    (let ((committed nil))
+      (is (eq :limit (%cs-outcome
+                      (lambda ()
+                        (graph-db::holding-off-interrupts
+                          (%cs-fault :limit)
+                          (%cs-commit)
+                          (setf committed t))
+                        (sleep 1)))))
+      (is-true committed)
+      (is (equal '(1 7 nil 4) (getf (%cs-state g) :unique))))))
+
+(test a-limit-in-the-clean-up-leaves-no-log-file
+  (with-cs-store (g before)
+    (is (eq :limit
+            (%af-call-swapping
+             'graph-db::discard-transaction-file
+             (lambda (old)
+               (lambda (&rest arguments)
+                 (%cs-fault :limit)
+                 (apply old arguments)))
+             (lambda () (%cs-outcome #'%cs-commit)))))
+    (is (null (%rl-files g "txn")))
+    (is (equal '(1 7 nil 4) (getf (%cs-state g) :unique)))))
+
+(test a-transaction-says-whether-it-took-effect
+  "NIL in its body and after a refusal, true after a limit that came late."
+  (with-cs-store (g before)
+    (let ((tx nil) (inside :unasked))
+      (flet ((said-with (step fault)
+               (%af-call-swapping
+                step
+                (lambda (old)
+                  (lambda (&rest arguments)
+                    (%cs-fault fault)
+                    (apply old arguments)))
+                (lambda ()
+                  (%cs-outcome
+                   (lambda ()
+                     (with-transaction ()
+                       (setf tx graph-db::*transaction*
+                             inside (transaction-committed-p tx))
+                       (%cs-new "e" 5))))))
+               (transaction-committed-p tx)))
+        (is-false (said-with 'graph-db::validate-live-heads :error))
+        (is (null inside))
+        (is-true (said-with 'graph-db::apply-tx-write :limit))
+        (is (null inside))))))

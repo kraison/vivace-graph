@@ -8,6 +8,20 @@
   (declare (ignore condition))
   (muffle-warning))
 
+(defmacro holding-off-interrupts (&body body)
+  "BODY, which no time limit, other interrupt or end of its thread cuts:
+what comes meanwhile is acted on after it, unless a caller holds it off
+too.  Trap: nothing ends a BODY that never returns.  On another Lisp than
+these it is BODY alone (GH #10029)."
+  #+sbcl
+  ;; A deadline is no interrupt: a wait for a lock looks at it itself.
+  `(sb-sys:with-deadline (:seconds nil :override t)
+     (sb-sys:without-interrupts ,@body))
+  #+ccl `(ccl:without-interrupts ,@body)
+  #+ecl `(mp:without-interrupts ,@body)
+  #+lispworks `(mp:with-interrupts-blocked ,@body)      ; not tried
+  #-(or sbcl ccl ecl lispworks) `(progn ,@body))
+
 (defun get-random-bytes (&optional (count 16))
   "COUNT random octets from the system, in a fresh vector."
   (%system-random-bytes count))
