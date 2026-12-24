@@ -848,7 +848,9 @@ cl-temporal-extent."
                (:file "slave-connection-tests") ; GH #547, #549
                (:file "recovered-log-tests") ; GH #551, #556
                (:file "applied-flag-tests")  ; GH #10027
-               (:file "commit-steps-tests")  ; GH #10029
+               ;; GH #10029; ECL lets interrupts in (GH #10047).
+               #-ecl
+               (:file "commit-steps-tests")
                (:file "mailbox-tests") ; GH #557
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140
