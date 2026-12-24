@@ -300,7 +300,10 @@ does not leave the store as it was."
                      "~A ~A ~S" role name key))))))
 
 (test a-key-that-cannot-be-stored-refuses-the-commit
-  "A bit vector has an order, and a memory graph takes one."
+  "A bit vector has an order, and a memory graph takes one; its unique
+index takes any key."
+  (with-cp-store (g path :role :memory)
+    (is (eq :ok (%cp-commit (%cp-as-key :unique (make-hash-table))))))
   (dolist (role '(:commit :memory))
     (with-cp-store (g path :role role)
       (let ((before (%cp-state g))
