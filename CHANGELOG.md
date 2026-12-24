@@ -346,6 +346,40 @@ between releases; cutting a release renames it to the new version and dates it.
   an update had changed, and two dated claims moved to one subject in one
   transaction were not compared with each other.
 
+- **A program started from a saved image made the same node ids at every
+  start, and wrote its new nodes over the stored ones** (#10028).
+  `save-lisp-and-die` keeps the random states that ids were drawn from. The
+  ids of authored operations repeated too, and a hub takes an operation
+  whose id it has seen as one it already applied. Every id now comes from
+  the system's random source. As a second guard, a generated id that is
+  stored already signals `duplicate-key-error` in place of overwriting; an
+  id given with `:id` is taken as before. Rebuild an image saved with an
+  earlier version, and look in its stores for missing nodes.
+- **A vector in an indexed or unique slot broke the index at the second
+  one** (#657). Vectors had no place in the key order. For `:index` the
+  commit signalled after it was durable and left the entry out, and a store
+  closed after that could refuse to open; a memory graph took duplicates in
+  a `:unique` slot. Vectors now compare item by item, in ordered, unique and
+  count indexes and in views, and sort after lists and before timestamps.
+  A store that met this opens again; run `rebuild-secondary-indexes` on it
+  once, and look for duplicates in a memory graph's unique slots.
+- **After a kill between two commits, a spatial query could miss a large
+  geometry, and went on missing it** (#10030). Such a kill leaves no log
+  file, so the open trusted the last clean close's record of how coarsely
+  geometries are stored. A clean close now marks that record as settled and
+  an open takes the mark off, so the next open after a kill derives the
+  spatial indexes again, also when `.dirty` was deleted by hand. **The first
+  open of each store that may hold a geometry does so once**, for an earlier
+  release left no mark and its record may be wrong; it reads every node.
+- **A memory graph killed while it wrote its image lost the whole store**
+  (#10036). The image was written over the old one, whose log files were
+  gone. It is now written beside it, flushed to disk and renamed into place.
+  `schema.dat` and `views.dat` were written in place too, and are replaced
+  whole now.
+- **A memory graph killed while a checkpoint cleared its log could come back
+  with an older value** (#10037). The log files are deleted oldest first,
+  and no further than the first that cannot be deleted.
+
 - **A bit vector can no longer be stored: `serialize` signals** (#10017).
   It was stored without its length, so `#*0010` came back as `#*10`. One
   already in a store, or sent by a peer, is still read. A snapshot that

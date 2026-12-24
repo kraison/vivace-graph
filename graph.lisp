@@ -48,8 +48,7 @@ the one .tmp name.")
 same directory, then rename(2) (%POSIX-RENAME) into place.  A crash mid-write
 leaves only the .tmp file behind; PATH itself is always either the previous
 complete sidecar or the new one, never a partial write.  Shared by the
-spatial/unique/secondary index sidecar writers -- the only three that
-CL-STORE:STORE a live index sidecar in place."
+index sidecar writers, SAVE-SCHEMA and SAVE-VIEWS (GH #10036)."
   (let ((tmp (format nil "~A.tmp" (namestring path))))
     (with-recursive-lock-held (*sidecar-write-lock*)
       (cl-store:store object tmp)
@@ -76,10 +75,10 @@ index rather than a rebuild, so renaming would make a downgrade fail silently.
 Downgrade after migration is unsupported either way."
   (format nil "~A/spatial-index.root" location))
 
-(defun save-spatial-index-roots (graph &key (complete t))
+(defun save-spatial-index-roots (graph &key (complete t) settled)
   "Persist every spatial index's root, precision, backend, insert cap and precision
-histogram, plus a COMPLETE marker.  Called at CLOSE-GRAPH and by the rebuild/
-regenerate admin ops -- NOT on the commit path.  It deliberately never runs while a
+histogram, plus a COMPLETE marker.  Called at CLOSE-GRAPH, by OPEN-GRAPH and by the
+rebuild/regenerate admin ops -- NOT on the commit path.  It deliberately never runs while a
 transaction holds the manager lock: it once fired on an index creation and on a
 coarsest-precision decrease, but that put CL-STORE file I/O on the post-durability
 commit path under that lock (a convoy point and a failure-injection point after the
@@ -95,6 +94,10 @@ index is back in place, so a crash in between leaves a sidecar that is perfectly
 readable and internally well-formed, but RESTORE-SPATIAL-INDEX-ROOTS must still
 refuse to trust it -- the alternative is a reopen that silently treats an index the
 crash never got to recreate as legitimately empty, forever.
+
+SETTLED is true only from CLOSE-GRAPH.  A sidecar without it was written while the
+store was open, and a commit may have added an index or a coarser cell since: the
+next open re-derives the indexes (GH #10030).
 
 No-op on a graph with no INDEXES heap -- a memory-graph, whose indexes are in-RAM
 mem-skip-lists with no heap address to persist.  Its spatial registry rides the
@@ -115,6 +118,7 @@ checkpoint image instead."
                (spatial-indexes graph))
       (%atomic-cl-store (list :format +spatial-index-format+
                               :complete complete
+                              :settled settled
                               :indexes roots)
                         (spatial-indexes-root-file (location graph)))))
   nil)
@@ -143,10 +147,15 @@ DESTRUCTURING-BIND default below, not as a special case, so a graph already on t
 current format is never forced into a needless rebuild by this change.
 
 A COMPLETE v3 or v4 sidecar is stale but still ADOPTED before the fall-back --
-see the comment at the OPEN below."
+see the comment at the OPEN below.
+
+The second value is true when the sidecar is not SETTLED: no clean close wrote it,
+or an engine before GH #10030 did.  Its roots are open, but the caller must
+re-derive the indexes before a query reads one."
   (let ((file (and (indexes graph) (spatial-indexes-root-file (location graph)))))
     (when (and file (probe-file file))
-      (destructuring-bind (&key format indexes (complete t) &allow-other-keys)
+      (destructuring-bind (&key format indexes (complete t) settled
+                           &allow-other-keys)
           (handler-case (cl-store:restore file)
             (error (e)
               (warn "Spatial index sidecar ~A is unreadable (~A); re-deriving the ~
@@ -179,7 +188,7 @@ see the comment at the OPEN below."
                            :precision precision :backend backend
                            :max-cells max-cells
                            :precision-counts counts))))
-                (eql format +spatial-index-format+))
+                (values (eql format +spatial-index-format+) (not settled)))
             (bplus-tree-interrupted-write (c)
               (warn "A spatial index was being written when its ~
 process died (~A); re-deriving the spatial indexes from the nodes." c)
@@ -979,7 +988,7 @@ policy.dat's ~S; the file wins."
       (log:info "Initializing buffer pool.")
       (ensure-buffer-pool buffer-pool-size))
     (let (heap vertex-table edge-table indexes ve-index-in ve-index-out
-          vev-index graph)
+          vev-index graph spatial-unsettled-p)
       ;; GH #224: same STATE-tracking as MAKE-GRAPH -- MAKE-INSTANCE
       ;; evaluates its initarg value-forms before it runs, so push each
       ;; opened resource as soon as it is bound.
@@ -1098,7 +1107,11 @@ policy.dat's ~S; the file wins."
         ;; Spatial indexes: reopen from the v5 sidecar by root address (no node
         ;; scan, and -- critically -- no fresh allocation orphaning last run's
         ;; ordered maps in a region GC-HEAP never sweeps).
-        (if (restore-spatial-index-roots graph)
+        (if (multiple-value-bind (restored-p unsettled-p)
+                (restore-spatial-index-roots graph)
+              ;; Settled below, after the replay (GH #10030).
+              (setf spatial-unsettled-p (and restored-p unsettled-p))
+              restored-p)
             (report-degraded-spatial-indexes graph)
             (progn
               ;; No current sidecar: a fresh graph, a pre-v3 one whose single
@@ -1164,6 +1177,9 @@ policy.dat's ~S; the file wins."
         ;; real data against this (possibly pre-existing) store's heap;
         ;; %ABORT-GRAPH-OPEN must not delete .dirty past this point.
         (setf (%gos-mutated state) t)
+        ;; From here to a clean close the spatial sidecar is not
+        ;; settled, whatever becomes of .dirty (GH #10030).
+        (save-spatial-index-roots graph)
         ;; A peer's state, before the replay: that puts an op the feed
         ;; lacks in the feed, records it as applied, and gives a node it
         ;; creates to its author (GH #555).
@@ -1277,12 +1293,14 @@ policy.dat's ~S; the file wins."
           ;; so skip %COUNT-CELL.  A too-fine clamp would then silently miss a
           ;; coarsely-stored geometry.  Re-derive every spatial index from the now-
           ;; authoritative (replayed) nodes; this reconstructs the histogram exactly
-          ;; and re-persists the sidecar.  Only on recovery -- a clean open has no
-          ;; WAL tail, so the fast sidecar restore above stands untouched.  (This is
+          ;; and re-persists the sidecar.  So too where no log file is left: a
+          ;; process killed between commits leaves none, and the sidecar says
+          ;; that no clean close wrote it (GH #10030).  After a clean close the
+          ;; fast sidecar restore above stands untouched.  (This is
           ;; why the commit path no longer writes the sidecar on a coarsening or an
           ;; index creation: crash-correctness comes from this rebuild, not from
           ;; CL-STORE I/O under the transaction-manager lock.)
-          (when crash-recovery-p
+          (when (or crash-recovery-p spatial-unsettled-p)
             ;; Nothing to re-derive where no node can hold a geometry:
             ;; the rebuild would walk every node for nothing (GH #521).
             (when (%graph-may-hold-geometry-p graph)
@@ -1605,7 +1623,7 @@ a snapshot failure does NOT abort the close (GH #120)."
       ;; Spatial indexes (v3 sidecar): the addresses are already durable from
       ;; creation, but the precision histogram is only in RAM, so this close is
       ;; what makes the coarsest-precision clamp survive the reopen intact.
-      (save-spatial-index-roots graph)
+      (save-spatial-index-roots graph :settled t)
       ;; A failed snapshot must NOT abort the close (GH #120).  For a DISK graph
       ;; the snapshot is a LOGICAL BACKUP; durability is the heap/lhash mmaps
       ;; plus the transaction journal.  Aborting here leaves every mmap open and

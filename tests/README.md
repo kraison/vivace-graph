@@ -90,6 +90,12 @@ stores. `LK_TREE` names another checkout to load: on a release
 before 5.2.1 every round loses entries. Run it after a change to
 `linear-hash.lisp`.
 
+`tests/saved-image-ids.sh` saves an SBCL image with the engine in it,
+starts it three times on one store, and checks that every start's nodes
+are there and that no two starts made the same id (#10028). It takes
+under a minute, and CI runs it. Run it after a change to how an id is
+made.
+
 `tests/slave-keepalive.sh` runs the slave connection suite in a user
 network namespace (`unshare -rn`), where
 `a-slave-notices-a-master-that-vanished` drops every packet between a

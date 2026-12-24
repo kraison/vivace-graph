@@ -928,3 +928,18 @@ the node as it is (GH #658)."
                   (ryow-node-tag c) tag)
             (is (= 0 (hits "v")))
             (is (= 1 (hits "w")))))))))
+
+(test ryow-a-vector-key-is-found-in-its-transaction
+  "An own node under a vector key answers to an equal vector, not only
+to the same one (GH #657, #658)."
+  (with-ryow-graph (g)
+    (with-transaction ()
+      (let ((n (make-ryow-cost :ck (vector 1 "a") :cu (vector 2 "b"))))
+        (flet ((found (nodes) (mapcar #'id nodes)))
+          (is (equalp (list (id n))
+                      (found (index-lookup g 'ryow-cost 'ck
+                                           (vector 1 "a")))))
+          (is (null (index-lookup g 'ryow-cost 'ck (vector 1 "b"))))
+          (is (equalp (id n) (id (unique-lookup g 'ryow-cost 'cu
+                                                (vector 2 "b")))))
+          (is (null (unique-lookup g 'ryow-cost 'cu (vector 2)))))))))

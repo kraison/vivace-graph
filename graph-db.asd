@@ -53,7 +53,7 @@
                #+(or sbcl lispworks ecl) (:file "mmap" :depends-on ("rw-lock" "posix"))
                #-(or sbcl lispworks ecl) (:file "mmap" :depends-on ("queue" "posix"))
                (:file "pcons" :depends-on ("mmap"))
-               (:file "node-id" :depends-on ("package" "posix"))
+               (:file "node-id" :depends-on ("package" "globals" "posix"))
                (:file "buffer-pool" :depends-on ("pcons" "node-id"))
                (:file "serialize" :depends-on ("conditions" "buffer-pool" "cl-store-ecl"))
                ;; Shared print/read control-set macros for every line-
@@ -830,6 +830,7 @@ cl-temporal-extent."
                (:file "rest-http-tests")
                (:file "prolog-stress-tests")
                (:file "memory-graph-tests")
+               (:file "node-id-tests")            ; GH #10028
                (:file "unique-constraint-tests")
                (:file "unique-constraint-paths-tests") ; GH #604
                (:file "index-tests")

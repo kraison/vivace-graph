@@ -2575,7 +2575,7 @@ crash orphans one."
 (defun gen-op-id ()
   "A fresh 16-byte op-id (random v4 uuid) identifying an authored change event.
 Stable across re-homing -- the hub never re-mints it (design §3 #2)."
-  (uuid:uuid-to-byte-array (uuid:make-v4-uuid)))
+  (gen-v4-uuid))
 
 (defvar *peer-rehome-op* nil
   "Bound to (OP-ID ORIGIN LAMPORT) while a hub re-homes a device-pushed authored op

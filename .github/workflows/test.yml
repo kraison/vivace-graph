@@ -25,7 +25,7 @@ concurrency:
 jobs:
   full-suite:
     runs-on: [self-hosted, Linux]
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - name: cl-temporal-extent at master head
@@ -191,6 +191,11 @@ jobs:
         run: |
           CL_SOURCE_REGISTRY="$PWD//:$HOME/ci-deps-vivace-graph/cl-temporal-extent/:" \
             tests/load-examples.sh
+      # One saved image, started three times on one store (GH #10028).
+      - name: a saved image makes new ids at each start
+        run: |
+          CL_SOURCE_REGISTRY="$PWD//:$HOME/ci-deps-vivace-graph/cl-temporal-extent/:" \
+            tests/saved-image-ids.sh
       # A claim family that adopts the form with links over stored
       # claims: two images, since a class is image-wide (GH #630).
       - name: a claim family adopts links over stored claims
