@@ -958,7 +958,8 @@ until the new one is whole and on disk; an error leaves it (GH #10036)."
     (unwind-protect
          (progn
            (funcall writer tmp)
-           (%posix-fsync-file tmp)
+           ;; A string would be taken for a native name.
+           (%posix-fsync-file (pathname tmp))
            (%rename-file tmp file)
            (setf written-p t))
       (unless written-p

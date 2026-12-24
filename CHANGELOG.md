@@ -68,9 +68,10 @@ between releases; cutting a release renames it to the new version and dates it.
   swaps, restore, compaction and backup work there too (#10009). What is
   still to come: `docs/windows.md`.
 
-- **A copy of a store keeps its holes on Windows** (#10009): a shadow, a
-  restore and a migration's backup of a new store take about 2 MB there,
-  not its whole 12 GB.
+- **A copy of a store keeps its holes on Windows** (#10009): a shadow
+  and a migration's backup of a new store take about 2 MB there, not its
+  whole 12 GB. A copy to a disk without sparse files, a USB stick with
+  exFAT for instance, is refused.
 - **A commit is refused while the disk is almost full, on Windows**
   (#10008): `disk-room-low-error`, with less free than
   `*minimum-disk-room*` (256 MB) and twice the transaction's size; and an
@@ -549,11 +550,14 @@ between releases; cutting a release renames it to the new version and dates it.
   store. The old store now gets its name back and serves again, and the
   error is the rename's own. If that fails too, `shadow-recovery-failed`
   names the directory (`shadow-recovery-failed-retired`) and the repair.
+  `restore-system` did put the old store back, but hid a failure to, with
+  the same empty directory: it signals the same error now.
 - **Discarding a shadow, or pruning a retired generation, stops at links**
   (#10009). `discard-shadow` and `prune-retired-generations` removed a
   link or junction in the directory together with what it led to on
   Windows; and a shadow's path that is itself a link lost its target's
-  files. Only the link goes now, on every platform.
+  files. Only the link goes now, on every platform. A directory that
+  cannot be read is an error, and not journaled as deleted.
 - **The system journal is mended on Windows too** (#10008). Its torn last
   record was cut off while the journal was still open for reading, which
   Windows refuses. It is cut off after the read now, on every platform.

@@ -693,7 +693,8 @@ rename-back is not enough on its own -- the journal still claims the
 live generation moved to RETIRED, which it no longer has.  Once the
 rename-back itself succeeds, a :RETIRE-LIVE-ABORTED record cancels it
 (RETIRED-GENERATIONS' journal-join excludes any path a
-:RETIRE-LIVE-ABORTED names)."
+:RETIRE-LIVE-ABORTED names).  When it does not, %PUT-STORE-BACK signals
+and nothing is reopened (GH #10009)."
   (let* ((graph (%lookup-store-by-key name))
          ;; The live graph's own name, not the journal keyword: reopens
          ;; must re-register under the caller's key (GH #178).
@@ -701,11 +702,12 @@ rename-back itself succeeds, a :RETIRE-LIVE-ABORTED record cancels it
          (live (%trimmed-namestring (location graph)))
          (from (getf entry :from))
          (retired (%retired-path-for clock live))
-         (done nil) (retire-live-ok nil))
+         (moved nil) (done nil) (retire-live-ok nil))
     (%close-quiesced graph timeout)
     (handler-case
         (progn
           (%rename-directory live retired)
+          (setq moved t)
           (journal-append clock :retire-live :store name :retired retired)
           (setq retire-live-ok t)
           (%rename-directory from live)
@@ -717,13 +719,12 @@ rename-back itself succeeds, a :RETIRE-LIVE-ABORTED record cancels it
                           :exact (getf entry :exact))
           (%reopen-and-resume name live clock t))
       (error (original)
-        (unless done
-          (let ((rolled-back
-                  (ignore-errors (%rename-directory retired live) t)))
-            (when (and retire-live-ok rolled-back)
-              (ignore-errors
-               (journal-append clock :retire-live-aborted
-                               :store name :retired retired)))))
+        (when (and moved (not done))
+          (%put-store-back retired live original)
+          (when retire-live-ok
+            (ignore-errors
+             (journal-append clock :retire-live-aborted
+                             :store name :retired retired))))
         (handler-case (%reopen-and-resume name live clock t)
           (error (recovery)
             (error 'shadow-recovery-failed :original original
@@ -756,14 +757,16 @@ journal says what actually happened (GH #171)."
          (name (graph-name graph))
          (live (%trimmed-namestring (location graph)))
          (policy (store-recovery-policy live))
-         (retired (%retired-path-for clock live)))
+         (retired (%retired-path-for clock live))
+         (moved nil))
     (%close-quiesced graph timeout)
     (handler-case
         (progn
           (%rename-directory live retired)
+          (setq moved t)
           (journal-append clock :retire-live :store name :retired retired))
       (error (original)
-        (ignore-errors (%rename-directory retired live))
+        (when moved (%put-store-back retired live original))
         (handler-case (%reopen-and-resume name live clock t)
           (error (recovery)
             (error 'shadow-recovery-failed :original original

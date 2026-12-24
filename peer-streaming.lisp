@@ -1821,7 +1821,7 @@ GRAPH's place (%REPLACE-STORE)."
 the journal, and every op the device made is pushed, so its logs go."
   (let ((location (%directory-pathname (location graph))))
     (checkpoint-memory-graph graph)
-    (close-graph graph :snapshot-p nil)
+    (%close-and-clear-marker graph :snapshot-p nil)
     (dolist (log (directory (merge-pathnames "tx/replication-*.log"
                                              location)))
       (%delete-file log))

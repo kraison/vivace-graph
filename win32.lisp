@@ -358,7 +358,11 @@ T; signals where the volume has no sparse files."
 what is there.  Returns PATH.  Trap: open it with :IF-EXISTS :OVERWRITE;
 :SUPERSEDE makes another file, which can have none."
   (let ((fd (%posix-open path (logior +o-rdwr+ +o-creat+ +o-trunc+))))
-    (unwind-protect (%mark-sparse fd)
+    (unwind-protect
+         (handler-case (%mark-sparse fd)
+           (error (e)
+             (error "~A: its disk has no sparse files, and a copy of a store ~
+there would take its whole length: ~A" (%native-path path) e)))
       (%posix-close fd)))
   path)
 

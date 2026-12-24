@@ -404,7 +404,7 @@ in DIRECTORY, its native path, but the names in KEPT (GH #10001).  Signals
 no error: the failure that led here is the one to report.  A store that
 would not close is left, with its .dirty."
   (handler-case
-      (progn (close-graph graph :snapshot-p nil)
+      (progn (%close-and-clear-marker graph :snapshot-p nil)
              (%delete-contents directory kept))
     (error (c)
       (log:warn "MIGRATE-GRAPH: what a failed migration made was left: ~A"
@@ -709,14 +709,17 @@ ones named in the list KEEP.  A link is unlinked, never followed."
 (defun %delete-store-tree (directory)
   "Delete the directory at the pathname DIRECTORY and all in it, never
 through a link: DIRECTORY itself may be one, and only the link goes then.
-Returns false when nothing is there.  Trap: any path is deleted, so the
-caller checks it first (GH #10009)."
+Returns false when nothing is there, and signals when what is there cannot
+be read.  Trap: any path is deleted, so the caller checks it first
+(GH #10009)."
   (let ((bare (%directory-namestring-bare directory)))
     (cond ((%posix-readlink bare) (%posix-unlink bare) t)
           ((%posix-directory-p bare)
            (%delete-contents bare)
            (%posix-rmdir bare)
-           t))))
+           t)
+          ((or (%posix-realpath bare) (probe-file directory))
+           (error "~A cannot be read as a directory; not deleted." bare)))))
 
 (defun %delete-replacement-directory (directory)
   "Delete DIRECTORY, its marker last, so that a kill part way leaves it

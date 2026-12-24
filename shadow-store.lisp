@@ -190,23 +190,24 @@ safety story for DISCARD-SHADOW, which deletes trees (GH #170)."
   ;; The copy step failed AND the post-close recovery reopen also
   ;; failed: the store may be stuck closed and needs a manual
   ;; OPEN-GRAPH.  Both conditions are carried so neither is lost
-  ;; (GH #170, fix round 1).  RETIRED is the directory the store is left
-  ;; in when a swap could not rename it back (GH #10009).
+  ;; (GH #170, fix round 1).  A swap and a restore signal it too.  RETIRED
+  ;; is the directory the store is left in when it could not be renamed
+  ;; back (GH #10009).
   ((original :initarg :original :reader shadow-recovery-failed-original)
    (recovery :initarg :recovery :reader shadow-recovery-failed-recovery)
    (retired :initarg :retired :initform nil
             :reader shadow-recovery-failed-retired))
   (:report (lambda (c s)
              (if (shadow-recovery-failed-retired c)
-                 (format s "SWAP-IN-SHADOW failed (~A) and could not ~
+                 (format s "A swap or a restore failed (~A) and could not ~
 rename the old store back (~A).  The store is closed and whole at ~A; ~
 REPAIR-INTERRUPTED-SWAP renames it back, then OPEN-GRAPH opens it."
                          (shadow-recovery-failed-original c)
                          (shadow-recovery-failed-recovery c)
                          (shadow-recovery-failed-retired c))
-                 (format s "SHADOW-STORE failed (~A) and the recovery ~
-reopen ALSO failed (~A) -- the store is left closed; a manual ~
-OPEN-GRAPH is required."
+                 (format s "A shadow, a swap or a restore failed (~A), and ~
+opening the store again failed too (~A).  The store is left closed; open it ~
+with OPEN-GRAPH."
                          (shadow-recovery-failed-original c)
                          (shadow-recovery-failed-recovery c))))))
 
@@ -506,6 +507,16 @@ the OLD store and resignal, vs. recover onto the NEW one and return --
 is unit-testable on its own."
   (and (aref progress 0) t))
 
+(defun %put-store-back (retired live original)
+  "Rename the store at RETIRED back to LIVE, after ORIGINAL stopped what
+moved it.  When that fails too, signals SHADOW-RECOVERY-FAILED, and nothing
+may be opened at LIVE: OPEN-GRAPH would make a directory there, which
+REPAIR-INTERRUPTED-SWAP takes for the store (GH #10009)."
+  (handler-case (%rename-directory retired live)
+    (error (recovery)
+      (error 'shadow-recovery-failed :original original :recovery recovery
+                                     :retired retired))))
+
 (defun %swap-in-shadow-1 (name location shadow-location clock progress)
   "The risky middle of SWAP-IN-SHADOW, run after the live store is
 already closed: rename live away, rename shadow in, journal, reopen.
@@ -535,11 +546,7 @@ may be opened at LOCATION (GH #10009)."
     (%rename-directory live retired-path)
     (handler-case (%rename-directory shadow live)
       (error (original)
-        (handler-case (%rename-directory retired-path live)
-          (error (recovery)
-            (error 'shadow-recovery-failed :original original
-                                           :recovery recovery
-                                           :retired retired-path)))
+        (%put-store-back retired-path live original)
         (error original)))
     ;; Completion is THIS point, not the journal record below (#212).
     (setf (aref progress 0) t (aref progress 1) retired-path)
@@ -632,8 +639,7 @@ clock (GRAPH-SYSTEM-CLOCK is NIL)."))
     (let ((progress (vector nil nil)))
       (handler-case
           (%swap-in-shadow-1 name location shadow-location clock progress)
-        ;; Nothing is at LOCATION, and OPEN-GRAPH would make a directory
-        ;; there, which REPAIR-INTERRUPTED-SWAP takes for the store.
+        ;; %PUT-STORE-BACK's: nothing is at LOCATION to reopen.
         (shadow-recovery-failed (e) (error e))
         (error (original)
           (if (%swap-completed-p progress)

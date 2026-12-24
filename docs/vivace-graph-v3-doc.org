@@ -6490,6 +6490,8 @@ nothing stranded, it returns ~:nothing-to-do~ rather than erroring.
 ~restore-system~ refuses to start at all while a registered store is in
 this state (reason ~:interrupted-swap~), naming the tool rather than
 attempting to reason about which side holds the truth.
+A swap or a restore that could not rename the old store back leaves the
+same state, and its ~shadow-recovery-failed~ names this tool (#10009).
 
 **Limitations, stated plainly.** There is no point-in-time rewind
 *inside* a generation — ~snapshot~/~replay~ (Chapter 11) is the only
@@ -8736,7 +8738,7 @@ This chapter provides a categorized reference for the most important exported sy
   Signalled by ~swap-in-shadow~ when both renames completed but something after them (typically the ~:swap~ journal append, GH #212) failed; the swap itself succeeded and the new generation is reopened and returned normally. Reader: ~swap-recovered-warning-original~.
 
 - ~shadow-recovery-failed~ (condition) ::
-  Signalled by ~shadow-store~ or ~swap-in-shadow~ when *both* the original operation and its recovery reopen failed — the store may be left closed and needs a manual ~open-graph~. Readers: ~shadow-recovery-failed-original~, ~-recovery~.
+  Signalled by ~shadow-store~, ~swap-in-shadow~ or ~restore-system~ when *both* the original operation and its recovery failed: the store is left closed. With ~shadow-recovery-failed-retired~ nil, open it with ~open-graph~. Otherwise that names the directory which holds the store whole, since it could not be renamed back: run ~repair-interrupted-swap~ first (#10009). Other readers: ~shadow-recovery-failed-original~, ~-recovery~.
 
 **** MVCC / Versioning
 

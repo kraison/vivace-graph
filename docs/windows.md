@@ -34,11 +34,15 @@ backup elsewhere of anything that matters.** The design is
 - A directory cannot be renamed while any file in it is open. Swapping a
   shadow in, restoring and replacing a store rename directories: each
   waits up to `graph-db::*folder-wait*` seconds, 10, then signals a
-  `win32-error` with code 5. The store is then as it was.
+  `win32-error` with code 5. The store is then as it was; only a
+  compaction stopped between its two renames is finished by the next
+  open.
 - What closes a store and goes on with its files (a shadow, a swap, a
   restore, a migration, a compaction) waits as long for a held `.dirty`
   marker, then signals `dirty-marker-left-error`; `detach-store` warns and
   returns its handle. Delete the marker by hand and go on.
+- A copy of a store, a shadow or `:migration-backup`, needs an NTFS disk
+  too: one without sparse files is refused.
 - **Keep the store's folder out of virus scans and file backups while it
   is open.** A program that reads its files whole makes them take their
   full 12 GB until the store is closed. Back up a copy made with

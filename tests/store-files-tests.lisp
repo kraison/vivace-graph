@@ -275,6 +275,23 @@ this user may make no links."
           (is-true (%sf-kept-p outside))
           (is (null (probe-file retired))))))))
 
+(test a-directory-that-cannot-be-read-is-not-called-deleted
+  "Or its generation would be journaled as gone."
+  (with-temp-directory (dir)
+    (let ((store (merge-pathnames "store-shadow/" dir)))
+      (%sf-write (merge-pathnames "keep.txt" store) "kept")
+      (call-with-engine-function
+       'graph-db::%posix-directory-p
+       (lambda (old)
+         (declare (ignore old))
+         (constantly nil))
+       (lambda ()
+         (signals error (graph-db:discard-shadow store))))
+      (is-true (%sf-kept-p store))
+      (graph-db:discard-shadow store)
+      (is-false (probe-file store))
+      (finishes (graph-db:discard-shadow store)))))
+
 (test only-a-retired-generation-is-deleted
   "A journal may name any directory; only a name that a swap or a restore
 gives a generation is deleted."
@@ -345,6 +362,113 @@ in (GH #10009)."
           (setq g (graph-db:swap-in-shadow g shadow))
           (is (= 2 (%sf-vertex-count g)))
           (is (= 1 (length (%sf-siblings location)))))))))
+
+;; RESTORE-SYSTEM moves the live store away in two places.
+(defun %sf-check-stranded (e clock location count)
+  "E says that the store at LOCATION, of COUNT nodes, is at a retired path;
+nothing is at LOCATION, and the repair and an open bring it back."
+  (let ((text (princ-to-string e)))
+    (is-true (typep e 'graph-db:shadow-recovery-failed) "~A" text)
+    (is-false (probe-file location))
+    (when (typep e 'graph-db:shadow-recovery-failed)
+      (let ((retired (graph-db:shadow-recovery-failed-retired e)))
+        (is-true (and retired (probe-file (concatenate 'string retired "/"))))
+        (is-true (and retired (search retired text)) "~A" text)))
+    (is-true (search "REPAIR-INTERRUPTED-SWAP" text) "~A" text)
+    (is (eq :repaired (graph-db:repair-interrupted-swap
+                       clock :restore-store-1 location)))
+    (let ((g (open-graph :restore-store-1 (namestring location)
+                         :system-clock clock)))
+      (is (= count (%sf-vertex-count g)))
+      g)))
+
+(test a-restore-that-cannot-be-undone-says-where-the-store-is
+  "The generation does not go to the live path, nor the old store back."
+  (with-restore-system (g clock sys)
+    sys
+    (let ((epoch (%rs-write g)))
+      (setq g (values (%rs-swap g clock)))
+      (let* ((location (graph-db::location g))
+             (live (graph-db::%trimmed-namestring location))
+             (e (handler-case
+                    (with-posix-rename-failing-when
+                        (old new (string= new live))
+                      (with-posix-rename-failing-when
+                          (old new (string= new live))
+                        (graph-db:restore-system clock epoch)
+                        nil))
+                  (error (e) e))))
+        (%sf-check-stranded e clock location 2)
+        (graph-db:restore-system clock epoch)
+        (is (= 1 (%sf-vertex-count
+                  (graph-db:lookup-graph :restore-store-1))))))))
+
+(test a-rebuild-that-cannot-be-undone-says-where-the-store-is
+  "The journal refuses the record, and the old store does not go back."
+  (with-restore-system (g clock sys :policy :derivable)
+    sys
+    (let ((epoch (%rs-write g)))
+      (multiple-value-bind (new retired) (%rs-swap g clock)
+        (setq g new)
+        (uiop:delete-directory-tree (uiop:ensure-directory-pathname retired)
+                                    :validate t))
+      (let* ((location (graph-db::location g))
+             (live (graph-db::%trimmed-namestring location))
+             (e (call-with-engine-function
+                 'graph-db:journal-append
+                 (lambda (old)
+                   (lambda (clock kind &rest args)
+                     (if (eq kind :retire-live)
+                         (error "injected: no journal")
+                         (apply old clock kind args))))
+                 (lambda ()
+                   (handler-case
+                       (with-posix-rename-failing-when
+                           (old new (string= new live))
+                         (graph-db:restore-system
+                          clock epoch
+                          :rebuild (lambda (name graph)
+                                     (declare (ignore name graph))))
+                         nil)
+                     (error (e) e))))))
+        (%sf-check-stranded e clock location 2)))))
+
+(test a-snapshot-that-cannot-have-its-name-leaves-no-file
+  (with-temp-directory (dir)
+    (let* ((g (make-graph :sf-snapshot (namestring dir)
+                          :buffer-pool-size 1000))
+           (*graph* g))
+      (unwind-protect
+           (progn
+             (%sf-add-vertices g 1)
+             (signals error
+               (with-posix-rename-failing-when
+                   (old new (search "in-progress" (princ-to-string old)))
+                 (graph-db::snapshot g)))
+             (is (equal '("in-progress")
+                        (remove-if-not
+                         (lambda (name)
+                           (or (search "progress" name) (search "snap-" name)))
+                         (graph-db::%posix-directory-names
+                          (merge-pathnames "txn-log/" dir)))))
+             (is (null (graph-db::%posix-directory-names
+                        (merge-pathnames "txn-log/in-progress/" dir))))
+             (is (= 1 (graph-db::snapshot g))))
+        (close-graph g :snapshot-p nil)))))
+
+(test a-store-left-closed-says-what-to-do
+  "Each of the two ways to it names both causes."
+  (flet ((text (&rest args)
+           (princ-to-string (apply #'make-condition
+                                   'graph-db:shadow-recovery-failed
+                                   :original "first" :recovery "second"
+                                   args))))
+    (let ((reopen (text)) (rename (text :retired "/x-retired-9")))
+      (is (search "OPEN-GRAPH" reopen))
+      (is (search "REPAIR-INTERRUPTED-SWAP" rename))
+      (is (search "/x-retired-9" rename))
+      (dolist (text (list reopen rename))
+        (is (< 0 (search "first" text) (search "second" text)))))))
 
 (test a-swap-that-cannot-be-undone-says-where-the-store-is
   "The old store cannot be put back either."
@@ -482,6 +606,39 @@ STORE; the clock and the registry go in DIR."
            (is-true (lookup-vertex id :graph *graph*)))
       (ignore-errors (close-graph *graph* :snapshot-p nil)))))
 
+(defun %sf-use-in-memory (store)
+  "Make, commit to, checkpoint, close and open a memory graph, and compact a
+device in memory, at native names that begin with STORE."
+  (let* ((location (namestring (graph-db::%native-directory store)))
+         (*graph* (graph-db::make-memory-graph :sf-odd-memory location)))
+    (unwind-protect
+         (progn
+           (%sf-add-vertices *graph* 1)
+           (graph-db::checkpoint-memory-graph *graph*)
+           (%sf-add-vertices *graph* 1)
+           (close-graph *graph* :snapshot-p nil)
+           (%sf-check-folder store 1 "close")
+           (setf *graph* (graph-db::open-memory-graph :sf-odd-memory location))
+           (is (= 2 (%sf-vertex-count *graph*))))
+      (ignore-errors (close-graph *graph* :snapshot-p nil))))
+  (let* ((store (concatenate 'string store "-device"))
+         (location (namestring (graph-db::%native-directory store)))
+         (id (gen-id))
+         (*graph* (ppk-memory-device #'graph-db::make-memory-graph location)))
+    (unwind-protect
+         (progn
+           (pv-ship *graph* id (pv-data "a" 0.25 0.75))
+           (graph-db::compact-device *graph*)
+           (setf *graph* (ppk-memory-device #'graph-db::open-memory-graph
+                                            location))
+           (is-true (lookup-vertex id :graph *graph*)))
+      (ignore-errors (close-graph *graph* :snapshot-p nil)))))
+
+(test a-memory-graph-works-in-an-oddly-named-folder
+  (dolist (name *sf-odd-names*)
+    (with-temp-directory (dir)
+      (%sf-use-in-memory (%sf-odd-folder dir name)))))
+
 (test a-device-is-compacted-in-an-oddly-named-folder
   (dolist (name *sf-odd-names*)
     (with-temp-directory (dir)
@@ -494,7 +651,9 @@ STORE; the clock and the registry go in DIR."
     (with-temp-directory (dir)
       (%sf-move-a-store dir (%sf-odd-folder dir "a^b" part)))
     (with-temp-directory (dir)
-      (%sf-compact-a-device (%sf-odd-folder dir "a^b" part)))))
+      (%sf-compact-a-device (%sf-odd-folder dir "a^b" part)))
+    (with-temp-directory (dir)
+      (%sf-use-in-memory (%sf-odd-folder dir "a^b" part)))))
 
 ;; Class names a file cannot be named after on Windows.  The first two would
 ;; share a file if only the characters it refuses were replaced.
@@ -578,8 +737,21 @@ from Linux without them."
   :sf-closer)
 
 (defparameter *sf-closers*
-  '(:detach :shadow :swap :restore :migrate-graph :migrate :compact)
+  '(:detach :shadow :swap :restore :migrate-graph :migrate :compact
+    :compact-memory)
   "What closes a store and goes on with its files.")
+
+(defun %sf-call-with-device (function graph location opener)
+  "%SF-CALL-WITH-STORE for the peer device GRAPH, compacted.  *GRAPH* is then
+what OPENER opened last."
+  (dotimes (i 2)
+    (pv-ship graph (gen-id) (pv-data "a" 0.25 0.75)))
+  (flet ((open-it ()
+           (setf *graph* (funcall opener))
+           (= 2 (%sf-vertex-count *graph*))))
+    (funcall function location
+             (lambda () (graph-db::compact-device graph) (open-it))
+             #'open-it)))
 
 (defun %sf-call-with-store (kind function)
   "Make a store of two nodes for KIND, one of *SF-CLOSERS*, and call FUNCTION
@@ -665,14 +837,19 @@ and is true when it has its two."
              (let ((*graph* g)) (close-graph g :snapshot-p nil)))))))
     (:compact
      (with-pv-device (g dir)
-       (dotimes (i 2)
-         (pv-ship g (gen-id) (pv-data "a" 0.25 0.75)))
-       (flet ((open-it ()
-                (setf g (pv-open #'open-graph dir))
-                (= 2 (%sf-vertex-count g))))
-         (funcall function dir
-                  (lambda () (graph-db::compact-device g) (open-it))
-                  #'open-it))))))
+       (%sf-call-with-device function g dir
+                             (lambda () (pv-open #'open-graph dir)))
+       (setf g *graph*)))
+    (:compact-memory
+     (with-temp-directory (temp)
+       (let* ((dir (namestring temp))
+              (*graph* (ppk-memory-device #'graph-db::make-memory-graph dir)))
+         (unwind-protect
+              (%sf-call-with-device
+               function *graph* dir
+               (lambda ()
+                 (ppk-memory-device #'graph-db::open-memory-graph dir)))
+           (close-graph *graph* :snapshot-p nil)))))))
 
 (defun %sf-call-with-marker-held (seconds function)
   "Call FUNCTION while no .dirty can be deleted until SECONDS after the first
@@ -740,6 +917,30 @@ try at it; with NIL, not at all."
         (setq g (graph-db:reattach-store detachment)))
       (is (= 2 (%sf-vertex-count g))))))
 
+(test a-marker-that-someone-else-deletes-stops-nothing
+  "As the error's own text asks a person to."
+  (with-clocked-store (g clock sys)
+    clock sys
+    (let ((marker (merge-pathnames ".dirty" (graph-db::location g)))
+          (tries 0)
+          (warnings '()))
+      (handler-bind ((warning (lambda (c)
+                                (push (princ-to-string c) warnings))))
+        (call-with-engine-function
+         'graph-db::%delete-file
+         (lambda (old)
+           (lambda (file &rest args)
+             (when (search ".dirty" (namestring file))
+               (when (= 2 (incf tries)) (delete-file marker))
+               (error "injected: held"))
+             (apply old file args)))
+         (lambda ()
+           (is (typep (graph-db:detach-store g)
+                      'graph-db:store-detachment)))))
+      (is (= 2 tries))
+      (is (null warnings) "~S" warnings)
+      (is-false (probe-file marker)))))
+
 (test the-others-stop-with-the-store-in-place
   "Their next step opens or moves the store's directory."
   (dolist (kind (remove :detach *sf-closers*))
@@ -777,3 +978,50 @@ try at it; with NIL, not at all."
              "~S waited" kind)
          (is (equal before (%sf-siblings location "")) "~S" kind)
          (is-true (%sf-dirty-p location) "~S" kind))))))
+
+(test a-failed-migration-is-cleared-away-when-its-marker-goes-late
+  "So that it can be run again."
+  (with-temp-directory (dir)
+    (let ((old (namestring (merge-pathnames "store/" dir)))
+          (new (namestring (merge-pathnames "store-new/" dir))))
+      (let ((*graph* (make-graph :sf-closer old :buffer-pool-size 1000)))
+        (with-transaction () (make-sf-thing :title "a"))
+        (close-graph *graph* :snapshot-p nil))
+      (flet ((migrate ()
+               (graph-db::migrate-graph
+                :sf-closer old new :package :graph-db/test
+                :snapshot-file (namestring
+                                (merge-pathnames "sf.snapshot" dir)))))
+        (signals error
+          (call-with-engine-function
+           'graph-db::%carry-peer-sidecars
+           (lambda (old)
+             (declare (ignore old))
+             (lambda (&rest args)
+               (declare (ignore args))
+               (error "injected: no sidecars")))
+           (lambda () (%sf-call-with-marker-held 0.3 #'migrate))))
+        (is (null (graph-db::%posix-directory-names new)))
+        (let ((*graph* (migrate)))
+          (is (= 1 (%sf-vertex-count *graph*)))
+          (close-graph *graph* :snapshot-p nil))))))
+
+#+win32
+(test w32-a-copy-to-a-disk-without-sparse-files-names-the-file
+  (with-temp-directory (dir)
+    (let ((from (merge-pathnames "from.dat" dir))
+          (to (merge-pathnames "to.dat" dir)))
+      (%sf-write from "text")
+      (let ((text (call-with-engine-function
+                   'graph-db::%mark-sparse
+                   (lambda (old)
+                     (declare (ignore old))
+                     (lambda (fd)
+                       (declare (ignore fd))
+                       (error "injected: no holes")))
+                   (lambda ()
+                     (handler-case (graph-db::%copy-file-sparse from to)
+                       (error (e) (princ-to-string e)))))))
+        (is-true (and (stringp text) (search "to.dat" text)
+                      (search "sparse" text) (search "no holes" text))
+                 "~A" text)))))
