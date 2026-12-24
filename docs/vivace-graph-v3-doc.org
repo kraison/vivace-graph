@@ -833,7 +833,7 @@ Every operation that modifies the graph occurs within the context of the current
 
 Once ~with-transaction~ has committed, it calls each function on ~*after-commit-hooks*~ with the committed transaction, on the committing thread, after its retry loop has returned and outside every lock and the ~*transaction*~ binding, so a hook may open a transaction of its own; a body that unwound or a commit that was refused calls none. This is the seam the forward evaluation of rules plugs into (~docs/rules.md~, "Forward evaluation").
 
-*A time limit round a transaction.* A limit such as ~bt:with-timeout~, an interrupt from another thread, or the end of the thread can stop a transaction in its body, while it waits for the commit lock and while it is validated: then nothing is committed. Once its log file has its name, all of these wait until the commit is written (#10029). So a limit can come a little late, and the caller can be told of it although the transaction took effect. ~transaction-committed-p~ tells the two apart:
+*A time limit round a transaction.* A limit such as ~bt:with-timeout~, an interrupt from another thread, or the end of the thread can stop a transaction in its body, while it waits for the commit lock and while it is validated: then nothing is committed. A transaction stopped in the wait for that lock still needs it to clean up, so its caller is told only when the lock is free; on Clozure CL the wait itself takes no notice of a limit until then. Once its log file has its name, all of these wait until the commit is written (#10029). So a limit can come a little late, and the caller can be told of it although the transaction took effect. ~transaction-committed-p~ tells the two apart:
 
 #+BEGIN_SRC lisp
   (let ((tx nil))
@@ -844,11 +844,17 @@ Once ~with-transaction~ has committed, it calls each function on ~*after-commit-
             (make-user :name "Alice")))
       (bt:timeout ()
         (if (and tx (transaction-committed-p tx))
-            :committed-late
+            :committed-late      ; and see the hooks, below
             :nothing-changed))))
 #+END_SRC
 
-The hooks run after that, so a limit can still cut one short; the commit stands. A warning signalled during the commit, by a view's map function for instance, is logged at once and signalled again after the hooks, so a handler that leaves from it cannot leave a commit half done. A lock that another thread keeps for long while the commit writes holds up the limit too (~docs/commit-steps.md~ lists the locks). On ECL a limit can still cut a commit (#10047).
+*A late limit skips the after-commit hooks.* It leaves from the commit itself, before the first of them is called, and one that comes a little later cuts a hook short. The commit stands, and an error in the log says that its hooks were skipped. With forward rules enabled, what they would have derived is then missing: ~run-rules~ derives it.
+
+A warning signalled during the commit, by a view's map function for instance, is logged at once, and signalled again after the hooks, so a handler that leaves from it cannot leave a commit half done. It is in the log only when the attempt was refused, when a hook signals an error, or after a late limit.
+
+*Nothing cuts the writing, not even a limit of your own inside it.* A view's map and reduce functions, a ~node-geometry~ method, the ~:canonicalize~ function of a unique or ordered index and a slave's ~:replication-filter~ run there with interrupts held off and the commit lock held: one that never returns stops all commits until the process is killed, and a ~with-timeout~ inside it does not go off. Keep them short, and do no input or output in them. A lock that another thread keeps for long while the commit writes holds up the limit too (~docs/commit-steps.md~ lists the locks). On ECL a limit can still cut a commit (#10047).
+
+~transaction-committed-p~ tells a late limit from an early one. *After an error in the writing itself* (a full disk, a view function that fails) it is NIL too, although part of the transaction is in the store and the next open applies all of it: close the store and open it again before another commit (#10045).
 
 *** The ~with-transaction~ Macro
 
@@ -8454,7 +8460,7 @@ This chapter provides a categorized reference for the most important exported sy
   Manually rolls back the current ~*transaction*~.
 
 - ~transaction-committed-p (transaction)~ ::
-  True once the transaction has taken effect, whatever its thread is told afterwards: a time limit or an error of a hook does not undo it (Chapter 5, "A time limit round a transaction").
+  True once the transaction has taken effect, whatever its thread is told afterwards: a time limit or an error of a hook does not undo it.  NIL means that nothing changed, unless the commit failed with an error in its writing (Chapter 5, "A time limit round a transaction").
 
 **** Node Operations (CRUD)
 - ~make-<class-name> (&key ... )~ ::

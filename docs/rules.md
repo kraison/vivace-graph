@@ -1903,7 +1903,10 @@ commit's hook, whatever graph it committed on and whether or not it
 wrote a claim, drains every enabled graph's queue, so a body that
 opened a transaction never has a step run inside it. A body that
 unwinds after a nested commit leaves that delta queued until the next
-outermost commit in the image, or an explicit `forward-step`. A step
+outermost commit in the image, or an explicit `forward-step`. **A commit
+whose thread is stopped by a time limit while it is written stands, but
+its hook is not called** (#10029): its delta is never queued, the log says
+so, and only `run-rules` derives what is missing. A step
 that never quiesces -- an action that keeps writing what the
 production reads -- is stopped by a **generation** on each queued
 delta: a commit from outside the step is generation 0, an action's
