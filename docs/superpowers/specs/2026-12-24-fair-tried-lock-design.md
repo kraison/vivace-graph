@@ -62,49 +62,78 @@ commits a second are within a tenth of what the same setting gives on
 ## 3. How
 
 Three things are added to a `tried-lock`: a count of **turns** (each
-time the lock is taken by a thread that did not hold it), a **queue**
-of the threads asleep on it, oldest first, and a **reservation**: the
-one sleeper, if any, that the lock is being kept for.
+time a thread that did not hold the lock runs under it), a **queue**
+of the takes asleep on it, oldest first, and a **reservation**: the
+one sleeping take, if any, that the lock is being kept for. An entry
+of the queue is one take, not one thread.
 
 **A thread that wants the lock:**
 
 1. Holds it already: goes on.
-2. No reservation, or the reservation is its own: tries once. Got it:
-   goes on.
-3. May try (`*lock-triers*`, as now): tries up to `*lock-tries*` times.
-   While the lock is reserved for another thread it does not take it,
-   even if it is free.
+2. Takes the mutex if it is free, without waiting. **Having it, it
+   looks at the reservation**: if the lock is reserved for another
+   thread's take, it lets go at once, runs nothing, and counts for no
+   turn. Otherwise it goes on. So once a reservation is made, no
+   thread but the one it is for runs under the lock.
+3. May try (`*lock-triers*`, as now): repeats step 2 up to
+   `*lock-tries*` times, and does not even take the mutex while it
+   sees a reservation for another.
 4. Goes to sleep: joins the queue's end with the turn count of that
-   moment, and waits to be woken. Woken, it goes back to step 2, and
-   keeps its place and its turn count while it is in the queue.
+   moment, **then does step 2 once more**, and only then waits to be
+   woken. Woken, it does step 2 again, keeping its place and its turn
+   count for as long as it is in the queue. It leaves the queue when
+   it has the lock.
 
-**A thread that lets go of the lock**, when the queue is not empty:
+**A thread that lets go of the lock** (its outermost take), when the
+queue is not empty, **before it frees the mutex**:
 
-- If the oldest sleeper has been passed more than `*lock-patience*`
-  times (turns now, less turns when it joined) and nothing is
-  reserved: the lock is **reserved** for it.
-- It wakes the oldest sleeper either way. A sleeper woken without a
-  reservation competes like anyone, and mostly loses to a thread that
-  is trying; that is what its patience counts.
+- If nothing is reserved and the oldest sleeper has been passed
+  **more than** its patience (turns now, less turns when it joined),
+  the lock is reserved for it.
 
-**A sleeper for whom the lock is reserved** takes the mutex and waits
-in it if it must: only one thread can have got in ahead of it, one
-that looked for a reservation just before it was made. Then it clears
-the reservation and leaves the queue.
+Then it frees the mutex, and wakes the oldest sleeper, reserved or
+not. A sleeper woken without a reservation competes like anyone and
+mostly loses to a thread that is trying; that is what its patience
+counts.
+
+**The sleeper the lock is reserved for** takes the mutex and waits in
+it if it must (a thread at step 2 may hold it for the moment it takes
+to see the reservation). Having it, it clears the reservation and
+leaves the queue.
 
 **A sleeper that leaves without the lock** leaves the queue. If the
-lock was reserved for it, the reservation goes; and in either case, if
-it had been woken, it wakes the next oldest sleeper in its place, with
-a reservation if that one is owed it.
+lock was reserved for it, the reservation goes; and if it had been
+woken or held the reservation, it wakes the next oldest sleeper in
+its place, with the reservation if that one is owed it.
 
-- **`*lock-patience*`**: 4 times the number of threads waiting when
-  the sleeper joined, and at least 16. In turns, not in time: a lock
-  held for 200 us by 16 threads makes everyone wait 3 ms with no
-  starvation at all, so a bound in time (Go's is 1 ms) would have this
-  lock handing over at every turn, which is the plain lock again.
+**Why no wake is lost.** A sleeper joins the queue first and tries the
+mutex after; a thread that lets go frees the mutex first and looks at
+the queue after. So whichever comes second sees the other: the
+sleeper finds the mutex free, or the releasing thread finds the
+sleeper. As a guard beside that, and for code that takes the mutex in
+the plain way (below), a sleeper that has not been woken for 50 ms
+tries again by itself. The model (section 6) has no such timer: there
+the rule above must be enough.
+
+**What the bound is.** At each release the oldest sleeper is looked
+at, so sleepers that are owed the lock get it one after another with
+nobody between. A sleeper is passed at most its patience, plus one
+turn for each sleeper older than it.
+
+- **`*lock-patience*`** is 4: a sleeper's patience is that many times
+  the threads waiting (trying or asleep) when it joined, and at least
+  16. In turns, not in time: a lock held for 200 us by 16 threads
+  makes everyone wait 3 ms with no starvation at all, so a bound in
+  time (Go's is 1 ms) would have this lock handing over at every
+  turn, which is the plain lock again.
 - **The queue and the reservation have a lock of their own**, held for
-  a few instructions and never while the main lock is waited for. A
-  release looks at the queue only when a counter says it is not empty.
+  a few instructions and never while a thread waits. A release looks
+  at the queue only when a counter says it is not empty.
+- **The same thread, from an interrupt.** A take made by a handler
+  that interrupted a sleeping take of the same thread is a take of its
+  own. A reservation for any take of its own thread does not stop it,
+  and it leaves that reservation as it is: the outer take is still
+  owed the lock when the handler has returned.
 - **`*lock-triers*` and `*lock-tries*` stay**, exported, with the same
   meaning. With no starvation to fear, the default limit is raised
   only on the numbers (section 7); finding it without a setting is
@@ -116,11 +145,17 @@ a reservation if that one is owed it.
 
 Handing a lock to a chosen thread usually means the lock is one's own
 word of memory and the queue its only way in. Here the mutex is kept
-and the reservation only says who may take it next. That costs one
-possible pass (the thread that looked before the reservation was
-made), and it keeps everything that takes the same mutex in the plain
-way correct, with no new owner bookkeeping: the engine's tests that
-ask `holding-mutex-p`, and the plain arm on the other Lisps.
+and the reservation only says who may run under it next. That keeps
+`holding-mutex-p` true of whoever holds the lock, which the engine's
+tests ask, and it keeps the plain arm on the other Lisps.
+
+**The engine itself takes this mutex through `call-with-tried-lock`
+and no other way** (checked: three places, all in
+`transactions.lisp`). Code that takes the mutex in the plain way, as
+one test of the rules suite does to see that it is free, is outside
+the rule: it does not look at the reservation, counts for no turn, and
+its release wakes nobody. A sleeper's own 50 ms look is what makes
+that harmless; such code should not hold the mutex for long.
 
 ## 5. Interrupts
 
@@ -149,14 +184,21 @@ Checked:
   that thread has the lock or has left;
 - if the lock is free and a thread sleeps, some thread has been woken
   or holds a reservation (no lost wake);
-- a sleeper is passed at most its patience and one more time before it
-  has the lock, unless it leaves;
+- once a reservation is made, no thread but the one it is for runs
+  under the lock until it is cleared;
+- a sleeper is passed at most its patience and one turn for each
+  sleeper older than it before it has the lock, unless it leaves;
 - with fair scheduling, every thread that keeps wanting the lock gets
   it.
 
 And, as in the commit's model, each rule broken on purpose once, to
-see that the model can fail: no reservation; a leaver that keeps its
-reservation; a leaver that swallows its wake.
+see that the model can fail: no reservation; no look at the
+reservation after the mutex is taken; a sleeper that tries before it
+joins the queue; a leaver that keeps its reservation; a leaver that
+swallows its wake.
+
+Not modelled: the 50 ms look, a take from an interrupt handler, and
+code that takes the mutex in the plain way.
 
 ## 7. Tests and measurements
 
@@ -167,6 +209,11 @@ reservation; a leaver that swallows its wake.
    turns, counted in turns, not in time; `:manager-lock-handed` grows.
 3. **A reserved lock is not taken by a thread that tries**, and is by
    the one it is for.
+   And: a thread that takes the mutex in the plain way and lets go
+   while another sleeps does not leave it asleep for more than the
+   50 ms look; a take from an interrupt handler, of a thread that
+   sleeps on the lock and has it reserved, gets the lock and leaves
+   the reservation.
 4. **A sleeper that leaves passes on what it was given**: a time
    limit on the sleeper while the lock is reserved for it, and while
    it has been woken without one; the next sleeper gets the lock, and
@@ -217,3 +264,9 @@ Mine, for Kevin to confirm or change:
    the reservation is a promise.
 4. The default of `*lock-triers*` is chosen from section 7's numbers,
    and is brought to Kevin with them.
+5. A thread looks at the reservation after it has the mutex and lets
+   go if the lock is not for it, so that a reservation is exact. That
+   costs a take and a release of a free mutex, only while something is
+   reserved.
+6. A sleeper looks again by itself after 50 ms: a guard, and what
+   makes a plain take of the mutex by other code harmless.
