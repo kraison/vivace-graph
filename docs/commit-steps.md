@@ -23,22 +23,30 @@ end of the thread and a warning before each step;
 | 4 | *Plan every row, key and total: #10043* | | |
 | 5 | Room and locks. Now: grow the vector segments, draw the id, open the id file. *The rest: #10044* | `ensure-vector-segment-capacity`, `tm-next-epoch`, `with-id-file` | refused |
 | 6 | Hold off time limits, interrupts and the end of the thread | `holding-off-interrupts` (`utilities.lisp`) | |
-| 7 | Write the id into the log file and give the file its name; append to the replication log | `finalize-tx-persistence` | the name is taken back (`withdraw-transaction-file`): refused |
+| 7 | Write the id into the log file and give the file its name; append to the replication log | `finalize-tx-persistence` | the name is taken back (`withdraw-transaction-file`): refused. On a peer, a failure to record the operation comes after the log's entry and takes nothing back: the caller gets an error, and the next open applies the transaction |
 | 8 | Write: counts planned, nodes and adjacency, views, spatial indexes, vector segments, unique indexes, ordered indexes, counts, old versions removed, the id file; then hand it to the slaves | `apply-transaction` | **part of it stays, and later commits still go ahead, until #10045.** The next open applies all of it, over anything newer: close the store and open it before another commit |
 | 9 | Mark the log file; let the limits through; release the lock | `%flag-transaction-file` | noted, and step 2 of the next commit settles it |
-| 10 | Delete the log file; call the hooks; issue the warnings that were kept | `cleanup-transaction`, `*after-commit-hooks*`, `call-with-transaction` | a file that cannot go yet is deleted later; a hook's error goes to the caller, and the commit stands |
+| 10 | Delete the log file; call the hooks; issue the warnings that were kept | `cleanup-transaction`, `*after-commit-hooks*`, `call-with-transaction` | a file that cannot go yet is deleted later; a hook's error goes to the caller, and the commit stands. A limit that waited since step 6 leaves before the hooks: none is called, and the log says so |
 
 The commit takes effect with the name in step 7. `transaction-committed-p`
 says, from step 9 on, that it did.
 
-A slave's apply and a replay at open do steps 2, 6, 8 and 9 in the same
-way (`apply-transaction-file`). So do a device's pulls, under the
+A slave's apply and an open that applies the log files a kill left do
+steps 2, 6, 8 and 9 in the same way (`apply-transaction-file`). `replay`,
+which restores a snapshot into a new store, does not hold limits off. So do a device's pulls, under the
 manager's lock (`with-pull-lock` in `peer-streaming.lisp`), but they have
 no log file to mark: one that was cut is sent again. Planning them is
 #10046.
 
 **ECL lets time limits in all the same** (#10047): its
 `mp:without-interrupts` opens at many ordinary calls.
+
+**Application code in step 8** (a view's map and reduce functions, a
+`node-geometry` method, an index's `:canonicalize` function, a slave's
+`:replication-filter`) runs with limits held off and the manager's lock
+held. One that never returns stops every commit until the process is
+killed, and a time limit of its own does not go off. #10043 moves this code
+to step 4, where a limit still refuses the commit.
 
 ## The locks of step 8
 

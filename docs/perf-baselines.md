@@ -973,8 +973,9 @@ GH #255.)
 
 - **#10042, a commit that a time limit cannot cut** (at 88c93c2, against
   its base 57c15cf), 2026-12-24, both sides in turn. `bench-commit-steps`:
-  one or 100 nodes to a commit, of a plain type or of one with a view, a
-  unique slot and an ordered index. In ms a commit.
+  one or 100 nodes to a commit, of a plain type or of one with a summing
+  view, a unique slot and an ordered, a spatial and a vector index. In ms a
+  commit.
 
   Processor time on `linux-xen-1`, SBCL 2.6.6, medians of nine batches,
   two rounds. Other sessions held the load near 35 on 30 cores, and wall
@@ -998,5 +999,6 @@ GH #255.)
 
   Holding the limits off costs nothing that shows. The one gain, plain
   one-node commits on Windows, is all in the call that deletes the log
-  file: 6.2 ms before, 0.7 ms after (#10026). Reports:
+  file: 6.2 ms before, 0.7 ms after (#10026). Why a commit of one indexed
+  node does not gain it too is not known. Reports:
   `tests/perf/results/commit-steps-*`, which hold the wall times.

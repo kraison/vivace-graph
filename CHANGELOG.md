@@ -387,8 +387,13 @@ between releases; cutting a release renames it to the new version and dates it.
   log file has its name, all of them now wait until the commit is written
   and marked. A warning of the commit is logged at once and signalled
   after the hooks. The same holds for a slave's apply, a device's pull
-  and a replay. **A limit can now go off although the transaction took
-  effect**: ask `transaction-committed-p`. Not covered: an error in the
+  and the log files an open applies. **A limit can now go off although the
+  transaction took effect**: ask `transaction-committed-p`. Its
+  after-commit hooks are then skipped, which the log says; with forward
+  rules, `run-rules` derives what they would have. **Application code that
+  runs in the writing**, such as a view's map function, can no longer be
+  ended by a time limit, its own included: one that never returns stops
+  all commits until the process is killed. Not covered: an error in the
   writing itself, such as a full disk or a view function that fails
   (#10043 to #10045), and ECL, whose own form lets interrupts in
   (#10047).
