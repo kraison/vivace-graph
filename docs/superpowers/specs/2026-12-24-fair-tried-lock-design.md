@@ -70,14 +70,16 @@ of the queue is one take, not one thread.
 **A thread that wants the lock:**
 
 1. Holds it already: goes on.
-2. Takes the mutex if it is free, without waiting. **Having it, it
-   looks at the reservation**: if the lock is reserved for another
-   thread's take, it lets go at once, runs nothing, and counts for no
-   turn. Otherwise it goes on. So once a reservation is made, no
-   thread but the one it is for runs under the lock.
+2. **Looks at the reservation, and leaves the mutex alone while the
+   lock is kept for another** (changed by the model, section 6: without
+   this, threads that take the mutex only to let it go could keep the
+   sleeper it is kept for out for ever). Otherwise it takes the mutex
+   if it is free, without waiting. **Having it, it looks again**: if
+   the lock was reserved for another in between, it lets go at once,
+   runs nothing, and counts for no turn. So once a reservation is
+   made, no thread but the one it is for runs under the lock.
 3. May try (`*lock-triers*`, as now): repeats step 2 up to
-   `*lock-tries*` times, and does not even take the mutex while it
-   sees a reservation for another.
+   `*lock-tries*` times.
 4. Goes to sleep: joins the queue's end with the turn count of that
    moment, **then does step 2 once more**, and only then waits to be
    woken. Woken, it does step 2 again, keeping its place and its turn
@@ -104,7 +106,11 @@ leaves the queue.
 **A sleeper that leaves without the lock** leaves the queue. If the
 lock was reserved for it, the reservation goes; and if it had been
 woken or held the reservation, it wakes the next oldest sleeper in
-its place, with the reservation if that one is owed it.
+its place. It reserves nothing for that one (changed by the model:
+another thread may be running under the lock just then, and a
+reservation made beside it would break the rule of step 2). The next
+thread that lets go makes the reservation, if that sleeper is owed
+it.
 
 **Why no wake is lost.** A sleeper joins the queue first and tries the
 mutex after; a thread that lets go frees the mutex first and looks at
@@ -175,9 +181,10 @@ bookkeeping and on while the thread waits.
 ## 6. Checked with TLA+
 
 `docs/tla/TriedLock.tla`, before the code: three threads that take and
-release the lock for ever, each of which may try, sleep, be woken, and
-leave at any step while it waits; the reservation; the one late taker.
-Checked:
+release the lock for ever, each of which may try, sleep and be woken;
+two of them may leave at any step while they wait, and each may stop
+wanting the lock. `docs/tla/check-tried-lock.sh` runs it: 164,000 to
+295,000 states a case. Checked:
 
 - two threads never hold the lock together;
 - a reservation is always for a thread in the queue, and is gone once
@@ -193,9 +200,13 @@ Checked:
 
 And, as in the commit's model, each rule broken on purpose once, to
 see that the model can fail: no reservation; no look at the
-reservation after the mutex is taken; a sleeper that tries before it
-joins the queue; a leaver that keeps its reservation; a leaver that
-swallows its wake.
+reservation before the mutex is taken, and none after; a sleeper that
+tries before it joins the queue; a leaver that keeps its reservation;
+a leaver that swallows its wake. Each is found.
+
+The model changed the design twice before any code: the look before
+the take, and a leaver that passes on a wake and no reservation
+(section 3).
 
 Not modelled: the 50 ms look, a take from an interrupt handler, and
 code that takes the mutex in the plain way.
