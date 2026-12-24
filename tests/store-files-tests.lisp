@@ -98,6 +98,58 @@
         (unwind-protect (is (= 10 (%sf-vertex-count copy)))
           (close-graph copy :snapshot-p nil))))))
 
+(defun %sf-same-data-p (file other)
+  "True when both have the same length and octets.  Reads no hole of both."
+  (and (= (%sf-length file) (%sf-length other))
+       (loop for path in (list file other)
+             always
+             (loop for (start . end) in (graph-db::%posix-data-extents
+                                         (namestring path))
+                   always
+                   (loop for at from start below end by *sf-mib*
+                         for count = (min *sf-mib* (- end at))
+                         always (not (mismatch
+                                      (%sf-octets-at file at count)
+                                      (%sf-octets-at other at count)
+                                      :test #'=)))))))
+
+(test a-migrated-peer-store-takes-the-room-of-its-data
+  "The two files of APPLIED-OPS/ are 1,000 MB long each, and hold next to
+nothing.  An op applied before the migration is still known (GH #10066)."
+  (with-temp-directory (root)
+    (let* ((old (merge-pathnames "old/" root))
+           (new (merge-pathnames "new/" root))
+           (op-id (graph-db::gen-op-id))
+           (device (pv-open #'make-graph (namestring old))))
+      (let ((*graph* device))
+        (graph-db::apply-peer-authored-op
+         device
+         (graph-db::make-peer-op
+          :kind :authored :op-id op-id :origin *pv-hub-origin*
+          :lamport (incf *pv-epoch*) :tx-id *pv-epoch*
+          :writes (list (make-instance
+                         'graph-db::tx-create
+                         :node (pv-node device (gen-id)
+                                        (pv-data "shipped" 1 0))))))
+        (close-graph device :snapshot-p nil))
+      (close-graph (graph-db::migrate-graph
+                    *pv-graph-name* (namestring old) (namestring new)
+                    :package :graph-db/test
+                    :snapshot-file (namestring
+                                    (merge-pathnames "pv.snapshot" root)))
+                   :snapshot-p nil)
+      (dolist (name '("applied-ops/table.dat" "applied-ops/overflow.dat"))
+        (let* ((from (merge-pathnames name old))
+               (to (merge-pathnames name new))
+               (room (graph-db::%posix-allocated-size to)))
+          (is (< room (* 2 1048576)) "~A: ~D octets on the disk" name room)
+          (is-true (%sf-same-data-p from to) "~A differs" name)))
+      (setf device (pv-open #'open-graph (namestring new)))
+      (let ((*graph* device))
+        (unwind-protect
+             (is-true (graph-db::op-applied-p device op-id))
+          (close-graph device :snapshot-p nil))))))
+
 #+win32
 (test w32-a-shadow-with-a-path-past-the-limit-is-a-whole-copy
   "The store's longest path has 255 characters, its shadow's 7 more, and

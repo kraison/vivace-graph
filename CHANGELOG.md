@@ -521,6 +521,9 @@ between releases; cutting a release renames it to the new version and dates it.
   longer replays it over newer ones** (#10035). The copy is marked as
   applied before it gets its name.
 
+- **Compacting or migrating a peer store no longer writes 2 GB of zeros**
+  (#10066). The index of applied operations was copied without its holes,
+  on every platform; a nearly empty device took 17 seconds to compact.
 - **The system journal is mended on Windows too** (#10008). Its torn last
   record was cut off while the journal was still open for reading, which
   Windows refuses. It is cut off after the read now, on every platform.

@@ -387,7 +387,8 @@ recorded location is stale after the copy and OPEN-LHASH resets it
                (when (probe-file src)
                  (let ((dst (merge-pathnames rel new)))
                    (ensure-directories-exist dst)
-                   (uiop:copy-file src dst)
+                   ;; APPLIED-OPS/ is 2 GB long, nearly all holes (#10066).
+                   (%copy-file-sparse src dst)
                    (push rel carried))))))
       (dolist (f +peer-sidecar-files+) (carry f))
       (dolist (name '("applied-ops/" "disclosed/"))
@@ -552,7 +553,7 @@ into v~D graph ~A" +storage-version+ new-location)
                                    (uiop:ensure-directory-pathname
                                     new-location))))
                      (if (probe-file src-rec)
-                         (uiop:copy-file src-rec dst-rec)
+                         (%copy-file-sparse src-rec dst-rec)
                          (when (probe-file dst-rec)
                            (delete-file dst-rec))))
                    (setf done t)
