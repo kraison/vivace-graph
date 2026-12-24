@@ -1984,26 +1984,27 @@ ENABLE-FORWARD-RULES; under :DRAIN :CALLER a helper thread drains."
                    :name "drainer")))
 
 (test under-drain-caller-a-commit-runs-nothing-and-the-caller-delivers-in-order
-  "#467: with a slow production, three commits return at once with no
-body and no action run; FORWARD-STEP from another thread delivers the
-three matches in commit order."
+  "#467: with a slow production, three commits return with no body and
+no action run; FORWARD-STEP from another thread delivers the three
+matches in commit order.  Actions entered are counted, not the clock
+read: a busy machine is slow too (#10022)."
   (with-rules-graph (g)
     (let ((got '())
+          (entered 0)
           (lock (bt:make-lock "got")))
       (with-production ("slow" :version "1" :family rt-claim
                                :body *q3-body*
                                :action (lambda (event match)
+                                         (bt:with-lock-held (lock)
+                                           (incf entered))
                                          (sleep 0.2)
                                          (bt:with-lock-held (lock)
                                            (push (list event match) got))))
         (graph-db.rules:enable-forward-rules g :drain :caller)
         (is (eq :caller (getf (status g) :drain)))
-        (let ((start (get-internal-real-time)))
-          (dolist (h '("h1" "h2" "h3"))
-            (commit-host-claim g h "up" "scan-t"))
-          (is (< (/ (- (get-internal-real-time) start)
-                    internal-time-units-per-second)
-                 0.3)))
+        (dolist (h '("h1" "h2" "h3"))
+          (commit-host-claim g h "up" "scan-t"))
+        (is (eql 0 (bt:with-lock-held (lock) entered)))
         (is (null got))
         (is (eql 3 (getf (status g) :queue-depth)))
         (caller-drains g)
