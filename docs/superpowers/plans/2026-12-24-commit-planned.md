@@ -2,7 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written on 2026-12-24, waiting for Kevin's approval.
+**Status:** approved by Kevin on 2026-12-24, without Task 7. That task is
+tied to the log file of each commit, which one log for the whole store may
+replace (#10051). Two things of it the other tasks need: the lists of steps
+in the tests follow the code as each task changes it, and in Task 5
+`commit-kill.sh` fails a round whose total is wrong (#10039).
 
 **Goal:** Every view, index, count and geometry function runs before a
 transaction's log file has its name, so that one that fails refuses the
@@ -386,6 +390,8 @@ old, was changed since.
   write (GH #10053)`.
 
 ### Task 7: Old versions after the mark; the steps and the kills
+
+**Left out,** see the status above. Kept for the work on #10051.
 
 **Files:** `transactions.lisp`, `tests/commit-steps-tests.lisp`,
 `tests/commit-kill.lisp`, `tests/commit-kill.sh`
