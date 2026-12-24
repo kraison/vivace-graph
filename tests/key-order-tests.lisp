@@ -25,7 +25,12 @@
   "A key of each kind a view may yield, none equal to another."
   (list nil t 0 -1 2.5 1/3 :a :nil :zz 'korder-symbol :korder-symbol :gagg
         "a" "NIL" "" #\a #\b '(1) '(nil) '(:a 1) '(t 2) (local-time:now)
-        (uuid:make-v4-uuid)))
+        (uuid:make-v4-uuid) (vector) (vector 1) (vector 1 "a") (vector "a")
+        (vector nil 1) (vector '(1)) (vector (vector 1)) (korder-octets 1 2)
+        (korder-octets 1 3) (korder-octets 1 3 0) (korder-octets 0 9 9)))
+
+(defun korder-octets (&rest octets)
+  (coerce octets '(simple-array (unsigned-byte 8) (*))))
 
 (defun korder-stamp (text)
   (local-time:parse-timestring text))
@@ -42,15 +47,39 @@ KEY-EQUAL: the order's equality."
                       (list (korder-stamp "2026-12-09T10:00:00Z")
                             (korder-stamp "2026-12-09T10:00:00Z"))
                       (list uuid (korder-copy uuid))
+                      (list (vector 1 "a") (vector 1.0 (copy-seq "a")))
+                      (list (vector 1 2) (korder-octets 1 2))
+                      (list (vector 0.5 1.0)
+                            (coerce '(0.5 1.0) '(vector single-float)))
+                      (list (vector (list (vector uuid)))
+                            (vector (list (vector (korder-copy uuid)))))
+                      (list (vector) (vector))
                       (list (list (korder-stamp "2026-12-09T10:00:00Z") 1)
                             (list (korder-stamp "2026-12-09T10:00:00Z") 1.0)))))
     (dolist (pair pairs)
       (destructuring-bind (x y) pair
         (is-true (graph-db::key-equal x y) "~S, ~S: not KEY-EQUAL" x y)
+        (is (equal (graph-db::key-hash-form x) (graph-db::key-hash-form y))
+            "~S, ~S: two hash forms" x y)
         (is-false (or (less-than x y) (less-than y x)
                       (graph-db::greater-than x y)
                       (graph-db::greater-than y x))
                   "~S, ~S: one is before the other" x y)))))
+
+(test unequal-keys-stay-apart
+  "Unlike keys are not KEY-EQUAL and have unlike hash forms, and the form
+of a form is itself."
+  (let ((keys (append (korder-keys)
+                      (list '(1 "a") '("a") "ab" (vector #\a #\b)
+                            (vector "A")))))
+    (loop for (x . rest) on keys
+          for form = (graph-db::key-hash-form x)
+          do (is (equal form (graph-db::key-hash-form form)))
+             (dolist (y rest)
+               (is-false (graph-db::key-equal x y) "~S, ~S" x y)
+               (is-false (graph-db::key-equal y x) "~S, ~S" y x)
+               (is-false (equal form (graph-db::key-hash-form y))
+                         "~S, ~S: one form" x y)))))
 
 (test key-order-is-one-order
   "Of two keys exactly one is less, the order is transitive, no key is
@@ -74,14 +103,28 @@ less than itself, and GREATER-THAN is the order turned round."
     (is (null faults) "~D faults, first ~S" (length faults)
         (first (last faults)))))
 
+(test a-vector-lies-between-the-bounds
+  "A search's bounds, and the mark of an unset slot in a composite key."
+  (dolist (key (list (vector) (vector 1 "a") (korder-octets 1 2)))
+    (dolist (pair (list (list graph-db::+min-sentinel+ key)
+                        (list graph-db::+null-component+ key)
+                        (list key graph-db::+max-sentinel+)))
+      (destructuring-bind (low high) pair
+        (is-true (less-than low high) "~S" pair)
+        (is-false (less-than high low) "~S" pair)
+        (is-true (graph-db::greater-than high low) "~S" pair)
+        (is-false (graph-db::greater-than low high) "~S" pair)))))
+
 (test key-order-is-this-order
   "The order itself, which indexes on disk are sorted by: NIL, T, numbers,
-lists, timestamps, uuids, other symbols by name and then package,
+lists, vectors, timestamps, uuids, other symbols by name and then package,
 characters, strings.  Each pair of kinds that had one order before GH #571
 keeps it."
   (let* ((now (local-time:now))
          (uuid (uuid:make-v4-uuid))
          (expected (list nil t -1 0 1/3 2.5 '(nil) '(t 2) '(1) '(:a 1)
+                         (vector) (vector 0 5) (korder-octets 1)
+                         (vector 1 0) (korder-octets 1 2) (vector "a")
                          now uuid :a :gagg 'korder-symbol :korder-symbol
                          :nil :zz #\a #\b "" "NIL" "a"))
          (shuffled (append (reverse (subseq expected 10))
@@ -282,6 +325,31 @@ in the index as often as it was given."
   (dolist (backend '(:skip-list :bplus-tree))
     (korder-check #'korder-count-faults (korder-value-ages) backend)))
 
+(defun korder-vector-ages ()
+  "Vector keys, equal ones as separate objects, among others."
+  (list (korder-octets 1 2 3) (korder-octets 1 2 3) (korder-octets 1 2)
+        (vector "a" 1) (vector "a" 1) (vector "a" 2) (vector)
+        5 "a" nil '(1) (korder-stamp "2026-12-09T10:00:00Z") #\a :a))
+
+(test vector-keys-found-in-a-view
+  (dolist (backend '(:skip-list :bplus-tree))
+    (korder-check #'korder-lookup-faults (korder-vector-ages) backend)))
+
+(test vector-keys-counted-in-a-view
+  (dolist (backend '(:skip-list :bplus-tree))
+    (korder-check #'korder-count-faults (korder-vector-ages) backend)))
+
+(test vector-values-found-in-an-index
+  "The second commit of a vector signalled after it was durable (GH #657)."
+  (dolist (backend '(:skip-list :bplus-tree))
+    (let ((faults (korder-faults (g *ix-graph-name* backend)
+                    (korder-in-time
+                     g (lambda ()
+                         (korder-index-faults (korder-vector-ages)))))))
+      (is (null faults) "~A: ~S" backend faults)))
+  (with-ix-memory-graph (g)
+    (is (null (korder-index-faults (korder-vector-ages))))))
+
 (test t-and-symbol-values-found-in-an-index
   "An :INDEX slot keeps NIL apart, but T and the other symbols it compared
 both ways, and two timestamps of one moment neither way."
@@ -440,3 +508,97 @@ ratio; a float's form is a double-float."
                  (with-transaction ()
                    (make-uq-user :uname 0.5d0 :email "b@x.com")))))
         (ignore-errors (close-graph g :snapshot-p nil))))))
+
+;;; Vectors as unique keys, in every backend, and over an open (GH #657).
+
+(defun korder-check-unique-vectors ()
+  "On *GRAPH*: a second vector equal to a stored one is refused, and in
+one transaction; another vector is not; a deleted node's is free again.
+For :UNIQUE and for DEF-UNIQUE."
+  (flet ((user (name)
+           (make-uq-user :uname name :email (prin1-to-string name)))
+         (claim (key) (make-uq-claim :ns "n" :ky key)))
+    (dolist (make (list #'user #'claim))
+      (let (a)
+        (with-transaction ()
+          (setq a (id (funcall make (korder-octets 1 2)))))
+        (signals unique-constraint-violation
+          (with-transaction () (funcall make (korder-octets 1 2))))
+        (signals unique-constraint-violation
+          (with-transaction () (funcall make (vector 1 2))))
+        (finishes (with-transaction () (funcall make (korder-octets 1 3))))
+        (finishes (with-transaction () (funcall make (vector "a" 1))))
+        (signals unique-constraint-violation
+          (with-transaction ()
+            (funcall make (vector "b" 1))
+            (funcall make (vector "b" 1))))
+        (with-transaction () (mark-deleted (lookup-vertex a)))
+        (finishes
+          (with-transaction () (funcall make (korder-octets 1 2))))))))
+
+(test vector-values-are-unique-on-disk
+  (dolist (backend '(:skip-list :bplus-tree))
+    (let ((faults (korder-faults (g *uq-graph-name* backend)
+                    (korder-check-unique-vectors)
+                    '())))
+      (is (null faults)))))
+
+(test vector-values-are-unique-in-memory
+  "A duplicate was accepted: the table compares vectors by identity."
+  (with-temp-directory (temp)
+    (let ((g (korder-memory-uq (namestring temp)
+                               #'graph-db::make-memory-graph)))
+      (unwind-protect
+           (let ((*graph* g)) (korder-check-unique-vectors))
+        (ignore-errors (close-graph g :snapshot-p nil))))))
+
+(test vector-values-survive-an-open
+  "An index on disk is reopened, and one rebuilt; both find each vector,
+through an update too, which left a store that could not be opened."
+  (dolist (backend '(:skip-list :bplus-tree))
+    (with-temp-directory (temp)
+      (let ((dir (namestring temp))
+            (key (korder-octets 9 8 7))
+            id)
+        (flet ((held (g key)
+                 (mapcar #'id (index-lookup g 'ix-person 'name key))))
+          (let* ((g (make-graph *ix-graph-name* dir :buffer-pool-size 1000
+                                                    :index-backend backend))
+                 (*graph* g))
+            (unwind-protect
+                 (progn
+                   (with-transaction ()
+                     (make-ix-person :name (vector "a" 1) :age 1)
+                     (setq id (id (make-ix-person :name 5 :age 2))))
+                   (with-transaction ()
+                     (let ((copy (copy (lookup-vertex id))))
+                       (setf (slot-value copy 'name) key)
+                       (save copy))))
+              (close-graph g :snapshot-p nil)))
+          (let* ((g (open-graph *ix-graph-name* dir :buffer-pool-size 1000))
+                 (*graph* g))
+            (unwind-protect
+                 (progn
+                   (is (equalp (list id) (held g (copy-seq key))))
+                   (is (null (held g 5)))
+                   (graph-db::rebuild-secondary-indexes g)
+                   (is (equalp (list id) (held g (copy-seq key))))
+                   (is (= 1 (length (held g (vector "a" 1))))))
+              (close-graph g :snapshot-p nil))))))))
+
+(test vector-values-counted-in-a-count-index
+  (dolist (backend '(:skip-list :bplus-tree))
+    (with-ix-graph (g :backend backend)
+      (dotimes (i 3)
+        (with-transaction ()
+          (make-ix-claim :ns "n" :key "k" :rel (korder-octets 1 2))))
+      (is (eql 3 (count-index-lookup g 'ix-claim '(rel)
+                                     (korder-octets 1 2))))
+      (with-transaction ()
+        (dotimes (i 2)
+          (make-ix-claim :ns "n" :key "k" :rel (korder-octets 1 2)))
+        (is (eql 5 (count-index-lookup g 'ix-claim '(rel)
+                                       (korder-octets 1 2)))))
+      (graph-db::rebuild-count-indexes g)
+      (is (eql 5 (count-index-lookup g 'ix-claim '(rel)
+                                     (korder-octets 1 2)))))))

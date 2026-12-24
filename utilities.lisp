@@ -294,9 +294,9 @@ were neither before nor after each other (GH #576)."
 (defun key-equal (x y)
   "True when X and Y are one key of a view or index: EQUAL, or equal in
 value where EQUAL looks at identity -- numbers by =, timestamps, uuids,
-and lists of such.  A key read back from an index is a new object, so
-EQUAL alone found no entry for one (GH #576).  Neither is then LESS-THAN
-the other."
+and lists and vectors of such.  A key read back from an index is a new
+object, so EQUAL alone found no entry for one (GH #576).  Neither is then
+LESS-THAN the other."
   (or (equal x y)
       (typecase x
         (number (and (numberp y) (= x y)))
@@ -304,7 +304,28 @@ the other."
         (uuid:uuid (and (typep y 'uuid:uuid) (uuid:uuid= x y)))
         (cons (and (consp y)
                    (key-equal (car x) (car y))
-                   (key-equal (cdr x) (cdr y)))))))
+                   (key-equal (cdr x) (cdr y))))
+        (string nil)
+        (vector (and (vectorp y)
+                     (not (stringp y))
+                     (= (length x) (length y))
+                     (every #'key-equal x y))))))
+
+(defun %vector-key-precedes-p (x y before)
+  "True when the vector X comes before Y: at the first items that are not
+KEY-EQUAL, by BEFORE; when one is the start of the other, the shorter."
+  (if (and (typep x '(simple-array (unsigned-byte 8) (*)))
+           (typep y '(simple-array (unsigned-byte 8) (*))))
+      (let ((at (mismatch x y)))        ; an id, most often
+        (and at
+             (< at (length y))
+             (or (= at (length x)) (< (aref x at) (aref y at)))))
+      (loop for i from 0 below (min (length x) (length y))
+            for a = (aref x i)
+            for b = (aref y i)
+            unless (key-equal a b)
+              return (funcall before a b)
+            finally (return (< (length x) (length y))))))
 
 (defun %real-hash-form (x)
   "X as a double-float when one is X exactly, so that reals that are =
@@ -319,9 +340,10 @@ have one form, and a lazy image can write it.  Both zeros are 0.0d0."
 (defun key-hash-form (key)
   "KEY as the key of an EQUAL hash table, in which keys that are KEY-EQUAL
 are EQUAL: a real as a double-float where one is it exactly, a timestamp
-or uuid as a list of its value under a symbol of this package, a list
-element by element (GH #577).  The form of a form is itself.  A tally
-keyed by it keeps KEY beside it wherever the key goes on."
+or uuid as a list of its value under a symbol of this package, a vector
+as one of its items, a list element by element (GH #577, #657).  The form
+of a form is itself.  A tally keyed by it keeps KEY beside it wherever the
+key goes on."
   (typecase key
     (real (%real-hash-form key))
     (timestamp (list '%key-hash-timestamp
@@ -330,6 +352,8 @@ keyed by it keeps KEY beside it wherever the key goes on."
     (cons (if (member (car key) '(%key-hash-timestamp %key-hash-uuid))
               key
               (cons (key-hash-form (car key)) (key-hash-form (cdr key)))))
+    (string key)
+    (vector (cons '%key-hash-vector (map 'list #'key-hash-form key)))
     (t key)))
 
 (defgeneric less-than (x y)
@@ -459,7 +483,27 @@ keyed by it keeps KEY beside it wherever the key goes on."
   (:method ((x string)    (y character)) nil)
   (:method ((x symbol)    (y character)) t)
   (:method ((x timestamp) (y character)) t)
-  (:method ((x uuid:uuid) (y character)) t))
+  (:method ((x uuid:uuid) (y character)) t)
+
+  ;; Vectors come after lists and before timestamps (GH #657).  A string
+  ;; is a vector too, and NIL and T are symbols: those have their own.
+  (:method ((x vector)    (y vector))    (%vector-key-precedes-p
+                                          x y #'less-than))
+  (:method ((x vector)    (y (eql +min-sentinel+)))   nil)
+  (:method ((x vector)    (y (eql +max-sentinel+)))   t)
+  (:method ((x vector)    (y (eql +null-component+))) nil)
+  (:method ((x (eql +null-component+)) (y vector))    t)
+  (:method ((x vector)    (y null))      nil)
+  (:method ((x vector)    (y (eql t)))   nil)
+  (:method ((x vector)    (y timestamp)) t)
+  (:method ((x timestamp) (y vector))    nil)
+  (:method ((x vector)    (y uuid:uuid)) t)
+  (:method ((x uuid:uuid) (y vector))    nil)
+  (:method ((x vector)    (y symbol))    t)
+  (:method ((x symbol)    (y vector))    nil)
+  (:method ((x vector)    (y character)) t)
+  (:method ((x vector)    (y string))    t)
+  (:method ((x string)    (y vector))    nil))
 
 (defun key-vector< (v1 v2)
   (cond ((= (array-dimension v1 0) 0)
@@ -576,7 +620,27 @@ keyed by it keeps KEY beside it wherever the key goes on."
   (:method ((x string)    (y character)) t)
   (:method ((x symbol)    (y character)) nil)
   (:method ((x timestamp) (y character)) nil)
-  (:method ((x uuid:uuid) (y character)) nil))
+  (:method ((x uuid:uuid) (y character)) nil)
+
+  ;; Vectors come after lists and before timestamps (GH #657).  A string
+  ;; is a vector too, and NIL and T are symbols: those have their own.
+  (:method ((x vector)    (y vector))    (%vector-key-precedes-p
+                                          y x #'less-than))
+  (:method ((x vector)    (y (eql +min-sentinel+)))   t)
+  (:method ((x vector)    (y (eql +max-sentinel+)))   nil)
+  (:method ((x vector)    (y (eql +null-component+))) t)
+  (:method ((x (eql +null-component+)) (y vector))    nil)
+  (:method ((x vector)    (y null))      t)
+  (:method ((x vector)    (y (eql t)))   t)
+  (:method ((x vector)    (y timestamp)) nil)
+  (:method ((x timestamp) (y vector))    t)
+  (:method ((x vector)    (y uuid:uuid)) nil)
+  (:method ((x uuid:uuid) (y vector))    t)
+  (:method ((x vector)    (y symbol))    nil)
+  (:method ((x symbol)    (y vector))    t)
+  (:method ((x vector)    (y character)) nil)
+  (:method ((x vector)    (y string))    nil)
+  (:method ((x string)    (y vector))    t))
 
 (defun key-vector> (v1 v2)
   (cond ((= (array-dimension v1 0) 0)
