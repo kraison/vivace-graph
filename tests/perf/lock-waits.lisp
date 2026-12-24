@@ -11,8 +11,10 @@
 ;;;; time from the call of CALL-WITH-TRIED-LOCK to the start of its
 ;;;; function, for a thread that does not hold the lock.  One line:
 ;;;; commits a second; the fewest and most commits of one writer; the
-;;;; median, 99th centile and longest wait of a writer; the reader's
-;;;; longest; how often the lock was handed to a sleeper.
+;;;; median, 99th and 99.9th centile and longest wait of a writer; the
+;;;; reader's 99th centile and longest; how often the lock was handed to a
+;;;; sleeper; and the time spent collecting garbage, which stops every
+;;;; thread and shows as a longest wait that is no lock's doing.
 (require :sb-posix)
 (asdf:load-system :graph-db/core)
 (in-package :graph-db)
@@ -49,11 +51,16 @@
   (setf *system-directory* (concatenate 'string dir "sys/"))
   (ensure-directories-exist *system-directory*)
   (eval '(def-vertex it () ((n :type integer)) :tg))
-  (let* ((g (make-graph :tg (concatenate 'string dir "g/")))
+  ;; A small buffer pool, as WITH-PERF-GRAPH's: the default one is still
+  ;; being filled seconds after the open, and its collections stop every
+  ;; thread.  And a collection before the clock starts.
+  (let* ((g (make-graph :tg (concatenate 'string dir "g/")
+                        :buffer-pool-size 4000))
          (*graph* g)
          (ids (loop repeat writers
                     collect (id (with-transaction () (funcall 'make-it :n 0)))))
          (stop nil)
+         (gc-before (progn (sb-ext:gc :full t) sb-ext:*gc-run-time*))
          (counts (make-array (1+ writers) :initial-element 0))
          (waits (make-array (1+ writers) :initial-element nil))
          (threads
@@ -85,16 +92,23 @@
              (reader (aref waits writers))
              (per (loop for i below writers collect (aref counts i))))
         (format t "~&W ~9A writers ~2D: ~6D commits/s; one writer ~D to ~D; ~
-wait ms median ~,2F p99 ~,2F longest ~,1F; reader longest ~,1F of ~D; ~
-handed ~D~%"
+wait ms median ~,2F p99 ~,2F p99.9 ~,1F longest ~,1F; reader p99 ~,1F ~
+longest ~,1F of ~D; handed ~D; gc ~D ms~%"
                 name writers (round (reduce #'+ per) seconds)
                 (reduce #'min per) (reduce #'max per)
                 (if (plusp n) (ms (aref w (floor n 2))) 0)
                 (if (plusp n) (ms (aref w (floor (* n 99) 100))) 0)
+                (if (plusp n) (ms (aref w (floor (* n 999) 1000))) 0)
                 (if (plusp n) (ms (aref w (1- n))) 0)
+                (if reader
+                    (let ((sorted (sort (coerce reader 'vector) #'<)))
+                      (ms (aref sorted (floor (* (length sorted) 99) 100))))
+                    0)
                 (if reader (ms (reduce #'max reader)) 0)
                 (aref counts writers)
-                (tried-lock-handed (lock (transaction-manager g))))))
+                (tried-lock-handed (lock (transaction-manager g)))
+                (round (- sb-ext:*gc-run-time* gc-before)
+                       (/ internal-time-units-per-second 1000)))))
     (close-graph g :snapshot-p nil))
   (uiop:delete-directory-tree (pathname dir) :validate t
                                              :if-does-not-exist :ignore))
