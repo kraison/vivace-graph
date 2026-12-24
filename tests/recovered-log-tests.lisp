@@ -24,6 +24,11 @@
       (read-sequence octets in)
       octets)))
 
+(defun %rl-write-file (octets file)
+  (with-open-file (out file :direction :output
+                            :element-type '(unsigned-byte 8))
+    (write-sequence octets out)))
+
 (defun %rl-files (g type)
   "The files of TYPE in G's transaction directory, in id order."
   (sort (directory

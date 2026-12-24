@@ -162,16 +162,11 @@ its place."
      (lambda () (ignore-errors (%cs-commit))))
     (values octets place)))
 
-(defun %cs-write-file (octets place)
-  (with-open-file (out place :direction :output
-                             :element-type '(unsigned-byte 8))
-    (write-sequence octets out)))
-
 (defun %cs-receive (g &optional (around #'funcall))
   "Apply %CS-COMMIT to the slave G as FOLLOW-MASTER does what it reads.
 AROUND is called with a function that does the apply alone."
   (multiple-value-bind (octets place) (%cs-log-file g)
-    (%cs-write-file octets place)
+    (%rl-write-file octets place)
     (let ((file (graph-db::load-tx-file place)))
       (funcall
        around
@@ -191,7 +186,7 @@ AROUND is called with a function that does the apply alone."
 (defun %cs-loaded (g)
   "%CS-COMMIT on G, which is refused, as its log file reads."
   (multiple-value-bind (octets place) (%cs-log-file g)
-    (%cs-write-file octets place)
+    (%rl-write-file octets place)
     (prog1 (graph-db::load-tx-file place)
       (delete-file place))))
 
@@ -234,7 +229,7 @@ each a create, and none that is deleted.  AROUND is %CS-RECEIVE's."
 open the store, which applies it.  => the open store."
   (multiple-value-bind (octets place) (%cs-log-file g)
     (%cs-close g)
-    (%cs-write-file octets place)
+    (%rl-write-file octets place)
     (%cs-open role path)))
 
 ;;; --- The fault ------------------------------------------------------------
@@ -925,7 +920,7 @@ once the file can be marked, which then goes."
                                  (graph-db::persistent-transaction-directory
                                   g))))
         (flet ((check (apply)
-                 (%cs-write-file (make-array 40 :initial-element 0
+                 (%rl-write-file (make-array 40 :initial-element 0
                                                 :element-type
                                                 '(unsigned-byte 8))
                                  old)
@@ -969,7 +964,7 @@ once the file can be marked, which then goes."
                                :defaults
                                (graph-db::persistent-transaction-directory
                                 g))))
-      (%cs-write-file (make-array 40 :initial-element 0
+      (%rl-write-file (make-array 40 :initial-element 0
                                      :element-type '(unsigned-byte 8))
                       file)
       (setf (graph-db::unmarked-files tm) (list file))
@@ -1036,7 +1031,7 @@ changes nothing."
                                :defaults
                                (graph-db::persistent-transaction-directory
                                 g))))
-      (%cs-write-file (make-array 40 :initial-element 0
+      (%rl-write-file (make-array 40 :initial-element 0
                                      :element-type '(unsigned-byte 8))
                       file)
       (with-stuck-files (nil nil)
@@ -1051,7 +1046,7 @@ changes nothing."
            (dir (graph-db::persistent-transaction-directory g))
            (file (make-pathname :name "0000000000000001" :type "txn"
                                 :defaults dir)))
-      (%cs-write-file (make-array 40 :initial-element 0
+      (%rl-write-file (make-array 40 :initial-element 0
                                      :element-type '(unsigned-byte 8))
                       file)
       (setf (graph-db::unmarked-files tm) (list file))

@@ -1058,11 +1058,16 @@ serializes both, as storing them will (GH #10043).")
 
 (defun %check-storable (key value key-serializer value-serializer place)
   "=> how many octets KEY and VALUE take where they are stored."
-  (handler-case (values (length (funcall key-serializer key))
-                        (length (funcall value-serializer value)))
-    (error (c)
-      (error 'index-entry-error :key key :place place
-                                :reason :not-storable :detail c))))
+  (handler-bind
+      ((error (lambda (c)
+                ;; Its text, taken here: on ECL C may name arguments that
+                ;; are on the stack, and are gone once it is unwound.
+                (error 'index-entry-error
+                       :key key :place place :reason :not-storable
+                       :detail (let ((*print-length* 8) (*print-level* 3))
+                                 (princ-to-string c))))))
+    (values (length (funcall key-serializer key))
+            (length (funcall value-serializer value)))))
 
 (defmethod check-index-entry ((map skip-list) key value place)
   (call-next-method)
