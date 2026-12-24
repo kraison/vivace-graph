@@ -100,8 +100,9 @@ before 5.2.1 every round loses entries. Run it after a change to
 `linear-hash.lisp`.
 
 `tests/commit-kill.sh` kills a process before each step of a commit,
-27 of them, and looks in a new process whether the transaction is there
-whole or not at all: in the nodes, the edges and every index (#10029).
+27 of them, and looks in a new process at the nodes, the edges and every
+index (#10029). Killed before the log file has its name, the transaction
+must not be there at all; after any later step, all of it must be.
 One round runs a commit to its end, to compare with. `CK_JOBS` sets how
 many rounds run at once. It takes 80 seconds with six on Linux, and
 three minutes one at a time on Windows. A view's totals can be wrong
