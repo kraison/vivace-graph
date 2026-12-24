@@ -1198,6 +1198,7 @@ warnings come once the lock is released, and the pull is whole by then
 (GH #10029)."
   `(with-warnings-after
      (with-transaction-manager-lock ((transaction-manager ,graph))
+       (settle-unmarked-files (transaction-manager ,graph))
        ,@body)))
 
 (defun apply-pulled-writes (writes graph epoch)

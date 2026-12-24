@@ -154,6 +154,9 @@
            #:disk-room-low-location
            #:disk-room-low-room
            #:disk-room-low-needed
+           #:older-transaction-unsettled-error
+           #:older-transaction-file
+           #:older-transaction-cause
            ;; edge store-occupancy sidecar (GH #167)
            #:edge-type-stores
            ;; image-level store-id registry (GH #169)

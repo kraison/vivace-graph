@@ -674,3 +674,144 @@ applied, and the error names the file."
           (mapc #'graph-db::%posix-close held)))
       (%af-add "after")
       (is (null (%rl-files g "txn"))))))
+
+;;; --- A file that is neither marked nor deleted (GH #10029) ----------------
+
+(defun %af-call-with-unmarked-files (unmarked-p thunk)
+  "Call THUNK while no log file can be marked when UNMARKED-P says so."
+  (%af-call-swapping
+   'graph-db::%flag-transaction-file
+   (lambda (old)
+     (lambda (&rest args)
+       (when (funcall unmarked-p) (error "no disk"))
+       (apply old args)))
+   thunk))
+
+(defmacro with-stuck-files ((mark-p delete-p) &body body)
+  "BODY while a log file is marked only where the form MARK-P is true, and
+goes only where DELETE-P is."
+  `(%af-call-with-unmarked-files
+    (lambda () (not ,mark-p))
+    (lambda ()
+      (with-kept-files ((lambda (file) (declare (ignore file)) (not ,delete-p)))
+        ,@body))))
+
+(defun %af-unsettled (thunk)
+  "The name of the file for which THUNK's commit is refused, or NIL."
+  (handler-case (progn (funcall thunk) nil)
+    (older-transaction-unsettled-error (c)
+      (and (older-transaction-cause c)
+           (search "try again" (princ-to-string c))
+           (pathname-name (older-transaction-file c))))))
+
+(defun %af-file-names (g)
+  (mapcar #'pathname-name (%rl-files g "txn")))
+
+(test a-newer-commit-waits-for-an-older-file-to-be-settled
+  "Mark and delete both fail: the first commit stands, the second is
+refused and changes nothing.  Once either works, the next goes on, and a
+kill then brings back nothing old."
+  (dolist (cure '(:mark :delete))
+    (%rl-with-store (path)
+      (let ((mark-p t) (delete-p t))
+        (with-stuck-files (mark-p delete-p)
+          (%rl-with-graph (g (%af-make path))
+            (%af-add "x")
+            (setf mark-p nil delete-p nil)
+            (%af-relabel "x" "one")
+            (let ((files (%af-file-names g))
+                  (highest (graph-db::load-highest-transaction-id g)))
+              (is (= 1 (length files)))
+              (dotimes (i 2)
+                (is (equal files
+                           (list (%af-unsettled
+                                  (lambda () (%af-relabel "x" "two")))))))
+              (is (equal files (%af-file-names g)))
+              (is (equal "one" (%af-label "x")))
+              (is (= highest (graph-db::load-highest-transaction-id g)))
+              ;; What only reads goes on.
+              (is (equal "one" (with-transaction () (%af-label "x")))))
+            (ecase cure
+              (:mark (setf mark-p t))
+              (:delete (setf delete-p t)))
+            (%af-relabel "x" "two")
+            (is (equal "two" (%af-label "x")))
+            ;; Whatever stays at the kill is marked.
+            (setf mark-p t delete-p nil)
+            (%af-relabel "x" "three"))
+          (%oh-leave-marker path)
+          (setf delete-p t)
+          (%rl-with-graph (g (%af-open path))
+            (is (equal "three" (%af-label "x")))
+            (is (null (%rl-files g "txn")))))))))
+
+(test a-refused-transactions-file-is-settled-first-too
+  "The master's log could not be written, and the refused transaction's
+file can be neither marked nor deleted.  No newer commit joins it, so none
+is replaced by it when a kill comes."
+  (dolist (cure '(:mark :delete))
+    (%rl-with-store (path)
+      (let ((mark-p t) (delete-p t))
+        (with-stuck-files (mark-p delete-p)
+          (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                                    :buffer-pool-size 1000 *rl-master*))
+            (%sv-commit "one")
+            (setf mark-p nil delete-p nil)
+            (signals %rl-disk-full
+              (%rl-fail-at g 60 (lambda () (%sv-commit "two"))))
+            (is (equal (%af-file-names g)
+                       (list (%af-unsettled
+                              (lambda () (%sv-commit "three"))))))
+            (is (equal (list 1 '(1 nil) 1) (%ra-state g)))
+            (ecase cure
+              (:mark (setf mark-p t))
+              (:delete (setf delete-p t)))
+            (%sv-commit "three")
+            (is (equal (list 2 '(2 nil) 3) (%ra-state g)))
+            (setf mark-p t delete-p nil))
+          (%oh-leave-marker path)
+          (setf delete-p t)
+          (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+            (is (equal (list 2 '(2 nil) 3) (%ra-state g)))
+            (is (equal '((1 3) ()) (%rl-logged-ids g)))))))))
+
+(test an-unsettled-file-does-not-change-what-an-open-finds
+  "After a close and after a kill: the open applies the transaction again,
+over the values it wrote."
+  (dolist (killed-p '(nil t))
+    (%rl-with-store (path)
+      (let ((stuck-p nil) (before nil))
+        (with-stuck-files ((not stuck-p) (not stuck-p))
+          (%rl-with-graph (g (%af-make path))
+            (dotimes (i 3) (%af-add (format nil "t~D" i) :size i))
+            (setf stuck-p t)
+            (with-transaction ()
+              (let ((new (copy (%af-find "t1"))))
+                (setf (slot-value new 'size) 7)
+                (save new))
+              (mark-deleted (%af-find "t2"))
+              (make-af-item :tag "t3" :size 7 :label "new"))
+            (setf before (multiple-value-list (%af-state g))))
+          (is (= 1 (length (directory (merge-pathnames "tx/*.txn" path)))))
+          (when killed-p (%oh-leave-marker path))
+          (setf stuck-p nil)
+          (%rl-with-graph (g (%af-open path))
+            (is (equal before (multiple-value-list (%af-state g))))
+            (is-true (second before))
+            (is (null (%rl-files g "txn")))))))))
+
+(test a-close-marks-what-a-commit-could-not
+  "A refused transaction's file that is still held: the next open does not
+apply it."
+  (%rl-with-store (path)
+    (let ((mark-p t) (delete-p t))
+      (with-stuck-files (mark-p delete-p)
+        (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                                  :buffer-pool-size 1000 *rl-master*))
+          (%sv-commit "one")
+          (setf mark-p nil delete-p nil)
+          (signals %rl-disk-full
+            (%rl-fail-at g 60 (lambda () (%sv-commit "two"))))
+          (setf mark-p t))
+        (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+          (is (equal (list 1 '(1 nil) 1) (%ra-state g))))))))

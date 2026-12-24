@@ -249,6 +249,9 @@
                 #:disk-room-low-location
                 #:disk-room-low-room
                 #:disk-room-low-needed
+                #:older-transaction-unsettled-error
+                #:older-transaction-file
+                #:older-transaction-cause
                 #:store-already-exists-error                 ; GH #587
                 #:store-registry-conflict
                 #:store-registry-conflict-reason

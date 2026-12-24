@@ -2899,7 +2899,8 @@ FD is its file's descriptor."
       (error (c)
         (log:error "Transaction ~D was refused, but ~A cannot be marked ~
 (~A): if it cannot be deleted either, the next open will apply it"
-                   (transaction-id transaction) file c)))
+                   (transaction-id transaction) file c)
+        (note-unmarked-file file (transaction-manager transaction))))
     ;; Never kept as "committed".
     (let ((*delete-committed-transaction-files* t))
       (discard-transaction-file file (transaction-manager transaction)))))
@@ -3266,6 +3267,12 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
     :documentation "The .txn files, the oldest first, that are done with
     and could not be deleted: another program holds them (GH #10008).
     Read and set under the manager lock."
+    :initform nil)
+   (unmarked-files
+    :accessor unmarked-files
+    :documentation "The .txn files whose transaction is applied, or was
+    refused, and that do not say so: the mark failed (GH #10029).  Read
+    and set under the manager lock."
     :initform nil)))
 
 (defmethod print-object ((transaction-manager transaction-manager) stream)
@@ -3839,7 +3846,36 @@ added to TM's LEFT-FILES, for a later commit or the close (GH #10008)."
         (log:warn "~A cannot be deleted yet, and stays until it can: ~A"
                   file c)
         (with-transaction-manager-lock (tm)
-          (setf (left-files tm) (append (left-files tm) (list file))))))))
+          (unless (member file (left-files tm) :test #'equal)
+            (setf (left-files tm)
+                  (append (left-files tm) (list file)))))))))
+
+(defun note-unmarked-file (file tm)
+  "Have FILE, a .txn file that should say it is done with and does not,
+settled before anything newer is applied."
+  (with-transaction-manager-lock (tm)
+    (setf (unmarked-files tm)
+          (append (unmarked-files tm) (list file)))))
+
+(defun settle-unmarked-files (tm)
+  "Mark or delete each of TM's UNMARKED-FILES, or signal
+OLDER-TRANSACTION-UNSETTLED-ERROR: an open would apply it over what is newer
+(GH #10029).  None is kept as \"committed\": it may be a refused one's."
+  (when (unmarked-files tm)
+    (with-transaction-manager-lock (tm)
+      (let ((*delete-committed-transaction-files* t))
+        (loop for file = (first (unmarked-files tm))
+              while file
+              do (when (probe-file file)
+                   (handler-case (%flag-transaction-file-at file)
+                     (error (c)
+                       (handler-case (mark-as-committed file :wait nil)
+                         (error ()
+                           (when (probe-file file)
+                             (error 'older-transaction-unsettled-error
+                                    :file file :cause c))))))
+                   (discard-transaction-file file tm))
+                 (pop (unmarked-files tm)))))))
 
 (defun delete-left-files (tm &key wait)
   "MARK-AS-COMMITTED of TM's LEFT-FILES, the oldest first, up to one that
@@ -3857,21 +3893,23 @@ still cannot go.  WAIT is %DELETE-FILE's."
 flag FILE and delete it.  FD is its descriptor, closed here: opened before
 the apply, so that a file nobody may write to is refused with nothing
 applied.  One that is flagged and cannot go is added to TM's LEFT-FILES; one
-that is neither signals, or an open would apply it over what is newer (GH
-#10027).  The warnings of the apply come last (GH #10029)."
+that is neither signals, and nothing newer is applied until it is settled:
+an open would apply it over that (GH #10027, #10029).  The warnings of the
+apply come last."
   (with-warnings-after
     (let ((flagged-p nil))
       (unwind-protect
            (with-id-file ((graph tm))
+             (settle-unmarked-files tm)
              (holding-off-interrupts
                (funcall function)
                (setf flagged-p
                      (handler-case (progn (%flag-transaction-file fd) t)
                        (error () nil)))))
         (%posix-close fd))
-      (if flagged-p
-          (discard-transaction-file file tm)
-          (mark-as-committed file)))))
+      (cond (flagged-p (discard-transaction-file file tm))
+            (t (note-unmarked-file file tm)
+               (mark-as-committed file))))))
 
 (defmethod %rollback ((tx tx))
   (unless (eql (state tx) :active)
@@ -3955,6 +3993,8 @@ TX, for after the commit."
              (when (and fd (writes tx))
                (check-disk-room (graph tx) (length (bytes tx))))
              (with-commit-lock (tx)
+               (when (writes tx)
+                 (settle-unmarked-files tm))
                ;; finish-tx-id is read under the manager lock so no commit of
                ;; THIS store can allocate an epoch between the read and VALIDATE
                ;; (GH #168 for the shared-clock case).
@@ -4034,7 +4074,11 @@ TX, for after the commit."
 cannot be marked (~A): killed before it is deleted, an open applies it again"
                                     (transaction-id tx)
                                     (transaction-pathname tx)
-                                    c))))
+                                    c)
+                         ;; Of one that wrote nothing, it is harmless.
+                         (when (writes tx)
+                           (note-unmarked-file (transaction-pathname tx)
+                                               tm)))))
                    (setf (state tx) :committed)))))
         ;; The .txn file's descriptor, on every way out.
         (when fd

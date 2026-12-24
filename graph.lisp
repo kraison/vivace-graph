@@ -1754,6 +1754,11 @@ a snapshot failure does NOT abort the close (GH #120)."
       (setf (heap graph) nil
             (vertex-table graph) nil
             (edge-table graph) nil)
+      (handler-case (settle-unmarked-files (transaction-manager graph))
+        (older-transaction-unsettled-error (c)
+          (log:error "The next open applies ~A again: it can be neither ~
+marked nor deleted (~A)" (older-transaction-file c)
+                         (older-transaction-cause c))))
       (delete-left-files (transaction-manager graph) :wait t)
       (close-replication-log graph)
       (setf (graph-open-p graph) nil))
