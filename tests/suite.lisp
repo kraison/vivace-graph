@@ -98,14 +98,9 @@ everything."
       (graph-db::%posix-close fd))))
 
 (defun %make-sparse-file (path)
-  "Make PATH an empty file that may have holes.  On Windows a file must be
-marked for that, and no Lisp stream does so: open it with :IF-EXISTS
+  "Make PATH an empty file that may have holes: open it with :IF-EXISTS
 :OVERWRITE (GH #10003)."
-  (let ((fd (graph-db::%posix-open path (logior graph-db::+o-creat+
-                                                graph-db::+o-trunc+
-                                                graph-db::+o-rdwr+))))
-    (unwind-protect (graph-db::%mark-sparse fd)
-      (graph-db::%posix-close fd))))
+  (graph-db::%create-sparse-file path))
 
 (defun %make-directory-link (target link)
   "Make LINK a symbolic link to the directory TARGET, native paths.

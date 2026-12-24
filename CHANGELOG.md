@@ -67,6 +67,9 @@ between releases; cutting a release renames it to the new version and dates it.
   open recovers what a killed process had committed (#10008). Copies,
   restore and backup are still to come: `docs/windows.md`.
 
+- **A copy of a store keeps its holes on Windows** (#10009): a shadow, a
+  restore and a migration's backup of a new store take about 2 MB there,
+  not its whole 12 GB.
 - **A commit is refused while the disk is almost full, on Windows**
   (#10008): `disk-room-low-error`, with less free than
   `*minimum-disk-room*` (256 MB) and twice the transaction's size; and an

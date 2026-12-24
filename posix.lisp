@@ -258,6 +258,14 @@ Windows (win32.lisp) one must be asked."
   (declare (ignore fd))
   t)
 
+(defun %create-sparse-file (path)
+  "Make the file PATH, a pathname, empty, replacing what is there.  Returns
+PATH.  Any file here can have holes; on Windows (win32.lisp) one is made to."
+  (with-open-file (out path :direction :output :if-exists :supersede
+                            :element-type '(unsigned-byte 8))
+    (declare (ignorable out)))
+  path)
+
 (defun %posix-fchmod (fd mode)
   (cffi:foreign-funcall "fchmod" :int fd :unsigned-int mode :int))
 
@@ -308,10 +316,8 @@ points to."
                                       :int))
     (error "posix unlink failed: ~A (errno ~A)" path (%errno))))
 
-;; Tests swap it with (SETF FDEFINITION).
-(declaim (notinline %delete-file))
-;; Tests swap it with (SETF FDEFINITION).
-(declaim (notinline %posix-reopen))
+;; Tests swap them with (SETF FDEFINITION).
+(declaim (notinline %posix-reopen %delete-file))
 (defun %posix-reopen (path flags)
   "%POSIX-OPEN of the file PATH, which exists.  On Windows (win32.lisp) it
 waits up to a second for a program that holds the file."

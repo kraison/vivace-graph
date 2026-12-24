@@ -52,9 +52,11 @@ length (GH #170)."
            (ranges (if supported extents (list (cons 0 length))))
            (wrote-last-byte nil))
       (with-open-file (in source :element-type '(unsigned-byte 8))
-        (with-open-file (out destination :direction :output
+        ;; :SUPERSEDE would make another file, without holes on Windows.
+        (with-open-file (out (%create-sparse-file destination)
+                             :direction :output
                              :element-type '(unsigned-byte 8)
-                             :if-exists :supersede :if-does-not-exist :create)
+                             :if-exists :overwrite)
           (loop for (start . end) in ranges
                 do (file-position in start)
                    (file-position out start)
@@ -275,8 +277,8 @@ via ATTACH-TO-SYSTEM-CLOCK, which needs one."))
       (handler-case
           (progn
             ;; A stale "<location>-shadow/" from a previous, never-cleaned
-            ;; SHADOW-STORE would otherwise MERGE (%COPY-DIRECTORY-TREE's
-            ;; per-file :SUPERSEDE never clears the destination first) --
+            ;; SHADOW-STORE would otherwise MERGE (%COPY-DIRECTORY-TREE
+            ;; replaces file by file, never clears the destination first) --
             ;; leftover .txn files there would then be replayed into the
             ;; fresh shadow on its next open.  Deleted via the same
             ;; %SHADOW-SUFFIX-P-validated path DISCARD-SHADOW uses (GH

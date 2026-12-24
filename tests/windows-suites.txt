@@ -22,6 +22,7 @@ commit-steps-suite
 count-index-suite
 count-journal-suite
 count-rebuild-suite
+detach-suite
 disk-room-suite
 edge-ends-suite
 evaluator-suite
@@ -101,12 +102,14 @@ spatial-multi-slot-suite
 spatial-prolog-suite
 spatial-query-suite
 spatial-scope-suite
+store-files-suite
 store-migration-suite
 store-registry-suite
 store-resolver-suite
 subclass-index-suite
 subset-replication-suite
 system-clock-suite
+system-restore-suite
 tabling-suite
 tracer-explain-suite
 transaction-restore-suite

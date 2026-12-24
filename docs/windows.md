@@ -123,9 +123,7 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
 - Each suite has a temporary folder of its own, deleted after it, and is
   stopped when less than 20 GB of the disk is free
-  (`SUITE_MIN_FREE_GB`). **Do not run `detach-suite` or
-  `system-restore-suite` there yet:** copying a store loses its holes, so
-  each copy takes 12 GB (#10009). `--rest` leaves them out.
+  (`SUITE_MIN_FREE_GB`).
 - One suite runs at a time; `SUITE_JOBS` sets another number. Five images
   flushing mapped files at once ended in a blue screen in Windows' own
   `ntfs.sys` (Windows 10 22H2, 2026-12-23), and each may take the whole

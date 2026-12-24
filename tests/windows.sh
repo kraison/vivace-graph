@@ -34,8 +34,6 @@ LOGS="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-windows-XXXXXX")"
 
 listed() { sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$LIST"; }
 
-# Left out of --rest: they copy whole stores without holes (#10009).
-FILLS_THE_DISK="$(printf '%s\n' detach-suite system-restore-suite)"
 
 rest=no
 case "${1:-}" in
@@ -70,7 +68,7 @@ if ! sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
 fi
 
 if [ "$rest" = yes ]; then
-  set -- $({ listed; echo "$FILLS_THE_DISK"; } | sort | comm -13 - <(tr -d '\r' <"$LOGS/children" | sort))
+  set -- $(listed | sort | comm -13 - <(tr -d '\r' <"$LOGS/children" | sort))
 fi
 
 # From the right: the first column may hold a user's name with a space.

@@ -1,0 +1,152 @@
+;;;; A store's files as other programs and other systems treat them: holes,
+;;;; links, names, and files in use, in a copy, a swap, a restore, a
+;;;; compaction and a backup (GH #10009).  The fixtures are those of
+;;;; detach-tests.lisp, system-restore-tests.lisp, peer-vector-tests.lisp
+;;;; and peer-compact-tests.lisp.
+
+(in-package #:graph-db/test)
+
+(def-suite store-files-suite
+  :description "A store's files, copied, renamed and deleted."
+  :in graph-db-suite)
+
+(in-suite store-files-suite)
+
+(defparameter *sf-mib* (* 1024 1024))
+
+(defun %sf-page (octet)
+  (make-array 4096 :element-type '(unsigned-byte 8) :initial-element octet))
+
+(defun %sf-octets-at (path offset count)
+  (with-open-file (in path :element-type '(unsigned-byte 8))
+    (let ((octets (make-array count :element-type '(unsigned-byte 8))))
+      (file-position in offset)
+      (read-sequence octets in)
+      octets)))
+
+(defun %sf-length (path)
+  (with-open-file (in path :element-type '(unsigned-byte 8))
+    (file-length in)))
+
+(defun %sf-room (directory)
+  "The octets that the files under DIRECTORY take on the disk."
+  (nth-value 1 (%directory-usage directory)))
+
+(defun %sf-vertex-count (graph)
+  (length (graph-db:map-vertices #'identity graph :collect-p t)))
+
+(defun %sf-add-vertices (graph count)
+  (let ((graph-db:*graph* graph))
+    (dotimes (i count)
+      (with-transaction ((graph-db::transaction-manager graph))
+        (graph-db:make-vertex :generic nil :graph graph)))))
+
+(defun %sf-open-shadow (shadow name clock)
+  "The shadow at SHADOW of the store NAME, open, with a lease of 1000."
+  (multiple-value-bind (start end) (graph-db:clock-lease-epochs clock 1000)
+    (graph-db:open-shadow-graph shadow name :lease (cons start end))))
+
+;;; Holes
+
+(test a-copied-file-keeps-its-holes
+  "Into a new file, and over a longer one without a hole."
+  (with-temp-directory (dir)
+    (let ((source (merge-pathnames "source.dat" dir))
+          (copy (merge-pathnames "copy.dat" dir)))
+      (%make-sparse-file source)
+      (with-open-file (out source :direction :output :if-exists :overwrite
+                                  :element-type '(unsigned-byte 8))
+        (write-sequence (%sf-page 1) out)
+        (file-position out (* 32 *sf-mib*))
+        (write-sequence (%sf-page 2) out))
+      (%truncate-file source (* 64 *sf-mib*))
+      (flet ((copy-and-check (what)
+               (graph-db::%copy-file-sparse source copy)
+               (is (= 67108864 (%sf-length copy)) "~A: its length" what)
+               (loop for (offset octet) in `((0 1) (4096 0)
+                                             (,(* 16 *sf-mib*) 0)
+                                             (,(* 32 *sf-mib*) 2)
+                                             (,(- 67108864 4096) 0))
+                     do (is (equalp (%sf-page octet)
+                                    (%sf-octets-at copy offset 4096))
+                            "~A: the octets at ~D" what offset))
+               (let ((room (graph-db::%posix-allocated-size copy)))
+                 (is (< room 1048576) "~A: ~D octets on the disk"
+                     what room))))
+        (copy-and-check "a new file")
+        (with-open-file (out copy :direction :output :if-exists :supersede
+                                  :element-type '(unsigned-byte 8))
+          (let ((ones (make-array *sf-mib* :element-type '(unsigned-byte 8)
+                                           :initial-element 255)))
+            (dotimes (i 65)
+              (write-sequence ones out))))
+        (copy-and-check "over a longer one")))))
+
+(test a-copied-store-takes-the-room-of-its-data
+  "A new store is 12 GB long and holds almost nothing."
+  (with-temp-directory (dir)
+    (let ((from (merge-pathnames "store/" dir))
+          (to (merge-pathnames "copy/" dir)))
+      (let ((graph (make-graph :store-files-1 (namestring from)
+                               :buffer-pool-size 1000)))
+        (%sf-add-vertices graph 10)
+        (close-graph graph))
+      (graph-db::%copy-directory-tree from to)
+      (let ((room (%sf-room to)))
+        (is (< room (* 50 *sf-mib*)) "~D octets on the disk" room))
+      (let ((copy (open-graph :store-files-1 (namestring to))))
+        (unwind-protect (is (= 10 (%sf-vertex-count copy)))
+          (close-graph copy :snapshot-p nil))))))
+
+#+win32
+(test w32-a-shadow-with-a-path-past-the-limit-is-a-whole-copy
+  "The store's longest path has 255 characters, its shadow's 7 more, and
+Windows takes a plain name of up to 259."
+  (with-temp-directory (sys)
+    (with-temp-directory (dir)
+      (let* ((graph-db::*system-directory* (namestring sys))
+             (graph-db::*store-registry* nil)
+             (clock (open-system-clock
+                     (namestring (merge-pathnames "clock/" sys))))
+             (first (merge-pathnames "first/" dir))
+             (longest 0))
+        (flet ((make (location)
+                 (let ((graph (make-graph :store-files-long
+                                          (namestring location)
+                                          :buffer-pool-size 1000
+                                          :system-clock clock)))
+                   (%sf-add-vertices graph 1)
+                   graph)))
+          (unwind-protect
+               (progn
+                 (close-graph (make first))
+                 (uiop:collect-sub*directories
+                  first t t
+                  (lambda (sub)
+                    (dolist (file (uiop:directory-files sub))
+                      (setf longest
+                            (max longest
+                                 (length (namestring
+                                          (uiop:enough-pathname
+                                           file first))))))))
+                 (let* ((room (- 255 longest 1 (length (namestring dir))))
+                        (location (merge-pathnames
+                                   (format nil "~A/"
+                                           (make-string (max 1 room)
+                                                        :initial-element #\s))
+                                   dir)))
+                   (if (< room 1)
+                       (skip "The temporary folder's own path is too long.")
+                       (multiple-value-bind (shadow now)
+                           (graph-db:shadow-store (make location))
+                         (let ((opened (%sf-open-shadow
+                                        shadow :store-files-long clock)))
+                           (%sf-add-vertices opened 1)
+                           (is (= 2 (%sf-vertex-count opened)))
+                           (close-graph opened :snapshot-p nil))
+                         (graph-db:abandon-shadow now shadow)
+                         (is (null (probe-file shadow)))
+                         (%sf-add-vertices now 1)
+                         (is (= 2 (%sf-vertex-count now)))
+                         (close-graph now :snapshot-p nil)))))
+            (close-system-clock clock)))))))

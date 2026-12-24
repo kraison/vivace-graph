@@ -316,6 +316,15 @@ T; signals where the volume has no sparse files."
                     :pointer returned :pointer (cffi:null-pointer) :int)
     t))
 
+(defun %create-sparse-file (path)
+  "Make the file PATH, a pathname, empty and able to have holes, replacing
+what is there.  Returns PATH.  Trap: open it with :IF-EXISTS :OVERWRITE;
+:SUPERSEDE makes another file, which can have none."
+  (let ((fd (%posix-open path (logior +o-rdwr+ +o-creat+ +o-trunc+))))
+    (unwind-protect (%mark-sparse fd)
+      (%posix-close fd)))
+  path)
+
 (defun %posix-fchmod (fd mode)
   "Nothing: a file here has the permissions of its folder."
   (declare (ignore fd mode))
@@ -472,10 +481,8 @@ Waits up to a second for a program that holds it, if WAIT, then signals."
                                    :pointer wide :int))))
         (if wait (%call-retrying #'remove-it) (remove-it))))))
 
-;; Tests swap it with (SETF FDEFINITION).
-(declaim (notinline %delete-file))
-;; Tests swap it with (SETF FDEFINITION).
-(declaim (notinline %posix-reopen))
+;; Tests swap them with (SETF FDEFINITION).
+(declaim (notinline %posix-reopen %delete-file))
 (defun %posix-reopen (path flags)
   "%POSIX-OPEN of the file PATH, which exists.  Waits up to a second for a
 program that holds it, then signals."
