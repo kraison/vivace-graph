@@ -366,8 +366,8 @@ failure mode this function exists to prevent.  See GH #100."
 the others are APPLIED-OPS/ (an lhash directory) and DISCLOSED/ (a file for
 each device of a hub, GH #569).  A clean close leaves no .log
 (GH #10041).  Written by the peer-graph open/close paths in
-graph.lisp, transactions.lisp, peer-merge.lisp and peer-streaming.lisp (rejections,
-GH #151; the device's pull-cursor and push-ack, GH #503).")
+graph.lisp, transactions.lisp, peer-merge.lisp and peer-streaming.lisp
+(rejections, GH #151; the device's pull-cursor and push-ack, GH #503).")
 
 (defun %carry-peer-sidecars (old-location new-location)
   "Copy the peer-replication sidecars present under OLD-LOCATION to

@@ -1236,6 +1236,7 @@ is a vector of this device's own that the merge has kept (GH #567)."
                (rebuild-vector-segment graph (car key) slot
                                        :dimension (length vector))))))))
 
+(declaim (notinline apply-pulled-writes-to-indexes)) ; a test swaps it
 (defun apply-pulled-writes-to-indexes (writes graph)
   "Bring GRAPH's views and indexes up to WRITES, which are on the heap.  The
 caller holds the manager lock."

@@ -148,8 +148,8 @@ its end, which a kill left, is cut off."
 (defun log-peer-changes (graph record log file persist)
   "Add RECORD, of changes already in a table of GRAPH, to its LOG.
 PERSIST writes the table whole to FILE, once LOG is long, or when a change
-before could not be logged.  The caller holds the table's lock.  It never signals: the
-op the changes are of is committed."
+before could not be logged.  The caller holds the table's lock.  It never
+signals: the op the changes are of is committed."
   (handler-case
       (if (peer-log-unlogged-p log)
           (funcall persist graph)
@@ -213,6 +213,8 @@ node's, as APPLY-STAMP-CHANGES takes them."
           (setf (gethash id table) alist)
           t))))
 
+;; Tests swap it, as APPEND-TO-PEER-LOG: see mmap.lisp for ECL.
+(declaim (notinline apply-stamp-changes))
 (defun apply-stamp-changes (graph changes &optional record)
   "Make CHANGES in GRAPH's field stamps and log them.  Each is (NODE-ID
 LAMPORT ORIGIN . SLOTS): the slots were last written at (LAMPORT . ORIGIN)
@@ -240,8 +242,9 @@ caller has it, is PEER-RECORD's of CHANGES."
   (values lamport origin))
 
 (defun remove-node-field-stamps (graph node-id)
-  "Drop all of NODE-ID's stamps (on purge/delete)."
-  (apply-stamp-changes graph (list (list node-id))))
+  "Drop all of NODE-ID's stamps (on purge/delete).  A plain graph has none."
+  (when (field-stamps graph)
+    (apply-stamp-changes graph (list (list node-id)))))
 
 ;;; Persistence (a printed snapshot at a close, and the log since; ids/origins
 ;;; as hex in the snapshot, so the form is portable + human-legible).
@@ -290,7 +293,6 @@ At any time, and at a clean close."
   graph)
 
 (defun load-field-stamps (graph)
-  (close-peer-log (field-stamps-journal graph))
   (let ((tbl (make-hash-table :test 'equalp))
         (file (field-stamps-file graph)))
     (when (probe-file file)
@@ -385,7 +387,6 @@ partition is fixed at create).  No-op when ORIGIN is NIL."
   graph)
 
 (defun load-node-origins (graph)
-  (close-peer-log (node-origins-journal graph))
   (let ((tbl (make-hash-table :test 'equalp))
         (file (node-origins-file graph)))
     (when (probe-file file)

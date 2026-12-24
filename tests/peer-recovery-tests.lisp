@@ -369,7 +369,7 @@ of that done."
                               (declare (ignore octets offset))
                               (eql fd log)))))
     (%pk-check-conflict 'graph-db::record-applied-op #'anywhere)
-    (%pk-check-conflict 'graph-db::set-node-field-stamp #'anywhere)))
+    (%pk-check-conflict 'graph-db::apply-stamp-changes #'anywhere)))
 
 (test an-op-a-hub-refuses-leaves-no-conflict
   "A commit validator refuses it after the merge has surfaced one."
@@ -503,7 +503,7 @@ when SURFACE-P, called each time, is true."
 two are equal, and a merge has nothing to surface."
   (dolist (name '(graph-db::record-peer-conflicts
                   graph-db::apply-tx-writes
-                  graph-db::set-node-field-stamp
+                  graph-db::apply-stamp-changes
                   graph-db::record-applied-op))
     (%rl-with-store (path)
       (%rl-with-graph (g (apply #'make-graph *integration-graph-name* path
