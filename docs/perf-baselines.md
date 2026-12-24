@@ -72,6 +72,29 @@ Blessing is deliberate: the new baseline file **must be committed via a reviewed
 automatically — re-blessing after an intentional perf change is part of
 that change's review.
 
+### The baselines
+
+- **`linux-xen-1`**: a virtual server; SBCL's heap 16384 MB.
+- **`windows-1`** (GH #10010): a laptop with an Intel Core i5-6300U (two
+  cores, four threads), 8 GB of RAM and a 128 GB SSD, on mains power with
+  the power plan "Balanced". SBCL 2.6.11, heap 2048 MB:
+
+  ```
+  sbcl --dynamic-space-size 2048
+  ```
+
+  Blessed 2026-12-25 at 8a975cd: the middle one of three runs by the
+  geometric mean of the times, which are within 6% of each other. Single
+  rows are not. The other two runs fail `check-perf` against it on 7 and
+  20 of 162 rows. Of the 81 rows that take less than a second, 41 differ
+  by more than 15% between the runs, `v5scan-f10-s4` by 2.5 times; of the
+  53 longer ones, 12 do, `insert-edges` by 1.5 times. The steady ones
+  include `commit-per-op-Ntxn` and `concurrent-rw`, within 2%. So a failed
+  row counts on this host only when it fails in each of three runs. The
+  tolerances are not widened for it.
+  `results/with-windows-linux-xen-1-eadb1da.report` is `linux-xen-1` with
+  the same engine, for the table in `docs/windows.md`.
+
 ## Checking a run
 
 ```lisp

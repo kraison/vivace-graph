@@ -384,9 +384,9 @@ Needed from him during the work, each asked for when it comes up:
   laptop (FiveAM, Drakma and what they need).
 - **At the end of unit 4:** one command as administrator, to attach a 3
   GB virtual disk that can be filled.
-- **At unit 6:** perhaps a larger page file. The laptop has 8 GB of RAM.
-  The main suite passes with a 1 GB heap; what the others need is not
-  measured.
+- **At unit 6:** perhaps a larger page file. Not needed: every suite and
+  test system of the engine passes with a 2 GB heap on the laptop's 8 GB of
+  RAM (2026-12-25).
 - **At the end of each phase:** pushing `windows-port`, so that CI checks
   Linux and arm64. Of this repository's branches only `experiment` and
   `master` are published.

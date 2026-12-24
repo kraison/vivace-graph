@@ -1,14 +1,14 @@
 # vivace-graph on Windows
 
 **In progress** (#10003, on the branch `windows-port`), with SBCL only.
-A store can be made, committed to, closed and opened again there, by one
-process after another, and can be copied to Linux and back while it is
-closed. A killed process loses no commit it had reported as done: the next
-open recovers them. Copies of a store, swaps, restore, compaction and
-backup work (#10009). Not ported or not tried yet: the rest of the engine's
-suites (#10010), replication (#10011), REST and the GUI (#10012). **Keep a
-backup elsewhere of anything that matters.** The design is
-`docs/superpowers/specs/2026-12-23-windows-port-design.md`.
+The engine works there, with its queries, rules and spacetime layer, and
+their tests pass (#10010). A store can be made, committed to, closed and
+opened again, by one process after another. A killed process loses no
+commit it had reported as done: the next open recovers them. Copies of a
+store, swaps, restore, compaction and backup work (#10009). A store can
+be moved to Linux and back. Not ported yet: replication (#10011), REST and
+the GUI (#10012). **Keep a backup elsewhere of anything that matters.**
+The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
 
@@ -20,9 +20,23 @@ backup elsewhere of anything that matters.** The design is
   Network drives are not supported. `make-graph` refuses a disk without
   sparse files.
 - Paths may be longer than 260 characters.
-- To bring a store from another system, copy its folder and its system
-  directory with a tool that keeps holes. Most do not on Windows, and the
-  copy then takes the store's whole 12 GB; it still works.
+- The optional `graph-db/geos` has not been tried there. Without it a test
+  of two shapes is coarser, or signals `geos-required-for-operation`, as
+  on any system.
+
+## Moving a store
+
+- To move a store from or to another system, copy its folder and its system
+  directory while no process has it open, with a tool that keeps holes.
+  Most do not on Windows, and the copy then takes the store's whole 12 GB;
+  it still works. In Git Bash, `tar -S` packs the holes, and its `tar` and
+  Windows' own both leave them when they unpack such an archive.
+- It need not have been closed. A store whose process ended with it open,
+  or half way through a commit, is recovered by the next open on the other
+  system, with all of that commit or none of it.
+- A snapshot replays on the other system too.
+- Tested in both directions between Linux and Windows on x86-64
+  (`store-exchange-suite`).
 
 ## Files
 
@@ -108,6 +122,35 @@ from Hunchentoot itself installs OpenSSL and loads Hunchentoot first.
 - A file that grows is not mapped again: each growth adds a view behind
   the last, in address space reserved when the file was opened. So
   readers take no lock, as elsewhere. `win32-map.lisp` has the calls.
+
+## Speed
+
+Operations a second unless the row says otherwise, from one full run of the
+speed suite on each machine (2026-12-25). `windows-1` is a laptop with two
+cores; `linux-xen-1` is a virtual server that was busy with other work.
+**The machines differ, so the ratio of the two columns is no measure of the
+port.** How they were taken: `docs/perf-baselines.md`.
+
+| | `windows-1` | `linux-xen-1` |
+|---|---|---|
+| nodes inserted, many to a commit | 10,801 | 5,873 |
+| nodes with an indexed slot inserted | 8,582 | 4,294 |
+| nodes looked up by id | 58,069 | 263,148 |
+| lookups in an ordered index | 23,220 | 17,376 |
+| two-hop walks between claims | 1,066 | 608 |
+| nearest ten of 20,000 vectors | 50 | 27 |
+| close and open again, in seconds | 1.9 s | 3.2 s |
+| reads and writes of several threads | 992 | 3,164 |
+| commits of one node each | 294 | 1,514 |
+| commits to eight graphs at once | 418 | 10,869 |
+
+- **Commits.** What to plan for is the last two rows. A commit waits for the
+  disk, and on Windows each one waits several times longer (#10026), so put
+  many changes in one commit where the program allows it.
+- **Lookups by id** differ by the heap, which was 2 GB on the laptop and 16
+  GB on the server. A garbage collection lets go of the nodes that the
+  engine keeps in memory, and a small heap is collected more often. The
+  server with a 2 GB heap makes about 60,000 a second too.
 
 ## Running the tests
 

@@ -179,23 +179,23 @@ from before the port.
 `tests/peer-compact-tests.lisp`, which have Windows arms: on Windows
 `#o500` holds the first file of the folder open, so nothing can delete it.
 
-- [ ] **Step 1: See them fail.** Run: `mvcc-suite`, and
+- [x] **Step 1: See them fail.** Run: `mvcc-suite`, and
   `graph-db/spacetime-test`. Expected: three errors: `geteuid` is undefined,
   and twice `._.` cannot be deleted; and the four spacetime tests with
   `system-journal.log` "being used by another process".
-- [ ] **Step 2: Close the clock** with `(graph-db:close-system-clock clock)`
+- [x] **Step 2: Close the clock** with `(graph-db:close-system-clock clock)`
   after the graph is closed, inside the clean-up form, as
   `a-link-claim-is-read-as-of-an-epoch` does, in `with-mg-clock-graph`,
   `mg-epochs-carried` and `mg-as-of-epoch-reads-carried`.
-- [ ] **Step 3: `extract-v1-fixture` leaves out macOS's `._*` entries:**
+- [x] **Step 3: `extract-v1-fixture` leaves out macOS's `._*` entries:**
   `"--exclude=._*"` among the arguments of `tar`, on every platform. The
   fixture itself stays as it is. `extract-v2-fixture` has none and stays.
-- [ ] **Step 4: `a-failed-migration-it-cannot-clear-reports-the-failure`**
+- [x] **Step 4: `a-failed-migration-it-cannot-clear-reports-the-failure`**
   asks `pcd-root-p` and calls `pcd-chmod` in place of `geteuid` and `chmod`.
   Its assertions stay.
-- [ ] **Step 5: Run both again.** Expected: `mvcc-suite` 183 checks, 0
+- [x] **Step 5: Run both again.** Expected: `mvcc-suite` 183 checks, 0
   failures; spacetime with 0 failures and 10 skips, all "GEOS not available".
-- [ ] **Step 6: Add `mvcc-suite` to the list. Linux check:** `mvcc-suite`,
+- [x] **Step 6: Add `mvcc-suite` to the list. Linux check:** `mvcc-suite`,
   `type-id-width-suite`, `graph-db/spacetime-test` (2,054 checks). **Commit**
   (`tests close the clock they opened, and the old store unpacks on
   Windows`).
@@ -210,11 +210,11 @@ junction, a folder's or a file's) and `graph-db::%delete-store-tree`
 (deletes a tree, never through a link), and `%make-directory-link target
 link` of `tests/suite.lisp`.
 
-- [ ] **Step 1: `make-symlink` makes real links on Windows:** through
+- [x] **Step 1: `make-symlink` makes real links on Windows:** through
   `%make-directory-link` for a folder and `CreateSymbolicLinkW` with flag 2
   for a file, false where this user may not. `sweep-skips-symlinks` stays as
   it is.
-- [ ] **Step 2: Write the failing test** `sweep-stops-at-a-link-inside`:
+- [x] **Step 2: Write the failing test** `sweep-stops-at-a-link-inside`:
 
 ```lisp
 (test sweep-stops-at-a-link-inside
@@ -231,14 +231,14 @@ link` of `tests/suite.lisp`.
 ```
 
   On Windows it plants a junction too, with `%sf-junction`.
-- [ ] **Step 3: Run: `scratch-cleanup-suite`.** Expected: both link tests
+- [x] **Step 3: Run: `scratch-cleanup-suite`.** Expected: both link tests
   fail on Windows, and what the links point to is gone.
-- [ ] **Step 4: Implement.** On Windows the sweep asks `%link-p` in place
+- [x] **Step 4: Implement.** On Windows the sweep asks `%link-p` in place
   of comparing true names, which are the same for a link there, and deletes
   with `%delete-store-tree`. In `graph-db.asd`, `graph-db/test-scratch`:
   `:depends-on ((:feature :win32 :graph-db/core))`.
-- [ ] **Step 5: Run it again.** Expected: PASS.
-- [ ] **Step 6: Add it to the list. Linux check:** `scratch-cleanup-suite`,
+- [x] **Step 5: Run it again.** Expected: PASS.
+- [x] **Step 6: Add it to the list. Linux check:** `scratch-cleanup-suite`,
   and that `graph-db/test-scratch` loads alone. **Commit** (`the sweep of
   old test folders stops at links on Windows`).
 
@@ -255,34 +255,34 @@ any other is a child of `graph-db-suite`, as now. Its log is
 `graph-db-query-test.log`, the `/` as `-`. `ok NAME (N checks)` and
 `FAILED NAME (...)` as now.
 
-- [ ] **Step 1: Write the failing checks** in `tests/run-suite-test.sh`,
+- [x] **Step 1: Write the failing checks** in `tests/run-suite-test.sh`,
   which tests `tests/windows.sh` already. For `graph-db/query-test`:
   `ok graph-db/query-test (250 checks)`, also with `TMPDIR` set to a folder
   named `An Na їжак`. For what goes wrong, each `FAILED NAME (...)` with the
   reason and exit 1: `graph-db/no-such-test`; `SUITE_TIMEOUT=3` with
   `graph-db/query-test`, after which the SBCL it had started is gone; and
   `graph-db/test-scratch`, a system that loads and has no checks.
-- [ ] **Step 2: Run it.** Expected: the new checks fail, and the old ones
+- [x] **Step 2: Run it.** Expected: the new checks fail, and the old ones
   pass.
-- [ ] **Step 3: Implement in `one`:** the runner by the name, the log and
+- [x] **Step 3: Implement in `one`:** the runner by the name, the log and
   the folder by the name with `-`. Nothing else differs: the guard on the
   disk, the time limit, the folder of its own. The image with the main
   suite is built only when a name without `/` is asked for.
-- [ ] **Step 4: A system with no checks fails.** `tests/run-system-tests.sh`
+- [x] **Step 4: A system with no checks fails.** `tests/run-system-tests.sh`
   returns 1 for a system whose output has no `Did N checks` with N above 0.
-- [ ] **Step 5: Run `tests/run-suite-test.sh` again.** Expected:
+- [x] **Step 5: Run `tests/run-suite-test.sh` again.** Expected:
   `all checks passed`.
-- [ ] **Step 6: The two scripts that build a source registry themselves,**
+- [x] **Step 6: The two scripts that build a source registry themselves,**
   `adopt-links.sh` and `rules/run-test.sh`, take it, the heap and native
   paths from `tests/env.sh`. A registry the caller set still wins in the
   first, as CI needs. Expected on Windows: `adopt-links: PASS`; one rules
   test passes.
-- [ ] **Step 7: The list gets** `graph-db/query-test`,
+- [x] **Step 7: The list gets** `graph-db/query-test`,
   `graph-db/concurrency-test`, `graph-db/spacetime-test`,
   `graph-db/rules-test`, `graph-db/stress-test`,
   `graph-db/concurrent-stress-test` and `graph-db/acid-test`. Run all seven.
   Expected: 250, 1,764, 2,020, 2,775, 38, 22 and 67 checks.
-- [ ] **Step 8: Linux check:** `tests/windows.sh graph-db/query-test
+- [x] **Step 8: Linux check:** `tests/windows.sh graph-db/query-test
   mvcc-suite`, `tests/run-system-tests.sh graph-db/query-test`,
   `tests/spacetime/adopt-links.sh` with and without a registry set.
   **Commit** (`the Windows run takes whole test systems`).
@@ -311,18 +311,18 @@ come in the order of their ids. `(%sx-home n)` returns what `%cs-state`
 gives after each visit up to N in a store that never moved, made in the same
 image: that is what the moved one is compared with.
 
-- [ ] **Step 1: The maker.** `tests/store-exchange.sh FILE DIR` makes the
+- [x] **Step 1: The maker.** `tests/store-exchange.sh FILE DIR` makes the
   three folders in the new folder DIR, each in images of its own, and packs
   them with `tar -S --owner=0 --group=0 --numeric-owner`. The path DIR goes
   into the stores, so it is one that says nothing. The script fails, and
   leaves no archive, when one is over 100 KB, or when a file below 1 MB in
   the stores, or the archive's listing, holds the user's name, the home
   folder or the machine's name.
-- [ ] **Step 2: Make both fixtures,** in `/var/tmp/store-exchange` on Linux
+- [x] **Step 2: Make both fixtures,** in `/var/tmp/store-exchange` on Linux
   and in `C:/store-exchange` on Windows. Look at each one's listing and
   its five `struct.dat` by hand before the commit: it is a public
   repository. Expected: 20 to 40 KB each.
-- [ ] **Step 3: Write the tests:** each for both fixtures.
+- [x] **Step 3: Write the tests:** each for both fixtures.
 
 ```lisp
 (test a-moved-store-reads-as-one-made-here ...)        ; closed
@@ -334,16 +334,16 @@ image: that is what the moved one is compared with.
   with it, and asserts: `%cs-state` is `equal` to `%sx-home`'s at that
   point; and after one more visit, a close and an open it is again. In the
   third the second commit is there whole.
-- [ ] **Step 4: The same for a snapshot,** `a-moved-snapshot-replays`: the
+- [x] **Step 4: The same for a snapshot,** `a-moved-snapshot-replays`: the
   maker also leaves the snapshot of `closed`, and `recreate-graph` of it into
   a new store reads the same (measured in both directions: no difference).
-- [ ] **Step 5: Watch them fail:** the first two and the snapshot's against
+- [x] **Step 5: Watch them fail:** the first two and the snapshot's against
   the state one visit further; the third with the waiting `.txn` file deleted
   before the open.
-- [ ] **Step 6: Run: `store-exchange-suite`.** Expected: PASS on Windows, also
+- [x] **Step 6: Run: `store-exchange-suite`.** Expected: PASS on Windows, also
   with `TMPDIR` set to a folder named `An Na їжак`, with less than 20 GB of
   the disk taken at any moment (measured: three stores unpacked take 5 MB).
-- [ ] **Step 7: Add it to the list. Linux check:** the same suite. **Commit**
+- [x] **Step 7: Add it to the list. Linux check:** the same suite. **Commit**
   (`a store made on Linux opens on Windows, and the other way round`).
 
 ### Task 5: The algorithms
@@ -371,16 +371,16 @@ merged without this task, and #10010 stays open for it.
 **Files:** `tests/perf/results/baseline-windows-laptop-1-g5.report` (new),
 `docs/perf-baselines.md`, `docs/windows.md`.
 
-- [ ] **Step 1: A small run** (`:scale :small`) with the suite's heap, to
+- [x] **Step 1: A small run** (`:scale :small`) with the suite's heap, to
   see that every bench runs. Expected: 159 rows in about two minutes.
-- [ ] **Step 2: Three full runs** (`:scale :normal`) from a fresh worktree,
+- [x] **Step 2: Three full runs** (`:scale :normal`) from a fresh worktree,
   with nothing else running on the laptop and on mains power, under
   `VG_PERF_HOST=windows-laptop-1`. Expected: 162 rows and about 11 minutes each.
-- [ ] **Step 3: Bless the middle one** with `bless-perf-baseline`, then
+- [x] **Step 3: Bless the middle one** with `bless-perf-baseline`, then
   `check-perf` of the other two against it. Expected: within the
   tolerances; a label that is not gets a line in `docs/perf-baselines.md`,
   no wider tolerance.
-- [ ] **Step 4: Docs.** `docs/perf-baselines.md` gets the machine (kind of
+- [x] **Step 4: Docs.** `docs/perf-baselines.md` gets the machine (kind of
   processor, RAM and disk; no name), the heap and the power plan.
   `docs/windows.md` gets one table: ten rows a user would ask about, with
   the numbers of `linux-xen-1` beside them and the sentence that the two
@@ -391,7 +391,7 @@ merged without this task, and #10010 stays open for it.
 
 ### Task 7: The whole of it
 
-- [ ] **Step 1: Docs.** `docs/windows.md`: the first paragraph (every engine
+- [x] **Step 1: Docs.** `docs/windows.md`: the first paragraph (every engine
   suite passes; what is left is replication, REST and the GUI), how a store
   is moved and in which states, the run's new names and its time.
   `tests/README.md`: the exchange suite and its maker, systems in
