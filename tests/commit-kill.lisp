@@ -21,6 +21,11 @@ the file, marked by then, is deleted.")
 (defun ck-step ()
   (nth (1- (parse-integer (uiop:getenv "CK_STEP"))) *ck-steps*))
 
+(defun ck-wanted ()
+  "The state a kill before the step must leave: the commit takes effect with
+the name of its log file, so only the first step leaves none of it."
+  (if (eq (ck-step) (first *ck-steps*)) "before" "after"))
+
 (defun ck-store ()
   (concatenate 'string (uiop:getenv "CK_ROOT") "store/"))
 
@@ -70,9 +75,9 @@ the file, marked by then, is deleted.")
                             "after")
                            (t "part")))
                (wrong (differs (if (equal "before" name) before after))))
-          (format t "CHECK step=~(~A~):~D state=~A differs=~:[none~;~:*~
-~{~(~A~)~^,~}~] totals=~:[ok~;wrong (#10039)~]~%"
-                  (first (ck-step)) (second (ck-step)) name
+          (format t "CHECK step=~(~A~):~D state=~A wanted=~A ~
+differs=~:[none~;~:*~{~(~A~)~^,~}~] totals=~:[ok~;wrong (#10039)~]~%"
+                  (first (ck-step)) (second (ck-step)) name (ck-wanted)
                   (set-difference wrong totals)
                   (intersection wrong totals)))))))
 
