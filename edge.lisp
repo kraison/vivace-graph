@@ -34,11 +34,8 @@
   ;; keep the pooled base EDGE + CHANGE-CLASS path (no leak, pool is a perf win).
   (let ((edge #+ecl (let ((*initializing-node* t)) (make-instance class))
               #-ecl (get-edge-buffer)))
-    ;; GET-EDGE-BUFFER may hand back a pool-warmed instance that already
-    ;; carries an untagged v5 id (MAKE-EDGE-BUFFER has no graph to tag
-    ;; with) -- the +NULL-KEY+ check alone would never fire and every
-    ;; tagged store would silently get untagged ids.  A known store tag
-    ;; always wins and mints fresh, even over a pooled id (GH #169).
+    ;; A pooled instance has no id.  A known store tag goes into the id
+    ;; (GH #169).
     (cond (id
            (setf (id edge) id))
           ((and graph (store-id graph))
@@ -95,8 +92,10 @@
                          (let ((type-meta (lookup-node-type-by-id
                                            type-id :edge)))
                            (node-type-name type-meta))))
+           ;; The reader sets the id; none is drawn for it (GH #10028).
            (e (%make-edge
                :class subclass
+               :id +null-key+
                :deleted-p deleted-p
                :written-p written-p
                :heap-written-p heap-written-p
@@ -266,7 +265,8 @@ a :TO b)) instead.  :RETRY-P regenerates the id on a duplicate-key collision."
                (bytes (when data (serialize data)))
                (e (%make-edge
                    :class subclass
-                   :id id ;; (or id (gen-edge-id))
+                   :id (or id (mint-node-id #'gen-edge-id #'edge-table
+                                            graph retry-p))
                    :type-id (if (eq type-meta :generic)
                                 0
                                 (node-type-id type-meta))
@@ -577,7 +577,8 @@ was reaped; :IF-REAPED :SKIP skips those reads and counts them
       ;; as-of each index walk visits tombstoned entries too -- every id
       ;; resolves at E, and EMIT's filter runs on THAT version.
       ;; GH #408: OV as in MAP-VERTICES -- the walks skip an id the open
-      ;; transaction wrote, the overlay supplies its own live edges.
+      ;; transaction wrote, the overlay supplies its own live edges, asked
+      ;; for before the walk as FN may write (GH #658).
       (let ((as-of (%as-of-snapshot graph))
             (ov (current-overlay graph))
             ;; GH #373: the endpoints an adjacency read is keyed on are
@@ -614,24 +615,23 @@ was reaped; :IF-REAPED :SKIP skips those reads and counts them
                         (%endpoint-live-p (id to-vertex) graph)
                         (list (id from-vertex) (id to-vertex))))
              (when (or include-deleted-p known-live)
-               (dolist (tid type-ids)
-                 (when (keep-type tid)
-                   (let* ((vev-key (make-vev-key :in-id (id to-vertex)
-                                                 :out-id (id from-vertex)
-                                                 :type-id tid))
-                          (il (lookup-vev-index-list vev-key graph)))
-                     (when il
-                       (map-index-list
-                        (lambda (eid)
-                          (unless (own-p eid)
-                            (emit (lookup-edge eid :graph graph))))
-                        il :include-deleted-p (not (null as-of)))))))
-               (when ov
-                 (mapc #'emit-own
-                       (overlay-edges-between
-                        ov (id from-vertex) (id to-vertex)
-                        (remove-if-not #'keep-type type-ids)
-                        :include-deleted-p include-deleted-p)))))
+               (let ((own (and ov (overlay-edges-between
+                                   ov (id from-vertex) (id to-vertex)
+                                   (remove-if-not #'keep-type type-ids)
+                                   :include-deleted-p include-deleted-p))))
+                 (dolist (tid type-ids)
+                   (when (keep-type tid)
+                     (let* ((vev-key (make-vev-key :in-id (id to-vertex)
+                                                   :out-id (id from-vertex)
+                                                   :type-id tid))
+                            (il (lookup-vev-index-list vev-key graph)))
+                       (when il
+                         (map-index-list
+                          (lambda (eid)
+                            (unless (own-p eid)
+                              (emit (lookup-edge eid :graph graph))))
+                          il :include-deleted-p (not (null as-of)))))))
+                 (mapc #'emit-own own))))
             ;; a vertex's adjacent edges -> ve-index (in/out) per type-id
             (vertex
              ;; A dead near vertex has no live edge: nothing to walk.
@@ -639,43 +639,46 @@ was reaped; :IF-REAPED :SKIP skips those reads and counts them
                (setq known-live (and (%endpoint-live-p (id vertex) graph)
                                      (list (id vertex)))))
              (when (or include-deleted-p known-live)
+               (let ((own (and ov (member direction '(:in :out))
+                               (overlay-edges-at
+                                ov (id vertex) direction
+                                (remove-if-not #'keep-type type-ids)
+                                :include-deleted-p include-deleted-p))))
+                 (dolist (tid type-ids)
+                   (when (keep-type tid)
+                     (let* ((ve-key (make-ve-key :id (id vertex)
+                                                 :type-id tid))
+                            (il (cond ((eq direction :out)
+                                       (lookup-ve-out-index-list ve-key
+                                                                 graph))
+                                      ((eq direction :in)
+                                       (lookup-ve-in-index-list ve-key
+                                                                graph))
+                                      (t (error "Unknown direction: ~S"
+                                                direction)))))
+                       (when il
+                         (map-index-list
+                          (lambda (eid)
+                            (unless (own-p eid)
+                              (emit (lookup-edge eid :graph graph))))
+                          il :include-deleted-p (not (null as-of)))))))
+                 (mapc #'emit-own own))))
+            ;; typed, no adjacency -> type-index per type-id
+            (requested
+             (let ((own (and ov (overlay-nodes
+                                 ov :edge
+                                 (remove-if-not #'keep-type type-ids)
+                                 :include-deleted-p include-deleted-p))))
                (dolist (tid type-ids)
                  (when (keep-type tid)
-                   (let* ((ve-key (make-ve-key :id (id vertex) :type-id tid))
-                          (il (cond ((eq direction :out)
-                                     (lookup-ve-out-index-list ve-key graph))
-                                    ((eq direction :in)
-                                     (lookup-ve-in-index-list ve-key graph))
-                                    (t (error "Unknown direction: ~S"
-                                              direction)))))
+                   (let ((il (get-type-index-list (edge-index graph) tid)))
                      (when il
                        (map-index-list
                         (lambda (eid)
                           (unless (own-p eid)
                             (emit (lookup-edge eid :graph graph))))
                         il :include-deleted-p (not (null as-of)))))))
-               (when ov
-                 (mapc #'emit-own
-                       (overlay-edges-at
-                        ov (id vertex) direction
-                        (remove-if-not #'keep-type type-ids)
-                        :include-deleted-p include-deleted-p)))))
-            ;; typed, no adjacency -> type-index per type-id
-            (requested
-             (dolist (tid type-ids)
-               (when (keep-type tid)
-                 (let ((il (get-type-index-list (edge-index graph) tid)))
-                   (when il
-                     (map-index-list
-                      (lambda (eid)
-                        (unless (own-p eid)
-                          (emit (lookup-edge eid :graph graph))))
-                      il :include-deleted-p (not (null as-of)))))))
-             (when ov
-               (mapc #'emit-own
-                     (overlay-nodes ov :edge
-                                    (remove-if-not #'keep-type type-ids)
-                                    :include-deleted-p include-deleted-p))))
+               (mapc #'emit-own own)))
             ;; fully untyped -> live lhash scan (see NOTE); per-edge
             ;; exclude.  Refused under an as-of snapshot (GH #115, R6).
             (t

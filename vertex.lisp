@@ -26,11 +26,8 @@
   ;; persistent-slot init leaves the (empty) data alist alone.
   (let ((vertex #+ecl (let ((*initializing-node* t)) (make-instance class))
                 #-ecl (get-vertex-buffer)))
-    ;; GET-VERTEX-BUFFER may hand back a pool-warmed instance that already
-    ;; carries an untagged v5 id (MAKE-VERTEX-BUFFER has no graph to tag
-    ;; with) -- the +NULL-KEY+ check alone would never fire and every
-    ;; tagged store would silently get untagged ids.  A known store tag
-    ;; always wins and mints fresh, even over a pooled id (GH #169).
+    ;; A pooled instance has no id.  A known store tag goes into the id
+    ;; (GH #169).
     (cond (id
            (setf (id vertex) id))
           ((and graph (store-id graph))
@@ -77,7 +74,9 @@
                          (let ((type-meta (lookup-node-type-by-id
                                            type-id :vertex)))
                            (node-type-name type-meta))))
+           ;; The reader sets the id; none is drawn for it (GH #10028).
            (v (%make-vertex :class subclass
+                            :id +null-key+
                             :deleted-p deleted-p
                             :written-p written-p
                             :heap-written-p heap-written-p
@@ -168,7 +167,10 @@ the id on a duplicate-key collision."
                              (node-type-name type-meta)))
                (bytes (when data (serialize data)))
                (v (%make-vertex :class subclass
-                                :id id ;; (or id (gen-vertex-id))
+                                :id (or id
+                                         (mint-node-id
+                                          #'gen-vertex-id #'vertex-table
+                                          graph retry-p))
                                 :type-id (if (eq type-meta :generic)
                                              0
                                              (node-type-id type-meta))
@@ -318,20 +320,24 @@ was reaped; :IF-REAPED :SKIP skips those reads and counts them
                                   (resolve-node-type-ids
                                    exclude-vertex-types :vertex
                                    :include-subclasses-p include-subclasses-p
-                                   :graph graph))))
+                                   :graph graph)))
+                      (own '()))
+                  (when ov
+                    ;; Before the walk: FN may write, and must not be
+                    ;; handed what it wrote (GH #658).
+                    (setf own (overlay-nodes
+                               ov :vertex
+                               (set-difference type-ids excluded)
+                               :include-deleted-p include-deleted-p)))
                   (dolist (tid type-ids)
                     (unless (member tid excluded)
                       (scan-type-id tid)))
-                  (when ov
-                    ;; Own nodes: no WRITTEN-P yet, so not the index
-                    ;; walk's filter; the deleted filter is OVERLAY-NODES'.
-                    (dolist (vertex (overlay-nodes
-                                     ov :vertex
-                                     (set-difference type-ids excluded)
-                                     :include-deleted-p include-deleted-p))
-                      (if collect-p
-                          (push (funcall fn vertex) result)
-                          (funcall fn vertex)))))
+                  ;; Own nodes: no WRITTEN-P yet, so not the index
+                  ;; walk's filter; the deleted filter is OVERLAY-NODES'.
+                  (dolist (vertex own)
+                    (if collect-p
+                        (push (funcall fn vertex) result)
+                        (funcall fn vertex))))
                 (progn
                   ;; fully untyped: live lhash scan (see NOTE), refused
                   ;; under an as-of snapshot (GH #115, R6)

@@ -384,8 +384,9 @@ with more than eight premises is refused here, in those words."
   "How many goals the HEAD text alone is -- the guard refuses an empty
 text, which here is a refusal in its own words."
   (handler-case
-      (length (nth-value 1 (graph-db.query:guard-query-text
-                            (rule-spec-head spec) graph)))
+      (let ((graph-db.query:*guarding-rule-text* t))
+        (length (nth-value 1 (graph-db.query:guard-query-text
+                              (rule-spec-head spec) graph))))
     (graph-db.query:prolog-guard-error (c)
       (%refuse spec "head: ~A"
                (graph-db.query:prolog-guard-error-reason c)))))
@@ -430,8 +431,39 @@ rules that compile); a body variable passes; anything else refuses."
         (t (%refuse spec "~A namespace must be a string or a body ~
 variable, not ~(~A~)" what term))))
 
+(defun %thing-key-form-p (term)
+  (and (consp term) (eq (first term) 'graph-db::thing-key)))
+
+(defun %mentions-thing-key-p (form)
+  (and (consp form)
+       (or (%thing-key-form-p form)
+           (some #'%mentions-thing-key-p form))))
+
+(defun %head-thing-key (spec term body-vars what)
+  "TERM, a head's (THING-KEY PART...), as a THING-KEY-TERM (GH #649)."
+  (when (null (rest term))
+    (%refuse spec "~A key: thing-key needs at least one part" what))
+  (dolist (part (rest term))
+    (cond ((stringp part))
+          ((not (%variable-p part))
+           (%refuse spec "~A key: a part of thing-key must be a string ~
+or a body variable, not ~(~A~)" what part))
+          ((not (member part body-vars))
+           (%refuse spec "~A key: ~(~A~) is not bound by the body"
+                    what part))))
+  (%make-thing-key-term (rest term)))
+
+(defun %term-variables (term)
+  "The variables of a head term, a THING-KEY-TERM's parts included."
+  (remove-if-not #'%variable-p
+                 (if (thing-key-term-p term)
+                     (thing-key-term-parts term)
+                     (list term))))
+
 (defun %head-key (spec term body-vars what)
   (cond ((stringp term) term)
+        ((%thing-key-form-p term)
+         (%head-thing-key spec term body-vars what))
         ((and (%variable-p term) (member term body-vars)) term)
         ((%variable-p term)
          (%refuse spec "~A key ~(~A~) is not bound by the body"
@@ -442,7 +474,11 @@ not ~(~A~)" what term))))
 (defun %check-not-premise (spec term premise-vars what)
   "Refuse a head namespace or key bound to a body premise's ?c: that
 variable names a claim NODE, which is never a namespace or a key, so
-the rule is refused at compile rather than at run (#331)."
+the rule is refused at compile rather than at run (#331).  A part of a
+thing-key too (GH #649)."
+  (when (%thing-key-form-p term)
+    (dolist (part (rest term))
+      (%check-not-premise spec part premise-vars what)))
   (when (and (%variable-p term) (member term premise-vars))
     (%refuse spec "the head's ~A ~A is a body premise, and a premise ~
 names a claim, not a namespace or a key" what (%term-label term))))
@@ -537,6 +573,28 @@ CLAIM-ABSENT/7 goals read, and the families its family-wide goals read
                 ((%family-wide-goal-p goal)
                  (pushnew (%goal-family goal) families :test #'string=))
                 (t (return-from %body-reads :any))))))))
+
+(defun %claim-reads (goals)
+  "Every read of claims in GOALS, at any nesting, a NOT's included:
+(:RELATION r), (:FAMILY f) for a relation left open, f NIL when the
+family is too, or (:PRODUCER p)."
+  (let ((reads '()))
+    (labels ((note (kind what) (pushnew (list kind what) reads
+                                        :test #'equal))
+             (walk (goal)
+               (cond ((atom goal))
+                     ((%claim-read-goal-p goal)
+                      (let ((family (third goal)))
+                        (cond ((stringp (sixth goal))
+                               (note :relation (sixth goal)))
+                              ((%variable-p family) (note :family nil))
+                              (t (note :family (%goal-family goal))))))
+                     ((and (%engine-goal-p goal "CLAIM-PRODUCER" 2)
+                           (stringp (third goal)))
+                      (note :producer (third goal)))
+                     (t (mapc #'walk (rest goal))))))
+      (mapc #'walk goals))
+    (nreverse reads)))
 
 (defun %write-relation (write)
   "A production write's relation: WRITE is a relation string or
@@ -906,25 +964,29 @@ Bound per call, so nothing outlives *DEF-RULES-STAMP*.")
 
 (defun %compute-edges (spec graph)
   "SPEC's edges for the dependency graph, a list of (relation family
-reads) -- the head's, plus one per write for a production, FAMILY the
-head's family or the write's declared one (NIL for a bare write) -- or
-NIL when the spec's text does not guard: such a rule cannot run and
+reads claim-reads) -- the head's, plus one per write for a production,
+FAMILY the head's family or the write's declared one (NIL for a bare
+write) -- or NIL when the spec's text does not guard: such a rule cannot run and
 constrains nothing.  READS is what the body reads positively AND under
 a NOT: a negated read is a dependency like any other, so a cycle
 another rule closes only through negation reaches the SCC search here
 exactly as this rule's own does (COMPILE-RULE, GH #333); a family read
 wide is a (:FAMILY . name) marker %STRATA expands (#469).  :ANY on
 either side makes the whole edge :ANY, which %STRATA reads as an
-isolated node.  Only the FIRST goal is read as the head: a DEF-RULE is
+isolated node.  CLAIM-READS is %CLAIM-READS of the body, for
+%READS-ITSELF.  Only the FIRST goal is read as the head: a DEF-RULE is
 never validated at registration, so a two-goal head there contributes
 its second goal as a read, which over-constrains rather than under-."
   (handler-case
       (multiple-value-bind (vars goals) (%guard spec graph)
         (declare (ignore vars))
         (let ((head (first goals)))
-          (when (%engine-goal-p head "CLAIM" 7)
+          ;; A head with no relation is refused on its own compile.
+          (when (and (%engine-goal-p head "CLAIM" 7)
+                     (stringp (sixth head)))
             (multiple-value-bind (reads families) (%body-reads (rest goals))
               (let* ((negative (%negative-reads (rest goals)))
+                     (deep (%claim-reads (rest goals)))
                      (all (if (or (eq reads :any) (eq negative :any))
                               :any
                               (%with-family-markers
@@ -932,11 +994,11 @@ its second goal as a read, which over-constrains rather than under-."
                                families))))
                 ;; A production's writes are relations its inputs feed
                 ;; (forward-rules design §7): one edge per write too.
-                (cons (list (sixth head) (rule-spec-family spec) all)
+                (cons (list (sixth head) (rule-spec-family spec) all deep)
                       (when (production-spec-p spec)
                         (mapcar (lambda (w)
                                   (list (%write-relation w)
-                                        (%write-family w) all))
+                                        (%write-family w) all deep))
                                 (production-spec-writes spec)))))))))
     (rule-compile-error () nil)))
 
@@ -1006,6 +1068,48 @@ expanded here against every head and write in scope (#469)."
                 ;; The subject's own reads, expanded -- not the first
                 ;; edge of the list, which is another rule's.
                 (%expand-family-markers reads triples)))))))
+
+(defun %read-feeds-p (read relation family producer)
+  "May READ, one of %CLAIM-READS, see a claim of RELATION in FAMILY (NIL:
+any) that PRODUCER writes?  A derivation tells of every rule's."
+  (destructuring-bind (kind what) read
+    (ecase kind
+      (:relation (or (string= what relation)
+                     (string= what "derived-from")))
+      (:family (or (null what) (null family)
+                   (string-equal what family)
+                   (string= what "derivation")))
+      (:producer (string= what producer)))))
+
+(defun %reads-itself (spec relation body graph others)
+  "The first of BODY's %CLAIM-READS that leads back to RELATION, which
+SPEC concludes, through any of OTHERS; NIL when none does (GH #649).
+Unlike %STRATA it sees a read at any nesting."
+  (let ((edges (list* (list relation (rule-spec-family spec)
+                            (rule-producer spec) nil)
+                      (loop for o in others
+                            nconc (loop for (rel family reads deep)
+                                          in (%edges o graph)
+                                        ;; As in %STRATA: such a rule is
+                                        ;; refused on its own compile.
+                                        unless (eq reads :any)
+                                          collect (list rel family
+                                                        (rule-producer o)
+                                                        deep))))))
+    (labels ((leads-back-p (read)
+               (let ((stack (list read)) (seen '()))
+                 (loop while stack
+                       do (let ((r (pop stack)))
+                            (dolist (e edges)
+                              (when (and (not (member e seen :test #'eq))
+                                         (apply #'%read-feeds-p r
+                                                (butlast e)))
+                                (when (eq e (first edges))
+                                  (return-from leads-back-p t))
+                                (push e seen)
+                                (dolist (next (fourth e))
+                                  (push next stack)))))))))
+      (find-if #'leads-back-p (%claim-reads body)))))
 
 (defun %production-relations (spec reads families negative relations
                               graph others)
@@ -1135,6 +1239,9 @@ with claim/7 first (#392)"))
         (%check-no-bare-var spec head)
         (when (null body)
           (%refuse spec "the body is empty"))
+        (when (%mentions-thing-key-p body)
+          (%refuse spec "thing-key stands only in the head, as the ~
+subject's key or the object's (#649)"))
         (let* ((premise-vars (%premise-vars body))
                (expanded (multiple-value-list
                           (%expand-claim-valid-now
@@ -1151,11 +1258,12 @@ with claim/7 first (#392)"))
                                   (and (member v body-vars)
                                        (not (member v synthesised))))
                                 vars))
-               (head-vars (remove-if-not #'%variable-p
-                                         (list (getf parsed :head-sns)
-                                               (getf parsed :head-skey)
-                                               (getf parsed :head-ons)
-                                               (getf parsed :head-okey)))))
+               (head-vars (loop for place in '(:head-sns :head-skey
+                                               :head-ons :head-okey)
+                                append (%term-variables
+                                        (getf parsed place))))
+               (makes (or (thing-key-term-p (getf parsed :head-skey))
+                          (thing-key-term-p (getf parsed :head-okey)))))
           (multiple-value-bind (reads families) (%body-reads body)
             (when (eq reads :any)
               (%refuse spec "a body claim/7 goal leaves its relation ~
@@ -1193,6 +1301,16 @@ relation unbound: bind the relation"))
                   (when bad
                     (%refuse spec "negation over the rule's own stratum ~
 ~{~A~^, ~}: a NOT may read only an earlier stratum" bad)))
+                ;; Things from things without end (#649, spec §4).
+                (let ((own (and makes
+                                (%reads-itself
+                                 spec (getf parsed :relation) body graph
+                                 others))))
+                  (when own
+                    (%refuse spec "a rule that makes a thing may not ~
+read its own conclusions, here through the ~(~A~) ~A"
+                             (first own) (or (second own)
+                                             "a goal leaves open"))))
                 (when (production-spec-p spec)
                   (setf relations (%production-relations
                                    spec reads families negative relations

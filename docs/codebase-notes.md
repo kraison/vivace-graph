@@ -34,7 +34,10 @@ adjacency scans, `graph-db:edge-exists-p`, `graph-db:index-lookup`,
 `graph-db:count-index-lookup`, the spatial queries and
 `graph-db:vector-search` return the transaction's own creates, saves and
 deletes (#408, #409, #410, #411). Not the untyped scans or views.
-`graph-db:*read-own-writes*` turns it off.
+`graph-db:*read-own-writes*` turns it off. A lookup by key, a typed scan
+and an adjacency read cost what they find; `graph-db:map-index` and
+`graph-db:map-index-prefixes` cost the transaction's writes as well, once
+a call (#658).
 
 **A pass over a type.** `graph-db:map-vertices` with `:vertex-type`, or
 `graph-db:map-edges` with `:edge-type`. A named type includes its subtypes

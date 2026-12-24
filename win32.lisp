@@ -380,14 +380,22 @@ are smaller, 4096."
   (%create-file name access +open-existing+
                 (apply #'logior +backup-semantics+ flags)))
 
-(defun %posix-fsync-directory (path)
-  "What was renamed or created in the directory at PATH is on disk before
-what follows."
+(defun %flush-path (path)
   (let* ((name (%native-path path))
          (fd (%open-existing name +generic-write+)))
     (unwind-protect
          (%win32-checked ("FlushFileBuffers" :path name) :int64 fd :int)
       (%posix-close fd))))
+
+(declaim (notinline %posix-fsync-file))
+(defun %posix-fsync-file (path)
+  "What was written to the file at PATH is on disk before what follows."
+  (%flush-path path))
+
+(defun %posix-fsync-directory (path)
+  "What was renamed or created in the directory at PATH is on disk before
+what follows."
+  (%flush-path path))
 
 (defun %file-attributes (name)
   "The attribute bits of what is at NAME, a link itself; NIL for nothing."
@@ -592,8 +600,11 @@ volume cannot tell or PATH cannot be opened."
 ;;; Random bytes, and the boot identity (GH #521)
 ;;; ---------------------------------------------------------------------------
 
+(declaim (notinline %system-random-bytes))   ; the tests swap it
+
 (defun %system-random-bytes (count)
-  "COUNT random octets from the system, in a fresh vector."
+  "COUNT random octets from the system, in a fresh vector.  Safe from any
+thread."
   (let ((octets (make-array count :element-type '(unsigned-byte 8))))
     (cffi:with-pointer-to-vector-data (pointer octets)
       ;; no algorithm of ours: 2, the system's own

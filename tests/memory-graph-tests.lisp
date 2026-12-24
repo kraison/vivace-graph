@@ -1234,3 +1234,154 @@ Returns the node id."
                  "a :version 5 image re-derives every slot's index")
           (ignore-errors (close-graph g2 :snapshot-p nil))
           (collect-garbage))))))
+
+(test a-memory-graph-refuses-a-bit-vector
+  "As a disk graph does (#10017)."
+  (with-test-memory-graph (g)
+    (let ((*graph* g))
+      (signals error
+        (with-transaction ()
+          (graph-db:make-vertex :generic '((:name . #*0010)) :graph g)))
+      (is (null (map-vertices #'identity g :collect-p t))))))
+
+;;; --- a checkpoint that does not finish (GH #10036, #10037) ------------------
+
+(defun %m-octets (file)
+  (with-open-file (s file :element-type '(unsigned-byte 8))
+    (let ((octets (make-array (file-length s)
+                              :element-type '(unsigned-byte 8))))
+      (read-sequence octets s)
+      octets)))
+
+(defun %m-call-with-failing (function thunk)
+  "Call THUNK while the engine's FUNCTION signals an error."
+  (let ((orig (fdefinition function)))
+    (unwind-protect
+         (progn
+           (setf (fdefinition function)
+                 (lambda (&rest args)
+                   (declare (ignore args))
+                   (error "injected failure")))
+           (funcall thunk))
+      (setf (fdefinition function) orig))))
+
+(defun %m-names (g)
+  (let ((*graph* g))
+    (sort (map-vertices (lambda (v) (slot-value v 'name)) g
+                        :collect-p t :vertex-type 'm-person)
+          #'string<)))
+
+(defun %m-check-names (loc lazy names what)
+  "The store at LOC, opened as after a kill, holds NAMES."
+  (let ((g (graph-db::open-memory-graph *mem-test-graph-name* loc
+                                        :lazy lazy)))
+    (unwind-protect (is (equal names (%m-names g)) "~A, lazy ~A" what lazy)
+      (ignore-errors (close-graph g :snapshot-p nil))
+      (collect-garbage))))
+
+(test an-image-that-is-not-finished-leaves-the-old-one
+  "GH #10036: whatever step fails, the old image and the log are whole."
+  (dolist (lazy '(nil t))
+    (dolist (step '(graph-db::%posix-fsync-file graph-db::%posix-rename))
+      (with-temp-directory (dir)
+        (let* ((loc (namestring dir))
+               (image (graph-db::memory-image-file loc))
+               (g (graph-db::make-memory-graph *mem-test-graph-name* loc
+                                               :lazy lazy))
+               (*graph* g))
+          (with-transaction () (make-m-person :name "A"))
+          (graph-db::checkpoint-memory-graph g)
+          (with-transaction () (make-m-person :name "B"))
+          (let ((before (%m-octets image)))
+            (%m-call-with-failing
+             step
+             (lambda () (signals error (graph-db::checkpoint-memory-graph g))))
+            (is (equalp before (%m-octets image)) "~A, lazy ~A" step lazy))
+          (is-false (probe-file (format nil "~A.tmp" image)))
+          (is (= 1 (length (graph-db::recovery-transaction-files g))))
+          ;; G is left open, as a kill leaves it.
+          (%m-check-names loc lazy '("A" "B") step))))))
+
+(test a-part-of-an-image-left-by-a-kill-is-not-read
+  "GH #10036: the open takes the old image, and the next checkpoint
+replaces what was left."
+  (dolist (lazy '(nil t))
+    (with-temp-directory (dir)
+      (let* ((loc (namestring dir))
+             (image (graph-db::memory-image-file loc))
+             (tmp (format nil "~A.tmp" image))
+             (g (graph-db::make-memory-graph *mem-test-graph-name* loc
+                                             :lazy lazy)))
+        (let ((*graph* g))
+          (with-transaction () (make-m-person :name "A"))
+          (graph-db::checkpoint-memory-graph g)
+          (with-transaction () (make-m-person :name "B")))
+        (with-open-file (s tmp :direction :output
+                               :element-type '(unsigned-byte 8))
+          (write-sequence (subseq (%m-octets image) 0 20) s))
+        (let ((g2 (graph-db::open-memory-graph *mem-test-graph-name* loc
+                                               :lazy lazy)))
+          (is (equal '("A" "B") (%m-names g2)))
+          (close-graph g2))
+        (is-false (probe-file tmp))
+        (%m-check-names loc lazy '("A" "B") "after the next checkpoint")))))
+
+(defun %m-seed-versions (g n)
+  "One node of G, renamed by N more commits: v00, v01 ..."
+  (let* ((*graph* g)
+         (id (id (with-transaction () (make-m-person :name "v00")))))
+    (loop for i from 1 to n
+          do (with-transaction ()
+               (let ((c (copy (lookup-vertex id))))
+                 (setf (slot-value c 'name) (format nil "v~2,'0D" i))
+                 (save c))))))
+
+(test a-log-is-cleared-oldest-first
+  "GH #10037: up to the first file that cannot be deleted, so what is
+left replays to the newest value."
+  (dolist (lazy '(nil t))
+    (dolist (stop-at '(0 7 nil))
+      (with-temp-directory (dir)
+        (let* ((loc (namestring dir))
+               (g (graph-db::make-memory-graph *mem-test-graph-name* loc
+                                               :lazy lazy))
+               (orig (fdefinition 'graph-db::%delete-journal-file))
+               (calls -1)
+               (deleted '()))
+          (%m-seed-versions g 19)
+          (let ((files (mapcar #'pathname-name
+                               (graph-db::recovery-transaction-files g))))
+            (unwind-protect
+                 (progn
+                   (setf (fdefinition 'graph-db::%delete-journal-file)
+                         (lambda (file)
+                           (when (eql stop-at (incf calls))
+                             (error "injected failure"))
+                           (push (pathname-name file) deleted)
+                           (funcall orig file)))
+                   (graph-db::checkpoint-memory-graph g))
+              (setf (fdefinition 'graph-db::%delete-journal-file) orig))
+            (is (equal (subseq files 0 stop-at) (reverse deleted)))
+            (is (equal (nthcdr (or stop-at 20) files)
+                       (mapcar #'pathname-name
+                               (graph-db::recovery-transaction-files g)))))
+          (%m-check-names loc lazy '("v19") stop-at))))))
+
+(test a-schema-or-view-file-that-is-not-finished-leaves-the-old-one
+  "GH #10036: schema.dat and views.dat were written in place as well."
+  (with-test-graph (g)
+    (loop for (name save)
+            in (list (list "schema.dat"
+                           (lambda ()
+                             (graph-db::save-schema (graph-db::schema g) g)))
+                     (list "views.dat" (lambda () (graph-db::save-views g))))
+          do (funcall save)
+             (let* ((file (format nil "~A/~A" (graph-db::location g) name))
+                    (before (%m-octets file)))
+               (%m-call-with-failing
+                'graph-db::%posix-rename
+                (lambda () (signals error (funcall save))))
+               (is (equalp before (%m-octets file)) "~A" name)
+               (is-true (graph-db::schema-lock (graph-db::schema g)))
+               (is-true (graph-db::schema-class-locks (graph-db::schema g)))
+               (funcall save)))))

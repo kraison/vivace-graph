@@ -301,3 +301,41 @@ transaction, not a unique violation (review I4)."
             (is (= 1 (length current)))
             (is (typep (first current) 'graph-db:edge))
             (is (equalp (graph-db:id p2) (graph-db:to (first current))))))))))
+
+(test dm-a-record-is-in-form-at-its-premises-live-node
+  "What %RECORD-IN-FORM-P reads off the edge's end (GH #658): the premise
+the key names, current or retracted, but not another claim, a deleted
+one, or a retracted one beside a current one of its key, which a
+replicated store may hold."
+  (with-rules-graph (g)
+    (let* ((p (dm-add-claim g "dm-p" "a" "b"))
+           (key (graph-db.spacetime:claim-identity-key p))
+           (other (dm-add-claim g "dm-p" "a" "c"))
+           (current #'graph-db.spacetime::%current-claim-by-identity))
+      (graph-db.rules:run-rule
+       g (write-rule g :name "dm-r6" :version "1" :family "rt-claim"
+                       :head *dm-head* :body *dm-body*))
+      (let ((record (find key (graph-db.spacetime:claims-by-producer
+                               g 'graph-db.rules:derivation "rule/dm-r6")
+                          :key #'graph-db.spacetime:claim-object-key
+                          :test #'string=)))
+        (flet ((in-form-p (&optional (key key))
+                 (graph-db.rules::%record-in-form-p g record nil key)))
+          (is-true (in-form-p))
+          (is-false (in-form-p (graph-db.spacetime:claim-identity-key
+                                other)))
+          (graph-db.spacetime:retract-claim p)
+          (is-true (in-form-p))
+          (unwind-protect
+               (progn
+                 (setf (fdefinition
+                        'graph-db.spacetime::%current-claim-by-identity)
+                       (constantly other))
+                 (is-false (in-form-p)))
+            (setf (fdefinition
+                   'graph-db.spacetime::%current-claim-by-identity)
+                  current))
+          (graph-db:with-transaction ((graph-db::transaction-manager g))
+            (delete-premise (graph-db:lookup-vertex (graph-db:id p)
+                                                    :graph g))
+            (is-false (in-form-p))))))))

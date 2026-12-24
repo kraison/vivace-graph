@@ -1463,3 +1463,133 @@ ordinary secondary-index value now, so it creates no spatial index."
     (with-transaction ()
       (make-scope-typed-variants :untyped (make-point 12.3424d0 45.6720d0)))
     (is (null (spatial-index-for g 'scope-typed-variants 'untyped)))))
+
+;;; ---------------------------------------------------------------------------
+;;; A process killed between two commits leaves no log file (GH #10030)
+;;; ---------------------------------------------------------------------------
+
+(defun %scope-call-counting-rebuilds (thunk)
+  "Call THUNK.  => how often REBUILD-SPATIAL-INDEXES ran."
+  (let ((orig (fdefinition 'graph-db::rebuild-spatial-indexes))
+        (calls 0))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db::rebuild-spatial-indexes)
+                 (lambda (graph) (incf calls) (funcall orig graph)))
+           (funcall thunk))
+      (setf (fdefinition 'graph-db::rebuild-spatial-indexes) orig))
+    calls))
+
+(defun %scope-copy-store (from to)
+  "Copy the files of the store at FROM, which is open and idle: what a
+kill would leave of it."
+  (uiop:run-program (list "cp" "-R" (string-right-trim "/" from)
+                          (string-right-trim "/" to))))
+
+(defun %scope-finds (g id)
+  "Does a small box, and a small circle, inside ZONE find it?"
+  (let ((idx (spatial-index-for g 'scope-zone 'extent)))
+    (and (spatial-index-p idx)
+         (has-p id (spatial-index-query-bbox idx 10d0 42d0
+                                             10.0001d0 42.0001d0))
+         (has-p id (spatial-index-query-radius idx 42d0 10d0 5d0))
+         t)))
+
+(defun %scope-check-kill (backend first-zone marker)
+  "A store on BACKEND, closed cleanly with a small zone in it if
+FIRST-ZONE, is opened again, given a large one, and killed.  Opened with
+the .dirty marker left, or deleted by hand, as MARKER says, it finds the
+large zone, and after a clean close it does so with no second rebuild."
+  (with-temp-directory (dir)
+    (let* ((live (format nil "~Alive/" (namestring dir)))
+           (dead (format nil "~Adead/" (namestring dir)))
+           (name *integration-graph-name*)
+           (what (list backend first-zone marker))
+           id)
+      (ensure-directories-exist live)
+      (let* ((g (make-graph name live :buffer-pool-size 1000
+                                      :spatial-index-backend backend))
+             (*graph* g))
+        (with-transaction ()
+          (if first-zone
+              (make-scope-zone :extent (scope-rect 10d0 42d0 10.0001d0
+                                                   42.0001d0))
+              (make-g-person :name "no geometry")))
+        (close-graph g :snapshot-p nil))
+      (let* ((g (open-graph name live :buffer-pool-size 1000))
+             (*graph* g))
+        (unwind-protect
+             (progn
+               (with-transaction ()
+                 (setq id (id (make-scope-zone
+                               :extent (scope-rect 8.1d0 40.9d0
+                                                   14.2d0 47.4d0)))))
+               (is-true (%scope-finds g id) "~S: before the kill" what)
+               (is (null (directory (format nil "~Atx/*.txn" live))))
+               (%scope-copy-store live dead))
+          (close-graph g :snapshot-p nil)))
+      (when (eq marker :deleted)
+        (delete-file (format nil "~A.dirty" dead)))
+      (flet ((reopen (rebuilds)
+               (let (g)
+                 (is (= rebuilds
+                        (%scope-call-counting-rebuilds
+                         (lambda ()
+                           (setq g (open-graph name dead
+                                               :buffer-pool-size 1000
+                                               :if-not-closed :recover)))))
+                     "~S: rebuilds" what)
+                 (let ((*graph* g))
+                   (unwind-protect
+                        (is-true (%scope-finds g id) "~S: ~D" what rebuilds)
+                     (close-graph g :snapshot-p nil))))))
+        (reopen 1)
+        (reopen 0))
+      (collect-garbage))))
+
+(test a-large-geometry-is-found-after-a-kill-between-commits
+  "The histogram, and the list of indexes, were the last clean close's."
+  (dolist (backend '(:skip-list :bplus-tree))
+    (dolist (first-zone '(t nil))
+      (dolist (marker '(:left :deleted))
+        (%scope-check-kill backend first-zone marker)))))
+
+(test a-sidecar-with-no-word-on-its-close-is-derived-again-once
+  "One an older engine wrote may carry the wrong histogram."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir))
+          (name *integration-graph-name*))
+      (let* ((g (make-graph name path :buffer-pool-size 1000)) (*graph* g))
+        (with-transaction ()
+          (make-scope-zone :extent (scope-rect 10d0 42d0 10.1d0 42.1d0)))
+        (close-graph g :snapshot-p nil))
+      (let* ((file (graph-db::spatial-indexes-root-file path))
+             (sidecar (cl-store:restore file)))
+        (is-true (getf sidecar :settled))
+        (remf sidecar :settled)
+        (cl-store:store sidecar file))
+      (dolist (rebuilds '(1 0))
+        (is (= rebuilds
+               (%scope-call-counting-rebuilds
+                (lambda ()
+                  (close-graph (open-graph name path :buffer-pool-size 1000)
+                               :snapshot-p nil))))))
+      (collect-garbage))))
+
+(test a-killed-store-with-no-geometry-is-not-walked
+  (with-temp-directory (dir)
+    (let ((live (format nil "~Alive/" (namestring dir)))
+          (dead (format nil "~Adead/" (namestring dir))))
+      (ensure-directories-exist live)
+      (let ((g (make-graph :oh-graph live :buffer-pool-size 1000)))
+        (close-graph g :snapshot-p nil))
+      (let ((g (open-graph :oh-graph live :buffer-pool-size 1000)))
+        (%scope-copy-store live dead)
+        (close-graph g :snapshot-p nil))
+      (is (zerop (%scope-call-counting-rebuilds
+                  (lambda ()
+                    (close-graph
+                     (open-graph :oh-graph dead :buffer-pool-size 1000
+                                                :if-not-closed :recover)
+                     :snapshot-p nil)))))
+      (collect-garbage))))

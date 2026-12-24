@@ -166,6 +166,16 @@ on disk before what follows."
            (error "posix fsync failed: ~A (errno ~A)" path (%errno)))
       (%posix-close fd))))
 
+(declaim (notinline %posix-fsync-file))
+(defun %posix-fsync-file (path)
+  "fsync(2) on the file at PATH: what was written to it is on disk before
+what follows."
+  (let ((fd (%posix-open (%native-path path) +o-rdonly+)))
+    (unwind-protect
+         (when (minusp (cffi:foreign-funcall "fsync" :int fd :int))
+           (error "posix fsync failed: ~A (errno ~A)" path (%errno)))
+      (%posix-close fd))))
+
 (defun %posix-lseek (fd offset whence)
   (let ((r (cffi:foreign-funcall "lseek" :int fd :long offset :int whence :long)))
     (when (minusp r)
@@ -516,14 +526,25 @@ for MiB of data (GH #274)."
             #-graph-db-posix-linux (cffi:mem-ref tv :int32 8)  ; Darwin suseconds_t = 32-bit
             #+graph-db-posix-linux (cffi:mem-ref tv :int64 8)))) ; LP64 Linux = 64-bit
 
+;;; ---------------------------------------------------------------------------
+;;; Random octets.  Nothing is kept between calls: a saved image carries
+;;; a random state, and draws the same from it at each start (GH #10028).
+;;; ---------------------------------------------------------------------------
+(declaim (notinline %system-random-bytes))   ; the tests swap it
+
 (defun %system-random-bytes (count)
-  "COUNT random octets from the system, in a fresh vector."
-  (with-open-file (in "/dev/urandom" :direction :input
-                                     :element-type '(unsigned-byte 8))
-    (let ((bytes (make-array count :element-type '(unsigned-byte 8))))
-      (dotimes (i count)
-        (setf (aref bytes i) (read-byte in)))
-      bytes)))
+  "COUNT random octets from the system, in a fresh vector.  Safe from any
+thread."
+  (let ((octets (make-array count :element-type '(unsigned-byte 8))))
+    (cffi:with-pointer-to-vector-data (pointer octets)
+      ;; getentropy(3) gives 256 at most in one call
+      (loop for done from 0 below count by 256
+            for size = (min 256 (- count done))
+            unless (zerop (cffi:foreign-funcall
+                           "getentropy" :pointer (cffi:inc-pointer pointer done)
+                                        :unsigned-long size :int))
+              do (error "the system gave no ~D random octets" size)))
+    octets))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The boot identity (GH #521, the count journal's design C7).

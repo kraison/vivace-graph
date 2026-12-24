@@ -114,9 +114,11 @@
             (schema-lock (schema-lock schema)))
         (setf (schema-class-locks schema) nil)
         (setf (schema-lock schema) nil)
-        (cl-store:store (schema graph) schema-file)
-        (setf (schema-lock schema) schema-lock)
-        (setf (schema-class-locks schema) locks)
+        ;; A write that fails leaves the old file, and the locks (GH #10036).
+        (unwind-protect
+             (%atomic-cl-store (schema graph) schema-file)
+          (setf (schema-lock schema) schema-lock)
+          (setf (schema-class-locks schema) locks))
         schema))))
 
 (defmethod restore-schema-locks ((schema schema))
