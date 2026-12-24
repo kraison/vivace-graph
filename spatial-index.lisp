@@ -265,6 +265,25 @@ decide it.  That fall-through is what keeps an un-rebuilt index correct (merely
 slow) rather than silently empty."
   (or (null tags) (null tag) (gethash tag tags) nil))
 
+(defun %spatial-entry-cells (idx geom)
+  "The cells under which IDX keeps a node at GEOM."
+  (%geometry-cells geom (spatial-index-precision idx)
+                   (spatial-index-max-cells idx)))
+
+(defun %insert-spatial-cells (idx node-id cells type-tag)
+  "SPATIAL-INDEX-INSERT for CELLS, worked out before."
+  (let ((sl (spatial-index-skip-list idx)))
+    (dolist (cell cells node-id)
+      (when (add-to-skip-list sl (list cell node-id) type-tag)
+        (%count-cell idx cell)))))
+
+(defun %remove-spatial-cells (idx node-id cells)
+  "SPATIAL-INDEX-REMOVE for CELLS, worked out before."
+  (let ((sl (spatial-index-skip-list idx)))
+    (dolist (cell cells)
+      (when (remove-from-skip-list sl (list cell node-id))
+        (%uncount-cell idx cell)))))
+
 (defun spatial-index-insert (idx node-id geom &optional type-tag)
   "Index NODE-ID under every cell GEOM occupies.  NODE-ID is a node's 16-byte
 uuid; it is folded into the composite key (cell . node-id), and TYPE-TAG -- the
@@ -274,12 +293,8 @@ duplicate-key no-op (returns NIL) when this exact (cell . node-id) is already
 stored -- e.g. a replayed or double-applied insert -- and PRECISION-COUNTS is
 only bumped when an entry was actually added, so the histogram tracks what the
 store physically holds."
-  (let ((sl (spatial-index-skip-list idx)))
-    (dolist (cell (%geometry-cells geom (spatial-index-precision idx)
-                                   (spatial-index-max-cells idx))
-                  node-id)
-      (when (add-to-skip-list sl (list cell node-id) type-tag)
-        (%count-cell idx cell)))))
+  (%insert-spatial-cells idx node-id (%spatial-entry-cells idx geom)
+                         type-tag))
 
 (defun spatial-index-remove (idx node-id geom)
   "Remove NODE-ID's entries for GEOM (using the same cells INSERT produced).
@@ -293,11 +308,7 @@ would drift the histogram below what the store really holds, and because
 clamp can end up finer than a level that is still physically populated, and
 SPATIAL-INDEX-QUERY-BBOX's prefix range scan then misses it -- see
 SPATIAL-INDEX-COARSEST-PRECISION."
-  (let ((sl (spatial-index-skip-list idx)))
-    (dolist (cell (%geometry-cells geom (spatial-index-precision idx)
-                                   (spatial-index-max-cells idx)))
-      (when (remove-from-skip-list sl (list cell node-id))
-        (%uncount-cell idx cell)))))
+  (%remove-spatial-cells idx node-id (%spatial-entry-cells idx geom)))
 
 (defun map-spatial-index-bbox (fn idx min-lon min-lat max-lon max-lat
                                &key tags seen)

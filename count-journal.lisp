@@ -131,6 +131,17 @@ work of an apply has reached POINT."
 (defun %count-map-address (cix)
   (view-index-address (count-index-skip-list cix)))
 
+(defun plan-count-writes (writes graph)
+  "%COUNT-PLAN for a commit's plan; nothing where no counts are declared.
+A predicate or a canonicalizer that reads a count has stale maps built
+anew: then what was planned was for the old ones, and it is planned again."
+  (when (%count-declared-p graph)
+    (let ((stale (count-indexes-stale-p graph))
+          (plan (%count-plan writes graph)))
+      (if (and stale (not (count-indexes-stale-p graph)))
+          (%count-plan writes graph)
+          plan))))
+
 (defun %count-plan (writes graph)
   "The plan for WRITES: a list of (CIX KEY ALL CURRENT OLD), one for
 each key of GRAPH's built count maps the writes touch.
@@ -143,8 +154,8 @@ APPLY-TX-WRITE-TO-COUNT-INDEXES makes, summed per key."
       (apply-tx-write-to-count-indexes write graph))
     (maphash
      (lambda (k change)
-       (destructuring-bind (cix d-all . d-current) change
-         (let* ((key (cdr k))
+       (destructuring-bind (key d-all . d-current) change
+         (let* ((cix (car k))
                 (node (find-in-skip-list (count-index-skip-list cix)
                                          key))
                 (old (and node (%sn-value node)))
@@ -158,15 +169,15 @@ APPLY-TX-WRITE-TO-COUNT-INDEXES makes, summed per key."
 
 (defun %count-plan-add (cix components d-all d-current)
   "Add a delta to *COUNT-PLAN*: %COUNT-ADJUST's work while a plan is
-being made."
+being made.  Labels equal in value are one key, as in the map (#577)."
   (let* ((key (cons (length components) (copy-list components)))
-         (k (cons (%count-map-address cix) key))
+         (k (cons cix (key-hash-form key)))
          (change (gethash k *count-plan*)))
     (if change
         (progn (incf (second change) d-all)
                (incf (cddr change) d-current))
         (setf (gethash k *count-plan*)
-              (list* cix d-all d-current)))))
+              (list* key d-all d-current)))))
 
 (defun %count-plan-payload (plan)
   "PLAN as the journal stores it: one (ADDRESS ALL CURRENT . KEY) for
@@ -252,16 +263,24 @@ else :DIRECT."
         (t :direct)))
 
 (defun prepare-count-pass (transaction writes graph)
-  "The first step of an apply, before a write reaches the heap: plan
-and record the counts (C1).  Returns what FINISH-COUNT-PASS takes."
-  (let ((mode (%count-pass-mode transaction graph)))
+  "The first step of an apply, before a write reaches the heap: record
+the counts (C1), as TRANSACTION's plan has them, or planned here for a
+replay.  Returns what FINISH-COUNT-PASS takes."
+  (let ((mode (%count-pass-mode transaction graph))
+        (commit (write-plan-of transaction)))
     (case mode
       (:plan
        (%count-pass-point :before-journal)
-       (let ((plan (%count-plan writes graph)))
+       (let ((plan (if commit
+                       (write-plan-counts commit)
+                       (%count-plan writes graph))))
          (%cj-write-record (%open-count-journal graph :create t)
                            (transaction-id transaction) plan)
          (cons :plan plan)))
+      (:direct
+       (if commit
+           (cons :plan (write-plan-counts commit))
+           :direct))
       (:set-again
        (cons :set-again
              (handler-case (%cj-read-plan graph (count-journal graph))

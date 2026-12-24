@@ -10,8 +10,11 @@
 nodes, for WITHDRAW-PLAN; the rest the steps of each pass of the apply."
   writes
   (heads '())
+  (spatial '())
   (unique '())
-  (secondary '()))
+  (secondary '())
+  ;; What %COUNT-PLAN gives.
+  (counts '()))
 
 (defun %plan-head (plan write graph)
   "Give the node of WRITE the head it is to have: application code may
@@ -46,10 +49,14 @@ until the plan is withdrawn or stored, the nodes have their new heads."
     (setf (write-plan tx) plan)
     (dolist (write writes)
       (%plan-head plan write graph))
-    (setf (write-plan-unique plan)
+    (setf (write-plan-spatial plan)
+          (planned-steps (apply-tx-writes-to-spatial-index writes graph))
+          (write-plan-unique plan)
           (planned-steps (apply-tx-writes-to-unique-indexes writes graph))
           (write-plan-secondary plan)
-          (planned-steps (apply-tx-writes-to-secondary-indexes writes graph)))
+          (planned-steps (apply-tx-writes-to-secondary-indexes writes graph))
+          (write-plan-counts plan)
+          (plan-count-writes writes graph))
     plan))
 
 (defun withdraw-plan (plan)
