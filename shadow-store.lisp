@@ -190,15 +190,25 @@ safety story for DISCARD-SHADOW, which deletes trees (GH #170)."
   ;; The copy step failed AND the post-close recovery reopen also
   ;; failed: the store may be stuck closed and needs a manual
   ;; OPEN-GRAPH.  Both conditions are carried so neither is lost
-  ;; (GH #170, fix round 1).
+  ;; (GH #170, fix round 1).  RETIRED is the directory the store is left
+  ;; in when a swap could not rename it back (GH #10009).
   ((original :initarg :original :reader shadow-recovery-failed-original)
-   (recovery :initarg :recovery :reader shadow-recovery-failed-recovery))
+   (recovery :initarg :recovery :reader shadow-recovery-failed-recovery)
+   (retired :initarg :retired :initform nil
+            :reader shadow-recovery-failed-retired))
   (:report (lambda (c s)
-             (format s "SHADOW-STORE failed (~A) and the recovery ~
+             (if (shadow-recovery-failed-retired c)
+                 (format s "SWAP-IN-SHADOW failed (~A) and could not ~
+rename the old store back (~A).  The store is closed and whole at ~A; ~
+REPAIR-INTERRUPTED-SWAP renames it back, then OPEN-GRAPH opens it."
+                         (shadow-recovery-failed-original c)
+                         (shadow-recovery-failed-recovery c)
+                         (shadow-recovery-failed-retired c))
+                 (format s "SHADOW-STORE failed (~A) and the recovery ~
 reopen ALSO failed (~A) -- the store is left closed; a manual ~
 OPEN-GRAPH is required."
-                     (shadow-recovery-failed-original c)
-                     (shadow-recovery-failed-recovery c)))))
+                         (shadow-recovery-failed-original c)
+                         (shadow-recovery-failed-recovery c))))))
 
 (defun %reopen-and-resume (name location clock reason)
   "OPEN-GRAPH :INITIAL-ACCEPTING-STATE REASON + ATTACH-TO-SYSTEM-CLOCK --
@@ -510,16 +520,27 @@ best-effort: a failure there still means the swap succeeded, just
 possibly without a :SWAP record (see SWAP-IN-SHADOW's docstring).  The
 caller's HANDLER-CASE uses PROGRESS to discriminate a pre-completion
 failure (recover the OLD store) from a post-completion one (recover the
-NEW store).  Split out so that HANDLER-CASE reads cleanly."
+NEW store).  Split out so that HANDLER-CASE reads cleanly.
+
+When the second rename fails, the first is undone and the error goes on;
+when that fails too, SHADOW-RECOVERY-FAILED names RETIRED-PATH, and nothing
+may be opened at LOCATION (GH #10009)."
   (let* ((live (%trimmed-namestring location))
          (shadow (%trimmed-namestring shadow-location))
          (retired-path (format nil "~A-retired-~D" live
                                (clock-current-epoch clock))))
     ;; Live renamed away FIRST: the data always exists under some name.
-    ;; A crash between these two renames is #171's territory (see the
-    ;; docstring) -- not recovered here.
+    ;; A crash between these two renames is REPAIR-INTERRUPTED-SWAP's
+    ;; (GH #171).
     (%posix-rename live retired-path)
-    (%posix-rename shadow live)
+    (handler-case (%posix-rename shadow live)
+      (error (original)
+        (handler-case (%posix-rename retired-path live)
+          (error (recovery)
+            (error 'shadow-recovery-failed :original original
+                                           :recovery recovery
+                                           :retired retired-path)))
+        (error original)))
     ;; Completion is THIS point, not the journal record below (#212).
     (setf (aref progress 0) t (aref progress 1) retired-path)
     ;; The promoted generation's lease.dat (copied in from the shadow) has
@@ -569,7 +590,8 @@ completion is the second rename, NOT the :SWAP journal record after it
 (GH #170, fix round 2 / #212):
 
 - NOT YET COMPLETE (a rename itself failed): the swap did not happen.
-  Reopen the OLD store, restore ACCEPTING-P to T, and re-signal the
+  Rename the OLD store back if it was the second one, reopen it, restore
+  ACCEPTING-P to T, and re-signal the
   original error, mirroring SHADOW-STORE's copy-failure recovery.
 - ALREADY COMPLETE (the renames landed; JOURNAL-APPEND, OPEN-GRAPH, or
   ATTACH-TO-SYSTEM-CLOCK failed after them): the swap SUCCEEDED -- the
@@ -585,11 +607,10 @@ completion is the second rename, NOT the :SWAP journal record after it
   future recovery tooling to notice, tracked as #212.
 
 Either recovery reopen itself failing is unchanged: SHADOW-RECOVERY-
-FAILED, carrying both conditions.
-
-A failure BETWEEN the two renames is NOT recovered here: the live data
-sits at the retired path and the live location may be missing or
-half-replaced; manual recovery is REPAIR-INTERRUPTED-SWAP (GH #171).
+FAILED, carrying both conditions.  So is an old store that cannot be
+renamed back: it is whole at the retired path the error names, and
+REPAIR-INTERRUPTED-SWAP brings it back, as it does after a crash between
+the two renames (GH #171).
 
 Refuses a MASTER-GRAPH/SLAVE-GRAPH/PEER-GRAPH with
 DETACH-UNSUPPORTED-GRAPH-ERROR -- v1 scope, see that condition's
@@ -611,6 +632,9 @@ clock (GRAPH-SYSTEM-CLOCK is NIL)."))
     (let ((progress (vector nil nil)))
       (handler-case
           (%swap-in-shadow-1 name location shadow-location clock progress)
+        ;; Nothing is at LOCATION, and OPEN-GRAPH would make a directory
+        ;; there, which REPAIR-INTERRUPTED-SWAP takes for the store.
+        (shadow-recovery-failed (e) (error e))
         (error (original)
           (if (%swap-completed-p progress)
               ;; Renames already durable: the swap SUCCEEDED (the :SWAP

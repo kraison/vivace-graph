@@ -81,6 +81,7 @@
            #:shadow-recovery-failed
            #:shadow-recovery-failed-original
            #:shadow-recovery-failed-recovery
+           #:shadow-recovery-failed-retired
            #:graph-shadow-p
            #:graph-epoch-lease
            #:epoch-lease

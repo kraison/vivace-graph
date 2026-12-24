@@ -60,6 +60,7 @@
 (defconstant +file-end-of-file-info+  6)
 (defconstant +file-rename-info-ex+   22)
 
+(defconstant +error-access-denied+      5)
 (defconstant +error-no-more-files+     18)
 (defconstant +error-sharing-violation+ 32)
 (defconstant +error-lock-violation+    33)
@@ -98,12 +99,14 @@ evaluated only then."
        ,result)))
 
 (defun %call-retrying (function
-                       &key (codes (list +error-sharing-violation+)))
+                       &key (codes (list +error-sharing-violation+))
+                         (seconds 1))
   "Call FUNCTION.  While it signals one of the Windows errors CODES, call it
-again, every 50 ms for up to a second: another program, such as a virus
+again, every 50 ms for up to SECONDS: another program, such as a virus
 scanner, may hold a new file for a moment (spec 4.3).  Any other error goes
 on."
-  (let ((deadline (+ (get-internal-real-time) internal-time-units-per-second)))
+  (let ((deadline (+ (get-internal-real-time)
+                     (* seconds internal-time-units-per-second))))
     (loop
       (handler-case (return (funcall function))
         (win32-error (e)
@@ -375,17 +378,27 @@ replacing what is there even while it is open or mapped."
 (defun %posix-rename (old new)
   "Rename OLD to NEW, pathnames or Lisp namestrings, replacing NEW: atomic,
 and what has the old NEW open or mapped keeps it.  Returns 0.  Waits up to
-a second for a program that holds either, then signals."
+a second for a program that holds either, then signals; for one that holds
+anything in a directory OLD, up to *FOLDER-WAIT*."
   (let ((old (%file-name old))
         (new (%file-name new)))
-    (%call-retrying
-     (lambda ()
-       (let ((handle (%create-file old +delete-access+ +open-existing+
-                                   (logior +backup-semantics+
-                                           +open-reparse-point+))))
-         (unwind-protect (%rename-handle handle old new)
-           (%posix-close handle)))
-       0))))
+    (flet ((rename ()
+             (let ((handle (%create-file old +delete-access+ +open-existing+
+                                         (logior +backup-semantics+
+                                                 +open-reparse-point+))))
+               (unwind-protect (%rename-handle handle old new)
+                 (%posix-close handle)))
+             0))
+      (if (= +attribute-directory+      ; and no link
+             (logand (or (%file-attributes old) 0)
+                     (logior +attribute-directory+
+                             +attribute-reparse-point+)))
+          ;; Windows refuses with 5 while a file in it is open.
+          (%call-retrying #'rename
+                          :codes (list +error-sharing-violation+
+                                       +error-access-denied+)
+                          :seconds *folder-wait*)
+          (%call-retrying #'rename)))))
 
 (defun %posix-page-size ()
   "The step, in bytes, in which address space is reserved.  Memory pages

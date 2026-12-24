@@ -99,6 +99,66 @@ what others may: 1 is to read, 2 to write."
         (waits folder (lambda () (graph-db::%posix-rmdir folder)))
         (is (null (uiop:directory-exists-p folder)))))))
 
+(test w32-a-folder-rename-waits-for-a-file-in-use
+  "Windows refuses it with error 5 while any file in the folder is open,
+which a virus scanner may do to a store just copied (GH #10009)."
+  (with-temp-directory (dir)
+    (let* ((from (merge-pathnames "from/" dir))
+           (to (merge-pathnames "to/" dir))
+           (file (merge-pathnames "sub/heap.dat" from)))
+      (ensure-directories-exist file)
+      (%w32-octet-file file 1 2 3)
+      (let* ((handle (%w32-hold file 7))
+             (thread (bordeaux-threads:make-thread
+                      (lambda ()
+                        (sleep 0.3)
+                        (graph-db::%posix-close handle)))))
+        (is (/= -1 handle))
+        (multiple-value-bind (seconds e)
+            (%w32-seconds (lambda ()
+                            (graph-db::%posix-rename (%w32-bare from)
+                                                     (%w32-bare to))))
+          (bordeaux-threads:join-thread thread)
+          (is (null e) "refused: ~A" e)
+          (is (<= 0.2 seconds) "did not wait: ~A s" seconds)))
+      (is (equalp (%octets 1 2 3)
+                  (%file-octets (merge-pathnames "sub/heap.dat" to)))))))
+
+(test w32-a-folder-rename-gives-up
+  (with-temp-directory (dir)
+    (let* ((from (merge-pathnames "from/" dir))
+           (file (merge-pathnames "heap.dat" from))
+           (graph-db::*folder-wait* 1))
+      (ensure-directories-exist file)
+      (%w32-octet-file file 1 2 3)
+      (let ((handle (%w32-hold file)))
+        (is (/= -1 handle))
+        (multiple-value-bind (seconds e)
+            (%w32-seconds (lambda ()
+                            (graph-db::%posix-rename
+                             (%w32-bare from)
+                             (%w32-bare (merge-pathnames "to/" dir)))))
+          (graph-db::%posix-close handle)
+          (is (<= 0.9 seconds 3.0) "gave up after ~A s" seconds)
+          (is-true e "the rename must signal")
+          (when e
+            (is (= 5 (graph-db::win32-error-code e)))
+            (is (search "from -> " (princ-to-string e)))
+            (is (search "to: Windows error 5" (princ-to-string e))))))
+      (is (equal '("from") (graph-db::%posix-directory-names dir)))
+      (is (equalp (%octets 1 2 3) (%file-octets file))))))
+
+(test w32-a-file-rename-does-not-wait-on-a-refusal
+  "Error 5 on a file: here, a folder has the new name."
+  (with-temp-directory (dir)
+    (let ((from (%w32-octet-file (merge-pathnames "from.bin" dir) 1))
+          (to (concatenate 'string (%w32-bare dir) "/to.bin")))
+      (ensure-directories-exist (concatenate 'string to "/"))
+      (multiple-value-bind (seconds e)
+          (%w32-seconds (lambda () (graph-db::%posix-rename from to)))
+        (is-true (and e (= 5 (graph-db::win32-error-code e))) "~A" e)
+        (is (< seconds 0.5) "after ~A s" seconds)))))
+
 (test w32-delete-file-waits-for-a-holder
   "Unless told not to: a commit does not wait for its log file."
   (with-temp-directory (dir)

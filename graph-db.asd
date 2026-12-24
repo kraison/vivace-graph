@@ -52,7 +52,7 @@
                (:file "conditions" :depends-on ("package"))
                ;; the operating system's calls: win32.lisp on Windows
                (:file "posix" #+win32 :pathname #+win32 "win32"
-                :depends-on ("package"))
+                :depends-on ("globals"))
                ;; "posix" for %POSIX-GETTIMEOFDAY, the portable fallback arm of
                ;; GETTIMEOFDAY (GH #100).
                (:file "utilities" :depends-on ("globals" "posix"))

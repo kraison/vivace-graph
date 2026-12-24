@@ -29,6 +29,10 @@ copies, restore and backup are not ported (#10009). The design is
   without sharing deletes, as virus scanners and backup tools may for a
   moment. A rename or a delete waits for up to a second, then signals
   a `win32-error` with code 32.
+- A directory cannot be renamed while any file in it is open. Swapping a
+  shadow in, restoring and replacing a store rename directories: each
+  waits up to `graph-db::*folder-wait*` seconds, 10, then signals a
+  `win32-error` with code 5. The store is then as it was.
 - A commit does not wait for a held log file: it marks the file as
   applied, logs a warning and goes on. Nothing replays a marked file, and
   a later commit, the close or the next open deletes it (#10027).

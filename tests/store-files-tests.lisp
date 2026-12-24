@@ -289,3 +289,97 @@ this user may make no links."
         (finishes (graph-db:discard-shadow shadow))
         (bordeaux-threads:join-thread thread)
         (is (null (graph-db::%posix-directory-names dir)))))))
+
+;;; Swaps
+
+(defun %sf-siblings (location &optional (part "-retired-"))
+  "The names beside the directory LOCATION that begin with its name and
+have PART in them."
+  (let* ((bare (%w32-bare (uiop:ensure-directory-pathname location)))
+         (slash (position #\/ bare :from-end t)))
+    (remove-if-not (lambda (name)
+                     (and (uiop:string-prefix-p (subseq bare (1+ slash)) name)
+                          (search part name)))
+                   (graph-db::%posix-directory-names (subseq bare 0 slash)))))
+
+(test a-swap-whose-second-rename-fails-puts-the-old-store-back
+  "Under its own name and in service, and the shadow can still be swapped
+in (GH #10009)."
+  (with-clocked-store (g clock sys)
+    clock sys
+    (%sf-add-vertices g 2)
+    (multiple-value-bind (shadow live) (graph-db:shadow-store g)
+      (setq g live)
+      (let* ((location (graph-db::location g))
+             (e (handler-case
+                    (with-posix-rename-failing-when
+                        (old new (search "-shadow" (princ-to-string old)))
+                      (graph-db:swap-in-shadow g shadow)
+                      nil)
+                  (error (e) e))))
+        (is-true (search "injected" (princ-to-string e)))
+        (is-false (typep e 'graph-db::shadow-recovery-failed) "~A" e)
+        (setq g (graph-db:lookup-graph :detach-store-1))
+        (is-true (and g (graph-db::graph-open-p g)))
+        (when g
+          (is (= 2 (%sf-vertex-count g)))
+          (%sf-add-vertices g 1)
+          (is (= 3 (%sf-vertex-count g))))
+        (is (null (%sf-siblings location)))
+        (is-true (probe-file shadow))
+        (when g
+          (setq g (graph-db:swap-in-shadow g shadow))
+          (is (= 2 (%sf-vertex-count g)))
+          (is (= 1 (length (%sf-siblings location)))))))))
+
+(test a-swap-that-cannot-be-undone-says-where-the-store-is
+  "The old store cannot be put back either."
+  (with-clocked-store (g clock sys)
+    sys
+    (%sf-add-vertices g 2)
+    (multiple-value-bind (shadow live) (graph-db:shadow-store g)
+      (setq g live)
+      (let* ((location (graph-db::location g))
+             (e (handler-case
+                    (with-posix-rename-failing-when
+                        (old new (search "-retired-" (princ-to-string old)))
+                      (with-posix-rename-failing-when
+                          (old new (search "-shadow" (princ-to-string old)))
+                        (graph-db:swap-in-shadow g shadow)
+                        nil))
+                  (error (e) e)))
+             (text (princ-to-string e)))
+        (is-true (typep e 'graph-db::shadow-recovery-failed) "~A" text)
+        (is-true (search (first (%sf-siblings location)) text) "~A" text)
+        (is-true (search "REPAIR-INTERRUPTED-SWAP" text) "~A" text)
+        (is (eq :repaired (graph-db:repair-interrupted-swap
+                           clock :detach-store-1 location)))
+        (setq g (open-graph :detach-store-1 (namestring location)))
+        (is (= 2 (%sf-vertex-count g)))))))
+
+#+win32
+(test w32-a-swap-with-a-file-in-use-changes-nothing
+  (with-clocked-store (g clock sys)
+    clock sys
+    (%sf-add-vertices g 2)
+    (multiple-value-bind (shadow live) (graph-db:shadow-store g)
+      (setq g live)
+      (let* ((location (graph-db::location g))
+             (handle (%w32-hold (merge-pathnames "heap.dat" location)))
+             (graph-db::*folder-wait* 1))
+        (is (/= -1 handle))
+        (unwind-protect
+             (multiple-value-bind (seconds e)
+                 (%w32-seconds
+                  (lambda () (graph-db:swap-in-shadow g shadow)))
+               (is (<= 0.9 seconds) "gave up after ~A s" seconds)
+               (is-true (and e (= 5 (graph-db::win32-error-code e))) "~A" e))
+          (graph-db::%posix-close handle))
+        (setq g (graph-db:lookup-graph :detach-store-1))
+        (is-true (and g (graph-db::graph-open-p g)))
+        (when g
+          (%sf-add-vertices g 1)
+          (is (= 3 (%sf-vertex-count g)))
+          (is (null (%sf-siblings location)))
+          (setq g (graph-db:swap-in-shadow g shadow))
+          (is (= 2 (%sf-vertex-count g))))))))

@@ -524,6 +524,13 @@ between releases; cutting a release renames it to the new version and dates it.
 - **Compacting or migrating a peer store no longer writes 2 GB of zeros**
   (#10066). The index of applied operations was copied without its holes,
   on every platform; a nearly empty device took 17 seconds to compact.
+- **A swap that cannot finish puts the old store back** (#10009). When
+  `swap-in-shadow` could not rename the shadow into place, the store was
+  left closed under its `-retired-` name, and the reopen that followed
+  made an empty directory that `repair-interrupted-swap` took for the
+  store. The old store now gets its name back and serves again, and the
+  error is the rename's own. If that fails too, `shadow-recovery-failed`
+  names the directory (`shadow-recovery-failed-retired`) and the repair.
 - **Discarding a shadow, or pruning a retired generation, stops at links**
   (#10009). `discard-shadow` and `prune-retired-generations` removed a
   link or junction in the directory together with what it led to on
