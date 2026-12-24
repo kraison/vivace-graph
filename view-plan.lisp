@@ -53,20 +53,23 @@ longer has it."
   (check-entry-order key (%view-place (view-change-view change)))
   (let* ((form (key-hash-form key))
          (place (cons number form))
-         (row (gethash place (view-change-rows change))))
+         (row (gethash place (view-change-rows change)))
+         (total (gethash form (view-change-by-key change))))
+    (unless total
+      (setf total (%make-view-total key)
+            (gethash form (view-change-by-key change)) total)
+      (push total (view-change-totals change)))
     (unless row
-      (let ((total (gethash form (view-change-by-key change))))
-        (unless total
-          (setf total (%make-view-total key)
-                (gethash form (view-change-by-key change)) total)
-          (push total (view-change-totals change)))
-        (setf row (%make-view-row key id)
-              (gethash place (view-change-rows change)) row)
-        (push row (view-total-rows total))))
+      (setf row (%make-view-row key id)
+            (gethash place (view-change-rows change)) row)
+      (push row (view-total-rows total)))
     (setf (view-row-key row) key
           (view-row-value row) value
           (view-row-gone-p row) gone-p)
-    (when gone-p (setf (view-row-out-p row) t))))
+    (if gone-p
+        (setf (view-row-out-p row) t)
+        ;; 1 and 1.0 are one key: the total has the last one, as its row.
+        (setf (view-total-key total) key))))
 
 (defun %change-node (change number node gone-p)
   "The rows that NODE has in CHANGE's view are put in, or are gone.  The

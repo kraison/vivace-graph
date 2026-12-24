@@ -15,8 +15,10 @@
 
 (defvar *cp-act* nil
   "NIL, or a function that each application function of CP-ITEM calls with
-its own name and its argument.  What it gives a canonicalizer, unless NIL,
-is the key.  Set, not bound: a commit may run in a thread of its own.")
+its own name and its argument.  What it gives a canonicalizer or a reduce
+function, unless NIL, is the value of that; the map function, unless it
+gives that NIL, yields no more.  Set, not bound: a commit may run in a
+thread of its own.")
 
 (defun %cp-called (name argument)
   (when *cp-act* (funcall *cp-act* name argument)))
@@ -32,7 +34,8 @@ is the key.  Set, not bound: a commit may run in a thread of its own.")
   ((tag :type string)
    (size :type integer)
    (label)
-   (spot :type graph-db:geometry))
+   (spot :type graph-db:geometry)
+   (extra))
   :cp-graph)
 
 (def-index cp-item size :cp-graph :canonicalize cp-index-key)
@@ -42,6 +45,7 @@ is the key.  Set, not bound: a commit may run in a thread of its own.")
 
 (def-edge cp-link () ((size :type integer)) :cp-graph)
 (def-vertex cp-note () ((text :type string)) :cp-other)
+(def-index cp-note text :cp-other)
 
 (defmethod node-geometry ((node cp-item))
   (%cp-called :geometry node)
@@ -67,12 +71,12 @@ is the key.  Set, not bound: a commit may run in a thread of its own.")
   (macrolet ((in-order (order)
                `(def-view cp-by-label ,order (cp-item :cp-graph)
                   (:map (lambda (n)
-                          (%cp-called :map n)
-                          (yield (slot-value n 'label)
-                                 (slot-value n 'size))))
+                          (or (%cp-called :map n)
+                              (yield (slot-value n 'label)
+                                     (slot-value n 'size)))))
                   (:reduce (lambda (keys values)
-                             (%cp-called :reduce keys)
-                             (reduce #'+ values))))))
+                             (or (%cp-called :reduce keys)
+                                 (reduce #'+ values)))))))
     (ecase *cp-order*
       (:lessp (in-order :lessp))
       (:greaterp (in-order :greaterp)))))
@@ -270,6 +274,7 @@ does not leave the store as it was."
 (defun %cp-unordered-keys ()
   (list* (make-hash-table) #c(1 2)
          (list 1 (make-hash-table)) (vector 1 (list "x" (make-hash-table)))
+         (cons 1 (make-hash-table))
          #+sbcl (let ((nan (sb-kernel:make-double-float #x7FF80000 0)))
                   (list nan (list "x" nan)))
          #-sbcl '()))
@@ -281,9 +286,11 @@ does not leave the store as it was."
        t))
 
 (test a-key-with-no-order-refuses-the-commit
-  (loop for (role name) in '((:commit :index) (:commit :unique)
-                             (:memory :index))
-        do (with-cp-store (g path :role role)
+  (loop for (role name backend) in '((:commit :index :skip-list)
+                                     (:commit :unique :skip-list)
+                                     (:commit :index :bplus-tree)
+                                     (:memory :index :skip-list))
+        do (with-cp-store (g path :role role :backend backend)
              (let ((before (%cp-state g)))
                (dolist (key (%cp-unordered-keys))
                  (is-true (%cp-refused-p
@@ -320,6 +327,148 @@ the key of a DEF-UNIQUE is 4 again."
       (with-cp-store (g path)
         (is (eq :ok (%cp-commit (%cp-as-key name (text 9000))))
             "~A, a skip list" name)))))
+
+(test an-old-key-with-no-order-refuses-the-commit
+  "The one a function gives for the node as it was: it is searched for."
+  (dolist (key (%cp-unordered-keys))
+    (loop for (name was) in '((:index 2) (:unique "b") (:map "b")) do
+      (with-cp-store (g path)
+        (let ((before (%cp-state g)))
+          (is-true (%cp-refused-p
+                    (%cp-commit
+                     (lambda (who argument)
+                       (cond ((not (eq who name)) nil)
+                             ((not (eq who :map))
+                              (when (equal argument was) key))
+                             ((equal was (slot-value argument 'tag))
+                              (yield key 1)
+                              t)))
+                     (lambda ()
+                       (let ((b (copy (%cp-find "b"))))
+                         (setf (slot-value b 'tag) "e"
+                               (slot-value b 'size) 7)
+                         (save b))))
+                    :no-order)
+                   "~A ~S" name key)
+          (is (equal before (%cp-state g)) "~A ~S" name key))))))
+
+(test a-key-of-each-ordered-kind-is-taken
+  (with-cp-store (g path)
+    (dolist (key (list 1 1.5 'a "x" '(1 . 2) (vector 1 "x")
+                       (local-time:now) (uuid:make-v4-uuid) (id16 7)))
+      (let ((outcome (%cp-commit (%cp-as-key :index key)
+                                 (lambda ()
+                                   (%cp-new (princ-to-string key) 4)))))
+        (is (eq :ok outcome) "~S: ~A" key outcome)))))
+
+(test a-view-entry-that-cannot-be-stored-refuses-the-commit
+  "A row, for its key or its value, and the total that a row changes."
+  (dolist (backend '(:skip-list :bplus-tree))
+    (with-cp-store (g path :backend backend)
+      (let ((before (%cp-state g)) (table (make-hash-table)))
+        (flet ((refused-p (reason act)
+                 (and (%cp-refused-p
+                       (%cp-commit act (lambda () (%cp-new "d" 4 "a")))
+                       reason)
+                      (equal before (%cp-state g)))))
+          (loop for (key value reason)
+                  in `((,table 1 :no-order) ("x" ,table :not-storable)
+                       (,(copy-seq #*101) 1 :not-storable)
+                       ,@(when (eq backend :bplus-tree)
+                           `((,(make-string 3000 :initial-element #\x) 1
+                              :too-large))))
+                do (is-true (refused-p reason
+                                       (lambda (who argument)
+                                         (declare (ignore argument))
+                                         (when (eq who :map)
+                                           (yield key value)
+                                           t)))
+                            "~A ~S ~S" backend key value))
+          (is-true (refused-p :not-storable (%cp-as-key :reduce table))
+                   "~A, a total" backend))))))
+
+(test a-bulk-load-refuses-a-node-that-cannot-be-stored
+  "It writes no log file, which would show it before the plan."
+  (with-cp-store (g path)
+    (let ((before (%cp-state g)))
+      (setf (graph-db:wal-suppressed-p g) t)
+      (dolist (write (list (lambda () (%cp-new "d" 4))
+                           (lambda () (save (copy (%cp-find "b"))))))
+        ;; Each with a node before it and one after it that can be.
+        (is (typep (%cp-commit nil (lambda ()
+                                     (%cp-new "e" 5)
+                                     (setf (slot-value (funcall write) 'extra)
+                                           (make-hash-table))
+                                     (%cp-new "f" 6)))
+                   'serialization-error))
+        (is (equal before (%cp-state g))))
+      (is (eq :ok (%cp-commit nil))))))
+
+;;; --- What the functions read ----------------------------------------------
+
+(test a-function-reads-a-node-as-the-commit-makes-it
+  "With its revision, its commit's epoch and its store."
+  (dolist (role '(:commit :memory))
+    (with-cp-store (g path :role role)
+      (%cp-state g)                     ; a memory graph's counts
+      (loop for (write tag) in '((:create "d") (:update "b")) do
+        (let ((seen '()))
+          (flet ((facts (node)
+                   (list (slot-value node 'size) (graph-db::revision node)
+                         (graph-db::commit-epoch node)
+                         (eq g (graph-db::node-graph node)))))
+            (is (eq :ok (%cp-commit
+                         (lambda (who node)
+                           (when (member who '(:map :current-p :geometry))
+                             (push (cons who (facts node)) seen))
+                           nil)
+                         write)))
+            (let ((now (facts (%cp-find tag))))
+              (dolist (who '(:map :current-p :geometry))
+                (is (equal (list now)
+                           (loop for (name . facts) in seen
+                                 when (and (eq name who)
+                                           (= (first now) (first facts)))
+                                   collect facts))
+                    "~A ~A ~A" role write who))
+              (is (every #'fifth seen) "~A ~A" role write))))))))
+
+(test a-function-may-read-in-a-transaction-and-change-its-own-copy
+  "Neither is a write of the commit's transaction."
+  (dolist (role '(:commit :memory))
+    (with-cp-store (g path :role role)
+      (let ((read '()))
+        (is (eq :ok (%cp-commit
+                     (lambda (who node)
+                       (when (eq who :map)
+                         (push (with-transaction ()
+                                 (slot-value (%cp-find "a") 'size))
+                               read)
+                         (when (= 7 (slot-value node 'size))
+                           (setf (slot-value (copy node) 'size) 99)))
+                       nil)
+                     :update)))
+        (is (equal '(1 1) read) "~A" role)
+        (is (equal '(1 7 3 nil) (getf (%cp-state g) :unique)) "~A" role)))))
+
+(test a-slave-plans-what-its-filter-keeps
+  "A node that leaves the subset is deleted, one outside it never made."
+  (with-cp-store (g path)
+    (change-class g 'graph-db::slave-graph)
+    (unwind-protect
+         (progn
+           (setf (graph-db:replication-filter g)
+                 (lambda (node) (> 5 (slot-value node 'size))))
+           (is (eq :ok (%cp-commit nil (lambda ()
+                                         (%cp-new "d" 4)
+                                         (%cp-new "e" 9)
+                                         (%cp-write :update)))))
+           (let ((state (%cp-state g)))
+             (is (equal '(1 nil 3 4) (getf state :unique)))
+             (is (equal '("a" "c" "d") (getf state :range)))
+             (is (null (%cp-find "e")))
+             (is (equal '((("a" 1) ("c" 3) ("d" 4)) 8) (%cp-totals g)))))
+      (change-class g 'graph-db::graph))))
 
 ;;; --- After a refusal ------------------------------------------------------
 
@@ -498,6 +647,11 @@ asks for them."
                 (with-transaction () (%cp-new "z" 9)))))
   "Each a function of the node that the commit makes, and of another.")
 
+(defparameter *cp-write-reports*
+  '((:make . "to make the node") (:set . "to set ") (:save . "to save ")
+    (:delete . "to delete ") (:commit . "to commit another transaction"))
+  "What the error says of each.")
+
 (defun %cp-commit-that-writes (name write)
   "Commit an item; its function NAME, or a commit validator, calls WRITE."
   (let* ((other (%cp-find "a")) (node nil)
@@ -529,7 +683,10 @@ reads as before, at once and after an open, and takes the next commit."
                       (when (typep outcome 'write-during-commit-error)
                         (is (eq operation
                                 (write-during-commit-error-operation
-                                 outcome))))
+                                 outcome)))
+                        (is (search (cdr (assoc operation
+                                                *cp-write-reports*))
+                                    (princ-to-string outcome))))
                       (is (equal before (%cp-state g))
                           "~A ~A ~A" role name operation))
              (multiple-value-bind (then reopened)
@@ -538,6 +695,18 @@ reads as before, at once and after an open, and takes the next commit."
                (is (equal before then) "~A ~A, opened again" role name)
                (let ((*graph* g))
                  (is (eq :ok (%cp-commit nil))))))))))
+
+(test a-function-that-sets-an-updated-node-refuses-the-commit
+  "GH #10053."
+  (with-cp-store (g path)
+    (let ((before (%cp-state g)))
+      (is (typep (%cp-commit (lambda (who node)
+                               (when (and (eq who :map)
+                                          (= 7 (slot-value node 'size)))
+                                 (setf (slot-value node 'size) 44)))
+                             :update)
+                 'write-during-commit-error))
+      (is (equal before (%cp-state g))))))
 
 (test a-weight-set-in-a-commit-refuses-it
   "GH #10053.  An edge's weight is stored too, and is not in its data."
@@ -576,6 +745,54 @@ reads as before, at once and after an open, and takes the next commit."
         (let ((*graph* other)) (close-graph other :snapshot-p nil))))))
 
 ;;; --- A commit and its replay ----------------------------------------------
+
+(defun %cp-call-copying (dir name work)
+  "Call WORK on a new store of the graph NAME in DIR.  => a copy of the
+store from before, and the log files of WORK, newest first, each a name
+and its octets."
+  (let ((live (namestring (merge-pathnames "live/" dir)))
+        (dead (namestring (merge-pathnames "dead/" dir)))
+        (logs '()))
+    (flet ((call (g function)
+             (let ((*graph* g))
+               (unwind-protect (funcall function) (%cp-close g)))))
+      (call (make-graph name live :buffer-pool-size 1000)
+            (constantly nil))
+      (graph-db::%copy-directory-tree live dead)
+      (call (open-graph name live :buffer-pool-size 1000)
+            (lambda ()
+              (%cp-call-seeing-logs
+               work
+               (lambda (octets place)
+                 (push (cons (file-namestring place) octets) logs))))))
+    (values dead logs)))
+
+(test a-replay-inside-a-plan-is-no-part-of-it
+  "A function may open a store that was killed; here its commit is refused."
+  (with-temp-directory (dir)
+    (multiple-value-bind (dead logs)
+        (%cp-call-copying dir :cp-other
+                          (lambda ()
+                            (with-transaction () (make-cp-note :text "x"))))
+      (with-cp-store (g path)
+        (let ((other (open-graph :cp-other dead :buffer-pool-size 1000)))
+          (unwind-protect
+               (progn
+                 (is (typep (%cp-commit
+                             (lambda (who argument)
+                               (declare (ignore argument))
+                               (when (and logs (eq who :geometry))
+                                 (destructuring-bind (name . octets)
+                                     (pop logs)
+                                   (let ((*graph* other))
+                                     (%cp-replay other name octets))))
+                               (when (eq who :count) (error 'cp-error))))
+                            'cp-error))
+                 (is (null logs))
+                 (is (equal '("x")
+                            (mapcar (lambda (n) (slot-value n 'text))
+                                    (index-range other 'cp-note 'text)))))
+            (%cp-close other)))))))
 
 (defun %cp-entries (g)
   "Every entry of every index of G, in order, by the index's name."
@@ -751,6 +968,61 @@ before them."
           (is (equal (%cp-scanned-totals g) (%cp-totals g))
               "~A ~A" *cp-kind* write))))))
 
+(test a-replay-stores-what-the-functions-give-now
+  "Over the row and the totals that are there."
+  (dolist (backend '(:skip-list :bplus-tree))
+    (with-cp-store (g path :backend backend)
+      (let ((log nil))
+        (%cp-call-seeing-logs
+         (lambda () (is (eq :ok (%cp-commit nil))))
+         (lambda (octets place)
+           (setf log (cons (file-namestring place) octets))))
+        (setf *cp-act* (lambda (who node)
+                         (when (eq who :map)
+                           (yield (slot-value node 'label) 90)
+                           t)))
+        (%cp-replay g (car log) (cdr log))
+        (setf *cp-act* nil)
+        (is (equal '(("a" 1) ("b" 2) ("c" 3) ("d" 90))
+                   (%cp-by-key (getf (%cp-state g) :rows))))
+        (is (equal '((("a" 1) ("b" 2) ("c" 3) ("d" 90)) 96)
+                   (%cp-totals g)))))))
+
+(test a-key-is-stored-as-it-was-yielded-last
+  "1 and 1.0 are one key to the index, and two to a reader."
+  (dolist (role '(:commit :memory))
+    (with-cp-store (g path :role role)
+      (dolist (label '(1 1d0))
+        (with-transaction ()
+          (if (eql label 1)
+              (%cp-new "d" 4 label)
+              (let ((d (copy (%cp-find "d"))))
+                (setf (slot-value d 'label) label)
+                (save d))))
+        (let ((entries (%cp-entries g)))
+          (regenerate-view g 'cp-item 'cp-by-label)
+          (is (equal (prin1-to-string entries)
+                     (prin1-to-string (%cp-entries g)))
+              "~A ~S" role label))))))
+
+(test a-node-that-yields-nothing-changes-no-view
+  (with-each-cp-store (g path role)
+    (flet ((entries ()
+             (rest (assoc '(cp-item cp-by-label) (%cp-entries g)
+                          :test #'equal))))
+      (dolist (empty-p '(nil t))
+        (when empty-p
+          (with-transaction ()
+            (dolist (tag '("a" "b" "c")) (mark-deleted (%cp-find tag)))))
+        (let ((before (entries)))
+          (is-true before)
+          (is (eq :ok (%cp-commit (lambda (who argument)
+                                    (declare (ignore argument))
+                                    (eq who :map))
+                                  (lambda ()
+                                    (%cp-new (if empty-p "e" "d") 4)))))
+          (is (equalp before (entries)) "~A ~A" *cp-kind* empty-p))))))
+
 (test a-view-with-no-rows-has-no-total
   "GH #10040."
   (with-each-cp-store (g path role)
@@ -925,6 +1197,75 @@ without its transaction."
         (is (equal '(((("a" 1) ("b" 7) ("d" 4)) ("d")))
                    (remove-duplicates seen :test #'equal))
             "~A" role)))))
+
+(defun %cp-commit-under-lock (g mode)
+  "Commit in a thread of its own while this one holds the lock of CP-ITEM's
+views in MODE.  => how it stood after 0.3 seconds, the functions that it
+had called by then, and how it ended."
+  (let ((called '()) (outcome :running) (graph *graph*) thread)
+    (flet ((hold ()
+             (setf thread
+                   (bt:make-thread
+                    (lambda ()
+                      (let ((*graph* graph))
+                        (setf outcome
+                              (%cp-commit (lambda (who argument)
+                                            (declare (ignore argument))
+                                            (pushnew who called)
+                                            nil)))))
+                    :name "commit-plan"))
+             (loop repeat 200 until (member :map called) do (sleep 0.05))
+             (sleep 0.3)
+             (list outcome (copy-list called))))
+      (destructuring-bind (stood by-then)
+          (if (eq mode :read)
+              (graph-db::with-read-locked-view-group ('cp-item g) (hold))
+              (graph-db::with-write-locked-view-group ('cp-item g) (hold)))
+        (bt:join-thread thread)
+        (values stood by-then outcome)))))
+
+(test a-commit-waits-for-the-lock-of-a-view
+  "To read a total while another thread changes the view, and to store
+while one reads it."
+  (dolist (role '(:commit :memory))
+    (with-cp-store (g path :role role)
+      (multiple-value-bind (stood called outcome)
+          (%cp-commit-under-lock g :write)
+        (is (eq :running stood))
+        (is (member :map called))
+        (is (not (member :reduce called)))
+        (is (eq :ok outcome)))
+      (with-transaction () (mark-deleted (%cp-find "d")))
+      (multiple-value-bind (stood called outcome)
+          (%cp-commit-under-lock g :read)
+        (is (eq :running stood))
+        (is (member :reduce called))
+        (is (eq :ok outcome)))
+      (is (equal '(1 2 3 4) (getf (%cp-state g) :unique))))))
+
+(test a-view-dropped-in-the-plan-is-passed-by
+  (dolist (role '(:commit :memory))
+    (with-cp-store (g path :role role)
+      (is (eq :ok (%cp-commit (lambda (who argument)
+                                (declare (ignore argument))
+                                (when (eq who :map)
+                                  (delete-view g 'cp-item 'cp-by-label))
+                                nil))))
+      (is (null (graph-db::lookup-view g 'cp-item 'cp-by-label)))
+      (is (equal '(1 2 3 4) (getf (%cp-state g) :unique)))
+      (is (eq :ok (%cp-commit nil :update))))))
+
+(test a-view-newer-than-a-memory-graphs-image-is-made-by-its-open
+  "The replay of the journal meets it before it has an index."
+  (with-cp-store (g path :role :memory)
+    (delete-view g 'cp-item 'cp-by-label)
+    (graph-db::checkpoint-memory-graph g)
+    (%cp-view)
+    (is (eq :ok (%cp-commit nil)))
+    ;; Not closed: as a kill leaves it.
+    (setf g (%cp-open :memory path)
+          *graph* g)
+    (is (equal '((("a" 1) ("b" 2) ("c" 3) ("d" 4)) 10) (%cp-totals g)))))
 
 (test a-view-dropped-after-the-plan-is-passed-by
   (dolist (role '(:commit :memory))

@@ -32,8 +32,7 @@ read it.  The apply sets the same again."
     (when (typep write 'tx-update)
       (setf (node-graph (old-node write)) graph))
     ;; What cannot be stored signals here; a log file has shown it before.
-    (maybe-initialize-bytes node)
-    (when (data node) (bytes node))))
+    (maybe-initialize-bytes node)))
 
 (defun plan-writes (tx graph)
   "Make TX's plan, for GRAPH, and put it on TX.  Every function of the
@@ -43,8 +42,10 @@ until the plan is withdrawn or stored, the nodes have their new heads."
          (*commit-epoch* (transaction-id tx))
          (*read-own-writes* t)
          (writes (if (slave-graph-p graph)
-                     (reconcile-slave-writes
-                      (writes tx) (replication-filter graph) graph)
+                     ;; By the nodes that are stored, not by TX's own.
+                     (let ((*read-own-writes* nil))
+                       (reconcile-slave-writes
+                        (writes tx) (replication-filter graph) graph))
                      (writes tx)))
          (plan (%make-write-plan writes)))
     (setf (write-plan tx) plan)
