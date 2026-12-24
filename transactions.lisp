@@ -598,6 +598,12 @@ inside the transaction, mutate the copy, then SAVE it."
     each (NODE-ID SLOT LAMPORT ORIGIN), or (NODE-ID) to drop a deleted
     node's.  Set as it is committed: after that a newer commit may have
     stamped the field (GH #562).")
+   (kept-warnings
+    :initform '()
+    :accessor kept-warnings
+    :documentation "The warnings that this transaction's commit signalled
+    under the manager lock, oldest first.  CALL-WITH-TRANSACTION issues them
+    after the hooks, when it is committed (GH #10029).")
    (bytes-components
     :initarg :bytes-components
     :initform '()
@@ -3419,7 +3425,9 @@ that cannot be cut back takes no entry until it can."
           ;; A hook's commits are not the re-homed op (GH #562).
           (let ((*peer-rehome-op* nil))
             (dolist (hook *after-commit-hooks*)
-              (funcall hook committed-tx))))))))
+              (funcall hook committed-tx)))
+          ;; Last: a caller's handler may leave from here (GH #10029).
+          (mapc #'warn (kept-warnings committed-tx)))))))
 
 (defgeneric add-transaction (transaction transaction-manager)
   (:method (transaction transaction-manager)
@@ -3858,19 +3866,19 @@ flag FILE and delete it.  FD is its descriptor, closed here: opened before
 the apply, so that a file nobody may write to is refused with nothing
 applied.  One that is flagged and cannot go is added to TM's LEFT-FILES; one
 that is neither signals, or an open would apply it over what is newer (GH
-#10027)."
-  (let ((flagged-p nil))
-    (unwind-protect
-         (progn
+#10027).  The warnings of the apply come last (GH #10029)."
+  (with-warnings-after
+    (let ((flagged-p nil))
+      (unwind-protect
            (holding-off-interrupts
              (funcall function)
              (setf flagged-p
                    (handler-case (progn (%flag-transaction-file fd) t)
-                     (error () nil)))))
-      (%posix-close fd))
-    (if flagged-p
-        (discard-transaction-file file tm)
-        (mark-as-committed file))))
+                     (error () nil))))
+        (%posix-close fd))
+      (if flagged-p
+          (discard-transaction-file file tm)
+          (mark-as-committed file)))))
 
 (defmethod %rollback ((tx tx))
   (unless (eql (state tx) :active)
@@ -3908,6 +3916,15 @@ may have no head yet."
                       :stale-epoch (commit-epoch old)
                       :current-revision nil)))))))
 
+(defmacro with-commit-lock ((tx) &body body)
+  "BODY, the commit of TX, under its manager's lock.  Its warnings are put on
+TX, for after the commit."
+  `(keeping-warnings ((lambda (c)
+                        (setf (kept-warnings ,tx)
+                              (append (kept-warnings ,tx) (list c)))))
+     (with-transaction-manager-lock ((transaction-manager ,tx))
+       ,@body)))
+
 (defmethod %commit ((tx tx))
   (when (eql (state tx) :active)
     (let ((tm (transaction-manager tx))
@@ -3924,7 +3941,7 @@ may have no head yet."
              ;; FINALIZE-TX-PERSISTENCE only writes its id and renames it
              ;; to its durable, recovery-visible, id-keyed name.
              (multiple-value-setq (tmp fd) (prepare-tx-persistence tx))
-             (with-transaction-manager-lock (tm)
+             (with-commit-lock (tx)
                ;; finish-tx-id is read under the manager lock so no commit of
                ;; THIS store can allocate an epoch between the read and VALIDATE
                ;; (GH #168 for the shared-clock case).

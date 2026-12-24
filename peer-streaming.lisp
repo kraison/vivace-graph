@@ -1192,6 +1192,14 @@ until an open has repaired GRAPH (GH #573)."
          (unless ,done
            (setf (pull-damaged-p ,g) t))))))
 
+(defmacro with-pull-lock ((graph) &body body)
+  "BODY, which applies what GRAPH is sent, under its manager lock.  Its
+warnings come once the lock is released, and the pull is whole by then
+(GH #10029)."
+  `(with-warnings-after
+     (with-transaction-manager-lock ((transaction-manager ,graph))
+       ,@body)))
+
 (defun apply-pulled-writes (writes graph epoch)
   "Put WRITES, pulled at the hub's EPOCH, in the heap of the device GRAPH, whose
 manager lock the caller holds.  The versions they replace are freed when
@@ -1271,7 +1279,7 @@ not here is applied even then: it hides nothing, and an edge may need it
     ;; No commit between the question and the write: it would be lost.  Nor
     ;; between the write and the indexes, which would keep an entry of the
     ;; shipped value (GH #564, #568).
-    (with-transaction-manager-lock ((transaction-manager graph))
+    (with-pull-lock (graph)
       (dolist (w writes)
         (let ((edited-p (funcall unpushed-p (id w))))
           (when edited-p
@@ -1315,7 +1323,7 @@ ops."
         ;; No commit until all of it is done, as in APPLY-PEER-CREATE-WRITES.
         ;; One before the stamps and the clock would be stamped below the
         ;; value it replaces (GH #564, #568).
-        (with-transaction-manager-lock ((transaction-manager graph))
+        (with-pull-lock (graph)
           ;; B2d: resolve each write through the merge policy (a no-op
           ;; overwrite when no policy is set or the node isn't held / not a
           ;; vertex update).
@@ -1651,7 +1659,7 @@ endpoint it indexes on).  Missing ids are skipped (idempotent).  No commit comes
 in between: it would put entries back into the indexes.  The ids are written
 down first: a purge stopped part way can leave a node in its table and out of
 its type index, and REPAIR-CUT-PULL finishes it (GH #573)."
-  (with-transaction-manager-lock ((transaction-manager graph))
+  (with-pull-lock (graph)
     (let ((nodes (loop for id in ids
                        for node = (or (lookup-edge id :graph graph)
                                       (lookup-vertex id :graph graph))
