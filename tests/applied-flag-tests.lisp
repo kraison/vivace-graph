@@ -1,0 +1,429 @@
+;;;; tests/applied-flag-tests.lisp -- a transaction's log file says when
+;;;; it has been applied, or refused, and no open replays it then (GH
+;;;; #10027).  So a file that cannot be deleted, as Windows refuses while
+;;;; another program holds it, stops nothing (GH #10008).
+
+(in-package #:graph-db/test)
+
+(def-suite applied-flag-suite
+  :description "Log files that outlive their transaction."
+  :in graph-db-suite)
+
+(in-suite applied-flag-suite)
+
+(def-vertex af-item ()
+  ((tag :type string :unique t)
+   (size :type integer :index t)
+   (label :type string))
+  :af-graph)
+
+;;; --- Helpers --------------------------------------------------------------
+
+(defun %af-call-swapping (name function thunk)
+  "Call THUNK while the engine's function NAME is (FUNCTION old).  For
+every thread: a slave applies in its own."
+  (let ((old (fdefinition name)))
+    (unwind-protect
+         (progn (setf (fdefinition name) (funcall function old))
+                (funcall thunk))
+      (setf (fdefinition name) old))))
+
+(defun %af-call-with-kept-files (stays-p thunk)
+  "Call THUNK while no log file for which STAYS-P is true can be
+deleted, or renamed to .committed."
+  (flet ((check (file)
+           (when (and (equal "txn" (pathname-type (pathname file)))
+                      (funcall stays-p file))
+             (error "~A is held" file))))
+    (%af-call-swapping
+     'graph-db::%delete-file
+     (lambda (old)
+       (lambda (file &rest args) (check file) (apply old file args)))
+     (lambda ()
+       (%af-call-swapping
+        'graph-db::%posix-rename
+        (lambda (old)
+          (lambda (from to)
+            (when (search ".committed" (namestring to)) (check from))
+            (funcall old from to)))
+        thunk)))))
+
+(defmacro with-kept-files ((&optional (stays-p '(constantly t))) &body body)
+  `(%af-call-with-kept-files ,stays-p (lambda () ,@body)))
+
+(defun %af-make (path)
+  (make-graph :af-graph path :buffer-pool-size 1000))
+
+(defun %af-open (path)
+  (open-graph :af-graph path :buffer-pool-size 1000
+                             :if-not-closed :recover))
+
+(defun %af-add (tag &key (size 1) (label "new"))
+  "Commit an item to *GRAPH*."
+  (with-transaction () (make-af-item :tag tag :size size :label label)))
+
+(defun %af-find (tag) (unique-lookup *graph* 'af-item 'tag tag))
+
+(defun %af-label (tag) (slot-value (%af-find tag) 'label))
+
+(defun %af-relabel (tag label)
+  "Commit LABEL as that of the item TAG of *GRAPH*."
+  (with-transaction ()
+    (let ((node (copy (%af-find tag))))
+      (setf (slot-value node 'label) label)
+      (save node))))
+
+(defun %af-state (g)
+  "G's items by a scan, sorted; and whether both indexes say the same."
+  (let ((items (map-vertices (lambda (n)
+                               (list (slot-value n 'tag)
+                                     (slot-value n 'size)
+                                     (slot-value n 'label)))
+                             g :collect-p t :vertex-type 'af-item)))
+    (values
+     (sort (copy-list items) #'string< :key #'first)
+     (and (loop for (tag) in items
+                for n = (unique-lookup g 'af-item 'tag tag)
+                always (and n (equal tag (slot-value n 'tag))))
+          (loop for size from 0 below 10
+                always (= (count size items :key #'second)
+                          (length (index-lookup g 'af-item 'size size))))))))
+
+;;; --- A kill ---------------------------------------------------------------
+
+(test a-newer-commit-outlives-an-older-ones-file
+  "GH #10027: thread A has applied its commit and not yet deleted its
+file; thread B commits to the same node and deletes its own; then the
+process dies.  The next open brought A's value back."
+  (%rl-with-store (path)
+    (let ((reached (bt:make-semaphore)) (go-on (bt:make-semaphore))
+          (main (bt:current-thread)) (kept nil))
+      (%rl-with-graph (g (%af-make path))
+        (%af-add "x")
+        (%af-call-swapping
+         'graph-db::%delete-file
+         (lambda (old)
+           (lambda (file &rest args)
+             (unless (eq main (bt:current-thread))
+               (setf kept (cons file (%rl-octets file)))
+               (bt:signal-semaphore reached)
+               (bt:wait-on-semaphore go-on :timeout 30))
+             (apply old file args)))
+         (lambda ()
+           (let ((a (bt:make-thread
+                     (lambda () (let ((*graph* g)) (%af-relabel "x" "one"))))))
+             (is-true (bt:wait-on-semaphore reached :timeout 30))
+             (%af-relabel "x" "two")
+             (bt:signal-semaphore go-on)
+             (bt:join-thread a))))
+        (is (equal "two" (%af-label "x"))))
+      ;; As the kill would have left it.
+      (%sv-write-file (car kept) (cdr kept))
+      (%oh-leave-marker path))
+    (%rl-with-graph (g (%af-open path))
+      (is (equal "two" (%af-label "x")))
+      (is (null (%rl-files g "txn"))))))
+
+#+sbcl
+(test a-commits-file-is-marked-under-the-manager-lock
+  "Marked later, a newer commit could be applied, and its file deleted,
+before a kill that leaves this one unmarked."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%af-make path))
+      (let ((held '())
+            (lock (graph-db::lock (graph-db::transaction-manager g))))
+        (%af-call-swapping
+         'graph-db::%flag-transaction-file
+         (lambda (old)
+           (lambda (&rest args)
+             (push (sb-thread:holding-mutex-p lock) held)
+             (apply old args)))
+         (lambda () (%af-add "x")))
+        (is (= 1 (length held)))
+        (is-true (first held))))))
+
+(test a-commit-killed-while-it-is-applied-is-replayed
+  "Its file does not say it was applied, as no file of an older release
+does: the unique index lacks the node until the replay."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%af-make path))
+      (catch 'killed
+        (setf graph-db::*after-apply-tx-writes-hook*
+              (lambda () (throw 'killed nil)))
+        (%af-add "x"))
+      (is (null (%af-find "x")))
+      (let ((files (%rl-files g "txn")))
+        (is (= 1 (length files)))
+        (is (= 0 (aref (%rl-octets (first files)) 8)))))
+    (%rl-with-graph (g (%af-open path))
+      (is-true (%af-find "x"))
+      (is (null (%rl-files g "txn"))))))
+
+;;; --- A file that cannot go ------------------------------------------------
+
+(test a-stuck-log-file-stops-nothing
+  "Commits, transactions, scans and snapshots go on, and the first commit
+after the files are let go takes them all."
+  (dolist (delete-p '(t nil))
+    (%rl-with-store (path)
+      (%rl-with-graph (g (%af-make path))
+        (let ((graph-db::*delete-committed-transaction-files* delete-p))
+          (with-kept-files ()
+            (dotimes (i 20) (%af-add (format nil "t~D" i)))
+            (is (= 20 (length (%rl-files g "txn"))))
+            (is (equal "new" (with-transaction () (%af-label "t3"))))
+            (graph-db::with-read-snapshot (g)
+              (is (= 20 (length (%af-state g))))))
+          (%af-add "after")
+          (is (null (%rl-files g "txn")))
+          ;; The transaction that only read has a file too.
+          (is (= (if delete-p 0 22) (length (%rl-files g "committed"))))
+          (is (= 21 (length (%af-state g)))))))))
+
+(defun %af-random-commits (n)
+  "N commits to *GRAPH*, each a create, a change or a delete of one of
+twenty tags."
+  (dotimes (i n)
+    (let* ((tag (format nil "t~D" (random 20))) (node (%af-find tag)))
+      (cond ((null node) (%af-add tag :size (random 10)))
+            ((zerop (random 3)) (with-transaction () (mark-deleted node)))
+            (t (with-transaction ()
+                 (let ((new (copy node)))
+                   (setf (slot-value new 'size) (random 10)
+                         (slot-value new 'label)
+                         (make-string (random 200) :initial-element #\x))
+                   (save new))))))))
+
+(test stuck-files-are-never-replayed
+  "Whatever the commits did, an open finds the store as the close left
+it, and reads none of their files as a transaction to apply."
+  (let ((*random-state* (sb-ext:seed-random-state 27))
+        (logged "") (replayed 0))
+    (%rl-with-store (path)
+      (let (before)
+        (flet ((work ()
+                  (with-kept-files ()
+                    (%rl-with-graph (g (%af-make path))
+                      (%af-random-commits 100)
+                      (setf before (%af-state g)))
+                    (%rl-with-graph (g (%af-open path))
+                      (is (= 100 (length (%rl-files g "txn"))))
+                      (is (equal (list before t)
+                                 (multiple-value-list (%af-state g))))
+                      (%af-random-commits 20)
+                      (setf before (%af-state g))))
+                  (%rl-with-graph (g (%af-open path))
+                    (is (equal (list before t)
+                               (multiple-value-list (%af-state g))))
+                    (is (null (%rl-files g "txn"))))))
+          (setf logged
+                (%ucp-logged
+                 (lambda ()
+                   (%af-call-swapping
+                    'graph-db::load-recovery-transaction
+                    (lambda (old)
+                      (lambda (file) (incf replayed) (funcall old file)))
+                    #'work)))))))
+    (is (= 0 replayed))
+    (is (null (search "reaper" logged)) "~A" logged)))
+
+(test a-close-takes-the-stuck-files
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%af-make path))
+      (with-kept-files () (%af-add "x"))
+      (is (= 1 (length (%rl-files g "txn")))))
+    (is (null (directory (merge-pathnames "tx/*.txn" path))))))
+
+(test a-commit-whose-file-cannot-be-marked-succeeds
+  "The disk is failing; the file is deleted as ever."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%af-make path))
+      (%af-call-swapping 'graph-db::%flag-transaction-file
+                         (lambda (old)
+                           (declare (ignore old))
+                           (lambda (&rest args)
+                             (declare (ignore args))
+                             (error "no disk")))
+                         (lambda () (%af-add "x")))
+      (is-true (%af-find "x"))
+      (is (null (%rl-files g "txn"))))))
+
+;;; --- A refused commit -----------------------------------------------------
+
+(test a-refused-commit-stays-refused
+  "Its log append failed and its file cannot go: the caller was told, and
+no open applies it.  Nor does a later transaction get its id."
+  (%rl-with-store (path)
+    (with-kept-files ()
+      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                                :buffer-pool-size 1000 *rl-master*))
+        (%sv-commit "one")
+        (signals %rl-disk-full
+          (%rl-fail-at g 60 (lambda () (%sv-commit "two"))))
+        (is (equal (list 1 '(1 nil) 1) (%ra-state g))))
+      (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+        (is (equal (list 1 '(1 nil) 1) (%ra-state g)))
+        (is (= 2 (length (%rl-files g "txn"))))
+        (%sv-commit "three")
+        (is (equal (list 2 '(2 nil) 3) (%ra-state g)))))
+    (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+      (is (equal (list 2 '(2 nil) 3) (%ra-state g)))
+      (is (equal '((1) (3) ()) (%rl-logged-ids g)))
+      (is (null (%rl-files g "txn"))))))
+
+;;; --- Recovery -------------------------------------------------------------
+
+(test a-peers-marked-file-is-passed-over
+  "A hub and a device killed with an applied file left: each op is in the
+feed once, as it was, and the next has an id of its own."
+  (dolist (role '(:hub :device))
+    (%rl-with-store (path)
+      (with-kept-files ()
+        (let ((feed nil))
+          (%rl-with-graph (g (%pk-make path role nil))
+            (%pk-commit "one")
+            (%pk-commit "two")
+            (setf feed (%pk-feed g)))
+          (%oh-leave-marker path)
+          (%rl-with-graph (g (%pk-open path role nil))
+            (is (= 2 (length (%rl-files g "txn"))))
+            (is (equal '("one" "two") (%pk-codes g)))
+            (is (equalp feed (%pk-feed g)))
+            (%pk-commit "three")
+            (is (equal '(1 2 3) (mapcar #'first (%pk-feed g))))))))))
+
+(test a-masters-marked-file-is-passed-over
+  (%rl-with-store (path)
+    (with-kept-files ()
+      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                                :buffer-pool-size 1000 *rl-master*))
+        (%sv-commit "one")
+        (%sv-commit "two"))
+      (%oh-leave-marker path)
+      (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+        (is (equal (list 2 '(2 nil) 2) (%ra-state g)))
+        (%sv-commit "three")
+        (is (equal '(1 2 3) (apply #'append (%rl-logged-ids g))))))))
+
+(test a-marked-file-is-a-kills-trace-only-with-the-marker
+  "An open that follows a kill derives the spatial indexes again; one that
+follows a clean close, with a file that could not go, does not."
+  (dolist (killed-p '(t nil))
+    (%rl-with-store (path)
+      (with-kept-files ()
+        (%rl-with-graph (g (%af-make path)) (%af-add "x"))
+        (when killed-p (%oh-leave-marker path))
+        (let ((asked 0))
+          (%af-call-swapping
+           'graph-db::%graph-may-hold-geometry-p
+           (lambda (old) (lambda (g) (incf asked) (funcall old g)))
+           (lambda () (%rl-with-graph (g (%af-open path))
+                        (is-true (%af-find "x")))))
+          (is (= (if killed-p 1 0) asked)))))))
+
+(defun %af-killed-after-one (path)
+  "Leave at PATH a store killed after it committed \"one\", with that
+commit's file as an older release writes it."
+  (%rl-with-graph (g (%af-make path))
+    (%af-add "x")
+    (%rl-uncleaned (lambda () (%af-relabel "x" "one"))))
+  (%oh-leave-marker path))
+
+(test a-replayed-file-that-stays-is-not-replayed-again
+  (%rl-with-store (path)
+    (%af-killed-after-one path)
+    (with-kept-files ()
+      (%rl-with-graph (g (%af-open path))
+        (is (equal "one" (%af-label "x")))
+        (is (= 1 (length (%rl-files g "txn"))))
+        (%af-relabel "x" "two")))
+    (%rl-with-graph (g (%af-open path))
+      (is (equal "two" (%af-label "x")))
+      (is (null (%rl-files g "txn"))))))
+
+(test an-open-that-can-neither-mark-nor-delete-a-file-signals
+  "Nothing newer is committed, so the next open replays it safely."
+  (%rl-with-store (path)
+    (%af-killed-after-one path)
+    (with-kept-files ()
+      (signals error
+        (%af-call-swapping 'graph-db::%flag-transaction-file
+                           (lambda (old)
+                             (declare (ignore old))
+                             (lambda (&rest args)
+                               (declare (ignore args))
+                               (error "no disk")))
+                           (lambda () (%af-open path)))))
+    (%rl-with-graph (g (%af-open path))
+      (is (equal "one" (%af-label "x")))
+      (is (null (%rl-files g "txn"))))))
+
+(test a-slave-goes-on-past-a-stuck-file
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
+    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+      (let ((slave nil))
+        (with-kept-files ()
+          (%sv-with-slave (g stub ended-by)
+              (handshake
+               (lambda (s)
+                 (%sv-wait (lambda () slave))
+                 (apply #'%sv-send s tx1)
+                 ;; One at a time: see GH #10011.
+                 (%sv-reaches slave id1)
+                 (apply #'%sv-send s tx2)))
+            (setf slave g)
+            (is-true (%sv-reaches g id2))
+            (is (equal (list 3 '(3 nil) id2) (%ra-state g)))
+            (is-true (%sv-wait
+                      (lambda ()
+                        (let ((files (%rl-files g "txn")))
+                          (and (= 2 (length files))
+                               (null (graph-db::recovery-transaction-files
+                                      g))))))
+                     "an open would replay ~A"
+                     (graph-db::recovery-transaction-files g))
+            (is (null (ended-by)))))))))
+
+(test a-memory-checkpoint-leaves-no-gap
+  "A memory graph's journal is its data: no file says it was applied.  One
+that stays keeps every later one, or an open would replay it over the
+newer image."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (graph-db::make-memory-graph :af-graph path))
+      (%af-add "x")
+      (%af-relabel "x" "one")
+      (%af-relabel "x" "two")
+      (is (= 3 (length (graph-db::recovery-transaction-files g)))
+          "killed here, an open replays all three")
+      (let ((first (pathname-name (first (%rl-files g "txn")))))
+        (with-kept-files ((lambda (file) (equal first (pathname-name file))))
+          (graph-db::checkpoint-memory-graph g)
+          (is (= 3 (length (%rl-files g "txn")))))))
+    (%rl-with-graph (g (graph-db::open-memory-graph :af-graph path))
+      (is (equal "two" (%af-label "x")))
+      (graph-db::checkpoint-memory-graph g)
+      (is (null (%rl-files g "txn"))))))
+
+#+win32
+(test w32-a-held-log-file-costs-no-wait
+  "A second for each of these would be twenty."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%af-make path))
+      (let ((held '()))
+        (unwind-protect
+             (let ((seconds
+                     (%w32-seconds
+                      (lambda ()
+                        (dotimes (i 20)
+                          (setf graph-db::*after-apply-tx-writes-hook*
+                                (lambda ()
+                                  (push (%w32-hold
+                                         (first (last (%rl-files g "txn"))))
+                                        held)))
+                          (%af-add (format nil "t~D" i)))))))
+               (is (< seconds 5) "~A s" seconds)
+               (is (notany (lambda (handle) (= -1 handle)) held))
+               (is (= 20 (length (%rl-files g "txn")))))
+          (mapc #'graph-db::%posix-close held)))
+      (%af-add "after")
+      (is (null (%rl-files g "txn"))))))

@@ -549,8 +549,9 @@ repeat is signalled: a handshake that does not match, or a failed apply
                                  (receive-transaction socket graph)))))
                         (incf received)
                         (apply-replicated-transaction transaction graph)
-                        (mark-as-committed
-                         (transaction-pathname transaction))))
+                        (retire-transaction-file
+                         (transaction-pathname transaction)
+                         (transaction-manager graph))))
              received)
         (when socket
           (ignore-errors (usocket:socket-close socket)))))))

@@ -2076,7 +2076,9 @@ With no FILTER, returns WRITES unchanged."
 ;;;
 ;;;   - 8 bytes for the header size (fixed)
 ;;;
-;;;   - 1 byte for flags; currently unused
+;;;   - 1 byte for flags: +TX-APPLIED+ in the .txn file of a transaction
+;;;     that is applied, or refused; 0 otherwise, and always in a log and
+;;;     on the wire (GH #10027)
 ;;;
 ;;;   - 1 byte for type (#\x72)
 ;;;
@@ -2128,6 +2130,10 @@ With no FILTER, returns WRITES unchanged."
 ;; before the rename, and feed-journaling graphs patch it into the
 ;; in-memory bytes (#422, #537).
 (defconstant +tx-header-id-offset+ 10)
+
+(defconstant +tx-header-flags-offset+ 8)
+(defconstant +tx-applied+ 1
+  "In the flags of a .txn file: no open replays it (GH #10027).")
 
 (defun serialize-tx-header (tx vector offset id)
   (serialize-uint64 vector +tx-header-size+ offset)
@@ -2880,14 +2886,16 @@ RECORD is PEER-RECORD's of CHANGES."
   (apply-stamp-changes graph changes record)
   (record-applied-op graph (first op) (third op)))
 
-(defun withdraw-transaction-file (transaction)
-  "Undo the rename that committed TRANSACTION, which could not be logged."
+(defun withdraw-transaction-file (transaction fd)
+  "Undo the rename that committed TRANSACTION, which could not be logged.
+FD is its file's descriptor."
   (let ((file (transaction-pathname transaction)))
-    (handler-case (%delete-file file)
+    (handler-case (%flag-transaction-file fd)
       (error (c)
-        (log:error "Transaction ~D was refused, but ~A cannot be removed ~
-(~A): the next open will apply it"
-                   (transaction-id transaction) file c)))))
+        (log:error "Transaction ~D was refused, but ~A cannot be marked ~
+(~A): if it cannot be deleted either, the next open will apply it"
+                   (transaction-id transaction) file c)))
+    (discard-transaction-file file (transaction-manager transaction))))
 
 (defun prepare-tx-persistence (transaction)
   "Serialize TRANSACTION into its BYTES slot and write them to a temp file.
@@ -2982,7 +2990,8 @@ suppression onto any OTHER graph committing on the same thread."
         (log-transaction transaction
                          (if op
                              (join-octets packet (bytes transaction))
-                             (bytes transaction)))
+                             (bytes transaction))
+                         fd)
         (when op
           (record-committed-op gr op changes record))))))
 
@@ -3248,7 +3257,13 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
    (accepting-p
     :accessor accepting-p
     :initarg :accepting-p
-    :initform t)))
+    :initform t)
+   (left-files
+    :accessor left-files
+    :documentation "The .txn files, the oldest first, that are done with
+    and could not be deleted: another program holds them (GH #10008).
+    Read and set under the manager lock."
+    :initform nil)))
 
 (defmethod print-object ((transaction-manager transaction-manager) stream)
   (print-unreadable-object (transaction-manager stream :type t)
@@ -3262,17 +3277,28 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
                  :type "log"
                  :defaults (persistent-transaction-directory graph)))
 
+(defun first-tx-id (graph)
+  "The first id for a transaction of GRAPH, just opened: above every one
+applied, and every one that still has a file.  A refused one may (GH
+#10027), and its id must not get a second."
+  ;; A peer device applies pulled nodes at the HUB's epoch, so its counter
+  ;; must dominate the pull-cursor (the pull frontier T >= every applied
+  ;; epoch) as well as its own feed-seq -- else a local edit transaction
+  ;; opens below a pulled node's epoch and MVCC-hides it (peer-observe-epoch).
+  (1+ (max (load-highest-transaction-id graph)
+           (if (peer-graph-p graph)
+               (load-peer-pull-cursor graph)
+               0)
+           (reduce #'max (transaction-files graph)
+                   :key #'transaction-file-id :initial-value 0))))
+
 (defmethod initialize-instance :after ((instance transaction-manager)
                                        &key &allow-other-keys)
   (let* ((graph (graph instance))
-         ;; A peer device applies pulled nodes at the HUB's epoch, so its counter
-         ;; must dominate the pull-cursor (the pull frontier T >= every applied
-         ;; epoch) as well as its own feed-seq -- else a local edit transaction
-         ;; opens below a pulled node's epoch and MVCC-hides it (peer-observe-epoch).
-         (tx-id-counter (1+ (max (load-highest-transaction-id graph)
-                                 (if (peer-graph-p graph)
-                                     (load-peer-pull-cursor graph)
-                                     0)))))
+         (tx-id-counter (first-tx-id graph)))
+    (setf (left-files instance)
+          (remove-if-not #'transaction-file-flagged-p
+                         (transaction-files graph)))
     (setf (tx-id-counter instance) tx-id-counter)
     (setf (replication-log-file instance)
           (replication-log-pathname graph tx-id-counter))))
@@ -3300,9 +3326,9 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
   (%posix-ftruncate (replication-log tm) (replication-log-size tm))
   (setf (replication-log-torn-p tm) nil))
 
-(defun log-transaction (transaction octets)
-  "Append OCTETS, the log entry of TRANSACTION, whose .txn file has its
-name, to the replication log.  When that fails, or is left, undo both:
+(defun log-transaction (transaction octets fd)
+  "Append OCTETS, the log entry of TRANSACTION, whose .txn file, open as FD,
+has its name, to the replication log.  When that fails, or is left, undo both:
 the log is cut back, then the file is removed.  The manager lock is held
 and nothing is applied, so TRANSACTION is not committed (GH #556).  A log
 that cannot be cut back takes no entry until it can."
@@ -3326,7 +3352,7 @@ that cannot be cut back takes no entry until it can."
               (error (c)
                 (log:error "~A has part of a transaction at its end: ~A"
                            (replication-log-file tm) c)))
-            (withdraw-transaction-file transaction)))))))
+            (withdraw-transaction-file transaction fd)))))))
 
 (defgeneric close-replication-log (graph)
   (:method (graph)
@@ -3766,12 +3792,70 @@ a memory graph, the graphs WITH-AS-OF refuses for the same reason
 
 (defvar *delete-committed-transaction-files* t)
 
-(defun mark-as-committed (file)
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %flag-transaction-file))
+(defun %flag-transaction-file (fd &optional (flags +tx-applied+))
+  "Set the flags of the .txn file open as FD."
+  (%posix-pwrite-octets fd
+                        (make-array 1 :element-type '(unsigned-byte 8)
+                                      :initial-element flags)
+                        +tx-header-flags-offset+))
+
+(defun %flag-transaction-file-at (file &optional (flags +tx-applied+))
+  (let ((fd (%posix-open file +o-wronly+)))
+    (unwind-protect (%flag-transaction-file fd flags)
+      (%posix-close fd))))
+
+(defun transaction-file-flagged-p (file)
+  "True when FILE, a .txn file, says no open is to replay it (GH #10027)."
+  (with-open-file (stream file :element-type '(unsigned-byte 8))
+    (and (< +tx-header-flags-offset+ (file-length stream))
+         (file-position stream +tx-header-flags-offset+)
+         (= +tx-applied+ (read-byte stream)))))
+
+(defun mark-as-committed (file &key (wait t))
+  "Delete FILE, a .txn file no open is to replay, or give it the type
+\"committed\" and take its flag off: its name says it then.  WAIT is
+%DELETE-FILE's."
   (if *delete-committed-transaction-files*
-      (%delete-file file)
+      (%delete-file file :wait wait)
       (let ((committed (make-pathname :type "committed" :defaults file)))
         (%posix-rename (uiop:native-namestring file)
-                       (uiop:native-namestring committed)))))
+                       (uiop:native-namestring committed))
+        (ignore-errors (%flag-transaction-file-at committed 0)))))
+
+(defun discard-transaction-file (file tm)
+  "MARK-AS-COMMITTED of FILE, without a wait.  One that cannot go now is
+added to TM's LEFT-FILES, for a later commit or the close (GH #10008)."
+  (handler-case (mark-as-committed file :wait nil)
+    (error (c)
+      (when (probe-file file)
+        (log:warn "~A cannot be deleted yet, and stays until it can: ~A"
+                  file c)
+        (with-transaction-manager-lock (tm)
+          (setf (left-files tm) (append (left-files tm) (list file))))))))
+
+(defun delete-left-files (tm &key wait)
+  "MARK-AS-COMMITTED of TM's LEFT-FILES, the oldest first, up to one that
+still cannot go.  WAIT is %DELETE-FILE's."
+  (when (left-files tm)
+    (with-transaction-manager-lock (tm)
+      (loop for file = (first (left-files tm))
+            while file
+            do (handler-case (mark-as-committed file :wait wait)
+                 (error () (when (probe-file file) (return))))
+               (pop (left-files tm))))))
+
+(defun retire-transaction-file (file tm)
+  "Flag FILE, a .txn file just replayed or received and applied, and
+delete it.  One that is flagged and cannot go is added to TM's
+LEFT-FILES; one that is neither signals, or an open would apply it over
+what is newer (GH #10027)."
+  (let ((flagged-p (handler-case (progn (%flag-transaction-file-at file) t)
+                     (error () nil))))
+    (if flagged-p
+        (discard-transaction-file file tm)
+        (mark-as-committed file))))
 
 (defmethod %rollback ((tx tx))
   (unless (eql (state tx) :active)
@@ -3889,7 +3973,17 @@ may have no head yet."
                ;;     any transaction created after this commit (start-tx-id >
                ;;     this tx-id) reads the committed value rather than a stale
                ;;     pre-apply snapshot.
-               (apply-transaction tx (graph tx)))
+               (apply-transaction tx (graph tx))
+               ;; Under the lock too: once it is released, a newer commit
+               ;; may be applied, and this file must not be replayed over
+               ;; it (GH #10027).
+               (when (and fd (not (retain-committed-transaction-p (graph tx))))
+                 (handler-case (%flag-transaction-file fd)
+                   (error (c)
+                     (log:error "Transaction ~D is committed, but ~A cannot ~
+be marked (~A): killed before it is deleted, an open applies it again"
+                                (transaction-id tx) (transaction-pathname tx)
+                                c)))))
              (setf (state tx) :committed))
         ;; The .txn file's descriptor, on every way out.
         (when fd
@@ -3914,9 +4008,12 @@ image / snapshot at each clean close) is its only durable record.")
         ;; renamed a .txn file into place for this commit, so there is
         ;; nothing here for MARK-AS-COMMITTED to delete/rename -- calling
         ;; it anyway would RENAME-FILE a path that was never created.
-        (unless (or (wal-suppressed-p (graph tx))
-                    (retain-committed-transaction-p (graph tx)))
-          (mark-as-committed (transaction-pathname tx)))
+        (progn
+          (delete-left-files transaction-manager)
+          (unless (or (wal-suppressed-p (graph tx))
+                      (retain-committed-transaction-p (graph tx)))
+            (discard-transaction-file (transaction-pathname tx)
+                                      transaction-manager)))
         (remove-transaction tx transaction-manager))))
 
 
@@ -3980,14 +4077,19 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
   ;; No locking during recovery
   (funcall fun))
 
+(defun transaction-files (graph)
+  "GRAPH's .txn files, the oldest first."
+  (sort (directory
+         (make-pathname :name :wild
+                        :type "txn"
+                        :defaults (persistent-transaction-directory graph)))
+        #'string< :key 'pathname-name))
+
 (defgeneric recovery-transaction-files (graph)
+  (:documentation "The .txn files an open of GRAPH is to replay, the oldest
+first: those not flagged (GH #10027).")
   (:method (graph)
-    (let* ((directory (persistent-transaction-directory graph))
-           (files (directory
-                   (make-pathname :name :wild
-                                  :type "txn"
-                                  :defaults directory))))
-      (sort files #'string< :key 'pathname-name))))
+    (remove-if #'transaction-file-flagged-p (transaction-files graph))))
 
 (defun %recover-transaction-file (graph transaction-file newest-p)
   "Replay one logged transaction of GRAPH and consume its file.  Only
@@ -4013,7 +4115,8 @@ the newest file's count work can be in doubt (GH #521, design C3)."
     ;; clears it, so replay must not consume the tail (a crash between
     ;; open and the next checkpoint would otherwise lose it).
     (unless (retain-committed-transaction-p graph)
-      (mark-as-committed transaction-file))))
+      (retire-transaction-file transaction-file
+                               (transaction-manager graph)))))
 
 (defgeneric recover-transactions (graph)
   (:method (graph)

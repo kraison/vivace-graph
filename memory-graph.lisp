@@ -1091,15 +1091,17 @@ RESTORE-VIEWS."
 
 (defun clear-memory-journal (graph)
   "Delete every retained .txn journal file (called after an image checkpoint),
-oldest first and up to the first that cannot be deleted.  What a kill or a
-failure leaves is then the newest ones in a row: an older one left without
-its successors would be replayed over the image (GH #10037)."
-  (dolist (f (recovery-transaction-files graph))
+oldest first and up to one that stays.  What a kill or a failure leaves is
+then the newest ones in a row: an older one left without its successors
+would be replayed over the image (GH #10027, #10037)."
+  (dolist (f (transaction-files graph))
     (handler-case (%delete-journal-file f)
       (error (c)
-        (log:warn "Keeping the log from ~A on, which cannot be deleted: ~A"
-                  f c)
-        (return)))))
+        (log:warn "~A cannot be deleted yet: ~A" f c)
+        ;; One marked as applied is not replayed.  One that cannot be
+        ;; read either may be.
+        (unless (ignore-errors (transaction-file-flagged-p f))
+          (return))))))
 
 (defun %write-memory-checkpoint (graph)
   "Write GRAPH's image.  A device's pull-pending marker comes up with it,
