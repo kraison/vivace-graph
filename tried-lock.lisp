@@ -17,6 +17,18 @@
 sleep.  With more, writers on a machine with no free core were slower
 than with the plain lock (GH #10056).  0 or NIL: nobody tries.")
 
+(defvar *lock-patience* 4
+  "A take asleep on a TRIED-LOCK is handed the lock once it has been passed
+more than this many times the threads that were waiting when it went to
+sleep (GH #10063), and never fewer than *LOCK-PATIENCE-FLOOR*.")
+
+(defvar *lock-patience-floor* 16
+  "The least patience of a sleeping take, in turns.")
+
+(defvar *lock-look* 0.05
+  "Seconds after which a sleeper that was not woken tries again by itself:
+a guard, and what covers code that takes the mutex in the plain way.")
+
 (defvar *processors-online* nil
   "When a number, what PROCESSORS-ONLINE answers: for tests.")
 
@@ -35,13 +47,36 @@ image may start on another machine."
                      :long))))
         (if (and (integerp count) (plusp count)) count 1))))
 
+;;; The lock of GH #10063: docs/superpowers/specs/
+;;; 2026-12-24-fair-tried-lock-design.md, checked as docs/tla/
+;;; TriedLock.tla.  The mutex stays the lock.  RESERVED, when set, is the
+;;; sleeping take that alone may run under it next.
+
+(defstruct (lock-wait (:constructor make-lock-wait (thread joined patience)))
+  "One take asleep on a TRIED-LOCK: its THREAD, the lock's turn count when
+it JOINED, how often it may be passed (PATIENCE), what it sleeps on, and
+whether it was WOKEN and has not looked since."
+  thread
+  joined
+  patience
+  (semaphore #+sbcl (sb-thread:make-semaphore) #-sbcl nil)
+  (woken nil)
+  (queued t))
+
 (defstruct (tried-lock (:constructor %make-tried-lock (mutex)))
   "A recursive lock, MUTEX; in the car of TRYING how many threads are
-trying for it now; and in COUNTS how often it was got by trying, and by
-sleeping, when it was not free."
+trying for it now; in COUNTS how often it was got by trying and by
+sleeping, when it was not free, and how often it was kept for a sleeper.
+META guards QUEUE (the takes asleep, oldest first), RESERVED and the car
+of SLEEPING, the queue's length; the car of TURN-CELL is the holder's."
   mutex
   (trying (list 0))
-  (counts (list 0 0)))
+  (counts (list 0 0 0))
+  (meta #+sbcl (sb-thread:make-mutex :name "tried lock queue") #-sbcl nil)
+  (turn-cell (list 0))
+  (queue '())
+  (sleeping (list 0))
+  (reserved nil))
 
 (defun make-tried-lock (name)
   (%make-tried-lock (make-recursive-lock name)))
@@ -55,6 +90,90 @@ sleeping, when it was not free."
 tries: the plain lock does not say."
   (second (tried-lock-counts lock)))
 
+(defun tried-lock-handed (lock)
+  "How many times LOCK was kept for a sleeper that had been passed more
+than its patience."
+  (third (tried-lock-counts lock)))
+
+(defun tried-lock-turns (lock)
+  "How many times LOCK was taken by a thread that did not hold it."
+  (car (tried-lock-turn-cell lock)))
+
+#+sbcl
+(progn
+
+(defun %reserved-for-another-p (lock)
+  "Is LOCK kept for a take of another thread?"
+  (let ((wait (tried-lock-reserved lock)))
+    (and wait (not (eq (lock-wait-thread wait) sb-thread:*current-thread*)))))
+
+(defun %wake-oldest (lock)
+  "Wake the oldest sleeper on LOCK, unless it is awake to look already.
+The caller holds META."
+  (let ((head (first (tried-lock-queue lock))))
+    (when (and head (not (lock-wait-woken head)))
+      (setf (lock-wait-woken head) t)
+      (sb-thread:signal-semaphore (lock-wait-semaphore head)))))
+
+;; Tests swap these two: see mmap.lisp for ECL.
+(declaim (notinline %join-lock-queue %leave-lock-queue))
+(defun %join-lock-queue (lock)
+  "Put a take of this thread at the end of LOCK's queue.  => its LOCK-WAIT"
+  (sb-thread:with-mutex ((tried-lock-meta lock))
+    (let* ((waiting (+ 1 (car (tried-lock-trying lock))
+                       (car (tried-lock-sleeping lock))))
+           (wait (make-lock-wait sb-thread:*current-thread*
+                                 (tried-lock-turns lock)
+                                 (max *lock-patience-floor*
+                                      (* *lock-patience* waiting)))))
+      (setf (tried-lock-queue lock)
+            (append (tried-lock-queue lock) (list wait)))
+      (incf (car (tried-lock-sleeping lock)))
+      wait)))
+
+(defun %unqueue (lock wait)
+  "Take WAIT out of LOCK's queue, and its reservation with it.  The caller
+holds META."
+  (when (lock-wait-queued wait)
+    (setf (tried-lock-queue lock) (remove wait (tried-lock-queue lock))
+          (lock-wait-queued wait) nil)
+    (decf (car (tried-lock-sleeping lock)))
+    (when (eq wait (tried-lock-reserved lock))
+      (setf (tried-lock-reserved lock) nil))))
+
+(defun %leave-lock-queue (lock wait)
+  "WAIT leaves LOCK's queue without the lock.  What it was given, a wake or
+the reservation, goes to the next oldest sleeper as a wake: the next
+release reserves, if that one is owed it."
+  (sb-thread:with-mutex ((tried-lock-meta lock))
+    (let ((given (or (lock-wait-woken wait)
+                     (eq wait (tried-lock-reserved lock)))))
+      (%unqueue lock wait)
+      (when given
+        (%wake-oldest lock)))))
+
+(defun %let-go (lock mutex)
+  "Free MUTEX, LOCK's, which this thread holds.  First the lock is kept for
+the oldest sleeper, if that was passed more than its patience; the queue
+is looked at again once the mutex is free, to wake: so no wake is lost
+to a sleeper that joins meanwhile (the spec's section 3)."
+  (when (plusp (car (tried-lock-sleeping lock)))
+    (sb-thread:with-mutex ((tried-lock-meta lock))
+      (let ((head (first (tried-lock-queue lock))))
+        (when (and head
+                   (null (tried-lock-reserved lock))
+                   (> (- (tried-lock-turns lock)
+                         (lock-wait-joined head))
+                      (lock-wait-patience head)))
+          (setf (tried-lock-reserved lock) head)
+          (incf (third (tried-lock-counts lock)))))))
+  (sb-thread:release-mutex mutex)
+  (when (plusp (car (tried-lock-sleeping lock)))
+    (sb-thread:with-mutex ((tried-lock-meta lock))
+      (%wake-oldest lock))))
+
+) ; #+sbcl
+
 (declaim (notinline call-with-tried-lock))
 (defun call-with-tried-lock (lock function)
   "Call FUNCTION with LOCK, a TRIED-LOCK, held.  A thread that holds it
@@ -66,46 +185,80 @@ already goes straight on.  => FUNCTION's values."
   (let ((mutex (tried-lock-mutex lock))
         (trying (tried-lock-trying lock))
         (counts (tried-lock-counts lock))
-        (counted nil))
-    (flet ((grab (by-trying)
-             ;; No interrupt between the grab and the protected call.
-             (sb-sys:without-interrupts
-               (when (sb-thread:grab-mutex mutex :waitp nil)
-                 (when by-trying
-                   (sb-ext:atomic-decf (car trying))
-                   (setf counted nil)
-                   (sb-ext:atomic-incf (car counts)))
-                 (return-from call-with-tried-lock
-                   (unwind-protect
-                        (sb-sys:with-local-interrupts (funcall function))
-                     (sb-thread:release-mutex mutex))))))
-           (join-the-triers ()
-             ;; One core is left for the thread that holds the lock.
-             (let ((most (min (or *lock-triers* 0)
-                              (1- (processors-online)))))
-               (sb-sys:without-interrupts
-                 (loop for now = (car trying)
-                       while (< now most)
-                       do (when (eql now (sb-ext:compare-and-swap
-                                          (car trying) now (1+ now)))
-                            (return (setf counted t))))))))
-      (when (sb-thread:holding-mutex-p mutex)
-        (return-from call-with-tried-lock (funcall function)))
-      (grab nil)
-      ;; The count goes down again whatever ends the trying: no
-      ;; interrupt between the two.
-      (sb-sys:without-interrupts
-        (unwind-protect
-             (when (join-the-triers)
-               (sb-sys:with-local-interrupts
-                 (loop repeat (or *lock-tries* 0)
-                       do (sb-ext:spin-loop-hint)
-                          (grab t))))
-          (when counted
-            (sb-ext:atomic-decf (car trying)))))
-      (sb-ext:atomic-incf (car (cdr counts)))
-      (with-recursive-lock-held (mutex)
-        (funcall function)))))
+        (counted nil)
+        (wait nil))
+    (macrolet ((run ()
+                 ;; With the mutex, and inside WITHOUT-INTERRUPTS as
+                 ;; written: no interrupt comes between the take and the
+                 ;; protected call.
+                 `(progn
+                    (when wait
+                      (sb-thread:with-mutex ((tried-lock-meta lock))
+                        (%unqueue lock wait)))
+                    (incf (car (tried-lock-turn-cell lock)))
+                    (return-from call-with-tried-lock
+                      (unwind-protect
+                           (sb-sys:with-local-interrupts (funcall function))
+                        (%let-go lock mutex))))))
+      (labels ((grab (by-trying)
+                ;; Look, take, look again: a lock that was reserved in
+                ;; between is let go and nothing runs under it.
+                (unless (%reserved-for-another-p lock)
+                  (sb-sys:without-interrupts
+                    (when (sb-thread:grab-mutex mutex :waitp nil)
+                      (cond ((%reserved-for-another-p lock)
+                             (sb-thread:release-mutex mutex))
+                            (t
+                             (when by-trying
+                               (sb-ext:atomic-decf (car trying))
+                               (setf counted nil)
+                               (sb-ext:atomic-incf (car counts)))
+                             (run)))))))
+              (join-the-triers ()
+                ;; One core is left for the thread that holds the lock.
+                (let ((most (min (or *lock-triers* 0)
+                                 (1- (processors-online)))))
+                  (sb-sys:without-interrupts
+                    (loop for now = (car trying)
+                          while (< now most)
+                          do (when (eql now (sb-ext:compare-and-swap
+                                             (car trying) now (1+ now)))
+                               (return (setf counted t))))))))
+       (when (sb-thread:holding-mutex-p mutex)
+         (return-from call-with-tried-lock (funcall function)))
+       (grab nil)
+       ;; The count goes down again whatever ends the trying: no
+       ;; interrupt between the two.
+       (sb-sys:without-interrupts
+         (unwind-protect
+              (when (join-the-triers)
+                (sb-sys:with-local-interrupts
+                  (loop repeat (or *lock-tries* 0)
+                        do (sb-ext:spin-loop-hint)
+                           (grab t))))
+           (when counted
+             (sb-ext:atomic-decf (car trying)))))
+       ;; Asleep: in the queue first, then one more try, then the wait.
+       (sb-ext:atomic-incf (car (cdr counts)))
+       (sb-sys:without-interrupts
+         (unwind-protect
+              (progn
+                (setf wait (%join-lock-queue lock))
+                (sb-sys:with-local-interrupts
+                  (loop
+                    (grab nil)
+                    (when (eq wait (tried-lock-reserved lock))
+                      ;; It is kept for this take: wait in the mutex.
+                      (sb-sys:without-interrupts
+                        (when (sb-sys:allow-with-interrupts
+                                (sb-thread:grab-mutex mutex))
+                          (run))))
+                    (sb-thread:wait-on-semaphore (lock-wait-semaphore wait)
+                                                 :timeout *lock-look*)
+                    (sb-thread:with-mutex ((tried-lock-meta lock))
+                      (setf (lock-wait-woken wait) nil)))))
+           (when (and wait (lock-wait-queued wait))
+             (%leave-lock-queue lock wait))))))))
 
 (defmacro with-tried-lock ((lock) &body body)
   "BODY with LOCK, a TRIED-LOCK, held."
