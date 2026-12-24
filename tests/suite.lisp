@@ -141,11 +141,18 @@ read and write.  Returns where they landed; %W32-VACATE gives them back."
                                                      :uint64 0
                                                      :uint32 #x8000 :int)))
 
+(defun %delete-temp-directory (dir)
+  ;; UIOP's goes through a junction on Windows, and stops at a link whose
+  ;; target is gone (GH #10009).
+  #+win32 (graph-db::%delete-store-tree dir)
+  #-win32 (uiop:delete-directory-tree dir :validate t
+                                          :if-does-not-exist :ignore))
+
 (defmacro with-temp-directory ((var) &body body)
   "Bind VAR to a fresh scratch directory, run BODY, then delete the tree."
   `(let ((,var (make-temp-directory)))
      (unwind-protect (progn ,@body)
-       (uiop:delete-directory-tree ,var :validate t :if-does-not-exist :ignore))))
+       (%delete-temp-directory ,var))))
 
 (defun collect-garbage ()
   "Force a full GC.  This reclaims Lisp-heap objects only -- index-list

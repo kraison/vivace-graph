@@ -134,4 +134,5 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
 - FiveAM and Drakma come from Quicklisp. The runners load
   `tests/features.lisp` first, which has Drakma leave OpenSSL out; do the
   same before loading a test system by hand.
-- The tests of symbolic links need Developer Mode, or skip.
+- The tests of symbolic links need Developer Mode, or skip; those of
+  `peer-compact-suite` fail without it.
