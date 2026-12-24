@@ -399,18 +399,12 @@ in between would have them twice.  The locks are taken in a commit's order,
 for a :MAP function that opens a snapshot.  BODY reads what is committed now:
 a transaction or a snapshot around it may be older than the view, and what the
 transaction has written is added when it commits (GH #568)."
-  (let ((g (gensym "GRAPH")) (tm (gensym "TM")) (fn (gensym "REBUILD")))
-    `(let* ((,g ,graph)
-            (,tm (and (slot-boundp ,g 'transaction-manager)
-                      (transaction-manager ,g))))
-       (flet ((,fn ()
-                (let ((*transaction* nil)
-                      (*read-snapshots* nil))
-                  (with-write-locked-view-group (,name ,g) ,@body))))
-         ;; The function: its macro is in transactions.lisp, compiled later.
-         (if ,tm
-             (call-with-transaction-manager-lock #',fn ,tm)
-             (,fn))))))
+  (let ((g (gensym "GRAPH")))
+    `(let ((,g ,graph))
+       (with-commits-held-off (,g)
+         (let ((*transaction* nil)
+               (*read-snapshots* nil))
+           (with-write-locked-view-group (,name ,g) ,@body))))))
 
 (defmethod regenerate-view ((graph graph) (class-name symbol)
                             (view-name symbol))
