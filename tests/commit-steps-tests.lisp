@@ -195,14 +195,18 @@ AROUND is called with a function that does the apply alone."
     (prog1 (graph-db::load-tx-file place)
       (delete-file place))))
 
-(defun %cs-pull (g)
-  "Apply %CS-COMMIT to the device G as an op of another's."
+(defun %cs-pull (g &optional (around #'funcall))
+  "Apply %CS-COMMIT to the device G as an op of another's.  AROUND is
+%CS-RECEIVE's."
   (let ((file (%cs-loaded g)))
-    (graph-db::apply-peer-authored-op
-     g (graph-db::make-peer-op
-        :kind :authored :op-id (graph-db::gen-op-id) :origin *cs-origin*
-        :lamport 9 :tx-id (graph-db::transaction-id file)
-        :writes (graph-db::writes file)))))
+    (funcall
+     around
+     (lambda ()
+       (graph-db::apply-peer-authored-op
+        g (graph-db::make-peer-op
+           :kind :authored :op-id (graph-db::gen-op-id) :origin *cs-origin*
+           :lamport 9 :tx-id (graph-db::transaction-id file)
+           :writes (graph-db::writes file)))))))
 
 (defun %cs-ship (g &optional (around #'funcall))
   "Apply what %CS-COMMIT writes to the device G as nodes a hub ships:
@@ -728,3 +732,53 @@ in its place."
           (graph-db::persist-highest-transaction-id 77 other))
         (is (= 77 (graph-db::load-highest-transaction-id other))))
       (is (= mine (graph-db::load-highest-transaction-id g))))))
+
+;;; --- An older log file first ----------------------------------------------
+
+(test nothing-sent-is-applied-over-an-unsettled-file
+  "Of a master, or of a device's hub: refused as a commit is.  Applied
+once the file can be marked, which then goes."
+  (dolist (role '(:slave :pull :ship :purge))
+    (with-temp-directory (dir)
+      (let* ((path (namestring dir)) (g (%cs-make role path)) (*graph* g)
+             (before (%cs-state g)) (stuck-p nil)
+             (old (make-pathname :name "0000000000000001" :type "txn"
+                                 :defaults
+                                 (graph-db::persistent-transaction-directory
+                                  g))))
+        (flet ((check (apply)
+                 (%cs-write-file (make-array 40 :initial-element 0
+                                                :element-type
+                                                '(unsigned-byte 8))
+                                 old)
+                 (setf (graph-db::unmarked-files
+                        (graph-db::transaction-manager g))
+                       (list old)
+                       stuck-p t)
+                 (is (eq 'older-transaction-unsettled-error
+                         (%cs-outcome apply))
+                     "~A" role)
+                 (is (equal before (%cs-state g)) "~A" role)
+                 (setf stuck-p nil)
+                 (is (eq :ok (%cs-outcome apply)) "~A" role)
+                 (is (not (equal before (%cs-state g))) "~A" role)
+                 (is (null (probe-file old)) "~A" role)))
+          (with-stuck-files ((not stuck-p) (not stuck-p))
+            (ecase role
+              (:slave (%cs-receive g #'check))
+              (:pull (%cs-pull g #'check))
+              (:ship (%cs-ship g #'check))
+              (:purge (check (lambda () (%cs-purge g)))))))
+        (%cs-close g)))))
+
+(test a-received-file-that-cannot-be-marked-stops-the-next
+  "The slave has applied it, and could neither mark nor delete it."
+  (with-cs-store (g before)
+    (let ((stuck-p t) (tm (graph-db::transaction-manager g)))
+      (with-stuck-files ((not stuck-p) (not stuck-p))
+        (is (not (eq :ok (%cs-outcome (lambda () (%cs-receive g))))))
+        (is (= 1 (length (graph-db::unmarked-files tm))))
+        (setf stuck-p nil)
+        (graph-db::settle-unmarked-files tm)
+        (is (null (graph-db::unmarked-files tm)))
+        (is (null (%rl-files g "txn")))))))

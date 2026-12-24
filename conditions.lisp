@@ -131,6 +131,17 @@ gone (deleted mid-session, or a bug); the close itself completed ~
 (GH #246)."
                      (dirty-marker-already-gone-location c)))))
 
+(define-condition older-transaction-unsettled-error (error)
+  ;; SETTLE-UNMARKED-FILES: nothing was written (GH #10029).
+  ((file :initarg :file :reader older-transaction-file)
+   (cause :initarg :cause :reader older-transaction-cause))
+  (:report (lambda (c s)
+             (format s "Nothing was changed: the log file ~A of an older ~
+transaction can be neither marked nor deleted (~A), and an open would apply ~
+it again over anything newer.  Free the file and try again."
+                     (older-transaction-file c)
+                     (older-transaction-cause c)))))
+
 (define-condition store-registry-conflict (error)
   ;; A store's persisted type-ids and the image registry disagree, and no
   ;; open, write or handshake may paper over it: the losing id is already in

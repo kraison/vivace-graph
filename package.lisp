@@ -139,6 +139,9 @@
            #:store-already-exists-error                  ; GH #587
            #:store-already-exists-location
            #:dirty-marker-already-gone-location
+           #:older-transaction-unsettled-error
+           #:older-transaction-file
+           #:older-transaction-cause
            ;; edge store-occupancy sidecar (GH #167)
            #:edge-type-stores
            ;; image-level store-id registry (GH #169)
