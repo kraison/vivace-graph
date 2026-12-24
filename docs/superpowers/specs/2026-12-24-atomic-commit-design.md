@@ -3,7 +3,7 @@
 GH #10029. Designed 2026-12-24, after Kevin turned down a repair of
 half-applied commits because it "violates the principle of atomicity".
 This is the design; the plan follows its approval. Its rules were
-checked with TLA+ (section 8), and a first draft by a fresh reviewer
+checked with TLA+ (section 8), and two drafts by a fresh reviewer
 against the code, which changed section 7 most.
 
 ## 0. The problem
@@ -42,7 +42,7 @@ By Kevin on 2026-12-24:
 - **A commit that returns has taken effect whole.** Every transaction
   and snapshot that begins later sees all of it.
 - **A store that was killed opens again**, whatever the application's
-  code does with the data in the log.
+  code does with its data.
 
 Three things stay as they are, and the manual will say so:
 
@@ -73,8 +73,8 @@ All of it under the manager lock, but the first step.
 | 6 | **Hold off** time limits and thread ends (section 6) | |
 | 7 | Name the log file; append to the replication log | the name is taken back: refused |
 | 8 | **Write what was planned.** No application code, no growth. Then pass it to the connected slaves | the store stops and recovers (section 7) |
-| 9 | Mark the log file; let time limits through; release the lock | step 2 of the next commit |
-| 10 | Remove old versions nobody can see; delete the log file; hooks; then the warnings that were kept | logged; a hook's error to the caller |
+| 9 | Mark the log file. Remove old versions that nobody can see. Let time limits through; release the lock | step 2 of the next commit; a removal is logged |
+| 10 | Delete the log file; hooks; then the warnings that were kept | logged; a hook's error to the caller |
 
 The commit takes effect at the end of step 7. If the append fails and
 the name cannot be taken back either, the file says "committed" and
@@ -85,9 +85,10 @@ error.
 Step 2 is new because a mark can fail too. Today that is logged and
 the next commit goes ahead; a kill then replays the old file over it.
 
-The removal of old versions moves from step 8 to step 10, still under
-the lock: it frees memory, nothing needs it done, and what one commit
-leaves the next can take.
+The removal of old versions comes after the mark, because the
+transaction is whole without it. No replay follows it, so it cuts each
+chain with a single store: stopped anywhere, it only leaves space in
+use.
 
 ## 4. The plan
 
@@ -119,8 +120,9 @@ and holds for each structure what to put, remove and set:
   as now, from the old total and the new value; step 8 stores it. A
   replay works it out from the rows. This fixes #10039, which the
   model found: after a kill, a view's total counts a transaction
-  twice. It holds for a key's total and for the view's grand total. A
-  key that a function yields twice for one node counts once, as it is
+  twice. It holds for a key's total and for the one over all keys.
+  Where there are no rows there is no total, which fixes #10040. A key
+  that a function yields twice for one node counts once, as it is
   stored once.
 - **Warnings raised under the lock are kept**, and issued last of all,
   so that a caller's handler cannot leave the commit or skip a hook.
@@ -136,10 +138,12 @@ is grown to that before step 7:
 - a hash table: the overflow buckets that the inserts can need. **The
   splits that they bring on are done here**, not in step 8. A split
   only moves what is there, so it harms nobody if the commit is then
-  refused;
+  refused. One whose lock is not free is left to a later commit;
 - a B+ tree: its height and one page more, for each insert;
-- the type index, the journals, and new files: an index's roots, a
-  vector segment, the count journal. Empty, they harm nobody either.
+- the type index, the journals, and new files: an index's roots, the
+  count journal. Empty, they harm nobody either. A new vector segment
+  would: its first vector fixes the length for all. So it is removed
+  again if the commit is refused.
 
 Then:
 
@@ -189,41 +193,65 @@ treats an error after its commit record is written.
 1. **It stops.** The commit returns without an error: it has taken
    effect, and nobody can see the store without it. From then on the
    store lets nobody in: no transaction, snapshot, commit or plain
-   read. They get `store-not-accepting-error`, with the cause.
+   read. They get `store-not-accepting-error`, with the cause. Those
+   already inside get it at their next read or write, so that they
+   leave.
 2. **The log file stays.** Neither the commit's own clean-up, nor a
    close, nor a memory graph's checkpoint removes it or writes over
    what it is for. Now each of them would.
-3. **It lets go.** A thread of the engine waits until those inside
-   have left, as `detach-store` does, ends the slaves' sessions, and
-   unmaps the files without marking the store clean.
-4. **It opens again**, by the steps of an open after a kill, into the
-   same graph object, so that no caller has to look it up anew. That
-   open already repairs the hash tables, lists and trees that were
-   stopped inside a change, replays the log file, and appends to the
-   replication log what it lacks. The slaves connect again and catch
-   up from there.
+3. **It waits for those inside, then lets go of the files**, without
+   marking the store clean. Files may not go while somebody reads
+   them, so every read counts as inside for as long as it lasts, in
+   the store that it reads. Lookups and scans do now. Rows of views,
+   counts, ordered walks, and spatial and vector searches will. The
+   slaves' sessions are ended, a rebuild in the background is waited
+   for, and a peer's tables that are only in memory are saved.
+4. **It is opened again**, as after a kill, with the arguments it was
+   opened with. That open repairs the hash tables, lists and trees
+   that were stopped inside a change, replays the log file, and
+   appends to the replication log what it lacks. The slaves connect
+   again and catch up from there.
 5. **If the open fails, it is tried again**, after a second at first
    and at most a minute, each time with a line in the log. When the
-   cause is gone, the store is back with nobody stepping in.
-6. The stopped commit's after-commit hooks are called then, by that
-   thread. A kill before that loses them, as it does now.
+   cause is gone, the store is back.
+
+**Who does it.** Steps 3 to 5 are a new function, `recover-store`.
+`open-graph` and `make-graph` take a function to call when the store
+stops, on a thread of its own, and `recover-store` is what they take
+if none is given. So nobody has to step in.
+
+**The store comes back as a new graph object**, as `swap-in-shadow`
+returns one. `lookup-graph` finds it by its name, and `*graph*` is set
+to it where its global value was the old one. The old object refuses
+for good, and its error says why. So no thread can come back with an
+old lock or an old number. An application that keeps the graph in a
+place of its own gives its own function: that calls `recover-store`
+and puts the new graph there. One with forward rules does too, since
+rules are switched on anew after every reopen, as now.
+
+What it costs, and what it does not save:
+
+- **The store is away for as long as an open after a kill takes**: a
+  walk of every node, and more if a vector segment must be built.
+- **A thread that is inside and never calls the engine again keeps the
+  store shut.** The log names it.
+- **The stopped commit's after-commit hooks are not called**, as after
+  a kill. The function gets the transaction, and can do their work.
+- **A memory graph on a device** loses what it pulled since its last
+  checkpoint, until its next full sync, as after a kill.
+- **A close in the meantime** ends the recovery, and leaves the store
+  as a kill does.
 
 "Stopped" is kept apart from the states a store can be in now
 (read-only, detaching), because each of those is lifted by its owner.
-A thread that is reading one store and turns to another is checked for
-that one too; now one pin counts for all.
 
-Plain lookups and scans already ask to be let in. Rows of views,
-counts, ordered walks, and spatial and vector searches do not, and get
-the same check.
-
-**The first draft did the work again in the open store**, from the
-same plan. The reviewer found that this could free memory in use,
-since the first try has moved the old versions; that a slave already
+**Two drafts did it otherwise.** The first did the work again in the
+open store, from the same plan. That could free memory in use, since
+the first try has moved the old versions; and a slave already
 connected could miss the transaction for good, which the model now
-shows; and that a tree cannot be repaired there without running the
-application's code. An open does all of it already, and has been
-through 100 forced kills on Windows.
+shows. The second opened the store into the same graph object, where a
+caller could go on with the lock and the numbers of before. An open
+after a kill has been through 100 forced kills on Windows.
 
 ## 8. What was checked with TLA+
 
@@ -239,7 +267,8 @@ checked:
 - a slave has every transaction up to its highest, and no other;
 - an id is given again only when nothing has it;
 - with no fault of the machine, the store never stops;
-- a store that is not open, opens again, once there is room.
+- a store that is not open, opens again, once there is room and those
+  inside have left.
 
 | The design | TLC |
 |---|---|
@@ -256,26 +285,32 @@ checked:
 | without a mark on the disk for it | a view with rows missing |
 
 So each rule is needed, and together they are enough, at the sizes
-checked: @SIZES@. To see that the rules themselves can fail, the model
-was also broken on purpose, and each rule failed in some case.
+checked, always with two threads and with no limit on faults and
+kills: three transactions and a slave (1,033,904 states), and four
+without the slave (5,471,872). That the store opens again was checked
+with two transactions, and at most two faults or kills in a run. To
+see that the rules themselves can fail, the model was also broken on
+purpose, and each rule failed in some case.
 
 **What this is not.** TLC visits every state at these sizes; that is
 not a proof for any number of transactions. It checks the design, not
 the code: section 10 ties the two together. Not modelled: a power loss
 that loses writes the system had accepted; the steps inside one
-structure; the old versions of a node; what a slave or a peer does
-inside its own apply; a store with no log file.
+structure; the old versions of a node; the wait for those inside; what
+a slave or a peer does inside its own apply; a store with no log file.
 
 ## 9. The other ways into the apply
 
-- **An open's replay.** These transactions have taken effect, so a
-  failure here must not keep the store shut. A view or an index whose
-  code fails is **set aside**: a mark on the disk first, then the open
-  goes on and says so. A read of it signals an error that names the
-  cause, commits pass it by, and regenerating it brings it back. After
-  this design it takes changed code, or a log file from an older
-  engine, to get there. A unique index set aside is not enforced, with
-  the warning that an unbuilt one gives now.
+- **An open**, in its replay and wherever else it runs the
+  application's code: when it builds a view, a tree or a spatial index
+  anew. This data has taken effect, so a failure here must not keep
+  the store shut. A view or an index whose code fails is **set
+  aside**: a mark on the disk first, then the open goes on and says
+  so. A read of it signals an error that names the cause, commits pass
+  it by, and regenerating it brings it back. After this design it
+  takes changed code, or a log file from an older engine, to get
+  there. A unique index set aside is not enforced, with the warning
+  that an unbuilt one gives now.
 - **A slave.** It receives into a temporary name, runs the replication
   filter, plans the writes that are left, takes room, and only then
   names the file. All of it under the manager lock, which it does not
@@ -286,9 +321,11 @@ inside its own apply; a store with no log file.
   rows out of its views even when the node is gone already.
 - **A peer's pull** has no log file. It plans, takes room and holds
   off first, so that bad data changes nothing. For what is left, the
-  marker of #573 stays: the next open repairs.
+  store stops too, and the marker of #573 has the open repair it. Now
+  readers go on beside it.
 - **A replay on a peer** sets the field stamps of the op too. Now it
-  records the op alone.
+  records the op alone. What a real kill loses of the stamps is
+  #10041, and not part of this.
 - **A bulk load or restore without a log** does the same, but has
   nothing to go forward from. A failure in the writing stops it for
   good, with an error that says so, and it is built again, as now
@@ -310,9 +347,10 @@ inside its own apply; a store with no log file.
    to fail with the rule taken out.
 4. **No growth in step 8**, over the random transactions of the
    model-based index tests.
-5. **A store that stops**, with readers, open transactions, a second
-   store and a slave connected: it comes back by itself, and nothing
-   is missing on either side.
+5. **A store that stops**, with readers of every kind, open
+   transactions, a second store and a slave connected: it comes back
+   by itself, nothing is missing on either side, and nobody reads a
+   file that is gone.
 6. **Speed**, measured before the first change and after the last, on
    Windows and Linux, with and without views.
 
@@ -321,7 +359,8 @@ inside its own apply; a store with no log file.
 - **Write first, and take it back on a failure.** It needs the old
   content of every byte changed and of every table in memory, and the
   taking back can fail too.
-- **Do it again in the open store.** The first draft (section 7).
+- **Do it again in the open store**, or open it into the same graph
+  object: the two drafts (section 7).
 - **Put the plan into the log file**, so that a replay runs no
   application code. It makes a second write to the disk under the
   lock, for every commit, and changes the file's format; slaves and
@@ -337,9 +376,9 @@ Mine, not Kevin's; each can be changed:
    (section 7): an error would invite the caller to repeat it.
 2. A stopped store refuses reads too, until it is back. The
    alternative is to show part of a transaction.
-3. It recovers by itself, in the same process. The alternative is to
-   stay stopped until the application opens it again: less to build,
-   and somebody has to step in.
+3. It recovers by itself, in the same process, as a new graph object.
+   The alternative is to stay stopped until the application opens it
+   again: less to build, and somebody has to step in.
 4. A view that fails in a replay is set aside; it does not keep the
    store shut.
 5. A time limit can be late by one commit's writes.
@@ -355,7 +394,8 @@ Each part ends with its tests, and is of use alone:
 2. Hold off, keep warnings, `transaction-id.dat` open, settle the
    older file, finish a name that cannot be taken back.
 3. The plan: ordered and unique indexes, spatial, then views and their
-   totals (#657, #10039).
+   totals (#657, #10039, #10040).
 4. Room, on every system (#10031).
-5. The store that stops, its check on every read, and its recovery.
-6. The replay that sets aside; slaves; peers; restores.
+5. The store that stops, the count of those inside for every read, and
+   its recovery.
+6. The open that sets aside; slaves; peers; restores.
