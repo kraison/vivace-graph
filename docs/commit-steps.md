@@ -20,13 +20,23 @@ end of the thread and a warning before each step;
 | | *Take the manager's lock* | `with-commit-lock` | |
 | 2 | Mark or delete an older log file that still says it is to be applied | `settle-unmarked-files` | refused, `older-transaction-unsettled-error` |
 | 3 | Validate | `validate`, `validate-live-heads`, the constraint checks, `*commit-validators*` | refused, or tried again after a conflict |
-| 4 | Draw the id; call the application's code, and work out every row, key, cell, total and count | `tm-next-epoch`, `plan-writes` (`write-plan.lisp`, with `view-plan.lisp` and `count-journal.lisp`) | refused, with the code's own error, `index-entry-error` or `write-during-commit-error`; `withdraw-plan` gives the nodes their old heads back |
-| 5 | Room and locks. Now: grow the vector segments, open the id file. *The rest: #10044* | `ensure-vector-segment-capacity`, `with-id-file` | refused |
+| 4 | Call the application's code, and work out every row, key, cell, total and count | `plan-writes` (`write-plan.lisp`, with `view-plan.lisp` and `count-journal.lisp`) | refused, with the code's own error, `index-entry-error` or `write-during-commit-error`; `withdraw-plan` gives the nodes their old heads back |
+| 5 | Room and locks. Now: grow the vector segments, open the id file. *The rest: #10044*. Then draw the id | `ensure-vector-segment-capacity`, `with-id-file`, `tm-next-epoch` in `with-storing-epoch` | refused |
 | 6 | Hold off time limits, interrupts and the end of the thread | `holding-off-interrupts` (`utilities.lisp`) | |
 | 7 | Write the id into the log file and give the file its name; append to the replication log | `finalize-tx-persistence` | the name is taken back (`withdraw-transaction-file`): refused. On a peer, a failure to record the operation comes after the log's entry and takes nothing back: the caller gets an error, and the next open applies the transaction |
 | 8 | Write what was planned: the count journal, nodes and adjacency, views, spatial indexes, vector segments, unique indexes, ordered indexes, counts, old versions removed, the id file; then hand it to the slaves | `apply-transaction` | **part of it stays, and later commits still go ahead, until #10045.** The next open applies all of it, over anything newer: close the store and open it before another commit |
 | 9 | Mark the log file; let the limits through; release the lock | `%flag-transaction-file` | noted, and step 2 of the next commit settles it |
 | 10 | Delete the log file; call the hooks; issue the warnings that were kept | `cleanup-transaction`, `*after-commit-hooks*`, `call-with-transaction` | a file that cannot go yet is deleted later; a hook's error goes to the caller, and the commit stands. A limit that waited since step 6 leaves before the hooks: none is called, and the log says so |
+
+**The id is drawn last** (#10059). To a reader, an id that has been drawn is
+a commit that is stored. Drawn before step 4, a scan begun by one of the
+functions, or beside them, was pinned at a commit that was yet to come; the
+next commit freed the versions the scan still read, and it could return
+another node's data. `with-storing-epoch` closes what is left: a read pin
+taken from the drawing to the end of step 9 is no later than that id. The
+plan is made with the id expected next, which only the application's
+functions see, in `commit-epoch`; the writing puts the drawn one in the
+nodes.
 
 The commit takes effect with the name in step 7. `transaction-committed-p`
 says, from step 9 on, that it did.
@@ -48,13 +58,17 @@ hold the manager's lock, so one that never returns stops all commits, but a
 time limit still ends it and refuses the commit. No view's lock is held
 while a view's function runs. Such code may only read: a node made, saved
 or deleted, a slot set in a node that the transaction writes, and a commit
-to the same store signal `write-during-commit-error` (#10053).
+to the same store signal `write-during-commit-error` (#10053), also by way
+of a commit to another store. A transaction that only reads is let through:
+it is not committed, so it has no id, no log file and no hooks.
 
 **In step 8 it still runs for writes that are not planned** (#10046): the
 log files that an open applies, a slave's apply, a restore and a device's
 pull. There an error leaves part of the transaction, and limits are held
 off, except in a restore. `apply-transaction` without a plan does each pass
 as it goes; views are planned and stored one after the other in both cases.
+**An entry's order and size are checked in a plan only**: the others store
+what the log says, as before.
 
 ## The locks of step 8
 
@@ -73,6 +87,11 @@ limit still refuses the commit.
 | **A view group's lock**, for writing | each view of the node's class | A walk while it reads its entries; with `:count` it looks the nodes up too, but runs no application code. `delete-view`. A rebuild runs the view's map function under it, but takes the manager's lock first |
 | **A vector segment's lock**, for writing | each vector put or removed | **A `vector-search` over its whole scan, with the application's `:filter` run under it.** Growing, closing |
 | **The heap's and the index heap's allocation lock** | each block | An allocation that grows the file, for the time that takes. No application code |
+
+**An index is declared, dropped or built again with the manager's lock
+held** (`with-commits-held-off`, #10061): a plan has looked up the indexes
+that there are, so none may come or go until it is stored. Commits wait for
+the whole build.
 
 The rest are held only for the engine's own short work, never while it runs
 application code or waits for something other than a lock further down:
