@@ -990,3 +990,23 @@ GH #255.)
 
   Holding the limits off costs nothing that shows. Reports:
   `tests/perf/results/commit-steps-*`, which hold the wall times.
+
+- **#10043, a commit that is planned before it takes effect** (at aa4ab48,
+  against its base 67b17e2), 2026-12-24, both sides in turn. The bench of
+  #10042, and 10,000 indexed nodes to a commit. In ms a commit.
+
+  Processor time on `linux-xen-1`, SBCL 2.6.6, medians of nine batches (of
+  two for 10,000 nodes), four rounds, at a load of 28 to 32 on 30 cores.
+
+  | | Before | After |
+  |---|---|---|
+  | 1 plain node | 0.68, 0.68, 0.68, 0.59 | 0.67, 0.72, 0.67, 0.64 |
+  | 1 indexed node | 1.85, 1.86, 1.86, 1.91 | 1.93, 1.91, 1.82, 1.81 |
+  | 100 plain nodes | 16.4, 15.3, 17.1, 15.6 | 16.6, 17.3, 14.4, 18.0 |
+  | 100 indexed nodes | 90.5, 85.7, 86.8, 90.6 | 57.1, 56.5, 58.9, 53.8 |
+  | 10,000 indexed nodes | 9554, 9450, 9141, 9889 | 5867, 5706, 5666, 5532 |
+
+  A small commit costs what it did. One of many nodes in a view with a
+  total costs about 40% less. The likely reason, not profiled: a total is
+  now stored once a commit, not once a row. Reports:
+  `tests/perf/results/commit-plan-*`, which hold the wall times.
