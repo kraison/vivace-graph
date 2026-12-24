@@ -370,6 +370,56 @@ runs under a lock that is kept for a sleeper."
       (is (plusp (graph-db::tried-lock-handed lock))))))
 
 #+sbcl
+(defun %tl-join (thread)
+  "Wait 20 s for THREAD.  => whether it ended."
+  (not (eq :still-running
+           (sb-thread:join-thread thread :timeout 20
+                                         :default :still-running))))
+
+#+sbcl
+(test a-release-wakes-the-oldest-sleeper
+  "By the release, not by the sleeper's own look, which is out of reach."
+  (%tl-with ((graph-db::*lock-look* 30))
+    (let ((lock (graph-db::make-tried-lock "test"))
+          (got nil)
+          (thread nil))
+      (graph-db::with-tried-lock (lock)
+        (setf thread (bt:make-thread
+                      (lambda ()
+                        (let ((graph-db:*lock-tries* 0))
+                          (graph-db::with-tried-lock (lock)
+                            (setf got t))))))
+        (is-true (%tl-sleeping lock 1)))
+      (is-true (%tl-join thread))
+      (is-true got))))
+
+#+sbcl
+(test a-patient-sleeper-is-not-handed-the-lock
+  "With patience without end it gets the lock as anyone does, woken at a
+release; nothing is kept for it."
+  (%tl-with ((graph-db::*processors-online* 8)
+             (graph-db::*lock-patience-floor* most-positive-fixnum))
+    (let ((lock (graph-db::make-tried-lock "test"))
+          (stop nil)
+          (takes 0))
+      (is-true
+       (%tl-threads
+        2 (lambda (i)
+            (if (zerop i)
+                (loop until stop
+                      do (graph-db::with-tried-lock (lock) (%tl-spin 2000))
+                         (%tl-spin 20000))
+                (unwind-protect
+                     (let ((graph-db:*lock-tries* 0))
+                       (dotimes (k 5)
+                         (graph-db::with-tried-lock (lock) (incf takes))
+                         (sleep 0.002)))
+                  (setf stop t))))
+        :timeout 60))
+      (is (= 5 takes))
+      (is (zerop (graph-db::tried-lock-handed lock))))))
+
+#+sbcl
 (test a-sleeper-joins-before-its-last-try
   "The holder lets go between a thread's failed take and its joining the
 queue, and so wakes nobody.  The thread finds the lock free by trying once
@@ -499,9 +549,9 @@ of reach."
              ;; As a release would have it, and then the plain holder goes.
              (setf (graph-db::tried-lock-reserved lock) (car first-wait))
              (funcall let-go)
-             (bt:join-thread one)
+             (is-true (%tl-join one))
              (loop repeat 1000 until got do (sleep 0.005))
-             (bt:join-thread two))))
+             (is-true (%tl-join two)))))
         (is-true timed-out)
         (is-true got)
         (is (null (graph-db::tried-lock-reserved lock)))
@@ -538,7 +588,7 @@ has its reservation."
                   (setf inner t
                         kept (eq (car wait)
                                  (graph-db::tried-lock-reserved lock))))))
-             (bt:join-thread thread))))
+             (is-true (%tl-join thread)))))
         (is-true inner)
         (is-true kept "the reservation is the outer take's meanwhile")
         (is-true outer)
