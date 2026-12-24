@@ -162,6 +162,8 @@
                ;; slot, parallel to DEF-INDEX's.
                (:file "count-index" :depends-on ("index"))
                (:file "count-journal" :depends-on ("count-index"))
+               ;; GH #10043.
+               (:file "write-plan" :depends-on ("count-journal"))
                ;; Declarative value constraints (GH #149).  After INDEX for
                ;; %SPEC-IDENTITY; no index of its own to build.
                (:file "value-constraint" :depends-on ("index"))

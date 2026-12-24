@@ -1074,6 +1074,19 @@ copied link is all there is (an empty first leaf)."
               (funcall (%bpt-key-serializer tree) key)
               (funcall (%bpt-value-serializer tree) value)))
 
+(defmethod check-index-entry ((tree bplus-tree) key value place)
+  (call-next-method)
+  (multiple-value-bind (klen vlen)
+      (%check-storable key value (%bpt-key-serializer tree)
+                       (%bpt-value-serializer tree) place)
+    (let ((size (max (+ klen vlen 6) (+ klen 12)))
+          (limit (bpt-entry-limit tree)))
+      (when (> size limit)
+        (error 'index-entry-error
+               :key key :place place :reason :too-large
+               :detail (format nil "~D octets with its value, of ~D"
+                               size limit))))))
+
 (defmethod remove-from-skip-list ((tree bplus-tree) key
                                   &optional (value nil value-p))
   (if value-p

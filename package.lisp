@@ -151,6 +151,10 @@
            ;; a disk that is almost full (GH #10008)
            #:*minimum-disk-room*
            #:disk-room-low-error
+           #:index-entry-error
+           #:index-entry-error-key
+           #:index-entry-error-place
+           #:index-entry-error-reason
            #:disk-room-low-location
            #:disk-room-low-room
            #:disk-room-low-needed

@@ -606,6 +606,18 @@ set; only KEY is filed (GH #658)."
     (loop for node = (cursor-next cur :eoc) until (eql node :eoc) do (incf n))
     n))
 
+(defun %ix-step (function six key id)
+  "IX-PUT or IX-REMOVE, FUNCTION, now or in the plan that is being made,
+which refuses a key that SIX cannot hold."
+  (when (planning-p)
+    (let ((place (list :index (slot-index-owner-name six)
+                       (slot-index-slot-names six))))
+      (if (eq function 'ix-put)
+          (check-index-entry (slot-index-skip-list six)
+                             (append key (list id)) nil place)
+          (check-entry-order key place))))
+  (plan-or-do function six key id))
+
 (defun %slot-index-for (graph descriptor)
   "Get-or-create the (empty) SLOT-INDEX for DESCRIPTOR = (slot owner spec),
 keyed by (owner . slot-names) in GRAPH's registry.  Resolves SPEC to one
@@ -657,7 +669,7 @@ writes the file when it is done, never before."
       (when (%tuple-indexable-p node slot-names)
         (let* ((six (%slot-index-for-write graph d))
                (key (%index-tuple-key six node)))
-          (when key (ix-put six key (id node))))))))
+          (when key (%ix-step 'ix-put six key (id node))))))))
 
 (defun %ix-release (node graph)
   "Remove NODE's indexed slot values (delete / old value of an update)."
@@ -666,7 +678,7 @@ writes the file when it is done, never before."
       (when (%tuple-indexable-p node slot-names)
         (let* ((six (%slot-index-for-write graph d))
                (key (%index-tuple-key six node)))
-          (when key (ix-remove six key (id node))))))))
+          (when key (%ix-step 'ix-remove six key (id node))))))))
 
 (defgeneric apply-tx-write-to-secondary-indexes (write graph)
   (:method (write graph) (declare (ignore write graph)) nil))

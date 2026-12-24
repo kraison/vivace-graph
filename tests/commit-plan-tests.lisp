@@ -127,14 +127,14 @@ set G to another, or to NIL."
 (defun %cp-commit (act &optional (write :create))
   "Commit WRITE, or what WRITE does when it is a function, with ACT called
 by the application's functions from the end of the transaction's body on.
-=> :OK, or the type of the error."
+=> :OK, or the error."
   (unwind-protect
        (handler-case
            (with-transaction ()
              (if (functionp write) (funcall write) (%cp-write write))
              (setf *cp-act* act)
              :ok)
-         (error (c) (type-of c)))
+         (error (c) c))
     (setf *cp-act* nil)))
 
 (defun %cp-tags (nodes)
@@ -209,12 +209,12 @@ reaches the caller and leaves the store as it was, at once and after a
 close and an open."
   (with-cp-store (g path :role role :backend backend)
     (let ((before (%cp-state g)) (n 0))
-      (and (eq 'cp-error
-               (%cp-commit (lambda (who argument)
-                             (declare (ignore argument))
-                             (when (and (eq who name) (= call (incf n)))
-                               (error 'cp-error)))
-                           write))
+      (and (typep (%cp-commit (lambda (who argument)
+                                (declare (ignore argument))
+                                (when (and (eq who name) (= call (incf n)))
+                                  (error 'cp-error)))
+                              write)
+                  'cp-error)
            (equal before (%cp-state g))
            (multiple-value-bind (then reopened)
                (%cp-reopened (shiftf g nil) role path)
@@ -238,7 +238,7 @@ does not leave the store as it was."
                         collect (list name write call))))))
 
 (defparameter *cp-broken*
-  '(:map :reduce :index :unique :count :current-p :geometry)
+  '(:map :reduce :count :current-p :geometry)
   "The functions in which an error still breaks a commit.")
 
 (test an-error-in-application-code-still-breaks-these
@@ -247,3 +247,246 @@ does not leave the store as it was."
     (is (equal *cp-broken*
                (remove-duplicates (mapcar #'first (%cp-broken :role role))))
         "~A" role)))
+
+;;; --- Keys that no index can hold ------------------------------------------
+
+(defun %cp-as-key (name key)
+  "An act: the canonicalizer NAME gives KEY."
+  (lambda (who argument)
+    (declare (ignore argument))
+    (when (eq who name) key)))
+
+(defun %cp-unordered-keys ()
+  (list* (make-hash-table) #c(1 2)
+         (list 1 (make-hash-table)) (vector 1 (list "x" (make-hash-table)))
+         #+sbcl (let ((nan (sb-kernel:make-double-float #x7FF80000 0)))
+                  (list nan (list "x" nan)))
+         #-sbcl '()))
+
+(defun %cp-refused-p (condition reason)
+  (and (typep condition 'index-entry-error)
+       (eq reason (index-entry-error-reason condition))
+       (search "Nothing was changed" (princ-to-string condition))
+       t))
+
+(test a-key-with-no-order-refuses-the-commit
+  (loop for (role name) in '((:commit :index) (:commit :unique)
+                             (:memory :index))
+        do (with-cp-store (g path :role role)
+             (let ((before (%cp-state g)))
+               (dolist (key (%cp-unordered-keys))
+                 (is-true (%cp-refused-p
+                           (%cp-commit (%cp-as-key name key)) :no-order)
+                          "~A ~A ~S" role name key)
+                 (is (equal before (%cp-state g))
+                     "~A ~A ~S" role name key))))))
+
+(test a-key-that-cannot-be-stored-refuses-the-commit
+  "A bit vector has an order, and a memory graph takes one."
+  (dolist (role '(:commit :memory))
+    (with-cp-store (g path :role role)
+      (let ((before (%cp-state g))
+            (outcome (%cp-commit (%cp-as-key :index (copy-seq #*101)))))
+        (if (eq role :memory)
+            (is (eq :ok outcome))
+            (progn (is-true (%cp-refused-p outcome :not-storable))
+                   (is (equal before (%cp-state g)))))))))
+
+(test a-key-too-long-for-a-b+-tree-refuses-the-commit
+  "The id takes 16 octets, the text 4 more than it has, and the list that
+the key of a DEF-UNIQUE is 4 again."
+  (flet ((text (length) (make-string length :initial-element #\x)))
+    (loop for (name most) in '((:index 2008) (:unique 2004)) do
+      (with-cp-store (g path :backend :bplus-tree)
+        (let ((before (%cp-state g)))
+          (is-true (%cp-refused-p
+                    (%cp-commit (%cp-as-key name (text (1+ most))))
+                    :too-large)
+                   "~A" name)
+          (is (equal before (%cp-state g)) "~A" name)
+          (is (eq :ok (%cp-commit (%cp-as-key name (text most))))
+              "~A" name)))
+      (with-cp-store (g path)
+        (is (eq :ok (%cp-commit (%cp-as-key name (text 9000))))
+            "~A, a skip list" name)))))
+
+;;; --- After a refusal ------------------------------------------------------
+
+(defun %cp-refuse (&optional (write :create))
+  "A commit of WRITE that an error in its last index refuses."
+  (assert (typep (%cp-commit (lambda (who argument)
+                               (declare (ignore argument))
+                               (when (eq who :index) (error 'cp-error)))
+                             write)
+                 'cp-error)))
+
+(test a-refused-copy-can-be-saved-again
+  (dolist (role '(:commit :memory))
+    (with-cp-store (g path :role role)
+      (let ((b nil) (was (graph-db::revision (%cp-find "b"))))
+        (%cp-refuse (lambda ()
+                      (setf b (copy (%cp-find "b")))
+                      (setf (slot-value b 'size) 7)
+                      (save b)))
+        (is (= was (graph-db::revision b)))
+        (with-transaction () (save (copy b)))
+        (is (= (1+ was) (graph-db::revision (%cp-find "b"))))
+        (is (equal '(1 7 3 nil) (getf (%cp-state g) :unique)))))))
+
+(defun %cp-call-seeing-logs (function see)
+  "Call FUNCTION; SEE gets the octets and the place of each log file that
+is to be put in its place."
+  (%af-call-swapping
+   'graph-db::%posix-rename
+   (lambda (old)
+     (lambda (from to)
+       (when (search ".txn" (namestring to))
+         (funcall see (%rl-octets from) to))
+       (funcall old from to)))
+   function))
+
+(test a-refusal-in-the-plan-leaves-the-store-working
+  "For the next commit, a replay of a log file, and a close and an open."
+  (dolist (role '(:commit :memory))
+    (with-cp-store (g path :role role)
+      (flet ((holds (&rest sizes)
+               (is (equal sizes (getf (%cp-state g) :unique)) "~A" role)))
+        (%cp-refuse)
+        (holds 1 2 3 nil)
+        (is (eq :ok (%cp-commit nil :delete)))
+        (holds 1 2 nil nil)
+        (%cp-refuse)
+        (let ((octets nil) (place nil))
+          (%cp-call-seeing-logs
+           (lambda ()
+             (is (typep (%cp-commit nil :update) 'cp-error)))
+           (lambda (o p) (setf octets o place p) (error 'cp-error)))
+          (holds 1 2 nil nil)
+          (%cp-close (shiftf g nil))
+          (%cs-write-file octets place)
+          (setf g (%cp-open role path)))
+        (let ((*graph* g))
+          (holds 1 7 nil nil)
+          (%cp-refuse)
+          (is (eq :ok (%cp-commit nil :create)))
+          (holds 1 7 nil 4)
+          (let ((state (%cp-state g)))
+            (multiple-value-bind (then reopened)
+                (%cp-reopened (shiftf g nil) role path)
+              (setf g reopened)
+              (is (equal state then) "~A" role))))))))
+
+;;; --- A commit and its replay ----------------------------------------------
+
+(defun %cp-entries (g)
+  "Every entry of every index of G, in order, by the index's name."
+  (let ((entries '()))
+    (labels ((add (name map)
+               (when map
+                 (push (list name
+                             (loop with cursor = (graph-db::make-cursor map)
+                                   for node = (graph-db::cursor-next cursor
+                                                                     :eoc)
+                                   until (eq node :eoc)
+                                   collect (list (graph-db::%sn-key node)
+                                                 (graph-db::%sn-value node))))
+                       entries)))
+             (add-each (kind table map-of)
+               (when table
+                 (maphash (lambda (key index)
+                            (add (list kind key) (funcall map-of index)))
+                          table))))
+      (maphash (lambda (class group)
+                 (add-each class (graph-db::view-group-table group)
+                           #'graph-db::view-skip-list))
+               (graph-db::views g))
+      (add-each :unique (graph-db::unique-indexes g)
+                #'graph-db::unique-index-skip-list)
+      (add-each :index (graph-db::secondary-indexes g)
+                #'graph-db::slot-index-skip-list)
+      (add-each :count (graph-db::count-indexes g)
+                #'graph-db::count-index-skip-list)
+      (add-each :spatial (graph-db::spatial-indexes g)
+                #'graph-db::spatial-index-skip-list))
+    (sort entries #'string< :key (lambda (e) (prin1-to-string (first e))))))
+
+(defun %cp-random-commit (next number)
+  "A transaction of one to five writes that NEXT chooses, some to a node
+it wrote before.  NUMBER keeps the tags apart."
+  (with-transaction ()
+    (let ((nodes (map-vertices #'identity *graph* :collect-p t
+                                                  :vertex-type 'cp-item)))
+      (dotimes (i (1+ (funcall next 5)))
+        (let ((node (when nodes (nth (funcall next (length nodes)) nodes)))
+              (label (format nil "l~D" (funcall next 6)))
+              (size (funcall next 20)))
+          (flet ((change ()
+                   (let ((new (copy (lookup-vertex (id node)))))
+                     (setf (slot-value new 'size) size
+                           (slot-value new 'label)
+                           (if (zerop (funcall next 8)) nil label))
+                     (save new))))
+            (ecase (if node (funcall next 5) 0)
+              ((0 1) (let ((new (%cp-new (format nil "t~D-~D" number i)
+                                         size label)))
+                       (case (funcall next 4)
+                         (0 (setf (slot-value new 'size) (1+ size)))
+                         (1 (mark-deleted new)))))
+              (2 (change))
+              (3 (change) (when (zerop (funcall next 2)) (change)))
+              (4 (setf nodes (remove node nodes))
+               (when (zerop (funcall next 3)) (change))
+               (mark-deleted (lookup-vertex (id node)))))))))))
+
+(defun %cp-differences (a b)
+  (loop for (name entries) in a
+        for (other-name others) in b
+        unless (and (equal name other-name) (equalp entries others))
+          collect (list name (set-difference entries others :test #'equalp)
+                        (set-difference others entries :test #'equalp))))
+
+(defun %cp-replay (g name octets)
+  "Apply the log file NAME of OCTETS as an open does the one a kill left."
+  (let ((place (merge-pathnames
+                name (graph-db::persistent-transaction-directory g))))
+    (%cs-write-file octets place)
+    (graph-db::%recover-transaction-file g place t)))
+
+(test a-commit-stores-what-its-replay-stores
+  "300 commits, and their log files applied to a copy of the store from
+before them."
+  (dolist (backend '(:skip-list :bplus-tree))
+    (with-temp-directory (dir)
+      (let* ((live (merge-pathnames "live/" dir))
+             (dead (merge-pathnames "dead/" dir))
+             (logs '()))
+        (flet ((after (path work)
+                 "The state and the entries of the store at PATH after WORK."
+                 (let* ((g (%cp-open :commit (namestring path))) (*graph* g))
+                   (unwind-protect (progn (funcall work g)
+                                          (list (%cp-state g) (%cp-entries g)))
+                     (%cp-close g)))))
+          (%cp-close (%cp-make :commit (namestring live) backend))
+          (graph-db::%copy-directory-tree live dead)
+          (let ((committed
+                  (after live
+                         (lambda (g)
+                           (declare (ignore g))
+                           (let ((next (%bpt-numbers 5)))
+                             (%cp-call-seeing-logs
+                              (lambda ()
+                                (dotimes (i 300) (%cp-random-commit next i)))
+                              (lambda (octets place)
+                                (push (cons (file-namestring place) octets)
+                                      logs)))))))
+                (replayed
+                  (after dead
+                         (lambda (g)
+                           (loop for (name . octets) in (reverse logs)
+                                 do (%cp-replay g name octets))))))
+            (is (= 300 (length logs)))
+            (is (null (loop for (way read) on (first committed) by #'cddr
+                            unless (equal read (getf (first replayed) way))
+                              collect way)))
+            (is (null (%cp-differences (second committed)
+                                       (second replayed))))))))))

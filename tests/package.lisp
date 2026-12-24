@@ -245,6 +245,10 @@
                 #:dirty-marker-left-cause
                 ;; a disk that is almost full (GH #10008)
                 #:*minimum-disk-room*
+                #:index-entry-error
+                #:index-entry-error-key
+                #:index-entry-error-place
+                #:index-entry-error-reason
                 #:disk-room-low-error
                 #:disk-room-low-location
                 #:disk-room-low-room

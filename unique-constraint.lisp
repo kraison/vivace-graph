@@ -209,6 +209,20 @@ graph's table is keyed by KEY-HASH-FORM: two keys equal in value are one
         ;; the composite (key id) is specific to this node -- removes only its entry
         (remove-from-skip-list (unique-index-skip-list uix) (list key id)))))
 
+(defun %uix-place (uix)
+  (list :unique-index (unique-index-owner-name uix)
+        (or (unique-index-slot-names uix) (unique-index-slot-name uix))))
+
+(defun %uix-step (function uix key id)
+  "UIX-PUT or UIX-REMOVE, FUNCTION, now or in the plan that is being made,
+which refuses a key that UIX cannot hold.  A memory graph's table takes any."
+  (when (and (planning-p) (null (unique-index-table uix)))
+    (if (eq function 'uix-put)
+        (check-index-entry (unique-index-skip-list uix) (list key id) nil
+                           (%uix-place uix))
+        (check-entry-order key (%uix-place uix))))
+  (plan-or-do function uix key id))
+
 (defun uix-count (uix)
   "Number of live entries in UIX (backend-agnostic)."
   (let ((tbl (unique-index-table uix)))
@@ -727,11 +741,12 @@ does not undo."
     (when (and (node-origins graph)
                (or (find :origin slots :key #'fourth)
                    (find :origin tuples :key #'fourth)))
-      (set-node-origin graph (id node) (%current-authoring-origin graph)))
+      (plan-or-do 'set-node-origin graph (id node)
+                  (%current-authoring-origin graph)))
     (dolist (d slots)
       (let* ((uix (%unique-index-for-write graph d))
              (key (%unique-key uix (slot-value node (first d)) node graph)))
-        (when key (uix-put uix key (id node)))))
+        (when key (%uix-step 'uix-put uix key (id node)))))
     ;; A NIL UIX means the constraint is not built; claiming into a
     ;; conjured empty one is what GH #129 fixed.  The build that
     ;; eventually runs scans this node like any other.
@@ -739,7 +754,7 @@ does not undo."
       (let ((uix (%unique-tuple-index-for graph d)))
         (when uix
           (let ((key (%unique-tuple-key uix node graph)))
-            (when key (uix-put uix key (id node)))))))))
+            (when key (%uix-step 'uix-put uix key (id node)))))))))
 
 (defun %uix-release (node graph)
   "Release NODE's unique keys -- both forms (GH #107) -- on delete / old value
@@ -748,11 +763,11 @@ of an update."
     (let ((uix (%unique-tuple-index-for graph d)))   ; NIL = unbuilt, GH #129
       (when uix
         (let ((key (%unique-tuple-key uix node graph)))
-          (when key (uix-remove uix key (id node)))))))
+          (when key (%uix-step 'uix-remove uix key (id node)))))))
   (dolist (d (class-unique-slots (class-of node)))
     (let* ((uix (%unique-index-for-write graph d))
            (key (%unique-key uix (slot-value node (first d)) node graph)))
-      (when key (uix-remove uix key (id node))))))
+      (when key (%uix-step 'uix-remove uix key (id node))))))
 
 (defgeneric apply-tx-write-to-unique-indexes (write graph)
   (:method (write graph) (declare (ignore write graph)) nil))
@@ -786,6 +801,9 @@ this same transaction, tracked via INTRA.  A no-op when KEY is NIL (the
 null-exempt case).  Shared by VALIDATE-UNIQUE-CONSTRAINTS's single-slot
 (:UNIQUE) and multi-slot (DEF-UNIQUE) passes (GH #107)."
   (when key
+    (unless (unique-index-table uix)
+      (check-entry-order key (list :unique-index owner-name
+                                   slot-designator)))
     (let ((holder (uix-lookup uix key)))
       (when (and holder
                  (not (equalp holder node-id))

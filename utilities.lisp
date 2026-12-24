@@ -541,6 +541,27 @@ key goes on."
   (:method ((x vector)    (y string))    t)
   (:method ((x string)    (y vector))    nil))
 
+(defun %part-ordered-p (part)
+  "Has PART, a key or an atom in one, an order, and does it equal itself?"
+  (typecase part
+    ((or integer string symbol) t)
+    (float (= part part))               ; a NaN does not, or signals
+    ((simple-array (unsigned-byte 8) (*)) t)
+    (cons (loop for tail = part then (cdr tail)
+                while (consp tail)
+                always (%part-ordered-p (car tail))
+                finally (return (%part-ordered-p tail))))
+    (vector (every #'%part-ordered-p part))
+    ;; Of no kind that LESS-THAN knows: this signals.
+    (t (not (less-than part part)))))
+
+(defun check-entry-order (key place)
+  "Signal INDEX-ENTRY-ERROR when KEY, or a part of it, has no order: it
+could not be found again, or a search that met it would signal.  PLACE,
+as in that error, is the index's."
+  (unless (ignore-errors (%part-ordered-p key))
+    (error 'index-entry-error :key key :place place :reason :no-order)))
+
 (defun key-vector< (v1 v2)
   (cond ((= (array-dimension v1 0) 0)
          nil)
@@ -816,3 +837,31 @@ key goes on."
 (defun release-write-lock (lock)
   (setf (rw-lock-writer lock) nil)
   (ccl::unlock-rwlock (rw-lock-native lock)))
+
+;;; A plan of steps (GH #10043): what a commit is to store, worked out
+;;; before it takes effect.
+
+(defvar *planned-steps* :none
+  "The steps PLAN-OR-DO recorded, newest first, or :NONE where it does
+them.")
+
+(defmacro planned-steps (&body body)
+  "Run BODY with what it does through PLAN-OR-DO recorded, not done.
+=> the steps in order, for STORE-PLANNED-STEPS."
+  `(let ((*planned-steps* '()))
+     ,@body
+     (nreverse *planned-steps*)))
+
+(defun planning-p ()
+  (listp *planned-steps*))
+
+(defun plan-or-do (function &rest arguments)
+  "Call FUNCTION, a symbol, on ARGUMENTS, or record that in the plan that
+is being made."
+  (if (planning-p)
+      (progn (push (cons function arguments) *planned-steps*) nil)
+      (apply function arguments)))
+
+(defun store-planned-steps (steps)
+  (loop for (function . arguments) in steps
+        do (apply function arguments)))
