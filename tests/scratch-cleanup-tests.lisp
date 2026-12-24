@@ -59,13 +59,27 @@ and never touches non-matching names."
       (is (not (null (uiop:directory-exists-p near-miss)))))))
 
 (defun make-symlink (target link)
-  "POSIX symlink LINK -> TARGET via ln(1); NIL where that isn't possible."
+  "Symlink LINK -> TARGET; NIL where that isn't possible."
+  #-win32
   (ignore-errors
     (uiop:run-program
      (list "ln" "-s"
            (string-right-trim "/" (namestring target))
            (string-right-trim "/" (namestring link))))
-    t))
+    t)
+  ;; Not ln: Git's makes a copy (GH #10010).
+  #+win32
+  (let ((to (%w32-bare target))
+        (from (%w32-bare link)))
+    (if (uiop:directory-exists-p target)
+        (%make-directory-link to from)
+        (cffi:with-foreign-string (to (substitute #\\ #\/ to)
+                                      :encoding :utf-16le)
+          (cffi:with-foreign-string (from from :encoding :utf-16le)
+            ;; 2: without administrator's rights.
+            (not (zerop (logand 255 (cffi:foreign-funcall
+                                     "CreateSymbolicLinkW" :pointer from
+                                     :pointer to :uint32 2 :uint32)))))))))
 
 (test sweep-skips-symlinks
   "Symlinks with matching names are SKIPPED, never followed: deleting
@@ -92,6 +106,35 @@ the link itself survives too."
             ;; The links resolve to intact targets, so they still exist.
             (is (not (null (uiop:directory-exists-p dir-link))))
             (is (not (null (probe-file file-link)))))))))
+
+(test sweep-stops-at-a-link-inside
+  "An old folder goes; what the links in it reach stays (GH #10010)."
+  (with-temp-directory (root)
+    (let ((old (merge-pathnames "graph-db-test-old/" root))
+          (outside (merge-pathnames "outside/" root)))
+      (unless (%sf-plant-links old outside)
+        (skip "No links without Developer Mode."))
+      ;; One with a matching name is skipped, as SWEEP-SKIPS-SYMLINKS has it.
+      #+win32
+      (%sf-junction (%w32-bare outside)
+                    (%w32-bare (merge-pathnames "graph-db-test-link/" root)))
+      (is (= 1 (graph-db-test-scratch:sweep-stale-scratch
+                :root root :max-age-seconds most-negative-fixnum)))
+      (is-false (uiop:directory-exists-p old))
+      (is-true (%sf-kept-p outside)))))
+
+(test the-clean-up-of-a-run-stops-at-a-link
+  "So does the deletion of a run's own folder (GH #10010)."
+  (with-temp-directory (root)
+    (let ((run (merge-pathnames "graph-db-test-run-1/" root))
+          (outside (merge-pathnames "outside/" root)))
+      (unless (%sf-plant-links run outside)
+        (skip "No links without Developer Mode."))
+      (let ((graph-db-test-scratch::*scratch-run-directory* run))
+        (graph-db-test-scratch:cleanup-scratch-run)
+        (is-false graph-db-test-scratch::*scratch-run-directory*))
+      (is-false (uiop:directory-exists-p run))
+      (is-true (%sf-kept-p outside)))))
 
 (test sweep-keeps-fresh-matching-entries
   "Entries younger than the age threshold survive the sweep, matching

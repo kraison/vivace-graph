@@ -14,6 +14,7 @@
            #:make-scratch-directory
            #:make-scratch-file-name
            #:cleanup-scratch-run
+           #:delete-scratch-tree
            #:sweep-stale-scratch
            #:*scratch-prefixes*))
 
@@ -59,6 +60,14 @@ use (and again after CLEANUP-SCRATCH-RUN).")
                  (string= prefix name :end2 len))))
         *scratch-prefixes*))
 
+(defun delete-scratch-tree (dir)
+  "Delete the directory DIR and all in it, never through a link."
+  ;; On Windows UIOP's goes through one, and stops at one whose target is
+  ;; gone (GH #10009, #10010).
+  #+win32 (graph-db::%delete-store-tree dir)
+  #-win32 (uiop:delete-directory-tree dir :validate t
+                                          :if-does-not-exist :ignore))
+
 (defun sweep-stale-scratch (&key (root (uiop:temporary-directory))
                               (max-age-seconds (* 24 60 60)))
   "Delete ROOT entries whose names match *SCRATCH-PREFIXES* and whose
@@ -82,9 +91,11 @@ safe on a shared host: a live run's scratch is always younger than the
                (and write-date (>= (- now write-date) max-age-seconds))))
            ;; Skip symlinks: TRUENAME resolves them, so a link's truename
            ;; differs from its listed path under TRUE-ROOT.  Deleting
-           ;; through one would empty its target (GH #214).
+           ;; through one would empty its target (GH #214).  On Windows a
+           ;; link's truename is its own path (GH #10010).
            (not-a-symlink-p (path)
-             (equal (uiop:truename* path) path)))
+             #+win32 (not (graph-db::%link-p path))
+             #-win32 (equal (uiop:truename* path) path)))
       (dolist (dir (ignore-errors (uiop:subdirectories true-root)))
         (let ((name (first (last (pathname-directory dir)))))
           (when (and (stringp name)
@@ -94,10 +105,7 @@ safe on a shared host: a live run's scratch is always younger than the
                      (not-a-symlink-p dir)
                      (stale-p dir))
             (handler-case
-                (progn
-                  (uiop:delete-directory-tree
-                   dir :validate t :if-does-not-exist :ignore)
-                  (incf deleted))
+                (progn (delete-scratch-tree dir) (incf deleted))
               (error () nil)))))
       (dolist (file (ignore-errors (uiop:directory-files true-root)))
         (let ((name (file-namestring file)))
@@ -146,5 +154,4 @@ Trap: everything under the parent dies -- close mmaps first."
   (let ((dir *scratch-run-directory*))
     (setf *scratch-run-directory* nil)
     (when dir
-      (uiop:delete-directory-tree dir :validate t
-                                      :if-does-not-exist :ignore))))
+      (delete-scratch-tree dir))))

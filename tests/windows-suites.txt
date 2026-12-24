@@ -2,7 +2,6 @@
 # tests/windows.sh (#10003).  A change that makes another one pass adds it.
 #
 # Not here yet, each with the unit that will bring it:
-#   scratch-cleanup-suite                    #10010
 #   slave-connection-suite                   #10011
 #   rest-suite, rest-http-suite              #10012
 
@@ -87,6 +86,7 @@ reopen-suite
 replicated-apply-suite
 runtime-schema-suite
 schema-retraction-suite
+scratch-cleanup-suite
 segment-integration-suite
 segment-query-suite
 segment-suite

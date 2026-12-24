@@ -87,6 +87,8 @@ between releases; cutting a release renames it to the new version and dates it.
 - **The rest of the engine's suites run on Windows** (#10010). What
   failed there was the tests' own: fixtures that left their system clock
   open, and an old store's archive with a file Windows cannot delete.
+  The clean-up of old test folders went through a link or a junction there
+  and deleted what it led to; now it stops at one.
 
 - **`COVER_SUITES` limits `tests/coverage.sh` to the named suites** of
   the main suite (#10003).
