@@ -17,7 +17,7 @@ copies, restore and backup are not ported (#10009). The design is
   and holds almost nothing, which only works where files can be sparse.
   Network drives are not supported. `make-graph` refuses a disk without
   sparse files.
-- Paths up to 260 characters.
+- Paths may be longer than 260 characters.
 - To bring a store from another system, copy its folder and its system
   directory with a tool that keeps holes. Most do not on Windows, and the
   copy then takes the store's whole 12 GB; it still works.
@@ -28,8 +28,7 @@ copies, restore and backup are not ported (#10009). The design is
 - Windows refuses to rename or delete a file that a program holds
   without sharing deletes, as virus scanners and backup tools may for a
   moment. A rename or a delete waits for up to a second, then signals
-  a `win32-error` with code 32. Those of copies, restore and backup do
-  not wait yet (#10009).
+  a `win32-error` with code 32.
 - A commit does not wait for a held log file: it marks the file as
   applied, logs a warning and goes on. Nothing replays a marked file, and
   a later commit, the close or the next open deletes it (#10027).
@@ -42,8 +41,8 @@ copies, restore and backup are not ported (#10009). The design is
 - A flush hands a mapped file over in pieces of 64 MB. While Windows is
   writing the same pages, or NTFS's own journal is full, it tries again
   for up to a second.
-- A junction counts as a link, as a symbolic link does: a backup that
-  clears a directory removes it and leaves its target alone.
+- A junction counts as a link, as a symbolic link does: what deletes a
+  directory of the store's removes it and leaves its target alone.
 - A commit does not wait for a program that holds its log file, a virus
   scanner for instance: it marks the file as applied, and a later commit
   or the close deletes it (#10027). If it can do neither, the next commit

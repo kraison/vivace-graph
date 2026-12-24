@@ -202,3 +202,90 @@ Windows takes a plain name of up to 259."
                          (is (= 2 (%sf-vertex-count now)))
                          (close-graph now :snapshot-p nil)))))
             (close-system-clock clock)))))))
+
+;;; Deletes
+
+(defun %sf-write (path text)
+  (ensure-directories-exist path)
+  (with-open-file (out path :direction :output :if-exists :supersede)
+    (write-string text out)))
+
+(defun %sf-junction (target link)
+  "Make LINK a junction to TARGET, native paths: Windows' older kind."
+  (uiop:run-program (list "cmd" "/c" "mklink" "/J"
+                          (substitute #\\ #\/ link)
+                          (substitute #\\ #\/ target))))
+
+(defun %sf-plant-links (tree outside)
+  "Give the directory TREE a file, a .dirty, a folder, a dangling link and
+links to the directory OUTSIDE, which gets keep.txt.  Returns false where
+this user may make no links."
+  (%sf-write (merge-pathnames "keep.txt" outside) "kept")
+  (%sf-write (merge-pathnames "own/own.txt" tree) "gone")
+  (%sf-write (merge-pathnames ".dirty" tree) "gone")
+  (let ((tree (%w32-bare tree))
+        (outside (%w32-bare outside)))
+    #+win32 (%sf-junction outside (concatenate 'string tree "/own/junction"))
+    (and (%make-directory-link outside (concatenate 'string tree "/link"))
+         (%make-directory-link (concatenate 'string outside "/nothing")
+                               (concatenate 'string tree "/dangling")))))
+
+(defun %sf-kept-p (outside)
+  (equal "kept" (ignore-errors
+                 (uiop:read-file-string
+                  (merge-pathnames "keep.txt" outside)))))
+
+(test discarding-a-shadow-leaves-what-its-links-reach
+  (with-temp-directory (dir)
+    (let ((shadow (merge-pathnames "store-shadow/" dir))
+          (outside (merge-pathnames "outside/" dir)))
+      (unless (%sf-plant-links shadow outside)
+        (skip "No links without Developer Mode."))
+      (graph-db:discard-shadow shadow)
+      (is-true (%sf-kept-p outside))
+      (is (equal '("outside") (graph-db::%posix-directory-names dir)))
+      (graph-db:discard-shadow shadow))))
+
+(test a-shadow-that-is-a-link-loses-only-the-link
+  (with-temp-directory (dir)
+    (let ((shadow (merge-pathnames "store-shadow/" dir))
+          (outside (merge-pathnames "outside/" dir)))
+      (%sf-write (merge-pathnames "keep.txt" outside) "kept")
+      (if (%make-directory-link (%w32-bare outside) (%w32-bare shadow))
+          (progn
+            (graph-db:discard-shadow shadow)
+            (is-true (%sf-kept-p outside))
+            (is (equal '("outside") (graph-db::%posix-directory-names dir))))
+          (skip "No links without Developer Mode.")))))
+
+(test deleting-a-generation-leaves-what-its-links-reach
+  (with-temp-directory (dir)
+    (with-restore-system (g clock sys)
+      sys
+      (%rs-write g)
+      (multiple-value-bind (new retired) (%rs-swap g clock)
+        (setq g new)
+        (let ((retired (uiop:ensure-directory-pathname retired))
+              (outside (merge-pathnames "outside/" dir)))
+          (unless (%sf-plant-links retired outside)
+            (skip "No links without Developer Mode."))
+          (is (= 1 (length (graph-db:prune-retired-generations
+                            clock (first (%rs-gen-epochs clock))))))
+          (is-true (%sf-kept-p outside))
+          (is (null (probe-file retired))))))))
+
+#+win32
+(test w32-a-shadow-with-a-file-in-use-is-discarded-once-it-is-free
+  (with-temp-directory (dir)
+    (let* ((shadow (merge-pathnames "store-shadow/" dir))
+           (file (merge-pathnames "sub/heap.dat" shadow)))
+      (%sf-write file "x")
+      (let* ((handle (%w32-hold file))
+             (thread (bordeaux-threads:make-thread
+                      (lambda ()
+                        (sleep 0.3)
+                        (graph-db::%posix-close handle)))))
+        (is (/= -1 handle))
+        (finishes (graph-db:discard-shadow shadow))
+        (bordeaux-threads:join-thread thread)
+        (is (null (graph-db::%posix-directory-names dir)))))))

@@ -513,11 +513,11 @@ fallback).  Probed once per image by %SHA256-COMMAND (GH #310).")
                   (t nil)))))
   *sha256-command*)
 
-#+win32
 (defun %file-data-sha256 (file)
   "Hex SHA-256 of FILE's length and of each 64 KB of it that is not all
-zero, with its offset.  Reads no hole: read in a file that is mapped, a
-hole takes its room on the disk until the file is closed (GH #10009)."
+zero, with its offset.  Reads no hole: a new store has 12 GB of them, and
+on Windows one read in a mapped file takes its room on the disk until the
+file is closed (GH #10009)."
   (let ((digest (ironclad:make-digest :sha256))
         (size 65536))
     (flet ((note (octets &optional (end (length octets)))
@@ -525,12 +525,14 @@ hole takes its room on the disk until the file is closed (GH #10009)."
            (ascii (integer)
              (map '(simple-array (unsigned-byte 8) (*)) #'char-code
                   (format nil "~D " integer))))
-      (multiple-value-bind (extents length)
-          (graph-db::%posix-data-extents file)
+      (multiple-value-bind (extents length supported)
+          (graph-db::%posix-data-extents (namestring file))
         (note (ascii length))
         (with-open-file (in file :element-type '(unsigned-byte 8))
           (let ((buffer (make-array size :element-type '(unsigned-byte 8))))
-            (loop for (start . end) in extents
+            (loop for (start . end) in (if supported
+                                           extents
+                                           (list (cons 0 length)))
                   do (loop for at from (* size (floor start size)) below end
                              by size
                            do (file-position in at)
@@ -541,15 +543,15 @@ hole takes its room on the disk until the file is closed (GH #10009)."
     (ironclad:byte-array-to-hex-string (ironclad:produce-digest digest))))
 
 (defun %file-sha256 (file)
-  "Lowercase-hex SHA-256 of FILE.  Shells out where a native tool
+  "%FILE-DATA-SHA256 of FILE; on ECL the SHA-256 of the whole of it.
+That shells out where a native tool
 exists: ironclad's ECL digest path is generic bignum arithmetic
 (~1000x slower than SBCL), and a shadow store's sparse heap.dat is
 ~1 GB APPARENT size, so one swap test digested ~6 GB through it and
 blew the ECL suite timeout (GH #310).  Same portability boundary as
-%DATA-FINGERPRINT's sha256sum shell-out (type-id-width-tests).
-On Windows it is %FILE-DATA-SHA256's."
-  #+win32 (%file-data-sha256 (truename file))
-  #-win32
+%DATA-FINGERPRINT's sha256sum shell-out (type-id-width-tests)."
+  #-ecl (%file-data-sha256 (truename file))
+  #+ecl
   (let ((path (namestring (truename file))))
     (flet ((%hash (cmd)
              (subseq (uiop:run-program cmd :output '(:string :stripped t))
@@ -574,6 +576,34 @@ keys absolute (GH #307)."
          (setf (gethash (namestring (uiop:enough-pathname file root)) table)
                (%file-sha256 file)))))
     table))
+
+(test file-data-sha256-sees-every-change
+  "One octet, wherever it is, a hole's too; and the length.  Not that a
+hole was filled with zeros."
+  (with-temp-directory (dir)
+    (let ((file (merge-pathnames "f.dat" dir))
+          (seen '()))
+      (%make-sparse-file file)
+      (%truncate-file file 1000000)
+      (flet ((put (offset octet)
+               (with-open-file (out file :direction :output
+                                         :if-exists :overwrite
+                                         :element-type '(unsigned-byte 8))
+                 (file-position out offset)
+                 (write-byte octet out)))
+             (new-p ()
+               (let ((hash (%file-data-sha256 file)))
+                 (prog1 (not (member hash seen :test #'string=))
+                   (push hash seen)))))
+        (is-true (new-p))
+        (put 700000 0)
+        (is-false (new-p) "zeros in a hole")
+        (loop for (offset octet) in '((0 1) (0 2) (65535 1) (65536 1)
+                                      (400000 9) (999999 1) (65536 0))
+              do (put offset octet)
+                 (is-true (new-p) "~D at ~D" octet offset))
+        (%truncate-file file 1000001)
+        (is-true (new-p) "one octet longer")))))
 
 (defun %directory-diff (before after)
   "(values ONLY-BEFORE ONLY-AFTER CHANGED), relative-path lists, comparing
@@ -1070,7 +1100,8 @@ store, not asserted."
            (snap0 (%directory-file-hashes location)))
       ;; Measure: a bare round trip, no write into the shadow, so any
       ;; diff on the live dir is purely the close+reopen the live store
-      ;; itself goes through.
+      ;; itself goes through.  .dirty holds the second it was written in.
+      (sleep 1.1)
       (multiple-value-bind (shadow1 g1) (graph-db:shadow-store g)
         (graph-db:abandon-shadow g1 shadow1)
         (setq g g1))

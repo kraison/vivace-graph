@@ -524,6 +524,11 @@ between releases; cutting a release renames it to the new version and dates it.
 - **Compacting or migrating a peer store no longer writes 2 GB of zeros**
   (#10066). The index of applied operations was copied without its holes,
   on every platform; a nearly empty device took 17 seconds to compact.
+- **Discarding a shadow, or pruning a retired generation, stops at links**
+  (#10009). `discard-shadow` and `prune-retired-generations` removed a
+  link or junction in the directory together with what it led to on
+  Windows; and a shadow's path that is itself a link lost its target's
+  files. Only the link goes now, on every platform.
 - **The system journal is mended on Windows too** (#10008). Its torn last
   record was cut off while the journal was still open for reading, which
   Windows refuses. It is cut off after the read now, on every platform.

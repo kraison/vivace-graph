@@ -217,6 +217,36 @@ be wild is a plain name."
     (is (equal "//?/Volume{1}/b.txt"
                (plain "\\\\?\\Volume{1}\\b.txt")))))
 
+(test w32-names-past-the-limit
+  "Windows takes a plain name of up to 259 characters.  A string is one as
+it is; SBCL gives a long pathname its prefix."
+  (with-temp-directory (dir)
+    (let* ((name (make-string 100 :initial-element #\n))
+           (folder (format nil "~A/~A/~A/~A" (%w32-bare dir) name name name))
+           (file (concatenate 'string folder "/file.dat")))
+      (is (< 300 (length file)))
+      (ensure-directories-exist (concatenate 'string folder "/"))
+      (is (equal folder (graph-db::%native-path
+                         (pathname folder))))
+      (graph-db::%create-sparse-file file)
+      (is (equal '("file.dat") (graph-db::%posix-directory-names folder)))
+      (is-true (graph-db::%posix-directory-p folder))
+      (is (equal folder (graph-db::%posix-realpath folder)))
+      (graph-db::%posix-rename file (concatenate 'string folder "/other"))
+      (is (equal '("other") (graph-db::%posix-directory-names folder)))
+      (is (plusp (graph-db::%disk-room folder)))
+      (graph-db::%posix-unlink (concatenate 'string folder "/other"))
+      (graph-db::%posix-rmdir folder)
+      (is (null (graph-db::%posix-directory-p folder)))))
+  (is (equal "C:/short" (graph-db::%extended-name "C:/short")))
+  (let ((name (make-string 130 :initial-element #\n)))
+    (is (equal (concatenate 'string "\\\\?\\UNC\\host\\share\\" name)
+               (graph-db::%extended-name
+                (concatenate 'string "//host/share/" name))))
+    (is (equal (concatenate 'string "\\\\?\\C:\\" name)
+               (graph-db::%extended-name
+                (concatenate 'string "//?/C:/" name))))))
+
 (test w32-data-extents-of-many-runs
   "More runs than one answer of Windows' holds."
   (with-temp-directory (dir)

@@ -527,8 +527,8 @@ NEW store).  Split out so that HANDLER-CASE reads cleanly."
     ;; delete it so it cannot be mistaken for a live lease later (GH #170,
     ;; review finding M2).
     (ignore-errors
-     (delete-file (merge-pathnames "lease.dat"
-                                   (uiop:ensure-directory-pathname live))))
+     (%delete-file (merge-pathnames "lease.dat"
+                                    (uiop:ensure-directory-pathname live))))
     (journal-append clock :swap :store name :retired retired-path)
     (let ((new-graph (open-graph name live :system-clock nil))
           (attached nil))
@@ -633,13 +633,14 @@ clock (GRAPH-SYSTEM-CLOCK is NIL)."))
                 (error original))))))))
 
 (defun discard-shadow (shadow-location)
-  "Delete SHADOW-LOCATION's tree.  A shadow never registers (*GRAPHS*,
+  "Delete SHADOW-LOCATION's tree, but nothing that a link in it, or in its
+place, leads to.  A shadow never registers (*GRAPHS*,
 open-store vector), so there is nothing to close first -- just delete.
 Gated HARD on the path ending in \"-shadow\" via %SHADOW-SUFFIX-P: this
 function deletes directory trees, and that suffix check is the whole
 safety story (GH #170)."
   (let ((dir (uiop:ensure-directory-pathname shadow-location)))
-    (uiop:delete-directory-tree
-     dir
-     :validate #'%shadow-suffix-p
-     :if-does-not-exist :ignore)))
+    (unless (%shadow-suffix-p dir)
+      (error "DISCARD-SHADOW deletes a directory whose name ends in ~
+\"-shadow\", which ~A does not." dir))
+    (%delete-store-tree dir)))

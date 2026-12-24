@@ -247,9 +247,13 @@ unanchored SEARCH would also pass a live store literally named
          (every #'digit-char-p (subseq name (+ pos (length "-retired-")))))))
 
 (defun %delete-generation (clock gen)
-  (uiop:delete-directory-tree
-   (uiop:ensure-directory-pathname (generation-retired gen))
-   :validate #'%retired-suffix-p :if-does-not-exist :ignore)
+  "Delete GEN's directory, if it is there, and journal that."
+  (let ((directory (uiop:ensure-directory-pathname
+                    (generation-retired gen))))
+    (unless (%retired-suffix-p directory)
+      (error "~A is not named as a retired generation is; not deleted."
+             directory))
+    (%delete-store-tree directory))
   (journal-append clock :retire
                   :store (generation-store gen)
                   :retired (generation-retired gen)

@@ -555,13 +555,13 @@ into v~D graph ~A" +storage-version+ new-location)
                      (if (probe-file src-rec)
                          (%copy-file-sparse src-rec dst-rec)
                          (when (probe-file dst-rec)
-                           (delete-file dst-rec))))
+                           (%delete-file dst-rec))))
                    (setf done t)
                    (values new unified))
                (unless done
                  (%abandon-migration new directory kept)))))
       (when delete-snapshot-p
-        (ignore-errors (delete-file snapshot-file))))))
+        (ignore-errors (%delete-file snapshot-file))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Replacing a store with one built beside it (GH #570).  Two renames, with a
@@ -700,6 +700,18 @@ ones named in the list KEEP.  A link is unlinked, never followed."
                (%posix-rmdir path))
               (t (%posix-unlink path)))))))
 
+(defun %delete-store-tree (directory)
+  "Delete the directory at the pathname DIRECTORY and all in it, never
+through a link: DIRECTORY itself may be one, and only the link goes then.
+Returns false when nothing is there.  Trap: any path is deleted, so the
+caller checks it first (GH #10009)."
+  (let ((bare (%directory-namestring-bare directory)))
+    (cond ((%posix-readlink bare) (%posix-unlink bare) t)
+          ((%posix-directory-p bare)
+           (%delete-contents bare)
+           (%posix-rmdir bare)
+           t))))
+
 (defun %delete-replacement-directory (directory)
   "Delete DIRECTORY, its marker last, so that a kill part way leaves it
 marked or debris.  Never through a link, nor while it holds a .dirty: a
@@ -758,10 +770,10 @@ nothing, when the location holds what the replacement did not leave."
           (let ((marker (merge-pathnames +replacement-marker+ store))
                 (temp (merge-pathnames +replacement-marker-temp+ store)))
             (when (and (probe-file marker) (state store))
-              (delete-file marker)
+              (%delete-file marker)
               (setf found t))
             (when (and (probe-file temp) (not (probe-file marker)))
-              (delete-file temp)
+              (%delete-file temp)
               (setf found t))))))
     found))
 

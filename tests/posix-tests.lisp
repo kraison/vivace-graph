@@ -543,19 +543,19 @@ renames by the Lisp's or UIOP's own function."
                     (some (lambda (call) (search call line))
                           '("(delete-file" "#'delete-file" "(rename-file"
                             "uiop:delete-directory-tree"
-                            "uiop:delete-file-if-exists")))
+                            "uiop:delete-file-if-exists"
+                            ;; This one loses a file's holes (#10066).
+                            "uiop:copy-file")))
             collect (format nil "~A:~D" (pathname-name file) n))))
 
 (test store-deletes-go-through-one-function
-  "Not yet in the files of copies, restore and backup (#10009), nor in
-those only tests call."
+  "Not in the files whose deletes only tests call."
   (let ((files (remove-if
                 (lambda (file)
                   (let ((name (pathname-name file)))
                     (or (uiop:string-prefix-p "test" name)
                         (member name '("posix" "win32" "linear-hash"
-                                       "vev-index" "backup" "shadow-store"
-                                       "system-restore" "txn-log")
+                                       "vev-index")
                                 :test #'string=))))
                 (directory (merge-pathnames
                             "*.lisp"
