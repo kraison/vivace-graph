@@ -1038,3 +1038,52 @@ changes nothing."
         (dotimes (i 2)
           (graph-db::discard-transaction-file file tm))
         (is (equal (list file) (graph-db::left-files tm)))))))
+
+(test a-settled-file-is-never-kept-as-committed
+  "It may be a refused transaction's, whatever the option says of others."
+  (with-cs-store (g before)
+    (let* ((tm (graph-db::transaction-manager g))
+           (dir (graph-db::persistent-transaction-directory g))
+           (file (make-pathname :name "0000000000000001" :type "txn"
+                                :defaults dir)))
+      (%cs-write-file (make-array 40 :initial-element 0
+                                     :element-type '(unsigned-byte 8))
+                      file)
+      (setf (graph-db::unmarked-files tm) (list file))
+      (let ((graph-db::*delete-committed-transaction-files* nil))
+        (graph-db::settle-unmarked-files tm))
+      (is (null (graph-db::unmarked-files tm)))
+      (is (not (member "0000000000000001" (uiop:directory-files dir)
+                       :key #'pathname-name :test #'equal))))))
+
+(defun %cs-lock-free-p (tm)
+  "Whether another thread can have TM's lock now."
+  (let ((had-it (bt:make-semaphore)))
+    (bt:make-thread (lambda ()
+                      (graph-db::with-transaction-manager-lock (tm)
+                        (bt:signal-semaphore had-it))))
+    (and (bt:wait-on-semaphore had-it :timeout 0.5) t)))
+
+(test a-pull-writes-under-the-managers-lock
+  "Or a commit of the device's own could come in between."
+  (loop for (role step) in '((:pull graph-db::apply-tx-write)
+                             (:ship graph-db::apply-tx-write)
+                             (:purge graph-db::peer-purge-node))
+        do (with-temp-directory (dir)
+             (let* ((g (%cs-make role (namestring dir))) (*graph* g)
+                    (tm (graph-db::transaction-manager g)) (free '()))
+               (%af-call-swapping
+                step
+                (lambda (old)
+                  (lambda (&rest arguments)
+                    (when (null free)
+                      (push (%cs-lock-free-p tm) free))
+                    (apply old arguments)))
+                (lambda ()
+                  (ecase role
+                    (:pull (%cs-pull g))
+                    (:ship (%cs-ship g))
+                    (:purge (%cs-purge g)))))
+               (is (equal '(nil) free) "~A" role)
+               (is (%cs-lock-free-p tm) "~A, after it" role)
+               (%cs-close g)))))
