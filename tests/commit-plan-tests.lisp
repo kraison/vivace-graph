@@ -317,7 +317,7 @@ index takes any key."
   "The id takes 16 octets, the text 4 more than it has, and the list that
 the key of a DEF-UNIQUE is 4 again."
   (flet ((text (length) (make-string length :initial-element #\x)))
-    (loop for (name most) in '((:index 2008) (:unique 2004)) do
+    (loop for (name most) in '((:index 4048) (:unique 4044)) do
       (with-cp-store (g path :backend :bplus-tree)
         (let ((before (%cp-state g)))
           (is-true (%cp-refused-p
@@ -330,6 +330,126 @@ the key of a DEF-UNIQUE is 4 again."
       (with-cp-store (g path)
         (is (eq :ok (%cp-commit (%cp-as-key name (text 9000))))
             "~A, a skip list" name)))))
+
+(defun %cp-long (length) (make-string length :initial-element #\k))
+
+(test a-long-key-that-items-share-can-be-given-up
+  "One of nearly a page, whose total is stored under it too; and a total
+that grows to nearly a page."
+  (with-cp-store (g path :backend :bplus-tree)
+    (flet ((change (tag label)
+             (%cp-commit nil (lambda ()
+                               (let ((new (copy (%cp-find tag))))
+                                 (setf (slot-value new 'label) label)
+                                 (save new))))))
+      (is (eq :ok (%cp-commit nil (lambda ()
+                                    (dolist (tag '("d" "e" "f"))
+                                      (%cp-new tag 4 (%cp-long 4000)))))))
+      (is (eq :ok (change "d" "short")))
+      (is (eq :ok (%cp-commit nil (lambda ()
+                                    (mark-deleted (%cp-find "e"))))))
+      (is (equal (list (%cp-long 4000) 4)
+                 (assoc (%cp-long 4000) (first (%cp-totals g))
+                        :test #'equal)))
+      (is (eq :ok (change "f" "short")))
+      (is (equal '((("a" 1) ("b" 2) ("c" 3) ("short" 8)) 14)
+                 (%cp-totals g)))
+      (loop for length from 500 to 3900 by 100
+            do (is (eq :ok (%cp-commit
+                            (%cp-as-key :reduce (%cp-long length))
+                            (lambda ()
+                              (%cp-new (format nil "n~D" length) 1 "a"))))
+                   "a total of ~D" length)))))
+
+(defun %cp-log-file (work)
+  "The octets and the place of the log file of WORK, a transaction that is
+refused once the file is written."
+  (let ((octets nil) (place nil))
+    (%cp-call-seeing-logs
+     (lambda () (is (typep (%cp-commit nil work) 'cp-error)))
+     (lambda (o p) (setf octets o place p) (error 'cp-error)))
+    (values octets place)))
+
+(defun %cp-long-items ()
+  (%cp-new "d" 4 (%cp-long 2500))
+  (%cp-new "e" 5 (%cp-long 2500)))
+
+(test an-open-takes-a-log-file-with-a-long-key
+  "As a release from before there was a limit left it."
+  (with-cp-store (g path :backend :bplus-tree)
+    (multiple-value-bind (octets place) (%cp-log-file #'%cp-long-items)
+      (%cp-close (shiftf g nil))
+      (%cs-write-file octets place)
+      (setf g (%cp-open :commit path)))
+    (let ((*graph* g))
+      (is (equal '(1 2 3 4) (getf (%cp-state g) :unique)))
+      (is (= 5 (length (getf (%cp-state g) :rows)))))))
+
+(test a-slave-takes-a-long-key
+  "Its master may keep its indexes in skip lists, which take any."
+  (with-cp-store (g path :backend :bplus-tree)
+    (multiple-value-bind (octets place) (%cp-log-file #'%cp-long-items)
+      (%cs-write-file octets place)
+      (let ((file (graph-db::load-tx-file place)))
+        (finishes
+          (graph-db::apply-transaction-file
+           (lambda ()
+             (graph-db::apply-replicated-transaction
+              (make-instance 'graph-db::replicated-transaction
+                             :graph g
+                             :transaction-id (graph-db::transaction-id file)
+                             :writes (graph-db::writes file))
+              g))
+           place (graph-db::%posix-reopen place graph-db::+o-wronly+)
+           (graph-db::transaction-manager g)))))
+    (is (equal '(1 2 3 4) (getf (%cp-state g) :unique)))
+    (is (= 5 (length (getf (%cp-state g) :rows))))))
+
+(test a-device-takes-a-long-key-and-a-purge-of-it
+  (with-temp-directory (dir)
+    (let* ((g (make-graph :cp-graph (namestring dir) :buffer-pool-size 1000
+                          :index-backend :bplus-tree :peer-role :device
+                          :origin-id (id16 3) :peer-host "localhost"
+                          :replication-port 0))
+           (*graph* g))
+      (unwind-protect
+           (progn
+             (%cp-fill)
+             (multiple-value-bind (octets place)
+                 (%cp-log-file #'%cp-long-items)
+               (%cs-write-file octets place)
+               (let ((file (graph-db::load-tx-file place)))
+                 (delete-file place)
+                 (finishes
+                   (graph-db::apply-peer-authored-op
+                    g (graph-db::make-peer-op
+                       :kind :authored :op-id (graph-db::gen-op-id)
+                       :origin (id16 7) :lamport 9
+                       :tx-id (graph-db::transaction-id file)
+                       :writes (graph-db::writes file))))))
+             (is (= 5 (length (getf (%cp-state g) :rows))))
+             (finishes (graph-db::apply-peer-purge
+                        g (list (id (%cp-find "d")))))
+             (is (= 4 (length (getf (%cp-state g) :rows)))))
+        (%cp-close g)))))
+
+(test an-open-does-not-say-that-nothing-was-changed
+  "An entry is checked, and refused with INDEX-ENTRY-ERROR, only where that
+is so: the open has stored the node by then."
+  (with-cp-store (g path)
+    (multiple-value-bind (octets place) (%cp-log-file (lambda ()
+                                                        (%cp-new "d" 4)))
+      (%cp-close (shiftf g nil))
+      (%cs-write-file octets place))
+    (setf *cp-act* (lambda (who node)
+                     (declare (ignore node))
+                     (when (eq who :map)
+                       (yield (list "z" (make-hash-table)) 4)
+                       t)))
+    (let ((outcome (handler-case (%cp-open :commit path)
+                     (error (c) c))))
+      (is (typep outcome 'error))
+      (is (not (typep outcome 'index-entry-error))))))
 
 (test an-old-key-with-no-order-refuses-the-commit
   "The one a function gives for the node as it was: it is searched for."
@@ -378,7 +498,7 @@ the key of a DEF-UNIQUE is 4 again."
                   in `((,table 1 :no-order) ("x" ,table :not-storable)
                        (,(copy-seq #*101) 1 :not-storable)
                        ,@(when (eq backend :bplus-tree)
-                           `((,(make-string 3000 :initial-element #\x) 1
+                           `((,(make-string 4100 :initial-element #\x) 1
                               :too-large))))
                 do (is-true (refused-p reason
                                        (lambda (who argument)
@@ -453,6 +573,37 @@ the key of a DEF-UNIQUE is 4 again."
                      :update)))
         (is (equal '(1 1) read) "~A" role)
         (is (equal '(1 7 3 nil) (getf (%cp-state g) :unique)) "~A" role)))))
+
+(test a-functions-reading-transaction-is-not-logged
+  "It took the next id and came first in the log: a slave that caught up
+then passed the outer commit by, as older."
+  (with-temp-directory (dir)
+    (let ((path (namestring dir)) (g nil))
+      (flet ((ids () (loop for log in (%rl-logged-ids g) append log)))
+        (unwind-protect
+             (progn
+               (setf g (apply #'make-graph :cp-graph path
+                              :buffer-pool-size 1000 *rl-master*))
+               (let* ((*graph* g) (committed '()) (before nil)
+                      (graph-db:*after-commit-hooks*
+                        (cons (lambda (tx)
+                                (push (graph-db::transaction-id tx)
+                                      committed))
+                              graph-db:*after-commit-hooks*)))
+                 (%cp-fill)
+                 (setf before (ids)
+                       committed '())
+                 (is (eq :ok (%cp-commit
+                              (lambda (who argument)
+                                (declare (ignore argument))
+                                (when (eq who :map)
+                                  (with-transaction () (%cp-find "a")))
+                                nil))))
+                 (is (equal (append before (last committed)) (ids)))
+                 (is (= 1 (length committed)))
+                 (is (null (graph-db::minimum-start-transaction-id
+                            (graph-db::transaction-manager g))))))
+          (when g (%cp-close g)))))))
 
 (test a-slave-plans-what-its-filter-keeps
   "A node that leaves the subset is deleted, one outside it never made."
@@ -747,6 +898,83 @@ reads as before, at once and after an open, and takes the next commit."
                                             :collect-p t)))))
         (let ((*graph* other)) (close-graph other :snapshot-p nil))))))
 
+(test a-commit-inside-one-to-another-store-is-still-inside
+  "GH #10053.  A function commits to another store, one of whose functions
+commits to this one: refused, and one that only reads is not."
+  (with-temp-directory (dir)
+    (let ((other (make-graph :cp-other (namestring dir)
+                             :buffer-pool-size 1000)))
+      (unwind-protect
+           (with-cp-store (g path)
+             (flet ((outcome (work &aux (begun nil))
+                      (let ((graph-db:*commit-validators*
+                              (cons (lambda (tx graph)
+                                      (declare (ignore tx))
+                                      (when (eq graph other)
+                                        (with-transaction (:graph g)
+                                          (let ((*graph* g))
+                                            (funcall work)))))
+                                    graph-db:*commit-validators*)))
+                        (%cp-commit
+                         (lambda (who argument)
+                           (declare (ignore argument))
+                           (when (and (eq who :geometry) (not begun))
+                             (setf begun t)
+                             (with-transaction (:graph other)
+                               (make-cp-note :text "seen")))
+                           nil)))))
+               (let ((before (%cp-state g)))
+                 (is (typep (outcome (lambda () (%cp-new "z" 9)))
+                            'write-during-commit-error))
+                 (is (equal before (%cp-state g))))
+               (is (eq :ok (outcome (lambda () (%cp-find "a")))))
+               (is (equal '(1 2 3 4) (getf (%cp-state g) :unique)))))
+        (let ((*graph* other)) (close-graph other :snapshot-p nil))))))
+
+(test a-commit-inside-one-to-a-store-of-its-clock-takes-an-id-of-its-own
+  "GH #10053.  Two stores share a system clock, and a function commits to the
+other: the id that the plan was made with is that commit's by then."
+  (with-temp-directory (sys)
+    (with-temp-directory (cdir)
+      (with-temp-directory (dir)
+        (let ((graph-db::*system-directory* (namestring sys))
+              (graph-db::*store-registry* nil)
+              (clock (open-system-clock (namestring cdir)))
+              (ids '()))
+          (unwind-protect
+               (flet ((store (name place)
+                        (make-graph name
+                                    (namestring (merge-pathnames place dir))
+                                    :buffer-pool-size 1000
+                                    :system-clock clock)))
+                 (let* ((g (store :cp-graph "one/"))
+                        (other (store :cp-other "two/"))
+                        (*graph* g))
+                   (unwind-protect
+                        (let ((graph-db:*after-commit-hooks*
+                                (list (lambda (tx)
+                                        (push (graph-db::transaction-id tx)
+                                              ids)))))
+                          (%cp-fill)
+                          (setf ids '())
+                          (is (eq :ok
+                                  (%cp-commit
+                                   (lambda (who argument)
+                                     (declare (ignore argument))
+                                     (when (and (eq who :geometry) (null ids))
+                                       (with-transaction (:graph other)
+                                         (make-cp-note :text "seen")))
+                                     nil))))
+                          (is (= 2 (length ids)))
+                          (is (apply #'> ids))
+                          (is (eql (first ids)
+                                   (graph-db::commit-epoch
+                                    (%cp-find "d")))))
+                     (dolist (s (list g other))
+                       (let ((*graph* s))
+                         (close-graph s :snapshot-p nil))))))
+            (close-system-clock clock)))))))
+
 ;;; --- A commit and its replay ----------------------------------------------
 
 (defun %cp-call-copying (dir name work)
@@ -841,7 +1069,13 @@ it wrote before.  NUMBER keeps the tags apart."
               (size (funcall next 20)))
           (flet ((change ()
                    (let ((new (copy (lookup-vertex (id node)))))
-                     (setf (slot-value new 'size) size
+                     (setf (slot-value new 'tag)
+                           (format nil "u~D-~D-~D" number i
+                                   (funcall next 1000000))
+                           (slot-value new 'spot)
+                           (graph-db:make-point
+                            (float (funcall next 100) 1d0) 50d0)
+                           (slot-value new 'size) size
                            (slot-value new 'label)
                            (if (zerop (funcall next 8)) nil label))
                      (save new))))
@@ -1053,9 +1287,10 @@ before them."
       (setf *cp-act* nil)
       (is-true (right-p) "~A, rebuilt" *cp-kind*))))
 
-(test totals-equal-a-rebuilds
-  "After each of 300 random transactions, with a node created, changed and
-deleted, and one changed and then deleted, among them."
+(test what-is-stored-equals-a-rebuild
+  "The totals after each of 300 random transactions, with a node created,
+changed and deleted, and one changed and then deleted, among them; and
+every index after the last."
   (loop for (order backend) in '((:lessp :skip-list) (:greaterp :skip-list)
                                  (:lessp :bplus-tree) (:greaterp :bplus-tree))
         do (let ((*cp-order* order))
@@ -1069,6 +1304,9 @@ deleted, and one changed and then deleted, among them."
                      order backend (length wrong) (first (last wrong))))
                (let ((entries (%cp-entries g)))
                  (regenerate-view g 'cp-item 'cp-by-label)
+                 (graph-db::regenerate-unique-indexes g)
+                 (graph-db::regenerate-secondary-indexes g)
+                 (graph-db::regenerate-spatial-indexes g)
                  (is (null (%cp-differences entries (%cp-entries g)))
                      "~A ~A" order backend))))))
 
@@ -1078,12 +1316,19 @@ deleted, and one changed and then deleted, among them."
     (with-transaction ()
       (let ((b (copy (%cp-find "b"))))
         (setf (slot-value b 'size) 9
+              (slot-value b 'spot) (graph-db:make-point 60d0 50d0)
               (slot-value b 'label) "changed")
         (save b)
         (mark-deleted b)))
     (is (equal '(("a" 1) ("c" 3)) (%cp-by-key (getf (%cp-state g) :rows)))
         "~A" *cp-kind*)
-    (is (equal '((("a" 1) ("c" 3)) 4) (%cp-totals g)) "~A" *cp-kind*)))
+    (is (equal '((("a" 1) ("c" 3)) 4) (%cp-totals g)) "~A" *cp-kind*)
+    (loop for (name entries) in (%cp-entries g)
+          when (eq :spatial (first (alexandria:ensure-list name)))
+            do (is (= 2 (length (remove-duplicates
+                                 (mapcar #'second (mapcar #'first entries))
+                                 :test #'equalp)))
+                   "~A" *cp-kind*))))
 
 (defun %cp-within (seconds function)
   "What FUNCTION gives, called in a thread of its own, or :HANGS after
@@ -1293,3 +1538,197 @@ while one reads it."
         (is (equal '((("a" 1) ("bb" 7) ("c" 3) ("d" 4)) 15)
                    (%cp-totals g))
             "~A" role)))))
+
+;;; --- Other threads beside a commit ----------------------------------------
+
+(defun %cp-scan-beside-commits (g where)
+  "Begin a scan in another thread WHERE of a commit that changes the item
+\"b\": in its :PLAN, or in its :WRITING before a node is stored.  Hold it at
+that item, commit to it again and make twenty more.  => what the scan then
+reads in it, its tag, size and label."
+  (let* ((system graph-db::*system-directory*)
+         (b (id (%cp-find "b")))
+         (reached (bt:make-semaphore))
+         (go-on (bt:make-semaphore))
+         (seen nil)
+         (thread nil))
+    (labels ((scan ()
+               (let ((*graph* g) (graph-db::*system-directory* system))
+                 (handler-case
+                     (map-vertices
+                      (lambda (node)
+                        (when (equalp b (id node))
+                          (bt:signal-semaphore reached)
+                          (bt:wait-on-semaphore go-on :timeout 20)
+                          (setf seen (list (slot-value node 'tag)
+                                           (slot-value node 'size)
+                                           (slot-value node 'label)))))
+                      g :vertex-type 'cp-item)
+                   (error (c) (setf seen c)))))
+             (begin ()
+               (unless thread
+                 ;; So that it reads the node, and not a copy in memory.
+                 (clrhash (graph-db::cache g))
+                 (setf thread (bt:make-thread #'scan :name "commit-plan"))
+                 (bt:wait-on-semaphore reached :timeout 10)))
+             (change (size act)
+               (is (eq :ok (%cp-commit
+                            act
+                            (lambda ()
+                              (let ((b (copy (%cp-find "b"))))
+                                (setf (slot-value b 'size) size
+                                      (slot-value b 'label)
+                                      (princ-to-string size))
+                                (save b))))))))
+      (ecase where
+        (:plan (change 10 (lambda (who argument)
+                            (declare (ignore argument))
+                            (when (eq who :map) (begin))
+                            nil)))
+        (:writing (%af-call-swapping
+                   'graph-db::finalize-tx-persistence
+                   (lambda (old)
+                     (lambda (&rest arguments)
+                       (multiple-value-prog1 (apply old arguments)
+                         (begin))))
+                   (lambda () (change 10 nil)))))
+      (change 11 nil)
+      (dotimes (i 20)
+        (with-transaction () (%cp-new (format nil "~D" i) (+ 100 i))))
+      (bt:signal-semaphore go-on)
+      (when thread (bt:join-thread thread))
+      seen)))
+
+(test a-scan-begun-in-a-commit-keeps-what-it-reads
+  "It read another node's data: what the commit replaced was freed by the
+next one, as if no scan had begun before."
+  (dolist (where '(:plan :writing))
+    (with-cp-store (g path)
+      (%cp-close g)
+      (setf g (%cp-open :commit path)
+            *graph* g)
+      (is (equal '("b" 2 "b") (%cp-scan-beside-commits g where))
+          "~A" where))))
+
+(defun %cp-beside (function &optional (limit 0.5))
+  "Call FUNCTION in another thread, and go on when it is done, when it holds
+commits off, or after LIMIT seconds: it may wait for this thread.  => the
+thread, whose value is FUNCTION's or an error."
+  (let ((graph *graph*)
+        (system graph-db::*system-directory*)
+        (holding nil)
+        (thread nil))
+    (%af-call-swapping
+     'graph-db::call-with-commits-held-off
+     (lambda (old)
+       (lambda (&rest arguments)
+         (setf holding t)
+         (apply old arguments)))
+     (lambda ()
+       (setf thread
+             (bt:make-thread
+              (lambda ()
+                (let ((*graph* graph)
+                      (graph-db::*system-directory* system))
+                  (handler-case (funcall function)
+                    (error (c) c))))
+              :name "commit-plan"))
+       (loop repeat (ceiling limit 0.05)
+             while (bt:thread-alive-p thread)
+             until holding
+             do (sleep 0.05))
+       (when holding
+         (sleep 0.1))))
+    thread))
+
+(defun %cp-regenerate-spots (g)
+  "Its places come from a method, which has no slot."
+  (graph-db::regenerate-spatial-index g 'cp-item nil))
+
+(test an-index-rebuilt-beside-a-commit-has-its-nodes
+  "The plan names the index that a rebuild drops."
+  (dolist (rebuild '(graph-db::regenerate-unique-indexes
+                     graph-db::regenerate-secondary-indexes
+                     graph-db::regenerate-spatial-indexes
+                     %cp-regenerate-spots
+                     graph-db::rebuild-count-indexes))
+    (with-cp-store (g path)
+      (let ((thread nil))
+        (is (eq :ok (%cp-commit
+                     (lambda (who argument)
+                       (declare (ignore argument))
+                       ;; After the plan has looked for the indexes.
+                       (when (and (eq who :count) (not thread))
+                         (setf thread
+                               (%cp-beside (lambda () (funcall rebuild g))
+                                           20)))
+                       nil))))
+        (is (not (typep (bt:join-thread thread) 'error)))
+        (let ((entries (%cp-entries g)))
+          (funcall rebuild g)
+          (is (null (%cp-differences entries (%cp-entries g)))
+              "~A" rebuild))))))
+
+(defmacro with-cp-declaration ((name) &body body)
+  "BODY, after which the index NAME, :INDEX, :UNIQUE or :COUNT, is no longer
+declared."
+  `(unwind-protect (progn ,@body)
+     (ecase ,name
+       (:index (undef-index cp-item :cp-graph :slots (label)))
+       (:unique (undef-unique cp-item :cp-graph :slots (label size)))
+       (:count (undef-count-index cp-item :cp-graph :slots (tag))))))
+
+(defun %cp-declare (name)
+  (ecase name
+    (:index (graph-db:ensure-index 'cp-item 'label :cp-graph))
+    (:unique (graph-db:ensure-unique 'cp-item '(label size) :cp-graph))
+    (:count (def-count-index cp-item (tag) :cp-graph))))
+
+(defun %cp-declared-holds-p (name g)
+  "Does the index NAME know the items \"a\" and \"d\"?"
+  (ecase name
+    (:index (loop for tag in '("a" "d")
+                  always (equal (list tag)
+                                (%cp-tags (index-lookup g 'cp-item 'label
+                                                        tag)))))
+    (:unique (loop for (tag size) in '(("a" 1) ("d" 4))
+                   always (typep (%cp-commit nil (lambda ()
+                                                   (%cp-new "x" size tag)))
+                                 'unique-constraint-violation)))
+    (:count (loop for tag in '("a" "d")
+                  always (eql 1 (count-index-lookup g 'cp-item 'tag tag))))))
+
+(test an-index-declared-beside-a-commit-has-its-nodes
+  "Declared while the commit's functions run, and a commit made between the
+declaration and the build."
+  (dolist (name '(:index :unique :count))
+    (with-cp-declaration (name)
+      (with-cp-store (g path)
+        (let ((thread nil))
+          (is (eq :ok (%cp-commit
+                       (lambda (who argument)
+                         (declare (ignore argument))
+                         ;; After the plan has looked for the indexes.
+                         (when (and (eq who :count) (not thread))
+                           (setf thread
+                                 (%cp-beside (lambda () (%cp-declare name))
+                                             20)))
+                         nil))))
+          (is (not (typep (bt:join-thread thread) 'error)))
+          (is-true (%cp-declared-holds-p name g) "~A, in a commit" name))))
+    (with-cp-declaration (name)
+      (with-cp-store (g path)
+        (let ((thread nil))
+          (%af-call-swapping
+           (ecase name
+             (:index 'graph-db::register-index-spec)
+             (:unique 'graph-db::register-unique-tuple-spec)
+             (:count 'graph-db::register-count-index-spec))
+           (lambda (old)
+             (lambda (&rest arguments)
+               (multiple-value-prog1 (apply old arguments)
+                 (setf thread (%cp-beside (lambda () (%cp-commit nil)))))))
+           (lambda () (%cp-declare name)))
+          (is (eq :ok (bt:join-thread thread)))
+          (is-true (%cp-declared-holds-p name g)
+                   "~A, and a commit between" name))))))

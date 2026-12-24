@@ -32,9 +32,11 @@ STORED: a list of the total that is there, or NIL."
   gone-p
   anew-p)
 
-(defstruct (view-change (:constructor %make-view-change (view)))
-  "The changed rows of VIEW, while its plan is made."
+(defstruct (view-change (:constructor %make-view-change (view check-p)))
+  "The changed rows of VIEW, while its plan is made.  CHECK-P: refuse an
+entry that VIEW cannot hold; only for a commit, which has changed nothing."
   view
+  check-p
   (index (view-skip-list view))
   ;; (NUMBER . KEY-HASH-FORM) -> VIEW-ROW; a node's number stands for its id.
   (rows (make-hash-table :test 'equal))
@@ -50,7 +52,8 @@ STORED: a list of the total that is there, or NIL."
 (defun %change-row (change number id key value gone-p)
   "Node ID, whose number is NUMBER, now has the row KEY with VALUE, or no
 longer has it."
-  (check-entry-order key (%view-place (view-change-view change)))
+  (when (view-change-check-p change)
+    (check-entry-order key (%view-place (view-change-view change))))
   (let* ((form (key-hash-form key))
          (place (cons number form))
          (row (gethash place (view-change-rows change)))
@@ -222,7 +225,8 @@ Rows come before totals: no total counts a row that is not stored."
                    (return-from %plan-view nil))
                  (funcall function index)))
              (put (key value stored)
-               (check-index-entry index key value (%view-place view))
+               (when (view-change-check-p change)
+                 (check-index-entry index key value (%view-place view)))
                (push (list '%set-view-entry index key value stored) steps))
              (take-out (key)
                (push (list 'remove-from-skip-list index key) steps))
@@ -248,16 +252,17 @@ Rows come before totals: no total counts a row that is not stored."
                    (%work-out-total-of-all totals change #'reading))))
     (%make-view-plan view index (nreverse steps))))
 
-(defun %plan-view-nodes (pairs graph)
+(defun %plan-view-nodes (pairs graph check-p)
   "The VIEW-PLANs for PAIRS of nodes, (OLD . NEW): the rows of OLD go out and
-those of NEW come in.  Either may be NIL."
+those of NEW come in.  Either may be NIL.  CHECK-P: as in VIEW-CHANGE."
   (let ((changes '())
         (by-class (make-hash-table :test 'eq))
         (numbers (make-id-table)))
     (labels ((change-of (view)
                (or (find view changes :key #'view-change-view)
                    (progn (compile-view-code view)
-                          (first (push (%make-view-change view) changes)))))
+                          (first (push (%make-view-change view check-p)
+                                       changes)))))
              (changes-of (class)
                (multiple-value-bind (known known-p) (gethash class by-class)
                  (if known-p
@@ -281,9 +286,9 @@ those of NEW come in.  Either may be NIL."
                           (%plan-view change numbers graph))
           when plan collect plan)))
 
-(defun plan-view-writes (writes graph)
+(defun plan-view-writes (writes graph &key check-p)
   "What WRITES change in GRAPH's views, for STORE-VIEW-PLANS.  Calls the map
-and the reduce functions, which may signal."
+and the reduce functions, which may signal.  CHECK-P: as in VIEW-CHANGE."
   (%plan-view-nodes
    (loop for write in writes
          collect (typecase write
@@ -291,7 +296,7 @@ and the reduce functions, which may signal."
                    (tx-delete (cons (old-node write) nil))
                    (tx-update (cons (old-node write) (node write)))
                    (t (cons nil (node write)))))
-   graph))
+   graph check-p))
 
 (defun store-view-plans (plans graph)
   "Store PLANS, each view group's under its write lock.  A view that was
@@ -311,4 +316,5 @@ dropped since it was planned is passed by."
 
 (defmethod remove-from-views ((graph graph) (node node))
   "Take NODE's rows out of the views of its class."
-  (store-view-plans (%plan-view-nodes (list (cons node nil)) graph) graph))
+  (store-view-plans (%plan-view-nodes (list (cons node nil)) graph nil)
+                    graph))

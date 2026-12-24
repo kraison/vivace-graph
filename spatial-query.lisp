@@ -437,6 +437,11 @@ schema, nor VERTEX nor EDGE, may hold a geometry (GH #521)."
                    (mapcar (lambda (claim) (find-class (first claim) nil))
                            (%store-schema-claims (schema graph)))))))
 
+(defmacro with-spatial-rebuild ((graph) &body body)
+  "BODY with no commit of GRAPH and no other rebuild under way."
+  `(with-commits-held-off (,graph)
+     (with-recursive-lock-held ((txn-lock ,graph)) ,@body)))
+
 (defun rebuild-spatial-indexes (graph)
   "Rebuild GRAPH's spatial indexes from scratch: drop every current index, then
 re-index each live node into the (owner . slot) index of each of its geometries.
@@ -462,7 +467,7 @@ The closing save lives HERE, inside the function, not left to callers as it once
 was: this function is exported, and a bare external call that relied on a caller's
 after-the-fact save would strand the sidecar on :COMPLETE NIL, forcing a needless
 full rebuild on every subsequent open until something happened to save it complete."
-  (with-recursive-lock-held ((txn-lock graph))
+  (with-spatial-rebuild (graph)
     ;; Bind *GRAPH*: NODE-GEOMETRY reads slots, and a node read that falls back to
     ;; the dynamic current graph must resolve in GRAPH, not in whatever the caller
     ;; happened to have current (the wrong-graph bug class).
@@ -523,7 +528,7 @@ DELETE-SPATIAL-INDEX just freed.  Marking the WHOLE sidecar incomplete for a
 single-index regenerate is heavier than strictly necessary -- it forces every
 OTHER index to re-derive too, on the next open after a crash, since the v3 format
 has no per-index completeness granularity -- but it is the safe direction."
-  (with-recursive-lock-held ((txn-lock graph))
+  (with-spatial-rebuild (graph)
     ;; Bind *GRAPH*: NODE-GEOMETRY reads slots, and a node read that falls back to
     ;; the dynamic current graph must resolve in GRAPH (the wrong-graph bug class).
     (let ((*graph* graph)

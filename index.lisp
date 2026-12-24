@@ -904,21 +904,22 @@ backend switch.  REBUILD then INSTALL, the same pair OPEN-GRAPH runs:
 REBUILD repopulates from the nodes, INSTALL recreates a DEF-INDEX whose
 owner has no live node.  Without INSTALL a declared-but-empty index would
 be dropped outright, and %REQUIRE-INDEX reads that as \"declared, empty\"
--- empty results, no error (GH #107)."
-  (when (secondary-indexes graph)
-    (maphash (lambda (k six)
-               (declare (ignore k))
-               (let ((sl (slot-index-skip-list six)))
-                 (when (and sl (view-index-p sl)) (delete-view-index sl))))
-             (secondary-indexes graph))
-    (clrhash (secondary-indexes graph)))
-  (rebuild-secondary-indexes graph)
-  (install-secondary-indexes graph)
-  (save-secondary-index-roots graph)
-  ;; The count maps move to the new backend with them and their roots
-  ;; are re-saved; the maps they replace retire to CLOSE-GRAPH (#361).
-  (rebuild-count-indexes graph)
-  (save-count-index-roots graph)
+-- empty results, no error (GH #107).  Commits to GRAPH wait meanwhile."
+  (with-commits-held-off (graph)
+    (when (secondary-indexes graph)
+      (maphash (lambda (k six)
+                 (declare (ignore k))
+                 (let ((sl (slot-index-skip-list six)))
+                   (when (and sl (view-index-p sl)) (delete-view-index sl))))
+               (secondary-indexes graph))
+      (clrhash (secondary-indexes graph)))
+    (rebuild-secondary-indexes graph)
+    (install-secondary-indexes graph)
+    (save-secondary-index-roots graph)
+    ;; The count maps move to the new backend with them and their roots
+    ;; are re-saved; the maps they replace retire to CLOSE-GRAPH (#361).
+    (rebuild-count-indexes graph)
+    (save-count-index-roots graph))
   graph)
 
 ;;; ---------------------------------------------------------------------------
@@ -1005,16 +1006,19 @@ with REGENERATE-SECONDARY-INDEXES."
 (defun ensure-index (owner-class slots graph-name &key canonicalize name)
   "Runtime twin of DEF-INDEX (GH #378): declare an ordered secondary
 index on OWNER-CLASS's SLOTS (a slot name or a list) in GRAPH-NAME from
-data, building it now if the graph is open.  Idempotent; returns the
-INDEX-SPEC.  The macro expands to this."
+data, building it now if the graph is open: commits to it wait meanwhile.
+Idempotent; returns the INDEX-SPEC.  The macro expands to this."
   (let ((spec (make-index-spec :owner-name owner-class
                                :slot-names (%normalize-slots slots)
                                :graph-name graph-name
                                :name name
                                :canonicalize canonicalize)))
-    (register-index-spec spec)
+    ;; Both, or a commit between makes the index, empty, and no build
+    ;; follows (GH #10061).
     (let ((g (lookup-graph graph-name)))
-      (when g (%ensure-index-built g spec)))
+      (with-commits-held-off (g)
+        (register-index-spec spec)
+        (when g (%ensure-index-built g spec))))
     spec))
 
 (defmacro undef-index (owner-class graph-name &key slots name)

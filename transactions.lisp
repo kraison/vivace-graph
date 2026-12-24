@@ -10,12 +10,13 @@
                 validate-value-constraints validate-cardinality-constraints
                 validate-domain-range-constraints))
 ;; write-plan.lisp (GH #10043).
-(declaim (ftype (function (t t) t) plan-writes)
+(declaim (ftype (function (t t t) t) plan-writes)
          (ftype (function (t) t) withdraw-plan write-plan-writes
                 write-plan-views write-plan-spatial write-plan-unique
                 write-plan-secondary write-plan-counts))
 ;; view-plan.lisp (GH #10043).
-(declaim (ftype (function (t t) t) plan-view-writes store-view-plans))
+(declaim (ftype (function (t t &key (:check-p t)) t) plan-view-writes)
+         (ftype (function (t t) t) store-view-plans))
 ;; count-journal.lisp (GH #521).
 (declaim (ftype (function (t t t) t)
                 prepare-count-pass finish-count-pass count-replay-mode))
@@ -932,9 +933,25 @@ tearing down mmaps (GH #170, fix round 1)."
     ;; never less.  Reading it inside the lock now (rather than before
     ;; it) costs nothing -- TM-PEEK-EPOCH is itself lock-free.
     (let* ((epoch (tm-peek-epoch transaction-manager))
+           (stored (storing-epoch transaction-manager))
            (token (incf (read-pin-counter transaction-manager))))
-      (setf (gethash token (read-pins transaction-manager)) epoch)
+      ;; What that commit is yet to replace, this reader still sees.
+      (setf (gethash token (read-pins transaction-manager))
+            (if stored (min stored epoch) epoch))
       token)))
+
+(defmacro with-storing-epoch ((transaction-manager) &body body)
+  "BODY, which draws the id of a commit and stores it whole.  A read pin
+taken meanwhile is no later than that id: it was, and the next commit freed
+what the reader read (GH #10059)."
+  (let ((tm (gensym "TM")))
+    `(let ((,tm ,transaction-manager))
+       (flet ((note (epoch)
+                (with-recursive-lock-held ((read-pins-lock ,tm))
+                  (setf (storing-epoch ,tm) epoch))))
+         (note (tm-current-epoch ,tm))
+         (unwind-protect (progn ,@body)
+           (note nil))))))
 
 (defun unpin-read-epoch (transaction-manager token)
   (with-recursive-lock-held ((read-pins-lock transaction-manager))
@@ -1668,8 +1685,10 @@ written).  Resolves the owner through %NODE-SPATIAL-OWNER-NAME, exactly as
   (%spatial-unindex-node graph (old-node write))
   (%spatial-index-node graph (node write)))
 
+;; Where it was stored: it may have been moved, and deleted at once
+;; (GH #10060).
 (defmethod apply-tx-write-to-spatial-index ((write tx-delete) graph)
-  (%spatial-unindex-node graph (node write)))
+  (%spatial-unindex-node graph (old-node write)))
 
 (defgeneric apply-tx-writes-to-spatial-index (writes graph)
   (:method (writes graph)
@@ -3299,6 +3318,11 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
    (read-pin-counter
     :accessor read-pin-counter
     :initform 0)
+   (storing-epoch
+    :accessor storing-epoch
+    :documentation "An id no later than that of the commit that is being
+    stored, or NIL.  Set under READ-PINS-LOCK."
+    :initform nil)
    ;; Detach quiescence (GH #170).  T = accepting everything.  :READ-ONLY =
    ;; pins/reads yes, new transactions no (Task 2's shadow window).
    ;; :OPENING = same admit-pins/refuse-transactions shape as :READ-ONLY,
@@ -3465,7 +3489,10 @@ leave meanwhile: none of the after-commit hooks is called for it"
                  (unwind-protect
                       (when completed
                         (funcall *end-of-transaction-action* *transaction*)
-                        (setf committed-tx *transaction*))
+                        ;; It is active yet if a commit's function only
+                        ;; read in it.
+                        (unless (eql (state *transaction*) :active)
+                          (setf committed-tx *transaction*)))
                    ;; Whole, whatever the caller's limit: a file or an
                    ;; entry left here stays for the image's life.
                    (holding-off-interrupts
@@ -4041,17 +4068,24 @@ TX, for after the commit."
                ,@body))
          (setf (kept-warnings ,tx) (nreverse ,kept))))))
 
-(defvar *committing* nil
-  "The transaction that this thread is committing, or NIL.")
+(defvar *committing* '()
+  "The transactions that this thread is committing, the innermost first.")
+
+(defun %inside-commit-p (tx)
+  "Is TX begun by a function that a commit to the same store calls?  Signals
+when it writes.  When not, there is nothing to commit: an id and an entry in
+the log would come before those of the commit around it."
+  (when (find (transaction-manager tx) *committing*
+              :key #'transaction-manager)
+    (when (writes tx)
+      (error 'write-during-commit-error :operation :commit))
+    t))
 
 (defmethod %commit ((tx tx))
-  (when (eql (state tx) :active)
-    (when (and *committing* (writes tx)
-               (eq (transaction-manager tx)
-                   (transaction-manager *committing*)))
-      (error 'write-during-commit-error :operation :commit))
+  (when (and (eql (state tx) :active)
+             (not (%inside-commit-p tx)))
     (let ((tm (transaction-manager tx))
-          (*committing* tx)
+          (*committing* (cons tx *committing*))
           (tmp nil)
           (fd nil)
           (renamed nil))
@@ -4110,10 +4144,10 @@ TX, for after the commit."
                ;; mismatch aborts before FINALIZE-TX-PERSISTENCE, so the node write
                ;; is never journaled/applied and no node/segment drift can occur.
                (validate-vector-segment-dimensions tx (graph tx))
-               ;; The application's code, all of it.  A refusal leaves a gap
-               ;; in the ids, as one of the rename does.
-               (setf (transaction-id tx) (tm-next-epoch tm))
-               (plan-writes tx (graph tx))
+               ;; The application's code, all of it.  The id is drawn once
+               ;; it is done: a reader or another store of the clock may
+               ;; come meanwhile, and to them an id drawn is one stored.
+               (plan-writes tx (graph tx) (tm-current-epoch tm))
                ;; Vector-segment capacity: same region, same reason.  This one
                ;; does not merely check -- it GROWS each segment to the capacity
                ;; this transaction needs, so APPLY-TRANSACTION does not need to
@@ -4133,36 +4167,38 @@ TX, for after the commit."
                ;; From the rename on, the transaction is to take effect
                ;; whole: a limit on its caller's time comes after it.
                (with-id-file ((graph tx))
-                 (holding-off-interrupts
-                   (finalize-tx-persistence tx tmp fd)
-                   (setf renamed t)
-                   ;; Inside the manager lock so that:
-                   ;; (a) applies happen in tx-id order (no lower-tx-id apply
-                   ;;     overwrites a higher one);
-                   ;; (b) the graph cache is updated before the lock is
-                   ;;     released: a transaction created after this commit
-                   ;;     (start-tx-id > this tx-id) reads the committed
-                   ;;     value, not a stale pre-apply snapshot.
-                   (apply-transaction tx (graph tx))
-                   ;; TX itself is kept, to validate others against.
-                   (setf (write-plan tx) nil)
-                   ;; Under the lock too: once it is released, a newer commit
-                   ;; may be applied, and this file must not be replayed over
-                   ;; it (GH #10027).
-                   (when (and fd (not (retain-committed-transaction-p
-                                       (graph tx))))
-                     (handler-case (%flag-transaction-file fd)
-                       (error (c)
-                         (log:error "Transaction ~D is committed, but ~A ~
+                 (with-storing-epoch (tm)
+                   (setf (transaction-id tx) (tm-next-epoch tm))
+                   (holding-off-interrupts
+                     (finalize-tx-persistence tx tmp fd)
+                     (setf renamed t)
+                     ;; Inside the manager lock so that:
+                     ;; (a) applies happen in tx-id order (no lower-tx-id apply
+                     ;;     overwrites a higher one);
+                     ;; (b) the graph cache is updated before the lock is
+                     ;;     released: a transaction created after this commit
+                     ;;     (start-tx-id > this tx-id) reads the committed
+                     ;;     value, not a stale pre-apply snapshot.
+                     (apply-transaction tx (graph tx))
+                     ;; TX itself is kept, to validate others against.
+                     (setf (write-plan tx) nil)
+                     ;; Under the lock too: once it is released, a newer commit
+                     ;; may be applied, and this file must not be replayed over
+                     ;; it (GH #10027).
+                     (when (and fd (not (retain-committed-transaction-p
+                                         (graph tx))))
+                       (handler-case (%flag-transaction-file fd)
+                         (error (c)
+                           (log:error "Transaction ~D is committed, but ~A ~
 cannot be marked (~A): killed before it is deleted, an open applies it again"
-                                    (transaction-id tx)
-                                    (transaction-pathname tx)
-                                    c)
-                         ;; Of one that wrote nothing, it is harmless.
-                         (when (writes tx)
-                           (note-unmarked-file (transaction-pathname tx)
-                                               tm)))))
-                   (setf (state tx) :committed)))))
+                                      (transaction-id tx)
+                                      (transaction-pathname tx)
+                                      c)
+                           ;; Of one that wrote nothing, it is harmless.
+                           (when (writes tx)
+                             (note-unmarked-file (transaction-pathname tx)
+                                                 tm)))))
+                     (setf (state tx) :committed))))))
         ;; The .txn file's descriptor, on every way out.
         (when fd
           (%posix-close fd))

@@ -694,8 +694,8 @@ null semantics a reader would assume were unchanged (GH #107)."
   "Runtime twin of DEF-UNIQUE (GH #378): declare the uniqueness
 constraint on OWNER-CLASS's SLOTS tuple in GRAPH-NAME from data, building
 it now -- STRICTLY, a pre-existing duplicate signals -- if the graph is
-open.  Idempotent; returns the UNIQUE-TUPLE-SPEC.  The macro expands to
-this."
+open: commits to it wait meanwhile.  Idempotent; returns the
+UNIQUE-TUPLE-SPEC.  The macro expands to this."
   (let ((spec (make-unique-tuple-spec
                :owner-name owner-class
                :slot-names (%normalize-slots slots)
@@ -703,9 +703,11 @@ this."
                :name name
                :canonicalize canonicalize
                :scope scope)))
-    (register-unique-tuple-spec spec)
+    ;; Or a commit planned before would not claim its keys (GH #10061).
     (let ((g (lookup-graph graph-name)))
-      (when g (%ensure-unique-tuple-built g spec :strict-p t)))
+      (with-commits-held-off (g)
+        (register-unique-tuple-spec spec)
+        (when g (%ensure-unique-tuple-built g spec :strict-p t))))
     spec))
 
 (defmacro undef-unique (owner-class graph-name &key slots name)
@@ -1075,13 +1077,14 @@ skip list -> B+ tree): reopen with :INDEX-BACKEND :BPLUS-TREE, then call this (t
 parallel of REGENERATE-ALL-VIEWS / REBUILD-SPATIAL-INDEX).  Unlike REBUILD-UNIQUE-
 INDEXES, which reuses whatever index is already present, this frees the old backing
 stores first so the rebuild creates fresh ones on the new backend, then persists
-the new backend tags to the sidecar."
-  (drop-unique-indexes graph)            ; %UNIQUE-INDEX-FOR now recreates fresh
-  (rebuild-unique-indexes graph)                 ; repopulate on the current backend
-  ;; One whose type has no node, as an open's installs (GH #651).
-  (install-unique-slot-constraints graph)
-  (install-unique-tuple-constraints graph)
-  (save-unique-index-roots graph)                ; persist new backend tags
+the new backend tags to the sidecar.  Commits to GRAPH wait meanwhile."
+  (with-commits-held-off (graph)
+    (drop-unique-indexes graph)          ; %UNIQUE-INDEX-FOR now recreates fresh
+    (rebuild-unique-indexes graph)       ; repopulate on the current backend
+    ;; One whose type has no node, as an open's installs (GH #651).
+    (install-unique-slot-constraints graph)
+    (install-unique-tuple-constraints graph)
+    (save-unique-index-roots graph))     ; persist new backend tags
   graph)
 
 ;;; ---------------------------------------------------------------------------

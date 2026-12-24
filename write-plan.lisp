@@ -34,12 +34,13 @@ read it.  The apply sets the same again."
     ;; What cannot be stored signals here; a log file has shown it before.
     (maybe-initialize-bytes node)))
 
-(defun plan-writes (tx graph)
+(defun plan-writes (tx graph epoch)
   "Make TX's plan, for GRAPH, and put it on TX.  Every function of the
-application that the commit calls is called here, and may signal.  Trap:
-until the plan is withdrawn or stored, the nodes have their new heads."
+application that the commit calls is called here, and may signal.  EPOCH is
+the next id: with a shared clock, another store may draw it before TX does.
+Trap: until the plan is withdrawn or stored, the nodes have their new heads."
   (let* ((*graph* graph)
-         (*commit-epoch* (transaction-id tx))
+         (*commit-epoch* epoch)
          (*read-own-writes* t)
          (writes (if (slave-graph-p graph)
                      ;; By the nodes that are stored, not by TX's own.
@@ -52,7 +53,7 @@ until the plan is withdrawn or stored, the nodes have their new heads."
     (dolist (write writes)
       (%plan-head plan write graph))
     (setf (write-plan-views plan)
-          (plan-view-writes writes graph)
+          (plan-view-writes writes graph :check-p t)
           (write-plan-spatial plan)
           (planned-steps (apply-tx-writes-to-spatial-index writes graph))
           (write-plan-unique plan)
