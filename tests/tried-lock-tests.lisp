@@ -143,4 +143,6 @@ takes it TAKES times."
                   (setf stop t))))))
       (is (plusp taken))
       (is (null (sb-thread:mutex-owner (graph-db::tried-lock-mutex lock))))
+      (is (zerop (car (graph-db::tried-lock-waiting lock)))
+          "a thread that left while it waited is not counted")
       (is-true (%tl-free-p lock)))))
