@@ -55,7 +55,27 @@ between releases; cutting a release renames it to the new version and dates it.
   its writing takes. `tests/commit-kill.sh` kills a process before each
   step (#10029).
 
+- **`write-during-commit-error`** (#10053) and **`index-entry-error`**
+  (#10043): a commit refused because of what one of your functions did, or
+  a key it gave. Manual, Chapter 5, "A time limit round a transaction".
+
 ### Changed
+
+- **A commit calls your functions before it takes effect** (#10043): a
+  view's map and reduce functions, `node-geometry` methods,
+  `:canonicalize` and `:current-p` functions. An error in one refuses the
+  whole commit and reaches the caller of `with-transaction`; it left part
+  of the commit in the store. A time limit ends one that never returns.
+  They see the transaction's own nodes and edges, as before.
+  **They may only read**: one that writes gets
+  `write-during-commit-error`. A key without an order, one that cannot be
+  stored and one too long for a B+ tree index are refused with
+  `index-entry-error` before anything changes. Not yet covered: the log
+  files an open applies, a slave's apply, a restore and a device's pull
+  (#10046).
+
+- **A reduce function gets a key's rows in no particular order** (#10043),
+  and a total is stored, never added to in place.
 
 - **A transaction's cost follows what it writes, not its square** (#658).
   A read inside a transaction rebuilt a table of everything the
@@ -345,6 +365,25 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A view's totals could be wrong for good.** After a kill the next open
+  counted a transaction twice (#10039). A view kept a total when its last
+  row had gone, and counted a key twice that a node yields twice (#10040).
+  A node that one transaction changed and deleted left its old row behind
+  (#10054). In a `:greaterp` view, totals drifted after updates and
+  deletes. **A total that is wrong in a store already stays so**: rebuild
+  the view once with `regenerate-view`.
+
+- **A view's map function that read another view hung the store**
+  (#10055), when the view was of the same class. It still does in a
+  rebuild.
+
+- **A function that wrote during a commit lost what it wrote** (#10053), or
+  left the node and its indexes disagreeing. The commit is now refused.
+
+- **An insert into a B+ tree index could fail on entries of very different
+  lengths** (#10043), and leave an index whose scan never ended. A full
+  page was split at half its octets, which could leave one half too large.
+
 - **A time limit could leave part of a commit in the open store**
   (#10029), as could an interrupt, the end of the thread, or a handler
   that leaves from a warning. The part was visible, and the next open
@@ -355,13 +394,9 @@ between releases; cutting a release renames it to the new version and dates it.
   and the log files an open applies. **A limit can now go off although the
   transaction took effect**: ask `transaction-committed-p`. Its
   after-commit hooks are then skipped, which the log says; with forward
-  rules, `run-rules` derives what they would have. **Application code that
-  runs in the writing**, such as a view's map function, can no longer be
-  ended by a time limit, its own included: one that never returns stops
-  all commits until the process is killed. Not covered: an error in the
-  writing itself, such as a full disk or a view function that fails
-  (#10043 to #10045), and ECL, whose own form lets interrupts in
-  (#10047).
+  rules, `run-rules` derives what they would have. Not covered: an error
+  in the writing itself, such as a full disk (#10044, #10045), and ECL,
+  whose own form lets interrupts in (#10047).
 
 - **`transaction-id.dat` is opened before a commit takes effect**
   (#10029), not after. A commit that cannot open it is refused with

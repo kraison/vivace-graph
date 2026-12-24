@@ -48,7 +48,9 @@ against the #10042 branch, 2026-12-24 (#10029: a commit settles an older
 log file first, holds time limits off while it writes, marks its log file
 under the lock and signals its warnings last, in the commit figure; the
 lines cited in `transactions.lisp` are older, and `docs/commit-steps.md`
-names each step's function).
+names each step's function), and against the #10043 branch, 2026-12-24 (a
+commit calls the application's code and works out every index entry before
+the rename, and then only stores them, in the commit figure).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -299,10 +301,11 @@ commit path takes them, outermost first: the transaction-manager lock
 is a recursive mutex, one per store, and the retry fallback holds it
 for a whole body. Nothing may wait for the manager's lock with a view's
 held: a view walk lets go of it before it calls its function, and a
-rebuild of a view takes the manager's first (#568). A commit waits in
-each view group lock's queue, in class-name order, and while it waits
-no new reader gets in; it used to try without waiting and sleep, and
-readers could keep it out (#575). The per-class
+rebuild of a view takes the manager's first (#568). A commit calls a
+view's functions with no view's lock held (#10043). It then takes one
+view group's lock at a time, and waits in its queue: meanwhile no new
+reader gets in. It used to try without waiting and sleep, and readers
+could keep it out (#575). The per-class
 read-write locks the schema creates are taken by nothing. Not drawn:
 CCL's short-lived "Timed Process" threads under every
 `receive-message` poll, log4cl's watcher thread (started only by an
@@ -336,9 +339,11 @@ it in prose; this is the same path with its lock boundary drawn. Off
 the lock, a transaction registers, runs its body against the versions
 visible at its start epoch, and serializes its writes to a temporary
 journal file. Under the transaction-manager lock it is validated
-against every transaction committed since it started, given its epoch,
-which is written into the journal file's header, made durable by one
-rename, applied, handed to the slave sessions, and marked as applied. A
+against every transaction committed since it started, given its epoch, and
+planned: the application's functions are called and every index entry is
+worked out, and an error there refuses the commit (#10043). Then the epoch
+is written into the journal file's header, one rename makes it durable,
+and it is applied, handed to the slave sessions, and marked as applied. A
 master or a peer logs it after the rename; if it cannot, it undoes the
 rename, and the commit fails. From the rename to the mark no time limit,
 interrupt or end of the thread cuts it (#10029; on ECL they still can,

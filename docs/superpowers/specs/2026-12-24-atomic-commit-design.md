@@ -105,8 +105,10 @@ and holds for each structure what to put, remove and set:
 | Count indexes | as now (#521); their journal file is made in step 5 | |
 | A peer's records of an op | the applied op and the field stamps | |
 
-- **Order is checked by looking.** Each new key is searched for in its
-  index, and the plan's own keys are sorted with the index's order.
+- **Order is checked by comparing a key with itself**, part by part inside
+  lists and vectors (`check-entry-order`). As built (#10043): a search
+  meets only some of an index's keys, and none in an empty one, so a key
+  with no order could pass it.
 - **The application's code sees the transaction as if it were
   applied**, through the overlay that lets a transaction read its own
   writes (#408). Tried: a view whose function follows edges made in
@@ -127,6 +129,11 @@ and holds for each structure what to put, remove and set:
 - **Warnings raised under the lock are kept**, and issued last of all,
   so that a caller's handler cannot leave the commit or skip a hook.
 - **The code runs no more often than now**, only earlier.
+- **It may only read** (#10053, as built): a write signals where it is
+  made, so the error's backtrace names the function.
+- **Two things stay in the writing**: the application's code for writes
+  that have no plan, which are those of an open, a slave, a restore and a
+  pull (#10046), and a peer's records of its own op, at step 7 (#10044).
 
 ## 5. Room
 

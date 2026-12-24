@@ -771,6 +771,9 @@ COMMIT = [
                         "*read-own-writes* nil; vector-segment checks"]),
         ("the epoch", ["transaction-id = tm-next-epoch: the shadow lease,",
                        "else the system clock, else the store's counter"]),
+        ("plan", ["the views', indexes' and geometry functions are",
+                  "called, and every row, key, total and count worked",
+                  "out: an error or a limit refuses the commit"]),
         ("prune", ["prune-committed-transactions keeps what a",
                    ":committing transaction still needs"]),
         ("limits held off", ["transaction-id.dat is opened; from here to the",
@@ -779,10 +782,10 @@ COMMIT = [
         ("finalize", ["the id into the file's header, then rename to",
                       "tx/<hex id>.txn: the durability point; masters",
                       "and peers append replication-<id>.log"]),
-        ("apply", ["the count plan to count-journal.dat; *commit-epoch*;",
-                   "archive the old head on prev-pointer; cache; views;",
-                   "spatial; vectors; unique and secondary indexes; the",
-                   "planned counts set; reap-old-versions; watermark"]),
+        ("apply", ["what was planned, stored: the counts to",
+                   "count-journal.dat; the old head archived on",
+                   "prev-pointer; cache; views; spatial; vectors; unique",
+                   "and secondary indexes; counts; reap; watermark"]),
         ("broadcast", ["a master: the tx into each slave session's mailbox"]),
         ("mark", ["the .txn's header says it is applied; state",
                   ":committed; the limits are let through"])]),
@@ -839,11 +842,11 @@ def fig_commit():
           ["prep-<seq>.txn-tmp, then",
            "<hex id>.txn; replication-<id>.log",
            "for masters and peers"], "store")
-    f.cyl(FX, 670, FW, 90, "heap.dat",
+    f.cyl(FX, 727, FW, 90, "heap.dat",
           ["the archived head and its",
            "prev-pointer; the new data;",
            "reaped chains cut"], "store")
-    f.box(FX, 800, FW, 108, "slave sessions · forward timer",
+    f.box(FX, 857, FW, 108, "slave sessions · forward timer",
           ["the broadcast fills each session's",
            "mailbox while the lock is held; the",
            "hooks drain the forward queue on",
@@ -861,12 +864,12 @@ def fig_commit():
     f.edge([(PX + PW, r[0] + 14), (FX, r[0] + 14)])
     f.label(LANE, r[0] + 8, "write", "middle")
     r = rows["broadcast"]
-    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 822),
-            (FX, 822)])
+    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 879),
+            (FX, 879)])
     f.label(LANE - 6, r[0] + 6, "mailbox", "end")
     r = rows["hooks"]
-    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 890),
-            (FX, 890)])
+    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 947),
+            (FX, 947)])
     f.label(LANE - 6, r[0] + 6, "drain", "end")
     # side notes
     f.box(SX, 40, SW, 124, "the retry and the fallback",
