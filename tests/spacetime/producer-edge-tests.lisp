@@ -272,8 +272,10 @@ for that save; it is not stored without its producer edge (GH #10049)."
            (system-directory graph-db::*system-directory*)
            (type-registry graph-db::*type-registry*)
            (rename (fdefinition 'graph-db::%posix-rename))
+           (find (fdefinition 'graph-db::%find-registered-node-type))
            (saver nil)
            (in-save (bt:make-semaphore))
+           (adopting (bt:make-semaphore))
            (go-on (bt:make-semaphore))
            (claim nil)
            (failure nil)
@@ -287,6 +289,12 @@ for that save; it is not stored without its producer edge (GH #10049)."
                        (bt:signal-semaphore in-save)
                        (bt:wait-on-semaphore go-on :timeout 30))
                      (apply rename args)))
+             ;; The last call a writer makes before it takes the lock.
+             (setf (fdefinition 'graph-db::%find-registered-node-type)
+                   (lambda (&rest args)
+                     (unless (eq (bt:current-thread) saver)
+                       (bt:signal-semaphore adopting))
+                     (apply find args)))
              (setf save
                    (bt:make-thread
                     (lambda ()
@@ -304,13 +312,15 @@ for that save; it is not stored without its producer edge (GH #10049)."
                             (setf claim (with-transaction ()
                                           (pe-write :unary)))
                           (error (c) (setf failure c)))))))
-             ;; Long enough to reach the lock; the writer then waits.
-             (sleep 0.5)
+             (is-true (bt:wait-on-semaphore adopting :timeout 30))
+             ;; A few instructions to the lock; the writer then waits.
+             (sleep 0.2)
              (bt:signal-semaphore go-on)
              (bt:join-thread save)
              (bt:join-thread writer))
         (bt:signal-semaphore go-on)
-        (setf (fdefinition 'graph-db::%posix-rename) rename))
+        (setf (fdefinition 'graph-db::%posix-rename) rename
+              (fdefinition 'graph-db::%find-registered-node-type) find))
       (is (null failure) "~A" failure)
       (when claim
         (pe-check-edge claim (id maker))))))

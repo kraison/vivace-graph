@@ -354,6 +354,8 @@ class has no default store (:DEFAULT-STORE NIL).  Pass :GRAPH ~
 explicitly (GH #172)."
                            (default-store-not-open-class c)))))))
 
+;; A test swaps it (CLAUDE.md, engine traps).
+(declaim (notinline %find-registered-node-type))
 (defun %find-registered-node-type (name kind &optional prefer-store)
   "The registered META whose class symbol is NAME (EQ -- package-aware)
 and parent KIND. A class may be registered under more than one store
