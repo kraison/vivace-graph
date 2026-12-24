@@ -40,6 +40,8 @@ is the key.  Set, not bound: a commit may run in a thread of its own.")
 (def-count-index cp-item (label) :cp-graph
   :name cp-labels :current-p cp-current-p :canonicalize cp-count-key)
 
+(def-edge cp-link () ((size :type integer)) :cp-graph)
+
 (defmethod node-geometry ((node cp-item))
   (%cp-called :geometry node)
   (slot-value node 'spot))
@@ -57,15 +59,28 @@ is the key.  Set, not bound: a commit may run in a thread of its own.")
 
 (defun %cp-find (tag) (unique-lookup *graph* 'cp-item 'tag tag))
 
+(defvar *cp-order* :lessp
+  "The order of the view CP-BY-LABEL in a new store.")
+
+(defun %cp-view ()
+  (macrolet ((in-order (order)
+               `(def-view cp-by-label ,order (cp-item :cp-graph)
+                  (:map (lambda (n)
+                          (%cp-called :map n)
+                          (yield (slot-value n 'label)
+                                 (slot-value n 'size))))
+                  (:reduce (lambda (keys values)
+                             (%cp-called :reduce keys)
+                             (reduce #'+ values))))))
+    (ecase *cp-order*
+      (:lessp (in-order :lessp))
+      (:greaterp (in-order :greaterp)))))
+
 (defun %cp-fill ()
-  "The view and three items, in the new store *GRAPH*."
-  (def-view cp-by-label :lessp (cp-item :cp-graph)
-    (:map (lambda (n)
-            (%cp-called :map n)
-            (yield (slot-value n 'label) (slot-value n 'size))))
-    (:reduce (lambda (keys values)
-               (%cp-called :reduce keys)
-               (reduce #'+ values))))
+  "The views and three items, in the new store *GRAPH*."
+  (%cp-view)
+  (def-view cp-links :lessp (cp-link :cp-graph)
+    (:map (lambda (e) (yield (slot-value e 'size) nil))))
   (with-transaction ()
     (%cp-new "a" 1)
     (%cp-new "b" 2)
@@ -237,16 +252,11 @@ does not leave the store as it was."
                       unless (%cp-whole-after-p role backend write name call)
                         collect (list name write call))))))
 
-(defparameter *cp-broken*
-  '(:map :reduce)
-  "The functions in which an error still breaks a commit.")
-
-(test an-error-in-application-code-still-breaks-these
-  "GH #10043.  One that is mended fails here until it is off the list."
+(test an-error-in-application-code-changes-nothing
+  "In any call of any of them, in a create, an update and a delete."
   (dolist (role '(:commit :memory :peer))
-    (is (equal *cp-broken*
-               (remove-duplicates (mapcar #'first (%cp-broken :role role))))
-        "~A" role)))
+    (let ((broken (%cp-broken :role role)))
+      (is (null broken) "~A: ~S" role broken))))
 
 ;;; --- Keys that no index can hold ------------------------------------------
 
@@ -578,3 +588,263 @@ before them."
                               collect way)))
             (is (null (%cp-differences (second committed)
                                        (second replayed))))))))))
+
+;;; --- Views and their totals -----------------------------------------------
+
+(defvar *cp-kind* nil
+  "The kind of store that WITH-EACH-CP-STORE is at, for a message.")
+
+(defmacro with-each-cp-store ((g path role) &body body)
+  "BODY with a store of each kind in turn, CP-BY-LABEL in either order."
+  (let ((order (gensym "ORDER")) (backend (gensym "BACKEND")))
+    `(loop for (,order ,role ,backend)
+             in '((:lessp :commit :skip-list) (:greaterp :commit :skip-list)
+                  (:lessp :commit :bplus-tree) (:greaterp :commit :bplus-tree)
+                  (:lessp :memory :skip-list) (:greaterp :memory :skip-list))
+           do (let ((*cp-order* ,order)
+                    (*cp-kind* (list ,order ,role ,backend)))
+                (with-cp-store (,g ,path :role ,role :backend ,backend)
+                  ,@body)))))
+
+(defun %cp-by-key (totals)
+  (sort (copy-list totals) #'string<
+        :key (lambda (r) (princ-to-string (first r)))))
+
+(defun %cp-totals (g)
+  "The totals of CP-BY-LABEL by their keys, and the one over all keys."
+  (flet ((read-view (&rest options)
+           (apply #'invoke-graph-view 'cp-item 'cp-by-label :graph g options)))
+    (list (%cp-by-key (%cp-rows (read-view :group-p t)))
+          (cdr (assoc :value (read-view))))))
+
+(defun %cp-scanned-totals (g)
+  "What %CP-TOTALS should be, by the nodes."
+  (let ((totals '()))
+    (map-vertices (lambda (n)
+                    (let ((total (assoc (slot-value n 'label) totals
+                                        :test #'equal)))
+                      (if total
+                          (incf (second total) (slot-value n 'size))
+                          (push (list (slot-value n 'label)
+                                      (slot-value n 'size))
+                                totals))))
+                  g :vertex-type 'cp-item)
+    (list (%cp-by-key totals)
+          (and totals (reduce #'+ totals :key #'second)))))
+
+(test a-replay-counts-a-transaction-once
+  "GH #10039.  The log file of a commit that is whole, applied again."
+  (with-each-cp-store (g path role)
+    (dolist (write '(:create :update :delete))
+      (let ((octets nil) (place nil))
+        (%cp-call-seeing-logs
+         (lambda () (is (eq :ok (%cp-commit nil write))))
+         (lambda (o p) (setf octets o place p)))
+        (let ((state (%cp-state g)))
+          (%cp-close (shiftf g nil))
+          ;; A memory graph's log files are its journal, and stay.
+          (unless (probe-file place) (%cs-write-file octets place))
+          (setf g (%cp-open role path)
+                *graph* g)
+          (is (equal state (%cp-state g)) "~A ~A" *cp-kind* write)
+          (is (equal (%cp-scanned-totals g) (%cp-totals g))
+              "~A ~A" *cp-kind* write))))))
+
+(test a-view-with-no-rows-has-no-total
+  "GH #10040."
+  (with-each-cp-store (g path role)
+    (with-transaction ()
+      (dolist (tag '("a" "b" "c")) (mark-deleted (%cp-find tag))))
+    (is (equal '(() nil) (%cp-totals g)) "~A" *cp-kind*)
+    (with-transaction () (%cp-new "d" 7))
+    (is (equal '((("d" 7)) 7) (%cp-totals g)) "~A" *cp-kind*)))
+
+(test a-key-yielded-twice-for-a-node-counts-once
+  "With the value yielded last, after a commit and after a rebuild."
+  (with-each-cp-store (g path role)
+    (flet ((twice (who argument)
+             (when (eq who :map)
+               (yield (slot-value argument 'label) 90))
+             nil)
+           (right-p ()
+             (and (equal '((("a" 1) ("b" 2) ("c" 3) ("d" 4)) 10)
+                         (%cp-totals g))
+                  (= 4 (length (getf (%cp-state g) :rows))))))
+      (is (eq :ok (%cp-commit #'twice)))
+      (is-true (right-p) "~A" *cp-kind*)
+      (setf *cp-act* #'twice)
+      (regenerate-view g 'cp-item 'cp-by-label)
+      (setf *cp-act* nil)
+      (is-true (right-p) "~A, rebuilt" *cp-kind*))))
+
+(test totals-equal-a-rebuilds
+  "After each of 300 random transactions, with a node created, changed and
+deleted, and one changed and then deleted, among them."
+  (loop for (order backend) in '((:lessp :skip-list) (:greaterp :skip-list)
+                                 (:lessp :bplus-tree) (:greaterp :bplus-tree))
+        do (let ((*cp-order* order))
+             (with-cp-store (g path :backend backend)
+               (let ((next (%bpt-numbers 7)) (wrong '()))
+                 (dotimes (i 300)
+                   (%cp-random-commit next i)
+                   (unless (equal (%cp-scanned-totals g) (%cp-totals g))
+                     (push i wrong)))
+                 (is (null wrong) "~A ~A: ~D wrong, the first after ~A"
+                     order backend (length wrong) (first (last wrong))))
+               (let ((entries (%cp-entries g)))
+                 (regenerate-view g 'cp-item 'cp-by-label)
+                 (is (null (%cp-differences entries (%cp-entries g)))
+                     "~A ~A" order backend))))))
+
+(test a-node-changed-and-deleted-at-once-leaves-no-row
+  "GH #10054."
+  (with-each-cp-store (g path role)
+    (with-transaction ()
+      (let ((b (copy (%cp-find "b"))))
+        (setf (slot-value b 'size) 9
+              (slot-value b 'label) "changed")
+        (save b)
+        (mark-deleted b)))
+    (is (equal '(("a" 1) ("c" 3)) (%cp-by-key (getf (%cp-state g) :rows)))
+        "~A" *cp-kind*)
+    (is (equal '((("a" 1) ("c" 3)) 4) (%cp-totals g)) "~A" *cp-kind*)))
+
+(defun %cp-within (seconds function)
+  "What FUNCTION gives, called in a thread of its own, or :HANGS after
+SECONDS: the thread is then left as it is, and so must its store be."
+  (let* ((graph *graph*)
+         (system graph-db::*system-directory*)
+         (outcome :hangs)
+         (thread (bt:make-thread
+                  (lambda ()
+                    (let ((*graph* graph)
+                          (graph-db::*system-directory* system))
+                      (setf outcome (funcall function))))
+                  :name "commit-plan")))
+    (loop repeat (* 20 seconds)
+          while (bt:thread-alive-p thread)
+          do (sleep 0.05))
+    outcome))
+
+(test a-view-function-that-never-returns-ends-by-a-time-limit
+  "It gives up after 10 seconds here, so that a red run ends."
+  #+ccl (skip "CCL does not end a thread's work by a limit there")
+  #-ccl
+  (with-cp-store (g path)
+    (dolist (name '(:map :reduce))
+      (let* ((before (%cp-state g))
+             (start (get-internal-real-time))
+             (outcome
+               (%cp-within
+                15
+                (lambda ()
+                  (handler-case
+                      (bt:with-timeout (1)
+                        (%cp-commit (lambda (who argument)
+                                      (declare (ignore argument))
+                                      (when (eq who name)
+                                        (loop repeat 200 do (sleep 0.05)))
+                                      nil)
+                                    (lambda ()
+                                      (%cp-new (string name) 4 "a"))))
+                    (bt:timeout () :limit))))))
+        (is (not (member outcome '(:ok :hangs))) "~A: ~A" name outcome)
+        (is (> 6 (/ (- (get-internal-real-time) start)
+                    internal-time-units-per-second))
+            "~A" name)
+        (is (equal before (%cp-state g)) "~A" name)))))
+
+(test a-view-function-may-read-any-view
+  "GH #10055.  Of its own type and of another, which it sees as they are
+without its transaction."
+  (dolist (name '(:map :reduce))
+    (with-cp-store (g path)
+      (with-transaction ()
+        (make-cp-link :from (%cp-find "a") :to (%cp-find "b") :size 1))
+      (flet ((seen ()
+               (flet ((rows (type view)
+                        (map-view (lambda (key id value)
+                                    (declare (ignore id))
+                                    (list key value))
+                                  type view :graph g :collect-p t)))
+                 (list (rows 'cp-item 'cp-by-label)
+                       (rows 'cp-link 'cp-links)
+                       (%cp-totals g)))))
+        (let* ((before (seen))
+               (others '())
+               (outcome
+                 (%cp-within
+                  10
+                  (lambda ()
+                    (%cp-commit (lambda (who argument)
+                                  (declare (ignore argument))
+                                  (when (eq who name)
+                                    (let ((now (seen)))
+                                      (push (equal before now) others)))
+                                  nil)
+                                (lambda ()
+                                  (make-cp-link :from (%cp-find "c")
+                                                :to (%cp-new "d" 4 "a")
+                                                :size 2)))))))
+          (is (eq :ok outcome) "~A: ~A" name outcome)
+          (is (and others (every #'identity others)) "~A: ~A" name others)
+          (when (eq :hangs outcome)
+            (setf g nil)
+            (return))
+          (is (equal '((("a" 5) ("b" 2) ("c" 3)) 10) (%cp-totals g))))))))
+
+(test a-view-function-sees-its-transactions-nodes-and-edges
+  (dolist (role '(:commit :memory))
+    (with-cp-store (g path :role role)
+      (let ((seen '()))
+        (flet ((look (who argument)
+                 (declare (ignore argument))
+                 (when (eq who :map)
+                   (push (list (%cp-by-key
+                                (map-vertices
+                                 (lambda (n)
+                                   (list (slot-value n 'tag)
+                                         (slot-value n 'size)))
+                                 g :collect-p t :vertex-type 'cp-item))
+                               (map-edges
+                                (lambda (e)
+                                  (slot-value (lookup-vertex (to e)) 'tag))
+                                g :collect-p t :edge-type 'cp-link))
+                         seen))
+                 nil))
+          (is (eq :ok (%cp-commit
+                       #'look
+                       (lambda ()
+                         (let ((b (copy (%cp-find "b"))))
+                           (setf (slot-value b 'size) 7)
+                           (make-cp-link :from b :to (%cp-new "d" 4) :size 1)
+                           (save b)
+                           (mark-deleted (%cp-find "c"))))))))
+        (is (<= 3 (length seen)))
+        (is (equal '(((("a" 1) ("b" 7) ("d" 4)) ("d")))
+                   (remove-duplicates seen :test #'equal))
+            "~A" role)))))
+
+(test a-view-dropped-after-the-plan-is-passed-by
+  (dolist (role '(:commit :memory))
+    (with-cp-store (g path :role role)
+      (let ((dropped-p nil))
+        (%cp-call-seeing-logs
+         (lambda () (is (eq :ok (%cp-commit nil :create))))
+         (lambda (octets place)
+           (declare (ignore octets place))
+           (unless dropped-p
+             (delete-view g 'cp-item 'cp-by-label)
+             (setf dropped-p t))))
+        (is-true dropped-p))
+      (is (null (graph-db::lookup-view g 'cp-item 'cp-by-label)))
+      (is (equal '(1 2 3 4) (getf (%cp-state g) :unique)))
+      (is (eq :ok (%cp-commit nil :update)))
+      ;; The next open makes it again: it is declared in this image.
+      (multiple-value-bind (state reopened)
+          (%cp-reopened (shiftf g nil) role path)
+        (declare (ignore state))
+        (setf g reopened)
+        (is (equal '((("a" 1) ("bb" 7) ("c" 3) ("d" 4)) 15)
+                   (%cp-totals g))
+            "~A" role)))))

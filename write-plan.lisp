@@ -10,6 +10,7 @@
 nodes, for WITHDRAW-PLAN; the rest the steps of each pass of the apply."
   writes
   (heads '())
+  (views '())
   (spatial '())
   (unique '())
   (secondary '())
@@ -49,7 +50,9 @@ until the plan is withdrawn or stored, the nodes have their new heads."
     (setf (write-plan tx) plan)
     (dolist (write writes)
       (%plan-head plan write graph))
-    (setf (write-plan-spatial plan)
+    (setf (write-plan-views plan)
+          (plan-view-writes writes graph)
+          (write-plan-spatial plan)
           (planned-steps (apply-tx-writes-to-spatial-index writes graph))
           (write-plan-unique plan)
           (planned-steps (apply-tx-writes-to-unique-indexes writes graph))

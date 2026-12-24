@@ -12,8 +12,10 @@
 ;; write-plan.lisp (GH #10043).
 (declaim (ftype (function (t t) t) plan-writes)
          (ftype (function (t) t) withdraw-plan write-plan-writes
-                write-plan-spatial write-plan-unique write-plan-secondary
-                write-plan-counts))
+                write-plan-views write-plan-spatial write-plan-unique
+                write-plan-secondary write-plan-counts))
+;; view-plan.lisp (GH #10043).
+(declaim (ftype (function (t t) t) plan-view-writes store-view-plans))
 ;; count-journal.lisp (GH #521).
 (declaim (ftype (function (t t t) t)
                 prepare-count-pass finish-count-pass count-replay-mode))
@@ -1160,26 +1162,6 @@ APPLY-TRANSACTION)."
   write)
 
 
-;;; Applying transaction view updates
-
-(defgeneric apply-tx-write-to-views (write graph))
-
-(defmethod apply-tx-write-to-views ((write tx-create) graph)
-  (let ((node (node write)))
-    (log:debug "Apply ~A to views for ~A" write (type-of node))
-    (add-to-views graph node)))
-
-(defmethod apply-tx-write-to-views ((write tx-update) graph)
-  (let ((new-node (node write))
-        (old-node (old-node write)))
-    (log:debug "Apply ~A to views for ~A" write (type-of old-node))
-    (update-in-views graph new-node old-node)))
-
-(defmethod apply-tx-write-to-views ((write tx-delete) graph)
-  (let ((node (node write)))
-    (remove-from-views graph node)))
-
-
 ;;; Applying the transaction
 
 ;; The former process-global *HIGHEST-TRANSACTION-ID-LOCK* is gone:
@@ -1293,8 +1275,7 @@ device's pull.  Each counts toward GRAPH-STATS's write rate (GH #641).")
 
 (defgeneric apply-tx-writes-to-views (writes graph)
   (:method (writes graph)
-    (dolist (write writes)
-      (apply-tx-write-to-views write graph))))
+    (store-view-plans (plan-view-writes writes graph) graph)))
 
 ;;; Applying transaction spatial-index updates (public spatial extension).
 ;;;
@@ -2130,10 +2111,12 @@ write (GH #10046).")
           (let ((hook *after-apply-tx-writes-hook*))
             (setf *after-apply-tx-writes-hook* nil)
             (funcall hook)))
-        (apply-tx-writes-to-views writes graph)
-        (if plan
-            (store-planned-steps (write-plan-spatial plan))
-            (apply-tx-writes-to-spatial-index writes graph))
+        (cond (plan
+               (store-view-plans (write-plan-views plan) graph)
+               (store-planned-steps (write-plan-spatial plan)))
+              (t
+               (apply-tx-writes-to-views writes graph)
+               (apply-tx-writes-to-spatial-index writes graph)))
         (apply-tx-writes-to-vector-segments writes graph)
         (cond (plan
                (store-planned-steps (write-plan-unique plan))

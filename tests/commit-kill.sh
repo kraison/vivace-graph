@@ -12,8 +12,6 @@
 # and says so, kills it, then opens the store and prints a CHECK line.  It
 # exits 0 only when the store reads as before the commit when it was killed
 # before the log file had its name, and as after it in every other round.
-# The totals of a view are told apart: they can be wrong after a replay
-# (#10039).
 #
 # CK_JOBS sets how many rounds run at once (default 1).  The scratch stores
 # go under ${TMPDIR:-/tmp}/graph-db-commit-kill-* and are removed at the

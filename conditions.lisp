@@ -150,7 +150,7 @@ key of the ~(~A~) ~S of ~S.  ~A~@[ (~A)~]"
                          (substitute #\Space #\- (string kind)) name class
                          (ecase (index-entry-error-reason c)
                            (:no-order "It, or a part of it, has no order.")
-                           (:not-storable "It cannot be stored.")
+                           (:not-storable "It, or its value, cannot be stored.")
                            (:too-large "It is too long for a B+ tree."))
                          (index-entry-error-detail c)))))))
 
@@ -294,14 +294,6 @@ removed."
                (format stream
                        "No such graph view: ~A/~A"
                        class-name view-name)))))
-
-(define-condition view-lock-error (error)
-  ((message :initarg :message))
-  (:report (lambda (error stream)
-             (with-slots (message) error
-               (format stream
-                       "View locking error: '~A'"
-                       message)))))
 
 ;;; Spatial / GEOS conditions.  Defined in core (GEOS-free) so the refine seam
 ;;; and its callers can reference them whether or not the graph-db/geos add-on
