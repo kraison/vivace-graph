@@ -266,7 +266,10 @@ depends on commits leaving the lock quickly:
   on a machine with no free core were a fifth slower than with the
   plain lock; with two trying they are faster at every width tried.
   The lock's own waiters do not show a machine's other load, so "only
-  when a core is free" could not be built as first written.
+  when a core is free" could not be built as first written. Where
+  every writer does have a core, all of them trying is 2.4 times
+  faster again; Kevin, 2026-12-24: two now, and a lock that finds its
+  own limit soon (#10063).
 
 A transaction still takes the lock to begin, and so waits twice.
 The lock is what keeps it from beginning inside another's apply and

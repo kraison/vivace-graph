@@ -970,3 +970,37 @@ GH #255.)
   goal that binds both of a claim's ends, which read all its subject's.
   `cost-*` in the spacetime suite and `rc-*` in the rules suite hold
   each by counting reads, not time.
+- **#10056, the manager lock tried before a sleep**
+  (`bench-commit-writers`, in `run-perf`; alone at normal scale with
+  `PERF_SCALE=normal tests/perf/run-bench.sh bench-commit-writers`,
+  and `LOCK_TRIES=0` for the plain lock or `LOCK_TRIERS=N` for N
+  threads trying at a time). 1, 4 and 16 writers, each editing a node
+  of its own, 8,000 commits in all. SBCL 2.6.6, 2026-12-24, at a92e106,
+  the plain lock and each limit by turns, three rounds, mean; commits
+  a second.
+
+  | Machine | Threads that may try | 1 writer | 4 writers | 16 writers |
+  |---|---|---|---|---|
+  | `linux-xeon-1`, 32 cores, idle | none | 3,935 | 2,485 | 1,363 |
+  | | 1 | 4,022 | 3,649 | 1,599 |
+  | | **2** | 4,082 | 5,381 | 1,859 |
+  | | 4 | 4,028 | 5,734 | 1,896 |
+  | | 16 | 4,110 | 5,644 | 4,485 |
+  | `linux-i7-1`, 4 cores and 8 threads, idle | none | 5,292 | 4,753 | 4,488 |
+  | | 1 | 5,122 | 5,958 | 5,677 |
+  | | **2** | 5,179 | 7,402 | 5,618 |
+  | | 4 | 5,127 | 7,843 | 3,824 |
+  | | 16 | 5,064 | 8,005 | 3,350 |
+  | `linux-xen-1`, 30 cores, load 29 (two rounds) | none | 1,818 | 1,716 | 1,624 |
+  | | 1 | 1,830 | 2,054 | 1,864 |
+  | | **2** | 1,850 | 2,252 | 1,882 |
+  | | 4 | 1,792 | 2,240 | 1,369 |
+  | | 30 | 1,791 | 2,224 | 1,209 |
+
+  Two, the default, is never slower than the plain lock. Where every
+  writer has a core of its own, letting all of them try is 2.4 times
+  faster again with 16 writers (`linux-xeon-1`), and where they have
+  not, it is slower than the plain lock. The gain comes when nobody
+  sleeps on the lock at all: four trying is no better than two. Until
+  the lock finds its own limit (#10063), an application that knows its
+  machine sets `graph-db::*lock-triers*`.

@@ -59,7 +59,14 @@ between releases; cutting a release renames it to the new version and dates it.
   time, each up to `graph-db::*lock-tries*` times (20,000), and none
   when only one processor is online. Either set to 0 gives the lock as
   it was. Nothing done under the lock has changed. CCL, ECL and
-  LispWorks keep the plain lock. `bench-commit-writers` measures it.
+  LispWorks keep the plain lock. With two trying, 4 writers made 1.3 to
+  2.2 times the plain lock's commits on three machines and 16 writers
+  1.2 to 1.4 times. On a machine with a core for every writer, set
+  `*lock-triers*` to the number of writers: 16 writers then made 3.3
+  times the plain lock's commits, where on a machine without the cores
+  that setting is slower than the plain lock (#10063 is to make the
+  lock find this out). `bench-commit-writers` measures it;
+  `docs/perf-baselines.md` has the tables.
 
 - **A transaction's cost follows what it writes, not its square** (#658).
   A read inside a transaction rebuilt a table of everything the
