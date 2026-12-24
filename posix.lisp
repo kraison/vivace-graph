@@ -445,6 +445,26 @@ for MiB of data (GH #274)."
             #+graph-db-posix-linux (cffi:mem-ref tv :int64 8)))) ; LP64 Linux = 64-bit
 
 ;;; ---------------------------------------------------------------------------
+;;; Random octets.  Nothing is kept between calls: a saved image carries
+;;; a random state, and draws the same from it at each start (GH #10028).
+;;; ---------------------------------------------------------------------------
+(declaim (notinline %system-random-bytes))   ; the tests swap it
+
+(defun %system-random-bytes (count)
+  "COUNT random octets from the system, in a fresh vector.  Safe from any
+thread."
+  (let ((octets (make-array count :element-type '(unsigned-byte 8))))
+    (cffi:with-pointer-to-vector-data (pointer octets)
+      ;; getentropy(3) gives 256 at most in one call
+      (loop for done from 0 below count by 256
+            for size = (min 256 (- count done))
+            unless (zerop (cffi:foreign-funcall
+                           "getentropy" :pointer (cffi:inc-pointer pointer done)
+                                        :unsigned-long size :int))
+              do (error "the system gave no ~D random octets" size)))
+    octets))
+
+;;; ---------------------------------------------------------------------------
 ;;; The boot identity (GH #521, the count journal's design C7).
 ;;; ---------------------------------------------------------------------------
 

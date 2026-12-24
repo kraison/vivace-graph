@@ -6504,6 +6504,14 @@ instead: 110 bits of random fill, version and variant stamped, and a
 opened with no ~*system-directory*~ bound stays untagged and keeps
 minting v5 ids exactly as before -- there is no flag day.
 
+The random octets of every id come from the operating system at the
+call, never from a Lisp ~random-state~: an image written by
+~save-lisp-and-die~ carries its random states, and would draw the same
+ids at each start (#10028). A generated id that the store holds already,
+under a deleted node included, signals ~duplicate-key-error~ in the
+~make-<type>~ call. An id you pass with ~:id~ is not checked: creating
+under a stored id replaces that node.
+
 The tag is a stable numeric *store-id*, assigned from a second,
 separate registry -- distinct from the type registry earlier in this
 chapter, and from that registry's own ~store-registry-conflict~

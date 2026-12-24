@@ -1282,6 +1282,9 @@ as OPEN-GRAPH does (GH #176)."
 ;; Read: the mem-table IS the authoritative store -- return the live node.  On a
 ;; LAZY table an untouched node is an LZNODE blob; materialize it on first touch
 ;; (fault-on-access) and swap the live node in, so subsequent lookups are direct.
+(defmethod id-stored-p ((table mem-table) id)
+  (and (mem-table-get table id) t))
+
 (defmethod lookup-node ((table mem-table) key graph)
   (let ((v (mem-table-get table key)))
     (let ((node (if (lznode-p v) (mem-materialize table key v) v)))

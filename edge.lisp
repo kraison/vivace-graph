@@ -34,11 +34,8 @@
   ;; keep the pooled base EDGE + CHANGE-CLASS path (no leak, pool is a perf win).
   (let ((edge #+ecl (let ((*initializing-node* t)) (make-instance class))
               #-ecl (get-edge-buffer)))
-    ;; GET-EDGE-BUFFER may hand back a pool-warmed instance that already
-    ;; carries an untagged v5 id (MAKE-EDGE-BUFFER has no graph to tag
-    ;; with) -- the +NULL-KEY+ check alone would never fire and every
-    ;; tagged store would silently get untagged ids.  A known store tag
-    ;; always wins and mints fresh, even over a pooled id (GH #169).
+    ;; A pooled instance has no id.  A known store tag goes into the id
+    ;; (GH #169).
     (cond (id
            (setf (id edge) id))
           ((and graph (store-id graph))
@@ -95,8 +92,10 @@
                          (let ((type-meta (lookup-node-type-by-id
                                            type-id :edge)))
                            (node-type-name type-meta))))
+           ;; The reader sets the id; none is drawn for it (GH #10028).
            (e (%make-edge
                :class subclass
+               :id +null-key+
                :deleted-p deleted-p
                :written-p written-p
                :heap-written-p heap-written-p
@@ -266,7 +265,8 @@ a :TO b)) instead.  :RETRY-P regenerates the id on a duplicate-key collision."
                (bytes (when data (serialize data)))
                (e (%make-edge
                    :class subclass
-                   :id id ;; (or id (gen-edge-id))
+                   :id (or id (mint-node-id #'gen-edge-id #'edge-table
+                                            graph retry-p))
                    :type-id (if (eq type-meta :generic)
                                 0
                                 (node-type-id type-meta))
