@@ -2,7 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written 2026-12-24, waits for Kevin's approval.
+**Status:** approved by Kevin on 2026-12-24, to be built in one session
+with one fresh review at the end.
 
 **Goal:** Once a transaction's log file has its name, no time limit, ended
 thread or warning stops its commit part way, and an older log file is
