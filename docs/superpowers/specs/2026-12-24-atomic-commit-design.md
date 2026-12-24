@@ -99,7 +99,7 @@ and holds for each structure what to put, remove and set:
 |---|---|---|
 | Nodes, their type and edge lists | the new heads, with revision and commit number set, since the application's code may read them; the old version to keep | |
 | Views | each view's function on the old and the new node: rows out, rows in; the new totals | the function fails; a key with no order; a value that cannot be stored |
-| Ordered and unique indexes | keys from the index functions, in stored form | the function fails; a vector (#657); text too long for a B+ tree page |
+| Ordered and unique indexes | keys from the index functions, in stored form | the function fails; a key with no order (a vector has one since #657); text too long for a B+ tree page |
 | Spatial indexes | the shape's cells, and any warning about precision | a `node-geometry` method fails |
 | Vector segments | as now: checked and grown before | another length |
 | Count indexes | as now (#521); their journal file is made in step 5 | |
