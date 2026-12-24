@@ -64,8 +64,9 @@ between releases; cutting a release renames it to the new version and dates it.
 
 - **A store can be made, committed to, closed and opened again on
   Windows** (#10003), and moved to Linux and back while closed. The next
-  open recovers what a killed process had committed (#10008). Copies,
-  restore and backup are still to come: `docs/windows.md`.
+  open recovers what a killed process had committed (#10008). Shadows,
+  swaps, restore, compaction and backup work there too (#10009). What is
+  still to come: `docs/windows.md`.
 
 - **A copy of a store keeps its holes on Windows** (#10009): a shadow, a
   restore and a migration's backup of a new store take about 2 MB there,

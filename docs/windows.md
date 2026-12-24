@@ -4,8 +4,10 @@
 A store can be made, committed to, closed and opened again there, by one
 process after another, and can be copied to Linux and back while it is
 closed. A killed process loses no commit it had reported as done: the next
-open recovers them. **Do not keep the only copy of anything in one yet:**
-copies, restore and backup are not ported (#10009). The design is
+open recovers them. Copies of a store, swaps, restore, compaction and
+backup work (#10009). Not ported or not tried yet: the rest of the engine's
+suites (#10010), replication (#10011), REST and the GUI (#10012). **Keep a
+backup elsewhere of anything that matters.** The design is
 `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
@@ -37,9 +39,16 @@ copies, restore and backup are not ported (#10009). The design is
   restore, a migration, a compaction) waits as long for a held `.dirty`
   marker, then signals `dirty-marker-left-error`; `detach-store` warns and
   returns its handle. Delete the marker by hand and go on.
-- A commit does not wait for a held log file: it marks the file as
-  applied, logs a warning and goes on. Nothing replays a marked file, and
-  a later commit, the close or the next open deletes it (#10027).
+- **Keep the store's folder out of virus scans and file backups while it
+  is open.** A program that reads its files whole makes them take their
+  full 12 GB until the store is closed. Back up a copy made with
+  `shadow-store`, or a snapshot.
+- A commit does not wait for a program that holds its log file, a virus
+  scanner for instance: it marks the file as applied, logs a warning and
+  goes on. Nothing replays a marked file, and a later commit, the close or
+  the next open deletes it (#10027). If it can neither mark nor delete it,
+  the next commit is refused with `older-transaction-unsettled-error`
+  until the file is free (#10029).
 - An open that has transactions to replay must be able to mark them. One
   whose file a program lets nobody write to, for longer than a second,
   is not applied: the open signals a `win32-error` with code 32 that names
@@ -51,11 +60,6 @@ copies, restore and backup are not ported (#10009). The design is
   for up to a second.
 - A junction counts as a link, as a symbolic link does: what deletes a
   directory of the store's removes it and leaves its target alone.
-- A commit does not wait for a program that holds its log file, a virus
-  scanner for instance: it marks the file as applied, and a later commit
-  or the close deletes it (#10027). If it can do neither, the next commit
-  is refused with `older-transaction-unsettled-error` until the file is
-  free (#10029).
 - A commit is refused with `disk-room-low-error`, with nothing changed,
   while the store's disk has less free than 256 MB
   (`*minimum-disk-room*`; NIL turns the check off) and twice the
