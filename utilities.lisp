@@ -11,8 +11,8 @@
 (defmacro holding-off-interrupts (&body body)
   "BODY, which no time limit, other interrupt or end of its thread cuts:
 what comes meanwhile is acted on after it, unless a caller holds it off
-too.  Trap: nothing ends a BODY that never returns.  On another Lisp than
-these it is BODY alone (GH #10029)."
+too.  Trap: nothing ends a BODY that never returns.  ECL lets some in all
+the same (GH #10047); a Lisp not named here runs BODY alone (GH #10029)."
   #+sbcl
   ;; A deadline is no interrupt: a wait for a lock looks at it itself.
   `(sb-sys:with-deadline (:seconds nil :override t)

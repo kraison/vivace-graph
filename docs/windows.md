@@ -44,6 +44,11 @@ copies, restore and backup are not ported (#10009). The design is
   for up to a second.
 - A junction counts as a link, as a symbolic link does: a backup that
   clears a directory removes it and leaves its target alone.
+- A commit does not wait for a program that holds its log file, a virus
+  scanner for instance: it marks the file as applied, and a later commit
+  or the close deletes it (#10027). If it can do neither, the next commit
+  is refused with `older-transaction-unsettled-error` until the file is
+  free (#10029).
 - A commit is refused with `disk-room-low-error`, with nothing changed,
   while the store's disk has less free than 256 MB
   (`*minimum-disk-room*`; NIL turns the check off) and twice the
@@ -111,6 +116,7 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
   tests/count-journal-kill.sh
   KJ_BACKEND=bplus-tree tests/count-journal-kill.sh
   tests/lhash-split-kill.sh
+  tests/commit-kill.sh
   tests/run-system-tests.sh graph-db/acid-test
   ```
 

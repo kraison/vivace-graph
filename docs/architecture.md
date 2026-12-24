@@ -43,7 +43,12 @@ against fdc0d58, 2026-12-18 (#636: a derivation is a `derived-from`
 link claim between claims and a moved claim's two fields, in the claim
 model; `migrations.sexp` in the disk figure and its table), and against
 the #649 branch, 2026-12-23 (#649: a rule's run may make the node its
-conclusion is about, in the claim model's text; no figure changes).
+conclusion is about, in the claim model's text; no figure changes), and
+against the #10042 branch, 2026-12-24 (#10029: a commit settles an older
+log file first, holds time limits off while it writes, marks its log file
+under the lock and signals its warnings last, in the commit figure; the
+lines cited in `transactions.lisp` are older, and `docs/commit-steps.md`
+names each step's function).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -333,11 +338,15 @@ visible at its start epoch, and serializes its writes to a temporary
 journal file. Under the transaction-manager lock it is validated
 against every transaction committed since it started, given its epoch,
 which is written into the journal file's header, made durable by one
-rename, applied, and handed to the slave sessions. A master or a peer
-logs it after the rename; if it cannot, it undoes the rename, and the
-commit fails.
-After the lock come the bookkeeping and the after-commit hooks, which
-is where forward rules run.
+rename, applied, handed to the slave sessions, and marked as applied. A
+master or a peer logs it after the rename; if it cannot, it undoes the
+rename, and the commit fails. From the rename to the mark no time limit,
+interrupt or end of the thread cuts it (#10029; on ECL they still can,
+#10047).
+After the lock come the bookkeeping, the after-commit hooks, which is
+where forward rules run, and the warnings the commit kept.
+`docs/commit-steps.md` lists the steps with their functions, what a
+failure of each does, and the locks the apply takes.
 
 ![the commit path of with-transaction in order, banded by whether the
 transaction-manager lock is held, with the retry loop and the side

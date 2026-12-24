@@ -1,0 +1,14 @@
+;;;; graph-db perf report
+;;;; tag=perf impl=SBCL 2.6.6 scale=NORMAL generation=5 host=linux-xen-1
+
+;; commit-1-plain                         OPS 1000  SECONDS 0.735  OPS/S 1360  
+;; commit-1-indexed                       OPS 1000  SECONDS 2.644  OPS/S 378  
+;; commit-100-plain                       OPS 50  SECONDS 1.144  OPS/S 44  
+;; commit-100-indexed                     OPS 50  SECONDS 7.281  OPS/S 7  
+
+(:PERF-REPORT :TAG "perf" :IMPL "SBCL 2.6.6" :SCALE :NORMAL :GENERATION 5 :HOST
+ "linux-xen-1" :ENTRIES
+ (("commit-1-plain" :OPS 1000 :SECONDS 0.735 :OPS/S 1360)
+  ("commit-1-indexed" :OPS 1000 :SECONDS 2.644 :OPS/S 378)
+  ("commit-100-plain" :OPS 50 :SECONDS 1.144 :OPS/S 44)
+  ("commit-100-indexed" :OPS 50 :SECONDS 7.281 :OPS/S 7)))

@@ -970,3 +970,33 @@ GH #255.)
   goal that binds both of a claim's ends, which read all its subject's.
   `cost-*` in the spacetime suite and `rc-*` in the rules suite hold
   each by counting reads, not time.
+
+- **#10042, a commit that a time limit cannot cut** (at 88c93c2, against
+  its base 57c15cf), 2026-12-24, both sides in turn. `bench-commit-steps`:
+  one or 100 nodes to a commit, of a plain type or of one with a view, a
+  unique slot and an ordered index. In ms a commit.
+
+  Processor time on `linux-xen-1`, SBCL 2.6.6, medians of nine batches,
+  two rounds. Other sessions held the load near 35 on 30 cores, and wall
+  times there varied by two.
+
+  | | Before | After |
+  |---|---|---|
+  | 1 plain node | 0.67, 0.69 | 0.67, 0.62 |
+  | 1 indexed node | 1.83, 1.85 | 1.72, 1.77 |
+  | 100 plain nodes | 15.4, 17.0 | 15.7, 15.7 |
+  | 100 indexed nodes | 103, 110 | 103, 104 |
+
+  Wall time on `windows-1`, SBCL 2.6.11, three rounds.
+
+  | | Before | After |
+  |---|---|---|
+  | 1 plain node | 8.5, 8.2, 8.3 | 2.8, 2.9, 2.8 |
+  | 1 indexed node | 8.8, 9.1, 8.2 | 8.7, 8.8, 9.0 |
+  | 100 plain nodes | 14.1, 13.6, 14.0 | 13.1, 13.3, 18.4 |
+  | 100 indexed nodes | 65.8, 67.2, 64.8 | 65.7, 67.4, 72.5 |
+
+  Holding the limits off costs nothing that shows. The one gain, plain
+  one-node commits on Windows, is all in the call that deletes the log
+  file: 6.2 ms before, 0.7 ms after (#10026). Reports:
+  `tests/perf/results/commit-steps-*`, which hold the wall times.
