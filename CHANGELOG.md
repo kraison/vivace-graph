@@ -47,6 +47,14 @@ between releases; cutting a release renames it to the new version and dates it.
   value of a slot a class no longer declares. Manual, "Moving a store
   written before"; the porting guide, section 8.
 
+- **`transaction-committed-p`** (#10029): whether a transaction took
+  effect, for a caller whose time limit went off round it. Manual,
+  Chapter 5, "A time limit round a transaction".
+
+- **`docs/commit-steps.md`**: a commit's steps in order, and the locks
+  its writing takes. `tests/commit-kill.sh` kills a process before each
+  step (#10029).
+
 ### Changed
 
 - **A transaction's cost follows what it writes, not its square** (#658).
@@ -337,6 +345,33 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A time limit could leave part of a commit in the open store**
+  (#10029), as could an interrupt, the end of the thread, or a handler
+  that leaves from a warning. The part was visible, and the next open
+  applied the whole transaction over anything newer. From the moment the
+  log file has its name, all of them now wait until the commit is written
+  and marked. A warning of the commit is logged at once and signalled
+  after the hooks. The same holds for a slave's apply, a device's pull
+  and a replay. **A limit can now go off although the transaction took
+  effect**: ask `transaction-committed-p`. Not covered: an error in the
+  writing itself, such as a full disk or a view function that fails
+  (#10043 to #10045), and ECL, whose own form lets interrupts in
+  (#10047).
+
+- **`transaction-id.dat` is opened before a commit takes effect**
+  (#10029), not after. A commit that cannot open it is refused with
+  nothing changed; it signalled an error for a commit that had been made.
+
+- **No commit goes ahead of an older log file that is neither marked nor
+  deleted** (#10029). The failure was logged, and a kill later replayed
+  the old file over newer values. The next commit that writes now settles
+  the file first, or is refused with `older-transaction-unsettled-error`
+  and changes nothing. A slave's apply, a device's pull and a close do
+  the same.
+
+- **`tests/count-journal-kill.sh` could stop with "the writer did not
+  start"** on a busy machine: it read the log of the round before.
+
 - **A process killed between two commits could bring an older value
   back** (#10027). A commit deletes its log file after it lets the
   manager lock go. A thread that had not come to it yet left an old file
@@ -344,7 +379,7 @@ between releases; cutting a release renames it to the new version and dates it.
   commit now marks its file as applied, in the header's flags byte,
   before it lets the lock go, and no open replays a marked file. An
   older release ignores the mark: let this one open a killed store
-  first. Not covered: a commit whose apply is interrupted (#10029).
+  first. A commit whose apply is interrupted is #10029, above.
 
 - **A log file that cannot be deleted no longer fails its commit**
   (#10008), as when another program holds it on Windows. The commit

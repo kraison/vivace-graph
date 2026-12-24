@@ -589,7 +589,7 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 - *On Shutdown:* When you call ~close-graph~, all files are safely synced to disk, and only then is the ~.dirty~ file deleted.
 - *On Next Startup:* When you next call ~open-graph~, it first checks for the existence of the ~.dirty~ file.
   - If the file is *not* present, it means the last session was closed cleanly. The graph opens normally.
-  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. A commit marks its file as applied, in the file's header, before a later commit can be applied, and an open replays no marked file (#10027). So one that is still there, because the process was killed or another program held the file, cannot bring an older value back; a later commit, the close or the next open deletes it. Each file's header carries its transaction-id, written under the commit lock just before the rename that gives the file its name, so a file a killed process leaves carries it too (#537; before 5.2.0 it was written after the lock, and such a file had 0). A store that may hold geometries has its spatial indexes derived again from its nodes at the next open after a kill, whether or not a log file or the marker is left: ~spatial-indexes.dat~ says whether a clean close wrote it (#10030). Recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). A header of 0 is accepted: a file left by a crash under an older release has it. ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246). A cleanly closed store has no ~.dirty~, so ~make-graph~ and ~make-memory-graph~ also refuse a location holding one of the files only a store writes (~heap.dat~, ~schema.dat~ or ~graph.img~) with ~store-already-exists-error~, whose ~store-already-exists-location~ reader names it (#587). Before that, ~make-graph~ over a closed store reset its heap's allocation before failing, and the next open wrote over the store's nodes. A make that fails before it has built a store removes those files again, so a retry runs; a disk make that fails later leaves a whole, empty store, which ~open-graph~ opens (GH #224).
+  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. A commit marks its file as applied, in the file's header, before a later commit can be applied, and an open replays no marked file (#10027). So one that is still there, because the process was killed or another program held the file, cannot bring an older value back; a later commit, the close or the next open deletes it. If a file can be neither marked nor deleted, the next commit that writes signals ~older-transaction-unsettled-error~ and changes nothing (~older-transaction-file~ and ~older-transaction-cause~ name the file and the reason): free the file and try again (#10029). Each file's header carries its transaction-id, written under the commit lock just before the rename that gives the file its name, so a file a killed process leaves carries it too (#537; before 5.2.0 it was written after the lock, and such a file had 0). A store that may hold geometries has its spatial indexes derived again from its nodes at the next open after a kill, whether or not a log file or the marker is left: ~spatial-indexes.dat~ says whether a clean close wrote it (#10030). Recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). A header of 0 is accepted: a file left by a crash under an older release has it. ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246). A cleanly closed store has no ~.dirty~, so ~make-graph~ and ~make-memory-graph~ also refuse a location holding one of the files only a store writes (~heap.dat~, ~schema.dat~ or ~graph.img~) with ~store-already-exists-error~, whose ~store-already-exists-location~ reader names it (#587). Before that, ~make-graph~ over a closed store reset its heap's allocation before failing, and the next open wrote over the store's nodes. A make that fails before it has built a store removes those files again, so a retry runs; a disk make that fails later leaves a whole, empty store, which ~open-graph~ opens (GH #224).
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
 
@@ -832,6 +832,23 @@ The transaction manager is the central orchestrator responsible for:
 Every operation that modifies the graph occurs within the context of the currently active transaction, which is bound to the special variable ~*transaction*~.
 
 Once ~with-transaction~ has committed, it calls each function on ~*after-commit-hooks*~ with the committed transaction, on the committing thread, after its retry loop has returned and outside every lock and the ~*transaction*~ binding, so a hook may open a transaction of its own; a body that unwound or a commit that was refused calls none. This is the seam the forward evaluation of rules plugs into (~docs/rules.md~, "Forward evaluation").
+
+*A time limit round a transaction.* A limit such as ~bt:with-timeout~, an interrupt from another thread, or the end of the thread can stop a transaction in its body, while it waits for the commit lock and while it is validated: then nothing is committed. Once its log file has its name, all of these wait until the commit is written (#10029). So a limit can come a little late, and the caller can be told of it although the transaction took effect. ~transaction-committed-p~ tells the two apart:
+
+#+BEGIN_SRC lisp
+  (let ((tx nil))
+    (handler-case
+        (bt:with-timeout (2)
+          (with-transaction ()
+            (setf tx *transaction*)   ; a retry sets its own
+            (make-user :name "Alice")))
+      (bt:timeout ()
+        (if (and tx (transaction-committed-p tx))
+            :committed-late
+            :nothing-changed))))
+#+END_SRC
+
+The hooks run after that, so a limit can still cut one short; the commit stands. A warning signalled during the commit, by a view's map function for instance, is logged at once and signalled again after the hooks, so a handler that leaves from it cannot leave a commit half done. A lock that another thread keeps for long while the commit writes holds up the limit too (~docs/commit-steps.md~ lists the locks). On ECL a limit can still cut a commit (#10047).
 
 *** The ~with-transaction~ Macro
 
@@ -8435,6 +8452,9 @@ This chapter provides a categorized reference for the most important exported sy
 
 - ~rollback ( &optional transaction)~ ::
   Manually rolls back the current ~*transaction*~.
+
+- ~transaction-committed-p (transaction)~ ::
+  True once the transaction has taken effect, whatever its thread is told afterwards: a time limit or an error of a hook does not undo it (Chapter 5, "A time limit round a transaction").
 
 **** Node Operations (CRUD)
 - ~make-<class-name> (&key ... )~ ::

@@ -970,3 +970,22 @@ GH #255.)
   goal that binds both of a claim's ends, which read all its subject's.
   `cost-*` in the spacetime suite and `rc-*` in the rules suite hold
   each by counting reads, not time.
+
+- **#10042, a commit that a time limit cannot cut** (at 88c93c2, against
+  its base 57c15cf), 2026-12-24, both sides in turn. `bench-commit-steps`:
+  one or 100 nodes to a commit, of a plain type or of one with a view, a
+  unique slot and an ordered index. In ms a commit.
+
+  Processor time on `linux-xen-1`, SBCL 2.6.6, medians of nine batches,
+  two rounds. Other sessions held the load near 35 on 30 cores, and wall
+  times there varied by two.
+
+  | | Before | After |
+  |---|---|---|
+  | 1 plain node | 0.67, 0.69 | 0.67, 0.62 |
+  | 1 indexed node | 1.83, 1.85 | 1.72, 1.77 |
+  | 100 plain nodes | 15.4, 17.0 | 15.7, 15.7 |
+  | 100 indexed nodes | 103, 110 | 103, 104 |
+
+  Holding the limits off costs nothing that shows. Reports:
+  `tests/perf/results/commit-steps-*`, which hold the wall times.
