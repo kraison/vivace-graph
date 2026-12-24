@@ -871,6 +871,8 @@ cl-temporal-extent."
                ;; GH #10029; ECL lets interrupts in (GH #10047).
                #-ecl
                (:file "commit-steps-tests")
+               #-ecl
+               (:file "store-exchange-tests") ; GH #10010
                (:file "commit-plan-tests")   ; GH #10043
                (:file "mailbox-tests") ; GH #557
                (:file "read-your-own-writes-tests") ; GH #408

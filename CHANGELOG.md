@@ -93,6 +93,11 @@ between releases; cutting a release renames it to the new version and dates it.
   folder whose name has letters outside ASCII, as do the kill checks.
   `tests/run-system-tests.sh` fails a system that runs no checks.
 
+- **A store made on Linux opens on Windows, and the other way round**
+  (#10010): closed, left open, or killed half way through a commit; a
+  snapshot replays too. `store-exchange-suite` opens one of each from each
+  system, which `tests/store-exchange.sh` makes.
+
 - **`COVER_SUITES` limits `tests/coverage.sh` to the named suites** of
   the main suite (#10003).
 

@@ -104,6 +104,7 @@ spatial-multi-slot-suite
 spatial-prolog-suite
 spatial-query-suite
 spatial-scope-suite
+store-exchange-suite
 store-files-suite
 store-migration-suite
 store-registry-suite

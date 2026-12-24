@@ -139,6 +139,23 @@ hold (GH #630, design 5.8). Two images because a class is image-wide:
 one image cannot hold both forms of one family. CI runs it after the
 examples. It takes about a minute.
 
+## Stores from the other system
+
+`store-exchange-suite` opens stores that were made on Linux and on
+Windows (GH #10010): `tests/fixtures/store-from-linux.tar.gz` and
+`store-from-windows.tar.gz`. Each holds one that was closed, one that was
+left open, one whose process ended half way through a commit, and a
+snapshot. The tests read each in every way `%cs-state` knows, commit to
+it, and compare it with a store that never moved.
+
+The fixtures are made by `tests/store-exchange.sh FILE DIR`, each on its
+own system; the script's header has the two commands. **Make both again
+after a change to the storage format,** in the same commit, as a store of
+the old format is refused by then, and after a change to `%cs-fill`,
+`%cs-commit` or `%sx-turn`. The archives are public and a store holds the
+path it was made in: the script refuses one with the user's or the
+machine's name in it, and what else it holds is worth a look.
+
 ## Coverage
 
 `tests/coverage.sh [SYSTEM...]` runs each test system, the main suite

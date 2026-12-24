@@ -33,13 +33,16 @@
 
 (defun %cs-find (tag) (unique-lookup *graph* 'cs-item 'tag tag))
 
-(defun %cs-fill ()
-  "The view and three items, a linked to b, in the new store *GRAPH*."
+(defun %cs-view ()
   (def-view cs-by-label :lessp (cs-item :cs-graph)
     (:map (lambda (n) (yield (slot-value n 'label) (slot-value n 'size))))
     (:reduce (lambda (keys values)
                (declare (ignore keys))
-               (reduce #'+ values))))
+               (reduce #'+ values)))))
+
+(defun %cs-fill ()
+  "The view and three items, a linked to b, in the new store *GRAPH*."
+  (%cs-view)
   (with-transaction ()
     (let ((a (%cs-new "a" 1)) (b (%cs-new "b" 2)))
       (%cs-new "c" 3)
