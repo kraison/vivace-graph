@@ -77,7 +77,7 @@ this part is not released alone: `windows-port` waits for all of them.
 - `transactions.lisp`: `%commit`, `cleanup-transaction`'s call, the kept
   warnings, the id file, `settle-unmarked-files`, `apply-transaction-file`.
 - `peer-streaming.lisp`: the three users of `with-pulled-writes`.
-- `package.lisp`, `conditions.lisp` (or where `disk-room-low-error` is).
+- `package.lisp`, `conditions.lisp`.
 - Create `tests/commit-steps-tests.lisp`, `tests/commit-kill.sh`,
   `tests/commit-kill.lisp`, `docs/commit-steps.md`.
 - `tests/applied-flag-tests.lisp`, `tests/perf/benchmarks.lisp`,
@@ -288,7 +288,7 @@ GRAPH's, and else as now.
 
 ### Task 6: Settle an older log file first
 
-**Files:** `transactions.lisp`, the conditions, `package.lisp`,
+**Files:** `transactions.lisp`, `conditions.lisp`, `package.lisp`,
 `tests/applied-flag-tests.lisp`
 
 **Produces:** `(unmarked-files tm)`, the log files whose mark failed;
