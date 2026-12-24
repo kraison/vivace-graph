@@ -33,6 +33,13 @@ case "$1" in
   bench-valid-at-open)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-valid-at-open :scale :small)" ;;
+  bench-commit-writers)
+    # PERF_SCALE=normal for a measurement; LOCK_TRIES=0 for the plain
+    # lock; LOCK_TRIERS=N for N threads trying at a time (GH #10056).
+    CALL="(progn ${LOCK_TRIES:+(setf graph-db::*lock-tries* $LOCK_TRIES)} \
+${LOCK_TRIERS:+(setf graph-db::*lock-triers* $LOCK_TRIERS)} \
+(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-commit-writers :scale :${PERF_SCALE:-small}))" ;;
   bench-claim-writes)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-claim-writes :scale :small)" ;;

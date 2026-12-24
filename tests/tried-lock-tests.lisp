@@ -120,6 +120,47 @@ takes it TAKES times."
       (is (< sleeps (graph-db::tried-lock-sleeps))))))
 
 #+sbcl
+(defun %tl-most-trying (lock threads)
+  "THREADS threads contend for LOCK.  => the most that were seen trying
+at one moment, by a thread that only looks."
+  (let ((most 0) (stop nil))
+    (%tl-threads
+     (1+ threads)
+     (lambda (i)
+       (if (zerop i)
+           (loop until stop
+                 do (setf most (max most
+                                    (car (graph-db::tried-lock-trying
+                                          lock)))))
+           (unwind-protect
+                (dotimes (k 300)
+                  (graph-db::with-tried-lock (lock)
+                    (dotimes (spin 20000) (sb-ext:spin-loop-hint))))
+             (when (= i threads) (sleep 0.2) (setf stop t))))))
+    most))
+
+#+sbcl
+(test no-more-threads-try-at-a-time-than-lock-triers
+  "With more of them trying, 16 writers on a machine with no free core
+were slower than with the plain lock (GH #10056)."
+  (%tl-with ((graph-db::*processors-online* 8))
+    (%tl-with ((graph-db::*lock-triers* 1))
+      (let ((lock (graph-db::make-tried-lock "test"))
+            (tries (graph-db::tried-lock-tries)))
+        (is (= 1 (%tl-most-trying lock 6)))
+        (is (< tries (graph-db::tried-lock-tries)))))
+    (%tl-with ((graph-db::*lock-triers* 3))
+      (is (<= 2 (%tl-most-trying (graph-db::make-tried-lock "test") 6) 3)))
+    (%tl-with ((graph-db::*lock-triers* 0))
+      (let ((tries (graph-db::tried-lock-tries)))
+        (is (= 0 (%tl-most-trying (graph-db::make-tried-lock "test") 6)))
+        (is (= tries (graph-db::tried-lock-tries)))))))
+
+#+sbcl
+(test the-default-is-two-threads-trying
+  (is (eql 2 graph-db::*lock-triers*)))
+
+#+sbcl
 (test a-time-limit-never-leaves-a-tried-lock-held
   "The limit can run out while the thread tries, sleeps, or holds."
   (%tl-with ((graph-db::*processors-online* 8))
@@ -143,6 +184,6 @@ takes it TAKES times."
                   (setf stop t))))))
       (is (plusp taken))
       (is (null (sb-thread:mutex-owner (graph-db::tried-lock-mutex lock))))
-      (is (zerop (car (graph-db::tried-lock-waiting lock)))
-          "a thread that left while it waited is not counted")
+      (is (zerop (car (graph-db::tried-lock-trying lock)))
+          "a thread that left while it tried is not counted")
       (is-true (%tl-free-p lock)))))

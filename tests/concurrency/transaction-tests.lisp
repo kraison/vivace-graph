@@ -240,5 +240,5 @@ it, or holds it."
                              (sb-ext:timeout () nil)))))
         (is (plusp held))
         (is (null (sb-thread:mutex-owner (graph-db::tried-lock-mutex lock))))
-        (is (zerop (car (graph-db::tried-lock-waiting lock))))
+        (is (zerop (car (graph-db::tried-lock-trying lock))))
         (finishes (with-transaction () (make-c-item :value 1)))))))
