@@ -275,6 +275,19 @@ this user may make no links."
           (is-true (%sf-kept-p outside))
           (is (null (probe-file retired))))))))
 
+(test only-a-retired-generation-is-deleted
+  "A journal may name any directory; only a name that a swap or a restore
+gives a generation is deleted."
+  (with-temp-directory (dir)
+    (dolist (name '("store/" "store-retired-/" "store-retired-9x/"
+                    "store-retired-9/inside/"))
+      (let ((store (merge-pathnames name dir)))
+        (%sf-write (merge-pathnames "keep.txt" store) "kept")
+        (signals error
+          (graph-db::%delete-generation
+           nil (graph-db::%make-generation :retired (namestring store))))
+        (is-true (%sf-kept-p store) "~A" name)))))
+
 #+win32
 (test w32-a-shadow-with-a-file-in-use-is-discarded-once-it-is-free
   (with-temp-directory (dir)
