@@ -11,8 +11,12 @@
 
 (log:config :error)
 
+(defparameter *ck-steps-before*
+  '((graph-db::plan-writes 1) (graph-db::finalize-tx-persistence 1))
+  "Those from which a kill leaves nothing of the commit.")
+
 (defparameter *ck-steps*
-  (append '((graph-db::finalize-tx-persistence 1))
+  (append *ck-steps-before*
           *cs-steps*
           '((graph-db::discard-transaction-file 1)))
   "Before the log file has its name, each step of the writing, and before
@@ -23,8 +27,8 @@ the file, marked by then, is deleted.")
 
 (defun ck-wanted ()
   "The state a kill before the step must leave: the commit takes effect with
-the name of its log file, so only the first step leaves none of it."
-  (if (eq (ck-step) (first *ck-steps*)) "before" "after"))
+the name of its log file."
+  (if (member (ck-step) *ck-steps-before*) "before" "after"))
 
 (defun ck-store ()
   (concatenate 'string (uiop:getenv "CK_ROOT") "store/"))

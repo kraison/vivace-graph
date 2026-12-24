@@ -9,6 +9,10 @@
                 apply-tx-writes-to-count-indexes
                 validate-value-constraints validate-cardinality-constraints
                 validate-domain-range-constraints))
+;; write-plan.lisp (GH #10043).
+(declaim (ftype (function (t t) t) plan-writes)
+         (ftype (function (t) t) withdraw-plan write-plan-writes
+                write-plan-unique write-plan-secondary))
 ;; count-journal.lisp (GH #521).
 (declaim (ftype (function (t t t) t)
                 prepare-count-pass finish-count-pass count-replay-mode))
@@ -598,6 +602,11 @@ inside the transaction, mutate the copy, then SAVE it."
     each (NODE-ID SLOT LAMPORT ORIGIN), or (NODE-ID) to drop a deleted
     node's.  Set as it is committed: after that a newer commit may have
     stamped the field (GH #562).")
+   (write-plan
+    :initform nil
+    :accessor write-plan
+    :documentation "What the commit is to store, a WRITE-PLAN, from
+    PLAN-WRITES until it is stored or withdrawn (GH #10043).")
    (kept-warnings
     :initform '()
     :accessor kept-warnings
@@ -2060,24 +2069,39 @@ With no FILTER, returns WRITES unchanged."
                               graph)
             when reconciled collect it)))
 
+(defgeneric write-plan-of (transaction)
+  (:documentation "TRANSACTION's plan, or NIL: a replay, a slave, a
+restore and a pull have none, and call the application's code as they
+write (GH #10046).")
+  (:method (transaction)
+    (declare (ignore transaction))
+    nil)
+  (:method ((transaction tx))
+    (write-plan transaction)))
+
 (defgeneric apply-transaction (transaction graph)
   (:method (transaction graph)
     (with-transaction-lock (transaction)
-      (let ((writes (writes transaction))
-            ;; Bind *GRAPH* to the target so every index-maintenance sink that
-            ;; still defaults its graph/heap to *GRAPH* (e.g. index-list
-            ;; deserialization) targets THIS graph, not whatever is ambient on a
-            ;; slave/replay/multi-graph apply thread.  Defense-in-depth: the
-            ;; helpers below already thread GRAPH explicitly.
-            (*graph* graph)
-            ;; MVCC: every write in this transaction is stamped with this id.
-            (*commit-epoch* (transaction-id transaction))
-            (count-pass nil))
+      (let* ((plan (write-plan-of transaction))
+             (writes (if plan
+                         (write-plan-writes plan)
+                         (writes transaction)))
+             ;; Bind *GRAPH* to the target so every index-maintenance sink
+             ;; that still defaults its graph/heap to *GRAPH* (e.g. index-list
+             ;; deserialization) targets THIS graph, not whatever is ambient
+             ;; on a slave/replay/multi-graph apply thread.  Defense-in-depth:
+             ;; the helpers below already thread GRAPH explicitly.
+             (*graph* graph)
+             ;; MVCC: every write in this transaction is stamped with this id.
+             (*commit-epoch* (transaction-id transaction))
+             ;; A pass runs here even inside another transaction's plan.
+             (*planned-steps* :none)
+             (count-pass nil))
         ;; Subset replication: on a slave with a replication-filter, drop the
         ;; writes outside its subset BEFORE applying, so the lhash, views and
         ;; spatial index all stay consistent.  The highest-transaction-id is
         ;; still advanced below, so filtered transactions are not re-requested.
-        (when (slave-graph-p graph)
+        (when (and (slave-graph-p graph) (null plan))
           (setq writes (reconcile-slave-writes
                         writes (replication-filter graph) graph)))
         ;; The counts are planned and recorded before a write reaches
@@ -2091,8 +2115,12 @@ With no FILTER, returns WRITES unchanged."
         (apply-tx-writes-to-views writes graph)
         (apply-tx-writes-to-spatial-index writes graph)
         (apply-tx-writes-to-vector-segments writes graph)
-        (apply-tx-writes-to-unique-indexes writes graph)   ; issue #6
-        (apply-tx-writes-to-secondary-indexes writes graph) ; general ordered index
+        (cond (plan
+               (store-planned-steps (write-plan-unique plan))
+               (store-planned-steps (write-plan-secondary plan)))
+              (t
+               (apply-tx-writes-to-unique-indexes writes graph) ; issue #6
+               (apply-tx-writes-to-secondary-indexes writes graph)))
         (finish-count-pass count-pass writes graph) ; GH #361, #521
         (reap-old-versions writes graph)
         (persist-highest-transaction-id (transaction-id transaction) graph)))))
@@ -4067,6 +4095,10 @@ TX, for after the commit."
                ;; mismatch aborts before FINALIZE-TX-PERSISTENCE, so the node write
                ;; is never journaled/applied and no node/segment drift can occur.
                (validate-vector-segment-dimensions tx (graph tx))
+               ;; The application's code, all of it.  A refusal leaves a gap
+               ;; in the ids, as one of the rename does.
+               (setf (transaction-id tx) (tm-next-epoch tm))
+               (plan-writes tx (graph tx))
                ;; Vector-segment capacity: same region, same reason.  This one
                ;; does not merely check -- it GROWS each segment to the capacity
                ;; this transaction needs, so APPLY-TRANSACTION does not need to
@@ -4078,7 +4110,6 @@ TX, for after the commit."
                ;; exactly what that leaves reachable and why it is benign while
                ;; relocation is on.
                (ensure-vector-segment-capacity tx (graph tx))
-               (setf (transaction-id tx) (tm-next-epoch tm))
                (prune-committed-transactions tm)
                ;; Cheap under the lock: rename temp to its final id-keyed name
                ;; (+ append replication log in commit order for masters).  Must
@@ -4098,6 +4129,8 @@ TX, for after the commit."
                    ;;     (start-tx-id > this tx-id) reads the committed
                    ;;     value, not a stale pre-apply snapshot.
                    (apply-transaction tx (graph tx))
+                   ;; TX itself is kept, to validate others against.
+                   (setf (write-plan tx) nil)
                    ;; Under the lock too: once it is released, a newer commit
                    ;; may be applied, and this file must not be replayed over
                    ;; it (GH #10027).
@@ -4121,7 +4154,9 @@ cannot be marked (~A): killed before it is deleted, an open applies it again"
         ;; On validation conflict (retry) or any error before the rename, drop
         ;; the orphan temp file so prepared-but-not-committed attempts don't leak.
         (when (and tmp (not renamed))
-          (ignore-errors (%delete-file tmp)))))))
+          (ignore-errors (%delete-file tmp)))
+        (when (and (write-plan tx) (not renamed))
+          (withdraw-plan (shiftf (write-plan tx) nil)))))))
 
 (defun transaction-committed-p (tx)
   "True once TX, a transaction, has taken effect.  Whatever its thread is

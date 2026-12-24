@@ -131,6 +131,29 @@ gone (deleted mid-session, or a bug); the close itself completed ~
 (GH #246)."
                      (dirty-marker-already-gone-location c)))))
 
+(define-condition index-entry-error (error)
+  ;; CHECK-INDEX-ENTRY, CHECK-ENTRY-ORDER: nothing was written (GH #10043).
+  ;; PLACE is (KIND CLASS NAME); REASON is :NO-ORDER, :NOT-STORABLE or
+  ;; :TOO-LARGE; DETAIL says more, or is NIL.
+  ((key :initarg :key :reader index-entry-error-key)
+   (place :initarg :place :reader index-entry-error-place)
+   (reason :initarg :reason :reader index-entry-error-reason)
+   (detail :initarg :detail :initform nil :reader index-entry-error-detail))
+  (:report (lambda (c s)
+             (destructuring-bind (kind class name) (index-entry-error-place c)
+               (let* ((*print-length* 8) (*print-level* 3) (*print-pretty* nil)
+                      (key (prin1-to-string (index-entry-error-key c))))
+                 (format s "Nothing was changed: ~A~:[~;...~] cannot be a ~
+key of the ~(~A~) ~S of ~S.  ~A~@[ (~A)~]"
+                         (subseq key 0 (min 80 (length key)))
+                         (> (length key) 80)
+                         (substitute #\Space #\- (string kind)) name class
+                         (ecase (index-entry-error-reason c)
+                           (:no-order "It, or a part of it, has no order.")
+                           (:not-storable "It cannot be stored.")
+                           (:too-large "It is too long for a B+ tree."))
+                         (index-entry-error-detail c)))))))
+
 (define-condition older-transaction-unsettled-error (error)
   ;; SETTLE-UNMARKED-FILES: nothing was written (GH #10029).
   ((file :initarg :file :reader older-transaction-file)

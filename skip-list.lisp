@@ -1047,3 +1047,25 @@ none matched."
      do (rotatef (elt sequence (random i))
                  (elt sequence (1- i))))
   sequence)
+
+(defgeneric check-index-entry (map key value place)
+  (:documentation "Signal INDEX-ENTRY-ERROR when MAP cannot take KEY with
+VALUE, whatever is in it.  PLACE, as in that error, is the index's.  It
+serializes both, as storing them will (GH #10043).")
+  (:method (map key value place)
+    (declare (ignore map value))
+    (check-entry-order key place)))
+
+(defun %check-storable (key value key-serializer value-serializer place)
+  "=> how many octets KEY and VALUE take where they are stored."
+  (handler-case (values (length (funcall key-serializer key))
+                        (length (funcall value-serializer value)))
+    (error (c)
+      (error 'index-entry-error :key key :place place
+                                :reason :not-storable :detail c))))
+
+(defmethod check-index-entry ((map skip-list) key value place)
+  (call-next-method)
+  (%check-storable key value (%sl-key-serializer map)
+                   (%sl-value-serializer map) place)
+  nil)

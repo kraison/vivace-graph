@@ -236,6 +236,10 @@
                 #:store-closed-cleanly-p
                 #:dirty-marker-already-gone-warning
                 #:dirty-marker-already-gone-location
+                #:index-entry-error
+                #:index-entry-error-key
+                #:index-entry-error-place
+                #:index-entry-error-reason
                 #:older-transaction-unsettled-error
                 #:older-transaction-file
                 #:older-transaction-cause

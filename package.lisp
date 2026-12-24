@@ -139,6 +139,11 @@
            #:store-already-exists-error                  ; GH #587
            #:store-already-exists-location
            #:dirty-marker-already-gone-location
+           ;; a key that no index can hold (GH #10043)
+           #:index-entry-error
+           #:index-entry-error-key
+           #:index-entry-error-place
+           #:index-entry-error-reason
            #:older-transaction-unsettled-error
            #:older-transaction-file
            #:older-transaction-cause
