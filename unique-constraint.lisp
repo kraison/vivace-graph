@@ -714,20 +714,24 @@ does not undo."
 ;;; Maintenance (APPLY, post-durability, journal-replayable)
 ;;; ---------------------------------------------------------------------------
 
+(defun note-node-origin (node graph)
+  "Fix NODE's :ORIGIN partition, unless it has one: that of the current
+apply context.  A later release then has the key of its claim, when the
+context is gone.  Only for a peer GRAPH's node with an :ORIGIN-scoped slot
+or tuple."
+  (when (and (node-origins graph)
+             (or (find :origin (class-unique-slots (class-of node))
+                       :key #'fourth)
+                 (find :origin (class-unique-tuple-specs (class-of node) graph)
+                       :key #'fourth)))
+    (set-node-origin graph (id node) (%current-authoring-origin graph))))
+
 (defun %uix-claim (node graph)
   "Claim NODE's unique keys -- both the single-slot (:UNIQUE) and multi-slot
 (DEF-UNIQUE, GH #107) forms -- on create / new value of an update."
   (let ((slots (class-unique-slots (class-of node)))
         (tuples (class-unique-tuple-specs (class-of node) graph)))
-    ;; Fix this node's :ORIGIN partition at create (set-once): record the authoring
-    ;; origin now, while the apply context still names it, so a later RELEASE (on
-    ;; update/delete) recomputes the SAME composite key even though the context is
-    ;; gone.  Only on a peer graph with an :ORIGIN-scoped slot/tuple; a no-op
-    ;; otherwise.
-    (when (and (node-origins graph)
-               (or (find :origin slots :key #'fourth)
-                   (find :origin tuples :key #'fourth)))
-      (set-node-origin graph (id node) (%current-authoring-origin graph)))
+    (note-node-origin node graph)
     (dolist (d slots)
       (let* ((uix (%unique-index-for-write graph d))
              (key (%unique-key uix (slot-value node (first d)) node graph)))
@@ -1156,13 +1160,16 @@ instead, as %PLAIN-IN-A-PEER-STORE-P says (GH #583)."
 
 (defun %plain-in-a-peer-store-p (graph)
   "True when GRAPH, not a peer, is open on a store holding a peer's
-node-origins.dat, as MIGRATE-GRAPH's result is.  It keyed every
+node origins, as MIGRATE-GRAPH's result is; a killed one's can be in
+their log alone (GH #10041).  It keyed every
 :ORIGIN-scoped value under one origin of its own (%NODE-ORIGIN), so
 the next peer open must rebuild its unique indexes (GH #583)."
   (and (null (node-origins graph))
-       (probe-file (merge-pathnames "node-origins.dat"
-                                    (uiop:ensure-directory-pathname
-                                     (location graph))))))
+       (some (lambda (name)
+               (probe-file (merge-pathnames name
+                                            (uiop:ensure-directory-pathname
+                                             (location graph)))))
+             '("node-origins.dat" "node-origins.log"))))
 
 (defun %save-unique-index-roots (graph)
   "Write GRAPH's unique index roots to their sidecar (SAVE-UNIQUE-INDEX-

@@ -2107,6 +2107,11 @@ With no FILTER, returns WRITES unchanged."
     :accessor tx-op
     :documentation "From a peer's .txn file, the identity of the op in
     it: (OP-ID ORIGIN LAMPORT).")
+   (stamps
+    :initform '()
+    :accessor tx-stamps
+    :documentation "From such a file, the changes the op makes to the
+    field stamps, for APPLY-STAMP-CHANGES (GH #10041).")
    (graph
     :initarg :graph
     :accessor graph)))
@@ -2527,7 +2532,8 @@ left in the stream."
                                      (write-count tx-header)
                                      i)
                collect node))
-      (setf (tx-op tx-header) (read-op-identity stream))
+      (setf (tx-op tx-header) (read-op-identity stream)
+            (tx-stamps tx-header) (read-peer-record stream))
       tx-header)))
 
 (defgeneric persistent-transaction-directory (graph)
@@ -2830,23 +2836,49 @@ there is none, or a part: ADD-OP-IDENTITY was killed."
           (deserialize-peer-meta packet)
         (list op-id origin lamport)))))
 
-(defun record-committed-op (transaction graph op)
-  "Note that the peer GRAPH has applied OP, TRANSACTION's, so that a
-re-homed bounce-back is deduped (design §6).  An op authored here stamps
-each field it changed with (lamport . origin), the basis a later
-concurrent edit is compared with (B2b); a re-homed one has the stamps
-of its merge."
-  (destructuring-bind (op-id origin lamport) op
-    (record-applied-op graph op-id lamport)
-    (if *peer-rehome-op*
-        (loop for (id slot lamport origin) in (tx-stamps transaction)
-              do (if slot
-                     (set-node-field-stamp graph id slot lamport origin)
-                     (remove-node-field-stamps graph id)))
-        (dolist (w (writes transaction))
-          (dolist (slot (authored-changed-slots w))
-            (set-node-field-stamp graph (id (node w)) slot
-                                  lamport origin))))))
+;;; A record: the length of a serialized list, and the list.  A .txn file
+;;; ends in one, of its op's stamps; the logs beside field-stamps.dat and
+;;; node-origins.dat (peer-merge.lisp) are made of them (GH #10041).
+
+(defun peer-record (list)
+  "The octets of the record of LIST."
+  (let* ((octets (serialize list))
+         (size (length octets))
+         (record (make-byte-vector (+ 8 size))))
+    (serialize-uint64 record size 0)
+    (replace record octets :start1 8)))
+
+(defun read-peer-record (stream)
+  "The list of the record at STREAM; NIL when there is none, or a part.
+The second value is true when there was a whole one."
+  (let ((head (make-byte-vector 8)))
+    (when (= 8 (read-sequence head stream))
+      (let ((size (deserialize-uint64 head 0)))
+        (when (<= size (- (file-length stream) (file-position stream)))
+          (let ((octets (make-byte-vector size)))
+            (read-sequence octets stream)
+            (values (deserialize octets) t)))))))
+
+(defun op-stamp-changes (transaction op)
+  "What OP, TRANSACTION's, does to the field stamps, as APPLY-STAMP-CHANGES
+takes it.  An op authored here stamps each field it changed with
+(lamport . origin), the basis a later concurrent edit is compared with
+(B2b); a re-homed one has the stamps of its merge."
+  (if *peer-rehome-op*
+      (stamp-changes (tx-stamps transaction))
+      (destructuring-bind (op-id origin lamport) op
+        (declare (ignore op-id))
+        (loop for w in (writes transaction)
+              for slots = (authored-changed-slots w)
+              when slots
+                collect (list* (id (node w)) lamport origin slots)))))
+
+(defun record-committed-op (graph op changes record)
+  "Put CHANGES, OP's, in the field stamps of the peer GRAPH, and note that
+it has applied OP, so that a re-homed bounce-back is deduped (design §6).
+RECORD is PEER-RECORD's of CHANGES."
+  (apply-stamp-changes graph changes record)
+  (record-applied-op graph (first op) (third op)))
 
 (defun withdraw-transaction-file (transaction)
   "Undo the rename that committed TRANSACTION, which could not be logged."
@@ -2907,10 +2939,11 @@ additionally patch the real id into the in-memory bytes and append them to the
 replication log in commit order for downstream slaves.  The file and the log
 entry hold the same octets: see LOG-RECOVERED-TRANSACTIONS (GH #551).  A peer's
 entry starts with the op's identity, which its file has after the writes, from
-before the rename (GH #555).  The conflicts of a re-homed op are on disk before
-the rename: once it is committed, its merge does not run again (GH #558).  When
-the append fails, or is left, the rename is undone: the transaction is not
-committed (GH #556).
+before the rename (GH #555); the op's field stamps come next in the file, and
+nowhere in the entry (GH #10041).  The conflicts of a re-homed op are on disk
+before the rename: once it is committed, its merge does not run again (GH
+#558).  When the append fails, or is left, the rename is undone: the
+transaction is not committed (GH #556).
 
 WAL-suppressed (GH #170 Task 4): when (GRAPH TRANSACTION)'s WAL-SUPPRESSED-P
 is set, this whole body is skipped -- no rename (PREPARE-TX-PERSISTENCE wrote
@@ -2922,11 +2955,14 @@ suppression onto any OTHER graph committing on the same thread."
            (gr (graph tm))
            (op (when (peer-graph-p gr) (commit-op-identity gr)))
            (packet (when op (op-identity-packet op)))
+           (changes (when op (op-stamp-changes transaction op)))
+           (record (when op (peer-record changes)))
            (id-bytes (make-byte-vector 8)))
       (serialize-uint64 id-bytes (transaction-id transaction) 0)
       (%posix-pwrite-octets fd id-bytes +tx-header-id-offset+)
       (when op
-        (%posix-pwrite-octets fd packet (length (bytes transaction)))
+        (%posix-pwrite-octets fd (join-octets packet record)
+                              (length (bytes transaction)))
         (record-peer-conflicts gr (tx-conflicts transaction)))
       ;; Use POSIX rename(2) (atomic; replaces an existing target) rather
       ;; than cl:rename-file: CCL's signals "File exists" on an existing
@@ -2948,7 +2984,7 @@ suppression onto any OTHER graph committing on the same thread."
                              (join-octets packet (bytes transaction))
                              (bytes transaction)))
         (when op
-          (record-committed-op transaction gr op))))))
+          (record-committed-op gr op changes record))))))
 
 (defmacro ensure-transaction ((transaction-manager) &body body)
   `(if *transaction*
@@ -3911,7 +3947,13 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
    (op
     :initarg :op
     :initform nil
-    :reader tx-op)))
+    :reader tx-op)
+   (stamps
+    :initarg :stamps
+    :initform '()
+    :reader tx-stamps
+    :documentation "The changes its op makes to the field stamps, for
+    APPLY-STAMP-CHANGES (GH #10041).")))
 
 (defun transaction-file-id (file)
   (parse-integer (pathname-name file) :radix 16))
@@ -3930,7 +3972,8 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
     (make-instance 'recovery-transaction
                    :transaction-id filename-id
                    :writes (writes tx-header)
-                   :op (tx-op tx-header))))
+                   :op (tx-op tx-header)
+                   :stamps (tx-stamps tx-header))))
 
 (defmethod call-with-transaction-lock ((transaction recovery-transaction) fun)
   ;; No locking during recovery
@@ -3960,9 +4003,11 @@ the newest file's count work can be in doubt (GH #521, design C3)."
            (count-replay-mode graph (transaction-id transaction)
                               newest-p)))
     (apply-transaction transaction graph)
-    (when (and op (peer-graph-p graph)
-               (not (op-applied-p graph (first op))))
-      (record-applied-op graph (first op) (third op)))
+    (when (and op (peer-graph-p graph))
+      ;; The kill can have come between the two (GH #10041).
+      (apply-stamp-changes graph (tx-stamps transaction))
+      (unless (op-applied-p graph (first op))
+        (record-applied-op graph (first op) (third op))))
     ;; A memory-graph keeps its journal until a clean-close checkpoint
     ;; clears it, so replay must not consume the tail (a crash between
     ;; open and the next checkpoint would otherwise lose it).

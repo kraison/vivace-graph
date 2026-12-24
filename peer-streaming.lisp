@@ -1197,6 +1197,11 @@ until an open has repaired GRAPH (GH #573)."
 manager lock the caller holds.  The versions they replace are freed when
 nothing is being read, and else with the next update of the node: EPOCH can be
 below theirs, and REAP-OLD-VERSIONS goes by epochs (GH #564)."
+  ;; First: an open that repairs a cut pull keys its nodes by their
+  ;; origins (GH #10041).
+  (dolist (w writes)
+    (unless (typep w 'tx-delete)
+      (note-node-origin (node w) graph)))
   (apply-tx-writes writes graph)
   ;; Keep the device's tx-id-counter above it, so that a later LOCAL edit can
   ;; see the nodes (B2d-2b).
@@ -1231,6 +1236,7 @@ is a vector of this device's own that the merge has kept (GH #567)."
                (rebuild-vector-segment graph (car key) slot
                                        :dimension (length vector))))))))
 
+(declaim (notinline apply-pulled-writes-to-indexes)) ; a test swaps it
 (defun apply-pulled-writes-to-indexes (writes graph)
   "Bring GRAPH's views and indexes up to WRITES, which are on the heap.  The
 caller holds the manager lock."
@@ -1278,8 +1284,8 @@ not here is applied even then: it hides nothing, and an edge may need it
           (apply-pulled-writes final graph tx-id)
           ;; The stamps here are of values that are gone.  One could be
           ;; past the hub's next edit of its field (GH #565).
-          (dolist (w final)
-            (remove-node-field-stamps graph (id w)))
+          (apply-stamp-changes graph
+                               (mapcar (lambda (w) (list (id w))) final))
           ;; For a restart: the cursor moves only at the end of the pull.
           (persist-highest-transaction-id tx-id graph)
           (apply-pulled-writes-to-indexes final graph))))
@@ -1328,9 +1334,7 @@ ops."
             (apply-pulled-writes final-writes graph (peer-op-tx-id op))
             (apply-pulled-writes-to-indexes final-writes graph))
           ;; Stamp the fields that took a new value.
-          (dolist (s stamp-updates)
-            (destructuring-bind (nid slot lam org) s
-              (set-node-field-stamp graph nid slot lam org)))
+          (apply-stamp-changes graph (stamp-changes stamp-updates))
           (persist-peer-pull-cursor (peer-op-tx-id op) graph)
           (record-applied-op graph (peer-op-op-id op) lamport)
           ;; B1/PT-8: advance our Lamport clock past the stamp we just applied.

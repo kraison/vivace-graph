@@ -337,6 +337,24 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A killed peer forgot who had last edited what** (#10041). The stamp
+  of each field, which says which of two edits is the later, was written
+  only when a hub or a device was closed. After a kill the fields edited
+  since had an old stamp or none, and an older edit that arrived next
+  replaced the newer value, with no conflict recorded. The author a node
+  is counted under, for a value unique by origin, was lost the same way.
+  Each change is now logged as it is made, in `field-stamps.log` and
+  `node-origins.log`, and a commit's stamps are in its `.txn` file too. A
+  clean close folds the logs away. An older release does not read them:
+  close a peer cleanly before going back to one. A stamp lost in a kill
+  before this fix cannot be found again.
+- **A hub with no origin id never saved any node's origin** (#10041), at a
+  clean close either: its own nodes' could not be written, and the error
+  was dropped. After a reopen a value unique by origin was checked
+  against the wrong author.
+- **A device killed in a pull counted the pulled node as its own**
+  (#10041), and then refused a value unique by origin that it had not
+  used.
 - **A thread's first write of a type could fail while another saved the
   schema, and a claim written then lost its edges** (#10049). `save-schema`
   cleared the live schema's locks for as long as it wrote `schema.dat`;
@@ -345,7 +363,6 @@ between releases; cutting a release renames it to the new version and dates it.
   claim was stored without its producer or endpoint edge. The save now
   writes a copy and leaves the live schema alone. A claim stored that way
   gets its edges from `link-claim-endpoints`.
-
 - **A thing made and deleted in one transaction is not linked to**
   (#658). A claim written later in that transaction, naming the thing,
   got an edge to the deleted node.
