@@ -68,22 +68,17 @@ the name of its log file."
       (with-open-file (in (uiop:getenv "CK_REFERENCE"))
         (with-standard-io-syntax (list (read in) (read in))))
     (let* ((g (%cs-open :commit (ck-store)))
-           (state (prog1 (%cs-state g) (close-graph g :snapshot-p nil)))
-           (totals '(:totals :total)))
+           (state (prog1 (%cs-state g) (close-graph g :snapshot-p nil))))
       (flet ((differs (from)
                (loop for (way read) on state by #'cddr
                      unless (equal read (getf from way)) collect way)))
-        (let* ((name (cond ((null (set-difference (differs before) totals))
-                            "before")
-                           ((null (set-difference (differs after) totals))
-                            "after")
-                           (t "part")))
-               (wrong (differs (if (equal "before" name) before after))))
+        (let ((name (cond ((null (differs before)) "before")
+                          ((null (differs after)) "after")
+                          (t "part"))))
           (format t "CHECK step=~(~A~):~D state=~A wanted=~A ~
-differs=~:[none~;~:*~{~(~A~)~^,~}~] totals=~:[ok~;wrong (#10039)~]~%"
+differs=~:[none~;~:*~{~(~A~)~^,~}~]~%"
                   (first (ck-step)) (second (ck-step)) name (ck-wanted)
-                  (set-difference wrong totals)
-                  (intersection wrong totals)))))))
+                  (differs (if (equal "before" name) before after))))))))
 
 (let ((graph-db::*system-directory*
         (concatenate 'string (uiop:getenv "CK_ROOT") "system/"))

@@ -1551,7 +1551,7 @@ as OPEN-GRAPH does (GH #176)."
 ;;; A view's ordered map is created through MAKE-VIEW-SKIP-LIST (the seam added in
 ;;; views.lisp); a memory-graph returns an in-RAM mem-skip-list with the same view
 ;;; comparison/sentinels the heap list uses, so all view maintenance (add-to-view
-;;; / update-in-views / remove-from-views) and querying (map-view /
+;;; / view-plan.lisp) and querying (map-view /
 ;;; invoke-graph-view / map-reduced-view) run UNCHANGED -- add/remove/find/update-
 ;;; in-skip-list and the cursors are all generic now.
 ;;; ---------------------------------------------------------------------------

@@ -293,18 +293,21 @@ not."
     (graph-db::archive-node-version 1)
     (graph-db::lhash-update 1)
     (graph-db::apply-tx-write 4)
-    (graph-db::apply-tx-write-to-views 1)
-    (graph-db::add-to-views 1)
-    (graph-db::update-in-views 1)
-    (graph-db::apply-tx-write-to-views 4)
-    (graph-db::apply-tx-write-to-spatial-index 1)
-    (graph-db::apply-tx-write-to-spatial-index 3)
+    (graph-db::store-view-plans 1)
+    (graph-db::remove-from-skip-list 1)
+    ;; The first row, the first key's total and the total over all keys.
+    (graph-db::%set-view-entry 1)
+    (graph-db::%set-view-entry 3)
+    (graph-db::%set-view-entry 5)
+    (graph-db::store-planned-steps 2)
+    (graph-db::%store-spatial-entry 1)
+    (graph-db::%drop-spatial-entry 1)
     (graph-db::apply-tx-write-to-vector-segments 1)
     (graph-db::apply-tx-write-to-vector-segments 3)
-    (graph-db::store-planned-steps 1)
+    (graph-db::store-planned-steps 3)
     (graph-db::uix-put 1)
     (graph-db::uix-remove 1)
-    (graph-db::store-planned-steps 2)
+    (graph-db::store-planned-steps 4)
     (graph-db::ix-put 1)
     (graph-db::ix-remove 1)
     (graph-db::finish-count-pass 1)
@@ -396,7 +399,7 @@ until it is taken off the list."
 
 (defparameter *cs-few*
   '((graph-db::apply-tx-write 2)
-    (graph-db::add-to-views 1)
+    (graph-db::%set-view-entry 1)
     (graph-db::uix-put 1)
     (graph-db::persist-highest-transaction-id 1))
   "Steps for the ways in and the faults that need not go through all.")
@@ -638,7 +641,7 @@ hook had run, and whether another thread could have the manager lock."
 (test a-warning-that-a-view-handles-itself-is-not-kept
   (with-cs-store (g before)
     (multiple-value-bind (tx heard)
-        (%cs-commit-with 'graph-db::add-to-views
+        (%cs-commit-with 'graph-db::%set-view-entry
                          (lambda ()
                            (handler-case (warn 'cs-warning)
                              (cs-warning () nil))))
