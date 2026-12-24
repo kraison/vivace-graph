@@ -46,6 +46,9 @@ By Kevin on 2026-12-24:
    `with-transaction`.
 5. **The production host's disk decides**; Linux first, macOS second,
    Windows last.
+6. **#10042 comes to `experiment` before this is built**, ahead of
+   the rest of the Windows port: both rewrite `%commit`, the replay,
+   the slave's apply and the pulls.
 
 ## 2. What a caller can rely on
 
@@ -338,10 +341,8 @@ Mine, for Kevin to confirm or change:
    (section 9).
 8. No release claims that a store survives a power loss until the
    second design is in it too (section 2).
-5. **#10042 comes to `experiment` before this is built**, ahead of
-   the rest of the Windows port: both rewrite `%commit`, the replay,
-   the slave's apply and the pulls. And #10027, #10034 and #10035 are
-   not fixed on the files meanwhile, since this removes them.
+5. #10027, #10034 and #10035 are not fixed on the files meanwhile,
+   since this removes them.
 
 ## 15. Order of work
 
