@@ -113,6 +113,8 @@ sleeping.  A thread that may not try sleeps on a lock that is held."
            (asked nil))
       (is (eql 0 (funcall stat :manager-lock-tries)))
       (is (eql 0 sleeps))
+      (is (eql 0 (funcall stat :manager-lock-handed))
+          "kept for a sleeper that was passed too often (GH #10063)")
       #+sbcl
       (let ((thread nil))
         (graph-db::with-transaction-manager-lock (tm)

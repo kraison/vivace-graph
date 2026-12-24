@@ -71,7 +71,9 @@ holds; memory-graph.lisp has the method for its tables (GH #642).")
                               (lock (transaction-manager graph)))))
                (when lock
                  `((:manager-lock-tries . ,(tried-lock-tries lock))
-                   (:manager-lock-sleeps . ,(tried-lock-sleeps lock))))))))
+                   (:manager-lock-sleeps . ,(tried-lock-sleeps lock))
+                   ;; Kept for a sleeper passed too often (GH #10063).
+                   (:manager-lock-handed . ,(tried-lock-handed lock))))))))
     (when detail-p
       (setq report
             (let ((writes-report (graph-writes-report graph))

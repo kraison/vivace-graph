@@ -50,6 +50,9 @@ release wiring are in `docs/perf-baselines.md` (GH #253).
   writers that do not conflict: what the manager lock costs. Alone:
   `PERF_SCALE=normal tests/perf/run-bench.sh bench-commit-writers`, with
   `LOCK_TRIES=0` for the plain lock or `LOCK_TRIERS=N`.
+- `lock-waits.lisp` — how long one thread waits for the manager lock
+  (GH #10063): `WRITERS=16 tests/perf/run-bench.sh lock-waits`, a script
+  of its own, not in `run-perf`.
 - `run-bench.sh` — one bench function alone at small scale in a fresh
   SBCL, e.g. `tests/perf/run-bench.sh run-prolog-bench` (GH #45).
 - `variance.py` — run-to-run variance analysis over report files.

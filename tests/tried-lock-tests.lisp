@@ -180,7 +180,7 @@ were slower than with the plain lock (GH #10056)."
 
 (test the-lock-settings-are-exported
   "An application sets them for its machine (GH #10056)."
-  (dolist (name '("*LOCK-TRIES*" "*LOCK-TRIERS*"))
+  (dolist (name '("*LOCK-TRIES*" "*LOCK-TRIERS*" "*LOCK-PATIENCE*"))
     (is (eq :external (nth-value 1 (find-symbol name :graph-db)))
         "~A" name)))
 

@@ -20,6 +20,19 @@ if [ "$#" -lt 1 ]; then
   exit 2
 fi
 
+if [ "$1" = lock-waits ]; then
+  # A script of its own, not a bench function: tests/perf/lock-waits.lisp.
+  HERE="$(cd "$(dirname "$0")/../.." && pwd -P)"
+  export CL_SOURCE_REGISTRY="$HERE//:"
+  exec sbcl --dynamic-space-size 8192 --noinform --non-interactive \
+    --eval '(require :asdf)' \
+    --eval '(unless (find-package :ql)
+              (let ((setup (merge-pathnames "quicklisp/setup.lisp"
+                                            (user-homedir-pathname))))
+                (when (probe-file setup) (load setup))))' \
+    --load "$HERE/tests/perf/lock-waits.lisp" < /dev/null
+fi
+
 case "$1" in
   run-prolog-bench)
     CALL="(graph-db/perf-test::run-prolog-bench :scale :small)" ;;

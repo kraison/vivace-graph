@@ -77,8 +77,16 @@ between releases; cutting a release renames it to the new version and dates it.
   `*lock-triers*` to the number of writers: 16 writers then made 3.3
   times the plain lock's commits, where on a machine without the cores
   that setting is slower than the plain lock (#10063 is to make the
-  lock find this out). Both variables are exported, and `graph-stats`
-  reports `:manager-lock-tries` and `:manager-lock-sleeps`: how the
+  lock find this out). **A thread asleep on the lock is not passed for
+  ever** (#10063): trying alone made the longest wait five to ten times
+  the plain lock's, because a running thread takes the lock just before
+  a woken sleeper does. A sleeper that has been passed more than its
+  patience (`*lock-patience*`, 4, times the waiting threads, at least 16
+  turns) is handed the lock, and nobody else runs under it first. The
+  rules were checked with TLA+ before the code (`docs/tla/TriedLock.tla`).
+  The three variables are exported, and `graph-stats`
+  reports `:manager-lock-tries`, `:manager-lock-sleeps` and
+  `:manager-lock-handed`: how the
   lock was got when it was not free. The manual's "Tuning the manager
   lock" says how to choose; `bench-commit-writers` measures a machine,
   and `docs/perf-baselines.md` has the tables.

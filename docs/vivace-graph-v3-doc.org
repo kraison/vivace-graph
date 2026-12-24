@@ -1122,7 +1122,9 @@ Either at 0 gives the plain lock. The engine counts the machine's processors, no
 
 So: on a machine that has a free processor for each writing thread, set ~*lock-triers*~ to the number of writing threads; anywhere else leave it. The gain comes when nobody sleeps on the lock at all, so a value between brings little. =docs/perf-baselines.md= has the tables, and ~tests/perf/run-bench.sh bench-commit-writers~ measures a machine (~PERF_SCALE=normal~, with ~LOCK_TRIERS=N~).
 
-*What a store is doing.* ~graph-stats~ reports ~:manager-lock-tries~ and ~:manager-lock-sleeps~: how often the lock, when it was not free, was got by trying and by sleeping. Sleeps that far outnumber tries mean writers are queueing asleep; if the machine has the processors, raise ~*lock-triers*~. Making the lock find its own limit is #10063.
+*Nobody waits for ever.* Threads that are trying would otherwise pass a thread that has gone to sleep on the lock again and again: SBCL's lock lets a running thread take it just before a woken sleeper does. So the lock counts its turns, and a sleeper that has been passed more than its patience is handed the lock: it is reserved for that sleeper, and nobody else runs under it first (#10063; =docs/tla/TriedLock.tla= is the model it was checked with). A sleeper's patience is ~*lock-patience*~ (4) times the threads that were waiting when it went to sleep, and at least 16 turns. It is counted in turns, not in time: sixteen writers make each other wait 3 ms with nobody starved. A smaller ~*lock-patience*~ shortens the longest wait and hands the lock over more often, each time to a thread that wakes cold.
+
+*What a store is doing.* ~graph-stats~ reports ~:manager-lock-tries~ and ~:manager-lock-sleeps~: how often the lock, when it was not free, was got by trying and by sleeping; and ~:manager-lock-handed~: how often it was kept for a sleeper. Sleeps that far outnumber tries mean writers are queueing asleep; if the machine has the processors, raise ~*lock-triers*~. ~WRITERS=16 tests/perf/run-bench.sh lock-waits~ measures how long one thread waits. Making the lock find its own limit of trying threads is #10063's other half.
 
 *** Introduction to Prolog Concepts (Unification, Backtracking)
 
@@ -8475,10 +8477,10 @@ This chapter provides a categorized reference for the most important exported sy
   A special dynamic variable that should be bound to the currently active graph instance for most operations to work correctly.
 
 - ~graph-stats (&key graph detail-p)~ ::
-  Returns an alist of performance statistics for the graph, including free memory, cache size, read/write rates, and node counts, for an on-disk store or a memory graph (GH #642). The read and write rates are sampled: the engine counts every lookup, and every write a commit or a device's pull applies (GH #641), with a fixnum increment and advances the per-second histogram once every ~+stats-sample+~ (64) calls, so totals are exact to within one sample per graph and a graph touched fewer than 64 times reports no rate at all. The per-lookup clock read this replaced was half of an adjacency read's profile (GH #373). It also reports ~:manager-lock-tries~ and ~:manager-lock-sleeps~ (#10056; "Tuning the manager lock", Chapter 5).
+  Returns an alist of performance statistics for the graph, including free memory, cache size, read/write rates, and node counts, for an on-disk store or a memory graph (GH #642). The read and write rates are sampled: the engine counts every lookup, and every write a commit or a device's pull applies (GH #641), with a fixnum increment and advances the per-second histogram once every ~+stats-sample+~ (64) calls, so totals are exact to within one sample per graph and a graph touched fewer than 64 times reports no rate at all. The per-lookup clock read this replaced was half of an adjacency read's profile (GH #373). It also reports ~:manager-lock-tries~, ~:manager-lock-sleeps~ and ~:manager-lock-handed~ (#10056, #10063; "Tuning the manager lock", Chapter 5).
 
-- ~*lock-triers*~, ~*lock-tries*~ ::
-  How many threads may try for the transaction manager's lock at one time (2), and how many times each tries before it sleeps on it (20,000); SBCL only. "Tuning the manager lock" in Chapter 5 says which values suit which machine.
+- ~*lock-triers*~, ~*lock-tries*~, ~*lock-patience*~ ::
+  How many threads may try for the transaction manager's lock at one time (2), how many times each tries before it sleeps on it (20,000), and how often a sleeper may be passed before the lock is kept for it (4 times the waiting threads, at least 16 turns); SBCL only. "Tuning the manager lock" in Chapter 5 says which values suit which machine.
 
 **** Schema Definition
 - ~def-vertex (name (parent-classes) (slot-definitions) graph-name)~ ::
