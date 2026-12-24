@@ -2886,6 +2886,9 @@ RECORD is PEER-RECORD's of CHANGES."
   (apply-stamp-changes graph changes record)
   (record-applied-op graph (first op) (third op)))
 
+(defvar *delete-committed-transaction-files* t
+  "NIL keeps a commit's .txn file, under the type \"committed\".")
+
 (defun withdraw-transaction-file (transaction fd)
   "Undo the rename that committed TRANSACTION, which could not be logged.
 FD is its file's descriptor."
@@ -2895,7 +2898,9 @@ FD is its file's descriptor."
         (log:error "Transaction ~D was refused, but ~A cannot be marked ~
 (~A): if it cannot be deleted either, the next open will apply it"
                    (transaction-id transaction) file c)))
-    (discard-transaction-file file (transaction-manager transaction))))
+    ;; Never kept as "committed".
+    (let ((*delete-committed-transaction-files* t))
+      (discard-transaction-file file (transaction-manager transaction)))))
 
 (defun prepare-tx-persistence (transaction)
   "Serialize TRANSACTION into its BYTES slot and write them to a temp file.
@@ -3790,8 +3795,6 @@ a memory graph, the graphs WITH-AS-OF refuses for the same reason
 
 ;;; Commit sequence
 
-(defvar *delete-committed-transaction-files* t)
-
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline %flag-transaction-file))
 (defun %flag-transaction-file (fd &optional (flags +tx-applied+))
@@ -3846,13 +3849,20 @@ still cannot go.  WAIT is %DELETE-FILE's."
                  (error () (when (probe-file file) (return))))
                (pop (left-files tm))))))
 
-(defun retire-transaction-file (file tm)
-  "Flag FILE, a .txn file just replayed or received and applied, and
-delete it.  One that is flagged and cannot go is added to TM's
-LEFT-FILES; one that is neither signals, or an open would apply it over
-what is newer (GH #10027)."
-  (let ((flagged-p (handler-case (progn (%flag-transaction-file-at file) t)
-                     (error () nil))))
+(defun apply-transaction-file (function file fd tm)
+  "Call FUNCTION, which applies FILE, a .txn file replayed or received, then
+flag FILE and delete it.  FD is its descriptor, closed here: opened before
+the apply, so that a file nobody may write to is refused with nothing
+applied.  One that is flagged and cannot go is added to TM's LEFT-FILES; one
+that is neither signals, or an open would apply it over what is newer (GH
+#10027)."
+  (let ((flagged-p nil))
+    (unwind-protect
+         (progn
+           (funcall function)
+           (setf flagged-p (handler-case (progn (%flag-transaction-file fd) t)
+                             (error () nil))))
+      (%posix-close fd))
     (if flagged-p
         (discard-transaction-file file tm)
         (mark-as-committed file))))
@@ -4105,18 +4115,21 @@ the newest file's count work can be in doubt (GH #521, design C3)."
          (*count-replay*
            (count-replay-mode graph (transaction-id transaction)
                               newest-p)))
-    (apply-transaction transaction graph)
-    (when (and op (peer-graph-p graph))
-      ;; The kill can have come between the two (GH #10041).
-      (apply-stamp-changes graph (tx-stamps transaction))
-      (unless (op-applied-p graph (first op))
-        (record-applied-op graph (first op) (third op))))
-    ;; A memory-graph keeps its journal until a clean-close checkpoint
-    ;; clears it, so replay must not consume the tail (a crash between
-    ;; open and the next checkpoint would otherwise lose it).
-    (unless (retain-committed-transaction-p graph)
-      (retire-transaction-file transaction-file
-                               (transaction-manager graph)))))
+    (flet ((replay ()
+             (apply-transaction transaction graph)
+             (when (and op (peer-graph-p graph))
+               ;; The kill can have come between the two (GH #10041).
+               (apply-stamp-changes graph (tx-stamps transaction))
+               (unless (op-applied-p graph (first op))
+                 (record-applied-op graph (first op) (third op))))))
+      ;; A memory-graph keeps its journal until a clean-close checkpoint
+      ;; clears it, so replay must not consume the tail (a crash between
+      ;; open and the next checkpoint would otherwise lose it).
+      (if (retain-committed-transaction-p graph)
+          (replay)
+          (apply-transaction-file #'replay transaction-file
+                                  (%posix-reopen transaction-file +o-wronly+)
+                                  (transaction-manager graph))))))
 
 (defgeneric recover-transactions (graph)
   (:method (graph)

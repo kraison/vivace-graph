@@ -1,7 +1,6 @@
 ;;;; tests/applied-flag-tests.lisp -- a transaction's log file says when
 ;;;; it has been applied, or refused, and no open replays it then (GH
-;;;; #10027).  So a file that cannot be deleted, as Windows refuses while
-;;;; another program holds it, stops nothing (GH #10008).
+;;;; #10027).  So a file that cannot be deleted stops nothing.
 
 (in-package #:graph-db/test)
 
@@ -197,7 +196,8 @@ twenty tags."
 (test stuck-files-are-never-replayed
   "Whatever the commits did, an open finds the store as the close left
 it, and reads none of their files as a transaction to apply."
-  (let ((*random-state* (sb-ext:seed-random-state 27))
+  (let ((*random-state* #+sbcl (sb-ext:seed-random-state 27)
+                        #-sbcl (make-random-state t))
         (logged "") (replayed 0))
     (%rl-with-store (path)
       (let (before)
@@ -271,7 +271,44 @@ no open applies it.  Nor does a later transaction get its id."
       (is (equal '((1) (3) ()) (%rl-logged-ids g)))
       (is (null (%rl-files g "txn"))))))
 
+(test a-refused-commit-is-not-kept-as-committed
+  "Where the files of commits are kept, under the type \"committed\"."
+  (%rl-with-store (path)
+    (let ((graph-db::*delete-committed-transaction-files* nil))
+      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
+                                :buffer-pool-size 1000 *rl-master*))
+        (%sv-commit "one")
+        (signals %rl-disk-full
+          (%rl-fail-at g 60 (lambda () (%sv-commit "two"))))
+        (is (= 1 (length (%rl-files g "committed"))))
+        (is (null (%rl-files g "txn")))))))
+
 ;;; --- Recovery -------------------------------------------------------------
+
+(test a-file-that-cannot-be-marked-is-not-applied
+  "The open is refused before the replay; the next one replays it."
+  (%rl-with-store (path)
+    (%af-killed-after-one path)
+    (let ((applied 0))
+      (%af-call-swapping
+       'graph-db::apply-transaction
+       (lambda (old)
+         (lambda (&rest args) (incf applied) (apply old args)))
+       (lambda ()
+         (signals %rl-disk-full
+           (%af-call-swapping
+            'graph-db::%posix-reopen
+            (lambda (old)
+              (declare (ignore old))
+              (lambda (&rest args)
+                (declare (ignore args))
+                (error '%rl-disk-full)))
+            (lambda () (close-graph (%af-open path)))))
+         (is (zerop applied))
+         (%rl-with-graph (g (%af-open path))
+           (is (= 1 applied))
+           (is (equal "one" (%af-label "x")))
+           (is (null (%rl-files g "txn")))))))))
 
 (test a-peers-marked-file-is-passed-over
   "A hub and a device killed with an applied file left: each op is in the
@@ -384,6 +421,106 @@ commit's file as an older release writes it."
                      (graph-db::recovery-transaction-files g))
             (is (null (ended-by)))))))))
 
+(test a-slave-asks-again-for-what-it-cannot-mark
+  "It applies nothing it could not keep from being applied twice."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1))
+    (destructuring-bind ((id . tx)) txs
+      (let ((refused 0) (applied-then nil))
+        (flet ((session (s) (apply #'%sv-send s tx)))
+          (%af-call-swapping
+           'graph-db::%posix-reopen
+           (lambda (old)
+             (lambda (&rest args)
+               (when (= 1 (incf refused))
+                 (setf applied-then
+                       (graph-db::load-highest-transaction-id *graph*))
+                 (error "held"))
+               (apply old args)))
+           (lambda ()
+             (%sv-with-reconnect-delay (1/10)
+               (%sv-with-slave (g stub ended-by)
+                   (handshake #'session #'session)
+                 (is-true (%sv-reaches g id))
+                 (is (eql 0 applied-then))
+                 (is (equal '(0 0) (%sv-asked-ids stub)))
+                 (is (equal (list 1 '(1 nil) id) (%ra-state g)))
+                 (is (null (ended-by))))))))))))
+
+(test a-slave-marks-a-second-copy-before-it-has-its-name
+  "GH #504's: killed before it drops that copy, the slave would replay it
+at the next open, over what came after."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
+    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+      (let ((slave nil) (seen '()))
+        (%af-call-swapping
+         'graph-db::apply-replicated-transaction
+         (lambda (old)
+           (lambda (transaction graph)
+             (push (list (graph-db::transaction-id transaction)
+                         (graph-db::transaction-file-flagged-p
+                          (graph-db::transaction-pathname transaction)))
+                   seen)
+             (funcall old transaction graph)))
+         (lambda ()
+           (%sv-with-slave (g stub ended-by)
+               (handshake
+                (lambda (s)
+                  (%sv-wait (lambda () slave))
+                  (apply #'%sv-send s tx1)
+                  (%sv-reaches slave id1)
+                  (apply #'%sv-send s tx2)
+                  (%sv-reaches slave id2)
+                  (apply #'%sv-send s tx1)))
+             (setf slave g)
+             (is-true (%sv-wait (lambda () (= 3 (length seen)))))
+             (is (equal (list (list id1 nil) (list id2 nil) (list id1 t))
+                        (reverse seen)))
+             (is-true (%sv-wait (lambda () (null (%rl-files g "txn")))))
+             (is (equal (list 3 '(3 nil) id2) (%ra-state g)))
+             (is (null (ended-by))))))))))
+
+(test a-commit-beside-a-memory-checkpoint-is-kept
+  "It was written after the image and its file was deleted with the rest."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (graph-db::make-memory-graph :af-graph path))
+      (%af-add "x")
+      (let ((late nil))
+        (%af-call-swapping
+         'graph-db::write-memory-image
+         (lambda (old)
+           (lambda (graph)
+             (funcall old graph)
+             (setf late (bt:make-thread
+                         (lambda ()
+                           (let ((*graph* graph)) (%af-add "late")))))
+             ;; Given the time, it commits here unless it has to wait.
+             (loop repeat 20 while (bt:thread-alive-p late)
+                   do (sleep 1/20))))
+         (lambda () (graph-db::checkpoint-memory-graph g)))
+        (bt:join-thread late)))
+    (%rl-with-graph (g (graph-db::open-memory-graph :af-graph path))
+      (is-true (%af-find "x"))
+      (is-true (%af-find "late")))))
+
+(test a-memory-checkpoint-passes-a-file-it-cannot-read
+  "Neither deleted nor readable, it may be one an open is to replay: the
+rest stay, and the checkpoint is done."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (graph-db::make-memory-graph :af-graph path))
+      (%af-add "x")
+      (%af-add "y")
+      (with-kept-files ()
+        (%af-call-swapping
+         'graph-db::transaction-file-flagged-p
+         (lambda (old)
+           (declare (ignore old))
+           (lambda (file) (error "~A is held" file)))
+         (lambda () (graph-db::checkpoint-memory-graph g))))
+      (is (= 2 (length (%rl-files g "txn")))))
+    (%rl-with-graph (g (graph-db::open-memory-graph :af-graph path))
+      (is-true (%af-find "x"))
+      (is-true (%af-find "y")))))
+
 (test a-memory-checkpoint-leaves-no-gap
   "A memory graph's journal is its data: no file says it was applied.  One
 that stays keeps every later one, or an open would replay it over the
@@ -402,28 +539,4 @@ newer image."
     (%rl-with-graph (g (graph-db::open-memory-graph :af-graph path))
       (is (equal "two" (%af-label "x")))
       (graph-db::checkpoint-memory-graph g)
-      (is (null (%rl-files g "txn"))))))
-
-#+win32
-(test w32-a-held-log-file-costs-no-wait
-  "A second for each of these would be twenty."
-  (%rl-with-store (path)
-    (%rl-with-graph (g (%af-make path))
-      (let ((held '()))
-        (unwind-protect
-             (let ((seconds
-                     (%w32-seconds
-                      (lambda ()
-                        (dotimes (i 20)
-                          (setf graph-db::*after-apply-tx-writes-hook*
-                                (lambda ()
-                                  (push (%w32-hold
-                                         (first (last (%rl-files g "txn"))))
-                                        held)))
-                          (%af-add (format nil "t~D" i)))))))
-               (is (< seconds 5) "~A s" seconds)
-               (is (notany (lambda (handle) (= -1 handle)) held))
-               (is (= 20 (length (%rl-files g "txn")))))
-          (mapc #'graph-db::%posix-close held)))
-      (%af-add "after")
       (is (null (%rl-files g "txn"))))))

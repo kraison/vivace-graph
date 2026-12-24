@@ -354,6 +354,20 @@ between releases; cutting a release renames it to the new version and dates it.
   checkpoint deletes its journal from the oldest file on, and stops at
   one that stays.
 
+- **A transaction is replayed only when its file can be marked** (#10027).
+  An open, and a slave, open the file for writing first. One that cannot
+  is refused with nothing applied, where the store would have taken the
+  transaction and then failed, to take it again at the next open.
+
+- **A commit made while a memory graph is checkpointed is kept**
+  (#10034). `checkpoint-memory-graph` wrote the image and then deleted
+  every journal file, with that of a commit made in between, which was in
+  neither. Commits now wait until it is done.
+
+- **A slave killed before it drops a second copy of a transaction no
+  longer replays it over newer ones** (#10035). The copy is marked as
+  applied before it gets its name.
+
 - **A store's second migration record on CCL** (#10014): its
   `rename-file` refuses a target that exists. The record, a slave's
   received transaction and a kept `.committed` file are now renamed by
