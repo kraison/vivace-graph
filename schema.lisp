@@ -108,22 +108,19 @@
     (slot-value graph 'schema)))
 
 (defmethod save-schema ((schema schema) (graph graph))
+  "Write SCHEMA to GRAPH's schema.dat, whole (GH #10036).  The file holds
+no lock: a copy is written with its lock slots cleared, since another
+thread may take the live schema's meanwhile (GH #10049)."
   (with-recursive-lock-held ((schema-lock schema))
-    (let ((schema-file (format nil "~A/schema.dat" (location graph))))
-      (let ((locks (schema-class-locks schema))
-            (schema-lock (schema-lock schema)))
-        (setf (schema-class-locks schema) nil)
-        (setf (schema-lock schema) nil)
-        ;; A write that fails leaves the old file, and the locks (GH #10036).
-        (unwind-protect
-             (%atomic-cl-store (schema graph) schema-file)
-          (setf (schema-lock schema) schema-lock)
-          (setf (schema-class-locks schema) locks))
-        schema))))
+    (let ((image (copy-schema (schema graph))))
+      (setf (schema-class-locks image) nil)
+      (setf (schema-lock image) nil)
+      (%atomic-cl-store image (format nil "~A/schema.dat" (location graph)))
+      schema)))
 
 (defmethod restore-schema-locks ((schema schema))
   "Recreate the runtime per-class rw-locks for a schema just restored from disk.
-Locks are never persisted (SAVE-SCHEMA nils CLASS-LOCKS before cl-store, since
+Locks are never persisted (SAVE-SCHEMA writes a copy without them, since
 the lock objects are runtime-only), so a restored schema's CLASS-LOCKS slot is
 nil.  Rebuild it with the base VERTEX / EDGE locks plus one rw-lock per
 already-registered node type, keyed by the type NAME -- the same key
@@ -357,6 +354,8 @@ class has no default store (:DEFAULT-STORE NIL).  Pass :GRAPH ~
 explicitly (GH #172)."
                            (default-store-not-open-class c)))))))
 
+;; A test swaps it (CLAUDE.md, engine traps).
+(declaim (notinline %find-registered-node-type))
 (defun %find-registered-node-type (name kind &optional prefer-store)
   "The registered META whose class symbol is NAME (EQ -- package-aware)
 and parent KIND. A class may be registered under more than one store
