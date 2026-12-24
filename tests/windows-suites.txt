@@ -17,6 +17,7 @@ buffer-pool-suite
 ci-tiering-suite
 clause-indexing-suite
 codebase-notes-suite
+commit-plan-suite
 commit-steps-suite
 count-index-suite
 count-journal-suite

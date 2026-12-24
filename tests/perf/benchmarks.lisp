@@ -216,12 +216,14 @@ vs a full type scan for the same equality query."
 
 (defun bench-commit-steps ()
   "Transactions of 1 and of 100 creates, on a type without an index and on
-one with a summing view and every kind of index.  Ops are transactions."
+one with a summing view and every kind of index, and of 10,000 on the
+latter.  Ops are transactions."
   (loop for (label kind size transactions)
           in `(("commit-1-plain" :plain 1 ,(scale 1000))
                ("commit-1-indexed" :indexed 1 ,(scale 1000))
                ("commit-100-plain" :plain 100 ,(scale 50))
-               ("commit-100-indexed" :indexed 100 ,(scale 50)))
+               ("commit-100-indexed" :indexed 100 ,(scale 50))
+               ("commit-10000-indexed" :indexed 10000 ,(scale 2)))
         do (with-temp-directory (d)
              (let ((g (make-graph :graph-db-perf-commit (namestring d)
                                   :buffer-pool-size 4000))
