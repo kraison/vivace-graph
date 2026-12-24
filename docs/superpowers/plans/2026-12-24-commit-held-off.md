@@ -1,8 +1,8 @@
 # A time limit cannot cut a commit: implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
-**Status:** approved by Kevin on 2026-12-24, to be built in one session
+**Status:** built on 2026-12-24; approved by Kevin the same day, to be built in one session
 with one fresh review at the end.
 
 **Goal:** Once a transaction's log file has its name, no time limit, ended
@@ -94,15 +94,15 @@ this part is not released alone: `windows-port` waits for all of them.
 **Produces:** `(bench-commit-steps)`, labels `commit-1-plain`,
 `commit-1-indexed`, `commit-100-plain`, `commit-100-indexed`.
 
-- [ ] **Step 1:** Write `bench-commit-steps`: transactions of 1 and of 100
+- [x] **Step 1:** Write `bench-commit-steps`: transactions of 1 and of 100
   creates, on a type with no index and on one with a summing view, an
   `:index`, a `:unique`, a geometry and a vector slot; `(scale 1000)`
   transactions of 1 and `(scale 50)` of 100, each cell in a graph of its
   own. Add its name to `run-bench.sh`.
-- [ ] **Step 2:** Run it on Windows and on Linux, three times each.
+- [x] **Step 2:** Run it on Windows and on Linux, three times each.
   Expected: four labels a run. Keep the median run as
   `results/commit-steps-before-<label>-<sha>.report`.
-- [ ] **Step 3:** Commit: `perf: bench a commit's steps, and the numbers
+- [x] **Step 3:** Commit: `perf: bench a commit's steps, and the numbers
   before (GH #10029)`.
 
 ### Task 2: A fault before each step
@@ -147,7 +147,7 @@ either of the two. A clean commit in a store of its own gives both states,
 so nothing is worked out by hand. `:limit` interrupts its own thread with
 `bt:interrupt-thread`, so it lands exactly there and nothing sleeps.
 
-- [ ] **Step 1:** Write the helpers and two tests:
+- [x] **Step 1:** Write the helpers and two tests:
 
 ```lisp
 (test a-commit-that-nothing-stops-is-whole
@@ -161,10 +161,10 @@ fails here until it is taken off the list."
 ```
 
   with `*cs-broken-by-an-error*` = every step but the last.
-- [ ] **Step 2:** Run `tests/windows.sh commit-steps-suite`. Expected: ok.
+- [x] **Step 2:** Run `tests/windows.sh commit-steps-suite`. Expected: ok.
   Then take `(finish-count-pass 1)` off the expected list and run again.
   Expected: FAILED; put it back.
-- [ ] **Step 3:** Commit: `tests: a fault before each step of a commit (GH
+- [x] **Step 3:** Commit: `tests: a fault before each step of a commit (GH
   #10029)`.
 
 ### Task 3: Hold off time limits and thread ends
@@ -187,7 +187,7 @@ fails here until it is taken off the list."
 
 - `(transaction-committed-p tx)`, exported: true once TX has taken effect.
 
-- [ ] **Step 1:** Write the tests; `few` is the steps `(apply-tx-write 2)`,
+- [x] **Step 1:** Write the tests; `few` is the steps `(apply-tx-write 2)`,
   `(add-to-views 1)`, `(apply-tx-write-to-unique-indexes 1)`,
   `(persist-highest-transaction-id 1)`:
 
@@ -209,9 +209,9 @@ fails here until it is taken off the list."
   "NIL in its body and after a refusal; T after a limit that came late.")
 ```
 
-- [ ] **Step 2:** Run the suite. Expected: the six about a commit fail,
+- [x] **Step 2:** Run the suite. Expected: the six about a commit fail,
   `a-time-limit-leaves-no-part-of-a-commit` with 24 steps.
-- [ ] **Step 3:** In `%commit`, hold off from the call of
+- [x] **Step 3:** In `%commit`, hold off from the call of
   `finalize-tx-persistence` to the mark, and set the state to `:committed`
   inside, after the mark. Nothing before the rename is held off. In
   `call-with-transaction` hold off the call of `cleanup-transaction`. In
@@ -219,11 +219,11 @@ fails here until it is taken off the list."
   `apply-peer-create-writes`, `apply-peer-authored-op` and
   `apply-peer-purge` hold off from `with-pulled-writes` to the end of what
   the manager lock covers.
-- [ ] **Step 4:** Run the suite on Windows, and on Linux with SBCL, CCL and
+- [x] **Step 4:** Run the suite on Windows, and on Linux with SBCL, CCL and
   ECL. Expected: ok. Then `applied-flag-suite`, `memory-graph-suite`,
   `replicated-apply-suite`, `open-hygiene-suite`, `acid-suite` and the
   peer suites. Expected: ok.
-- [ ] **Step 5:** Commit: `transactions: a time limit waits until a commit
+- [x] **Step 5:** Commit: `transactions: a time limit waits until a commit
   is whole (GH #10029)`.
 
 ### Task 4: Warnings wait too
@@ -235,7 +235,7 @@ macro `(keeping-warnings (collect) &body body)`, which hands each warning
 to the function COLLECT, logs it with `log:warn` and muffles it. One
 without a `muffle-warning` restart passes by.
 
-- [ ] **Step 1:** Write the tests:
+- [x] **Step 1:** Write the tests:
 
 ```lisp
 (test a-warning-leaves-no-part-of-a-commit
@@ -249,15 +249,15 @@ manager lock free.")
 (test a-warning-in-a-pull-leaves-no-part-of-it)
 ```
 
-- [ ] **Step 2:** Run. Expected: FAILED, the first with 25 steps.
-- [ ] **Step 3:** Keep the warnings of `%commit` from the taking of the
+- [x] **Step 2:** Run. Expected: FAILED, the first with 25 steps.
+- [x] **Step 3:** Keep the warnings of `%commit` from the taking of the
   manager lock on. `call-with-transaction` issues them with `warn`, last of
   all, and only for the attempt that committed. The three pulls issue
   theirs once they have released the manager lock.
-- [ ] **Step 4:** Run the suite, and `spatial-index-suite` and
+- [x] **Step 4:** Run the suite, and `spatial-index-suite` and
   `segment-integration-suite`, whose coarsening and adoption warnings come
   from a commit. Expected: ok.
-- [ ] **Step 5:** Commit: `transactions: a warning in a commit is issued
+- [x] **Step 5:** Commit: `transactions: a warning in a commit is issued
   after it (GH #10029)`.
 
 ### Task 5: The id file is open before the commit point
@@ -270,7 +270,7 @@ manager lock free.")
 `%write-highest-transaction-id` writes through `*id-file*` when it is
 GRAPH's, and else as now.
 
-- [ ] **Step 1:** Write the tests:
+- [x] **Step 1:** Write the tests:
 
 ```lisp
 (test a-commit-that-cannot-open-its-id-file-changes-nothing
@@ -279,12 +279,12 @@ GRAPH's, and else as now.
   "For a commit, a replay and a slave's apply.")
 ```
 
-- [ ] **Step 2:** Run. Expected: both FAILED.
-- [ ] **Step 3:** Wrap `%commit`'s part from before
+- [x] **Step 2:** Run. Expected: both FAILED.
+- [x] **Step 3:** Wrap `%commit`'s part from before
   `finalize-tx-persistence`, `apply-transaction-file` and the pulls.
-- [ ] **Step 4:** Run the suite; `system-clock-suite` on Windows and
+- [x] **Step 4:** Run the suite; `system-clock-suite` on Windows and
   `detach-suite` on Linux, which delete and replace the file. Expected: ok.
-- [ ] **Step 5:** Commit: `transactions: open the id file before a commit
+- [x] **Step 5:** Commit: `transactions: open the id file before a commit
   takes effect (GH #10029)`.
 
 ### Task 6: Settle an older log file first
@@ -297,7 +297,7 @@ GRAPH's, and else as now.
 each, or signals `older-transaction-unsettled-error` (exported; readers
 `older-transaction-file`, `older-transaction-cause`).
 
-- [ ] **Step 1:** Write the tests:
+- [x] **Step 1:** Write the tests:
 
 ```lisp
 (test a-newer-commit-waits-for-an-older-file-to-be-settled
@@ -308,31 +308,31 @@ kill then brings back nothing old.")
 (test an-unsettled-file-does-not-change-what-an-open-finds)
 ```
 
-- [ ] **Step 2:** Run. Expected: the first two FAILED: the second commit
+- [x] **Step 2:** Run. Expected: the first two FAILED: the second commit
   goes ahead.
-- [ ] **Step 3:** `%commit` calls `settle-unmarked-files` first under the
+- [x] **Step 3:** `%commit` calls `settle-unmarked-files` first under the
   manager lock. Both places that log a failed mark add the file. A memory
   graph's files are never marked and never added.
-- [ ] **Step 4:** Run `applied-flag-suite` and `acid-suite`. Expected: ok.
-- [ ] **Step 5:** Commit: `transactions: settle an older log file before a
+- [x] **Step 4:** Run `applied-flag-suite` and `acid-suite`. Expected: ok.
+- [x] **Step 5:** Commit: `transactions: settle an older log file before a
   newer commit (GH #10029)`.
 
 ### Task 7: A real kill at each step
 
 **Files:** create `tests/commit-kill.sh`, `tests/commit-kill.lisp`
 
-- [ ] **Step 1:** Write the script on the pattern of `lhash-split-kill.sh`:
+- [x] **Step 1:** Write the script on the pattern of `lhash-split-kill.sh`:
   for each of `*cs-steps*`, a process stops before the step and says so, is
   killed, and a new one opens the store and prints `CHECK step=...
   state=before|after|part differs=...`. `CK_JOBS` runs several at once
   (default 1). It exits 0 when every state is the one before or after.
   View totals are compared apart and printed as `totals=wrong (#10039)`,
   which part 3 turns into a failure.
-- [ ] **Step 2:** Run it on Windows, and on Linux with `CK_JOBS=4`.
+- [x] **Step 2:** Run it on Windows, and on Linux with `CK_JOBS=4`.
   Expected: 25 rounds, none `part`.
-- [ ] **Step 3:** Make it see: with the mark written before the apply, run
+- [x] **Step 3:** Make it see: with the mark written before the apply, run
   the round of `(add-to-views 1)`. Expected: `state=part` and exit 1. Undo.
-- [ ] **Step 4:** Commit: `tests: kill a commit at each of its steps (GH
+- [x] **Step 4:** Commit: `tests: kill a commit at each of its steps (GH
   #10029)`.
 
 ### Task 8: Docs, the speed after, and the whole of it
@@ -340,7 +340,7 @@ kill then brings back nothing old.")
 **Files:** `docs/commit-steps.md`, the manual, `docs/windows.md`,
 `tests/README.md`, `CHANGELOG.md`, `docs/perf-baselines.md`
 
-- [ ] **Step 1:** Write `docs/commit-steps.md`: the ten steps of the spec's
+- [x] **Step 1:** Write `docs/commit-steps.md`: the ten steps of the spec's
   section 3 with the function that does each, and the locks that step 8
   takes, traced on 2026-12-24: the manager's, the transaction's own, those
   of the `ve`, `vev` and type indexes, the linear hashes' (count, split,
@@ -348,15 +348,15 @@ kill then brings back nothing old.")
   the id file's, the read pins'. For each: who else takes it, and whether
   they can keep it while they run application code or wait. Part 4 needs
   the answer for views, segments and splits.
-- [ ] **Step 2:** The manual: what a time limit round a transaction means
+- [x] **Step 2:** The manual: what a time limit round a transaction means
   now, `transaction-committed-p`, and that a hook can still be cut short.
-- [ ] **Step 3:** Run `bench-commit-steps` before and after, alternately,
+- [x] **Step 3:** Run `bench-commit-steps` before and after, alternately,
   three times each on Windows and Linux. Expected: within 5 %. More is
   looked into, not explained away.
-- [ ] **Step 4:** Run `tests/coverage.sh` and `coverage-report.py changed`:
+- [x] **Step 4:** Run `tests/coverage.sh` and `coverage-report.py changed`:
   each line it lists gets a test or a reason. Take each new line of the
   engine out in turn and see its test fail.
-- [ ] **Step 5:** The full Windows list, the full suite on Linux, the build
+- [x] **Step 5:** The full Windows list, the full suite on Linux, the build
   warnings, both older kill scripts. Expected: ok.
-- [ ] **Step 6:** One review of the whole branch by a fresh reviewer; fix
+- [x] **Step 6:** One review of the whole branch by a fresh reviewer; fix
   what it finds; merge into `windows-port` locally; hand over.
