@@ -40,17 +40,24 @@ program_of() {
   printf '%s\n' "${path##*/}"
 }
 
+# SBCL on Windows cannot open an image by a path with letters outside the
+# system's code page, as a user's folder may have.  So the runners save and
+# start theirs by its bare name, in its own folder.
+#
 # Without the engine itself: every start of an image that held it would
 # make the same node ids (#10028).
 library_image() {
-  CL_SOURCE_REGISTRY="$(source_registry "$1")" sbcl --non-interactive \
+  local registry
+  registry="$(source_registry "$1")"
+  (cd "$(dirname "$2")" &&
+   CL_SOURCE_REGISTRY="$registry" sbcl --non-interactive \
     --eval '(require :asdf)' \
     --eval '(unless (find-package :ql)
               (let ((setup (merge-pathnames "quicklisp/setup.lisp"
                                             (user-homedir-pathname))))
                 (when (probe-file setup) (load setup))))' \
     --eval '(asdf:operate (quote asdf:prepare-op) :graph-db/core)' \
-    --eval "(sb-ext:save-lisp-and-die \"$(native_path "$2")\")"
+    --eval "(sb-ext:save-lisp-and-die \"$(basename "$2")\")")
 }
 
 # Windows counts a heap against RAM and the page file (docs/windows.md).

@@ -84,16 +84,10 @@ auto-shifts with the larger v3 head)."
 (defun extract-v1-fixture (dest)
   "Extract the committed v1 graph fixture into DEST (created if needed); return
 DEST as a string."
-  (let ((tarball (asdf:system-relative-pathname
-                  :graph-db/test "tests/fixtures/v1-graph.tar.gz")))
-    (ensure-directories-exist dest)
-    ;; The archive holds macOS's ._ files.  None is the store's, and
-    ;; Windows cannot delete the one named "._." (GH #10010).
-    (uiop:run-program (list "tar" "--exclude=._*" "-xzf"
-                            (namestring tarball)
-                            "-C" (namestring dest))
-                      :output t :error-output t)
-    (namestring dest)))
+  ;; The archive holds macOS's ._ files.  None is the store's, and
+  ;; Windows cannot delete the one named "._." (GH #10010).
+  (unpack-fixture "v1-graph.tar.gz" dest "--exclude=._*")
+  (namestring dest))
 
 (test migrate-v1-graph-to-v3-without-renumbering
   "A pre-MVCC (v1, 15-byte head) graph cannot be opened directly by v3 code but

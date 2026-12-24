@@ -150,6 +150,18 @@ read and write.  Returns where they landed; %W32-VACATE gives them back."
      (unwind-protect (progn ,@body)
        (%delete-temp-directory ,var))))
 
+(defun unpack-fixture (name directory &rest options)
+  "Unpack tests/fixtures/NAME into DIRECTORY, made if needed; OPTIONS go to
+tar.  Neither path is an argument of its: Windows' own tar loses the letters
+outside the system's code page (GH #10010)."
+  (ensure-directories-exist directory)
+  (uiop:run-program (append '("tar") options '("-xzf" "-"))
+                    :input (asdf:system-relative-pathname
+                            :graph-db/test
+                            (concatenate 'string "tests/fixtures/" name))
+                    :directory directory
+                    :output t :error-output t))
+
 (defun collect-garbage ()
   "Force a full GC.  This reclaims Lisp-heap objects only -- index-list
 structs, buffer-pool entries, node instances -- not mmap'd regions (those

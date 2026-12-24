@@ -36,7 +36,8 @@ trap '[ "$bad" = 0 ] && rm -rf "$TOP"' EXIT
 
 # exec, so that a backgrounded run's $! is SBCL itself.
 run () {
-  exec sbcl --core "$(native_path "$TOP/libraries.core")" \
+  cd "$TOP" || exit 1
+  exec sbcl --core libraries.core \
        --dynamic-space-size 2048 --non-interactive \
        --load "$(native_path "$HERE/tests/lhash-split-kill.lisp")"
 }

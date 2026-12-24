@@ -47,7 +47,8 @@ export KJ_ROOT="$(native_path "$ROOT")"
 # exec, so that a backgrounded run's $! is SBCL itself: killing a
 # subshell would leave the writer alive and writing under the checker.
 run () {
-  exec sbcl --core "$(native_path "$ROOT/libraries.core")" \
+  cd "$ROOT" || exit 1
+  exec sbcl --core libraries.core \
        --dynamic-space-size "$HEAP" --non-interactive \
        --load "$(native_path "$HERE/tests/count-journal-kill.lisp")"
 }

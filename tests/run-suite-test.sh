@@ -107,18 +107,22 @@ else
   fail "program_of names a live SBCL ('$says'), and nothing after ('$gone')"
 fi
 
-# 8. A name with a "/" is a test system.  Its temporary folder is a path
-# as a user's own may be on Windows.
+# 8. A name with a "/" is a test system, another a suite, run from a saved
+# image.  The temporary folder is a path as a user's own may be on Windows.
 odd="$fake/An Na їжак"
 mkdir "$odd"
-out="$(TMPDIR="$odd" "$HERE/tests/windows.sh" graph-db/query-test 2>&1)"
+out="$(TMPDIR="$odd" "$HERE/tests/windows.sh" graph-db/query-test \
+       geohash-suite 2>&1)"
 code=$?
 if [ "$code" -eq 0 ] && [ -z "$(ls "$odd")" ] &&
    printf '%s\n' "$out" |
-     grep -Eq '^ok graph-db/query-test \([1-9][0-9]* checks\)$'; then
-  ok "windows.sh runs a test system in a folder with an odd name"
+     grep -Eq '^ok graph-db/query-test \([1-9][0-9]* checks\)$' &&
+   printf '%s\n' "$out" |
+     grep -Eq '^ok geohash-suite \([1-9][0-9]* checks\)$'; then
+  ok "windows.sh runs a system and a suite in a folder with an odd name"
 else
-  fail "windows.sh runs a test system (exit $code, got: $out)"
+  fail "windows.sh runs a system and a suite in a folder with an odd name" \
+       "(exit $code, got: $out)"
 fi
 
 # 9. A system that cannot be loaded, or that checks nothing, has failed.

@@ -90,7 +90,7 @@ between releases; cutting a release renames it to the new version and dates it.
   The clean-up of old test folders went through a link or a junction there
   and deleted what it led to; now it stops at one. `tests/windows.sh`
   takes whole test systems too (`graph-db/rules-test`), and works in a
-  folder whose name has letters outside ASCII.
+  folder whose name has letters outside ASCII, as do the kill checks.
   `tests/run-system-tests.sh` fails a system that runs no checks.
 
 - **`COVER_SUITES` limits `tests/coverage.sh` to the named suites** of

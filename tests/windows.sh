@@ -57,9 +57,10 @@ for name in "$@"; do
 done
 
 # This image also compiles what changed, alone: two builds of one tree at
-# once corrupt its FASL cache.  And it names the suites, for --rest.
+# once corrupt its FASL cache.  And it names the suites, for --rest.  Its
+# bare name: tests/env.sh says why.
 build_image() {
-  sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
+  cd "$LOGS" && sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
     --load "$HERE/tests/features.lisp" \
     --eval '(require :asdf)' \
     --eval '(unless (find-package :ql)
@@ -79,9 +80,9 @@ build_image() {
 
 export CL_SOURCE_REGISTRY="$(source_registry "$HERE")"
 export WINDOWS_CHILDREN="$(native_path "$LOGS")/children"
-export RUN_SUITE_CORE="$(native_path "$LOGS")/test.core"
+export RUN_SUITE_CORE=test.core
 if [ "$rest" = yes ] || [ "${#suites[@]}" -gt 0 ]; then
-  if ! build_image >"$LOGS/build.log" 2>&1; then
+  if ! (build_image) >"$LOGS/build.log" 2>&1; then
     echo "FAILED to load graph-db/test ($LOGS/build.log)"
     exit 1
   fi
@@ -108,8 +109,9 @@ one() {
     return
   fi
   mkdir "$tmp"
-  TMPDIR="$tmp" TEMP="$(native_path "$tmp")" TMP="$(native_path "$tmp")" \
-    timeout "${SUITE_TIMEOUT:-900}" "$HERE/tests/$run" "$1" \
+  (cd "$LOGS" &&
+   TMPDIR="$tmp" TEMP="$(native_path "$tmp")" TMP="$(native_path "$tmp")" \
+     exec timeout "${SUITE_TIMEOUT:-900}" "$HERE/tests/$run" "$1") \
     >"$log" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
