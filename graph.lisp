@@ -520,6 +520,7 @@ condition unchanged."
                    (slot-boundp graph 'applied-op-ids)
                    (lhash-p (applied-op-ids graph)))
           (close-lhash (applied-op-ids graph))))
+      (ignore-errors (close-peer-logs graph))
       (ignore-errors
         (unless mutated
           (let ((dirty-file (format nil "~A/.dirty" (location graph))))
@@ -1784,6 +1785,8 @@ marked nor deleted (~A)" (older-transaction-file c)
     (save 'persist-field-stamps (field-stamps-file graph))
     ;; #6: the :ORIGIN-scope per-node origin partitions.
     (save 'persist-node-origins (node-origins-file graph))
+    ;; Those two close their logs, unless they failed.
+    (ignore-errors (close-peer-logs graph))
     ;; B3: the durable conflict records for the review surface.
     (save 'persist-peer-conflicts (peer-conflicts-file graph))
     ;; GH #151: refused pushes.

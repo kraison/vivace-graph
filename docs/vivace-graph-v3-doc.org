@@ -400,8 +400,9 @@ The root of a VivaceGraph database is a directory you specify. Inside this direc
 
 A ~:vector-index~ slot adds a ~vseg-<owner>-<slot>.dat~ segment; a peer
 role adds its sidecars (~lamport.dat~, ~pull-cursor.dat~, ~push-ack.dat~,
-~field-stamps.dat~, ~node-origins.dat~, ~conflicts.dat~, ~rejections.dat~,
-the ~applied-ops/~ table and, on a hub, ~disclosed/~); ~policy.dat~ appears only with
+~field-stamps.dat~, ~node-origins.dat~, a ~.log~ beside each of those two
+until a clean close, ~conflicts.dat~, ~rejections.dat~, the
+~applied-ops/~ table and, on a hub, ~disclosed/~); ~policy.dat~ appears only with
 ~:recovery-policy~. The registries every graph of a system shares live
 outside the graph directory, in ~*system-directory*~ (Chapter 17).
 =docs/architecture.md= draws the same directory with what points where.
@@ -4208,7 +4209,8 @@ repoint at the old directory.
 *Peer-replicating stores.* A store opened with ~:peer-role~ keeps these
 things beside the graph that no snapshot contains: ~lamport.dat~ (the
 Lamport clock), ~applied-ops/~ (the applied-op index that makes a replayed
-op idempotent), ~field-stamps.dat~, ~node-origins.dat~, ~conflicts.dat~,
+op idempotent), ~field-stamps.dat~ and ~node-origins.dat~ (each with a ~.log~
+after a kill, vivace-graph#10041), ~conflicts.dat~,
 ~rejections.dat~ (refused pushes, vivace-graph#151), a device's
 ~pull-cursor.dat~ and ~push-ack.dat~, and a hub's ~disclosed/~ (what each
 device was sent, vivace-graph#569). ~migrate-graph~ copies whichever of these the source has
@@ -4218,7 +4220,7 @@ it — and logs what it carried (vivace-graph#289). Before that fix the next
 and forgot every applied op, silently and only at the next sync. A store
 without them carries nothing. The graph ~migrate-graph~ returns is a plain
 one, which keys a value unique by origin under one origin of its own; in
-a store holding ~node-origins.dat~ it removes its unique-index sidecar at
+a store holding a peer's node origins it removes its unique-index sidecar at
 close instead of saving it, as does any plain open of a peer's store, so
 the store's next open as a peer rebuilds those indexes with the real
 origins (#583). A store migrated before that fix wants one
@@ -5069,7 +5071,9 @@ A hub writes the conflicts of an op to ~conflicts.dat~ just before it commits th
 
 ~conflicts.dat~, ~rejections.dat~, ~field-stamps.dat~ and ~node-origins.dat~ are each written beside the old file, as ~<name>.dat.tmp~, and renamed over it, so a kill leaves the old file or the new one.
 
-The per-field stamps and the origins of nodes are written when a peer is closed, so a kill loses those made since it was opened. A field without a stamp loses to the next edit that has one.
+The per-field stamps and the origins of nodes are written whole when a peer is closed, and each change of them in between is added to a log beside the file, ~field-stamps.log~ or ~node-origins.log~. An open reads the file and then the log; a clean close, or a log that is past ~graph-db::*peer-log-limit*~ (16 MiB) and larger than its file, folds the log into the file and removes it. The stamps an op makes are in its ~.txn~ file as well, after its identity, so a peer killed between the commit and the log has them from the replay (#10041). Before that fix a kill lost every stamp made since the peer was opened, and a field without its stamp loses to the next edit that has one, an older one included. A log that cannot be written, on a full disk, does not undo the commit: it is reported in the log of the application, and the next change writes the whole file instead.
+
+Those logs are read by this release and later ones only. To go back to an older one, close the peer cleanly first.
 
 A device applies what it pulls in steps, and journals none of it: the node to the heap, then the views and indexes, then the cursor and the op's id. Before the first step it writes ~pull-pending.dat~ beside its store, and removes it once what it pulled is safe: a device on disk at a clean ~close-graph~, which also writes the sidecars such as the spatial index's histogram; one in memory when it next writes its checkpoint. A pulled write that fails part way, with an error rather than a kill, leaves the file in place through closes and checkpoints. An open that finds the file puts the device right (#573):
 

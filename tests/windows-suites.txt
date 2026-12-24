@@ -64,6 +64,7 @@ peer-recovery-suite
 peer-rehome-suite
 peer-rejection-suite
 peer-scope-suite
+peer-stamps-suite
 peer-type-table-suite
 peer-unique-suite
 peer-unpushed-suite

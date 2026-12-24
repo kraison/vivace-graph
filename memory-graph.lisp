@@ -247,6 +247,7 @@ NIL; never signals."
                          (slot-boundp graph 'applied-op-ids)
                          (lhash-p (applied-op-ids graph)))
                 (close-lhash (applied-op-ids graph))))
+            (ignore-errors (close-peer-logs graph))
             (ignore-errors
               (unless dirty-preexisted
                 (let ((f (format nil "~A/.dirty" (location graph))))
