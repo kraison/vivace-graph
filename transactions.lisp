@@ -3400,7 +3400,10 @@ that cannot be cut back takes no entry until it can."
                       (when completed
                         (funcall *end-of-transaction-action* *transaction*)
                         (setf committed-tx *transaction*))
-                   (cleanup-transaction *transaction*))))))
+                   ;; Whole, whatever the caller's limit: a file or an
+                   ;; entry left here stays for the image's life.
+                   (holding-off-interrupts
+                     (cleanup-transaction *transaction*)))))))
       (multiple-value-prog1
           (loop
             (when (<= *maximum-transaction-attempts* attempt-count)
@@ -3859,9 +3862,11 @@ that is neither signals, or an open would apply it over what is newer (GH
   (let ((flagged-p nil))
     (unwind-protect
          (progn
-           (funcall function)
-           (setf flagged-p (handler-case (progn (%flag-transaction-file fd) t)
-                             (error () nil))))
+           (holding-off-interrupts
+             (funcall function)
+             (setf flagged-p
+                   (handler-case (progn (%flag-transaction-file fd) t)
+                     (error () nil)))))
       (%posix-close fd))
     (if flagged-p
         (discard-transaction-file file tm)
@@ -3974,27 +3979,32 @@ may have no head yet."
                ;; (+ append replication log in commit order for masters).  Must
                ;; precede apply-transaction so the durable record exists before
                ;; the change is visible in memory.
-               (finalize-tx-persistence tx tmp fd)
-               (setf renamed t)
-               ;; apply-transaction must run inside the manager lock so that:
-               ;; (a) applies happen in tx-id order (no concurrent-apply race
-               ;;     where a lower-tx-id apply overwrites a higher-tx-id apply);
-               ;; (b) the graph cache is updated before the lock is released, so
-               ;;     any transaction created after this commit (start-tx-id >
-               ;;     this tx-id) reads the committed value rather than a stale
-               ;;     pre-apply snapshot.
-               (apply-transaction tx (graph tx))
-               ;; Under the lock too: once it is released, a newer commit
-               ;; may be applied, and this file must not be replayed over
-               ;; it (GH #10027).
-               (when (and fd (not (retain-committed-transaction-p (graph tx))))
-                 (handler-case (%flag-transaction-file fd)
-                   (error (c)
-                     (log:error "Transaction ~D is committed, but ~A cannot ~
-be marked (~A): killed before it is deleted, an open applies it again"
-                                (transaction-id tx) (transaction-pathname tx)
-                                c)))))
-             (setf (state tx) :committed))
+               ;; From the rename on, the transaction is to take effect
+               ;; whole: a limit on its caller's time comes after it.
+               (holding-off-interrupts
+                 (finalize-tx-persistence tx tmp fd)
+                 (setf renamed t)
+                 ;; Inside the manager lock so that:
+                 ;; (a) applies happen in tx-id order (no lower-tx-id apply
+                 ;;     overwrites a higher one);
+                 ;; (b) the graph cache is updated before the lock is
+                 ;;     released: a transaction created after this commit
+                 ;;     (start-tx-id > this tx-id) reads the committed
+                 ;;     value, not a stale pre-apply snapshot.
+                 (apply-transaction tx (graph tx))
+                 ;; Under the lock too: once it is released, a newer commit
+                 ;; may be applied, and this file must not be replayed over
+                 ;; it (GH #10027).
+                 (when (and fd (not (retain-committed-transaction-p
+                                     (graph tx))))
+                   (handler-case (%flag-transaction-file fd)
+                     (error (c)
+                       (log:error "Transaction ~D is committed, but ~A ~
+cannot be marked (~A): killed before it is deleted, an open applies it again"
+                                  (transaction-id tx)
+                                  (transaction-pathname tx)
+                                  c))))
+                 (setf (state tx) :committed))))
         ;; The .txn file's descriptor, on every way out.
         (when fd
           (%posix-close fd))
@@ -4002,6 +4012,11 @@ be marked (~A): killed before it is deleted, an open applies it again"
         ;; the orphan temp file so prepared-but-not-committed attempts don't leak.
         (when (and tmp (not renamed))
           (ignore-errors (%delete-file tmp)))))))
+
+(defun transaction-committed-p (tx)
+  "True once TX, a transaction, has taken effect.  Whatever its thread is
+told after that, a time limit or an error of a hook, does not undo it."
+  (eql (state tx) :committed))
 
 (defgeneric retain-committed-transaction-p (graph)
   (:documentation "When true, GRAPH keeps committed .txn files as its durable
