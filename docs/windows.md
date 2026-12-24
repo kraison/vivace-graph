@@ -4,8 +4,10 @@
 A store can be made, committed to, closed and opened again there, by one
 process after another, and can be copied to Linux and back while it is
 closed. A killed process loses no commit it had reported as done: the next
-open recovers them. **Do not keep the only copy of anything in one yet:**
-copies, restore and backup are not ported (#10009). The design is
+open recovers them. Copies of a store, swaps, restore, compaction and
+backup work (#10009). Not ported or not tried yet: the rest of the engine's
+suites (#10010), replication (#10011), REST and the GUI (#10012). **Keep a
+backup elsewhere of anything that matters.** The design is
 `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
@@ -17,7 +19,7 @@ copies, restore and backup are not ported (#10009). The design is
   and holds almost nothing, which only works where files can be sparse.
   Network drives are not supported. `make-graph` refuses a disk without
   sparse files.
-- Paths up to 260 characters.
+- Paths may be longer than 260 characters.
 - To bring a store from another system, copy its folder and its system
   directory with a tool that keeps holes. Most do not on Windows, and the
   copy then takes the store's whole 12 GB; it still works.
@@ -28,11 +30,29 @@ copies, restore and backup are not ported (#10009). The design is
 - Windows refuses to rename or delete a file that a program holds
   without sharing deletes, as virus scanners and backup tools may for a
   moment. A rename or a delete waits for up to a second, then signals
-  a `win32-error` with code 32. Those of copies, restore and backup do
-  not wait yet (#10009).
-- A commit does not wait for a held log file: it marks the file as
-  applied, logs a warning and goes on. Nothing replays a marked file, and
-  a later commit, the close or the next open deletes it (#10027).
+  a `win32-error` with code 32.
+- A directory cannot be renamed while any file in it is open. Swapping a
+  shadow in, restoring and replacing a store rename directories: each
+  waits up to `graph-db::*folder-wait*` seconds, 10, then signals a
+  `win32-error` with code 5. The store is then as it was; only a
+  compaction stopped between its two renames is finished by the next
+  open.
+- What closes a store and goes on with its files (a shadow, a swap, a
+  restore, a migration, a compaction) waits as long for a held `.dirty`
+  marker, then signals `dirty-marker-left-error`; `detach-store` warns and
+  returns its handle. Delete the marker by hand and go on.
+- A copy of a store, a shadow or `:migration-backup`, needs an NTFS disk
+  too: one without sparse files is refused.
+- **Keep the store's folder out of virus scans and file backups while it
+  is open.** A program that reads its files whole makes them take their
+  full 12 GB until the store is closed. Back up a copy made with
+  `shadow-store`, or a snapshot.
+- A commit does not wait for a program that holds its log file, a virus
+  scanner for instance: it marks the file as applied, logs a warning and
+  goes on. Nothing replays a marked file, and a later commit, the close or
+  the next open deletes it (#10027). If it can neither mark nor delete it,
+  the next commit is refused with `older-transaction-unsettled-error`
+  until the file is free (#10029).
 - An open that has transactions to replay must be able to mark them. One
   whose file a program lets nobody write to, for longer than a second,
   is not applied: the open signals a `win32-error` with code 32 that names
@@ -42,13 +62,8 @@ copies, restore and backup are not ported (#10009). The design is
 - A flush hands a mapped file over in pieces of 64 MB. While Windows is
   writing the same pages, or NTFS's own journal is full, it tries again
   for up to a second.
-- A junction counts as a link, as a symbolic link does: a backup that
-  clears a directory removes it and leaves its target alone.
-- A commit does not wait for a program that holds its log file, a virus
-  scanner for instance: it marks the file as applied, and a later commit
-  or the close deletes it (#10027). If it can do neither, the next commit
-  is refused with `older-transaction-unsettled-error` until the file is
-  free (#10029).
+- A junction counts as a link, as a symbolic link does: what deletes a
+  directory of the store's removes it and leaves its target alone.
 - A commit is refused with `disk-room-low-error`, with nothing changed,
   while the store's disk has less free than 256 MB
   (`*minimum-disk-room*`; NIL turns the check off) and twice the
@@ -123,9 +138,7 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
 - Each suite has a temporary folder of its own, deleted after it, and is
   stopped when less than 20 GB of the disk is free
-  (`SUITE_MIN_FREE_GB`). **Do not run `detach-suite` or
-  `system-restore-suite` there yet:** copying a store loses its holes, so
-  each copy takes 12 GB (#10009). `--rest` leaves them out.
+  (`SUITE_MIN_FREE_GB`).
 - One suite runs at a time; `SUITE_JOBS` sets another number. Five images
   flushing mapped files at once ended in a blue screen in Windows' own
   `ntfs.sys` (Windows 10 22H2, 2026-12-23), and each may take the whole
@@ -133,4 +146,5 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
 - FiveAM and Drakma come from Quicklisp. The runners load
   `tests/features.lisp` first, which has Drakma leave OpenSSL out; do the
   same before loading a test system by hand.
-- The tests of symbolic links need Developer Mode, or skip.
+- The tests of symbolic links need Developer Mode, or skip; those of
+  `peer-compact-suite` fail without it.

@@ -383,8 +383,7 @@ included: whatever connects to the port decides those (GH #549)."
         (when (<= (transaction-id transaction)
                   (load-highest-transaction-id graph))
           (%flag-transaction-file-at temporary-name))
-        (%posix-rename (uiop:native-namestring temporary-name)
-                       (uiop:native-namestring permanent-name))
+        (%rename-file temporary-name permanent-name)
         (setf (writes transaction) (nreverse (writes transaction)))
         transaction))))
 

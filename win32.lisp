@@ -60,6 +60,7 @@
 (defconstant +file-end-of-file-info+  6)
 (defconstant +file-rename-info-ex+   22)
 
+(defconstant +error-access-denied+      5)
 (defconstant +error-no-more-files+     18)
 (defconstant +error-sharing-violation+ 32)
 (defconstant +error-lock-violation+    33)
@@ -98,12 +99,14 @@ evaluated only then."
        ,result)))
 
 (defun %call-retrying (function
-                       &key (codes (list +error-sharing-violation+)))
+                       &key (codes (list +error-sharing-violation+))
+                         (seconds 1))
   "Call FUNCTION.  While it signals one of the Windows errors CODES, call it
-again, every 50 ms for up to a second: another program, such as a virus
+again, every 50 ms for up to SECONDS: another program, such as a virus
 scanner, may hold a new file for a moment (spec 4.3).  Any other error goes
 on."
-  (let ((deadline (+ (get-internal-real-time) internal-time-units-per-second)))
+  (let ((deadline (+ (get-internal-real-time)
+                     (* seconds internal-time-units-per-second))))
     (loop
       (handler-case (return (funcall function))
         (win32-error (e)
@@ -158,9 +161,43 @@ slashes, and without the prefix that turns name parsing off."
 (defun %native-path (path)
   "PATH as Windows reads it, with forward slashes: a string as it is, a
 pathname natively, so that a [ in a name is a character, not a wildcard."
-  (substitute #\/ #\\ (if (stringp path)
-                          path
-                          (uiop:native-namestring path))))
+  (if (stringp path)
+      (substitute #\/ #\\ path)
+      ;; SBCL gives a long one the prefix of %EXTENDED-NAME.
+      (%plain-path (uiop:native-namestring path))))
+
+(defun %file-name-part (string)
+  "STRING as part of a file's name: each character that Windows refuses
+there, or that SBCL reads as a wildcard or an escape, and % itself, as % and
+two hex digits.  Two strings never give one name."
+  (with-output-to-string (out)
+    (loop for char across string
+          do (if (or (find char "<>|:*?\"\\/[]^%")
+                     (< (char-code char) 32))
+                 (format out "%~2,'0X" (char-code char))
+                 (write-char char out)))))
+
+(defun %extended-name (name)
+  "The native name NAME for a call of Windows', which takes one of 260
+characters or more only with a prefix that turns parsing off."
+  (if (<= (length name) 120)            ; at most 240 of Windows' units
+      name
+      (let ((full (cffi:with-foreign-object (buffer :uint16 32768)
+                    (%with-wide-string (wide name)
+                      (%win32-checked ("GetFullPathNameW" :path name)
+                                      :pointer wide :uint32 32768
+                                      :pointer buffer
+                                      :pointer (cffi:null-pointer) :uint32))
+                    (%wide-string buffer))))
+        (cond ((uiop:string-prefix-p "\\\\?\\" full) full)
+              ((uiop:string-prefix-p "\\\\" full) ; //server/share
+               (concatenate 'string "\\\\?\\UNC\\" (subseq full 2)))
+              (t (concatenate 'string "\\\\?\\" full))))))
+
+(defmacro %with-wide-name ((var name) &body body)
+  "%WITH-WIDE-STRING of the name of a file or directory, however long."
+  `(%with-wide-string (,var (%extended-name ,name))
+     ,@body))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Files
@@ -170,7 +207,7 @@ pathname natively, so that a [ in a name is a character, not a wildcard."
   "CreateFileW on the native NAME, shared with everyone.  Returns the
 handle's value, or signals.  A handle that asks for delete access keeps
 every Lisp stream out of the file: only a rename or delete may."
-  (%with-wide-string (wide name)
+  (%with-wide-name (wide name)
     (%win32-checked ("CreateFileW" :path name :failure -1)
                     :pointer wide
                     :uint32 access
@@ -316,6 +353,19 @@ T; signals where the volume has no sparse files."
                     :pointer returned :pointer (cffi:null-pointer) :int)
     t))
 
+(defun %create-sparse-file (path)
+  "Make the file PATH, a pathname, empty and able to have holes, replacing
+what is there.  Returns PATH.  Trap: open it with :IF-EXISTS :OVERWRITE;
+:SUPERSEDE makes another file, which can have none."
+  (let ((fd (%posix-open path (logior +o-rdwr+ +o-creat+ +o-trunc+))))
+    (unwind-protect
+         (handler-case (%mark-sparse fd)
+           (error (e)
+             (error "~A: its disk has no sparse files, and a copy of a store ~
+there would take its whole length: ~A" (%native-path path) e)))
+      (%posix-close fd)))
+  path)
+
 (defun %posix-fchmod (fd mode)
   "Nothing: a file here has the permissions of its folder."
   (declare (ignore fd mode))
@@ -326,7 +376,7 @@ T; signals where the volume has no sparse files."
 replacing what is there even while it is open or mapped."
   ;; FILE_RENAME_INFO: the flags at 0 (replace, POSIX semantics), a null
   ;; directory at 8, the name's length in bytes at 16, the name at 20.
-  (%with-wide-string ((wide octets) new)
+  (%with-wide-name ((wide octets) new)
     (cffi:with-foreign-object (info :uint8 (+ 20 octets))
       (dotimes (i 20)
         (setf (cffi:mem-aref info :uint8 i) 0))
@@ -341,19 +391,30 @@ replacing what is there even while it is open or mapped."
                       :pointer info :uint32 (+ 20 octets) :int))))
 
 (defun %posix-rename (old new)
-  "Rename OLD to NEW, pathnames or Lisp namestrings, replacing NEW: atomic,
+  "Rename OLD to NEW, native names as %NATIVE-PATH reads them, replacing
+NEW: atomic,
 and what has the old NEW open or mapped keeps it.  Returns 0.  Waits up to
-a second for a program that holds either, then signals."
-  (let ((old (%file-name old))
-        (new (%file-name new)))
-    (%call-retrying
-     (lambda ()
-       (let ((handle (%create-file old +delete-access+ +open-existing+
-                                   (logior +backup-semantics+
-                                           +open-reparse-point+))))
-         (unwind-protect (%rename-handle handle old new)
-           (%posix-close handle)))
-       0))))
+a second for a program that holds either, then signals; for one that holds
+anything in a directory OLD, up to *FOLDER-WAIT*."
+  (let ((old (%native-path old))
+        (new (%native-path new)))
+    (flet ((rename ()
+             (let ((handle (%create-file old +delete-access+ +open-existing+
+                                         (logior +backup-semantics+
+                                                 +open-reparse-point+))))
+               (unwind-protect (%rename-handle handle old new)
+                 (%posix-close handle)))
+             0))
+      (if (= +attribute-directory+      ; and no link
+             (logand (or (%file-attributes old) 0)
+                     (logior +attribute-directory+
+                             +attribute-reparse-point+)))
+          ;; Windows refuses with 5 while a file in it is open.
+          (%call-retrying #'rename
+                          :codes (list +error-sharing-violation+
+                                       +error-access-denied+)
+                          :seconds *folder-wait*)
+          (%call-retrying #'rename)))))
 
 (defun %posix-page-size ()
   "The step, in bytes, in which address space is reserved.  Memory pages
@@ -399,7 +460,7 @@ what follows."
 
 (defun %file-attributes (name)
   "The attribute bits of what is at NAME, a link itself; NIL for nothing."
-  (let ((attributes (%with-wide-string (wide name)
+  (let ((attributes (%with-wide-name (wide name)
                       (cffi:foreign-funcall "GetFileAttributesW"
                                             :pointer wide :uint32))))
     (unless (= attributes +invalid-attributes+)
@@ -460,7 +521,7 @@ it does not exist."
 Waits up to a second for a program that holds it, if WAIT, then signals."
   (let* ((name (%native-path path))
          (attributes (or (%file-attributes name) 0)))
-    (%with-wide-string (wide name)
+    (%with-wide-name (wide name)
       (flet ((remove-it ()
                ;; A link to a directory is removed as one.  DeleteFileW
                ;; refuses it, and a real directory too.
@@ -472,10 +533,8 @@ Waits up to a second for a program that holds it, if WAIT, then signals."
                                    :pointer wide :int))))
         (if wait (%call-retrying #'remove-it) (remove-it))))))
 
-;; Tests swap it with (SETF FDEFINITION).
-(declaim (notinline %delete-file))
-;; Tests swap it with (SETF FDEFINITION).
-(declaim (notinline %posix-reopen))
+;; Tests swap them with (SETF FDEFINITION).
+(declaim (notinline %posix-reopen %delete-file))
 (defun %posix-reopen (path flags)
   "%POSIX-OPEN of the file PATH, which exists.  Waits up to a second for a
 program that holds it, then signals."
@@ -491,7 +550,7 @@ second for a program that holds the file."
 (defun %posix-rmdir (path)
   "Remove the empty directory at PATH.  Waits as %POSIX-UNLINK does."
   (let ((name (%native-path path)))
-    (%with-wide-string (wide name)
+    (%with-wide-name (wide name)
       (%call-retrying
        (lambda ()
          (%win32-checked ("RemoveDirectoryW" :path name)
@@ -510,7 +569,7 @@ dotfiles too."
         (names '()))
     ;; WIN32_FIND_DATAW: 592 octets, the name at 44.
     (cffi:with-foreign-object (data :uint8 592)
-      (let ((search (%with-wide-string
+      (let ((search (%with-wide-name
                         (wide (concatenate 'string
                                            (string-right-trim "/" name)
                                            "/*"))
@@ -643,7 +702,7 @@ it shares with every process (KUSER_SHARED_DATA's BootId)."
   "The octets this user may still write to the disk of the directory PATH;
 signals when Windows cannot tell."
   (cffi:with-foreign-object (room :uint64)
-    (%with-wide-string (wide (%native-path path))
+    (%with-wide-name (wide (%native-path path))
       (%win32-checked ("GetDiskFreeSpaceExW" :path path)
                       :pointer wide :pointer room
                       :pointer (cffi:null-pointer)

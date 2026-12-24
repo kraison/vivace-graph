@@ -6299,13 +6299,16 @@ recovers by reopening the *new* generation and signalling
 ~swap-recovered-warning~ (a warning, not an error) rather than
 re-signalling — re-signalling here would wrongly tell the caller the
 swap never happened. A failure *before* both renames complete instead
-reopens the *old* store, restores full service, and re-signals the
-original error, mirroring ~shadow-store~'s own recovery. A crash
-*between* the two renames is not recovered by this function at all —
-the live data sits at the retired path and the live location may be
-missing or half-replaced, needing manual recovery; that window, and
-the possibility of a missing ~:swap~ journal record after a completed
-swap, are tracked as GH #171 and #212 (the missing-record shape is
+renames the old store back if it was the second rename that failed,
+reopens it, restores full service, and re-signals the original error,
+mirroring ~shadow-store~'s own recovery; the shadow is left as it was,
+so the swap can be tried again. Should the old store not go back either,
+~shadow-recovery-failed~ is signalled, nothing is opened, and
+~shadow-recovery-failed-retired~ names the directory that holds the
+store whole (#10009). That, and a crash *between* the two renames, is
+what ~repair-interrupted-swap~ is for: with no live directory and one
+stranded at the retired path, it renames that one back (GH #171). A
+missing ~:swap~ journal record after a completed swap is GH #212 (it is
 tolerated on read: ~retired-generations~ warns
 ~swap-record-missing-warning~ and takes the epoch from the directory
 name). One #212 hazard is fixed outright: an ~attach-to-system-clock~
@@ -6317,6 +6320,16 @@ itself failing signals ~shadow-recovery-failed~, same as
 ~shadow-store~.
 ~swap-in-shadow~ returns ~(values new-graph retired-path)~; the retired
 directory is kept, not deleted, on success.
+
+A directory's rename waits up to ~graph-db::*folder-wait*~ seconds, 10,
+for a program that holds a file in it, which matters on Windows alone.
+Each of these operations closes the live store and goes on with its
+files, and so waits as long for a ~.dirty~ marker that the close could
+not delete. If it stays, ~shadow-store~ and ~swap-in-shadow~ stop with
+~dirty-marker-left-error~, before they copy or rename anything: the
+store is closed and saved, so delete the marker by hand and open it.
+~detach-store~ returns its handle all the same and signals
+~dirty-marker-left-warning~ (#10009).
 
 **Ending the lifecycle without a swap: ~discard-shadow~ /
 ~abandon-shadow~.** A shadow never registers anywhere, so there is
@@ -6477,6 +6490,8 @@ nothing stranded, it returns ~:nothing-to-do~ rather than erroring.
 ~restore-system~ refuses to start at all while a registered store is in
 this state (reason ~:interrupted-swap~), naming the tool rather than
 attempting to reason about which side holds the truth.
+A swap or a restore that could not rename the old store back leaves the
+same state, and its ~shadow-recovery-failed~ names this tool (#10009).
 
 **Limitations, stated plainly.** There is no point-in-time rewind
 *inside* a generation — ~snapshot~/~replay~ (Chapter 11) is the only
@@ -8723,7 +8738,7 @@ This chapter provides a categorized reference for the most important exported sy
   Signalled by ~swap-in-shadow~ when both renames completed but something after them (typically the ~:swap~ journal append, GH #212) failed; the swap itself succeeded and the new generation is reopened and returned normally. Reader: ~swap-recovered-warning-original~.
 
 - ~shadow-recovery-failed~ (condition) ::
-  Signalled by ~shadow-store~ or ~swap-in-shadow~ when *both* the original operation and its recovery reopen failed — the store may be left closed and needs a manual ~open-graph~. Readers: ~shadow-recovery-failed-original~, ~-recovery~.
+  Signalled by ~shadow-store~, ~swap-in-shadow~ or ~restore-system~ when *both* the original operation and its recovery failed: the store is left closed. With ~shadow-recovery-failed-retired~ nil, open it with ~open-graph~. Otherwise that names the directory which holds the store whole, since it could not be renamed back: run ~repair-interrupted-swap~ first (#10009). Other readers: ~shadow-recovery-failed-original~, ~-recovery~.
 
 **** MVCC / Versioning
 

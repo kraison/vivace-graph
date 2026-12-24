@@ -648,6 +648,11 @@ foreign call, say) ends only when it next makes one."
   "List of (graph) -> ignored functions run before MIGRATE-STORE;
 each signals to refuse.")
 
+(defvar *folder-wait* 10
+  "Seconds to wait for other programs, such as a virus scanner, to let go of
+a closed store: on Windows, of all files in a directory being renamed; and
+everywhere, of a .dirty that a close could not delete (GH #10009).")
+
 (defvar *minimum-disk-room* (* 256 1024 1024)
   "The octets that must be free on a store's disk, beside room for the
 transaction, for a commit to write to it; below, it signals

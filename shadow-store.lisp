@@ -8,9 +8,9 @@
 (defun %shadow-location (location)
   "LOCATION's shadow sibling: same parent, directory name suffixed
 \"-shadow\" (GH #170)."
-  (let* ((dir (uiop:ensure-directory-pathname location))
+  (let* ((dir (%directory-pathname location))
          (trimmed (string-right-trim "/" (namestring dir))))
-    (uiop:ensure-directory-pathname (concatenate 'string trimmed "-shadow"))))
+    (%directory-pathname (concatenate 'string trimmed "-shadow"))))
 
 (defparameter *sparse-copy-chunk-size* (* 1024 1024)
   "Octets per read/write in %COPY-FILE-SPARSE.  1MB: big enough that the
@@ -52,9 +52,11 @@ length (GH #170)."
            (ranges (if supported extents (list (cons 0 length))))
            (wrote-last-byte nil))
       (with-open-file (in source :element-type '(unsigned-byte 8))
-        (with-open-file (out destination :direction :output
+        ;; :SUPERSEDE would make another file, without holes on Windows.
+        (with-open-file (out (%create-sparse-file destination)
+                             :direction :output
                              :element-type '(unsigned-byte 8)
-                             :if-exists :supersede :if-does-not-exist :create)
+                             :if-exists :overwrite)
           (loop for (start . end) in ranges
                 do (file-position in start)
                    (file-position out start)
@@ -97,8 +99,8 @@ outright (GH #170)."
   ;; ENOUGH-PATHNAME fall back to the absolute source path, turning the
   ;; copy into a self-copy that TRUNCATES the store (GH #307).  %REL
   ;; hard-errors on any residual mismatch rather than let that recur.
-  (let ((source (truename (uiop:ensure-directory-pathname source)))
-        (destination (uiop:ensure-directory-pathname destination)))
+  (let ((source (truename (%directory-pathname source)))
+        (destination (%directory-pathname destination)))
     (ensure-directories-exist destination)
     (setf destination (truename destination))
     (flet ((%rel (path)
@@ -126,7 +128,7 @@ self-copy (GH #307)." path source))
 ;;; :FAST-LOAD gates on this alone.
 
 (defun %policy-file (location)
-  (merge-pathnames "policy.dat" (uiop:ensure-directory-pathname location)))
+  (merge-pathnames "policy.dat" (%directory-pathname location)))
 
 (defun store-recovery-policy (location)
   "Read LOCATION's recovery policy from policy.dat: :DERIVABLE or
@@ -180,7 +182,7 @@ source store's recovery policy to be :DERIVABLE; ~A carries ~S."
   "True when PATH's directory name ends in \"-shadow\" -- the entire
 safety story for DISCARD-SHADOW, which deletes trees (GH #170)."
   (let ((trimmed (string-right-trim
-                  "/" (namestring (uiop:ensure-directory-pathname path)))))
+                  "/" (namestring (%directory-pathname path)))))
     (and (>= (length trimmed) 7)
          (string= "-shadow" trimmed :start2 (- (length trimmed) 7)))))
 
@@ -188,15 +190,26 @@ safety story for DISCARD-SHADOW, which deletes trees (GH #170)."
   ;; The copy step failed AND the post-close recovery reopen also
   ;; failed: the store may be stuck closed and needs a manual
   ;; OPEN-GRAPH.  Both conditions are carried so neither is lost
-  ;; (GH #170, fix round 1).
+  ;; (GH #170, fix round 1).  A swap and a restore signal it too.  RETIRED
+  ;; is the directory the store is left in when it could not be renamed
+  ;; back (GH #10009).
   ((original :initarg :original :reader shadow-recovery-failed-original)
-   (recovery :initarg :recovery :reader shadow-recovery-failed-recovery))
+   (recovery :initarg :recovery :reader shadow-recovery-failed-recovery)
+   (retired :initarg :retired :initform nil
+            :reader shadow-recovery-failed-retired))
   (:report (lambda (c s)
-             (format s "SHADOW-STORE failed (~A) and the recovery ~
-reopen ALSO failed (~A) -- the store is left closed; a manual ~
-OPEN-GRAPH is required."
-                     (shadow-recovery-failed-original c)
-                     (shadow-recovery-failed-recovery c)))))
+             (if (shadow-recovery-failed-retired c)
+                 (format s "A swap or a restore failed (~A) and could not ~
+rename the old store back (~A).  The store is closed and whole at ~A; ~
+REPAIR-INTERRUPTED-SWAP renames it back, then OPEN-GRAPH opens it."
+                         (shadow-recovery-failed-original c)
+                         (shadow-recovery-failed-recovery c)
+                         (shadow-recovery-failed-retired c))
+                 (format s "A shadow, a swap or a restore failed (~A), and ~
+opening the store again failed too (~A).  The store is left closed; open it ~
+with OPEN-GRAPH."
+                         (shadow-recovery-failed-original c)
+                         (shadow-recovery-failed-recovery c))))))
 
 (defun %reopen-and-resume (name location clock reason)
   "OPEN-GRAPH :INITIAL-ACCEPTING-STATE REASON + ATTACH-TO-SYSTEM-CLOCK --
@@ -212,7 +225,7 @@ whatever it is handed, and a slashless string makes every
 (MAKE-PATHNAME :defaults (LOCATION GRAPH)) sidecar -- transaction-id.dat
 above all -- land in the store's PARENT directory (GH #171)."
   (let ((reopened (open-graph name (namestring
-                                    (uiop:ensure-directory-pathname
+                                    (%directory-pathname
                                      location))
                               :system-clock nil
                               :initial-accepting-state reason))
@@ -270,13 +283,13 @@ via ATTACH-TO-SYSTEM-CLOCK, which needs one."))
     (%quiesce-transaction-manager tm :swapping timeout)
     (let ((*graph* graph)
           (*quiesced-store-closing-p* t))
-      (close-graph graph :snapshot-p t))
+      (%close-and-clear-marker graph))
     (let ((shadow-location (%shadow-location location)))
       (handler-case
           (progn
             ;; A stale "<location>-shadow/" from a previous, never-cleaned
-            ;; SHADOW-STORE would otherwise MERGE (%COPY-DIRECTORY-TREE's
-            ;; per-file :SUPERSEDE never clears the destination first) --
+            ;; SHADOW-STORE would otherwise MERGE (%COPY-DIRECTORY-TREE
+            ;; replaces file by file, never clears the destination first) --
             ;; leftover .txn files there would then be replayed into the
             ;; fresh shadow on its next open.  Deleted via the same
             ;; %SHADOW-SUFFIX-P-validated path DISCARD-SHADOW uses (GH
@@ -304,7 +317,7 @@ and restore GRAPH's ACCEPTING-P to T (full service) (GH #170)."
 
 (defun %lease-file (shadow-location)
   (merge-pathnames "lease.dat"
-                   (uiop:ensure-directory-pathname shadow-location)))
+                   (%directory-pathname shadow-location)))
 
 (defun %persist-lease (shadow-location start end)
   "Write (:LEASE-START START :LEASE-END END) readably to lease.dat, so
@@ -397,7 +410,7 @@ just re-raising the original problem (GH #170, review finding M1)."
                :location shadow-location :policy policy))))
   (when expected-vectors
     (check-type expected-vectors (integer 0)))
-  (let* ((location (uiop:ensure-directory-pathname shadow-location))
+  (let* ((location (%directory-pathname shadow-location))
          (persisted (and (null lease) (%read-lease location)))
          (start (if lease (car lease) (getf persisted :lease-start)))
          (end (if lease (cdr lease) (getf persisted :lease-end))))
@@ -454,7 +467,7 @@ whatever ends up living at that name.  Called BEFORE any quiesce or
 close of the live store (GH #170, fix round 1) -- a typo'd path or a
 still-open shadow must cost nothing more than this PROBE-FILE, not a
 live outage."
-  (let ((dir (uiop:ensure-directory-pathname shadow-location)))
+  (let ((dir (%directory-pathname shadow-location)))
     (unless (probe-file dir)
       (error "SWAP-IN-SHADOW: shadow location ~A does not exist." dir))
     (when (probe-file (merge-pathnames ".dirty" dir))
@@ -463,9 +476,9 @@ shadow (CLOSE-GRAPH) before swapping it in." dir))))
 
 (defun %trimmed-namestring (location)
   "LOCATION (string or pathname) as a namestring with no trailing
-slash -- %POSIX-RENAME's two arguments must name the directories
-themselves, not \"dir/\" (GH #170)."
-  (string-right-trim "/" (namestring (uiop:ensure-directory-pathname
+slash, as the journal has them (GH #170).  Not a name for the OS: that is
+%DIRECTORY-NAMESTRING-BARE's."
+  (string-right-trim "/" (namestring (%directory-pathname
                                       location))))
 
 (define-condition swap-recovered-warning (warning)
@@ -494,6 +507,16 @@ the OLD store and resignal, vs. recover onto the NEW one and return --
 is unit-testable on its own."
   (and (aref progress 0) t))
 
+(defun %put-store-back (retired live original)
+  "Rename the store at RETIRED back to LIVE, after ORIGINAL stopped what
+moved it.  When that fails too, signals SHADOW-RECOVERY-FAILED, and nothing
+may be opened at LIVE: OPEN-GRAPH would make a directory there, which
+REPAIR-INTERRUPTED-SWAP takes for the store (GH #10009)."
+  (handler-case (%rename-directory retired live)
+    (error (recovery)
+      (error 'shadow-recovery-failed :original original :recovery recovery
+                                     :retired retired))))
+
 (defun %swap-in-shadow-1 (name location shadow-location clock progress)
   "The risky middle of SWAP-IN-SHADOW, run after the live store is
 already closed: rename live away, rename shadow in, journal, reopen.
@@ -508,16 +531,23 @@ best-effort: a failure there still means the swap succeeded, just
 possibly without a :SWAP record (see SWAP-IN-SHADOW's docstring).  The
 caller's HANDLER-CASE uses PROGRESS to discriminate a pre-completion
 failure (recover the OLD store) from a post-completion one (recover the
-NEW store).  Split out so that HANDLER-CASE reads cleanly."
+NEW store).  Split out so that HANDLER-CASE reads cleanly.
+
+When the second rename fails, the first is undone and the error goes on;
+when that fails too, SHADOW-RECOVERY-FAILED names RETIRED-PATH, and nothing
+may be opened at LOCATION (GH #10009)."
   (let* ((live (%trimmed-namestring location))
          (shadow (%trimmed-namestring shadow-location))
          (retired-path (format nil "~A-retired-~D" live
                                (clock-current-epoch clock))))
     ;; Live renamed away FIRST: the data always exists under some name.
-    ;; A crash between these two renames is #171's territory (see the
-    ;; docstring) -- not recovered here.
-    (%posix-rename live retired-path)
-    (%posix-rename shadow live)
+    ;; A crash between these two renames is REPAIR-INTERRUPTED-SWAP's
+    ;; (GH #171).
+    (%rename-directory live retired-path)
+    (handler-case (%rename-directory shadow live)
+      (error (original)
+        (%put-store-back retired-path live original)
+        (error original)))
     ;; Completion is THIS point, not the journal record below (#212).
     (setf (aref progress 0) t (aref progress 1) retired-path)
     ;; The promoted generation's lease.dat (copied in from the shadow) has
@@ -525,8 +555,8 @@ NEW store).  Split out so that HANDLER-CASE reads cleanly."
     ;; delete it so it cannot be mistaken for a live lease later (GH #170,
     ;; review finding M2).
     (ignore-errors
-     (delete-file (merge-pathnames "lease.dat"
-                                   (uiop:ensure-directory-pathname live))))
+     (%delete-file (merge-pathnames "lease.dat"
+                                    (%directory-pathname live))))
     (journal-append clock :swap :store name :retired retired-path)
     (let ((new-graph (open-graph name live :system-clock nil))
           (attached nil))
@@ -567,7 +597,8 @@ completion is the second rename, NOT the :SWAP journal record after it
 (GH #170, fix round 2 / #212):
 
 - NOT YET COMPLETE (a rename itself failed): the swap did not happen.
-  Reopen the OLD store, restore ACCEPTING-P to T, and re-signal the
+  Rename the OLD store back if it was the second one, reopen it, restore
+  ACCEPTING-P to T, and re-signal the
   original error, mirroring SHADOW-STORE's copy-failure recovery.
 - ALREADY COMPLETE (the renames landed; JOURNAL-APPEND, OPEN-GRAPH, or
   ATTACH-TO-SYSTEM-CLOCK failed after them): the swap SUCCEEDED -- the
@@ -583,11 +614,10 @@ completion is the second rename, NOT the :SWAP journal record after it
   future recovery tooling to notice, tracked as #212.
 
 Either recovery reopen itself failing is unchanged: SHADOW-RECOVERY-
-FAILED, carrying both conditions.
-
-A failure BETWEEN the two renames is NOT recovered here: the live data
-sits at the retired path and the live location may be missing or
-half-replaced; manual recovery is REPAIR-INTERRUPTED-SWAP (GH #171).
+FAILED, carrying both conditions.  So is an old store that cannot be
+renamed back: it is whole at the retired path the error names, and
+REPAIR-INTERRUPTED-SWAP brings it back, as it does after a crash between
+the two renames (GH #171).
 
 Refuses a MASTER-GRAPH/SLAVE-GRAPH/PEER-GRAPH with
 DETACH-UNSUPPORTED-GRAPH-ERROR -- v1 scope, see that condition's
@@ -605,10 +635,12 @@ clock (GRAPH-SYSTEM-CLOCK is NIL)."))
     (%quiesce-transaction-manager tm :swapping timeout)
     (let ((*graph* graph)
           (*quiesced-store-closing-p* t))
-      (close-graph graph :snapshot-p t))
+      (%close-and-clear-marker graph))
     (let ((progress (vector nil nil)))
       (handler-case
           (%swap-in-shadow-1 name location shadow-location clock progress)
+        ;; %PUT-STORE-BACK's: nothing is at LOCATION to reopen.
+        (shadow-recovery-failed (e) (error e))
         (error (original)
           (if (%swap-completed-p progress)
               ;; Renames already durable: the swap SUCCEEDED (the :SWAP
@@ -631,13 +663,14 @@ clock (GRAPH-SYSTEM-CLOCK is NIL)."))
                 (error original))))))))
 
 (defun discard-shadow (shadow-location)
-  "Delete SHADOW-LOCATION's tree.  A shadow never registers (*GRAPHS*,
+  "Delete SHADOW-LOCATION's tree, but nothing that a link in it, or in its
+place, leads to.  A shadow never registers (*GRAPHS*,
 open-store vector), so there is nothing to close first -- just delete.
 Gated HARD on the path ending in \"-shadow\" via %SHADOW-SUFFIX-P: this
 function deletes directory trees, and that suffix check is the whole
 safety story (GH #170)."
-  (let ((dir (uiop:ensure-directory-pathname shadow-location)))
-    (uiop:delete-directory-tree
-     dir
-     :validate #'%shadow-suffix-p
-     :if-does-not-exist :ignore)))
+  (let ((dir (%directory-pathname shadow-location)))
+    (unless (%shadow-suffix-p dir)
+      (error "DISCARD-SHADOW deletes a directory whose name ends in ~
+\"-shadow\", which ~A does not." dir))
+    (%delete-store-tree dir)))

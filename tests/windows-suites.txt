@@ -2,8 +2,7 @@
 # tests/windows.sh (#10003).  A change that makes another one pass adds it.
 #
 # Not here yet, each with the unit that will bring it:
-#   detach-suite, system-restore-suite       #10009, and they fill the disk
-#   mvcc-suite, peer-compact-suite, scratch-cleanup-suite  #10010
+#   mvcc-suite, scratch-cleanup-suite        #10010
 #   slave-connection-suite                   #10011
 #   rest-suite, rest-http-suite              #10012
 
@@ -22,6 +21,7 @@ commit-steps-suite
 count-index-suite
 count-journal-suite
 count-rebuild-suite
+detach-suite
 disk-room-suite
 edge-ends-suite
 evaluator-suite
@@ -51,6 +51,7 @@ node-id-suite
 open-hygiene-suite
 package-namespace-suite
 peer-clock-suite
+peer-compact-suite
 peer-conflict-suite
 peer-cut-pull-suite
 peer-default-merge-suite
@@ -101,12 +102,14 @@ spatial-multi-slot-suite
 spatial-prolog-suite
 spatial-query-suite
 spatial-scope-suite
+store-files-suite
 store-migration-suite
 store-registry-suite
 store-resolver-suite
 subclass-index-suite
 subset-replication-suite
 system-clock-suite
+system-restore-suite
 tabling-suite
 tracer-explain-suite
 transaction-restore-suite

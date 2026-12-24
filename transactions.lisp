@@ -1721,7 +1721,9 @@ CLOS slot, exactly as node-geometry does."
 %SEGMENT-KEY) -- NOT necessarily a node's exact runtime class.  One file per
 owner, spanning subclasses."
   (format nil "~A/vseg-~A-~A.dat"
-          (location graph) (string-downcase owner-name) (string-downcase slot-name)))
+          (location graph)
+          (%file-name-part (string-downcase owner-name))
+          (%file-name-part (string-downcase slot-name))))
 
 (defun %ensure-segment (graph owner-name slot-name dimension)
   "The segment for (OWNER-NAME, SLOT-NAME), created lazily if absent with
@@ -3071,8 +3073,7 @@ suppression onto any OTHER graph committing on the same thread."
       ;; target (intermittently crashed concurrent-stress), and ECL 26.5.5
       ;; does too (GH #313 — an earlier version of this comment claimed
       ;; ECL overwrites; it does not).
-      (%posix-rename (namestring tmp)
-                     (namestring (transaction-pathname transaction)))
+      (%rename-file tmp (transaction-pathname transaction))
       ;; peer-replication WP-2: generalized from MASTER-GRAPH-P so a
       ;; peer-graph also journals its own committed writes (a device's
       ;; push feed / a hub's pull feed).  The patched-in transaction-id
@@ -3964,8 +3965,7 @@ a memory graph, the graphs WITH-AS-OF refuses for the same reason
   (if *delete-committed-transaction-files*
       (%delete-file file :wait wait)
       (let ((committed (make-pathname :type "committed" :defaults file)))
-        (%posix-rename (uiop:native-namestring file)
-                       (uiop:native-namestring committed))
+        (%rename-file file committed)
         (ignore-errors (%flag-transaction-file-at committed 0)))))
 
 (defun discard-transaction-file (file tm)
@@ -4502,6 +4502,9 @@ clock has no lease to hand over.  Propagates DETACH-DRAIN-TIMEOUT
 unchanged if the quiesce wave cannot drain in TIMEOUT seconds -- GRAPH
 is left open and accepting again (GH #170).
 
+Signals DIRTY-MARKER-LEFT-WARNING, and returns the handle, when only the
+.dirty marker of the closed store could not be deleted (GH #10009).
+
 Between a successful quiesce and the durable CLOSE-GRAPH, CLOCK-LEASE-
 EPOCHS or JOURNAL-APPEND can still fail; that span is wrapped so an
 error there restores ACCEPTING-P to its pre-quiesce state (not left
@@ -4534,7 +4537,12 @@ hand over."))
             ;; above -- see *QUIESCED-STORE-CLOSING-P*'s docstring.
             (let ((*graph* graph)
                   (*quiesced-store-closing-p* t))
-              (close-graph graph :snapshot-p t))
+              ;; Saved and closed, so the caller gets its handle.
+              (handler-case (%close-and-clear-marker graph)
+                (dirty-marker-left-error (problem)
+                  (warn 'dirty-marker-left-warning
+                        :location (dirty-marker-left-location problem)
+                        :cause (dirty-marker-left-cause problem)))))
             (make-store-detachment :graph-name name
                                    :location location
                                    :store-id store-id

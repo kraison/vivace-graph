@@ -98,14 +98,9 @@ everything."
       (graph-db::%posix-close fd))))
 
 (defun %make-sparse-file (path)
-  "Make PATH an empty file that may have holes.  On Windows a file must be
-marked for that, and no Lisp stream does so: open it with :IF-EXISTS
+  "Make PATH an empty file that may have holes: open it with :IF-EXISTS
 :OVERWRITE (GH #10003)."
-  (let ((fd (graph-db::%posix-open path (logior graph-db::+o-creat+
-                                                graph-db::+o-trunc+
-                                                graph-db::+o-rdwr+))))
-    (unwind-protect (graph-db::%mark-sparse fd)
-      (graph-db::%posix-close fd))))
+  (graph-db::%create-sparse-file path))
 
 (defun %make-directory-link (target link)
   "Make LINK a symbolic link to the directory TARGET, native paths.
@@ -146,11 +141,18 @@ read and write.  Returns where they landed; %W32-VACATE gives them back."
                                                      :uint64 0
                                                      :uint32 #x8000 :int)))
 
+(defun %delete-temp-directory (dir)
+  ;; UIOP's goes through a junction on Windows, and stops at a link whose
+  ;; target is gone (GH #10009).
+  #+win32 (graph-db::%delete-store-tree dir)
+  #-win32 (uiop:delete-directory-tree dir :validate t
+                                          :if-does-not-exist :ignore))
+
 (defmacro with-temp-directory ((var) &body body)
   "Bind VAR to a fresh scratch directory, run BODY, then delete the tree."
   `(let ((,var (make-temp-directory)))
      (unwind-protect (progn ,@body)
-       (uiop:delete-directory-tree ,var :validate t :if-does-not-exist :ignore))))
+       (%delete-temp-directory ,var))))
 
 (defun collect-garbage ()
   "Force a full GC.  This reclaims Lisp-heap objects only -- index-list

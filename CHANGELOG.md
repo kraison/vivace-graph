@@ -64,9 +64,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 - **A store can be made, committed to, closed and opened again on
   Windows** (#10003), and moved to Linux and back while closed. The next
-  open recovers what a killed process had committed (#10008). Copies,
-  restore and backup are still to come: `docs/windows.md`.
+  open recovers what a killed process had committed (#10008). Shadows,
+  swaps, restore, compaction and backup work there too (#10009). What is
+  still to come: `docs/windows.md`.
 
+- **A copy of a store keeps its holes on Windows** (#10009): a shadow
+  and a migration's backup of a new store take about 2 MB there, not its
+  whole 12 GB. A copy to a disk without sparse files, a USB stick with
+  exFAT for instance, is refused.
 - **A commit is refused while the disk is almost full, on Windows**
   (#10008): `disk-room-low-error`, with less free than
   `*minimum-disk-room*` (256 MB) and twice the transaction's size; and an
@@ -518,6 +523,41 @@ between releases; cutting a release renames it to the new version and dates it.
   longer replays it over newer ones** (#10035). The copy is marked as
   applied before it gets its name.
 
+- **Compacting or migrating a peer store no longer writes 2 GB of zeros**
+  (#10066). The index of applied operations was copied without its holes,
+  on every platform; a nearly empty device took 17 seconds to compact.
+- **A close that left only its `.dirty` marker strands nothing** (#10009).
+  `shadow-store`, `swap-in-shadow`, `restore-system`, `migrate-graph`,
+  `open-graph`'s `:migrate` and `compact-device` stopped when another
+  program held the marker for a moment. They try for ten seconds more
+  (`graph-db::*folder-wait*`) before they signal
+  `dirty-marker-left-error`; `detach-store` then returns its handle with
+  the new `dirty-marker-left-warning`, as the store is closed and saved.
+- **A store's folder may have any name Windows allows** (#10009). In one
+  with a `^` in its name no store could be made on Windows, as every
+  rename dropped the `^`. A shadow, a swap and a restore of a store whose
+  folder has a `^` or a `[` made a second folder with an escape in its
+  name. (`[`, `*` and `?` on Linux and macOS: #10020.)
+- **A class may have any name on Windows** (#10009). A class or slot with
+  a `<`, `:` or another character that Windows refuses in a file's name
+  could not have a vector index: its first commit failed. The segment
+  file's name has such a character as `%` and two hex digits there; a
+  store from Linux or macOS makes the file again at its first open.
+- **A swap that cannot finish puts the old store back** (#10009). When
+  `swap-in-shadow` could not rename the shadow into place, the store was
+  left closed under its `-retired-` name, and the reopen that followed
+  made an empty directory that `repair-interrupted-swap` took for the
+  store. The old store now gets its name back and serves again, and the
+  error is the rename's own. If that fails too, `shadow-recovery-failed`
+  names the directory (`shadow-recovery-failed-retired`) and the repair.
+  `restore-system` did put the old store back, but hid a failure to, with
+  the same empty directory: it signals the same error now.
+- **Discarding a shadow, or pruning a retired generation, stops at links**
+  (#10009). `discard-shadow` and `prune-retired-generations` removed a
+  link or junction in the directory together with what it led to on
+  Windows; and a shadow's path that is itself a link lost its target's
+  files. Only the link goes now, on every platform. A directory that
+  cannot be read is an error, and not journaled as deleted.
 - **The system journal is mended on Windows too** (#10008). Its torn last
   record was cut off while the journal was still open for reading, which
   Windows refuses. It is cut off after the read now, on every platform.

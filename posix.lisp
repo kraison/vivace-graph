@@ -258,16 +258,25 @@ Windows (win32.lisp) one must be asked."
   (declare (ignore fd))
   t)
 
+(defun %create-sparse-file (path)
+  "Make the file PATH, a pathname, empty, replacing what is there.  Returns
+PATH.  Any file here can have holes; on Windows (win32.lisp) one is made to."
+  (with-open-file (out path :direction :output :if-exists :supersede
+                            :element-type '(unsigned-byte 8))
+    (declare (ignorable out)))
+  path)
+
 (defun %posix-fchmod (fd mode)
   (cffi:foreign-funcall "fchmod" :int fd :unsigned-int mode :int))
 
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline %posix-rename))
 (defun %posix-rename (old new)
-  "rename(2): atomic, overwrites an existing target (POSIX).  Used for txn files."
+  "rename(2): atomic, overwrites an existing target.  Native names, as
+%NATIVE-PATH reads them: see %RENAME-FILE and %RENAME-DIRECTORY."
   (let ((r (cffi:foreign-funcall "rename"
-                                 :string (namestring old)
-                                 :string (namestring new)
+                                 :string (%native-path old)
+                                 :string (%native-path new)
                                  :int)))
     (when (minusp r)
       (error "posix rename failed: ~A -> ~A" old new))
@@ -277,6 +286,11 @@ Windows (win32.lisp) one must be asked."
   "PATH as the OS reads it: a string as it is, a pathname natively, so that
 a * or [ in a name is a character, not a wildcard."
   (if (stringp path) path (uiop:native-namestring path)))
+
+(defun %file-name-part (string)
+  "STRING as part of a file's name: as it is.  Windows' differs
+(win32.lisp)."
+  string)
 
 (defun %posix-readlink (path)
   "The target of the symbolic link at PATH, a string, or NIL when PATH is no
@@ -308,10 +322,8 @@ points to."
                                       :int))
     (error "posix unlink failed: ~A (errno ~A)" path (%errno))))
 
-;; Tests swap it with (SETF FDEFINITION).
-(declaim (notinline %delete-file))
-;; Tests swap it with (SETF FDEFINITION).
-(declaim (notinline %posix-reopen))
+;; Tests swap them with (SETF FDEFINITION).
+(declaim (notinline %posix-reopen %delete-file))
 (defun %posix-reopen (path flags)
   "%POSIX-OPEN of the file PATH, which exists.  On Windows (win32.lisp) it
 waits up to a second for a program that holds the file."

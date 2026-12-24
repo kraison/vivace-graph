@@ -52,7 +52,7 @@
                (:file "conditions" :depends-on ("package"))
                ;; the operating system's calls: win32.lisp on Windows
                (:file "posix" #+win32 :pathname #+win32 "win32"
-                :depends-on ("package"))
+                :depends-on ("globals"))
                ;; "posix" for %POSIX-GETTIMEOFDAY, the portable fallback arm of
                ;; GETTIMEOFDAY (GH #100).
                (:file "utilities" :depends-on ("globals" "posix"))
@@ -891,6 +891,7 @@ cl-temporal-extent."
                (:file "peer-cut-pull-tests")   ; GH #573
                (:file "peer-stamps-tests")     ; GH #10041
                (:file "peer-compact-tests")    ; GH #570
+               (:file "store-files-tests")     ; GH #10009
                (:file "open-hygiene-tests")    ; GH #222, #224
                (:file "disk-room-tests")       ; GH #10008
                (:file "scratch-cleanup-tests")  ; GH #214

@@ -379,15 +379,16 @@ shows up only at the next sync (GH #289).  Their keys are node ids, which
 survive the replay, so the copies stay valid; APPLIED-OPS/struct.dat's
 recorded location is stale after the copy and OPEN-LHASH resets it
 (GH #143).  Returns the relative paths carried."
-  (let ((old (uiop:ensure-directory-pathname old-location))
-        (new (uiop:ensure-directory-pathname new-location))
+  (let ((old (%directory-pathname old-location))
+        (new (%directory-pathname new-location))
         (carried '()))
     (flet ((carry (rel)
              (let ((src (merge-pathnames rel old)))
                (when (probe-file src)
                  (let ((dst (merge-pathnames rel new)))
                    (ensure-directories-exist dst)
-                   (uiop:copy-file src dst)
+                   ;; APPLIED-OPS/ is 2 GB long, nearly all holes (#10066).
+                   (%copy-file-sparse src dst)
                    (push rel carried))))))
       (dolist (f +peer-sidecar-files+) (carry f))
       (dolist (name '("applied-ops/" "disclosed/"))
@@ -403,7 +404,7 @@ in DIRECTORY, its native path, but the names in KEPT (GH #10001).  Signals
 no error: the failure that led here is the one to report.  A store that
 would not close is left, with its .dirty."
   (handler-case
-      (progn (close-graph graph :snapshot-p nil)
+      (progn (%close-and-clear-marker graph :snapshot-p nil)
              (%delete-contents directory kept))
     (error (c)
       (log:warn "MIGRATE-GRAPH: what a failed migration made was left: ~A"
@@ -508,11 +509,11 @@ an explicit path if you want a predictable one."
                       (log:info "MIGRATE-GRAPH: snapshotting v~D graph ~A -> ~A"
                                 found old-location snapshot-file)
                       (backup old snapshot-file :include-deleted-p include-deleted-p))
-                 (close-graph old :snapshot-p nil))))
+                 (%close-and-clear-marker old :snapshot-p nil))))
            ;; 2. Create the v3 graph, install the schema (verbatim, or
            ;;    renumbered from the registry), replay.
            (let* ((directory (%directory-namestring-bare
-                              (uiop:ensure-directory-pathname new-location)))
+                              (%directory-pathname new-location)))
                   ;; One path for the listing and the deletion.
                   (kept (when (%posix-directory-p directory)
                           (%posix-directory-names directory)))
@@ -545,22 +546,22 @@ into v~D graph ~A" +storage-version+ new-location)
                                  carried)))
                    (let ((src-rec (merge-pathnames
                                    "migrations.sexp"
-                                   (uiop:ensure-directory-pathname
+                                   (%directory-pathname
                                     old-location)))
                          (dst-rec (merge-pathnames
                                    "migrations.sexp"
-                                   (uiop:ensure-directory-pathname
+                                   (%directory-pathname
                                     new-location))))
                      (if (probe-file src-rec)
-                         (uiop:copy-file src-rec dst-rec)
+                         (%copy-file-sparse src-rec dst-rec)
                          (when (probe-file dst-rec)
-                           (delete-file dst-rec))))
+                           (%delete-file dst-rec))))
                    (setf done t)
                    (values new unified))
                (unless done
                  (%abandon-migration new directory kept)))))
       (when delete-snapshot-p
-        (ignore-errors (delete-file snapshot-file))))))
+        (ignore-errors (%delete-file snapshot-file))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Replacing a store with one built beside it (GH #570).  Two renames, with a
@@ -584,6 +585,14 @@ build opens that store, and the recovery must leave the replacement be.")
   "DIRECTORY's native namestring without its last slash, for the OS."
   (string-right-trim "/" (%native-path directory)))
 
+(defun %rename-directory (old new)
+  "%POSIX-RENAME of directories named by pathnames or Lisp namestrings, with
+or without a last slash."
+  (flet ((bare (directory)
+           (%directory-namestring-bare
+            (%directory-pathname directory))))
+    (%posix-rename (bare old) (bare new))))
+
 (defun %native-directory (string)
   "The directory pathname the native path STRING names.  Trap: not
 UIOP:PARSE-NATIVE-NAMESTRING's :ENSURE-DIRECTORY, which escapes a * in the
@@ -602,7 +611,7 @@ last name twice on SBCL."
 at its last component, dangling ones too, then realpath(3) when it exists.
 NIL when it has no last name (\"../\").  Trap: not TRUENAME, which on SBCL
 returns a dangling link itself and escapes a * in a name twice."
-  (let ((directory (uiop:ensure-directory-pathname location)))
+  (let ((directory (%directory-pathname location)))
     (loop repeat 32
           for target = (%posix-readlink (%directory-namestring-bare directory))
           while target
@@ -633,9 +642,7 @@ returns a dangling link itself and escapes a * in a name twice."
                               :if-does-not-exist :create)
       (with-standard-io-syntax
         (prin1 (list (%store-directory-name store) state) out)))
-    (%posix-rename (namestring temp)
-                   (namestring (merge-pathnames +replacement-marker+
-                                                directory)))))
+    (%rename-file temp (merge-pathnames +replacement-marker+ directory))))
 
 (defun %replacement-state (directory store)
   "The state DIRECTORY's marker records for a replacement of STORE, or NIL
@@ -699,6 +706,21 @@ ones named in the list KEEP.  A link is unlinked, never followed."
                (%posix-rmdir path))
               (t (%posix-unlink path)))))))
 
+(defun %delete-store-tree (directory)
+  "Delete the directory at the pathname DIRECTORY and all in it, never
+through a link: DIRECTORY itself may be one, and only the link goes then.
+Returns false when nothing is there, and signals when what is there cannot
+be read.  Trap: any path is deleted, so the caller checks it first
+(GH #10009)."
+  (let ((bare (%directory-namestring-bare directory)))
+    (cond ((%posix-readlink bare) (%posix-unlink bare) t)
+          ((%posix-directory-p bare)
+           (%delete-contents bare)
+           (%posix-rmdir bare)
+           t)
+          ((or (%posix-realpath bare) (probe-file directory))
+           (error "~A cannot be read as a directory; not deleted." bare)))))
+
 (defun %delete-replacement-directory (directory)
   "Delete DIRECTORY, its marker last, so that a kill part way leaves it
 marked or debris.  Never through a link, nor while it holds a .dirty: a
@@ -757,10 +779,10 @@ nothing, when the location holds what the replacement did not leave."
           (let ((marker (merge-pathnames +replacement-marker+ store))
                 (temp (merge-pathnames +replacement-marker-temp+ store)))
             (when (and (probe-file marker) (state store))
-              (delete-file marker)
+              (%delete-file marker)
               (setf found t))
             (when (and (probe-file temp) (not (probe-file marker)))
-              (delete-file temp)
+              (%delete-file temp)
               (setf found t))))))
     found))
 
