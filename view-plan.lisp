@@ -23,9 +23,11 @@ key and id, if only for another VALUE."
 
 (defstruct (view-total (:constructor %make-view-total (key)))
   "The total of KEY, some ROWS of which are changed: these, newest first.
-ANEW-P: it is worked out from every row, not from the stored total."
+ANEW-P: it is worked out from every row, not from the stored total.
+STORED: a list of the total that is there, or NIL."
   key
   (rows '())
+  (stored '())
   value
   gone-p
   anew-p)
@@ -83,6 +85,11 @@ last value that it yields under a key is the row's."
          (eq view (gethash (view-name view) (view-group-table group)))
          (eq index (view-skip-list view)))))
 
+(defun %stored-value (index key)
+  "A list of the value under KEY, or NIL."
+  (let ((node (find-in-skip-list index key)))
+    (when node (list (%sn-value node)))))
+
 (defun %stored-rows (view index key)
   "The rows under KEY, each (KEY ID VALUE)."
   ;; The ids of a key run the other way in a :GREATERP view (issue #18).
@@ -129,7 +136,6 @@ a commit that was killed before it had stored its totals or after (GH
          (entry (list key +null-key+))
          (rows (reverse (view-total-rows total)))
          (new (remove-if #'view-row-gone-p rows))
-         (stored nil)
          (others '()))
     (funcall
      reading
@@ -142,15 +148,15 @@ a commit that was killed before it had stored its totals or after (GH
                 (let ((number (gethash (second row) numbers)))
                   (and number (gethash (cons number form)
                                        (view-change-rows change))))))
-         (if (some #'counted-p rows)
-             (setf (view-total-anew-p total) t
-                   others (delete-if #'changed-p
-                                     (%stored-rows view index key)))
-             (let ((node (find-in-skip-list index entry)))
-               (when node (setf stored (list (%sn-value node)))))))))
+         (setf (view-total-stored total) (%stored-value index entry))
+         (when (some #'counted-p rows)
+           (setf (view-total-anew-p total) t
+                 others (delete-if #'changed-p
+                                   (%stored-rows view index key)))))))
     (cond ((not (view-total-anew-p total))
            (setf (view-total-value total)
-                 (%total-with (view-reduce-fn view) entry stored new)))
+                 (%total-with (view-reduce-fn view) entry
+                              (view-total-stored total) new)))
           ((or new others)
            (setf (view-total-value total)
                  (funcall (view-reduce-fn view)
@@ -161,11 +167,18 @@ a commit that was killed before it had stored its totals or after (GH
           (t (setf (view-total-gone-p total) t)))))
 
 (defun %work-out-total-of-all (totals change reading)
-  "=> the total over all keys once each of TOTALS is worked out, and
-whether there is none, since no key has rows (GH #10040)."
-  (let ((reduce-fn (view-reduce-fn (view-change-view change)))
-        (entry (list +reduce-master-key+ +max-key+)))
-    (if (some #'view-total-anew-p totals)
+  "=> the total over all keys, a VIEW-TOTAL, once each of TOTALS is worked
+out.  It is gone when no key has rows (GH #10040)."
+  (let* ((reduce-fn (view-reduce-fn (view-change-view change)))
+         (entry (list +reduce-master-key+ +max-key+))
+         (total (%make-view-total +reduce-master-key+))
+         (anew-p (some #'view-total-anew-p totals))
+         (others '()))
+    (funcall reading
+             (lambda (index)
+               (setf (view-total-stored total) (%stored-value index entry))
+               (when anew-p (setf others (%stored-totals index)))))
+    (if anew-p
         (let ((all (nconc
                     (loop for total in totals
                           unless (view-total-gone-p total)
@@ -174,24 +187,22 @@ whether there is none, since no key has rows (GH #10040)."
                     (delete-if (lambda (stored)
                                  (gethash (key-hash-form (car stored))
                                           (view-change-by-key change)))
-                               (funcall reading #'%stored-totals)))))
+                               others))))
           (if all
-              (values (funcall reduce-fn (mapcar #'car all) (mapcar #'cdr all))
-                      nil)
-              (values nil t)))
-        (values (%total-with
-                 reduce-fn entry
-                 (funcall reading
-                          (lambda (index)
-                            (let ((node (find-in-skip-list index entry)))
-                              (when node (list (%sn-value node))))))
-                 (loop for total in totals
-                       append (reverse (view-total-rows total))))
-                nil))))
+              (setf (view-total-value total)
+                    (funcall reduce-fn (mapcar #'car all) (mapcar #'cdr all)))
+              (setf (view-total-gone-p total) t)))
+        (setf (view-total-value total)
+              (%total-with reduce-fn entry (view-total-stored total)
+                           (loop for total in totals
+                                 append (reverse (view-total-rows total))))))
+    total))
 
 ;;; --- The plan of a view ---------------------------------------------------
 
-(defun %set-view-entry (index key value)
+(defun %set-view-entry (index key value &optional stored)
+  "STORED, a list of the value that is there, spares searches."
+  (when stored (remove-from-skip-list index key (first stored)))
   (or (add-to-skip-list index key value)
       (update-in-skip-list index key value)))
 
@@ -207,13 +218,16 @@ Rows come before totals: no total counts a row that is not stored."
                  (unless (%view-as-planned-p view index graph)
                    (return-from %plan-view nil))
                  (funcall function index)))
-             (put (key value)
+             (put (key value stored)
                (check-index-entry index key value (%view-place view))
-               (push (list '%set-view-entry index key value) steps))
+               (push (list '%set-view-entry index key value stored) steps))
              (take-out (key)
                (push (list 'remove-from-skip-list index key) steps))
-             (put-total (key value gone-p)
-               (if gone-p (take-out key) (put key value))))
+             (put-total (entry total)
+               (if (view-total-gone-p total)
+                   (take-out entry)
+                   (put entry (view-total-value total)
+                        (view-total-stored total)))))
       (dolist (total totals)
         (dolist (row (view-total-rows total))
           (when (view-row-out-p row)
@@ -222,16 +236,13 @@ Rows come before totals: no total counts a row that is not stored."
         (dolist (row (view-total-rows total))
           (unless (view-row-gone-p row)
             (put (list (view-row-key row) (view-row-id row))
-                 (view-row-value row)))))
+                 (view-row-value row) nil))))
       (when (view-reduce-fn view)
         (dolist (total totals)
           (%work-out-total total change numbers #'reading)
-          (put-total (list (view-total-key total) +null-key+)
-                     (view-total-value total)
-                     (view-total-gone-p total)))
-        (multiple-value-call #'put-total
-          (list +reduce-master-key+ +max-key+)
-          (%work-out-total-of-all totals change #'reading))))
+          (put-total (list (view-total-key total) +null-key+) total))
+        (put-total (list +reduce-master-key+ +max-key+)
+                   (%work-out-total-of-all totals change #'reading))))
     (%make-view-plan view index (nreverse steps))))
 
 (defun %plan-view-nodes (pairs graph)
