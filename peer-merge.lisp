@@ -93,12 +93,81 @@ NIL origin sorts lowest (an unstamped local field always loses a real op)."
 ;;; ---------------------------------------------------------------------------
 ;;; B2b: the per-field (lamport . origin) stamp store.
 ;;;
-;;; Behind this GET/SET API so the substrate can change.  v1 (C) is an in-memory
-;;; map node-id -> alist (slot . (lamport . origin)), persisted on open/close;
-;;; final target (B) is a heap-backed side store.  A crash between persists loses
-;;; recent stamps -> local fields read as unstamped -> the next op wins the LWW
-;;; (safe: the loser is retained via MVCC; :safety resolution barely uses stamps).
+;;; Behind this API: a map in memory, node-id -> alist (slot . (lamport .
+;;; origin)).  On disk it is field-stamps.dat, the map printed whole at a close,
+;;; and field-stamps.log, a record of each change since (GH #10041).  A commit's
+;;; stamps are in its .txn file too, so a kill before they are logged loses
+;;; none.  The node origins, below, are kept the same way.
 ;;; ---------------------------------------------------------------------------
+
+(defparameter *peer-log-limit* (* 16 1024 1024)
+  "The size in octets past which field-stamps.log or node-origins.log is
+folded into its .dat file, once it is also the larger of the two.")
+
+(declaim (notinline append-to-peer-log))
+(defun append-to-peer-log (file octets)
+  "Add OCTETS, a record, at the end of the log FILE.  => its new size.  One
+that is not written whole is taken out again: what follows a part of one is
+never read."
+  (let ((fd (%posix-open (%native-path file)
+                         (logior +o-creat+ +o-wronly+))))
+    (unwind-protect
+         (let ((end (%posix-lseek fd 0 2))
+               (written nil))
+           (unwind-protect
+                (progn (%posix-write-octets fd octets)
+                       (setf written t))
+             (unless written
+               (ignore-errors (%posix-ftruncate fd end))))
+           (+ end (length octets)))
+      (%posix-close fd))))
+
+(defun map-peer-log (fn file)
+  "Call FN on each list in the log FILE, in order.  A part of a record at
+its end, which a kill left, is cut off."
+  (when (probe-file file)
+    (let ((end 0) (size 0))
+      (with-open-file (s file :element-type '(unsigned-byte 8))
+        (setf size (file-length s))
+        (loop
+          (multiple-value-bind (list whole-p) (read-peer-record s)
+            (unless whole-p (return))
+            (funcall fn list)
+            (setf end (file-position s)))))
+      (when (< end size)
+        (let ((fd (%posix-open (%native-path file) +o-wronly+)))
+          (unwind-protect (%posix-ftruncate fd end)
+            (%posix-close fd)))))))
+
+(defun peer-file-size (file)
+  (if (probe-file file)
+      (with-open-file (s file :element-type '(unsigned-byte 8))
+        (file-length s))
+      0))
+
+(defun log-peer-changes (graph changes log file unlogged-p persist)
+  "Add CHANGES, already in a table of GRAPH, to its LOG.  PERSIST writes
+the table whole to FILE, once LOG is long, or when a change before could
+not be logged.  The caller holds the table's lock.  => whether the table
+is on disk; it never signals, as the op CHANGES are of is committed."
+  (handler-case
+      (progn
+        (if unlogged-p
+            (funcall persist graph)
+            (let ((size (append-to-peer-log log (peer-record changes))))
+              (when (and (> size *peer-log-limit*)
+                         (> size (peer-file-size file)))
+                (funcall persist graph))))
+        t)
+    (error (c)
+      (log:error "~A: ~A was not written (~A); a kill before the next ~
+change or close loses it" (graph-name graph) log c)
+      nil)))
+
+(defun forget-peer-log (file)
+  "Delete the log FILE: the table it is of has been written whole."
+  (when (probe-file file)
+    (delete-file file)))
 
 (defun ensure-field-stamps (graph)
   (or (field-stamps graph)
@@ -115,30 +184,64 @@ NIL origin sorts lowest (an unstamped local field always loses a real op)."
   (let ((s (cdr (assoc slot (node-field-stamps graph node-id)))))
     (if s (values (car s) (cdr s)) (values 0 nil))))
 
+(defun stamp-changes (stamps)
+  "STAMPS, each (NODE-ID SLOT LAMPORT ORIGIN), or (NODE-ID) to drop a
+node's, as APPLY-STAMP-CHANGES takes them."
+  (let ((changes '()))
+    (loop for (id slot lamport origin) in stamps
+          for last = (first changes)
+          do (cond ((null slot) (push (list id) changes))
+                   ((and (rest last)
+                         (equalp id (first last))
+                         (eql lamport (second last))
+                         (equalp origin (third last)))
+                    (push slot (cdddr last)))
+                   (t (push (list id lamport origin slot) changes))))
+    (nreverse changes)))
+
+(defun %put-stamp-change (table change)
+  "Make CHANGE in TABLE.  => whether it was one."
+  (destructuring-bind (id &optional lamport origin &rest slots) change
+    (if (null slots)
+        (remhash id table)
+        (let ((alist (gethash id table)))
+          (dolist (slot slots)
+            (let ((pair (assoc slot alist)))
+              (if pair
+                  (setf (cdr pair) (cons lamport origin))
+                  (setf alist (acons slot (cons lamport origin) alist)))))
+          (setf (gethash id table) alist)
+          t))))
+
+(defun apply-stamp-changes (graph changes)
+  "Make CHANGES in GRAPH's field stamps and log them.  Each is (NODE-ID
+LAMPORT ORIGIN . SLOTS): the slots were last written at (LAMPORT . ORIGIN)
+on this replica; or (NODE-ID): the node's stamps go."
+  (when changes
+    (with-recursive-lock-held ((field-stamps-lock graph))
+      (let* ((table (ensure-field-stamps graph))
+             (made (remove-if-not (lambda (change)
+                                    (%put-stamp-change table change))
+                                  changes)))
+        (when made
+          (setf (field-stamps-unlogged-p graph)
+                (not (log-peer-changes graph made
+                                       (field-stamps-log graph)
+                                       (field-stamps-file graph)
+                                       (field-stamps-unlogged-p graph)
+                                       #'persist-field-stamps))))))))
+
 (defun set-node-field-stamp (graph node-id slot lamport origin)
   "Record that SLOT of NODE-ID was last written at (LAMPORT . ORIGIN) on this replica."
-  (with-recursive-lock-held ((field-stamps-lock graph))
-    (let* ((tbl (ensure-field-stamps graph))
-           (alist (gethash node-id tbl))
-           (pair (assoc slot alist)))
-      (if pair
-          (setf (cdr pair) (cons lamport origin))
-          (setf (gethash node-id tbl) (acons slot (cons lamport origin) alist)))))
+  (apply-stamp-changes graph (list (list node-id lamport origin slot)))
   (values lamport origin))
-
-(defun apply-field-stamp-updates (graph node-id stamp-updates)
-  "Persist MERGE-AUTHORED-FIELDS's STAMP-UPDATES (slot -> (lamport . origin)) for NODE-ID."
-  (dolist (u stamp-updates)
-    (set-node-field-stamp graph node-id (car u) (cadr u) (cddr u))))
 
 (defun remove-node-field-stamps (graph node-id)
   "Drop all of NODE-ID's stamps (on purge/delete)."
-  (when (field-stamps graph)
-    (with-recursive-lock-held ((field-stamps-lock graph))
-      (remhash node-id (field-stamps graph)))))
+  (apply-stamp-changes graph (list (list node-id))))
 
-;;; Persistence (v1: a printed snapshot on open/close; ids/origins as hex so the
-;;; form is portable + human-legible).
+;;; Persistence (a printed snapshot at a close, and the log since; ids/origins
+;;; as hex in the snapshot, so the form is portable + human-legible).
 
 (defun replace-peer-file (file form)
   "Make FORM, printed, the contents of FILE.  A peer killed here has the
@@ -156,7 +259,11 @@ holds the lock of what FILE keeps."
   (:method (graph)
     (make-pathname :name "field-stamps" :type "dat" :defaults (location graph))))
 
+(defun field-stamps-log (graph)
+  (make-pathname :type "log" :defaults (field-stamps-file graph)))
+
 (defun persist-field-stamps (graph)
+  "Write GRAPH's field stamps whole, which their log is then folded into."
   (when (field-stamps graph)
     (with-recursive-lock-held ((field-stamps-lock graph))
       (replace-peer-file
@@ -168,7 +275,9 @@ holds the lock of what FILE keeps."
                                  collect (list slot lamport
                                                (and origin
                                                     (peer-id->hex
-                                                     origin)))))))))
+                                                     origin)))))))
+      (forget-peer-log (field-stamps-log graph))
+      (setf (field-stamps-unlogged-p graph) nil)))
   graph)
 
 (defun load-field-stamps (graph)
@@ -183,12 +292,16 @@ holds the lock of what FILE keeps."
                     (loop for (slot lamport origin-hex) in (cdr entry)
                           collect (cons slot (cons lamport
                                                    (and origin-hex (peer-hex->id origin-hex)))))))))))
+    (map-peer-log (lambda (changes)
+                    (dolist (change changes)
+                      (%put-stamp-change tbl change)))
+                  (field-stamps-log graph))
     (setf (field-stamps graph) tbl)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Node-origins side-store (#6, unique :ORIGIN scope): node-id -> the authoring
 ;;; origin captured at CREATE, fixed for the node's lifetime.  Same substrate and
-;;; persistence shape as FIELD-STAMPS (an in-memory map snapshotted on open/close).
+;;; persistence shape as FIELD-STAMPS.
 ;;; ---------------------------------------------------------------------------
 
 ;; The NIL fallback for a plain graph (including a peer graph reopened without
@@ -205,6 +318,15 @@ holds the lock of what FILE keeps."
        (with-recursive-lock-held ((node-origins-lock graph))
          (gethash node-id (node-origins graph)))))
 
+(defun %log-node-origin (graph change)
+  "Log CHANGE, (NODE-ID ORIGIN), or (NODE-ID) for one that goes."
+  (setf (node-origins-unlogged-p graph)
+        (not (log-peer-changes graph (list change)
+                               (node-origins-log graph)
+                               (node-origins-file graph)
+                               (node-origins-unlogged-p graph)
+                               #'persist-node-origins))))
+
 (defun set-node-origin (graph node-id origin)
   "Record NODE-ID's creation ORIGIN once; a later call never overwrites it (the
 partition is fixed at create).  No-op when ORIGIN is NIL."
@@ -212,28 +334,42 @@ partition is fixed at create).  No-op when ORIGIN is NIL."
     (with-recursive-lock-held ((node-origins-lock graph))
       (let ((tbl (ensure-node-origins graph)))
         (unless (gethash node-id tbl)
-          (setf (gethash node-id tbl) origin)))))
+          (setf (gethash node-id tbl) origin)
+          (%log-node-origin graph (list node-id origin))))))
   origin)
 
 (defun remove-node-origin (graph node-id)
   "Drop NODE-ID's origin (on purge/hard-delete)."
   (when (node-origins graph)
     (with-recursive-lock-held ((node-origins-lock graph))
-      (remhash node-id (node-origins graph)))))
+      (when (remhash node-id (node-origins graph))
+        (%log-node-origin graph (list node-id))))))
+
+(defun origin->printable (origin)
+  "ORIGIN as hex; :GRAPH, a node's in a hub with no origin id, as it is."
+  (if (keywordp origin) origin (peer-id->hex origin)))
+
+(defun printable->origin (printable)
+  (if (keywordp printable) printable (peer-hex->id printable)))
 
 (defgeneric node-origins-file (graph)
   (:method (graph)
     (make-pathname :name "node-origins" :type "dat" :defaults (location graph))))
 
+(defun node-origins-log (graph)
+  (make-pathname :type "log" :defaults (node-origins-file graph)))
+
 (defun persist-node-origins (graph)
+  "PERSIST-FIELD-STAMPS of GRAPH's node origins."
   (when (node-origins graph)
     (with-recursive-lock-held ((node-origins-lock graph))
       (replace-peer-file
        (node-origins-file graph)
        (loop for id being the hash-keys of (node-origins graph)
                using (hash-value origin)
-             collect (cons (peer-id->hex id)
-                           (and origin (peer-id->hex origin)))))))
+             collect (cons (peer-id->hex id) (origin->printable origin))))
+      (forget-peer-log (node-origins-log graph))
+      (setf (node-origins-unlogged-p graph) nil)))
   graph)
 
 (defun load-node-origins (graph)
@@ -245,7 +381,13 @@ partition is fixed at create).  No-op when ORIGIN is NIL."
           (let ((*package* (find-package :graph-db)) (*read-eval* nil))
             (dolist (entry (read s nil nil))
               (setf (gethash (peer-hex->id (car entry)) tbl)
-                    (and (cdr entry) (peer-hex->id (cdr entry)))))))))
+                    (printable->origin (cdr entry))))))))
+    (map-peer-log (lambda (changes)
+                    (loop for (id origin) in changes
+                          do (if origin
+                                 (setf (gethash id tbl) origin)
+                                 (remhash id tbl))))
+                  (node-origins-log graph))
     (setf (node-origins graph) tbl)))
 
 ;;; The fields of a node are its data, and for an edge its weight as well,

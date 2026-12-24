@@ -187,14 +187,18 @@ use the code itself, and the author may not use it again."
 
 ;;; --- A .txn file with no identity -----------------------------------------
 
+(defun %pk-writes-end (octets)
+  "Where the writes end in OCTETS, a .txn file's."
+  (+ graph-db::+tx-header-size+
+     (graph-db::write-size
+      (graph-db::deserialize-tx-header-vector
+       (subseq octets 0 graph-db::+tx-header-size+)))))
+
 (defun %pk-strip-identity (file &optional (left 0))
   "Make FILE, a peer's .txn file, what release 5.2.1 wrote, or that and
 LEFT octets of an identity."
   (let ((octets (%rl-octets file)))
-    (%sv-write-file file (subseq octets 0
-                                 (+ left
-                                    (- (length octets)
-                                       graph-db::+peer-meta-packet-size+))))))
+    (%sv-write-file file (subseq octets 0 (+ left (%pk-writes-end octets))))))
 
 (test an-older-releases-file-is-given-an-identity
   "Written to the file before the feed: a recovery that is killed too
@@ -264,11 +268,25 @@ goes on with the same one."
          (append open-args (%pk-role :hub))))
 
 (defun %pk-state-files (g)
-  "What a kill leaves of G beside its tables: its log, its .txn files and
-its conflicts."
+  "What a kill leaves of G beside its tables: its log, its .txn files,
+its conflicts, and its stamps and origins with their logs."
   (append (%rl-files g "log") (%rl-files g "txn")
-          (let ((file (graph-db::peer-conflicts-file g)))
-            (when (probe-file file) (list file)))))
+          (remove-if-not #'probe-file
+                         (list (graph-db::peer-conflicts-file g)
+                               (graph-db::field-stamps-file g)
+                               (graph-db::field-stamps-log g)
+                               (graph-db::node-origins-file g)
+                               (graph-db::node-origins-log g)))))
+
+(defun %pk-left (g)
+  "=> a function that puts G's files back as they are now, for when G is
+closed."
+  (let ((left (loop for file in (%pk-state-files g)
+                    collect (cons file (%rl-octets file)))))
+    (lambda ()
+      (mapc #'delete-file (%pk-state-files g))
+      (loop for (file . octets) in left
+            do (%sv-write-file file octets)))))
 
 (defun %pk-kill-in (g name here-p fun)
   "Call FUN, killed at the first call of the function NAME whose arguments
@@ -282,18 +300,12 @@ what is only in memory.  NIL when FUN was not killed."
            (setf (fdefinition name)
                  (lambda (&rest args)
                    (when (apply here-p args)
-                     (setf left (loop for file in (%pk-state-files g)
-                                      collect (cons file
-                                                    (%rl-octets file))))
+                     (setf left (%pk-left g))
                      (throw '%pk-killed nil))
                    (apply function args)))
            (funcall fun))
       (setf (fdefinition name) function))
-    (when left
-      (lambda ()
-        (mapc #'delete-file (%pk-state-files g))
-        (loop for (file . octets) in left
-              do (%sv-write-file file octets))))))
+    left))
 
 (defun %pk-renames-to (type)
   (lambda (old new)

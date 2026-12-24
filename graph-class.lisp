@@ -394,9 +394,12 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                  :documentation "Branch B per-field Lamport stamps (B2b): node-id ->
                  alist (slot . (lamport . origin)), the (lamport,origin) of the op
                  that last wrote each field on THIS replica -- the LWW comparison
-                 basis.  Behind the GET/SET-FIELD-STAMP API so the substrate (an
-                 in-memory map persisted on open/close for v1) can later become the
-                 heap-backed side store.  NIL until the peer branch inits it.")
+                 basis.  In memory, with field-stamps.dat and its log on disk
+                 (peer-merge.lisp).  NIL until the peer branch inits it.")
+   (field-stamps-unlogged-p
+    :accessor field-stamps-unlogged-p :initform nil
+    :documentation "Whether a change of FIELD-STAMPS could not be logged:
+    the next one writes them whole (GH #10041).")
    (field-stamps-lock :accessor field-stamps-lock :initarg :field-stamps-lock
                       :initform (make-recursive-lock "field-stamps")
                       :documentation "Serializes FIELD-STAMPS mutation/read (the hub
@@ -448,10 +451,13 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
                  this replica, FIXED for the node's lifetime.  An :ORIGIN-scoped
                  unique value partitions by this origin, so two devices minting the
                  same value are distinct composite keys (no coordination).  Set-once
-                 in %UIX-CLAIM, read by %NODE-ORIGIN; persisted on open/close like
-                 FIELD-STAMPS.  NIL on a non-peer graph (which has one origin, so
-                 :ORIGIN falls back to the graph origin).")
+                 in %UIX-CLAIM, read by %NODE-ORIGIN; kept on disk as
+                 FIELD-STAMPS are.  NIL on a non-peer graph (which has
+                 one origin, so :ORIGIN falls back to the graph origin).")
    (node-origins-lock :accessor node-origins-lock :initform (make-recursive-lock "node-origins"))
+   (node-origins-unlogged-p
+    :accessor node-origins-unlogged-p :initform nil
+    :documentation "FIELD-STAMPS-UNLOGGED-P of NODE-ORIGINS.")
    (peer-schema-version :accessor peer-schema-version :initarg :peer-schema-version
                         :initform '(1 0)
                         :documentation "This replica's (MAJOR MINOR) schema version
