@@ -49,7 +49,7 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
-- **Commits no longer get slower as writers are added, on SBCL**
+- **Commits slow down far less as writers are added, on SBCL**
   (#10056). A thread that found the transaction manager's lock taken
   went to sleep on it; woken, it ran cold, and was then the thread
   holding the lock, so that every commit behind it waited longer.

@@ -20,21 +20,20 @@ than with the plain lock (GH #10056).  0 or NIL: nobody tries.")
 (defvar *processors-online* nil
   "When a number, what PROCESSORS-ONLINE answers: for tests.")
 
-(defvar *processors-counted* nil)
-
 (defun processors-online ()
-  "The processors this machine has online, 1 when that cannot be asked."
+  "The processors this machine has online, 1 when that cannot be asked.
+The machine's, not those this process may run on: a process pinned to
+fewer sets *LOCK-TRIES* to 0 (GH #10063).  Asked each time: a saved
+image may start on another machine."
   (or *processors-online*
-      *processors-counted*
-      (setf *processors-counted*
-            (let ((count (ignore-errors
-                          (cffi:foreign-funcall
-                           "sysconf"
-                           ;; _SC_NPROCESSORS_ONLN
-                           :int #+graph-db-posix-linux 84
-                                #-graph-db-posix-linux 58
-                           :long))))
-              (if (and (integerp count) (plusp count)) count 1)))))
+      (let ((count (ignore-errors
+                    (cffi:foreign-funcall
+                     "sysconf"
+                     ;; _SC_NPROCESSORS_ONLN: glibc and musl, Darwin.
+                     :int #+graph-db-posix-linux 84
+                          #-graph-db-posix-linux 58
+                     :long))))
+        (if (and (integerp count) (plusp count)) count 1))))
 
 (defstruct (tried-lock (:constructor %make-tried-lock (mutex)))
   "A recursive lock, MUTEX; in the car of TRYING how many threads are
@@ -93,13 +92,17 @@ already goes straight on.  => FUNCTION's values."
       (when (sb-thread:holding-mutex-p mutex)
         (return-from call-with-tried-lock (funcall function)))
       (grab nil)
-      (unwind-protect
-           (when (join-the-triers)
-             (loop repeat (or *lock-tries* 0)
-                   do (sb-ext:spin-loop-hint)
-                      (grab t)))
-        (when counted
-          (sb-ext:atomic-decf (car trying))))
+      ;; The count goes down again whatever ends the trying: no
+      ;; interrupt between the two.
+      (sb-sys:without-interrupts
+        (unwind-protect
+             (when (join-the-triers)
+               (sb-sys:with-local-interrupts
+                 (loop repeat (or *lock-tries* 0)
+                       do (sb-ext:spin-loop-hint)
+                          (grab t))))
+          (when counted
+            (sb-ext:atomic-decf (car trying)))))
       (sb-ext:atomic-incf (car (cdr counts)))
       (with-recursive-lock-held (mutex)
         (funcall function)))))

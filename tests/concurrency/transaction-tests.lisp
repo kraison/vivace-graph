@@ -199,32 +199,6 @@ wait for another."
             "GRAPH-STATS shows it")))))
 
 #+sbcl
-(test a-sleeper-gets-the-manager-lock
-  "Two writers that try for the lock do not keep out one that only sleeps
-on it."
-  (with-processors-online (3)
-    (with-conc-graph (g)
-      (let ((ids (loop repeat 3
-                       collect (with-transaction ()
-                                 (id (make-c-item :value 0)))))
-            (stop nil)
-            (slept nil))
-        (run-threads 3 (lambda (i)
-                         (if (< i 2)
-                             (loop for k from 1
-                                   until stop
-                                   do (edit-own-item (nth i ids) k))
-                             (unwind-protect
-                                  (let ((graph-db::*lock-tries* 0))
-                                    (sleep 0.2)
-                                    (edit-own-item (nth i ids) 1)
-                                    (setf slept t))
-                               (setf stop t))))
-                     :timeout 10)
-        (is-true slept)
-        (is (= 1 (slot-value (lookup-vertex (third ids)) 'value)))))))
-
-#+sbcl
 (test a-time-limit-leaves-the-manager-lock-free
   "The limit runs out while a thread tries for the manager lock, sleeps on
 it, or holds it."

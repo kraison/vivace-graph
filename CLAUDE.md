@@ -209,9 +209,9 @@ path. Each cites the lines it was drawn from, and it is kept true at
 every `/wrap` (the `diagrams` skill). The short version:
 
 - **A dozen systems, one engine.** `graph-db/core` is the embeddable
-  engine: 78 files in one `:serial` chain in `graph-db.asd`. In load
+  engine: 81 files in one `:serial` chain in `graph-db.asd`. In load
   order: the storage primitives (`mmap.lisp`, `posix.lisp`,
-  `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
+  `tried-lock.lisp`, `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
   every graph of a system directory shares (`system-clock.lisp`,
   `type-registry.lisp`, `store-registry.lisp`, `type-occupancy.lisp`),
   the on-disk collections (`linear-hash.lisp`, `allocator.lisp`,

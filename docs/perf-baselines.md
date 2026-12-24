@@ -997,7 +997,8 @@ GH #255.)
   | | 4 | 1,792 | 2,240 | 1,369 |
   | | 30 | 1,791 | 2,224 | 1,209 |
 
-  Two, the default, is never slower than the plain lock. Where every
+  Two, the default, is never slower than the plain lock beyond the
+  noise of one writer's rate. Where every
   writer has a core of its own, letting all of them try is 2.4 times
   faster again with 16 writers (`linux-xeon-1`), and where they have
   not, it is slower than the plain lock. The gain comes when nobody

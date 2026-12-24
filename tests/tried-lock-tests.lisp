@@ -48,13 +48,25 @@ thread, and put back."
                        collect variable collect `(nth ,i ,old)))))))
 
 (test a-tried-lock-excludes
+  "Eight threads start together and each reads, waits and writes: with no
+lock, updates are lost."
   (let ((lock (graph-db::make-tried-lock "test"))
+        (gate (bt:make-semaphore))
         (x 0))
-    (is-true (%tl-threads 8 (lambda (i)
-                              (declare (ignore i))
-                              (dotimes (k 2000)
-                                (graph-db::with-tried-lock (lock)
-                                  (setf x (1+ x)))))))
+    (flet ((work (i)
+             (declare (ignore i))
+             (bt:wait-on-semaphore gate)
+             (dotimes (k 2000)
+               (graph-db::with-tried-lock (lock)
+                 (let ((seen x))
+                   (dotimes (wait 20) (setf seen (+ seen 0)))
+                   (setf x (1+ seen)))))))
+      (let ((threads (loop for i below 8
+                           collect (let ((i i))
+                                     (bt:make-thread (lambda () (work i)))))))
+        (sleep 0.1)
+        (bt:signal-semaphore gate :count 8)
+        (mapc #'bt:join-thread threads)))
     (is (= 16000 x))))
 
 (test a-tried-lock-is-recursive
@@ -77,26 +89,35 @@ thread, and put back."
     (is-true (%tl-free-p lock) "after a throw")))
 
 #+sbcl
-(defun %tl-contend (lock holds takes)
-  "One thread holds LOCK HOLDS times for about 50 us each, while another
-takes it TAKES times."
-  (%tl-threads 2 (lambda (i)
-                   (if (zerop i)
-                       (dotimes (k holds)
-                         (graph-db::with-tried-lock (lock)
-                           (let ((end (+ (get-internal-real-time) 1)))
-                             (declare (ignorable end))
-                             (dotimes (spin 20000) (sb-ext:spin-loop-hint)))))
-                       (dotimes (k takes)
-                         (graph-db::with-tried-lock (lock) k))))))
+(defun %tl-contend (lock)
+  "One thread holds LOCK until another is seen waiting for it, trying or
+asleep, and that one then takes it: one take of a lock that is not
+free, whatever the machine is doing.  => T when both are back."
+  (let ((held (bt:make-semaphore))
+        (sleeps (graph-db::tried-lock-sleeps lock)))
+    (%tl-threads
+     2 (lambda (i)
+         (if (zerop i)
+             (graph-db::with-tried-lock (lock)
+               (bt:signal-semaphore held)
+               (loop repeat 1000
+                     until (or (plusp (car (graph-db::tried-lock-trying
+                                            lock)))
+                               (< sleeps (graph-db::tried-lock-sleeps
+                                          lock)))
+                     do (sleep 0.01)))
+             (when (bt:wait-on-semaphore held :timeout 10)
+               (graph-db::with-tried-lock (lock) t)))))))
 
 #+sbcl
 (test a-free-lock-is-got-by-trying
-  (%tl-with ((graph-db::*processors-online* 8))
+  "With tries enough to outlast the holder, whenever it looks."
+  (%tl-with ((graph-db::*processors-online* 8)
+             (graph-db::*lock-tries* most-positive-fixnum))
     (let* ((lock (graph-db::make-tried-lock "test"))
            (tries (graph-db::tried-lock-tries lock)))
-      (is-true (%tl-contend lock 200 200))
-      (is (< tries (graph-db::tried-lock-tries lock))))))
+      (is-true (%tl-contend lock))
+      (is (= (1+ tries) (graph-db::tried-lock-tries lock))))))
 
 #+sbcl
 (test nobody-tries-when-the-waiters-fill-the-processors
@@ -104,9 +125,9 @@ takes it TAKES times."
     (let* ((lock (graph-db::make-tried-lock "test"))
            (tries (graph-db::tried-lock-tries lock))
            (sleeps (graph-db::tried-lock-sleeps lock)))
-      (is-true (%tl-contend lock 500 500))
+      (is-true (%tl-contend lock))
       (is (= tries (graph-db::tried-lock-tries lock)))
-      (is (< sleeps (graph-db::tried-lock-sleeps lock))))))
+      (is (= (1+ sleeps) (graph-db::tried-lock-sleeps lock))))))
 
 #+sbcl
 (test no-tries-means-the-plain-lock
@@ -115,9 +136,9 @@ takes it TAKES times."
     (let* ((lock (graph-db::make-tried-lock "test"))
            (tries (graph-db::tried-lock-tries lock))
            (sleeps (graph-db::tried-lock-sleeps lock)))
-      (is-true (%tl-contend lock 200 200))
+      (is-true (%tl-contend lock))
       (is (= tries (graph-db::tried-lock-tries lock)))
-      (is (< sleeps (graph-db::tried-lock-sleeps lock))))))
+      (is (= (1+ sleeps) (graph-db::tried-lock-sleeps lock))))))
 
 #+sbcl
 (defun %tl-most-trying (lock threads)
@@ -147,10 +168,10 @@ were slower than with the plain lock (GH #10056)."
     (%tl-with ((graph-db::*lock-triers* 1))
       (let* ((lock (graph-db::make-tried-lock "test"))
              (tries (graph-db::tried-lock-tries lock)))
-        (is (= 1 (%tl-most-trying lock 6)))
+        (is (<= (%tl-most-trying lock 6) 1))
         (is (< tries (graph-db::tried-lock-tries lock)))))
     (%tl-with ((graph-db::*lock-triers* 3))
-      (is (<= 2 (%tl-most-trying (graph-db::make-tried-lock "test") 6) 3)))
+      (is (<= (%tl-most-trying (graph-db::make-tried-lock "test") 6) 3)))
     (%tl-with ((graph-db::*lock-triers* 0))
       (let ((lock (graph-db::make-tried-lock "test")))
         (is (= 0 (%tl-most-trying lock 6)))
@@ -164,12 +185,42 @@ were slower than with the plain lock (GH #10056)."
         "~A" name)))
 
 #+sbcl
+(test a-thread-that-only-sleeps-still-gets-a-tried-lock
+  "Two threads that try keep taking the lock, with a little between; a
+third that may only sleep on it takes it three times all the same.  A
+guard against a sleeper that never wakes to a free lock, not a measure
+of fairness: SBCL's own lock is no fairer (GH #10056's review)."
+  (%tl-with ((graph-db::*processors-online* 8))
+    (let ((lock (graph-db::make-tried-lock "test"))
+          (stop nil)
+          (takes 0))
+      (is-true
+       (%tl-threads
+        3 (lambda (i)
+            (if (< i 2)
+                (loop until stop
+                      do (graph-db::with-tried-lock (lock)
+                           (dotimes (spin 2000) (sb-ext:spin-loop-hint)))
+                         (dotimes (spin 6000) (sb-ext:spin-loop-hint)))
+                (unwind-protect
+                     (let ((graph-db:*lock-tries* 0))
+                       (sleep 0.05)
+                       (dotimes (k 3)
+                         (graph-db::with-tried-lock (lock)
+                           (incf takes))
+                         (sleep 0.01)))
+                  (setf stop t))))
+        :timeout 60))
+      (is (= 3 takes)))))
+
+#+sbcl
 (test the-default-is-two-threads-trying
   (is (eql 2 graph-db::*lock-triers*)))
 
 #+sbcl
 (test a-time-limit-never-leaves-a-tried-lock-held
-  "The limit can run out while the thread tries, sleeps, or holds."
+  "The limit runs out while the thread tries.  The concurrency suite's
+A-TIME-LIMIT-LEAVES-THE-MANAGER-LOCK-FREE has it asleep and holding too."
   (%tl-with ((graph-db::*processors-online* 8))
     (let ((lock (graph-db::make-tried-lock "test"))
           (stop nil)

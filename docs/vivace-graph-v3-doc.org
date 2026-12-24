@@ -1081,7 +1081,7 @@ A thread that goes to sleep on the transaction manager's lock is woken cold, and
 - ~*lock-triers*~ (2) :: how many threads may try at one time; the others sleep. One processor is always left for the thread that holds the lock, so on a machine with one processor nobody tries.
 - ~*lock-tries*~ (20,000) :: how many times a thread tries before it sleeps: about a millisecond.
 
-Either at 0 gives the plain lock.
+Either at 0 gives the plain lock. The engine counts the machine's processors, not those the process may run on: a process pinned to one of many (~taskset~, a container's CPU set) should set ~*lock-tries*~ to 0.
 
 *Which value.* The default, two, was never slower than the plain lock on the three machines measured, and with 4 writers 1.3 to 2.2 times faster. With 16 writers it depends on whether every writer has a processor of its own:
 
