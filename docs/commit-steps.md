@@ -42,11 +42,11 @@ The commit takes effect with the name in step 7. `transaction-committed-p`
 says, from step 9 on, that it did.
 
 A slave's apply and an open that applies the log files a kill left do
-steps 2, 6, 8 and 9 in the same way (`apply-transaction-file`). `replay`,
-which restores a snapshot into a new store, does not hold limits off. So do a device's pulls, under the
-manager's lock (`with-pull-lock` in `peer-streaming.lisp`), but they have
-no log file to mark: one that was cut is sent again. Planning them is
-#10046.
+steps 2, 6, 8 and 9 in the same way (`apply-transaction-file`). So do a
+device's pulls, under the manager's lock (`with-pull-lock` in
+`peer-streaming.lisp`), but they have no log file to mark: one that was cut
+is sent again. `replay`, which restores a snapshot into a new store, does
+not hold limits off. Planning all of these is #10046.
 
 **ECL lets time limits in all the same** (#10047): its
 `mp:without-interrupts` opens at many ordinary calls.

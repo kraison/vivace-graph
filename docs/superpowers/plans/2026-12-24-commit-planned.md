@@ -10,6 +10,10 @@ replace (#10051). Two things of it the other tasks need: the lists of steps
 in the tests follow the code as each task changes it, and in Task 5
 `commit-kill.sh` fails a round whose total is wrong (#10039).
 
+**On `experiment`** the same work is a series of its own, without the
+port's files. The commits, `windows-port`, `tests/windows-suites.txt` and
+`docs/windows.md` named here are the port's.
+
 **Goal:** Every view, index, count and geometry function runs before a
 transaction's log file has its name, so that one that fails refuses the
 commit and changes nothing, and one that never returns can be ended by a

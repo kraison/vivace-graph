@@ -972,10 +972,10 @@ GH #255.)
   each by counting reads, not time.
 
 - **#10042, a commit that a time limit cannot cut** (at 88c93c2, against
-  its base 57c15cf), 2026-12-24, both sides in turn. `bench-commit-steps`:
-  one or 100 nodes to a commit, of a plain type or of one with a summing
-  view, a unique slot and an ordered, a spatial and a vector index. In ms a
-  commit.
+  its base 57c15cf, of `windows-port`), 2026-12-24, both sides in turn.
+  `bench-commit-steps`: one or 100 nodes to a commit, of a plain type or of
+  one with a summing view, a unique slot and an ordered, a spatial and a
+  vector index. In ms a commit.
 
   Processor time on `linux-xen-1`, SBCL 2.6.6, medians of nine batches,
   two rounds. Other sessions held the load near 35 on 30 cores, and wall
@@ -992,8 +992,9 @@ GH #255.)
   `tests/perf/results/commit-steps-*`, which hold the wall times.
 
 - **#10043, a commit that is planned before it takes effect** (at aa4ab48,
-  against its base 67b17e2), 2026-12-24, both sides in turn. The bench of
-  #10042, and 10,000 indexed nodes to a commit. In ms a commit.
+  against its base 67b17e2, of `windows-port`), 2026-12-24, both sides in
+  turn. The bench of #10042, and 10,000 indexed nodes to a commit. In ms a
+  commit.
 
   Processor time on `linux-xen-1`, SBCL 2.6.6, medians of nine batches (of
   two for 10,000 nodes), four rounds, at a load of 28 to 32 on 30 cores.

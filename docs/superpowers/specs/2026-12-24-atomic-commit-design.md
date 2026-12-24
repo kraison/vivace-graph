@@ -394,7 +394,9 @@ The session's, approved by Kevin with the design:
 5. A time limit can be late by one commit's writes.
 6. It is built on `windows-port`, as a unit of its own, because the
    mark it rests on (#10027) is only there. It reaches `experiment`
-   with the port, or with #10027 if that goes earlier.
+   with the port, or with #10027 if that goes earlier. On Kevin's word
+   later that day a branch for `experiment` holds #10027, #10034, #10035,
+   #10042 and #10043, without the port's own files.
 
 ## 13. Order of work
 
