@@ -2,7 +2,7 @@
 # tests/windows.sh (#10003).  A change that makes another one pass adds it.
 #
 # Not here yet, each with the unit that will bring it:
-#   mvcc-suite, scratch-cleanup-suite        #10010
+#   scratch-cleanup-suite                    #10010
 #   slave-connection-suite                   #10011
 #   rest-suite, rest-http-suite              #10012
 
@@ -46,6 +46,7 @@ memory-graph-suite
 mixin-owner-suite
 mmap-paths-suite
 multi-graph-suite
+mvcc-suite
 node-class-suite
 node-id-suite
 open-hygiene-suite

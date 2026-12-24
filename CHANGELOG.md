@@ -84,6 +84,10 @@ between releases; cutting a release renames it to the new version and dates it.
   NTFS's own journal is full, error 1502 (#10008). A guess at what keeps
   clear of the crash of 2026-12-23, when five images flushed at once.
 
+- **The rest of the engine's suites run on Windows** (#10010). What
+  failed there was the tests' own: fixtures that left their system clock
+  open, and an old store's archive with a file Windows cannot delete.
+
 - **`COVER_SUITES` limits `tests/coverage.sh` to the named suites** of
   the main suite (#10003).
 
