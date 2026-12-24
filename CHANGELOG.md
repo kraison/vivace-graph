@@ -55,8 +55,8 @@ between releases; cutting a release renames it to the new version and dates it.
   holding the lock, so that every commit behind it waited longer.
   Sixteen writers that did not conflict made a third of one writer's
   commits on an idle 32-core machine. A thread now tries for the lock
-  before it sleeps: at most `graph-db::*lock-triers*` threads (2) at a
-  time, each up to `graph-db::*lock-tries*` times (20,000), and none
+  before it sleeps: at most `*lock-triers*` threads (2) at a
+  time, each up to `*lock-tries*` times (20,000), and none
   when only one processor is online. Either set to 0 gives the lock as
   it was. Nothing done under the lock has changed. CCL, ECL and
   LispWorks keep the plain lock. With two trying, 4 writers made 1.3 to
@@ -65,8 +65,11 @@ between releases; cutting a release renames it to the new version and dates it.
   `*lock-triers*` to the number of writers: 16 writers then made 3.3
   times the plain lock's commits, where on a machine without the cores
   that setting is slower than the plain lock (#10063 is to make the
-  lock find this out). `bench-commit-writers` measures it;
-  `docs/perf-baselines.md` has the tables.
+  lock find this out). Both variables are exported, and `graph-stats`
+  reports `:manager-lock-tries` and `:manager-lock-sleeps`: how the
+  lock was got when it was not free. The manual's "Tuning the manager
+  lock" says how to choose; `bench-commit-writers` measures a machine,
+  and `docs/perf-baselines.md` has the tables.
 
 - **A transaction's cost follows what it writes, not its square** (#658).
   A read inside a transaction rebuilt a table of everything the

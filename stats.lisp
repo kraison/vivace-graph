@@ -63,7 +63,15 @@ holds; memory-graph.lisp has the method for its tables (GH #642).")
            (:edge-count . ,(table-node-count (edge-table graph)))
            (:buffer-pool . ,(if (buffer-pool-running-p)
                                 (dump-buffer-pool-stats)
-                                "DISABLED")))))
+                                "DISABLED"))
+           ;; When it was not free: got by trying, or by sleeping.
+           ;; Sleeps that outnumber tries say *LOCK-TRIERS* could be
+           ;; higher, if the machine has the cores (GH #10056).
+           ,@(let ((lock (and (slot-boundp graph 'transaction-manager)
+                              (lock (transaction-manager graph)))))
+               (when lock
+                 `((:manager-lock-tries . ,(tried-lock-tries lock))
+                   (:manager-lock-sleeps . ,(tried-lock-sleeps lock))))))))
     (when detail-p
       (setq report
             (let ((writes-report (graph-writes-report graph))

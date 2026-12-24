@@ -184,14 +184,19 @@ wait for another."
       (let ((ids (loop repeat 8
                        collect (with-transaction ()
                                  (id (make-c-item :value 0)))))
-            (tries (graph-db::tried-lock-tries)))
+            (lock (graph-db::lock (graph-db::transaction-manager g)))
+            (tries 0))
         (run-threads 8 (lambda (i)
                          (dotimes (k 200)
                            (edit-own-item (nth i ids) (1+ k)))))
         (is (equal (make-list 8 :initial-element 200)
                    (loop for id in ids
                          collect (slot-value (lookup-vertex id) 'value))))
-        (is (< tries (graph-db::tried-lock-tries)))))))
+        (is (< tries (graph-db::tried-lock-tries lock)))
+        (is (eql (graph-db::tried-lock-tries lock)
+                 (cdr (assoc :manager-lock-tries
+                             (graph-db:graph-stats :graph g))))
+            "GRAPH-STATS shows it")))))
 
 #+sbcl
 (test a-sleeper-gets-the-manager-lock

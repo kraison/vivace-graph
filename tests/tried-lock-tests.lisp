@@ -93,31 +93,31 @@ takes it TAKES times."
 #+sbcl
 (test a-free-lock-is-got-by-trying
   (%tl-with ((graph-db::*processors-online* 8))
-    (let ((lock (graph-db::make-tried-lock "test"))
-          (tries (graph-db::tried-lock-tries)))
+    (let* ((lock (graph-db::make-tried-lock "test"))
+           (tries (graph-db::tried-lock-tries lock)))
       (is-true (%tl-contend lock 200 200))
-      (is (< tries (graph-db::tried-lock-tries))))))
+      (is (< tries (graph-db::tried-lock-tries lock))))))
 
 #+sbcl
 (test nobody-tries-when-the-waiters-fill-the-processors
   (%tl-with ((graph-db::*processors-online* 1))
-    (let ((lock (graph-db::make-tried-lock "test"))
-          (tries (graph-db::tried-lock-tries))
-          (sleeps (graph-db::tried-lock-sleeps)))
+    (let* ((lock (graph-db::make-tried-lock "test"))
+           (tries (graph-db::tried-lock-tries lock))
+           (sleeps (graph-db::tried-lock-sleeps lock)))
       (is-true (%tl-contend lock 500 500))
-      (is (= tries (graph-db::tried-lock-tries)))
-      (is (< sleeps (graph-db::tried-lock-sleeps))))))
+      (is (= tries (graph-db::tried-lock-tries lock)))
+      (is (< sleeps (graph-db::tried-lock-sleeps lock))))))
 
 #+sbcl
 (test no-tries-means-the-plain-lock
   (%tl-with ((graph-db::*processors-online* 8)
              (graph-db::*lock-tries* 0))
-    (let ((lock (graph-db::make-tried-lock "test"))
-          (tries (graph-db::tried-lock-tries))
-          (sleeps (graph-db::tried-lock-sleeps)))
+    (let* ((lock (graph-db::make-tried-lock "test"))
+           (tries (graph-db::tried-lock-tries lock))
+           (sleeps (graph-db::tried-lock-sleeps lock)))
       (is-true (%tl-contend lock 200 200))
-      (is (= tries (graph-db::tried-lock-tries)))
-      (is (< sleeps (graph-db::tried-lock-sleeps))))))
+      (is (= tries (graph-db::tried-lock-tries lock)))
+      (is (< sleeps (graph-db::tried-lock-sleeps lock))))))
 
 #+sbcl
 (defun %tl-most-trying (lock threads)
@@ -145,16 +145,23 @@ at one moment, by a thread that only looks."
 were slower than with the plain lock (GH #10056)."
   (%tl-with ((graph-db::*processors-online* 8))
     (%tl-with ((graph-db::*lock-triers* 1))
-      (let ((lock (graph-db::make-tried-lock "test"))
-            (tries (graph-db::tried-lock-tries)))
+      (let* ((lock (graph-db::make-tried-lock "test"))
+             (tries (graph-db::tried-lock-tries lock)))
         (is (= 1 (%tl-most-trying lock 6)))
-        (is (< tries (graph-db::tried-lock-tries)))))
+        (is (< tries (graph-db::tried-lock-tries lock)))))
     (%tl-with ((graph-db::*lock-triers* 3))
       (is (<= 2 (%tl-most-trying (graph-db::make-tried-lock "test") 6) 3)))
     (%tl-with ((graph-db::*lock-triers* 0))
-      (let ((tries (graph-db::tried-lock-tries)))
-        (is (= 0 (%tl-most-trying (graph-db::make-tried-lock "test") 6)))
-        (is (= tries (graph-db::tried-lock-tries)))))))
+      (let ((lock (graph-db::make-tried-lock "test")))
+        (is (= 0 (%tl-most-trying lock 6)))
+        (is (= 0 (graph-db::tried-lock-tries lock)))
+        (is (plusp (graph-db::tried-lock-sleeps lock)))))))
+
+(test the-lock-settings-are-exported
+  "An application sets them for its machine (GH #10056)."
+  (dolist (name '("*LOCK-TRIES*" "*LOCK-TRIERS*"))
+    (is (eq :external (nth-value 1 (find-symbol name :graph-db)))
+        "~A" name)))
 
 #+sbcl
 (test the-default-is-two-threads-trying

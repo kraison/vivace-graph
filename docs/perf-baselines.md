@@ -1003,4 +1003,4 @@ GH #255.)
   not, it is slower than the plain lock. The gain comes when nobody
   sleeps on the lock at all: four trying is no better than two. Until
   the lock finds its own limit (#10063), an application that knows its
-  machine sets `graph-db::*lock-triers*`.
+  machine sets `*lock-triers*`.

@@ -37,24 +37,24 @@ than with the plain lock (GH #10056).  0 or NIL: nobody tries.")
               (if (and (integerp count) (plusp count)) count 1)))))
 
 (defstruct (tried-lock (:constructor %make-tried-lock (mutex)))
-  "A recursive lock, MUTEX, and in the car of TRYING how many threads
-are trying for it now."
+  "A recursive lock, MUTEX; in the car of TRYING how many threads are
+trying for it now; and in COUNTS how often it was got by trying, and by
+sleeping, when it was not free."
   mutex
-  (trying (list 0)))
+  (trying (list 0))
+  (counts (list 0 0)))
 
 (defun make-tried-lock (name)
   (%make-tried-lock (make-recursive-lock name)))
 
-(defvar *tried-lock-counts* (list 0 0)
-  "How often a lock was got by trying, and by sleeping.")
+(defun tried-lock-tries (lock)
+  "How many times LOCK was got by trying.  0 where nothing tries."
+  (first (tried-lock-counts lock)))
 
-(defun tried-lock-tries ()
-  "How many times a TRIED-LOCK was got by trying, in this image."
-  (first *tried-lock-counts*))
-
-(defun tried-lock-sleeps ()
-  "How many times a TRIED-LOCK was got by sleeping, in this image."
-  (second *tried-lock-counts*))
+(defun tried-lock-sleeps (lock)
+  "How many times a thread slept on LOCK to get it.  0 where nothing
+tries: the plain lock does not say."
+  (second (tried-lock-counts lock)))
 
 (declaim (notinline call-with-tried-lock))
 (defun call-with-tried-lock (lock function)
@@ -66,6 +66,7 @@ already goes straight on.  => FUNCTION's values."
   #+sbcl
   (let ((mutex (tried-lock-mutex lock))
         (trying (tried-lock-trying lock))
+        (counts (tried-lock-counts lock))
         (counted nil))
     (flet ((grab (by-trying)
              ;; No interrupt between the grab and the protected call.
@@ -74,7 +75,7 @@ already goes straight on.  => FUNCTION's values."
                  (when by-trying
                    (sb-ext:atomic-decf (car trying))
                    (setf counted nil)
-                   (sb-ext:atomic-incf (car *tried-lock-counts*)))
+                   (sb-ext:atomic-incf (car counts)))
                  (return-from call-with-tried-lock
                    (unwind-protect
                         (sb-sys:with-local-interrupts (funcall function))
@@ -99,7 +100,7 @@ already goes straight on.  => FUNCTION's values."
                       (grab t)))
         (when counted
           (sb-ext:atomic-decf (car trying))))
-      (sb-ext:atomic-incf (car (cdr *tried-lock-counts*)))
+      (sb-ext:atomic-incf (car (cdr counts)))
       (with-recursive-lock-held (mutex)
         (funcall function)))))
 

@@ -1058,7 +1058,7 @@ A read-write lock enforces a simple but powerful rule:
 - Only one "writer" can hold the lock exclusively. If a writer holds the lock, no readers can enter.
 
 VivaceGraph uses locks to protect critical, shared data structures:
-- *The Transaction Manager:* a recursive mutex (the manager's ~lock~ slot in ~transactions.lisp~), not a read-write lock, serializes transaction-id assignment and the commit itself; commit is the only critical section, so nothing reads under it. On SBCL a thread that finds it taken tries for it before it sleeps on it (~tried-lock.lisp~, #10056): a thread woken from a sleep runs cold, and is then the one holding the lock, so that with only sleeping 16 writers made a third of one writer's commits. At most ~*lock-triers*~ threads (2) try at a time, each up to ~*lock-tries*~ times (20,000), and never the last free processor's worth; the others sleep. Setting either to 0 gives the plain lock. Two is never slower than the plain lock; on a machine with a core for every writer, ~*lock-triers*~ at the number of writers is much faster again (16 writers: 3.3 times the plain lock's commits against 1.4), and on a machine without them slower than the plain lock (=docs/perf-baselines.md=, #10063). ~(graph-db::tried-lock-tries)~ and ~(graph-db::tried-lock-sleeps)~ count how the lock was got when it was not free. CCL, ECL and LispWorks have the plain lock.
+- *The Transaction Manager:* a recursive mutex (the manager's ~lock~ slot in ~transactions.lisp~), not a read-write lock, serializes transaction-id assignment and the commit itself; commit is the only critical section, so nothing reads under it. On SBCL a thread that finds it taken tries for it before it sleeps on it (~tried-lock.lisp~, #10056); see "Tuning the manager lock" below. CCL, ECL and LispWorks have the plain lock.
 - *Heap Allocation:* a recursive mutex per allocator region (~heap.dat~, ~indexes.dat~) is held while a block is allocated or the region closed, and one mutex per bin of its free list while a block is taken from the list or freed (~allocator.lisp~).
 - *Hash Table Buckets:* each on-disk linear hash table keeps a vector of per-bucket mutexes for writes, and read-write locks on its count, split and overflow state (~linear-hash.lisp~).
 - *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index. It comes after the transaction manager's: a commit updates the views with the manager's lock held, so code that holds a view's lock must not open a snapshot or a transaction. ~map-view~ and ~map-reduced-view~ therefore let go of it before they call their function (#568).  A commit waits in the lock's queue, and holds off new readers while it waits, so readers cannot keep it out (#575).
@@ -1073,6 +1073,27 @@ Now that you understand how VivaceGraph stores its data, we'll explore how to re
 ** Chapter 6: The Prolog Query Language
 
 At the core of VivaceGraph's data retrieval capabilities is a powerful, embedded Prolog engine. If you're new to Prolog, don't worry. You don't need to be an expert to write effective queries. The core idea is simple: instead of writing procedural code telling the database *how* to find your data, you write declarative rules describing *what* data you are looking for. The engine then uses its powerful pattern-matching and search capabilities to find all possible solutions that fit your description.
+
+*** Tuning the manager lock
+
+A thread that goes to sleep on the transaction manager's lock is woken cold, and is then the thread that holds the lock: with nothing but sleeping, 16 writers that did not conflict made a third of one writer's commits on an idle 32-core machine (#10056). So on SBCL a thread tries for the lock first. Two exported variables say how, for every store of the image:
+
+- ~*lock-triers*~ (2) :: how many threads may try at one time; the others sleep. One processor is always left for the thread that holds the lock, so on a machine with one processor nobody tries.
+- ~*lock-tries*~ (20,000) :: how many times a thread tries before it sleeps: about a millisecond.
+
+Either at 0 gives the plain lock.
+
+*Which value.* The default, two, was never slower than the plain lock on the three machines measured, and with 4 writers 1.3 to 2.2 times faster. With 16 writers it depends on whether every writer has a processor of its own:
+
+| Machine, 16 writers | Two trying | All 16 trying |
+|---+---+---|
+| 32 cores, idle | 1.4 times the plain lock | 3.3 times |
+| 4 cores and 8 threads, idle | 1.25 times | 0.75 times |
+| 30 cores, busy with other work | 1.16 times | 0.74 times |
+
+So: on a machine that has a free processor for each writing thread, set ~*lock-triers*~ to the number of writing threads; anywhere else leave it. The gain comes when nobody sleeps on the lock at all, so a value between brings little. =docs/perf-baselines.md= has the tables, and ~tests/perf/run-bench.sh bench-commit-writers~ measures a machine (~PERF_SCALE=normal~, with ~LOCK_TRIERS=N~).
+
+*What a store is doing.* ~graph-stats~ reports ~:manager-lock-tries~ and ~:manager-lock-sleeps~: how often the lock, when it was not free, was got by trying and by sleeping. Sleeps that far outnumber tries mean writers are queueing asleep; if the machine has the processors, raise ~*lock-triers*~. Making the lock find its own limit is #10063.
 
 *** Introduction to Prolog Concepts (Unification, Backtracking)
 
@@ -8417,7 +8438,10 @@ This chapter provides a categorized reference for the most important exported sy
   A special dynamic variable that should be bound to the currently active graph instance for most operations to work correctly.
 
 - ~graph-stats (&key graph detail-p)~ ::
-  Returns an alist of performance statistics for the graph, including free memory, cache size, read/write rates, and node counts, for an on-disk store or a memory graph (GH #642). The read and write rates are sampled: the engine counts every lookup, and every write a commit or a device's pull applies (GH #641), with a fixnum increment and advances the per-second histogram once every ~+stats-sample+~ (64) calls, so totals are exact to within one sample per graph and a graph touched fewer than 64 times reports no rate at all. The per-lookup clock read this replaced was half of an adjacency read's profile (GH #373).
+  Returns an alist of performance statistics for the graph, including free memory, cache size, read/write rates, and node counts, for an on-disk store or a memory graph (GH #642). The read and write rates are sampled: the engine counts every lookup, and every write a commit or a device's pull applies (GH #641), with a fixnum increment and advances the per-second histogram once every ~+stats-sample+~ (64) calls, so totals are exact to within one sample per graph and a graph touched fewer than 64 times reports no rate at all. The per-lookup clock read this replaced was half of an adjacency read's profile (GH #373). It also reports ~:manager-lock-tries~ and ~:manager-lock-sleeps~ (#10056; "Tuning the manager lock", Chapter 5).
+
+- ~*lock-triers*~, ~*lock-tries*~ ::
+  How many threads may try for the transaction manager's lock at one time (2), and how many times each tries before it sleeps on it (20,000); SBCL only. "Tuning the manager lock" in Chapter 5 says which values suit which machine.
 
 **** Schema Definition
 - ~def-vertex (name (parent-classes) (slot-definitions) graph-name)~ ::
