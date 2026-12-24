@@ -2873,10 +2873,11 @@ takes it.  An op authored here stamps each field it changed with
               when slots
                 collect (list* (id (node w)) lamport origin slots)))))
 
-(defun record-committed-op (graph op changes)
+(defun record-committed-op (graph op changes record)
   "Put CHANGES, OP's, in the field stamps of the peer GRAPH, and note that
-it has applied OP, so that a re-homed bounce-back is deduped (design §6)."
-  (apply-stamp-changes graph changes)
+it has applied OP, so that a re-homed bounce-back is deduped (design §6).
+RECORD is PEER-RECORD's of CHANGES."
+  (apply-stamp-changes graph changes record)
   (record-applied-op graph (first op) (third op)))
 
 (defun withdraw-transaction-file (transaction)
@@ -2955,11 +2956,12 @@ suppression onto any OTHER graph committing on the same thread."
            (op (when (peer-graph-p gr) (commit-op-identity gr)))
            (packet (when op (op-identity-packet op)))
            (changes (when op (op-stamp-changes transaction op)))
+           (record (when op (peer-record changes)))
            (id-bytes (make-byte-vector 8)))
       (serialize-uint64 id-bytes (transaction-id transaction) 0)
       (%posix-pwrite-octets fd id-bytes +tx-header-id-offset+)
       (when op
-        (%posix-pwrite-octets fd (join-octets packet (peer-record changes))
+        (%posix-pwrite-octets fd (join-octets packet record)
                               (length (bytes transaction)))
         (record-peer-conflicts gr (tx-conflicts transaction)))
       ;; Use POSIX rename(2) (atomic; replaces an existing target) rather
@@ -2982,7 +2984,7 @@ suppression onto any OTHER graph committing on the same thread."
                              (join-octets packet (bytes transaction))
                              (bytes transaction)))
         (when op
-          (record-committed-op gr op changes))))))
+          (record-committed-op gr op changes record))))))
 
 (defmacro ensure-transaction ((transaction-manager) &body body)
   `(if *transaction*

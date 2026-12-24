@@ -145,15 +145,15 @@ its end, which a kill left, is cut off."
         (file-length s))
       0))
 
-(defun log-peer-changes (graph changes log file persist)
-  "Add CHANGES, already in a table of GRAPH, to its LOG.  PERSIST writes
-the table whole to FILE, once LOG is long, or when a change before could
-not be logged.  The caller holds the table's lock.  It never signals: the
-op CHANGES are of is committed."
+(defun log-peer-changes (graph record log file persist)
+  "Add RECORD, of changes already in a table of GRAPH, to its LOG.
+PERSIST writes the table whole to FILE, once LOG is long, or when a change
+before could not be logged.  The caller holds the table's lock.  It never signals: the
+op the changes are of is committed."
   (handler-case
       (if (peer-log-unlogged-p log)
           (funcall persist graph)
-          (let ((size (append-to-peer-log log (peer-record changes))))
+          (let ((size (append-to-peer-log log record)))
             (when (and (> size *peer-log-limit*)
                        (> size (peer-file-size file)))
               (funcall persist graph))))
@@ -213,10 +213,11 @@ node's, as APPLY-STAMP-CHANGES takes them."
           (setf (gethash id table) alist)
           t))))
 
-(defun apply-stamp-changes (graph changes)
+(defun apply-stamp-changes (graph changes &optional record)
   "Make CHANGES in GRAPH's field stamps and log them.  Each is (NODE-ID
 LAMPORT ORIGIN . SLOTS): the slots were last written at (LAMPORT . ORIGIN)
-on this replica; or (NODE-ID): the node's stamps go."
+on this replica; or (NODE-ID): the node's stamps go.  RECORD, when the
+caller has it, is PEER-RECORD's of CHANGES."
   (when changes
     (with-recursive-lock-held ((field-stamps-lock graph))
       (let* ((table (ensure-field-stamps graph))
@@ -224,7 +225,12 @@ on this replica; or (NODE-ID): the node's stamps go."
                                     (%put-stamp-change table change))
                                   changes)))
         (when made
-          (log-peer-changes graph made (field-stamps-journal* graph)
+          (log-peer-changes graph
+                            (if (and record
+                                     (= (length made) (length changes)))
+                                record
+                                (peer-record made))
+                            (field-stamps-journal* graph)
                             (field-stamps-file graph)
                             #'persist-field-stamps))))))
 
@@ -324,7 +330,8 @@ At any time, and at a clean close."
 
 (defun %log-node-origin (graph change)
   "Log CHANGE, (NODE-ID ORIGIN), or (NODE-ID) for one that goes."
-  (log-peer-changes graph (list change) (node-origins-journal* graph)
+  (log-peer-changes graph (peer-record (list change))
+                    (node-origins-journal* graph)
                     (node-origins-file graph) #'persist-node-origins))
 
 (defun set-node-origin (graph node-id origin)
