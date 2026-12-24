@@ -782,3 +782,42 @@ once the file can be marked, which then goes."
         (graph-db::settle-unmarked-files tm)
         (is (null (graph-db::unmarked-files tm)))
         (is (null (%rl-files g "txn")))))))
+
+(test an-unsettled-file-that-somebody-else-deletes-is-settled
+  "It goes after the mark failed and before the engine has deleted it."
+  (with-cs-store (g before)
+    (let ((tm (graph-db::transaction-manager g))
+          (file (make-pathname :name "0000000000000001" :type "txn"
+                               :defaults
+                               (graph-db::persistent-transaction-directory
+                                g))))
+      (%cs-write-file (make-array 40 :initial-element 0
+                                     :element-type '(unsigned-byte 8))
+                      file)
+      (setf (graph-db::unmarked-files tm) (list file))
+      (with-stuck-files (nil t)
+        (is (eq :ok (%af-call-swapping
+                     'graph-db::mark-as-committed
+                     (constantly (lambda (file &key wait)
+                                   (declare (ignore wait))
+                                   (when (probe-file file)
+                                     (delete-file file))
+                                   (error "~A is gone" file)))
+                     (lambda ()
+                       (%cs-outcome
+                        (lambda ()
+                          (graph-db::settle-unmarked-files tm))))))))
+      (is (null (graph-db::unmarked-files tm))))))
+
+(test a-purge-of-nodes-that-are-not-here-changes-nothing
+  (with-temp-directory (dir)
+    (let* ((g (%cs-make :purge (namestring dir))) (*graph* g)
+           (before (%cs-state g))
+           (nobody (make-array 16 :initial-element 7
+                                  :element-type '(unsigned-byte 8))))
+      (is (eq :ok (%cs-outcome
+                   (lambda ()
+                     (graph-db::apply-peer-purge g (list nobody))))))
+      (is (equal before (%cs-state g)))
+      (is (null (probe-file (graph-db::peer-purge-pending-file g))))
+      (%cs-close g))))
