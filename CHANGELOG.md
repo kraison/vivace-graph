@@ -524,6 +524,13 @@ between releases; cutting a release renames it to the new version and dates it.
 - **Compacting or migrating a peer store no longer writes 2 GB of zeros**
   (#10066). The index of applied operations was copied without its holes,
   on every platform; a nearly empty device took 17 seconds to compact.
+- **A close that left only its `.dirty` marker strands nothing** (#10009).
+  `shadow-store`, `swap-in-shadow`, `restore-system`, `migrate-graph`,
+  `open-graph`'s `:migrate` and `compact-device` stopped when another
+  program held the marker for a moment. They try for ten seconds more
+  (`graph-db::*folder-wait*`) before they signal
+  `dirty-marker-left-error`; `detach-store` then returns its handle with
+  the new `dirty-marker-left-warning`, as the store is closed and saved.
 - **A store's folder may have any name Windows allows** (#10009). In one
   with a `^` in its name no store could be made on Windows, as every
   rename dropped the `^`. A shadow, a swap and a restore of a store whose

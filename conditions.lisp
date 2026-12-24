@@ -151,9 +151,22 @@ restore a backup."
                      (close-lost-writes-location c)
                      (close-lost-writes-files c)))))
 
-(define-condition dirty-marker-left-error (error)
+(define-condition dirty-marker-left (condition)
   ((location :initarg :location :reader dirty-marker-left-location)
-   (cause :initarg :cause :reader dirty-marker-left-cause))
+   (cause :initarg :cause :reader dirty-marker-left-cause)))
+
+(define-condition dirty-marker-left-warning (dirty-marker-left warning)
+  ;; DETACH-STORE's, whose caller has a handle all the same (GH #10009).
+  ()
+  (:report (lambda (c s)
+             (format s "~A is detached, closed and saved, but its .dirty ~
+marker could not be deleted: ~A.  Delete the marker by hand, or ~
+REATTACH-STORE refuses the store (GH #10009)."
+                     (dirty-marker-left-location c)
+                     (dirty-marker-left-cause c)))))
+
+(define-condition dirty-marker-left-error (dirty-marker-left error)
+  ()
   (:report (lambda (c s)
              (format s "~A is closed and saved, but its .dirty marker ~
 could not be deleted: ~A.  Delete the marker by hand, or the next open ~

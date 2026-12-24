@@ -509,7 +509,7 @@ an explicit path if you want a predictable one."
                       (log:info "MIGRATE-GRAPH: snapshotting v~D graph ~A -> ~A"
                                 found old-location snapshot-file)
                       (backup old snapshot-file :include-deleted-p include-deleted-p))
-                 (close-graph old :snapshot-p nil))))
+                 (%close-and-clear-marker old :snapshot-p nil))))
            ;; 2. Create the v3 graph, install the schema (verbatim, or
            ;;    renumbered from the registry), replay.
            (let* ((directory (%directory-namestring-bare

@@ -4502,6 +4502,9 @@ clock has no lease to hand over.  Propagates DETACH-DRAIN-TIMEOUT
 unchanged if the quiesce wave cannot drain in TIMEOUT seconds -- GRAPH
 is left open and accepting again (GH #170).
 
+Signals DIRTY-MARKER-LEFT-WARNING, and returns the handle, when only the
+.dirty marker of the closed store could not be deleted (GH #10009).
+
 Between a successful quiesce and the durable CLOSE-GRAPH, CLOCK-LEASE-
 EPOCHS or JOURNAL-APPEND can still fail; that span is wrapped so an
 error there restores ACCEPTING-P to its pre-quiesce state (not left
@@ -4534,7 +4537,12 @@ hand over."))
             ;; above -- see *QUIESCED-STORE-CLOSING-P*'s docstring.
             (let ((*graph* graph)
                   (*quiesced-store-closing-p* t))
-              (close-graph graph :snapshot-p t))
+              ;; Saved and closed, so the caller gets its handle.
+              (handler-case (%close-and-clear-marker graph)
+                (dirty-marker-left-error (problem)
+                  (warn 'dirty-marker-left-warning
+                        :location (dirty-marker-left-location problem)
+                        :cause (dirty-marker-left-cause problem)))))
             (make-store-detachment :graph-name name
                                    :location location
                                    :store-id store-id

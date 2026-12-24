@@ -147,6 +147,7 @@
            #:close-lost-writes-location
            #:close-lost-writes-files
            #:dirty-marker-left-error
+           #:dirty-marker-left-warning
            #:dirty-marker-left-location
            #:dirty-marker-left-cause
            ;; a disk that is almost full (GH #10008)

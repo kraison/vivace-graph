@@ -1795,7 +1795,7 @@ GRAPH's place (%REPLACE-STORE)."
         ;; Through a link, the directory it names is the one replaced.
         (location (%store-directory (location graph)))
         (highest (load-highest-transaction-id graph)))
-    (close-graph graph :snapshot-p nil)
+    (%close-and-clear-marker graph :snapshot-p nil)
     (%replace-store
      location
      (lambda (directory)
@@ -1811,7 +1811,7 @@ GRAPH's place (%REPLACE-STORE)."
                 ;; The replay keyed :ORIGIN-scoped unique values without
                 ;; the nodes' origins; the device's first open rebuilds them.
                 (drop-unique-indexes fresh))
-           (close-graph fresh :snapshot-p nil))
+           (%close-and-clear-marker fresh :snapshot-p nil))
          (let ((sidecar (unique-index-root-file directory)))
            (when (probe-file sidecar)
              (%delete-file sidecar))))))))

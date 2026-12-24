@@ -282,7 +282,7 @@ via ATTACH-TO-SYSTEM-CLOCK, which needs one."))
     (%quiesce-transaction-manager tm :swapping timeout)
     (let ((*graph* graph)
           (*quiesced-store-closing-p* t))
-      (close-graph graph :snapshot-p t))
+      (%close-and-clear-marker graph))
     (let ((shadow-location (%shadow-location location)))
       (handler-case
           (progn
@@ -628,7 +628,7 @@ clock (GRAPH-SYSTEM-CLOCK is NIL)."))
     (%quiesce-transaction-manager tm :swapping timeout)
     (let ((*graph* graph)
           (*quiesced-store-closing-p* t))
-      (close-graph graph :snapshot-p t))
+      (%close-and-clear-marker graph))
     (let ((progress (vector nil nil)))
       (handler-case
           (%swap-in-shadow-1 name location shadow-location clock progress)

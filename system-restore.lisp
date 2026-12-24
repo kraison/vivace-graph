@@ -680,7 +680,7 @@ snapshot, no writer can land in the doomed generation."
   (%quiesce-transaction-manager (transaction-manager graph) :restoring
                                 timeout)
   (let ((*graph* graph) (*quiesced-store-closing-p* t))
-    (close-graph graph :snapshot-p t)))
+    (%close-and-clear-marker graph)))
 
 (defun %restore-one-store (clock name entry timeout)
   "Rename live -> <loc>-retired-<Enow> (:RETIRE-LIVE), retained -> live

@@ -33,6 +33,10 @@ copies, restore and backup are not ported (#10009). The design is
   shadow in, restoring and replacing a store rename directories: each
   waits up to `graph-db::*folder-wait*` seconds, 10, then signals a
   `win32-error` with code 5. The store is then as it was.
+- What closes a store and goes on with its files (a shadow, a swap, a
+  restore, a migration, a compaction) waits as long for a held `.dirty`
+  marker, then signals `dirty-marker-left-error`; `detach-store` warns and
+  returns its handle. Delete the marker by hand and go on.
 - A commit does not wait for a held log file: it marks the file as
   applied, logs a warning and goes on. Nothing replays a marked file, and
   a later commit, the close or the next open deletes it (#10027).

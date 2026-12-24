@@ -1538,7 +1538,7 @@ accepting, as before)."
                      (close-graph graph :snapshot-p nil)
                      (error ":MIGRATION-BACKUP ~A exists and is not empty"
                             migration-backup)))
-                 (close-graph graph :snapshot-p nil)
+                 (%close-and-clear-marker graph :snapshot-p nil)
                  (when migration-backup
                    (%copy-directory-tree location migration-backup))
                  (setf graph (do-open if-not-closed))
@@ -1624,6 +1624,24 @@ that is closed already is left alone: its store may be open again."
         (when problem (error problem))
         (values-list values))
       (values graph nil)))
+
+(defun %close-and-clear-marker (graph &key (snapshot-p t))
+  "CLOSE-GRAPH, for a caller that goes on with the closed store's files: a
+marker the close could not delete is tried for up to *FOLDER-WAIT* seconds
+more, and then DIRTY-MARKER-LEFT-ERROR goes on.  Returns GRAPH (GH #10009)."
+  (handler-case (close-graph graph :snapshot-p snapshot-p)
+    (dirty-marker-left-error (problem)
+      (let ((marker (format nil "~A/.dirty" (location graph)))
+            (deadline (+ (get-internal-real-time)
+                         (* *folder-wait* internal-time-units-per-second))))
+        (loop
+          (sleep 0.1)
+          (when (handler-case (progn (%delete-file marker :wait nil) t)
+                  (error () (not (probe-file marker))))
+            (return))
+          (when (<= deadline (get-internal-real-time))
+            (error problem))))))
+  graph)
 
 (defmethod close-graph ((graph graph) &key (snapshot-p t)
                                         (snapshot-keep *snapshot-keep*))

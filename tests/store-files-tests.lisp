@@ -33,7 +33,8 @@
   (nth-value 1 (%directory-usage directory)))
 
 (defun %sf-vertex-count (graph)
-  (length (graph-db:map-vertices #'identity graph :collect-p t)))
+  (let ((*graph* graph))
+    (length (graph-db:map-vertices #'identity graph :collect-p t))))
 
 (defun %sf-add-vertices (graph count)
   (let ((graph-db:*graph* graph))
@@ -556,3 +557,210 @@ from Linux without them."
                                      :buffer-pool-size 1000)))
             (unwind-protect (check step)
               (close-graph *graph* :snapshot-p nil))))))))
+;;; A close that could not delete its marker
+
+;; Typed: a generic node in a snapshot cannot be read back (GH #10068).
+(def-vertex sf-thing ()
+  ((title))
+  :sf-closer)
+
+(defparameter *sf-closers*
+  '(:detach :shadow :swap :restore :migrate-graph :migrate :compact)
+  "What closes a store and goes on with its files.")
+
+(defun %sf-call-with-store (kind function)
+  "Make a store of two nodes for KIND, one of *SF-CLOSERS*, and call FUNCTION
+with its location and two functions.  The first does KIND, and is true when
+the store then serves the nodes it should; the second opens the store again,
+and is true when it has its two."
+  (ecase kind
+    ((:detach :shadow :swap)
+     (with-clocked-store (g clock sys)
+       sys
+       (%sf-add-vertices g 2)
+       (let ((location (graph-db::location g))
+             (shadow nil))
+         (when (eq kind :swap)
+           (multiple-value-setq (shadow g) (graph-db:shadow-store g)))
+         (funcall function location
+                  (lambda ()
+                    (setq g (ecase kind
+                              (:detach
+                               (let ((detachment (graph-db:detach-store g))
+                                     (graph-db::*system-clock* clock))
+                                 (graph-db:reattach-store detachment)))
+                              (:shadow
+                               (nth-value 1 (graph-db:shadow-store g)))
+                              (:swap
+                               (values (graph-db:swap-in-shadow g shadow)))))
+                    (= 2 (%sf-vertex-count g)))
+                  (lambda ()
+                    (setq g (open-graph :detach-store-1
+                                        (namestring location)))
+                    (= 2 (%sf-vertex-count g)))))))
+    (:restore
+     (with-restore-system (g clock sys)
+       sys
+       (let ((epoch (%rs-write g)))
+         (setq g (values (%rs-swap g clock)))
+         (let ((location (graph-db::location g)))
+           (funcall function location
+                    (lambda ()
+                      (graph-db:restore-system clock epoch)
+                      (setq g (graph-db:lookup-graph :restore-store-1))
+                      (= 1 (%sf-vertex-count g)))
+                    (lambda ()
+                      (setq g (open-graph :restore-store-1
+                                          (namestring location)))
+                      (= 2 (%sf-vertex-count g))))))))
+    ((:migrate-graph :migrate)
+     (with-temp-directory (dir)
+       (let* ((graph-db:*store-migrations* (make-hash-table :test 'equal))
+              (old (namestring (merge-pathnames "store/" dir)))
+              (new (namestring (merge-pathnames "store-new/" dir)))
+              (g (make-graph :sf-closer old :buffer-pool-size 1000)))
+         (unwind-protect
+              (progn
+                (let ((*graph* g))
+                  (dolist (title '("a" "b"))
+                    (with-transaction () (make-sf-thing :title title)))
+                  (close-graph g :snapshot-p nil))
+                (when (eq kind :migrate)
+                  (def-store-migration "sf-step" :phase :before-serving
+                    :pending-p (lambda (g) (plusp (%sf-vertex-count g)))
+                    :run (lambda (g &key limit)
+                           (declare (ignore g limit))
+                           (values t '()))))
+                (funcall
+                 function old
+                 (lambda ()
+                   (setf g (if (eq kind :migrate)
+                               (open-graph :sf-closer old
+                                           :if-migration-pending :migrate
+                                           :migration-backup new)
+                               (graph-db::migrate-graph
+                                :sf-closer old new :package :graph-db/test
+                                :snapshot-file (namestring
+                                                (merge-pathnames "sf.snapshot"
+                                                                 dir)))))
+                   (= 2 (%sf-vertex-count g)))
+                 (lambda ()
+                   (setf g (open-graph :sf-closer old
+                                       :if-migration-pending :open))
+                   (= 2 (%sf-vertex-count g)))))
+           (when (graph-db::graph-open-p g)
+             (let ((*graph* g)) (close-graph g :snapshot-p nil)))))))
+    (:compact
+     (with-pv-device (g dir)
+       (dotimes (i 2)
+         (pv-ship g (gen-id) (pv-data "a" 0.25 0.75)))
+       (flet ((open-it ()
+                (setf g (pv-open #'open-graph dir))
+                (= 2 (%sf-vertex-count g))))
+         (funcall function dir
+                  (lambda () (graph-db::compact-device g) (open-it))
+                  #'open-it))))))
+
+(defun %sf-call-with-marker-held (seconds function)
+  "Call FUNCTION while no .dirty can be deleted until SECONDS after the first
+try at it; with NIL, not at all."
+  (let ((tried (make-hash-table :test #'equal)))
+    (call-with-engine-function
+     'graph-db::%delete-file
+     (lambda (old)
+       (lambda (file &rest args)
+         (let* ((name (namestring file))
+                (now (get-internal-real-time)))
+           (when (and (search ".dirty" name)
+                      (or (null seconds)
+                          (< (- now (or (gethash name tried)
+                                        (setf (gethash name tried) now)))
+                             (* seconds internal-time-units-per-second))))
+             (error "injected: held"))
+           (apply old file args))))
+     function)))
+
+(defun %sf-dirty-p (location)
+  (probe-file (merge-pathnames ".dirty" location)))
+
+(test a-marker-that-goes-late-stops-nothing
+  (dolist (kind *sf-closers*)
+    (%sf-call-with-store
+     kind
+     (lambda (location operate reopen)
+       (declare (ignore location reopen))
+       (let ((warnings '()))
+         (handler-bind ((warning (lambda (c)
+                                   (push (princ-to-string c) warnings))))
+           (is-true (handler-case (%sf-call-with-marker-held 0.3 operate)
+                      (error (e) (fail "~S: ~A" kind e) t))
+                    "~S: other nodes" kind))
+         (is (null warnings) "~S: ~S" kind warnings))))))
+
+(test detaching-with-the-marker-left-returns-the-handle
+  "The store is closed and saved, and its lease journaled."
+  (with-clocked-store (g clock sys)
+    sys
+    (%sf-add-vertices g 2)
+    (let ((graph-db::*folder-wait* 1)
+          (location (graph-db::location g))
+          (warnings '())
+          (detachment nil))
+      (handler-bind ((dirty-marker-left-warning
+                       (lambda (c) (push c warnings) (muffle-warning c))))
+        (setf detachment (%sf-call-with-marker-held
+                          nil (lambda () (graph-db:detach-store g)))))
+      (is (= 1 (length warnings)))
+      (is (equal (namestring location)
+                 (namestring (dirty-marker-left-location (first warnings)))))
+      (is (search "held" (princ-to-string
+                          (dirty-marker-left-cause (first warnings)))))
+      (is (search "REATTACH-STORE" (princ-to-string (first warnings))))
+      (is-false (graph-db::graph-open-p g))
+      (let ((record (find :detach (journal-records clock)
+                          :key (lambda (r) (getf r :kind)))))
+        (is (eql (getf record :lease-start)
+                 (graph-db::store-detachment-lease-start detachment))))
+      (is-true (%sf-dirty-p location))
+      (delete-file (merge-pathnames ".dirty" location))
+      (let ((graph-db::*system-clock* clock))
+        (setq g (graph-db:reattach-store detachment)))
+      (is (= 2 (%sf-vertex-count g))))))
+
+(test the-others-stop-with-the-store-in-place
+  "Their next step opens or moves the store's directory."
+  (dolist (kind (remove :detach *sf-closers*))
+    (%sf-call-with-store
+     kind
+     (lambda (location operate reopen)
+       (let ((graph-db::*folder-wait* 1)
+             (before (%sf-siblings location "")))
+         (is (typep (handler-case (%sf-call-with-marker-held nil operate)
+                      (error (e) e))
+                    'dirty-marker-left-error)
+             "~S" kind)
+         (is (equal before (%sf-siblings location "")) "~S" kind)
+         (is-true (%sf-dirty-p location) "~S" kind)
+         (delete-file (merge-pathnames ".dirty" location))
+         (is-true (funcall reopen) "~S: nodes lost" kind))))))
+
+(test lost-writes-stop-every-one-of-them
+  "At once: there is no marker to wait for."
+  (dolist (kind *sf-closers*)
+    (%sf-call-with-store
+     kind
+     (lambda (location operate reopen)
+       (declare (ignore reopen))
+       (let ((graph-db::*folder-wait* 60)
+             (before (%sf-siblings location ""))
+             (start (get-internal-real-time)))
+         (is (typep (handler-case (with-lost-flushes (path (stringp path))
+                                    (funcall operate))
+                      (error (e) e))
+                    'close-lost-writes-error)
+             "~S" kind)
+         (is (> 30 (/ (- (get-internal-real-time) start)
+                      internal-time-units-per-second))
+             "~S waited" kind)
+         (is (equal before (%sf-siblings location "")) "~S" kind)
+         (is-true (%sf-dirty-p location) "~S" kind))))))
