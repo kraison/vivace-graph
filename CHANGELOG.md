@@ -103,14 +103,21 @@ between releases; cutting a release renames it to the new version and dates it.
   of the commit in the store. A time limit ends one that never returns.
   They see the transaction's own nodes and edges, as before.
   **They may only read**: one that writes gets
-  `write-during-commit-error`. A key without an order, one that cannot be
-  stored and one too long for a B+ tree index are refused with
-  `index-entry-error` before anything changes. Not yet covered: the log
+  `write-during-commit-error`; a transaction that only reads is neither
+  logged nor passed to the hooks. A key without an order, one that cannot
+  be stored and one too long for a B+ tree index (about 4,000 octets, as
+  before) are refused with `index-entry-error` before anything changes. Not yet covered: the log
   files an open applies, a slave's apply, a restore and a device's pull
   (#10046).
 
 - **A reduce function gets a key's rows in no particular order** (#10043),
   and a total is stored, never added to in place.
+
+- **Commits wait while an index is declared or built again** (#10061):
+  `def-index`, `def-unique`, `def-count-index` on an open store, and the
+  `regenerate-` functions for unique, ordered and spatial indexes, as those
+  for views and vectors did. Over a large store, run them when writers can
+  wait.
 
 - **A transaction's cost follows what it writes, not its square** (#658).
   A read inside a transaction rebuilt a table of everything the
@@ -425,6 +432,18 @@ between releases; cutting a release renames it to the new version and dates it.
 - **An insert into a B+ tree index could fail on entries of very different
   lengths** (#10043), and leave an index whose scan never ended. A full
   page was split at half its octets, which could leave one half too large.
+
+- **A scan begun while a commit was being written could return another
+  node's data** (#10059), if the next commit came before the scan was done.
+
+- **A node moved and deleted in one transaction stayed in the spatial
+  index** (#10060) at its old place, and every search there looked it up.
+  `regenerate-spatial-indexes` removes what is left of those.
+
+- **An index declared while others wrote could lack nodes** (#10061): those
+  of a commit under way, or, when a commit came between the declaration and
+  the build, all the older ones. If a `def-index` ran on a store in use,
+  run `regenerate-secondary-indexes` once.
 
 - **A time limit could leave part of a commit in the open store**
   (#10029), as could an interrupt, the end of the thread, or a handler
