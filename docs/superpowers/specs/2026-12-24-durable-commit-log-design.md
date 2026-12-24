@@ -312,6 +312,10 @@ do more, and is not designed here.
 - **A queue of commits applied by one thread.**
 - **#10042 to #10046**, the atomic-commit design: this one changes
   its steps 1, 2, 7, 9 and 10 and no other.
+- **The moment a commit's id is drawn.** #10043 draws it after the
+  application's functions have run, and keeps read pins at or below it
+  until the commit is stored (#10059). The log's append takes the id as
+  that design hands it over, and keeps that rule.
 
 ## 13. Approaches not chosen
 
@@ -341,8 +345,10 @@ Mine, for Kevin to confirm or change:
    (section 9).
 8. No release claims that a store survives a power loss until the
    second design is in it too (section 2).
-5. #10027, #10034 and #10035 are not fixed on the files meanwhile,
-   since this removes them.
+5. (Changed 2026-12-24.) #10027, #10034 and #10035 come to
+   `experiment` with #10042 after all: it is built on #10027's mark in
+   the log file, and the review of that unit fixed the other two. The
+   log then replaces what they fixed.
 
 ## 15. Order of work
 
