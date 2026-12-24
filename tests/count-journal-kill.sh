@@ -58,6 +58,8 @@ fi
 
 settled=0
 for round in $(seq 1 "$ROUNDS"); do
+  # Empty before the writer starts: the wait below read the last round's.
+  : > "$ROOT/writer.log"
   (KJ_MODE=write run) > "$ROOT/writer.log" 2>&1 &
   writer=$!
   for _ in $(seq 1 600); do
@@ -68,6 +70,7 @@ for round in $(seq 1 "$ROUNDS"); do
   if ! grep -q '^WRITING' "$ROOT/writer.log" 2>/dev/null; then
     echo "round $round: the writer did not start"
     tail -5 "$ROOT/writer.log"
+    kill -9 "$writer" 2>/dev/null
     bad=1
     break
   fi

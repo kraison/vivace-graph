@@ -95,43 +95,6 @@ once per entry you want the node to contribute (zero, one, or many times)."
            ,@body)
          (error 'invalid-view-error :class-name ,name))))
 
-(defmethod lock-view-groups ((graph graph) (node node) &key max-tries)
-  "Take the write lock of each of NODE's view groups, waiting in its queue,
-and return them.  A waiting writer holds off new readers, so a commit gets
-in however often other threads read (GH #575); it tried without waiting
-and slept longer each time, and readers could keep it out for good.  The
-groups come in one order, by class name, so two writers cannot deadlock.
-MAX-TRIES is ignored."
-  (declare (ignore max-tries))
-  (let ((locks '())
-        (done nil))
-    (unwind-protect
-         (progn
-           (dolist (group (lookup-view-groups graph node))
-             (let ((lock (acquire-write-lock (view-group-lock group))))
-               (unless (rw-lock-p lock)
-                 (error 'view-lock-error
-                        :message (format nil "could not view-lock ~A"
-                                         node)))
-               (push lock locks)))
-           (setf done t)
-           (nreverse locks))
-      (unless done
-        (mapc #'release-write-lock locks)))))
-
-(defmacro with-locked-view-groups ((node graph) &body body)
-  `(let ((locks nil))
-     (unwind-protect
-          (progn
-            (setq locks (lock-view-groups ,graph ,node))
-            (progn ,@body))
-       (progn
-         (when locks
-           ;;(log:debug "UNLOCKING ~A" locks)
-           (map nil 'release-write-lock locks)
-           ;;(log:debug "UNLOCKED ~A" locks)
-           )))))
-
 (defun view-key-serialize (key)
   (let ((payload (serialize (first key))))
     (let ((d (concatenate 'vector (second key) payload)))
@@ -281,23 +244,6 @@ that is declared; the caller must regenerate one that is not (GH
                    (push (cons class-name view-name) views)))))))
     views))
 
-(defmethod lookup-view-groups ((graph graph) (class-name symbol))
-  (let ((ancestor-classes (find-ancestor-classes class-name)))
-    (sort
-     (delete
-      nil
-      (delete-duplicates
-       (mapcar (lambda (class)
-                 (let ((class-name (class-name class)))
-                   (when (lookup-view-group class-name graph)
-                     (let ((group (gethash class-name (views graph))))
-                       group))))
-               ancestor-classes)))
-     'string-lessp :key 'view-group-class-name)))
-
-(defmethod lookup-view-groups ((graph graph) (node node))
-  (lookup-view-groups graph (class-name (class-of node))))
-
 (defmethod lookup-views ((graph graph) (class-name symbol))
   (let ((ancestor-classes (find-ancestor-classes class-name)))
     (delete-duplicates
@@ -377,7 +323,9 @@ otherwise another thread could skip the compile while the functions are stale."
         (t nil)))
 
 (defmethod add-to-view ((graph graph) (view view) (node node))
-  "Add node to view."
+  "Add NODE to VIEW, in a rebuild: a commit's changes are planned
+(view-plan.lisp).  A key that NODE yields twice is one row, with the value
+yielded last."
   ;;(log:debug "Adding ~A to ~A" node view)
   (compile-view-code view)
   (let ((*view-rv* nil))
@@ -388,10 +336,10 @@ otherwise another thread could skip the compile while the functions are stale."
     (mapcar (lambda (rv)
               (destructuring-bind (key val) rv
                 ;;(log:debug "VIEW: Adding ~S:~S to ~S" key val (view-skip-list view))
-                (add-to-skip-list (view-skip-list view)
-                                  (list key (id node))
-                                  val)
-                (when (functionp (view-reduce-fn view))
+                (when (and (add-to-skip-list (view-skip-list view)
+                                             (list key (id node))
+                                             val)
+                           (functionp (view-reduce-fn view)))
                   (let* ((agg-key (list key +null-key+))
                          (agg-node
                           (find-in-skip-list (view-skip-list view) agg-key)))
@@ -420,171 +368,6 @@ otherwise another thread could skip the compile while the functions are stale."
                                           agg-key val)))
                   )))
             *view-rv*)))
-
-(defmethod get-non-aggregate-pairs ((skip-list skip-list) key)
-  (let ((keys nil) (values nil))
-    (let ((cursor (make-range-cursor skip-list
-                                     (list key +null-key+)
-                                     (list key +max-key+))))
-      (loop for node = (cursor-next cursor :eoc)
-         until (eql node :eoc)
-           do
-           (unless (equalp +null-key+ (second (%sn-key node)))
-             (push (first (%sn-key node)) keys)
-             (push (%sn-value node) values))))
-    (values keys values)))
-
-(defmethod get-all-aggregate-pairs ((skip-list skip-list))
-  (let ((keys nil) (values nil))
-    (let ((cursor (make-cursor skip-list)))
-      (loop for node = (cursor-next cursor :eoc)
-         until (eql node :eoc)
-         do
-           (when (equalp +null-key+ (second (%sn-key node)))
-             (push (first (%sn-key node)) keys)
-             (push (%sn-value node) values))))
-    (values keys values)))
-
-;;; mem-skip-list variants (in-memory backend, #50).  The mem cursor exposes the same
-;;; make-range-cursor / make-cursor / cursor-next / %sn-key / %sn-value protocol as the
-;;; on-disk skip-list, so these are the on-disk methods above verbatim with the specializer
-;;; swapped.  Without them, maintaining a REDUCE (aggregate) view on a memory-graph signals
-;;; "no applicable method for get-non-aggregate-pairs on MEM-SKIP-LIST" -- which
-;;; is what a
-;;; downstream app's aggregate rollup views hit during peer-sync.
-(defmethod get-non-aggregate-pairs ((skip-list mem-skip-list) key)
-  (let ((keys nil) (values nil))
-    (let ((cursor (make-range-cursor skip-list
-                                     (list key +null-key+)
-                                     (list key +max-key+))))
-      (loop for node = (cursor-next cursor :eoc)
-         until (eql node :eoc)
-         do
-           (unless (equalp +null-key+ (second (%sn-key node)))
-             (push (first (%sn-key node)) keys)
-             (push (%sn-value node) values))))
-    (values keys values)))
-
-(defmethod get-all-aggregate-pairs ((skip-list mem-skip-list))
-  (let ((keys nil) (values nil))
-    (let ((cursor (make-cursor skip-list)))
-      (loop for node = (cursor-next cursor :eoc)
-         until (eql node :eoc)
-         do
-           (when (equalp +null-key+ (second (%sn-key node)))
-             (push (first (%sn-key node)) keys)
-             (push (%sn-value node) values))))
-    (values keys values)))
-
-;;; bplus-tree variants (the B+ tree ordered-map backend).  The B+ tree cursor
-;;; exposes the SAME make-range-cursor / make-cursor / cursor-next / %sn-key /
-;;; %sn-value protocol, so these are the on-disk skip-list methods above verbatim
-;;; with the specializer swapped -- needed so a REDUCE (aggregate) view maintained
-;;; on a B+ tree-backed graph can roll up its aggregates.
-(defmethod get-non-aggregate-pairs ((skip-list bplus-tree) key)
-  (let ((keys nil) (values nil))
-    (let ((cursor (make-range-cursor skip-list
-                                     (list key +null-key+)
-                                     (list key +max-key+))))
-      (loop for node = (cursor-next cursor :eoc)
-         until (eql node :eoc)
-         do
-           (unless (equalp +null-key+ (second (%sn-key node)))
-             (push (first (%sn-key node)) keys)
-             (push (%sn-value node) values))))
-    (values keys values)))
-
-(defmethod get-all-aggregate-pairs ((skip-list bplus-tree))
-  (let ((keys nil) (values nil))
-    (let ((cursor (make-cursor skip-list)))
-      (loop for node = (cursor-next cursor :eoc)
-         until (eql node :eoc)
-         do
-           (when (equalp +null-key+ (second (%sn-key node)))
-             (push (first (%sn-key node)) keys)
-             (push (%sn-value node) values))))
-    (values keys values)))
-
-(defmethod remove-from-view ((graph graph) (view view) (node node))
-  "Remove node from view."
-  (compile-view-code view)
-  (let ((*view-rv* nil))
-    (funcall (view-map-fn view) node)
-    ;;(log:debug "VIEW-RV: ~S" *view-rv*)
-    (mapcar
-     (lambda (rv)
-       (destructuring-bind (key val) rv
-         (remove-from-skip-list (view-skip-list view) (list key (id node)))
-         (when (functionp (view-reduce-fn view))
-           (let ((agg-key (list key +null-key+)))
-             (remove-from-skip-list (view-skip-list view) agg-key)
-             (multiple-value-bind (keys values)
-                 (get-non-aggregate-pairs (view-skip-list view) key)
-               (when keys
-                 (let ((agg-val (funcall (view-reduce-fn view) keys values)))
-                   (add-to-skip-list (view-skip-list view) agg-key agg-val)))))
-           (let* ((agg-key (list +reduce-master-key+ +max-key+))
-                  (agg-node (find-in-skip-list (view-skip-list view) agg-key)))
-             (multiple-value-bind (keys values)
-                 (get-all-aggregate-pairs (view-skip-list view))
-               (when keys
-                 (let ((agg-val (funcall (view-reduce-fn view) keys values)))
-                   (if agg-node
-                       (update-in-skip-list (view-skip-list view) agg-key agg-val)
-                       (add-to-skip-list (view-skip-list view) agg-key val)))))))))
-     *view-rv*)))
-
-(defmethod %add-to-views ((graph graph) (node node) (class-name symbol))
-  (dolist (view (lookup-views graph class-name))
-    ;;(log:debug "Adding ~S to view ~S:~S" node class-name (view-name view))
-    (add-to-view graph view node)))
-
-(defmethod add-to-views ((graph graph) (node node))
-  "Add node to indices for its class's named views"
-  (with-locked-view-groups (node graph)
-    (%add-to-views graph node (class-name (class-of node)))))
-#|
-    (dolist (class (find-ancestor-classes (class-of node)))
-    (let ((class-name (class-name class)))
-      (when (lookup-view-group class-name graph)
-        (with-write-locked-view-group (class-name graph)
-          (%add-to-views graph node class-name))))))
-|#
-
-(defmethod %remove-from-views ((graph graph) (node node) (class-name symbol))
-  (dolist (view (lookup-views graph class-name))
-    ;;(log:debug "Removing ~S from view ~S:~S" node class-name (view-name view))
-    (remove-from-view graph view node)))
-
-(defmethod remove-from-views ((graph graph) (node node))
-  "Remove node from indices for its class's named views"
-  (with-locked-view-groups (node graph)
-    (%remove-from-views graph node (class-name (class-of node)))))
-#|
-  (dolist (class (find-ancestor-classes (class-of node)))
-    (let ((class-name (class-name class)))
-      (when (lookup-view-group class-name graph)
-        (with-write-locked-view-group (class-name graph)
-          (%remove-from-views graph node class-name))))))
-|#
-
-(defmethod %update-in-views ((graph graph) (new-node node) (old-node node)
-                             (class-name symbol))
-  (dolist (view (lookup-views graph class-name))
-    (remove-from-view graph view old-node)
-    (add-to-view graph view new-node)))
-
-(defmethod update-in-views ((graph graph) (new-node node) (old-node node))
-  "Add node to indices for its class's named views"
-  (with-locked-view-groups (new-node graph)
-    (%update-in-views graph new-node old-node (class-name (class-of new-node)))))
-#|
-  (dolist (class (find-ancestor-classes (class-of new-node)))
-    (let ((class-name (class-name class)))
-      (when (lookup-view-group class-name graph)
-        (with-write-locked-view-group (class-name graph)
-          (%update-in-views graph new-node old-node class-name))))))
-|#
 
 (defun view-key-equal (key1 key2)
   (key-equal (first key1) (first key2)))
@@ -616,18 +399,12 @@ in between would have them twice.  The locks are taken in a commit's order,
 for a :MAP function that opens a snapshot.  BODY reads what is committed now:
 a transaction or a snapshot around it may be older than the view, and what the
 transaction has written is added when it commits (GH #568)."
-  (let ((g (gensym "GRAPH")) (tm (gensym "TM")) (fn (gensym "REBUILD")))
-    `(let* ((,g ,graph)
-            (,tm (and (slot-boundp ,g 'transaction-manager)
-                      (transaction-manager ,g))))
-       (flet ((,fn ()
-                (let ((*transaction* nil)
-                      (*read-snapshots* nil))
-                  (with-write-locked-view-group (,name ,g) ,@body))))
-         ;; The function: its macro is in transactions.lisp, compiled later.
-         (if ,tm
-             (call-with-transaction-manager-lock #',fn ,tm)
-             (,fn))))))
+  (let ((g (gensym "GRAPH")))
+    `(let ((,g ,graph))
+       (with-commits-held-off (,g)
+         (let ((*transaction* nil)
+               (*read-snapshots* nil))
+           (with-write-locked-view-group (,name ,g) ,@body))))))
 
 (defmethod regenerate-view ((graph graph) (class-name symbol)
                             (view-name symbol))

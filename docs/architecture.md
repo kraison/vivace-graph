@@ -43,7 +43,14 @@ against fdc0d58, 2026-12-18 (#636: a derivation is a `derived-from`
 link claim between claims and a moved claim's two fields, in the claim
 model; `migrations.sexp` in the disk figure and its table), and against
 the #649 branch, 2026-12-23 (#649: a rule's run may make the node its
-conclusion is about, in the claim model's text; no figure changes).
+conclusion is about, in the claim model's text; no figure changes), and
+against the #10042 branch, 2026-12-24 (#10029: a commit settles an older
+log file first, holds time limits off while it writes, marks its log file
+under the lock and signals its warnings last, in the commit figure; the
+lines cited in `transactions.lisp` are older, and `docs/commit-steps.md`
+names each step's function), and against the #10043 branch, 2026-12-24 (a
+commit calls the application's code and works out every index entry before
+the rename, and then only stores them, in the commit figure).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -157,7 +164,7 @@ migration signal.
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520); a plain graph in a peer's store removes `unique-indexes.dat` instead (#583) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
-| `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit; masters and peers log, and a killed one's next open completes its last log |
+| `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit, which marks its `.txn` as applied and then deletes it, so that a kill leaves one to replay at most (#10027); masters and peers log, and a killed one's next open completes its last log |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
 | `transaction-id.dat` | the highest committed id | commits |
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` |
@@ -295,10 +302,11 @@ is a recursive mutex, one per store, and the retry fallback holds it
 for a whole body. On SBCL a thread tries for it before it sleeps on it
 (`tried-lock.lisp`, #10056). Nothing may wait for the manager's lock with a view's
 held: a view walk lets go of it before it calls its function, and a
-rebuild of a view takes the manager's first (#568). A commit waits in
-each view group lock's queue, in class-name order, and while it waits
-no new reader gets in; it used to try without waiting and sleep, and
-readers could keep it out (#575). The per-class
+rebuild of a view takes the manager's first (#568). A commit calls a
+view's functions with no view's lock held (#10043). It then takes one
+view group's lock at a time, and waits in its queue: meanwhile no new
+reader gets in. It used to try without waiting and sleep, and readers
+could keep it out (#575). The per-class
 read-write locks the schema creates are taken by nothing. Not drawn:
 CCL's short-lived "Timed Process" threads under every
 `receive-message` poll, log4cl's watcher thread (started only by an
@@ -332,13 +340,19 @@ it in prose; this is the same path with its lock boundary drawn. Off
 the lock, a transaction registers, runs its body against the versions
 visible at its start epoch, and serializes its writes to a temporary
 journal file. Under the transaction-manager lock it is validated
-against every transaction committed since it started, given its epoch,
-which is written into the journal file's header, made durable by one
-rename, applied, and handed to the slave sessions. A master or a peer
-logs it after the rename; if it cannot, it undoes the rename, and the
-commit fails.
-After the lock come the bookkeeping and the after-commit hooks, which
-is where forward rules run.
+against every transaction committed since it started, and planned: the
+application's functions are called and every index entry is worked out,
+and an error there refuses the commit (#10043). Then it is given its
+epoch, which is written into the journal file's header, one rename makes
+it durable, and it is applied, handed to the slave sessions, and marked as
+applied. A master or a peer logs it after the rename; if it cannot, it
+undoes the rename, and the commit fails. From the rename to the mark no time limit,
+interrupt or end of the thread cuts it (#10029; on ECL they still can,
+#10047).
+After the lock come the bookkeeping, the after-commit hooks, which is
+where forward rules run, and the warnings the commit kept.
+`docs/commit-steps.md` lists the steps with their functions, what a
+failure of each does, and the locks the apply takes.
 
 ![the commit path of with-transaction in order, banded by whether the
 transaction-manager lock is held, with the retry loop and the side

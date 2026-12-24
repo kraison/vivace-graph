@@ -761,30 +761,41 @@ COMMIT = [
                               "writes tx/prep-<seq>.txn-tmp with id 0 and",
                               "keeps its descriptor"])]),
     ("UNDER THE TM LOCK  (a recursive mutex, one per store)", [
+        ("older files", ["settle-unmarked-files: a log file that still",
+                         "says it is to be applied is marked or deleted"]),
         ("finish-tx-id", ["= the current epoch"]),
         ("validate", ["an empty write-set passes; else every committed",
                       "tx between start and finish: a write/write or",
                       "read/write overlap signals validation-conflict"]),
         ("validators", ["validate-live-heads; *commit-validators* with",
                         "*read-own-writes* nil; vector-segment checks"]),
-        ("the epoch", ["transaction-id = tm-next-epoch: the shadow lease,",
-                       "else the system clock, else the store's counter"]),
+        ("plan", ["the views', indexes' and geometry functions are",
+                  "called, and every row, key, total and count worked",
+                  "out: an error or a limit refuses the commit"]),
         ("prune", ["prune-committed-transactions keeps what a",
                    ":committing transaction still needs"]),
+        ("the epoch", ["transaction-id.dat is opened; transaction-id =",
+                       "tm-next-epoch: the shadow lease, else the system",
+                       "clock, else the store's counter"]),
+        ("limits held off", ["from here to the mark no time limit, interrupt",
+                             "or end of the thread cuts the commit (not ECL)"]),
         ("finalize", ["the id into the file's header, then rename to",
                       "tx/<hex id>.txn: the durability point; masters",
                       "and peers append replication-<id>.log"]),
-        ("apply", ["the count plan to count-journal.dat; *commit-epoch*;",
-                   "archive the old head on prev-pointer; cache; views;",
-                   "spatial; vectors; unique and secondary indexes; the",
-                   "planned counts set; reap-old-versions; watermark"]),
-        ("broadcast", ["a master: the tx into each slave session's mailbox"])]),
+        ("apply", ["what was planned, stored: the counts to",
+                   "count-journal.dat; the old head archived on",
+                   "prev-pointer; cache; views; spatial; vectors; unique",
+                   "and secondary indexes; counts; reap; watermark"]),
+        ("broadcast", ["a master: the tx into each slave session's mailbox"]),
+        ("mark", ["the .txn's header says it is applied; state",
+                  ":committed; the limits are let through"])]),
     ("AFTER", [
-        ("committed", ["state :committed; close the .txn descriptor"]),
-        ("cleanup", ["delete the .txn, or rename it .committed; the tx",
-                     "stays in the TM table for OCC until pruned"]),
+        ("cleanup", ["close the descriptor; delete the .txn, or rename",
+                     "it .committed; the tx stays in the TM table for",
+                     "OCC until pruned"]),
         ("hooks", ["*after-commit-hooks* on this thread, no lock:",
-                   "the forward-rules drain"])]),
+                   "the forward-rules drain"]),
+        ("warnings", ["those of the commit, kept until now"])]),
 ]
 
 
@@ -831,11 +842,11 @@ def fig_commit():
           ["prep-<seq>.txn-tmp, then",
            "<hex id>.txn; replication-<id>.log",
            "for masters and peers"], "store")
-    f.cyl(FX, 560, FW, 90, "heap.dat",
+    f.cyl(FX, 727, FW, 90, "heap.dat",
           ["the archived head and its",
            "prev-pointer; the new data;",
            "reaped chains cut"], "store")
-    f.box(FX, 690, FW, 108, "slave sessions · forward timer",
+    f.box(FX, 857, FW, 108, "slave sessions · forward timer",
           ["the broadcast fills each session's",
            "mailbox while the lock is held; the",
            "hooks drain the forward queue on",
@@ -853,12 +864,12 @@ def fig_commit():
     f.edge([(PX + PW, r[0] + 14), (FX, r[0] + 14)])
     f.label(LANE, r[0] + 8, "write", "middle")
     r = rows["broadcast"]
-    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 712),
-            (FX, 712)])
+    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 879),
+            (FX, 879)])
     f.label(LANE - 6, r[0] + 6, "mailbox", "end")
     r = rows["hooks"]
-    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 780),
-            (FX, 780)])
+    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 947),
+            (FX, 947)])
     f.label(LANE - 6, r[0] + 6, "drain", "end")
     # side notes
     f.box(SX, 40, SW, 124, "the retry and the fallback",
@@ -886,11 +897,13 @@ def fig_commit():
            "tx/*.txn left behind, in hex order,",
            "with no locking, before the store is",
            "handed out"])
-    f.box(SX, 580, SW, 94, "a slave or a device",
-          ["skips the teal band: a replicated",
-           "transaction has a no-op lock and no",
-           "validation; the device's writer is the",
-           "store's only writer"])
+    f.box(SX, 580, SW, 124, "a slave or a device",
+          ["what they are sent is not validated",
+           "again. Both settle older files first and",
+           "hold the limits off while they write. A",
+           "slave marks its log file; a device's",
+           "pull has none, and writes under the TM",
+           "lock"])
     f.text(24, bottom + 28, "The teal band is held under the "
            "transaction-manager lock; everything else runs on the "
            "committing thread without it. A read-only with-transaction "

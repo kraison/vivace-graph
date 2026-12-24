@@ -90,15 +90,16 @@ predicate, funcalled at maintenance; NIL keeps ALL only.
 :CANONICALIZE is an optional 1-arg function (symbol / #'fn / lambda
 form), or a positional list of one per slot, applied to a component
 before keying.  Declarative and idempotent like DEF-INDEX: registers,
-builds now if the graph is open.  Trap: counts are live at commit
-granularity (spec R1).  Re-evaluating an unchanged declaration is a
-no-op; to adopt a changed :CURRENT-P or :CANONICALIZE on an open graph,
-run REBUILD-COUNT-INDEXES -- the built map keeps the ones it was
-created with.  Across a close and an open the two differ: a changed
-CURRENT-P is detected at open (its symbol is in the sidecar record) and
-the map rebuilt, but the canonicalizer is not stored, so a map keyed
-under the old one is restored as it is -- run REBUILD-COUNT-INDEXES
-after the open, as DEF-INDEX's changed-canonicalizer contract asks
+builds now if the graph is open, while commits to it wait.  Trap: counts
+are live at commit granularity (spec R1).  Re-evaluating an unchanged
+declaration is a no-op; to adopt a changed :CURRENT-P or :CANONICALIZE
+on an open graph, run REBUILD-COUNT-INDEXES -- the built map keeps the
+ones it was created with.  Across a close and an open the two differ: a
+changed CURRENT-P is detected at open (its symbol is in the sidecar
+record) and the map rebuilt, but the canonicalizer is not stored, so a
+map keyed under the old one is restored as it is -- run
+REBUILD-COUNT-INDEXES after the open, as DEF-INDEX's
+changed-canonicalizer contract asks
 (GH #363)."
   `(let ((spec (make-count-index-spec
                 :owner-name ',owner-class
@@ -107,9 +108,11 @@ after the open, as DEF-INDEX's changed-canonicalizer contract asks
                 :name ',name
                 :current-p ',current-p
                 :canonicalize ,(when canonicalize `',canonicalize))))
-     (register-count-index-spec spec)
+     ;; Or a commit planned before would not count its nodes (GH #10061).
      (let ((g (lookup-graph ',graph-name)))
-       (when g (%ensure-count-index-built g spec)))
+       (with-commits-held-off (g)
+         (register-count-index-spec spec)
+         (when g (%ensure-count-index-built g spec))))
      spec))
 
 (defmacro undef-count-index (owner-class graph-name &key slots name)
@@ -604,32 +607,33 @@ pages mid-session (spec §2.3).  A map whose declaration is gone is
 retired outright.  Authoritative and idempotent, and the only repair for
 a re-applied write (facts X7).  A LAZY memory graph is a no-op that
 clears the flag: it keeps no count maps and every query answers the
-declared-but-unbuilt 0 0.  Trap: the flag is cleared BEFORE the scan --
-see %COUNT-REFRESH."
+declared-but-unbuilt 0 0.  Commits to GRAPH wait meanwhile.  Trap: the
+flag is cleared BEFORE the scan -- see %COUNT-REFRESH."
   ;; A LAZY memory graph faults nodes in on touch, so a scan would
   ;; materialise every LZNODE blob -- the trade memory-graph.lisp makes
   ;; for the ordered indexes too (docs/general-index-design.md §6b).
   (when (and (typep graph 'memory-graph-mixin) (lazy-p graph))
     (setf (count-indexes-stale-p graph) nil)
     (return-from rebuild-count-indexes graph))
-  (let ((reg (count-indexes graph))
-        (undeclared '()))
-    (when reg
-      (maphash (lambda (k cix)
-                 (unless (%count-spec-for (car k) (cdr k) graph)
-                   (push (cons k cix) undeclared)))
-               reg)
-      (dolist (entry undeclared)
-        (%retire-count-map graph (cdr entry))
-        (remhash (car entry) reg))))
-  ;; Cleared BEFORE the scan: a device writer sets the flag without the
-  ;; manager lock, so a pull landing mid-scan must survive this rebuild
-  ;; and be repaired by the next one (GH #361, R8).
-  (setf (count-indexes-stale-p graph) nil)
-  (%build-count-indexes graph (%registered-count-index-specs graph))
-  ;; The file names the fresh maps now: left naming the ones they
-  ;; replaced, an unclean close reopens those, counters stale (GH #520).
-  (save-count-index-roots graph)
+  (with-commits-held-off (graph)
+    (let ((reg (count-indexes graph))
+          (undeclared '()))
+      (when reg
+        (maphash (lambda (k cix)
+                   (unless (%count-spec-for (car k) (cdr k) graph)
+                     (push (cons k cix) undeclared)))
+                 reg)
+        (dolist (entry undeclared)
+          (%retire-count-map graph (cdr entry))
+          (remhash (car entry) reg))))
+    ;; Cleared BEFORE the scan: a device writer sets the flag without the
+    ;; manager lock, so a pull landing mid-scan must survive this rebuild
+    ;; and be repaired by the next one (GH #361, R8).
+    (setf (count-indexes-stale-p graph) nil)
+    (%build-count-indexes graph (%registered-count-index-specs graph))
+    ;; The file names the fresh maps now: left naming the ones they
+    ;; replaced, an unclean close reopens those, counters stale (GH #520).
+    (save-count-index-roots graph))
   graph)
 
 ;;; --------------------------------------------------------------------

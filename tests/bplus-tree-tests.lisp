@@ -122,6 +122,107 @@ failed after 12, 9 and 6 inserts on a 4096-byte page and leaked a page."
         (is (equal (loop for k from 1 to 60 collect k)
                    (bpt-cursor-keys (graph-db::make-cursor tree))))))))
 
+(defun %bpt-numbers (seed)
+  "A function of N: the next number below N of a sequence SEED fixes."
+  (let ((state seed))
+    (lambda (n)
+      (setf state (mod (+ (* state 1103515245) 12345) (expt 2 31)))
+      (mod (ash state -8) n))))
+
+(defun %bpt-random-entry (next limit)
+  "A string key and an octet value whose entry is of 30 octets to LIMIT;
+one in four is of LIMIT itself, and one in four has nearly all in the key."
+  (let* ((size (if (zerop (funcall next 4))
+                   limit
+                   (+ 30 (funcall next (- limit 29)))))
+         (key (format nil "~8,'0D" (funcall next 100000000)))
+         (short (length (serialize key))))
+    (when (zerop (funcall next 4))
+      ;; As a separator an entry is its key and 12 octets.  A longer text
+      ;; may take an octet or two more to say how long it is.
+      (setf key (concatenate 'string key
+                             (make-string (max 0 (- size 12 short 4))
+                                          :initial-element #\x))))
+    (values key (make-array (max 0 (- size 6 (length (serialize key))))
+                            :element-type '(unsigned-byte 8)
+                            :initial-element 7))))
+
+(defun %bpt-fill-at-random (seed count)
+  "Insert COUNT entries of up to the limit, and remove one for each three.
+=> how many calls signalled, and when none did, whether the tree then holds
+each key once, in order, with its value.  One that signalled on an inner
+page left its leaf split, and a scan of that never ends."
+  (with-temp-memory (heap)
+    (let* ((tree (graph-db::make-bplus-tree
+                  :heap heap :key-comparison 'string< :key-equal 'string=
+                  :value-equal 'equalp
+                  :key-serializer 'graph-db::serialize
+                  :key-deserializer 'graph-db::deserialize))
+           (next (%bpt-numbers seed))
+           (limit (graph-db::bpt-entry-limit tree))
+           (stored (make-hash-table :test 'equal))
+           (keys (make-array 0 :adjustable t :fill-pointer t))
+           (signalled 0))
+      (flet ((add (key value)
+               (unless (gethash key stored)
+                 (add-to-skip-list tree key value)
+                 (vector-push-extend key keys)
+                 (setf (gethash key stored) value)))
+             (take-out ()
+               (let ((i (funcall next (length keys))))
+                 (rotatef (aref keys i) (aref keys (1- (length keys))))
+                 (let ((key (vector-pop keys)))
+                   (remove-from-skip-list tree key)
+                   (remhash key stored)))))
+        (dotimes (i count)
+          (handler-case
+              (progn (multiple-value-call #'add
+                       (%bpt-random-entry next limit))
+                     (when (zerop (funcall next 3))
+                       (take-out)))
+            (error () (incf signalled))))
+        (values signalled
+                (and (zerop signalled)
+                     (equal (sort (coerce keys 'list) #'string<)
+                            (bpt-cursor-keys (graph-db::make-cursor tree)))
+                     (loop for key across keys
+                           always (equalp (gethash key stored)
+                                          (bpt-value tree key)))))))))
+
+(test entries-of-up-to-a-page-always-fit
+  "An overfull page was split at half its octets, which could leave too
+much on one side; and a large entry between others may need a page of its
+own (GH #10043)."
+  (with-temp-memory (heap)
+    (is (= 4080 (graph-db::bpt-entry-limit (make-integer-bplus-tree heap)))))
+  (loop for seed from 1 to 30
+        do (multiple-value-bind (signalled whole-p)
+               (%bpt-fill-at-random seed 500)
+             (is (zerop signalled) "seed ~D: ~D signalled" seed signalled)
+             (is-true whole-p "seed ~D" seed))))
+
+(test an-entry-larger-than-a-page-changes-nothing
+  (with-temp-memory (heap)
+    (let ((tree (graph-db::make-bplus-tree
+                 :heap heap :key-comparison 'string< :key-equal 'string=
+                 :value-equal 'equalp
+                 :key-serializer 'graph-db::serialize
+                 :key-deserializer 'graph-db::deserialize)))
+      (flet ((octets (n)
+               (make-array n :element-type '(unsigned-byte 8)
+                             :initial-element 7)))
+        (add-to-skip-list tree "a" (octets 2000))
+        (add-to-skip-list tree "c" (octets 2000))
+        (signals error (add-to-skip-list tree "b" (octets 4100)))
+        ;; Within a leaf's page, but not between two pages.
+        (let* ((over (- (length (graph-db::serialize (make-string 4000)))
+                        4000))
+               (key (make-string (- 4070 over) :initial-element #\b)))
+          (is (= 4070 (length (graph-db::serialize key))))
+          (signals error (add-to-skip-list tree key nil)))
+        (is (equal '("a" "c")
+                   (bpt-cursor-keys (graph-db::make-cursor tree))))))))
+
 (test bplus-remove-by-value
   "GH #405: removing with a value removes only when the stored value
 matches.  The stored value was compared serialized with EQUAL, which

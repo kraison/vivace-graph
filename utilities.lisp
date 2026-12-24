@@ -8,6 +8,42 @@
   (declare (ignore condition))
   (muffle-warning))
 
+(defmacro holding-off-interrupts (&body body)
+  "BODY, which no time limit, other interrupt or end of its thread cuts:
+what comes meanwhile is acted on after it, unless a caller holds it off
+too.  Trap: nothing ends a BODY that never returns.  ECL lets some in all
+the same (GH #10047); a Lisp not named here runs BODY alone (GH #10029)."
+  #+sbcl
+  ;; A deadline is no interrupt: a wait for a lock looks at it itself.
+  `(sb-sys:with-deadline (:seconds nil :override t)
+     (sb-sys:without-interrupts ,@body))
+  #+ccl `(ccl:without-interrupts ,@body)
+  #+ecl `(mp:without-interrupts ,@body)
+  #+lispworks `(mp:with-interrupts-blocked ,@body)      ; not tried
+  #-(or sbcl ccl ecl lispworks) `(progn ,@body))
+
+(defmacro keeping-warnings ((collect) &body body)
+  "BODY, with each warning it signals logged, handed to the function COLLECT
+and muffled, so that no handler outside leaves BODY.  A warning without a
+MUFFLE-WARNING restart, which SIGNAL makes, passes by (GH #10029)."
+  (let ((keep (gensym "KEEP")) (c (gensym "C")))
+    `(let ((,keep ,collect))
+       (handler-bind ((warning (lambda (,c)
+                                 (when (find-restart 'muffle-warning ,c)
+                                   (log:warn "~A" ,c)
+                                   (funcall ,keep ,c)
+                                   (muffle-warning ,c)))))
+         ,@body))))
+
+(defmacro with-warnings-after (&body body)
+  "BODY, and then the warnings it signalled.  => BODY's values."
+  (let ((kept (gensym "KEPT")))
+    `(let ((,kept '()))
+       (multiple-value-prog1
+           (keeping-warnings ((lambda (c) (push c ,kept)))
+             ,@body)
+         (mapc #'warn (nreverse ,kept))))))
+
 (defun get-random-bytes (&optional (count 16))
   "COUNT random octets from the system, in a fresh vector."
   (%system-random-bytes count))
@@ -505,6 +541,27 @@ key goes on."
   (:method ((x vector)    (y string))    t)
   (:method ((x string)    (y vector))    nil))
 
+(defun %part-ordered-p (part)
+  "Has PART, a key or an atom in one, an order, and does it equal itself?"
+  (typecase part
+    ((or integer string symbol) t)
+    (float (= part part))               ; a NaN does not, or signals
+    ((simple-array (unsigned-byte 8) (*)) t)
+    (cons (loop for tail = part then (cdr tail)
+                while (consp tail)
+                always (%part-ordered-p (car tail))
+                finally (return (%part-ordered-p tail))))
+    (vector (every #'%part-ordered-p part))
+    ;; Of no kind that LESS-THAN knows: this signals.
+    (t (not (less-than part part)))))
+
+(defun check-entry-order (key place)
+  "Signal INDEX-ENTRY-ERROR when KEY, or a part of it, has no order: it
+could not be found again, or a search that met it would signal.  PLACE,
+as in that error, is the index's."
+  (unless (ignore-errors (%part-ordered-p key))
+    (error 'index-entry-error :key key :place place :reason :no-order)))
+
 (defun key-vector< (v1 v2)
   (cond ((= (array-dimension v1 0) 0)
          nil)
@@ -780,3 +837,31 @@ key goes on."
 (defun release-write-lock (lock)
   (setf (rw-lock-writer lock) nil)
   (ccl::unlock-rwlock (rw-lock-native lock)))
+
+;;; A plan of steps (GH #10043): what a commit is to store, worked out
+;;; before it takes effect.
+
+(defvar *planned-steps* :none
+  "The steps PLAN-OR-DO recorded, newest first, or :NONE where it does
+them.")
+
+(defmacro planned-steps (&body body)
+  "Run BODY with what it does through PLAN-OR-DO recorded, not done.
+=> the steps in order, for STORE-PLANNED-STEPS."
+  `(let ((*planned-steps* '()))
+     ,@body
+     (nreverse *planned-steps*)))
+
+(defun planning-p ()
+  (listp *planned-steps*))
+
+(defun plan-or-do (function &rest arguments)
+  "Call FUNCTION, a symbol, on ARGUMENTS, or record that in the plan that
+is being made."
+  (if (planning-p)
+      (progn (push (cons function arguments) *planned-steps*) nil)
+      (apply function arguments)))
+
+(defun store-planned-steps (steps)
+  (loop for (function . arguments) in steps
+        do (apply function arguments)))

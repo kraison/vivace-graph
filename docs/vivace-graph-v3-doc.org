@@ -589,7 +589,7 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 - *On Shutdown:* When you call ~close-graph~, all files are safely synced to disk, and only then is the ~.dirty~ file deleted.
 - *On Next Startup:* When you next call ~open-graph~, it first checks for the existence of the ~.dirty~ file.
   - If the file is *not* present, it means the last session was closed cleanly. The graph opens normally.
-  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. Each file's header carries its transaction-id, written under the commit lock just before the rename that gives the file its name, so a file a killed process leaves carries it too (#537; before 5.2.0 it was written after the lock, and such a file had 0). A store that may hold geometries has its spatial indexes derived again from its nodes at the next open after a kill, whether or not a log file or the marker is left: ~spatial-indexes.dat~ says whether a clean close wrote it (#10030). Recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). A header of 0 is accepted: a file left by a crash under an older release has it. ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246). A cleanly closed store has no ~.dirty~, so ~make-graph~ and ~make-memory-graph~ also refuse a location holding one of the files only a store writes (~heap.dat~, ~schema.dat~ or ~graph.img~) with ~store-already-exists-error~, whose ~store-already-exists-location~ reader names it (#587). Before that, ~make-graph~ over a closed store reset its heap's allocation before failing, and the next open wrote over the store's nodes. A make that fails before it has built a store removes those files again, so a retry runs; a disk make that fails later leaves a whole, empty store, which ~open-graph~ opens (GH #224).
+  - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. A commit marks its file as applied, in the file's header, before a later commit can be applied, and an open replays no marked file (#10027). So one that is still there, because the process was killed or another program held the file, cannot bring an older value back; a later commit, the close or the next open deletes it. If a file can be neither marked nor deleted, the next commit that writes signals ~older-transaction-unsettled-error~ and changes nothing (~older-transaction-file~ and ~older-transaction-cause~ name the file and the reason): free the file and try again (#10029). Each file's header carries its transaction-id, written under the commit lock just before the rename that gives the file its name, so a file a killed process leaves carries it too (#537; before 5.2.0 it was written after the lock, and such a file had 0). A store that may hold geometries has its spatial indexes derived again from its nodes at the next open after a kill, whether or not a log file or the marker is left: ~spatial-indexes.dat~ says whether a clean close wrote it (#10030). Recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). A header of 0 is accepted: a file left by a crash under an older release has it. ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246). A cleanly closed store has no ~.dirty~, so ~make-graph~ and ~make-memory-graph~ also refuse a location holding one of the files only a store writes (~heap.dat~, ~schema.dat~ or ~graph.img~) with ~store-already-exists-error~, whose ~store-already-exists-location~ reader names it (#587). Before that, ~make-graph~ over a closed store reset its heap's allocation before failing, and the next open wrote over the store's nodes. A make that fails before it has built a store removes those files again, so a retry runs; a disk make that fails later leaves a whole, empty store, which ~open-graph~ opens (GH #224).
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
 
@@ -832,6 +832,35 @@ The transaction manager is the central orchestrator responsible for:
 Every operation that modifies the graph occurs within the context of the currently active transaction, which is bound to the special variable ~*transaction*~.
 
 Once ~with-transaction~ has committed, it calls each function on ~*after-commit-hooks*~ with the committed transaction, on the committing thread, after its retry loop has returned and outside every lock and the ~*transaction*~ binding, so a hook may open a transaction of its own; a body that unwound or a commit that was refused calls none. This is the seam the forward evaluation of rules plugs into (~docs/rules.md~, "Forward evaluation").
+
+*A time limit round a transaction.* A limit such as ~bt:with-timeout~, an interrupt from another thread, or the end of the thread can stop a transaction in its body, while it waits for the commit lock and while it is validated: then nothing is committed. A transaction stopped in the wait for that lock still needs it to clean up, so its caller is told only when the lock is free; on Clozure CL the wait itself takes no notice of a limit until then. Once its log file has its name, all of these wait until the commit is written (#10029). So a limit can come a little late, and the caller can be told of it although the transaction took effect. ~transaction-committed-p~ tells the two apart:
+
+#+BEGIN_SRC lisp
+  (let ((tx nil))
+    (handler-case
+        (bt:with-timeout (2)
+          (with-transaction ()
+            (setf tx *transaction*)   ; a retry sets its own
+            (make-user :name "Alice")))
+      (bt:timeout ()
+        (if (and tx (transaction-committed-p tx))
+            :committed-late      ; and see the hooks, below
+            :nothing-changed))))
+#+END_SRC
+
+*A late limit skips the after-commit hooks.* It leaves from the commit itself, before the first of them is called, and one that comes a little later cuts a hook short. The commit stands, and an error in the log says that its hooks were skipped. With forward rules enabled, what they would have derived is then missing: ~run-rules~ derives it.
+
+A warning signalled during the commit, by a view's map function for instance, is logged at once, and signalled again after the hooks, so a handler that leaves from it cannot leave a commit half done. It is in the log only when the attempt was refused, when a hook signals an error, or after a late limit.
+
+*Your own functions run before the commit takes effect* (#10043): a view's map and reduce functions, a ~node-geometry~ method, the ~:canonicalize~ function of an index, a count index's ~:current-p~ function, a commit validator and a slave's ~:replication-filter~. An error in one of them reaches the caller of ~with-transaction~ and nothing is stored; a time limit that goes off there does the same. The commit lock is held meanwhile, so one that never returns stops all other commits until a limit ends it. Keep them short, and do no input or output in them.
+
+- *They may only read.* One that makes, saves or deletes a node, sets a slot of a node that the transaction writes, or commits a transaction that writes to the same store gets ~write-during-commit-error~, and the commit is refused (#10053). A transaction that only reads is fine; it is not logged, and calls no hooks.
+- *They see the transaction as if it were applied*: its new nodes and edges, and none that it deletes. A view is the exception: they read it as it was before the commit. A commit validator reads through ~make-commit-view~ instead.
+- *They must give keys that an index can hold.* One without an order, such as a hash table or a complex number, one that cannot be stored, or one too long for a B+ tree index (key and value together take at most about 4,000 octets there) signals ~index-entry-error~, which names the index and the key.
+
+*Nothing cuts the writing itself*, which comes after them. A lock that another thread keeps for long while the commit writes holds up a limit (~docs/commit-steps.md~ lists the locks). On ECL a limit can still cut a commit (#10047). When an open applies the log files that a kill left, and in a slave's apply, a restore and a device's pull, your functions still run during the writing (#10046): an error there leaves part of a transaction, and a limit does not go off.
+
+~transaction-committed-p~ tells a late limit from an early one. *After an error in the writing itself* (a full disk) it is NIL too, although part of the transaction is in the store and the next open applies all of it: close the store and open it again before another commit (#10045).
 
 *** The ~with-transaction~ Macro
 
@@ -1952,6 +1981,12 @@ Our view will operate on the ~follows~ edge class.
 4.  It computes `(apply #'+ '(1 1))`, which returns `2`.
 5.  The view stores the final aggregated result: the key `"<bob's-id>"` now maps to the reduced value `2`.
 
+*What the functions can count on:*
+- A key that the map function yields twice for one node is one row, with the value yielded last (#10040).
+- The reduce function gets a key's rows in no particular order, and one of its values may be a total it returned before. ~+~, ~max~ and the like allow for that; an average does not: yield sums and counts instead.
+- A key without rows has no total, and neither has a view without rows (#10040).
+- Both run before the commit takes effect, may only read, and see every view as it was before the commit (Chapter 5). While a view is rebuilt, its map function must not read a view of the same class (#10055).
+
 This follower count is now stored directly in the view's index and is updated automatically whenever a user gains or loses a follower.
 
 *** Querying Views with ~invoke-graph-view~ and ~map-reduced-view~
@@ -2111,7 +2146,7 @@ or, for a slot you would rather not annotate on the class, with the standalone ~
   (def-index user email :social-app :canonicalize string-downcase)
 #+END_SRC
 
-Both forms produce the same index; ~def-index~ may even be evaluated before its graph exists (it is reconciled at open, like ~def-view~). A slot made ~:index~ or ~:unique~ on a type whose nodes are already stored is built at the next open from those nodes, as a new ~def-index~ or ~def-unique~ is (#599, #600); so is a geometry slot made ~:index~, whose index is the spatial one (#602). The same happens when an older release that lacked the declaration dropped the index from the store's sidecar. A duplicate already stored under a new ~:unique~ slot is logged, and the first node keeps the value; a value whose key cannot be built (its canonicalizer signals) is logged and left out, and the open goes on.
+Both forms produce the same index; ~def-index~ may even be evaluated before its graph exists (it is reconciled at open, like ~def-view~). Evaluated while the graph is open, it builds the index at once, and commits wait until that is done, as they do for ~def-unique~, ~def-count-index~ and the ~regenerate-~ functions (#10061): declare an index over a large store when writers can wait. A slot made ~:index~ or ~:unique~ on a type whose nodes are already stored is built at the next open from those nodes, as a new ~def-index~ or ~def-unique~ is (#599, #600); so is a geometry slot made ~:index~, whose index is the spatial one (#602). The same happens when an older release that lacked the declaration dropped the index from the store's sidecar. A duplicate already stored under a new ~:unique~ slot is logged, and the first node keeps the value; a value whose key cannot be built (its canonicalizer signals) is logged and left out, and the open goes on.
 
 Semantics:
 
@@ -3758,10 +3793,10 @@ The communication protocol between master and slave is designed for efficiency a
     - It then streams all subsequent log files in their entirety.
     - Each transaction is sent as a header packet followed by one packet for each write, and only once all of it is in the log. One the master is still appending reaches the slave through the session's mailbox instead (#547).
     - A master killed in a commit, after the transaction is durable and before all of it is in the log, recovers the transaction when it is next opened. That open first writes to the log what is missing there, so every slave is sent the transaction, once (#551).
-    - A commit that cannot be written to the log, because the disk is full for instance, is refused: the caller gets the error, and neither the store nor the log keeps anything of it (#556). If its ~.txn~ file cannot be removed either, an error in the Lisp log says that the next open will apply it.
+    - A commit that cannot be written to the log, because the disk is full for instance, is refused: the caller gets the error, and neither the store nor the log keeps anything of it (#556). Its ~.txn~ file is marked and removed. If it can be neither, an error in the Lisp log says that the next open will apply it.
     - Open a killed master with ~:master-p t~. Any other open recovers the transaction without logging it, as it logs nothing else it commits, and no slave is sent it.
     - A log that ends part way through a transaction, with a later log after it, was left by a master recovered under release 5.2.1 or older, or without ~:master-p~. The master sends nothing past it, so as not to drop that transaction, and logs an error each time a slave asks; that slave has to be made again.
-    - A transaction the master commits /while/ the slave catches up is in the log it is streaming and in the session's mailbox as well, so the slave is sent it twice. The slave applies a transaction only when its id is above the highest it has applied (~apply-replicated-transaction~), which drops the second copy: an apply is not idempotent, and a create applied twice was counted twice (#504).
+    - A transaction the master commits /while/ the slave catches up is in the log it is streaming and in the session's mailbox as well, so the slave is sent it twice. The slave applies a transaction only when its id is above the highest it has applied (~apply-replicated-transaction~), which drops the second copy: an apply is not idempotent, and a create applied twice was counted twice (#504). That copy's file is marked as applied before it gets its name, so a slave killed before it drops it does not replay it (#10035).
 
 3.  *Real-Time Replication:* Once the slave is fully caught up with the historical logs, the master keeps the connection open. Whenever a new transaction is committed on the master, the `replicate-transaction` method is called, which immediately broadcasts the serialized transaction packet to all connected slaves.
 
@@ -4270,6 +4305,8 @@ Under the hood, indexing goes through the ~node-geometries~ generic function, wh
     (slot-value o 'location))
 #+END_SRC
 
+An error in the method refuses the commit, and the method may only read (Chapter 5, "A time limit round a transaction").
+
 *One index per declaring class per geometry slot.* Spatial indexes form a registry keyed ~(owner-class . slot)~, exactly like ~:unique~, ~:vector-index~ and ~:index~. Each spatially indexed class+slot gets its /own/ index, which is what lets a query be scoped to just one class (see /Querying/ below). Two consequences are worth stating:
 
 - A geometry slot declared on a *mixin* gives all of that mixin's subclasses /one shared/ index — the index is owned by the class that /declares/ the slot, not by each subclass. Sibling subclasses are then kept apart at query time by the scope's type filter, not by storage — and that filter runs /inside/ the index scan, so sharing an index costs a scoped query nothing. A class that declares its own geometry slot (no mixin) gets an index to itself.
@@ -4764,7 +4801,7 @@ Having no heap, an in-memory graph's durable record is the same write-ahead tran
 
 Persisting the derived structures in the image — rather than rebuilding them on open — is what keeps open fast; rebuilding aggregate (reduce) views in particular is expensive.
 
-You may force a checkpoint at any time with ~checkpoint-memory-graph~, which writes the image and clears the journal *now*, without closing. This matters for a *peer device* (Chapter 16): pulled state is applied directly and is not journaled, so it is durable only through the image. Call ~checkpoint-memory-graph~ after a ~peer-sync~ so a restart need not re-sync the pulled subgraph: without it, the device's next ~peer-sync~ after a restart is a full resync (#573).
+You may force a checkpoint at any time with ~checkpoint-memory-graph~, which writes the image and clears the journal *now*, without closing. Commits wait while it runs: one between the image and the clearing would be in neither (#10034). This matters for a *peer device* (Chapter 16): pulled state is applied directly and is not journaled, so it is durable only through the image. Call ~checkpoint-memory-graph~ after a ~peer-sync~ so a restart need not re-sync the pulled subgraph: without it, the device's next ~peer-sync~ after a restart is a full resync (#573).
 
 *** Eager vs. lazy: the open-latency trade-off
 
@@ -8459,6 +8496,9 @@ This chapter provides a categorized reference for the most important exported sy
 
 - ~rollback ( &optional transaction)~ ::
   Manually rolls back the current ~*transaction*~.
+
+- ~transaction-committed-p (transaction)~ ::
+  True once the transaction has taken effect, whatever its thread is told afterwards: a time limit or an error of a hook does not undo it.  NIL means that nothing changed, unless the commit failed with an error in its writing (Chapter 5, "A time limit round a transaction").
 
 **** Node Operations (CRUD)
 - ~make-<class-name> (&key ... )~ ::

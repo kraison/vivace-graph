@@ -132,7 +132,8 @@ steps, phase inversions, or cycles (spec 4.1)."
         (prin1 record out)
         (terpri out)
         (finish-output out)))
-    (rename-file tmp path)
+    (%posix-rename (uiop:native-namestring (merge-pathnames tmp))
+                   (uiop:native-namestring (merge-pathnames path)))
     record))
 
 (defun %step-fingerprint (step)

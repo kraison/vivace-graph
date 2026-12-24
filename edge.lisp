@@ -19,6 +19,10 @@
            :persistent nil :ephemeral nil :meta t))
   (:metaclass node-class))
 
+(defmethod (setf weight) :before (new-value (edge edge))
+  (declare (ignore new-value))
+  (when *transaction* (%check-node-not-committing edge 'weight)))
+
 (defmethod print-object ((node edge) stream)
   (format stream "#<~A ~S REV ~S (~S -> ~S)>"
           (type-of node) (string-id (id node))

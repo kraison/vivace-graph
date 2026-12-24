@@ -9,6 +9,14 @@
                 apply-tx-writes-to-count-indexes
                 validate-value-constraints validate-cardinality-constraints
                 validate-domain-range-constraints))
+;; write-plan.lisp (GH #10043).
+(declaim (ftype (function (t t t) t) plan-writes)
+         (ftype (function (t) t) withdraw-plan write-plan-writes
+                write-plan-views write-plan-spatial write-plan-unique
+                write-plan-secondary write-plan-counts))
+;; view-plan.lisp (GH #10043).
+(declaim (ftype (function (t t &key (:check-p t)) t) plan-view-writes)
+         (ftype (function (t t) t) store-view-plans))
 ;; count-journal.lisp (GH #521).
 (declaim (ftype (function (t t t) t)
                 prepare-count-pass finish-count-pass count-replay-mode))
@@ -598,6 +606,17 @@ inside the transaction, mutate the copy, then SAVE it."
     each (NODE-ID SLOT LAMPORT ORIGIN), or (NODE-ID) to drop a deleted
     node's.  Set as it is committed: after that a newer commit may have
     stamped the field (GH #562).")
+   (write-plan
+    :initform nil
+    :accessor write-plan
+    :documentation "What the commit is to store, a WRITE-PLAN, from
+    PLAN-WRITES until it is stored or withdrawn (GH #10043).")
+   (kept-warnings
+    :initform '()
+    :accessor kept-warnings
+    :documentation "The warnings that this transaction's commit signalled
+    under the manager lock, oldest first.  CALL-WITH-TRANSACTION issues them
+    after the hooks, when it is committed (GH #10029).")
    (bytes-components
     :initarg :bytes-components
     :initform '()
@@ -914,9 +933,25 @@ tearing down mmaps (GH #170, fix round 1)."
     ;; never less.  Reading it inside the lock now (rather than before
     ;; it) costs nothing -- TM-PEEK-EPOCH is itself lock-free.
     (let* ((epoch (tm-peek-epoch transaction-manager))
+           (stored (storing-epoch transaction-manager))
            (token (incf (read-pin-counter transaction-manager))))
-      (setf (gethash token (read-pins transaction-manager)) epoch)
+      ;; What that commit is yet to replace, this reader still sees.
+      (setf (gethash token (read-pins transaction-manager))
+            (if stored (min stored epoch) epoch))
       token)))
+
+(defmacro with-storing-epoch ((transaction-manager) &body body)
+  "BODY, which draws the id of a commit and stores it whole.  A read pin
+taken meanwhile is no later than that id: it was, and the next commit freed
+what the reader read (GH #10059)."
+  (let ((tm (gensym "TM")))
+    `(let ((,tm ,transaction-manager))
+       (flet ((note (epoch)
+                (with-recursive-lock-held ((read-pins-lock ,tm))
+                  (setf (storing-epoch ,tm) epoch))))
+         (note (tm-current-epoch ,tm))
+         (unwind-protect (progn ,@body)
+           (note nil))))))
 
 (defun unpin-read-epoch (transaction-manager token)
   (with-recursive-lock-held ((read-pins-lock transaction-manager))
@@ -1144,26 +1179,6 @@ APPLY-TRANSACTION)."
   write)
 
 
-;;; Applying transaction view updates
-
-(defgeneric apply-tx-write-to-views (write graph))
-
-(defmethod apply-tx-write-to-views ((write tx-create) graph)
-  (let ((node (node write)))
-    (log:debug "Apply ~A to views for ~A" write (type-of node))
-    (add-to-views graph node)))
-
-(defmethod apply-tx-write-to-views ((write tx-update) graph)
-  (let ((new-node (node write))
-        (old-node (old-node write)))
-    (log:debug "Apply ~A to views for ~A" write (type-of old-node))
-    (update-in-views graph new-node old-node)))
-
-(defmethod apply-tx-write-to-views ((write tx-delete) graph)
-  (let ((node (node write)))
-    (remove-from-views graph node)))
-
-
 ;;; Applying the transaction
 
 ;; The former process-global *HIGHEST-TRANSACTION-ID-LOCK* is gone:
@@ -1177,6 +1192,9 @@ APPLY-TRANSACTION)."
                    :type "dat"
                    :defaults (location graph))))
 
+(defvar *id-file* nil
+  "(GRAPH . DESCRIPTOR) while WITH-ID-FILE has GRAPH's id file open.")
+
 (defgeneric %write-highest-transaction-id (transaction-id graph)
   (:documentation "Unconditional raw overwrite of transaction-id.dat --
 no max, no lock.  For crash-fabricating tests; production writers go
@@ -1185,15 +1203,16 @@ watermark cache to the written value -- a deliberate rewind must not
 leave a stale higher cache behind (GH #237).  Not concurrency-safe;
 never call it on a graph with live committers.")
   (:method (transaction-id graph)
-    (let ((persist-file (highest-transaction-id-file graph))
-          (serialized (make-byte-vector 8)))
+    (let ((serialized (make-byte-vector 8)))
       (serialize-uint64 serialized transaction-id 0)
-      (with-open-file (stream persist-file
-                              :direction :output
-                              :element-type '(unsigned-byte 8)
-                              :if-does-not-exist :create
-                              :if-exists :overwrite)
-        (write-sequence serialized stream))
+      (if (eq graph (car *id-file*))
+          (%posix-pwrite-octets (cdr *id-file*) serialized 0)
+          (with-open-file (stream (highest-transaction-id-file graph)
+                                  :direction :output
+                                  :element-type '(unsigned-byte 8)
+                                  :if-does-not-exist :create
+                                  :if-exists :overwrite)
+            (write-sequence serialized stream)))
       (setf (watermark-cache graph) transaction-id)
       transaction-id)))
 
@@ -1239,6 +1258,30 @@ seed the cache (GH #237).")
                 (deserialize-uint64 serialized 0)))
             0)))))
 
+(defun call-with-id-file (graph function)
+  "WITH-ID-FILE's work.  The first call for GRAPH reads the id too, or the
+writing of the next one would.  A missing file is made with the id in it: an
+empty one, which a kill would leave, no open can read."
+  (with-recursive-lock-held ((watermark-lock graph))
+    (unless (watermark-cache graph)
+      (setf (watermark-cache graph) (load-highest-transaction-id graph))))
+  (let* ((file (highest-transaction-id-file graph))
+         (fd (handler-case (%posix-reopen file +o-wronly+)
+               (error (c)
+                 (when (probe-file file)
+                   (error c))
+                 (%write-highest-transaction-id (watermark-cache graph)
+                                                graph)
+                 (%posix-reopen file +o-wronly+)))))
+    (unwind-protect (let ((*id-file* (cons graph fd)))
+                      (funcall function))
+      (%posix-close fd))))
+
+(defmacro with-id-file ((graph) &body body)
+  "BODY with GRAPH's transaction-id.dat open for the id it writes, so that
+no commit takes effect whose id cannot be written (GH #10029)."
+  `(call-with-id-file ,graph (lambda () ,@body)))
+
 (defgeneric apply-tx-writes (writes graph)
   (:documentation "Apply WRITES to GRAPH's tables: a commit's, or a
 device's pull.  Each counts toward GRAPH-STATS's write rate (GH #641).")
@@ -1249,8 +1292,7 @@ device's pull.  Each counts toward GRAPH-STATS's write rate (GH #641).")
 
 (defgeneric apply-tx-writes-to-views (writes graph)
   (:method (writes graph)
-    (dolist (write writes)
-      (apply-tx-write-to-views write graph))))
+    (store-view-plans (plan-view-writes writes graph) graph)))
 
 ;;; Applying transaction spatial-index updates (public spatial extension).
 ;;;
@@ -1555,8 +1597,58 @@ rebuilds, the overlay -- iterates this (#60, spec §5.2)."
           collect (cons (cons (%node-spatial-owner-name class slot) slot)
                         geom))))
 
+;; Tests swap these.
+(declaim (notinline %store-spatial-entry %drop-spatial-entry))
+(defun %store-spatial-entry (idx place id geom cells tag)
+  "Insert the node ID, at GEOM, into IDX under CELLS.  PLACE is IDX's
+(OWNER SLOT), for the warning that it now covers more coarsely."
+  (let ((before (spatial-index-coarsest-precision idx)))
+    (%insert-spatial-cells idx id cells tag)
+    ;; §7.4: an insert whose cover was capped can LOWER the index's coarsest
+    ;; occupied precision, which widens every subsequent query's covering
+    ;; clamp.  Only this layer can name the node responsible -- the index
+    ;; itself sees a bare node-id -- so the warning is emitted here.
+    (let ((after (spatial-index-coarsest-precision idx)))
+      (when (< after before)
+        ;; NO sidecar save here.  The histogram lives in RAM between closes and
+        ;; is persisted at CLOSE-GRAPH; a crash (which loses the RAM copy)
+        ;; forces recovery, and OPEN-GRAPH re-derives every spatial index from
+        ;; the recovered node geometries after replaying the WAL (see the
+        ;; crash-recovery rebuild there), so a lost decrease is reconstructed
+        ;; from authoritative data rather than from a file written on the hot
+        ;; commit path under the transaction-manager lock.  §7.2's silent-miss
+        ;; concern is met by that rebuild, not by an incremental write.
+        (multiple-value-bind (mnl mnt mxl mxt) (geometry-bbox geom)
+          ;; Report REQUESTED vs GRANTED (§7.4): naming only the previous
+          ;; coarsest would tell an operator "coarsened to 4 (was 5)" on a
+          ;; second coarsening and never reveal that the index was CONFIGURED
+          ;; at 7 -- the number they need to judge how far selectivity has
+          ;; fallen and what a regenerate would restore.
+          (destructuring-bind (owner slot) place
+            (warn "Spatial index ~S.~S coarsened to precision ~D ~
+                   (configured ~D; previously ~D) for node ~S, bbox (~,4F ~
+                   ~,4F ~,4F ~,4F).  Queries on this index now cover at ~
+                   precision ~D.  Removing every node stored at that ~
+                   precision restores it automatically (the clamp is ~
+                   self-healing), or call ~
+                   (REGENERATE-SPATIAL-INDEX graph '~S '~S)."
+                  owner slot after (spatial-index-precision idx) before
+                  id mnl mnt mxl mxt after owner slot)))))))
+
+(defun %drop-spatial-entry (idx place id cells)
+  "Remove the node ID from under CELLS of IDX, whose (OWNER SLOT) is PLACE."
+  (let ((before (spatial-index-coarsest-precision idx)))
+    (%remove-spatial-cells idx id cells)
+    ;; Symmetric to the warning above: the clamp is self-healing, so note
+    ;; when removing this node gave the index its selectivity back.
+    (let ((after (spatial-index-coarsest-precision idx)))
+      (when (> after before)
+        (log:info "Spatial index ~S.~S recovered to precision ~D (was ~D) ~
+after removing node ~S." (first place) (second place) after before id)))))
+
 (defun %spatial-index-node (graph node)
-  "Insert NODE into the index of each of its geometries (NODE-GEOMETRIES, #60).
+  "Insert NODE into the index of each of its geometries (NODE-GEOMETRIES,
+#60), or plan that.
 
 A node whose geometry came from a declared :INDEX slot is keyed by (OWNER . SLOT);
 one reported by an application's own NODE-GEOMETRY method has no slot and is keyed
@@ -1566,55 +1658,22 @@ miss the entry the insert wrote."
   (unless (deleted-p node)
     (loop for (slot . geom) in (node-geometries node) do
       (let* ((owner (%node-spatial-owner-name (class-of node) slot))
-             (idx (%spatial-index-for graph owner slot))
-             (before (spatial-index-coarsest-precision idx)))
-        (spatial-index-insert idx (id node) geom (%node-spatial-type-tag node))
-        ;; §7.4: an insert whose cover was capped can LOWER the index's coarsest
-        ;; occupied precision, which widens every subsequent query's covering
-        ;; clamp.  Only this layer can name the node responsible -- the index
-        ;; itself sees a bare node-id -- so the warning is emitted here.
-        (let ((after (spatial-index-coarsest-precision idx)))
-          (when (< after before)
-            ;; NO sidecar save here.  The histogram lives in RAM between closes and
-            ;; is persisted at CLOSE-GRAPH; a crash (which loses the RAM copy) forces
-            ;; recovery, and OPEN-GRAPH re-derives every spatial index from the
-            ;; recovered node geometries after replaying the WAL (see the crash-
-            ;; recovery rebuild there), so a lost decrease is reconstructed from
-            ;; authoritative data rather than from a file written on the hot commit
-            ;; path under the transaction-manager lock.  §7.2's silent-miss concern
-            ;; is met by that rebuild, not by an incremental write.
-            (multiple-value-bind (mnl mnt mxl mxt) (geometry-bbox geom)
-              ;; Report REQUESTED vs GRANTED (§7.4): naming only the previous
-              ;; coarsest would tell an operator "coarsened to 4 (was 5)" on a
-              ;; second coarsening and never reveal that the index was CONFIGURED
-              ;; at 7 -- the number they need to judge how far selectivity has
-              ;; fallen and what a regenerate would restore.
-              (warn "Spatial index ~S.~S coarsened to precision ~D (configured ~D; ~
-                     previously ~D) for node ~S, bbox (~,4F ~,4F ~,4F ~,4F).  ~
-                     Queries on this index now cover at precision ~D.  Removing ~
-                     every node stored at that precision restores it automatically ~
-                     (the clamp is self-healing), or call ~
-                     (REGENERATE-SPATIAL-INDEX graph '~S '~S)."
-                    owner slot after (spatial-index-precision idx) before
-                    (id node) mnl mnt mxl mxt after owner slot))))))))
+             (idx (%spatial-index-for graph owner slot)))
+        (plan-or-do '%store-spatial-entry idx (list owner slot) (id node) geom
+                    (%spatial-entry-cells idx geom)
+                    (%node-spatial-type-tag node))))))
 
 (defun %spatial-unindex-node (graph node)
-  "Remove NODE from the index of each of its geometries (NODE-GEOMETRIES, #60);
-no-op for an index that does not exist (nothing was ever written).  Resolves the
-owner through %NODE-SPATIAL-OWNER-NAME, exactly as %SPATIAL-INDEX-NODE does."
-  (dolist (pair (node-geometries node))
-    (destructuring-bind (slot . geom) pair
-      (let* ((owner (%node-spatial-owner-name (class-of node) slot))
-             (idx (spatial-index-for graph owner slot)))
-        (when idx
-          (let ((before (spatial-index-coarsest-precision idx)))
-            (spatial-index-remove idx (id node) geom)
-            ;; Symmetric to the warning above: the clamp is self-healing, so note
-            ;; when removing this node gave the index its selectivity back.
-            (let ((after (spatial-index-coarsest-precision idx)))
-              (when (> after before)
-                (log:info "Spatial index ~S.~S recovered to precision ~D (was ~D) ~
-after removing node ~S." owner slot after before (id node))))))))))
+  "Remove NODE from the index of each of its geometries (NODE-GEOMETRIES,
+#60), or plan that; no-op for an index that does not exist (nothing was ever
+written).  Resolves the owner through %NODE-SPATIAL-OWNER-NAME, exactly as
+%SPATIAL-INDEX-NODE does."
+  (loop for (slot . geom) in (node-geometries node) do
+    (let* ((owner (%node-spatial-owner-name (class-of node) slot))
+           (idx (spatial-index-for graph owner slot)))
+      (when idx
+        (plan-or-do '%drop-spatial-entry idx (list owner slot) (id node)
+                    (%spatial-entry-cells idx geom))))))
 
 (defgeneric apply-tx-write-to-spatial-index (write graph)
   (:method (write graph) (declare (ignore write graph)) nil))
@@ -1626,8 +1685,10 @@ after removing node ~S." owner slot after before (id node))))))))))
   (%spatial-unindex-node graph (old-node write))
   (%spatial-index-node graph (node write)))
 
+;; Where it was stored: it may have been moved, and deleted at once
+;; (GH #10060).
 (defmethod apply-tx-write-to-spatial-index ((write tx-delete) graph)
-  (%spatial-unindex-node graph (node write)))
+  (%spatial-unindex-node graph (old-node write)))
 
 (defgeneric apply-tx-writes-to-spatial-index (writes graph)
   (:method (writes graph)
@@ -2026,24 +2087,39 @@ With no FILTER, returns WRITES unchanged."
                               graph)
             when reconciled collect it)))
 
+(defgeneric write-plan-of (transaction)
+  (:documentation "TRANSACTION's plan, or NIL: a replay, a slave, a
+restore and a pull have none, and call the application's code as they
+write (GH #10046).")
+  (:method (transaction)
+    (declare (ignore transaction))
+    nil)
+  (:method ((transaction tx))
+    (write-plan transaction)))
+
 (defgeneric apply-transaction (transaction graph)
   (:method (transaction graph)
     (with-transaction-lock (transaction)
-      (let ((writes (writes transaction))
-            ;; Bind *GRAPH* to the target so every index-maintenance sink that
-            ;; still defaults its graph/heap to *GRAPH* (e.g. index-list
-            ;; deserialization) targets THIS graph, not whatever is ambient on a
-            ;; slave/replay/multi-graph apply thread.  Defense-in-depth: the
-            ;; helpers below already thread GRAPH explicitly.
-            (*graph* graph)
-            ;; MVCC: every write in this transaction is stamped with this id.
-            (*commit-epoch* (transaction-id transaction))
-            (count-pass nil))
+      (let* ((plan (write-plan-of transaction))
+             (writes (if plan
+                         (write-plan-writes plan)
+                         (writes transaction)))
+             ;; Bind *GRAPH* to the target so every index-maintenance sink
+             ;; that still defaults its graph/heap to *GRAPH* (e.g. index-list
+             ;; deserialization) targets THIS graph, not whatever is ambient
+             ;; on a slave/replay/multi-graph apply thread.  Defense-in-depth:
+             ;; the helpers below already thread GRAPH explicitly.
+             (*graph* graph)
+             ;; MVCC: every write in this transaction is stamped with this id.
+             (*commit-epoch* (transaction-id transaction))
+             ;; A pass runs here even inside another transaction's plan.
+             (*planned-steps* :none)
+             (count-pass nil))
         ;; Subset replication: on a slave with a replication-filter, drop the
         ;; writes outside its subset BEFORE applying, so the lhash, views and
         ;; spatial index all stay consistent.  The highest-transaction-id is
         ;; still advanced below, so filtered transactions are not re-requested.
-        (when (slave-graph-p graph)
+        (when (and (slave-graph-p graph) (null plan))
           (setq writes (reconcile-slave-writes
                         writes (replication-filter graph) graph)))
         ;; The counts are planned and recorded before a write reaches
@@ -2054,11 +2130,19 @@ With no FILTER, returns WRITES unchanged."
           (let ((hook *after-apply-tx-writes-hook*))
             (setf *after-apply-tx-writes-hook* nil)
             (funcall hook)))
-        (apply-tx-writes-to-views writes graph)
-        (apply-tx-writes-to-spatial-index writes graph)
+        (cond (plan
+               (store-view-plans (write-plan-views plan) graph)
+               (store-planned-steps (write-plan-spatial plan)))
+              (t
+               (apply-tx-writes-to-views writes graph)
+               (apply-tx-writes-to-spatial-index writes graph)))
         (apply-tx-writes-to-vector-segments writes graph)
-        (apply-tx-writes-to-unique-indexes writes graph)   ; issue #6
-        (apply-tx-writes-to-secondary-indexes writes graph) ; general ordered index
+        (cond (plan
+               (store-planned-steps (write-plan-unique plan))
+               (store-planned-steps (write-plan-secondary plan)))
+              (t
+               (apply-tx-writes-to-unique-indexes writes graph) ; issue #6
+               (apply-tx-writes-to-secondary-indexes writes graph)))
         (finish-count-pass count-pass writes graph) ; GH #361, #521
         (reap-old-versions writes graph)
         (persist-highest-transaction-id (transaction-id transaction) graph)))))
@@ -2076,7 +2160,9 @@ With no FILTER, returns WRITES unchanged."
 ;;;
 ;;;   - 8 bytes for the header size (fixed)
 ;;;
-;;;   - 1 byte for flags; currently unused
+;;;   - 1 byte for flags: +TX-APPLIED+ in the .txn file of a transaction
+;;;     that is applied, or refused; 0 otherwise, and always in a log and
+;;;     on the wire (GH #10027)
 ;;;
 ;;;   - 1 byte for type (#\x72)
 ;;;
@@ -2128,6 +2214,10 @@ With no FILTER, returns WRITES unchanged."
 ;; before the rename, and feed-journaling graphs patch it into the
 ;; in-memory bytes (#422, #537).
 (defconstant +tx-header-id-offset+ 10)
+
+(defconstant +tx-header-flags-offset+ 8)
+(defconstant +tx-applied+ 1
+  "In the flags of a .txn file: no open replays it (GH #10027).")
 
 (defun serialize-tx-header (tx vector offset id)
   (serialize-uint64 vector +tx-header-size+ offset)
@@ -2696,7 +2786,7 @@ pulled write that failed part way has left GRAPH to repair."
   (when (and (peer-graph-p graph) (not (pull-damaged-p graph)))
     (let ((file (peer-pull-pending-file graph)))
       (when (probe-file file)
-        (delete-file file)))
+        (%delete-file file)))
     (setf (pull-pending-p graph) nil)))
 
 ;;; Device push-ack (Branch B): the highest of the device's OWN feed-seqs that the
@@ -2880,14 +2970,26 @@ RECORD is PEER-RECORD's of CHANGES."
   (apply-stamp-changes graph changes record)
   (record-applied-op graph (first op) (third op)))
 
-(defun withdraw-transaction-file (transaction)
-  "Undo the rename that committed TRANSACTION, which could not be logged."
+;; Tests swap it with (SETF FDEFINITION).  Before its first caller: ECL
+;; calls a function of the same file directly.
+(declaim (notinline %flag-transaction-file))
+
+(defvar *delete-committed-transaction-files* t
+  "NIL keeps a commit's .txn file, under the type \"committed\".")
+
+(defun withdraw-transaction-file (transaction fd)
+  "Undo the rename that committed TRANSACTION, which could not be logged.
+FD is its file's descriptor."
   (let ((file (transaction-pathname transaction)))
-    (handler-case (delete-file file)
+    (handler-case (%flag-transaction-file fd)
       (error (c)
-        (log:error "Transaction ~D was refused, but ~A cannot be removed ~
-(~A): the next open will apply it"
-                   (transaction-id transaction) file c)))))
+        (log:error "Transaction ~D was refused, but ~A cannot be marked ~
+(~A): if it cannot be deleted either, the next open will apply it"
+                   (transaction-id transaction) file c)
+        (note-unmarked-file file (transaction-manager transaction))))
+    ;; Never kept as "committed".
+    (let ((*delete-committed-transaction-files* t))
+      (discard-transaction-file file (transaction-manager transaction)))))
 
 (defun prepare-tx-persistence (transaction)
   "Serialize TRANSACTION into its BYTES slot and write them to a temp file.
@@ -2918,7 +3020,7 @@ the wire vector."
                     (setf written t))
           (unless written
             (%posix-close fd)
-            (ignore-errors (delete-file tmp))))))
+            (ignore-errors (%delete-file tmp))))))
     (values tmp fd)))
 
 ;;; The .txn header id is written under the manager lock, before the
@@ -2982,7 +3084,8 @@ suppression onto any OTHER graph committing on the same thread."
         (log-transaction transaction
                          (if op
                              (join-octets packet (bytes transaction))
-                             (bytes transaction)))
+                             (bytes transaction))
+                         fd)
         (when op
           (record-committed-op gr op changes record))))))
 
@@ -2998,6 +3101,23 @@ suppression onto any OTHER graph committing on the same thread."
       (when (typep transaction 'tx)
         (%note-own-write write transaction)))
     node))
+
+(defun %check-not-committing (operation node &optional slot)
+  "Signal when *TRANSACTION* is being committed: its log file is written,
+and what a function that the commit calls writes is not in it (GH #10053)."
+  (when (and (typep *transaction* 'tx)
+             (eql (state *transaction*) :committing))
+    (error 'write-during-commit-error
+           :operation operation :node node :slot slot)))
+
+(defun %check-node-not-committing (node slot)
+  "Signal when *TRANSACTION* is being committed and NODE is one it writes.
+A copy that was not saved is the function's own."
+  (when (typep *transaction* 'tx)
+    (let ((write (gethash (id node) (table (write-set *transaction*)))))
+      (when (or (and write (eq node (node write)))
+                (node-created-in-transaction-p node *transaction*))
+        (%check-not-committing :set node slot)))))
 
 (defgeneric create-node (node graph)
   (:method (node graph)
@@ -3020,6 +3140,7 @@ suppression onto any OTHER graph committing on the same thread."
         (unless (eq graph txn-graph)
           (error 'cross-graph-transaction-error
                  :node node :transaction-graph txn-graph :node-graph graph))))
+    (%check-not-committing :make node)
     (%create-node node graph *transaction*)))
 
 (defmethod create-node :around (node graph)
@@ -3115,6 +3236,7 @@ NEW-NODE was not produced by COPY.")
     ;; anyway. That compound action inhibits auto-wrapping.
     (unless *transaction*
       (error 'no-transaction-in-progress))
+    (%check-not-committing :save new-node)
     (let ((old-node (gethash new-node (copies *transaction*))))
       (unless old-node
         (error 'modifying-non-copy
@@ -3150,6 +3272,7 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
       (when (and home (not (eq home txn-graph)))
         (error 'cross-graph-transaction-error
                :node node :transaction-graph txn-graph :node-graph home)))
+    (%check-not-committing :delete node)
     (let ((old-node (%transaction-pre-image node *transaction*))
           ;; %COPY, not the public COPY: same dispatch (so an edge's
           ;; FROM/TO/WEIGHT survive), minus the create-set guard -- a node
@@ -3236,6 +3359,11 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
    (read-pin-counter
     :accessor read-pin-counter
     :initform 0)
+   (storing-epoch
+    :accessor storing-epoch
+    :documentation "An id no later than that of the commit that is being
+    stored, or NIL.  Set under READ-PINS-LOCK."
+    :initform nil)
    ;; Detach quiescence (GH #170).  T = accepting everything.  :READ-ONLY =
    ;; pins/reads yes, new transactions no (Task 2's shadow window).
    ;; :OPENING = same admit-pins/refuse-transactions shape as :READ-ONLY,
@@ -3249,7 +3377,19 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
    (accepting-p
     :accessor accepting-p
     :initarg :accepting-p
-    :initform t)))
+    :initform t)
+   (left-files
+    :accessor left-files
+    :documentation "The .txn files, the oldest first, that are done with
+    and could not be deleted: another program holds them (GH #10008).
+    Read and set under the manager lock."
+    :initform nil)
+   (unmarked-files
+    :accessor unmarked-files
+    :documentation "The .txn files whose transaction is applied, or was
+    refused, and that do not say so: the mark failed (GH #10029).  Read
+    and set under the manager lock."
+    :initform nil)))
 
 (defmethod print-object ((transaction-manager transaction-manager) stream)
   (print-unreadable-object (transaction-manager stream :type t)
@@ -3263,17 +3403,28 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
                  :type "log"
                  :defaults (persistent-transaction-directory graph)))
 
+(defun first-tx-id (graph)
+  "The first id for a transaction of GRAPH, just opened: above every one
+applied, and every one that still has a file.  A refused one may (GH
+#10027), and its id must not get a second."
+  ;; A peer device applies pulled nodes at the HUB's epoch, so its counter
+  ;; must dominate the pull-cursor (the pull frontier T >= every applied
+  ;; epoch) as well as its own feed-seq -- else a local edit transaction
+  ;; opens below a pulled node's epoch and MVCC-hides it (peer-observe-epoch).
+  (1+ (max (load-highest-transaction-id graph)
+           (if (peer-graph-p graph)
+               (load-peer-pull-cursor graph)
+               0)
+           (reduce #'max (transaction-files graph)
+                   :key #'transaction-file-id :initial-value 0))))
+
 (defmethod initialize-instance :after ((instance transaction-manager)
                                        &key &allow-other-keys)
   (let* ((graph (graph instance))
-         ;; A peer device applies pulled nodes at the HUB's epoch, so its counter
-         ;; must dominate the pull-cursor (the pull frontier T >= every applied
-         ;; epoch) as well as its own feed-seq -- else a local edit transaction
-         ;; opens below a pulled node's epoch and MVCC-hides it (peer-observe-epoch).
-         (tx-id-counter (1+ (max (load-highest-transaction-id graph)
-                                 (if (peer-graph-p graph)
-                                     (load-peer-pull-cursor graph)
-                                     0)))))
+         (tx-id-counter (first-tx-id graph)))
+    (setf (left-files instance)
+          (remove-if-not #'transaction-file-flagged-p
+                         (transaction-files graph)))
     (setf (tx-id-counter instance) tx-id-counter)
     (setf (replication-log-file instance)
           (replication-log-pathname graph tx-id-counter))))
@@ -3301,9 +3452,9 @@ stops appearing in queries.  MARK-DELETED is the usual entry point.")
   (%posix-ftruncate (replication-log tm) (replication-log-size tm))
   (setf (replication-log-torn-p tm) nil))
 
-(defun log-transaction (transaction octets)
-  "Append OCTETS, the log entry of TRANSACTION, whose .txn file has its
-name, to the replication log.  When that fails, or is left, undo both:
+(defun log-transaction (transaction octets fd)
+  "Append OCTETS, the log entry of TRANSACTION, whose .txn file, open as FD,
+has its name, to the replication log.  When that fails, or is left, undo both:
 the log is cut back, then the file is removed.  The manager lock is held
 and nothing is applied, so TRANSACTION is not committed (GH #556).  A log
 that cannot be cut back takes no entry until it can."
@@ -3327,7 +3478,7 @@ that cannot be cut back takes no entry until it can."
               (error (c)
                 (log:error "~A has part of a transaction at its end: ~A"
                            (replication-log-file tm) c)))
-            (withdraw-transaction-file transaction)))))))
+            (withdraw-transaction-file transaction fd)))))))
 
 (defgeneric close-replication-log (graph)
   (:method (graph)
@@ -3346,11 +3497,21 @@ that cannot be cut back takes no entry until it can."
   `(call-with-transaction-manager-lock (lambda () ,@body)
                                        ,transaction-manager))
 
+(defun %log-skipped-hooks (tx)
+  "Log that TX has taken effect and its thread leaves before the hooks."
+  (when (and *after-commit-hooks* (transaction-committed-p tx))
+    (log:error "Transaction ~D is committed, but its thread was told to ~
+leave meanwhile: none of the after-commit hooks is called for it"
+               (transaction-id tx))))
+
 (defmethod call-with-transaction (fun transaction-manager)
   (let ((committed-tx nil)
+        (last-tx nil)
+        (hooks-due-p t)
         (attempt-count 0))
     (flet ((call-transaction-fun ()
-             (let ((*transaction* (create-transaction transaction-manager))
+             (let ((*transaction* (setf last-tx (create-transaction
+                                                 transaction-manager)))
                    ;; This attempt's: one before it may have ended (GH #563).
                    (completed nil))
                (unwind-protect
@@ -3368,24 +3529,37 @@ that cannot be cut back takes no entry until it can."
                  (unwind-protect
                       (when completed
                         (funcall *end-of-transaction-action* *transaction*)
-                        (setf committed-tx *transaction*))
-                   (cleanup-transaction *transaction*))))))
-      (multiple-value-prog1
-          (loop
-            (when (<= *maximum-transaction-attempts* attempt-count)
-              (with-transaction-manager-lock (transaction-manager)
-                (return (call-transaction-fun))))
-            (handler-case
-                (return (call-transaction-fun))
-              (validation-conflict ()
-                (incf attempt-count))))
-        ;; *AFTER-COMMIT-HOOKS*: here, after the loop, so the
-        ;; retry-exhausted path's manager lock is released too.
-        (when committed-tx
-          ;; A hook's commits are not the re-homed op (GH #562).
-          (let ((*peer-rehome-op* nil))
-            (dolist (hook *after-commit-hooks*)
-              (funcall hook committed-tx))))))))
+                        ;; It is active yet if a commit's function only
+                        ;; read in it.
+                        (unless (eql (state *transaction*) :active)
+                          (setf committed-tx *transaction*)))
+                   ;; Whole, whatever the caller's limit: a file or an
+                   ;; entry left here stays for the image's life.
+                   (holding-off-interrupts
+                     (cleanup-transaction *transaction*)))))))
+      (unwind-protect
+           (multiple-value-prog1
+               (loop
+                 (when (<= *maximum-transaction-attempts* attempt-count)
+                   (with-transaction-manager-lock (transaction-manager)
+                     (return (call-transaction-fun))))
+                 (handler-case
+                     (return (call-transaction-fun))
+                   (validation-conflict ()
+                     (incf attempt-count))))
+             ;; *AFTER-COMMIT-HOOKS*: here, after the loop, so the
+             ;; retry-exhausted path's manager lock is released too.
+             (setf hooks-due-p nil)
+             (when committed-tx
+               ;; A hook's commits are not the re-homed op (GH #562).
+               (let ((*peer-rehome-op* nil))
+                 (dolist (hook *after-commit-hooks*)
+                   (funcall hook committed-tx)))
+               ;; Last: a caller's handler may leave from here (GH #10029).
+               (mapc #'warn (kept-warnings committed-tx))))
+        ;; A late limit leaves from the commit itself (GH #10029).
+        (when (and hooks-due-p last-tx)
+          (%log-skipped-hooks last-tx))))))
 
 (defgeneric add-transaction (transaction transaction-manager)
   (:method (transaction transaction-manager)
@@ -3764,13 +3938,111 @@ a memory graph, the graphs WITH-AS-OF refuses for the same reason
 
 ;;; Commit sequence
 
-(defvar *delete-committed-transaction-files* t)
+(defun %flag-transaction-file (fd &optional (flags +tx-applied+))
+  "Set the flags of the .txn file open as FD."
+  (%posix-pwrite-octets fd
+                        (make-array 1 :element-type '(unsigned-byte 8)
+                                      :initial-element flags)
+                        +tx-header-flags-offset+))
 
-(defun mark-as-committed (file)
+(defun %flag-transaction-file-at (file &optional (flags +tx-applied+))
+  (let ((fd (%posix-open file +o-wronly+)))
+    (unwind-protect (%flag-transaction-file fd flags)
+      (%posix-close fd))))
+
+(defun transaction-file-flagged-p (file)
+  "True when FILE, a .txn file, says no open is to replay it (GH #10027)."
+  (with-open-file (stream file :element-type '(unsigned-byte 8))
+    (and (< +tx-header-flags-offset+ (file-length stream))
+         (file-position stream +tx-header-flags-offset+)
+         (= +tx-applied+ (read-byte stream)))))
+
+(defun mark-as-committed (file &key (wait t))
+  "Delete FILE, a .txn file no open is to replay, or give it the type
+\"committed\" and take its flag off: its name says it then.  WAIT is
+%DELETE-FILE's."
   (if *delete-committed-transaction-files*
-      (delete-file file)
+      (%delete-file file :wait wait)
       (let ((committed (make-pathname :type "committed" :defaults file)))
-        (rename-file file committed))))
+        (%posix-rename (uiop:native-namestring file)
+                       (uiop:native-namestring committed))
+        (ignore-errors (%flag-transaction-file-at committed 0)))))
+
+(defun discard-transaction-file (file tm)
+  "MARK-AS-COMMITTED of FILE, without a wait.  One that cannot go now is
+added to TM's LEFT-FILES, for a later commit or the close (GH #10008)."
+  (handler-case (mark-as-committed file :wait nil)
+    (error (c)
+      (when (probe-file file)
+        (log:warn "~A cannot be deleted yet, and stays until it can: ~A"
+                  file c)
+        (with-transaction-manager-lock (tm)
+          (unless (member file (left-files tm) :test #'equal)
+            (setf (left-files tm)
+                  (append (left-files tm) (list file)))))))))
+
+(defun note-unmarked-file (file tm)
+  "Have FILE, a .txn file that should say it is done with and does not,
+settled before anything newer is applied."
+  (with-transaction-manager-lock (tm)
+    (setf (unmarked-files tm)
+          (append (unmarked-files tm) (list file)))))
+
+(defun settle-unmarked-files (tm)
+  "Mark or delete each of TM's UNMARKED-FILES, or signal
+OLDER-TRANSACTION-UNSETTLED-ERROR: an open would apply it over what is newer
+(GH #10029).  None is kept as \"committed\", as it may be a refused one's,
+but one that cannot go yet: DELETE-LEFT-FILES asks the option again."
+  (when (unmarked-files tm)
+    (with-transaction-manager-lock (tm)
+      (let ((*delete-committed-transaction-files* t))
+        (loop for file = (first (unmarked-files tm))
+              while file
+              do (when (probe-file file)
+                   (handler-case (%flag-transaction-file-at file)
+                     (error (c)
+                       (handler-case (mark-as-committed file :wait nil)
+                         (error ()
+                           (when (probe-file file)
+                             (error 'older-transaction-unsettled-error
+                                    :file file :cause c))))))
+                   (discard-transaction-file file tm))
+                 (pop (unmarked-files tm)))))))
+
+(defun delete-left-files (tm &key wait)
+  "MARK-AS-COMMITTED of TM's LEFT-FILES, the oldest first, up to one that
+still cannot go.  WAIT is %DELETE-FILE's."
+  (when (left-files tm)
+    (with-transaction-manager-lock (tm)
+      (loop for file = (first (left-files tm))
+            while file
+            do (handler-case (mark-as-committed file :wait wait)
+                 (error () (when (probe-file file) (return))))
+               (pop (left-files tm))))))
+
+(defun apply-transaction-file (function file fd tm)
+  "Call FUNCTION, which applies FILE, a .txn file replayed or received, then
+flag FILE and delete it.  FD is its descriptor, closed here: opened before
+the apply, so that a file nobody may write to is refused with nothing
+applied.  One that is flagged and cannot go is added to TM's LEFT-FILES; one
+that is neither signals, and nothing newer is applied until it is settled:
+an open would apply it over that (GH #10027, #10029).  The warnings of the
+apply come last."
+  (with-warnings-after
+    (let ((flagged-p nil))
+      (unwind-protect
+           (with-id-file ((graph tm))
+             (settle-unmarked-files tm)
+             (holding-off-interrupts
+               (funcall function)
+               ;; Noted in here: a held-off limit leaves at the end of it.
+               (handler-case (progn (%flag-transaction-file fd)
+                                    (setf flagged-p t))
+                 (error () (note-unmarked-file file tm)))))
+        (%posix-close fd))
+      (if flagged-p
+          (discard-transaction-file file tm)
+          (mark-as-committed file)))))
 
 (defmethod %rollback ((tx tx))
   (unless (eql (state tx) :active)
@@ -3808,9 +4080,35 @@ may have no head yet."
                       :stale-epoch (commit-epoch old)
                       :current-revision nil)))))))
 
+(defmacro with-commit-lock ((tx) &body body)
+  "BODY, the commit of TX, under its manager's lock.  Its warnings are put on
+TX, for after the commit."
+  (let ((kept (gensym "KEPT")))
+    `(let ((,kept '()))
+       (multiple-value-prog1
+           (keeping-warnings ((lambda (c) (push c ,kept)))
+             (with-transaction-manager-lock ((transaction-manager ,tx))
+               ,@body))
+         (setf (kept-warnings ,tx) (nreverse ,kept))))))
+
+(defvar *committing* '()
+  "The transactions that this thread is committing, the innermost first.")
+
+(defun %inside-commit-p (tx)
+  "Is TX begun by a function that a commit to the same store calls?  Signals
+when it writes.  When not, there is nothing to commit: an id and an entry in
+the log would come before those of the commit around it."
+  (when (find (transaction-manager tx) *committing*
+              :key #'transaction-manager)
+    (when (writes tx)
+      (error 'write-during-commit-error :operation :commit))
+    t))
+
 (defmethod %commit ((tx tx))
-  (when (eql (state tx) :active)
+  (when (and (eql (state tx) :active)
+             (not (%inside-commit-p tx)))
     (let ((tm (transaction-manager tx))
+          (*committing* (cons tx *committing*))
           (tmp nil)
           (fd nil)
           (renamed nil))
@@ -3824,7 +4122,9 @@ may have no head yet."
              ;; FINALIZE-TX-PERSISTENCE only writes its id and renames it
              ;; to its durable, recovery-visible, id-keyed name.
              (multiple-value-setq (tmp fd) (prepare-tx-persistence tx))
-             (with-transaction-manager-lock (tm)
+             (with-commit-lock (tx)
+               (when (writes tx)
+                 (settle-unmarked-files tm))
                ;; finish-tx-id is read under the manager lock so no commit of
                ;; THIS store can allocate an epoch between the read and VALIDATE
                ;; (GH #168 for the shared-clock case).
@@ -3862,6 +4162,10 @@ may have no head yet."
                ;; mismatch aborts before FINALIZE-TX-PERSISTENCE, so the node write
                ;; is never journaled/applied and no node/segment drift can occur.
                (validate-vector-segment-dimensions tx (graph tx))
+               ;; The application's code, all of it.  The id is drawn once
+               ;; it is done: a reader or another store of the clock may
+               ;; come meanwhile, and to them an id drawn is one stored.
+               (plan-writes tx (graph tx) (tm-current-epoch tm))
                ;; Vector-segment capacity: same region, same reason.  This one
                ;; does not merely check -- it GROWS each segment to the capacity
                ;; this transaction needs, so APPLY-TRANSACTION does not need to
@@ -3873,30 +4177,60 @@ may have no head yet."
                ;; exactly what that leaves reachable and why it is benign while
                ;; relocation is on.
                (ensure-vector-segment-capacity tx (graph tx))
-               (setf (transaction-id tx) (tm-next-epoch tm))
                (prune-committed-transactions tm)
                ;; Cheap under the lock: rename temp to its final id-keyed name
                ;; (+ append replication log in commit order for masters).  Must
                ;; precede apply-transaction so the durable record exists before
                ;; the change is visible in memory.
-               (finalize-tx-persistence tx tmp fd)
-               (setf renamed t)
-               ;; apply-transaction must run inside the manager lock so that:
-               ;; (a) applies happen in tx-id order (no concurrent-apply race
-               ;;     where a lower-tx-id apply overwrites a higher-tx-id apply);
-               ;; (b) the graph cache is updated before the lock is released, so
-               ;;     any transaction created after this commit (start-tx-id >
-               ;;     this tx-id) reads the committed value rather than a stale
-               ;;     pre-apply snapshot.
-               (apply-transaction tx (graph tx)))
-             (setf (state tx) :committed))
+               ;; From the rename on, the transaction is to take effect
+               ;; whole: a limit on its caller's time comes after it.
+               (with-id-file ((graph tx))
+                 (with-storing-epoch (tm)
+                   (setf (transaction-id tx) (tm-next-epoch tm))
+                   (holding-off-interrupts
+                     (finalize-tx-persistence tx tmp fd)
+                     (setf renamed t)
+                     ;; Inside the manager lock so that:
+                     ;; (a) applies happen in tx-id order (no lower-tx-id apply
+                     ;;     overwrites a higher one);
+                     ;; (b) the graph cache is updated before the lock is
+                     ;;     released: a transaction created after this commit
+                     ;;     (start-tx-id > this tx-id) reads the committed
+                     ;;     value, not a stale pre-apply snapshot.
+                     (apply-transaction tx (graph tx))
+                     ;; TX itself is kept, to validate others against.
+                     (setf (write-plan tx) nil)
+                     ;; Under the lock too: once it is released, a newer commit
+                     ;; may be applied, and this file must not be replayed over
+                     ;; it (GH #10027).
+                     (when (and fd (not (retain-committed-transaction-p
+                                         (graph tx))))
+                       (handler-case (%flag-transaction-file fd)
+                         (error (c)
+                           (log:error "Transaction ~D is committed, but ~A ~
+cannot be marked (~A): killed before it is deleted, an open applies it again"
+                                      (transaction-id tx)
+                                      (transaction-pathname tx)
+                                      c)
+                           ;; Of one that wrote nothing, it is harmless.
+                           (when (writes tx)
+                             (note-unmarked-file (transaction-pathname tx)
+                                                 tm)))))
+                     (setf (state tx) :committed))))))
         ;; The .txn file's descriptor, on every way out.
         (when fd
           (%posix-close fd))
         ;; On validation conflict (retry) or any error before the rename, drop
         ;; the orphan temp file so prepared-but-not-committed attempts don't leak.
         (when (and tmp (not renamed))
-          (ignore-errors (delete-file tmp)))))))
+          (ignore-errors (%delete-file tmp)))
+        (when (and (write-plan tx) (not renamed))
+          (withdraw-plan (shiftf (write-plan tx) nil)))))))
+
+(defun transaction-committed-p (tx)
+  "True once TX, a transaction, has taken effect.  Whatever its thread is
+told after that, a time limit or an error of a hook, does not undo it."
+  (eql (state tx) :committed))
 
 (defgeneric retain-committed-transaction-p (graph)
   (:documentation "When true, GRAPH keeps committed .txn files as its durable
@@ -3913,9 +4247,12 @@ image / snapshot at each clean close) is its only durable record.")
         ;; renamed a .txn file into place for this commit, so there is
         ;; nothing here for MARK-AS-COMMITTED to delete/rename -- calling
         ;; it anyway would RENAME-FILE a path that was never created.
-        (unless (or (wal-suppressed-p (graph tx))
-                    (retain-committed-transaction-p (graph tx)))
-          (mark-as-committed (transaction-pathname tx)))
+        (progn
+          (delete-left-files transaction-manager)
+          (unless (or (wal-suppressed-p (graph tx))
+                      (retain-committed-transaction-p (graph tx)))
+            (discard-transaction-file (transaction-pathname tx)
+                                      transaction-manager)))
         (remove-transaction tx transaction-manager))))
 
 
@@ -3979,14 +4316,19 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
   ;; No locking during recovery
   (funcall fun))
 
+(defun transaction-files (graph)
+  "GRAPH's .txn files, the oldest first."
+  (sort (directory
+         (make-pathname :name :wild
+                        :type "txn"
+                        :defaults (persistent-transaction-directory graph)))
+        #'string< :key 'pathname-name))
+
 (defgeneric recovery-transaction-files (graph)
+  (:documentation "The .txn files an open of GRAPH is to replay, the oldest
+first: those not flagged (GH #10027).")
   (:method (graph)
-    (let* ((directory (persistent-transaction-directory graph))
-           (files (directory
-                   (make-pathname :name :wild
-                                  :type "txn"
-                                  :defaults directory))))
-      (sort files #'string< :key 'pathname-name))))
+    (remove-if #'transaction-file-flagged-p (transaction-files graph))))
 
 (defun %recover-transaction-file (graph transaction-file newest-p)
   "Replay one logged transaction of GRAPH and consume its file.  Only
@@ -4002,17 +4344,21 @@ the newest file's count work can be in doubt (GH #521, design C3)."
          (*count-replay*
            (count-replay-mode graph (transaction-id transaction)
                               newest-p)))
-    (apply-transaction transaction graph)
-    (when (and op (peer-graph-p graph))
-      ;; The kill can have come between the two (GH #10041).
-      (apply-stamp-changes graph (tx-stamps transaction))
-      (unless (op-applied-p graph (first op))
-        (record-applied-op graph (first op) (third op))))
-    ;; A memory-graph keeps its journal until a clean-close checkpoint
-    ;; clears it, so replay must not consume the tail (a crash between
-    ;; open and the next checkpoint would otherwise lose it).
-    (unless (retain-committed-transaction-p graph)
-      (mark-as-committed transaction-file))))
+    (flet ((replay ()
+             (apply-transaction transaction graph)
+             (when (and op (peer-graph-p graph))
+               ;; The kill can have come between the two (GH #10041).
+               (apply-stamp-changes graph (tx-stamps transaction))
+               (unless (op-applied-p graph (first op))
+                 (record-applied-op graph (first op) (third op))))))
+      ;; A memory-graph keeps its journal until a clean-close checkpoint
+      ;; clears it, so replay must not consume the tail (a crash between
+      ;; open and the next checkpoint would otherwise lose it).
+      (if (retain-committed-transaction-p graph)
+          (replay)
+          (apply-transaction-file #'replay transaction-file
+                                  (%posix-reopen transaction-file +o-wronly+)
+                                  (transaction-manager graph))))))
 
 (defgeneric recover-transactions (graph)
   (:method (graph)

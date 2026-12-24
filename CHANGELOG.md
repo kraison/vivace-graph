@@ -47,6 +47,18 @@ between releases; cutting a release renames it to the new version and dates it.
   value of a slot a class no longer declares. Manual, "Moving a store
   written before"; the porting guide, section 8.
 
+- **`transaction-committed-p`** (#10029): whether a transaction took
+  effect, for a caller whose time limit went off round it. Manual,
+  Chapter 5, "A time limit round a transaction".
+
+- **`docs/commit-steps.md`**: a commit's steps in order, and the locks
+  its writing takes. `tests/commit-kill.sh` kills a process before each
+  step (#10029).
+
+- **`write-during-commit-error`** (#10053) and **`index-entry-error`**
+  (#10043): a commit refused because of what one of your functions did, or
+  a key it gave. Manual, Chapter 5, "A time limit round a transaction".
+
 ### Changed
 
 - **Commits slow down far less as writers are added, on SBCL**
@@ -70,6 +82,28 @@ between releases; cutting a release renames it to the new version and dates it.
   lock was got when it was not free. The manual's "Tuning the manager
   lock" says how to choose; `bench-commit-writers` measures a machine,
   and `docs/perf-baselines.md` has the tables.
+- **A commit calls your functions before it takes effect** (#10043): a
+  view's map and reduce functions, `node-geometry` methods,
+  `:canonicalize` and `:current-p` functions. An error in one refuses the
+  whole commit and reaches the caller of `with-transaction`; it left part
+  of the commit in the store. A time limit ends one that never returns.
+  They see the transaction's own nodes and edges, as before.
+  **They may only read**: one that writes gets
+  `write-during-commit-error`; a transaction that only reads is neither
+  logged nor passed to the hooks. A key without an order, one that cannot
+  be stored and one too long for a B+ tree index (about 4,000 octets, as
+  before) are refused with `index-entry-error` before anything changes.
+  Not yet covered: the log files an open applies, a slave's apply, a
+  restore and a device's pull (#10046).
+
+- **A reduce function gets a key's rows in no particular order** (#10043),
+  and a total is stored, never added to in place.
+
+- **Commits wait while an index is declared or built again** (#10061):
+  `def-index`, `def-unique`, `def-count-index` on an open store, and the
+  `regenerate-` functions for unique, ordered and spatial indexes, as those
+  for views and vectors did. Over a large store, run them when writers can
+  wait.
 
 - **A transaction's cost follows what it writes, not its square** (#658).
   A read inside a transaction rebuilt a table of everything the
@@ -358,6 +392,107 @@ between releases; cutting a release renames it to the new version and dates it.
   which restores before its transaction manager exists.
 
 ### Fixed
+
+- **A view's totals could be wrong for good.** After a kill the next open
+  counted a transaction twice (#10039). A view kept a total when its last
+  row had gone, and counted a key twice that a node yields twice (#10040).
+  A node that one transaction changed and deleted left its old row behind
+  (#10054). In a `:greaterp` view, totals drifted after updates and
+  deletes. **A total that is wrong in a store already stays so**: rebuild
+  the view once with `regenerate-view`.
+
+- **A view's map function that read another view hung the store**
+  (#10055), when the view was of the same class. It still does in a
+  rebuild.
+
+- **A memory graph could not be opened again** (#10057) when it was killed
+  after a view was defined and before its next image, and a transaction in
+  between wrote a node of the view's class.
+
+- **A commit on a slave left rows in the views** (#10058) of a node that it
+  moved out of the `replication-filter`'s subset.
+
+- **A function that wrote during a commit lost what it wrote** (#10053), or
+  left the node and its indexes disagreeing. The commit is now refused.
+
+- **An insert into a B+ tree index could fail on entries of very different
+  lengths** (#10043), and leave an index whose scan never ended. A full
+  page was split at half its octets, which could leave one half too large.
+
+- **A scan begun while a commit was being written could return another
+  node's data** (#10059), if the next commit came before the scan was done.
+
+- **A node moved and deleted in one transaction stayed in the spatial
+  index** (#10060) at its old place, and every search there looked it up.
+  `regenerate-spatial-indexes` removes what is left of those.
+
+- **An index declared while others wrote could lack nodes** (#10061): those
+  of a commit under way, or, when a commit came between the declaration and
+  the build, all the older ones. If a `def-index` ran on a store in use,
+  run `regenerate-secondary-indexes` once.
+
+- **A time limit could leave part of a commit in the open store**
+  (#10029), as could an interrupt, the end of the thread, or a handler
+  that leaves from a warning. The part was visible, and the next open
+  applied the whole transaction over anything newer. From the moment the
+  log file has its name, all of them now wait until the commit is written
+  and marked. A warning of the commit is logged at once and signalled
+  after the hooks. The same holds for a slave's apply, a device's pull
+  and the log files an open applies. **A limit can now go off although the
+  transaction took effect**: ask `transaction-committed-p`. Its
+  after-commit hooks are then skipped, which the log says; with forward
+  rules, `run-rules` derives what they would have. Not covered: an error
+  in the writing itself, such as a full disk (#10044, #10045), and ECL,
+  whose own form lets interrupts in (#10047).
+
+- **`transaction-id.dat` is opened before a commit takes effect**
+  (#10029), not after. A commit that cannot open it is refused with
+  nothing changed; it signalled an error for a commit that had been made.
+
+- **No commit goes ahead of an older log file that is neither marked nor
+  deleted** (#10029). The failure was logged, and a kill later replayed
+  the old file over newer values. The next commit that writes now settles
+  the file first, or is refused with `older-transaction-unsettled-error`
+  and changes nothing. A slave's apply, a device's pull and a close do
+  the same.
+
+- **`tests/count-journal-kill.sh` could stop with "the writer did not
+  start"** on a busy machine: it read the log of the round before.
+
+- **A process killed between two commits could bring an older value
+  back** (#10027). A commit deletes its log file after it lets the
+  manager lock go. A thread that had not come to it yet left an old file
+  behind, and the next open replayed that over what was newer. A
+  commit now marks its file as applied, in the header's flags byte,
+  before it lets the lock go, and no open replays a marked file. An
+  older release ignores the mark: let this one open a killed store
+  first. A commit whose apply is interrupted is #10029, above.
+
+- **A log file that cannot be deleted no longer fails its commit**
+  (#10008). The commit succeeds and logs a warning; a later commit, the
+  close or the next open deletes the file. A commit refused because it
+  could not be logged marks its file too, so that no open applies it. A
+  memory graph's checkpoint deletes its journal from the oldest file on,
+  and stops at one that stays.
+
+- **A transaction is replayed only when its file can be marked** (#10027).
+  An open, and a slave, open the file for writing first. One that cannot
+  is refused with nothing applied, where the store would have taken the
+  transaction and then failed, to take it again at the next open.
+
+- **A commit made while a memory graph is checkpointed is kept**
+  (#10034). `checkpoint-memory-graph` wrote the image and then deleted
+  every journal file, with that of a commit made in between, which was in
+  neither. Commits now wait until it is done.
+
+- **A slave killed before it drops a second copy of a transaction no
+  longer replays it over newer ones** (#10035). The copy is marked as
+  applied before it gets its name.
+
+- **A store's second migration record on CCL** (#10014): its
+  `rename-file` refuses a target that exists. The record, a slave's
+  received transaction and a kept `.committed` file are now renamed by
+  `rename(2)`, as the engine's other files are.
 
 - **A killed peer forgot who had last edited what** (#10041). The stamp
   of each field, which says which of two edits is the later, was written
