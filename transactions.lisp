@@ -3418,11 +3418,21 @@ that cannot be cut back takes no entry until it can."
   `(call-with-transaction-manager-lock (lambda () ,@body)
                                        ,transaction-manager))
 
+(defun %log-skipped-hooks (tx)
+  "Log that TX has taken effect and its thread leaves before the hooks."
+  (when (and *after-commit-hooks* (transaction-committed-p tx))
+    (log:error "Transaction ~D is committed, but its thread was told to ~
+leave meanwhile: none of the after-commit hooks is called for it"
+               (transaction-id tx))))
+
 (defmethod call-with-transaction (fun transaction-manager)
   (let ((committed-tx nil)
+        (last-tx nil)
+        (hooks-due-p t)
         (attempt-count 0))
     (flet ((call-transaction-fun ()
-             (let ((*transaction* (create-transaction transaction-manager))
+             (let ((*transaction* (setf last-tx (create-transaction
+                                                 transaction-manager)))
                    ;; This attempt's: one before it may have ended (GH #563).
                    (completed nil))
                (unwind-protect
@@ -3445,24 +3455,29 @@ that cannot be cut back takes no entry until it can."
                    ;; entry left here stays for the image's life.
                    (holding-off-interrupts
                      (cleanup-transaction *transaction*)))))))
-      (multiple-value-prog1
-          (loop
-            (when (<= *maximum-transaction-attempts* attempt-count)
-              (with-transaction-manager-lock (transaction-manager)
-                (return (call-transaction-fun))))
-            (handler-case
-                (return (call-transaction-fun))
-              (validation-conflict ()
-                (incf attempt-count))))
-        ;; *AFTER-COMMIT-HOOKS*: here, after the loop, so the
-        ;; retry-exhausted path's manager lock is released too.
-        (when committed-tx
-          ;; A hook's commits are not the re-homed op (GH #562).
-          (let ((*peer-rehome-op* nil))
-            (dolist (hook *after-commit-hooks*)
-              (funcall hook committed-tx)))
-          ;; Last: a caller's handler may leave from here (GH #10029).
-          (mapc #'warn (kept-warnings committed-tx)))))))
+      (unwind-protect
+           (multiple-value-prog1
+               (loop
+                 (when (<= *maximum-transaction-attempts* attempt-count)
+                   (with-transaction-manager-lock (transaction-manager)
+                     (return (call-transaction-fun))))
+                 (handler-case
+                     (return (call-transaction-fun))
+                   (validation-conflict ()
+                     (incf attempt-count))))
+             ;; *AFTER-COMMIT-HOOKS*: here, after the loop, so the
+             ;; retry-exhausted path's manager lock is released too.
+             (setf hooks-due-p nil)
+             (when committed-tx
+               ;; A hook's commits are not the re-homed op (GH #562).
+               (let ((*peer-rehome-op* nil))
+                 (dolist (hook *after-commit-hooks*)
+                   (funcall hook committed-tx)))
+               ;; Last: a caller's handler may leave from here (GH #10029).
+               (mapc #'warn (kept-warnings committed-tx))))
+        ;; A late limit leaves from the commit itself (GH #10029).
+        (when (and hooks-due-p last-tx)
+          (%log-skipped-hooks last-tx))))))
 
 (defgeneric add-transaction (transaction transaction-manager)
   (:method (transaction transaction-manager)
@@ -3896,7 +3911,8 @@ settled before anything newer is applied."
 (defun settle-unmarked-files (tm)
   "Mark or delete each of TM's UNMARKED-FILES, or signal
 OLDER-TRANSACTION-UNSETTLED-ERROR: an open would apply it over what is newer
-(GH #10029).  None is kept as \"committed\": it may be a refused one's."
+(GH #10029).  None is kept as \"committed\", as it may be a refused one's,
+but one that cannot go yet: DELETE-LEFT-FILES asks the option again."
   (when (unmarked-files tm)
     (with-transaction-manager-lock (tm)
       (let ((*delete-committed-transaction-files* t))
@@ -3939,13 +3955,14 @@ apply come last."
              (settle-unmarked-files tm)
              (holding-off-interrupts
                (funcall function)
-               (setf flagged-p
-                     (handler-case (progn (%flag-transaction-file fd) t)
-                       (error () nil)))))
+               ;; Noted in here: a held-off limit leaves at the end of it.
+               (handler-case (progn (%flag-transaction-file fd)
+                                    (setf flagged-p t))
+                 (error () (note-unmarked-file file tm)))))
         (%posix-close fd))
-      (cond (flagged-p (discard-transaction-file file tm))
-            (t (note-unmarked-file file tm)
-               (mark-as-committed file))))))
+      (if flagged-p
+          (discard-transaction-file file tm)
+          (mark-as-committed file)))))
 
 (defmethod %rollback ((tx tx))
   (unless (eql (state tx) :active)
@@ -3986,11 +4003,13 @@ may have no head yet."
 (defmacro with-commit-lock ((tx) &body body)
   "BODY, the commit of TX, under its manager's lock.  Its warnings are put on
 TX, for after the commit."
-  `(keeping-warnings ((lambda (c)
-                        (setf (kept-warnings ,tx)
-                              (append (kept-warnings ,tx) (list c)))))
-     (with-transaction-manager-lock ((transaction-manager ,tx))
-       ,@body)))
+  (let ((kept (gensym "KEPT")))
+    `(let ((,kept '()))
+       (multiple-value-prog1
+           (keeping-warnings ((lambda (c) (push c ,kept)))
+             (with-transaction-manager-lock ((transaction-manager ,tx))
+               ,@body))
+         (setf (kept-warnings ,tx) (nreverse ,kept))))))
 
 (defmethod %commit ((tx tx))
   (when (eql (state tx) :active)

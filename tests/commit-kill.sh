@@ -10,9 +10,10 @@
 #
 # Each round fills a store, starts a commit that stops before step ROUND
 # and says so, kills it, then opens the store and prints a CHECK line.  It
-# exits 0 only when every state is the one before the commit or the one
-# after it.  The totals of a view are told apart: they can be wrong after
-# a replay (#10039).
+# exits 0 only when the store reads as before the commit when it was killed
+# before the log file had its name, and as after it in every other round.
+# The totals of a view are told apart: they can be wrong after a replay
+# (#10039).
 #
 # CK_JOBS sets how many rounds run at once (default 1).  The scratch stores
 # go under ${TMPDIR:-/tmp}/graph-db-commit-kill-* and are removed at the
@@ -77,7 +78,7 @@ round () {
   (CK_MODE=check run) > "$TOP/checker-$n.log" 2>&1
   line="$(grep '^CHECK' "$TOP/checker-$n.log")"
   case "$line" in
-    *" state=before "*|*" state=after "*)
+    *" state=before wanted=before "*|*" state=after wanted=after "*)
       echo "round $n: $line"
       rm -rf "$dir" ;;
     *) echo "round $n: FAILED ${line:-, no CHECK line ($TOP/checker-$n.log)}" ;;

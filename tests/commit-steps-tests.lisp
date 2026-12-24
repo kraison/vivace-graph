@@ -644,6 +644,107 @@ hook had run, and whether another thread could have the manager lock."
       (is (null heard))
       (is (null (graph-db::kept-warnings tx))))))
 
+(define-condition cs-numbered (cs-warning)
+  ((number :initarg :number :reader cs-number)))
+
+(defun %cs-numbers-heard (role step)
+  "ROLE's work, each call of STEP in it warning with the next number.  =>
+the numbers a handler outside is given, in their order, and how many there
+were."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir)) (g (%cs-make role path)) (*graph* g)
+           (made 0) (heard '()))
+      (handler-bind ((cs-numbered (lambda (c)
+                                    (push (cs-number c) heard)
+                                    (muffle-warning c))))
+        (%af-call-swapping
+         step
+         (lambda (old)
+           (lambda (&rest arguments)
+             (warn 'cs-numbered :number (incf made))
+             (apply old arguments)))
+         (lambda ()
+           (ecase role
+             (:commit (%cs-commit))
+             (:slave (%cs-receive g))
+             (:pull (%cs-pull g))
+             (:ship (%cs-ship g))
+             (:purge (%cs-purge g))
+             (:replay (setf g (%cs-replay g role path)))))))
+      (%cs-close g)
+      (values (nreverse heard) made))))
+
+(test every-warning-is-heard-once-and-in-order
+  (loop for (role step) in '((:commit graph-db::apply-tx-write)
+                             (:slave graph-db::apply-tx-write)
+                             (:pull graph-db::apply-tx-write)
+                             (:ship graph-db::apply-tx-write)
+                             (:purge graph-db::peer-purge-node)
+                             (:replay graph-db::apply-tx-write))
+        do (multiple-value-bind (heard made) (%cs-numbers-heard role step)
+             (is (< 1 made) "~A" role)
+             (is (equal (loop for i from 1 to made collect i) heard)
+                 "~A" role))))
+
+(test a-kept-warning-is-in-the-log-at-once
+  "A handler may never hear of it: a late limit leaves before."
+  (with-cs-store (g before)
+    (let ((outcome nil))
+      (is (search "CS-WARNING"
+                  (string-upcase
+                   (%ucp-logged
+                    (lambda ()
+                      (setf outcome
+                            (%cs-outcome
+                             (lambda ()
+                               (%cs-commit-with
+                                'graph-db::apply-tx-write
+                                (%cs-once (lambda ()
+                                            (warn 'cs-warning)
+                                            (%cs-fault :limit))))))))))))
+      (is (eq :limit outcome)))))
+
+;;; --- The hooks after a late limit -----------------------------------------
+
+(defun %cs-late-limit (step)
+  "%CS-COMMIT with a hook, and a time limit before STEP, or none.  => how it
+ended, whether the hook was called, and what was logged."
+  (let ((called nil) (outcome nil))
+    (let ((text (%ucp-logged
+                 (lambda ()
+                   (flet ((work ()
+                            (setf outcome
+                                  (%cs-outcome
+                                   (lambda ()
+                                     (let ((graph-db:*after-commit-hooks*
+                                             (list (lambda (tx)
+                                                     (declare (ignore tx))
+                                                     (setf called t)))))
+                                       (%cs-commit)))))))
+                     (if step
+                         (let ((fault (%cs-once
+                                       (lambda () (%cs-fault :limit)))))
+                           (%af-call-swapping
+                            step
+                            (lambda (old)
+                              (lambda (&rest arguments)
+                                (funcall fault)
+                                (apply old arguments)))
+                            #'work))
+                         (work)))))))
+      (values outcome called text))))
+
+(test a-late-limit-skips-the-hooks-and-the-log-says-so
+  "In the writing, and while the log file is deleted after it."
+  (dolist (step '(graph-db::apply-tx-write
+                  graph-db::discard-transaction-file nil))
+    (with-cs-store (g before)
+      (multiple-value-bind (outcome called text) (%cs-late-limit step)
+        (is (eq (if step :limit :ok) outcome) "~A" step)
+        (is (eq (null step) called) "~A" step)
+        (is (eq (null step) (null (search "hooks" text))) "~A: ~A" step text))
+      (is (not (equal before (%cs-state g))) "~A" step))))
+
 ;;; --- The id file is open before the commit point --------------------------
 
 (defun %cs-id-file-openings (role)
@@ -717,6 +818,52 @@ in its place."
         (is (eq (eq role :slave) (not (equal before (%cs-state g))))
             "~A" role)
         (%cs-close g)))))
+
+(test an-id-file-that-will-not-open-once-is-not-written-again
+  "The file is there: the error is the caller's, not a missing file."
+  (with-cs-store (g before)
+    (let ((file (namestring (graph-db::highest-transaction-id-file g)))
+          (refused 0))
+      (is (eq :error
+              (%af-call-swapping
+               'graph-db::%posix-reopen
+               (lambda (old)
+                 (lambda (path &rest arguments)
+                   (when (and (equal file (namestring path))
+                              (= 1 (incf refused)))
+                     (error 'cs-error))
+                   (apply old path arguments)))
+               (lambda () (%cs-outcome #'%cs-commit)))))
+      (is (= 1 refused))
+      (is (equal before (%cs-state g))))))
+
+(defun %cs-open-fd-p (fd)
+  "True while FD is open.  %POSIX-CLOSE is inline: a test cannot swap it."
+  (handler-case (<= 0 (graph-db::%posix-lseek fd 0 1))
+    (error () nil)))
+
+(test the-id-file-is-closed-again
+  "After a commit, and after one that is refused."
+  (with-cs-store (g before)
+    (let ((file (namestring (graph-db::highest-transaction-id-file g)))
+          (opened '()) (open-then '()))
+      (%af-call-swapping
+       'graph-db::%posix-reopen
+       (lambda (old)
+         (lambda (path &rest arguments)
+           (let ((fd (apply old path arguments)))
+             (when (equal file (namestring path))
+               (push fd opened)
+               (push (%cs-open-fd-p fd) open-then))
+             fd)))
+       (lambda ()
+         (%cs-log-file g)
+         (is (= 1 (length opened)))
+         (is (notany #'%cs-open-fd-p opened) "refused")
+         (%cs-commit)
+         (is (= 2 (length opened)))
+         (is (notany #'%cs-open-fd-p opened) "committed")))
+      (is (every #'identity open-then) "the question is worth asking"))))
 
 (test a-missing-id-file-is-made-again
   (with-cs-store (g before)
@@ -821,3 +968,47 @@ once the file can be marked, which then goes."
       (is (equal before (%cs-state g)))
       (is (null (probe-file (graph-db::peer-purge-pending-file g))))
       (%cs-close g))))
+
+(test a-limit-does-not-hide-a-received-file-that-cannot-be-marked
+  "Both at once: the slave's thread leaves, and the file is still settled
+before anything newer."
+  (with-cs-store (g before)
+    (let ((fault (%cs-once (lambda () (%cs-fault :limit))))
+          (tm (graph-db::transaction-manager g)))
+      (with-stuck-files (nil nil)
+        (is (eq :limit
+                (%cs-outcome
+                 (lambda ()
+                   (%af-call-swapping
+                    'graph-db::apply-tx-write
+                    (lambda (old)
+                      (lambda (&rest arguments)
+                        (funcall fault)
+                        (apply old arguments)))
+                    (lambda () (%cs-receive g))))))))
+      (is (= 1 (length (graph-db::unmarked-files tm)))))))
+
+(test a-commit-that-only-read-leaves-nothing-to-settle
+  "Its file cannot be marked either, and an open that applies it again
+changes nothing."
+  (with-cs-store (g before)
+    (with-stuck-files (nil nil)
+      (with-transaction () (lookup-vertex (id (%cs-find "a"))))
+      (is (= 1 (length (%rl-files g "txn"))))
+      (is (null (graph-db::unmarked-files
+                 (graph-db::transaction-manager g)))))))
+
+(test a-file-that-cannot-go-is-listed-once
+  (with-cs-store (g before)
+    (let ((tm (graph-db::transaction-manager g))
+          (file (make-pathname :name "0000000000000001" :type "txn"
+                               :defaults
+                               (graph-db::persistent-transaction-directory
+                                g))))
+      (%cs-write-file (make-array 40 :initial-element 0
+                                     :element-type '(unsigned-byte 8))
+                      file)
+      (with-stuck-files (nil nil)
+        (dotimes (i 2)
+          (graph-db::discard-transaction-file file tm))
+        (is (equal (list file) (graph-db::left-files tm)))))))
