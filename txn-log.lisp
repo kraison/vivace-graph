@@ -17,7 +17,7 @@ good snapshot out, and it stays as evidence (GH #441)."
                                 (eq :complete
                                     (%snapshot-completeness file))))
                          (uiop:directory-files
-                          (uiop:ensure-directory-pathname dir)))
+                          (%directory-pathname dir)))
                         '> :key 'file-write-date)))
     (loop for file in (nthcdr keep complete)
           do (%delete-file file)
@@ -76,8 +76,7 @@ list deleted (GH #441)."
                        (setq count (backup graph tmp-file
                                            :include-deleted-p
                                            include-deleted-p))
-                       (%posix-rename (%native-path (pathname tmp-file))
-                                      (%native-path (pathname snap-file)))
+                       (%rename-file tmp-file snap-file)
                        (setq renamed t))
                   (when (and (not renamed) (probe-file tmp-file))
                     (ignore-errors (%delete-file tmp-file))))
@@ -153,7 +152,7 @@ the cut and report success (GH #127, the #146 chain).  A legacy file
                            ;; /x/: some UIOPs merge a non-directory
                            ;; pathname as given (GH #461).
                            (uiop:directory-files
-                            (uiop:ensure-directory-pathname dir)))
+                            (%directory-pathname dir)))
                           '> :key 'file-write-date)))
     (dolist (file candidates)
       (ecase (%snapshot-completeness file)
@@ -171,7 +170,7 @@ the cut and report success (GH #127, the #146 chain).  A legacy file
 (defmethod replay ((graph graph) txn-dir package-name &key (check-integrity-p t))
   (let ((rec-path (merge-pathnames
                    "migrations.sexp"
-                   (uiop:ensure-directory-pathname (location graph)))))
+                   (%directory-pathname (location graph)))))
     (when (probe-file rec-path)
       (%delete-file rec-path)))
   (let ((snapshot (find-newest-snapshot txn-dir)))

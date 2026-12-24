@@ -524,6 +524,11 @@ between releases; cutting a release renames it to the new version and dates it.
 - **Compacting or migrating a peer store no longer writes 2 GB of zeros**
   (#10066). The index of applied operations was copied without its holes,
   on every platform; a nearly empty device took 17 seconds to compact.
+- **A store's folder may have any name Windows allows** (#10009). In one
+  with a `^` in its name no store could be made on Windows, as every
+  rename dropped the `^`. A shadow, a swap and a restore of a store whose
+  folder has a `^` or a `[` made a second folder with an escape in its
+  name. (`[`, `*` and `?` on Linux and macOS: #10020.)
 - **A swap that cannot finish puts the old store back** (#10009). When
   `swap-in-shadow` could not rename the shadow into place, the store was
   left closed under its `-retired-` name, and the reopen that followed

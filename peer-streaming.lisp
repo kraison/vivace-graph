@@ -1819,7 +1819,7 @@ GRAPH's place (%REPLACE-STORE)."
 (defun %compact-memory-device (graph)
   "COMPACT-DEVICE in memory: the checkpoint writes the image whole and clears
 the journal, and every op the device made is pushed, so its logs go."
-  (let ((location (uiop:ensure-directory-pathname (location graph))))
+  (let ((location (%directory-pathname (location graph))))
     (checkpoint-memory-graph graph)
     (close-graph graph :snapshot-p nil)
     (dolist (log (directory (merge-pathnames "tx/replication-*.log"

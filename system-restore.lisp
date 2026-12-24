@@ -34,9 +34,9 @@ pathname: the walk returns truenames (ECL resolves macOS /var ->
 paths the :SWAP/:RESTORE journal records carry (GH #311)."
   (let* ((live (%trimmed-namestring location))
          (parent (uiop:pathname-parent-directory-pathname
-                  (uiop:ensure-directory-pathname live)))
+                  (%directory-pathname live)))
          (live-name (car (last (pathname-directory
-                                (uiop:ensure-directory-pathname live)))))
+                                (%directory-pathname live)))))
          (found nil))
     (dolist (dir (uiop:subdirectories parent))
       (let* ((name (car (last (pathname-directory dir))))
@@ -155,7 +155,7 @@ inherited its content (see %ASSIGN-GENERATION-ERAS)."
                :swap-epoch (getf r :epoch)
                :journaled-p t
                :present-p (and (probe-file
-                                (uiop:ensure-directory-pathname retired))
+                                (%directory-pathname retired))
                                t)))))
     ;; Then every open clocked store, so unjournaled directories are found.
     ;; Compared by LOCATION, not EQ: a clock reopened after
@@ -239,7 +239,7 @@ inside the restore window:~{ ~A~} (GH #171)."
 unanchored SEARCH would also pass a live store literally named
 .../foo-retired-bar-baz/ (GH #171, deferred Task 2 minor)."
   (let* ((name (car (last (pathname-directory
-                           (uiop:ensure-directory-pathname
+                           (%directory-pathname
                             (%trimmed-namestring path))))))
          (pos (and name (search "-retired-" name :from-end t))))
     (and pos
@@ -248,7 +248,7 @@ unanchored SEARCH would also pass a live store literally named
 
 (defun %delete-generation (clock gen)
   "Delete GEN's directory, if it is there, and journal that."
-  (let ((directory (uiop:ensure-directory-pathname
+  (let ((directory (%directory-pathname
                     (generation-retired gen))))
     (unless (%retired-suffix-p directory)
       (error "~A is not named as a retired generation is; not deleted."
@@ -301,7 +301,7 @@ returns what would go and touches nothing.  Each deletion journals
   "The last epoch committed into RETIRED, from its transaction-id.dat;
 0 when absent.  The closed generation's E0 (spec R2)."
   (let ((file (merge-pathnames "transaction-id.dat"
-                               (uiop:ensure-directory-pathname retired)))
+                               (%directory-pathname retired)))
         (buf (make-byte-vector 8)))
     (if (probe-file file)
         (with-open-file (in file :element-type '(unsigned-byte 8))
@@ -441,7 +441,7 @@ including a directory with NO journal record at all, the shape a hard
 crash between SWAP-IN-SHADOW's renames leaves, since it journals
 nothing until after both complete -- is stranded (GH #171, spec R6)."
   (let ((live (%trimmed-namestring location)))
-    (unless (probe-file (uiop:ensure-directory-pathname live))
+    (unless (probe-file (%directory-pathname live))
       (let ((accounted
               (loop for r in (journal-records clock)
                     for retired = (and (getf r :retired)
@@ -468,7 +468,7 @@ so it retires nothing and is invisible to RETIRED-GENERATIONS and
 generation to track."
   (let ((stranded (%interrupted-swap-p clock location)))
     (cond ((null stranded) :nothing-to-do)
-          (t (%posix-rename stranded (%trimmed-namestring location))
+          (t (%rename-directory stranded (%trimmed-namestring location))
              (journal-append clock :swap-aborted :store name
                              :restored-from stranded)
              :repaired))))
@@ -609,7 +609,7 @@ R1/R2)."
 
 (defun %manifest-file (clock epoch)
   (merge-pathnames (format nil "restore-~D.manifest" epoch)
-                   (uiop:ensure-directory-pathname
+                   (%directory-pathname
                     (system-clock-location clock))))
 
 (defun %write-manifest (clock manifest)
@@ -669,7 +669,7 @@ live :RETIRE-LIVE-ABORTED record onto a fresh attempt (GH #171)."
   (let ((named (%journal-named-paths clock)))
     (loop for path = (format nil "~A-retired-~D" live
                              (clock-current-epoch clock))
-          while (or (probe-file (uiop:ensure-directory-pathname path))
+          while (or (probe-file (%directory-pathname path))
                     (gethash path named))
           do (clock-next-epoch clock)
           finally (return path))))
@@ -705,10 +705,10 @@ rename-back itself succeeds, a :RETIRE-LIVE-ABORTED record cancels it
     (%close-quiesced graph timeout)
     (handler-case
         (progn
-          (%posix-rename live retired)
+          (%rename-directory live retired)
           (journal-append clock :retire-live :store name :retired retired)
           (setq retire-live-ok t)
-          (%posix-rename from live)
+          (%rename-directory from live)
           (setq done t)
           (journal-append clock :restore :store name :from from
                           :retired-live retired
@@ -719,7 +719,7 @@ rename-back itself succeeds, a :RETIRE-LIVE-ABORTED record cancels it
       (error (original)
         (unless done
           (let ((rolled-back
-                  (ignore-errors (%posix-rename retired live) t)))
+                  (ignore-errors (%rename-directory retired live) t)))
             (when (and retire-live-ok rolled-back)
               (ignore-errors
                (journal-append clock :retire-live-aborted
@@ -760,10 +760,10 @@ journal says what actually happened (GH #171)."
     (%close-quiesced graph timeout)
     (handler-case
         (progn
-          (%posix-rename live retired)
+          (%rename-directory live retired)
           (journal-append clock :retire-live :store name :retired retired))
       (error (original)
-        (ignore-errors (%posix-rename retired live))
+        (ignore-errors (%rename-directory retired live))
         (handler-case (%reopen-and-resume name live clock t)
           (error (recovery)
             (error 'shadow-recovery-failed :original original

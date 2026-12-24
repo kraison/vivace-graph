@@ -8,9 +8,9 @@
 (defun %shadow-location (location)
   "LOCATION's shadow sibling: same parent, directory name suffixed
 \"-shadow\" (GH #170)."
-  (let* ((dir (uiop:ensure-directory-pathname location))
+  (let* ((dir (%directory-pathname location))
          (trimmed (string-right-trim "/" (namestring dir))))
-    (uiop:ensure-directory-pathname (concatenate 'string trimmed "-shadow"))))
+    (%directory-pathname (concatenate 'string trimmed "-shadow"))))
 
 (defparameter *sparse-copy-chunk-size* (* 1024 1024)
   "Octets per read/write in %COPY-FILE-SPARSE.  1MB: big enough that the
@@ -99,8 +99,8 @@ outright (GH #170)."
   ;; ENOUGH-PATHNAME fall back to the absolute source path, turning the
   ;; copy into a self-copy that TRUNCATES the store (GH #307).  %REL
   ;; hard-errors on any residual mismatch rather than let that recur.
-  (let ((source (truename (uiop:ensure-directory-pathname source)))
-        (destination (uiop:ensure-directory-pathname destination)))
+  (let ((source (truename (%directory-pathname source)))
+        (destination (%directory-pathname destination)))
     (ensure-directories-exist destination)
     (setf destination (truename destination))
     (flet ((%rel (path)
@@ -128,7 +128,7 @@ self-copy (GH #307)." path source))
 ;;; :FAST-LOAD gates on this alone.
 
 (defun %policy-file (location)
-  (merge-pathnames "policy.dat" (uiop:ensure-directory-pathname location)))
+  (merge-pathnames "policy.dat" (%directory-pathname location)))
 
 (defun store-recovery-policy (location)
   "Read LOCATION's recovery policy from policy.dat: :DERIVABLE or
@@ -182,7 +182,7 @@ source store's recovery policy to be :DERIVABLE; ~A carries ~S."
   "True when PATH's directory name ends in \"-shadow\" -- the entire
 safety story for DISCARD-SHADOW, which deletes trees (GH #170)."
   (let ((trimmed (string-right-trim
-                  "/" (namestring (uiop:ensure-directory-pathname path)))))
+                  "/" (namestring (%directory-pathname path)))))
     (and (>= (length trimmed) 7)
          (string= "-shadow" trimmed :start2 (- (length trimmed) 7)))))
 
@@ -224,7 +224,7 @@ whatever it is handed, and a slashless string makes every
 (MAKE-PATHNAME :defaults (LOCATION GRAPH)) sidecar -- transaction-id.dat
 above all -- land in the store's PARENT directory (GH #171)."
   (let ((reopened (open-graph name (namestring
-                                    (uiop:ensure-directory-pathname
+                                    (%directory-pathname
                                      location))
                               :system-clock nil
                               :initial-accepting-state reason))
@@ -316,7 +316,7 @@ and restore GRAPH's ACCEPTING-P to T (full service) (GH #170)."
 
 (defun %lease-file (shadow-location)
   (merge-pathnames "lease.dat"
-                   (uiop:ensure-directory-pathname shadow-location)))
+                   (%directory-pathname shadow-location)))
 
 (defun %persist-lease (shadow-location start end)
   "Write (:LEASE-START START :LEASE-END END) readably to lease.dat, so
@@ -409,7 +409,7 @@ just re-raising the original problem (GH #170, review finding M1)."
                :location shadow-location :policy policy))))
   (when expected-vectors
     (check-type expected-vectors (integer 0)))
-  (let* ((location (uiop:ensure-directory-pathname shadow-location))
+  (let* ((location (%directory-pathname shadow-location))
          (persisted (and (null lease) (%read-lease location)))
          (start (if lease (car lease) (getf persisted :lease-start)))
          (end (if lease (cdr lease) (getf persisted :lease-end))))
@@ -466,7 +466,7 @@ whatever ends up living at that name.  Called BEFORE any quiesce or
 close of the live store (GH #170, fix round 1) -- a typo'd path or a
 still-open shadow must cost nothing more than this PROBE-FILE, not a
 live outage."
-  (let ((dir (uiop:ensure-directory-pathname shadow-location)))
+  (let ((dir (%directory-pathname shadow-location)))
     (unless (probe-file dir)
       (error "SWAP-IN-SHADOW: shadow location ~A does not exist." dir))
     (when (probe-file (merge-pathnames ".dirty" dir))
@@ -475,9 +475,9 @@ shadow (CLOSE-GRAPH) before swapping it in." dir))))
 
 (defun %trimmed-namestring (location)
   "LOCATION (string or pathname) as a namestring with no trailing
-slash -- %POSIX-RENAME's two arguments must name the directories
-themselves, not \"dir/\" (GH #170)."
-  (string-right-trim "/" (namestring (uiop:ensure-directory-pathname
+slash, as the journal has them (GH #170).  Not a name for the OS: that is
+%DIRECTORY-NAMESTRING-BARE's."
+  (string-right-trim "/" (namestring (%directory-pathname
                                       location))))
 
 (define-condition swap-recovered-warning (warning)
@@ -532,10 +532,10 @@ may be opened at LOCATION (GH #10009)."
     ;; Live renamed away FIRST: the data always exists under some name.
     ;; A crash between these two renames is REPAIR-INTERRUPTED-SWAP's
     ;; (GH #171).
-    (%posix-rename live retired-path)
-    (handler-case (%posix-rename shadow live)
+    (%rename-directory live retired-path)
+    (handler-case (%rename-directory shadow live)
       (error (original)
-        (handler-case (%posix-rename retired-path live)
+        (handler-case (%rename-directory retired-path live)
           (error (recovery)
             (error 'shadow-recovery-failed :original original
                                            :recovery recovery
@@ -549,7 +549,7 @@ may be opened at LOCATION (GH #10009)."
     ;; review finding M2).
     (ignore-errors
      (%delete-file (merge-pathnames "lease.dat"
-                                    (uiop:ensure-directory-pathname live))))
+                                    (%directory-pathname live))))
     (journal-append clock :swap :store name :retired retired-path)
     (let ((new-graph (open-graph name live :system-clock nil))
           (attached nil))
@@ -663,7 +663,7 @@ open-store vector), so there is nothing to close first -- just delete.
 Gated HARD on the path ending in \"-shadow\" via %SHADOW-SUFFIX-P: this
 function deletes directory trees, and that suffix check is the whole
 safety story (GH #170)."
-  (let ((dir (uiop:ensure-directory-pathname shadow-location)))
+  (let ((dir (%directory-pathname shadow-location)))
     (unless (%shadow-suffix-p dir)
       (error "DISCARD-SHADOW deletes a directory whose name ends in ~
 \"-shadow\", which ~A does not." dir))

@@ -3071,8 +3071,7 @@ suppression onto any OTHER graph committing on the same thread."
       ;; target (intermittently crashed concurrent-stress), and ECL 26.5.5
       ;; does too (GH #313 — an earlier version of this comment claimed
       ;; ECL overwrites; it does not).
-      (%posix-rename (namestring tmp)
-                     (namestring (transaction-pathname transaction)))
+      (%rename-file tmp (transaction-pathname transaction))
       ;; peer-replication WP-2: generalized from MASTER-GRAPH-P so a
       ;; peer-graph also journals its own committed writes (a device's
       ;; push feed / a hub's pull feed).  The patched-in transaction-id
@@ -3964,8 +3963,7 @@ a memory graph, the graphs WITH-AS-OF refuses for the same reason
   (if *delete-committed-transaction-files*
       (%delete-file file :wait wait)
       (let ((committed (make-pathname :type "committed" :defaults file)))
-        (%posix-rename (uiop:native-namestring file)
-                       (uiop:native-namestring committed))
+        (%rename-file file committed)
         (ignore-errors (%flag-transaction-file-at committed 0)))))
 
 (defun discard-transaction-file (file tm)

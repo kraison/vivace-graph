@@ -1188,7 +1188,7 @@ the next peer open must rebuild its unique indexes (GH #583)."
   (and (null (node-origins graph))
        (some (lambda (name)
                (probe-file (merge-pathnames name
-                                            (uiop:ensure-directory-pathname
+                                            (%directory-pathname
                                              (location graph)))))
              '("node-origins.dat" "node-origins.log"))))
 

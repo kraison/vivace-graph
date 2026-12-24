@@ -379,8 +379,8 @@ shows up only at the next sync (GH #289).  Their keys are node ids, which
 survive the replay, so the copies stay valid; APPLIED-OPS/struct.dat's
 recorded location is stale after the copy and OPEN-LHASH resets it
 (GH #143).  Returns the relative paths carried."
-  (let ((old (uiop:ensure-directory-pathname old-location))
-        (new (uiop:ensure-directory-pathname new-location))
+  (let ((old (%directory-pathname old-location))
+        (new (%directory-pathname new-location))
         (carried '()))
     (flet ((carry (rel)
              (let ((src (merge-pathnames rel old)))
@@ -513,7 +513,7 @@ an explicit path if you want a predictable one."
            ;; 2. Create the v3 graph, install the schema (verbatim, or
            ;;    renumbered from the registry), replay.
            (let* ((directory (%directory-namestring-bare
-                              (uiop:ensure-directory-pathname new-location)))
+                              (%directory-pathname new-location)))
                   ;; One path for the listing and the deletion.
                   (kept (when (%posix-directory-p directory)
                           (%posix-directory-names directory)))
@@ -546,11 +546,11 @@ into v~D graph ~A" +storage-version+ new-location)
                                  carried)))
                    (let ((src-rec (merge-pathnames
                                    "migrations.sexp"
-                                   (uiop:ensure-directory-pathname
+                                   (%directory-pathname
                                     old-location)))
                          (dst-rec (merge-pathnames
                                    "migrations.sexp"
-                                   (uiop:ensure-directory-pathname
+                                   (%directory-pathname
                                     new-location))))
                      (if (probe-file src-rec)
                          (%copy-file-sparse src-rec dst-rec)
@@ -585,6 +585,14 @@ build opens that store, and the recovery must leave the replacement be.")
   "DIRECTORY's native namestring without its last slash, for the OS."
   (string-right-trim "/" (%native-path directory)))
 
+(defun %rename-directory (old new)
+  "%POSIX-RENAME of directories named by pathnames or Lisp namestrings, with
+or without a last slash."
+  (flet ((bare (directory)
+           (%directory-namestring-bare
+            (%directory-pathname directory))))
+    (%posix-rename (bare old) (bare new))))
+
 (defun %native-directory (string)
   "The directory pathname the native path STRING names.  Trap: not
 UIOP:PARSE-NATIVE-NAMESTRING's :ENSURE-DIRECTORY, which escapes a * in the
@@ -603,7 +611,7 @@ last name twice on SBCL."
 at its last component, dangling ones too, then realpath(3) when it exists.
 NIL when it has no last name (\"../\").  Trap: not TRUENAME, which on SBCL
 returns a dangling link itself and escapes a * in a name twice."
-  (let ((directory (uiop:ensure-directory-pathname location)))
+  (let ((directory (%directory-pathname location)))
     (loop repeat 32
           for target = (%posix-readlink (%directory-namestring-bare directory))
           while target
@@ -634,9 +642,7 @@ returns a dangling link itself and escapes a * in a name twice."
                               :if-does-not-exist :create)
       (with-standard-io-syntax
         (prin1 (list (%store-directory-name store) state) out)))
-    (%posix-rename (namestring temp)
-                   (namestring (merge-pathnames +replacement-marker+
-                                                directory)))))
+    (%rename-file temp (merge-pathnames +replacement-marker+ directory))))
 
 (defun %replacement-state (directory store)
   "The state DIRECTORY's marker records for a replacement of STORE, or NIL

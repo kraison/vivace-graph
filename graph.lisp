@@ -45,14 +45,14 @@ the one .tmp name.")
 
 (defun %atomic-cl-store (object path)
   "CL-STORE OBJECT to PATH torn-write-safe (GH #63): write to PATH.tmp in the
-same directory, then rename(2) (%POSIX-RENAME) into place.  A crash mid-write
+same directory, then rename(2) (%RENAME-FILE) into place.  A crash mid-write
 leaves only the .tmp file behind; PATH itself is always either the previous
 complete sidecar or the new one, never a partial write.  Shared by the
 index sidecar writers, SAVE-SCHEMA and SAVE-VIEWS (GH #10036)."
   (let ((tmp (format nil "~A.tmp" (namestring path))))
     (with-recursive-lock-held (*sidecar-write-lock*)
       (cl-store:store object tmp)
-      (%posix-rename tmp path))))
+      (%rename-file tmp path))))
 
 (defun %drop-retired-roots (file records retired-p)
   "Rewrite the root sidecar FILE without those of RECORDS that RETIRED-P
@@ -870,7 +870,7 @@ snapshot's symbols are read in; ~S names none (GH #611)." package))
   ;; (make-pathname :defaults (location graph)) sidecar -- transaction-
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
-  (setq location (namestring (uiop:ensure-directory-pathname location)))
+  (setq location (namestring (%directory-pathname location)))
   ;; A store replacement a crash cut short (GH #570): never build over it.
   (when (eq (%recover-store-replacement location) :restored)
     (error "MAKE-GRAPH: ~A holds a store again, put back after a crash; ~
@@ -1336,7 +1336,7 @@ has it open and after one died with it open; the marker cannot tell
 those apart (GH #518)."
   (not (probe-file
         (merge-pathnames ".dirty"
-                         (uiop:ensure-directory-pathname location)))))
+                         (%directory-pathname location)))))
 
 (declaim (ftype (function (t) t)
                 read-store-migration-record
@@ -1443,7 +1443,7 @@ accepting, as before)."
   ;; (make-pathname :defaults (location graph)) sidecar -- transaction-
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
-  (setq location (namestring (uiop:ensure-directory-pathname location)))
+  (setq location (namestring (%directory-pathname location)))
   ;; A store replacement a crash cut short (GH #570).
   (%recover-store-replacement location)
   (check-type if-not-closed (member :error :recover))
@@ -1544,7 +1544,7 @@ accepting, as before)."
                  (setf graph (do-open if-not-closed))
                  (let ((bak-str (when migration-backup
                                   (namestring
-                                   (uiop:ensure-directory-pathname
+                                   (%directory-pathname
                                     migration-backup)))))
                    (%set-store-migration-in-progress
                     location
@@ -1555,7 +1555,7 @@ accepting, as before)."
                  (let ((rec-bak (getf in-prog :backup))
                        (arg-bak (when migration-backup
                                   (namestring
-                                   (uiop:ensure-directory-pathname
+                                   (%directory-pathname
                                     migration-backup)))))
                    (unless (equal rec-bak arg-bak)
                      (warn "Ignoring :MIGRATION-BACKUP ~A; ~

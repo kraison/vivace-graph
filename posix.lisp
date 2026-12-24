@@ -272,10 +272,11 @@ PATH.  Any file here can have holes; on Windows (win32.lisp) one is made to."
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline %posix-rename))
 (defun %posix-rename (old new)
-  "rename(2): atomic, overwrites an existing target (POSIX).  Used for txn files."
+  "rename(2): atomic, overwrites an existing target.  Native names, as
+%NATIVE-PATH reads them: see %RENAME-FILE and %RENAME-DIRECTORY."
   (let ((r (cffi:foreign-funcall "rename"
-                                 :string (namestring old)
-                                 :string (namestring new)
+                                 :string (%native-path old)
+                                 :string (%native-path new)
                                  :int)))
     (when (minusp r)
       (error "posix rename failed: ~A -> ~A" old new))

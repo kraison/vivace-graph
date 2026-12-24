@@ -376,12 +376,13 @@ replacing what is there even while it is open or mapped."
                       :pointer info :uint32 (+ 20 octets) :int))))
 
 (defun %posix-rename (old new)
-  "Rename OLD to NEW, pathnames or Lisp namestrings, replacing NEW: atomic,
+  "Rename OLD to NEW, native names as %NATIVE-PATH reads them, replacing
+NEW: atomic,
 and what has the old NEW open or mapped keeps it.  Returns 0.  Waits up to
 a second for a program that holds either, then signals; for one that holds
 anything in a directory OLD, up to *FOLDER-WAIT*."
-  (let ((old (%file-name old))
-        (new (%file-name new)))
+  (let ((old (%native-path old))
+        (new (%native-path new)))
     (flet ((rename ()
              (let ((handle (%create-file old +delete-access+ +open-existing+
                                          (logior +backup-semantics+

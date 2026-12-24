@@ -307,7 +307,7 @@ Registers the graph and returns it."
   ;; MERGE-PATHNAMES sidecar (tx/, applied-ops/, ...) lands in the
   ;; store's PARENT directory.  Normalize once, before any use
   ;; (GH #222/#230).
-  (setq location (namestring (uiop:ensure-directory-pathname location)))
+  (setq location (namestring (%directory-pathname location)))
   ;; A .dirty under LOCATION means a live holder or a crashed store, and
   ;; CREATING over either silently orphans its journal and image.  Refuse
   ;; before any side effect, as MAKE-GRAPH does (GH #246, #250).  Only
@@ -959,7 +959,7 @@ until the new one is whole and on disk; an error leaves it (GH #10036)."
          (progn
            (funcall writer tmp)
            (%posix-fsync-file tmp)
-           (%posix-rename tmp file)
+           (%rename-file tmp file)
            (setf written-p t))
       (unless written-p
         (ignore-errors (%delete-file tmp))))
@@ -1265,7 +1265,7 @@ as OPEN-GRAPH does (GH #176)."
   (%validate-peer-role peer-role origin-id)
   ;; Normalize a slashless LOCATION before any use, as MAKE-MEMORY-GRAPH
   ;; does (GH #222/#230).
-  (setq location (namestring (uiop:ensure-directory-pathname location)))
+  (setq location (namestring (%directory-pathname location)))
   (ensure-directories-exist location)
   (let* ((path (pathname location))
          (schema-file (format nil "~A/schema.dat" location))

@@ -383,3 +383,101 @@ in (GH #10009)."
           (is (null (%sf-siblings location)))
           (setq g (graph-db:swap-in-shadow g shadow))
           (is (= 2 (%sf-vertex-count g))))))))
+
+;;; Names
+
+(defparameter *sf-odd-names* '("a^b" #+win32 "c^d [1]")
+  "What is an escape to some Lisp, and a wildcard: the second only on
+Windows, for elsewhere no store opens in such a folder (GH #10020).")
+
+(defun %sf-odd-folder (dir name &rest parts)
+  "The native name of a folder NAME in DIR, through PARTS and one that is
+not ASCII."
+  (format nil "~A/~A~{/~A~}/~A" (%w32-bare dir)
+          (map 'string #'code-char '(#x422 #x435 #x441 #x442)) parts name))
+
+(defun %sf-check-folder (store count step)
+  "The folder of the store at the native name STORE holds COUNT names, all
+of them STORE's with something after it."
+  (let* ((slash (position #\/ store :from-end t))
+         (names (graph-db::%posix-directory-names (subseq store 0 slash))))
+    (is (= count (length names)) "~A: ~S" step names)
+    (is (every (lambda (name)
+                 (uiop:string-prefix-p (subseq store (1+ slash)) name))
+               names)
+        "~A: ~S" step names)))
+
+(defun %sf-move-a-store (dir store)
+  "Snapshot, reopen, shadow, swap and restore a store at the native name
+STORE; the clock and the registry go in DIR."
+  (let* ((graph-db::*system-directory*
+           (namestring (merge-pathnames "system/" dir)))
+         (graph-db::*store-registry* nil)
+         (location (namestring (graph-db::%native-directory store)))
+         (clock (open-system-clock
+                 (namestring (merge-pathnames "clock/" dir)))))
+    (labels ((live () (graph-db:lookup-graph :restore-store-1))
+             (shut ()
+               (let ((*graph* (live)))
+                 (when *graph* (close-graph *graph* :snapshot-p nil))))
+             (check (step nodes folders)
+               (is (= nodes (%rs-count (live))) "~A" step)
+               (%sf-check-folder store folders step)))
+      (unwind-protect
+           (let ((epoch nil) (swapped nil))
+             (make-graph :restore-store-1 location :buffer-pool-size 1000
+                         :system-clock clock :recovery-policy :authored)
+             (setf epoch (%rs-write (live)))
+             (check "make" 1 1)
+             (graph-db:snapshot (live))
+             (is (= 1 (count-if (lambda (name)
+                                  (uiop:string-prefix-p "snap-" name))
+                                (graph-db::%posix-directory-names
+                                 (concatenate 'string store "/txn-log")))))
+             (shut)
+             (open-graph :restore-store-1 location :system-clock clock)
+             (check "open" 1 1)
+             (%rs-swap (live) clock)
+             (check "swap" 2 2)
+             (setf swapped (graph-db:clock-current-epoch clock))
+             (graph-db:restore-system clock epoch)
+             (check "restore" 1 2)
+             (%rs-write (live))
+             (check "commit" 2 2)
+             (graph-db:restore-system clock swapped)
+             (check "restore again" 2 2)
+             (is (= 1 (length (graph-db:retired-generations clock)))))
+        (shut)
+        (close-system-clock clock)))))
+
+(test every-move-of-a-store-works-in-an-oddly-named-folder
+  (dolist (name *sf-odd-names*)
+    (with-temp-directory (dir)
+      (%sf-move-a-store dir (%sf-odd-folder dir name)))))
+
+(defun %sf-compact-a-device (store)
+  (let* ((location (namestring (graph-db::%native-directory store)))
+         (id (gen-id))
+         (*graph* (pv-open #'make-graph location)))
+    (unwind-protect
+         (progn
+           (pv-ship *graph* id (pv-data "a" 0.25 0.75))
+           (graph-db::compact-device *graph*)
+           (%sf-check-folder store 1 "compact")
+           (setf *graph* (pv-open #'open-graph location))
+           (is-true (lookup-vertex id :graph *graph*)))
+      (ignore-errors (close-graph *graph* :snapshot-p nil)))))
+
+(test a-device-is-compacted-in-an-oddly-named-folder
+  (dolist (name *sf-odd-names*)
+    (with-temp-directory (dir)
+      (%sf-compact-a-device (%sf-odd-folder dir name)))))
+
+#+win32
+(test w32-every-move-of-a-store-works-past-the-limit
+  "Names of more than Windows' 259 characters."
+  (let ((part (make-string 200 :initial-element #\n)))
+    (with-temp-directory (dir)
+      (%sf-move-a-store dir (%sf-odd-folder dir "a^b" part)))
+    (with-temp-directory (dir)
+      (%sf-compact-a-device (%sf-odd-folder dir "a^b" part)))))

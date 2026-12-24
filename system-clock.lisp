@@ -235,7 +235,7 @@ multibyte test pins (GH #191)."
       (finish-output out))
     ;; rename(2), not CL:RENAME-FILE: the target always exists here, and
     ;; ECL/CCL's RENAME-FILE signal on an existing target (GH #313).
-    (%posix-rename (namestring tmp) (namestring file))))
+    (%rename-file tmp file)))
 
 (defun %read-journal (file)
   "FILE's records, oldest first, and the byte a torn final one starts at,
