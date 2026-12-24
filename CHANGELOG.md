@@ -49,6 +49,18 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **Commits no longer get slower as writers are added, on SBCL**
+  (#10056). A thread that found the transaction manager's lock taken
+  went to sleep on it; woken, it ran cold, and was then the thread
+  holding the lock, so that every commit behind it waited longer.
+  Sixteen writers that did not conflict made a third of one writer's
+  commits on an idle 32-core machine. A thread now tries for the lock
+  before it sleeps: at most `graph-db::*lock-triers*` threads (2) at a
+  time, each up to `graph-db::*lock-tries*` times (20,000), and none
+  when only one processor is online. Either set to 0 gives the lock as
+  it was. Nothing done under the lock has changed. CCL, ECL and
+  LispWorks keep the plain lock. `bench-commit-writers` measures it.
+
 - **A transaction's cost follows what it writes, not its square** (#658).
   A read inside a transaction rebuilt a table of everything the
   transaction had written, after every write, and then walked it. The

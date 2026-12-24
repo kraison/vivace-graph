@@ -260,9 +260,13 @@ Built first, as a unit of its own, since the grouping in section 5
 depends on commits leaving the lock quickly:
 
 - **A thread tries the manager lock for a bounded while before it
-  sleeps on it.** Only when a core is free to try on (the bound is 0
-  when the runnable threads outnumber the cores), and on SBCL only
-  until it is measured on the others.
+  sleeps on it**, on SBCL only until it is measured on the others.
+- **At most two threads try at a time** (changed while building, on a
+  measurement): the others sleep. With every waiter trying, 16 writers
+  on a machine with no free core were a fifth slower than with the
+  plain lock; with two trying they are faster at every width tried.
+  The lock's own waiters do not show a machine's other load, so "only
+  when a core is free" could not be built as first written.
 
 A transaction still takes the lock to begin, and so waits twice.
 The lock is what keeps it from beginning inside another's apply and
