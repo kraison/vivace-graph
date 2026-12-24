@@ -124,6 +124,6 @@ every step is, but `ApplyStopped`, which holding stops off removes, and
 
 Each step is atomic here and is not in the code: a kill inside one
 hash-table split or one page is for the structures' own tests (#543,
-#528). `HasRoom` is taken to come in the end. Not modelled: a power
-loss, the old versions of a node, what a slave or a peer does inside
-its own apply, a store with no log file.
+#528). `HasRoom` is taken to come in the end, and `Recover` waits for
+nobody. Not modelled: a power loss, the old versions of a node, what a
+slave or a peer does inside its own apply, a store with no log file.
