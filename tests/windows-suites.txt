@@ -1,5 +1,6 @@
-# The children of graph-db-suite that pass on Windows, one a line, run by
-# tests/windows.sh (#10003).  A change that makes another one pass adds it.
+# What passes on Windows, one a line, run by tests/windows.sh (#10003):
+# children of graph-db-suite and, at the end, whole test systems.  A change
+# that makes another one pass adds it.
 #
 # Not here yet, each with the unit that will bring it:
 #   slave-connection-suite                   #10011
@@ -200,3 +201,11 @@ unrelated-classes-may-be-declared-disjoint
 value-constraint-declaration-registers-one-spec
 write-once-and-transition-together-are-refused
 write-once-registers-as-a-transition-spec
+
+graph-db/query-test
+graph-db/concurrency-test
+graph-db/stress-test
+graph-db/concurrent-stress-test
+graph-db/acid-test
+graph-db/spacetime-test
+graph-db/rules-test

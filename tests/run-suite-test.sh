@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Tests for tests/run-suite.sh, the one-suite-per-fresh-image runner, for
-# how tests/windows.sh guards the disk, and for tests/env.sh's program_of.
+# how tests/windows.sh guards the disk and runs whole test systems, for
+# tests/run-system-tests.sh, and for tests/env.sh's program_of.
 #
 # Usage:
 #   tests/run-suite-test.sh
@@ -104,6 +105,54 @@ if [ "$says" = sbcl ] && [ -z "$gone" ]; then
   ok "program_of names a live SBCL, and nothing once it is gone"
 else
   fail "program_of names a live SBCL ('$says'), and nothing after ('$gone')"
+fi
+
+# 8. A name with a "/" is a test system.  Its temporary folder is a path
+# as a user's own may be on Windows.
+odd="$fake/An Na їжак"
+mkdir "$odd"
+out="$(TMPDIR="$odd" "$HERE/tests/windows.sh" graph-db/query-test 2>&1)"
+code=$?
+if [ "$code" -eq 0 ] && [ -z "$(ls "$odd")" ] &&
+   printf '%s\n' "$out" |
+     grep -Eq '^ok graph-db/query-test \([1-9][0-9]* checks\)$'; then
+  ok "windows.sh runs a test system in a folder with an odd name"
+else
+  fail "windows.sh runs a test system (exit $code, got: $out)"
+fi
+
+# 9. A system that cannot be loaded, or that checks nothing, has failed.
+out="$(TMPDIR="$fake" "$HERE/tests/windows.sh" graph-db/no-such-test \
+       graph-db/test-scratch 2>&1)"
+code=$?
+if [ "$code" -eq 1 ] &&
+   printf '%s\n' "$out" | grep -q '^FAILED graph-db/no-such-test (' &&
+   printf '%s\n' "$out" | grep -q '^FAILED graph-db/test-scratch (' &&
+   grep -q 'graph-db/test-scratch ran no checks' \
+     "$fake"/graph-db-windows-*/graph-db-test-scratch.log; then
+  ok "windows.sh fails a system that is not there or checks nothing"
+else
+  fail "windows.sh fails a system that is not there or checks nothing" \
+       "(exit $code, got: $out)"
+fi
+
+# 10. A system that takes too long is stopped, its SBCL with it.
+real="$(command -v sbcl)"
+printf '#!/bin/sh\necho $$ >"%s"\nexec "%s" "$@"\n' "$fake/pid" "$real" \
+  >"$fake/sbcl"
+chmod +x "$fake/sbcl"
+out="$(TMPDIR="$fake" PATH="$fake:$PATH" SUITE_TIMEOUT=2 \
+       "$HERE/tests/windows.sh" graph-db/query-test 2>&1)"
+pid="$(cat "$fake/pid")"
+for _ in $(seq 50); do
+  [ -z "$(program_of "$pid" 2>/dev/null)" ] && break
+  sleep 0.1
+done
+if [ "$out" = "FAILED graph-db/query-test (stopped after 2 s)" ] &&
+   [ -z "$(program_of "$pid" 2>/dev/null)" ]; then
+  ok "windows.sh stops a system that takes too long, and its SBCL"
+else
+  fail "windows.sh stops a system that takes too long (got: $out)"
 fi
 
 if [ "$fails" -ne 0 ]; then

@@ -52,6 +52,8 @@ image, from Git Bash (`docs/windows.md`, #10003). Loading the tests takes
 longer than most suites, so it loads them once, saves the image, and
 starts each suite from it: `RUN_SUITE_CORE` names such an image to
 `tests/run-suite.sh`. It works on Linux too, for several suites at once.
+A name with a `/` is a test system there, run by
+`tests/run-system-tests.sh`.
 
 ## The replication harness is outside the FiveAM matrix
 
@@ -276,7 +278,8 @@ engine traps, these are the ones a test author meets.
 
 `tests/run-system-tests.sh SYSTEM...` runs each named system's
 `test-op` in its own fresh SBCL with the 16 GB heap, against this
-checkout (`CL_SOURCE_REGISTRY`), and exits non-zero when any fails. One
+checkout (`CL_SOURCE_REGISTRY`), and exits non-zero when any fails, or
+runs no checks: ASDF passes a system without tests in silence. One
 image per system, as CI runs them: a suite's schema registers functors
 another suite's tripwire counts (the GUI's pinned functor inventory).
 

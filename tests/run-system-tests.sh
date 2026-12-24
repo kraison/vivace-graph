@@ -10,9 +10,11 @@
 # Usage:
 #   tests/run-system-tests.sh graph-db/query-test graph-db/gui-test
 #
-# Exits 0 when every system's test-op passed, 1 when one failed or did
-# not load, 2 without an argument.  Each test-op errors on failure, so
-# an error anywhere is the failing status.
+# Exits 0 when every system's test-op passed, 1 when one failed, did not
+# load or ran no checks, 2 without an argument.  Each test-op errors on
+# failure, so an error anywhere is the failing status.  ASDF passes a
+# system without tests in silence: the checks are counted here.
+# (graph-db/perf-test measures and has none.)
 
 set -u
 
@@ -36,6 +38,16 @@ for system in "$@"; do
                                             (user-homedir-pathname))))
                 (when (probe-file setup) (load setup))))' \
     --eval "(ql:quickload \"$system\" :silent t)" \
-    --eval "(asdf:test-system \"$system\")" || status=1
+    --eval "(asdf:test-system \"$system\")" 2>&1 |
+    LC_ALL=C awk '{ print; fflush() }
+                  /Did [1-9][0-9]* check/ { ran = 1 }
+                  END { exit !ran }'
+  results=("${PIPESTATUS[@]}")
+  if [ "${results[0]}" -ne 0 ]; then
+    status=1
+  elif [ "${results[1]}" -ne 0 ] && [ "$system" != graph-db/perf-test ]; then
+    echo "$system ran no checks"
+    status=1
+  fi
 done
 exit $status

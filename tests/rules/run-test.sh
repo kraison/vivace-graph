@@ -7,8 +7,10 @@ set -u
 # THIS checkout's tree, not whichever one Quicklisp's local-projects
 # links (CLAUDE.md, "Working in this repo"; GH #123).
 HERE="$(cd "$(dirname "$0")/../.." && pwd -P)"
-export CL_SOURCE_REGISTRY="$HERE//:"
-exec sbcl --dynamic-space-size 16384 --non-interactive \
+. "$HERE/tests/env.sh"
+export CL_SOURCE_REGISTRY="$(source_registry "$HERE")"
+exec sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
+  --load "$HERE/tests/features.lisp" \
   --eval '(ql:quickload :graph-db/rules-test :silent t)' \
   --eval "(let* ((d (graph-db-test-scratch:make-scratch-directory
                       \"graph-db-rules-sys\"))

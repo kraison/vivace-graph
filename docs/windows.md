@@ -114,14 +114,15 @@ from Hunchentoot itself installs OpenSSL and loads Hunchentoot first.
 In Git Bash, from the checkout:
 
 ```
-tests/windows.sh             # the suites that pass on Windows
-tests/windows.sh SUITE...    # named suites
+tests/windows.sh             # the suites and systems that pass there
+tests/windows.sh NAME...     # these; graph-db/rules-test is a system
 tests/windows.sh --rest      # the main suite's others: what fails yet
 tests/run-suite.sh SUITE     # one suite, loaded from scratch
 ```
 
-- The suites that pass are listed in `tests/windows-suites.txt`. A change
-  that makes one pass adds it.
+- What passes is listed in `tests/windows-suites.txt`: suites of
+  `graph-db/test`, and whole test systems, whose names have a `/`. A
+  change that makes one pass adds it.
 - `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
 - CI has no Windows host. Run `tests/windows.sh` after every merge into
   the branch, and after one that touches commits or recovery also these,
@@ -132,14 +133,14 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
   KJ_BACKEND=bplus-tree tests/count-journal-kill.sh
   tests/lhash-split-kill.sh
   tests/commit-kill.sh
-  tests/run-system-tests.sh graph-db/acid-test
   ```
 
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
-- Each suite has a temporary folder of its own, deleted after it, and is
+- Each has a temporary folder of its own, deleted after it, and is
   stopped when less than 20 GB of the disk is free
-  (`SUITE_MIN_FREE_GB`).
-- One suite runs at a time; `SUITE_JOBS` sets another number. Five images
+  (`SUITE_MIN_FREE_GB`), or after 900 seconds (`SUITE_TIMEOUT`).
+- One suite runs at a time; `SUITE_JOBS` sets another number, for the
+  suites only: the systems never run two at once. Five images
   flushing mapped files at once ended in a blue screen in Windows' own
   `ntfs.sys` (Windows 10 22H2, 2026-12-23), and each may take the whole
   heap.

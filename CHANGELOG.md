@@ -88,7 +88,10 @@ between releases; cutting a release renames it to the new version and dates it.
   failed there was the tests' own: fixtures that left their system clock
   open, and an old store's archive with a file Windows cannot delete.
   The clean-up of old test folders went through a link or a junction there
-  and deleted what it led to; now it stops at one.
+  and deleted what it led to; now it stops at one. `tests/windows.sh`
+  takes whole test systems too (`graph-db/rules-test`), and works in a
+  folder whose name has letters outside ASCII.
+  `tests/run-system-tests.sh` fails a system that runs no checks.
 
 - **`COVER_SUITES` limits `tests/coverage.sh` to the named suites** of
   the main suite (#10003).
