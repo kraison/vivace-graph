@@ -72,8 +72,9 @@ between releases; cutting a release renames it to the new version and dates it.
   when only one processor is online. With either at 0 nobody tries.
   Nothing done under the lock has changed. CCL, ECL and
   LispWorks keep the plain lock. With two trying, 4 writers made 1.3 to
-  1.9 times the commits on three machines, and 16 writers up to 1.3
-  times. On a machine with a core for every writer, set
+  1.9 times the commits on three machines, and 16 writers 1.2 to 1.3
+  times on two of them and the same commits on the third (32 cores,
+  where the gain is in the next setting). On a machine with a core for every writer, set
   `*lock-triers*` to the number of writers: 16 writers then made 2.5
   times the commits, where on a machine without the cores
   that setting makes single waits of 40 to 90 ms (#10063 is to make the
@@ -85,8 +86,8 @@ between releases; cutting a release renames it to the new version and dates it.
   turns) is handed the lock, and nobody else runs under it first. A
   thread that may not try sleeps in the lock's own queue, oldest woken
   first, not in SBCL's mutex: with 16 writers that alone made the 99th
-  centile of the wait 3.4 ms where it was 5 to 9, and 9 where it was
-  14.5, on the two machines where both were measured. The
+  centile of the wait 3.4 ms where it was 7.1, and 9.1 where it was
+  14.4, on the two machines where both were measured. The
   rules were checked with TLA+ before the code (`docs/tla/TriedLock.tla`).
   The three variables are exported, and `graph-stats`
   reports `:manager-lock-tries`, `:manager-lock-sleeps` and

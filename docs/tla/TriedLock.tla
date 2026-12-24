@@ -11,9 +11,9 @@
 (* A thread that lets go reserves the lock for the oldest sleeper when     *)
 (* that one was passed more than Patience times, frees the mutex, and then *)
 (* wakes the oldest sleeper.  The threads of Leavers                       *)
-(* may leave while they wait (a time limit); the others show what a        *)
-(* leaver does to a thread that stays.  A thread may stop wanting the      *)
-(* lock.                                                                   *)
+(* may leave while they wait (a time limit), and when they have been woken *)
+(* and have not looked yet; the others show what a leaver does to a thread *)
+(* that stays.  A thread may stop wanting the lock.                        *)
 (*                                                                         *)
 (* Each rule of the design is a constant, TRUE in the design; with one     *)
 (* FALSE the checker must find what the rule is for (check-tried-lock.sh). *)
@@ -33,7 +33,8 @@ CONSTANTS Threads, None, Patience,
           LookAfterTake,           \* and is let go when it was taken
           JoinThenTry,             \* a sleeper tries again once it joined
           LeaverDropsReservation,  \* a leaver's reservation goes with it
-          LeaverPassesWake         \* a leaver wakes the next in its place
+          LeaverPassesWake,        \* a leaver wakes the next in its place
+          LeaverAlwaysWakes        \* whether or not it was woken itself
 
 MaxPassed == Patience + Cardinality(Threads) + 2
 
@@ -70,7 +71,8 @@ fair process (thread \in Threads)
            passed[self] := 0;
            woken[self] := FALSE;
            if (~JoinThenTry) { goto wait };
- peek2:    saw := IF LookBeforeTake THEN reserved ELSE None;
+ peek2:    either { saw := IF LookBeforeTake THEN reserved ELSE None }
+           or { await self \in Leavers; goto leave };
  take2:    if (holder = None /\ saw \in {None, self}) {
              holder := self; saw := None;
  look2:      if (LookAfterTake /\ reserved \notin {None, self}) {
@@ -95,7 +97,8 @@ fair process (thread \in Threads)
              passed[self] := 0; ahead[self] := 0; woken[self] := FALSE;
              goto cs
            } or { await self \in Leavers; goto leave };
- leave:    with (owed = woken[self] \/ reserved = self,
+ leave:    with (owed = LeaverAlwaysWakes \/ woken[self]
+                        \/ reserved = self,
                  rest = Without(queue, self)) {
              queue := rest;
              passed[self] := 0; ahead[self] := 0;
@@ -194,8 +197,11 @@ join(self) == /\ pc[self] = "join"
               /\ UNCHANGED << holder, reserved, saw >>
 
 peek2(self) == /\ pc[self] = "peek2"
-               /\ saw' = [saw EXCEPT ![self] = IF LookBeforeTake THEN reserved ELSE None]
-               /\ pc' = [pc EXCEPT ![self] = "take2"]
+               /\ \/ /\ saw' = [saw EXCEPT ![self] = IF LookBeforeTake THEN reserved ELSE None]
+                     /\ pc' = [pc EXCEPT ![self] = "take2"]
+                  \/ /\ self \in Leavers
+                     /\ pc' = [pc EXCEPT ![self] = "leave"]
+                     /\ saw' = saw
                /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead >>
 
 take2(self) == /\ pc[self] = "take2"
@@ -253,7 +259,8 @@ mine(self) == /\ pc[self] = "mine"
               /\ saw' = saw
 
 leave(self) == /\ pc[self] = "leave"
-               /\ LET owed == woken[self] \/ reserved = self IN
+               /\ LET owed == LeaverAlwaysWakes \/ woken[self]
+                              \/ reserved = self IN
                     LET rest == Without(queue, self) IN
                       /\ queue' = rest
                       /\ passed' = [passed EXCEPT ![self] = 0]

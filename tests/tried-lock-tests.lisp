@@ -413,17 +413,21 @@ reservation is gone."
          (wait (graph-db::make-lock-wait other 0 0))
          (looks 0)
          (ran-reserved :not-run)
-         (thread nil))
+         (thread nil)
+         (taker nil))
     (setf (graph-db::tried-lock-reserved lock) wait)
     (unwind-protect
          (progn
            (setf (fdefinition 'graph-db::%reserved-for-another-p)
                  (lambda (lock)
-                   ;; The first look is the one before the take.
-                   (and (< 1 (incf looks)) (funcall look lock))))
+                   ;; The taker's first look is the one before the take.
+                   (if (eq taker sb-thread:*current-thread*)
+                       (and (< 1 (incf looks)) (funcall look lock))
+                       (funcall look lock))))
            (setf thread
                  (bt:make-thread
                   (lambda ()
+                    (setf taker sb-thread:*current-thread*)
                     (let ((graph-db:*lock-tries* 0))
                       (graph-db::with-tried-lock (lock)
                         (setf ran-reserved
@@ -508,7 +512,7 @@ FUNCTION is given a function that makes it let go."
          (funcall let-go)
          (loop repeat 200 until got do (sleep 0.005))
          (is-true got "within a second")
-         (bt:join-thread thread))))))
+         (is-true (%tl-join thread)))))))
 
 #+sbcl
 (test a-leaver-passes-on-what-it-was-given
@@ -532,8 +536,10 @@ woken in its place.  With the lock reserved for it, the reservation goes."
            (older (graph-db::%join-lock-queue lock))
            (younger (graph-db::%join-lock-queue lock)))
       (graph-db::%leave-lock-queue lock older)
-      (is-false (graph-db::lock-wait-woken younger)
-                "a leaver that was given nothing passes nothing on"))))
+      ;; It may have been woken and not have looked yet (the review of
+      ;; GH #10063); a wake costs the younger one look.
+      (is-true (graph-db::lock-wait-woken younger)
+               "a leaver that was given nothing wakes the next too"))))
 
 #+sbcl
 (test a-sleeper-under-a-time-limit-leaves-the-lock-to-the-next
@@ -612,3 +618,256 @@ has its reservation."
         (is-true kept "the reservation is the outer take's meanwhile")
         (is-true outer)
         (is (null (graph-db::tried-lock-reserved lock)))))))
+
+;;; From the whole-branch review of GH #10063.
+
+#+sbcl
+(defun %tl-clean-p (lock)
+  "Is nothing left on LOCK: no owner, sleeper, reservation or trier?"
+  (and (null (sb-thread:mutex-owner (graph-db::tried-lock-mutex lock)))
+       (null (graph-db::tried-lock-queue lock))
+       (null (graph-db::tried-lock-reserved lock))
+       (zerop (car (graph-db::tried-lock-sleeping lock)))
+       (zerop (car (graph-db::tried-lock-trying lock)))))
+
+#+sbcl
+(defun %tl-in-mutex-p (thread lock)
+  "Wait two seconds for THREAD to block in LOCK's mutex.  => whether."
+  (loop repeat 400
+        thereis (eq (sb-thread::thread-waiting-for thread)
+                    (graph-db::tried-lock-mutex lock))
+        do (sleep 0.005)))
+
+#+sbcl
+(test a-fault-while-letting-go-leaves-the-mutex-free
+  "The holder cannot do the queue's bookkeeping, here because it holds the
+queue's own lock, and SBCL signals: the mutex is freed all the same."
+  (let* ((lock (graph-db::make-tried-lock "test"))
+         (meta (graph-db::tried-lock-meta lock))
+         (got nil) (failed nil) (sleeper nil))
+    (is-true
+     (%tl-threads
+      1 (lambda (i)
+          (declare (ignore i))
+          (handler-case
+              (graph-db::with-tried-lock (lock)
+                (setf sleeper
+                      (bt:make-thread
+                       (lambda ()
+                         (let ((graph-db:*lock-tries* 0))
+                           (graph-db::with-tried-lock (lock)
+                             (setf got t))))))
+                (%tl-sleeping lock 1)
+                (sb-thread:grab-mutex meta))
+            (error () (setf failed t)))
+          (when (sb-thread:holding-mutex-p meta)
+            (sb-thread:release-mutex meta)))))
+    (is-true failed)
+    (is-true (%tl-join sleeper) "the sleeper's own look finds the lock")
+    (is-true got)
+    (is-true (%tl-clean-p lock))))
+
+#+sbcl
+(test a-handler-take-while-a-sleeper-looks-leaks-nothing
+  "A sleeper that looks again and again, and takes of the lock made by
+interrupts of it: no interrupt lands while it holds the queue's lock."
+  (%tl-with ((graph-db::*processors-online* 8)
+             (graph-db::*lock-look* 0.000001))
+    (let* ((lock (graph-db::make-tried-lock "test"))
+           (stop nil) (errors '()) (done 0) (sent 0)
+           (sleeper (bt:make-thread
+                     (lambda ()
+                       (let ((graph-db:*lock-tries* 0))
+                         (loop until stop
+                               do (handler-case
+                                      (graph-db::with-tried-lock (lock) nil)
+                                    (error (e) (push e errors))))))))
+           (holders (loop repeat 3
+                          collect
+                          (bt:make-thread
+                           (lambda ()
+                             (loop until stop
+                                   do (handler-case
+                                          (graph-db::with-tried-lock (lock)
+                                            (%tl-spin 3000))
+                                        (error (e) (push e errors))))))))
+           (end (+ (get-internal-real-time)
+                   (* 20 internal-time-units-per-second))))
+      (loop while (and (< sent 20000) (null errors)
+                       (< (get-internal-real-time) end))
+            do (sb-thread:interrupt-thread
+                sleeper
+                (lambda ()
+                  (unwind-protect
+                       (handler-case
+                           (let ((graph-db:*lock-tries* 0))
+                             (graph-db::with-tried-lock (lock) nil))
+                         (error (e) (push e errors)))
+                    (incf done))))
+               (incf sent)
+               (loop until (or (>= done sent) errors
+                               (> (get-internal-real-time) end))
+                     do (sb-ext:spin-loop-hint))
+               (%tl-spin (random 3000)))
+      (setf stop t)
+      (is (null errors) "~A" (first errors))
+      (is-true (%tl-join sleeper))
+      (is-true (every #'%tl-join holders))
+      (is-true (%tl-clean-p lock)))))
+
+#+sbcl
+(test a-woken-sleeper-unwound-before-it-looks-passes-its-wake-on
+  "The older of two sleepers is woken and unwound just before its look.
+The younger has the lock, though its own look is out of reach."
+  (%tl-with ((graph-db::*lock-look* 30))
+    (let* ((lock (graph-db::make-tried-lock "test"))
+           (look (fdefinition 'graph-db::%reserved-for-another-p))
+           (go-on (bt:make-semaphore))
+           (armed nil) (at-look nil) (got nil)
+           (holder nil) (older nil) (younger nil))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'graph-db::%reserved-for-another-p)
+                   (lambda (lock)
+                     (when (and armed (eq older sb-thread:*current-thread*))
+                       (setf at-look t)
+                       (loop (sb-ext:spin-loop-hint)))
+                     (funcall look lock)))
+             (setf holder (bt:make-thread
+                           (lambda ()
+                             (graph-db::with-tried-lock (lock)
+                               (bt:wait-on-semaphore go-on :timeout 60)))))
+             (loop repeat 400
+                   until (sb-thread:mutex-owner
+                          (graph-db::tried-lock-mutex lock))
+                   do (sleep 0.005))
+             (setf older (bt:make-thread
+                          (lambda ()
+                            (let ((graph-db:*lock-tries* 0))
+                              (catch 'out
+                                (graph-db::with-tried-lock (lock) nil))))))
+             (is-true (%tl-sleeping lock 1))
+             (setf younger (bt:make-thread
+                            (lambda ()
+                              (let ((graph-db:*lock-tries* 0))
+                                (graph-db::with-tried-lock (lock)
+                                  (setf got t))))))
+             (is-true (%tl-sleeping lock 2))
+             (setf armed t)
+             (bt:signal-semaphore go-on)
+             (is-true (%tl-join holder))
+             (loop repeat 2000 until at-look do (sleep 0.005))
+             (is-true at-look "the older is woken and about to look")
+             (sb-thread:interrupt-thread older
+                                         (lambda () (throw 'out nil)))
+             (is-true (%tl-join older))
+             (loop repeat 1000 until got do (sleep 0.005))
+             (is-true got "the younger was woken by the leaver")
+             (is-true (%tl-join younger))
+             (is-true (%tl-clean-p lock)))
+        (setf (fdefinition 'graph-db::%reserved-for-another-p) look)))))
+
+#+sbcl
+(test a-time-limit-that-runs-out-in-the-mutex-leaves-the-lock
+  "The lock is kept for a sleeper, which waits in the mutex that another
+holds in the plain way; its time limit runs out there."
+  (let ((lock (graph-db::make-tried-lock "test"))
+        (timed-out nil) (got nil))
+    (%tl-plainly-held
+     lock
+     (lambda (let-go)
+       (let ((one (bt:make-thread
+                   (lambda ()
+                     (let ((graph-db:*lock-tries* 0))
+                       (handler-case
+                           (sb-ext:with-timeout 1.5
+                             (graph-db::with-tried-lock (lock) nil))
+                         (sb-ext:timeout () (setf timed-out t)))))))
+             (two nil))
+         (is-true (%tl-sleeping lock 1))
+         (setf two (bt:make-thread
+                    (lambda ()
+                      (let ((graph-db:*lock-tries* 0))
+                        (graph-db::with-tried-lock (lock)
+                          (setf got t))))))
+         (is-true (%tl-sleeping lock 2))
+         ;; As a release would have it; ONE's next look finds it.
+         (sb-thread:with-mutex ((graph-db::tried-lock-meta lock))
+           (setf (graph-db::tried-lock-reserved lock)
+                 (first (graph-db::tried-lock-queue lock))))
+         (is-true (%tl-in-mutex-p one lock) "it waits in the mutex")
+         (is-true (%tl-join one))
+         (is-true timed-out)
+         (is (null (graph-db::tried-lock-reserved lock)))
+         (is (= 1 (length (graph-db::tried-lock-queue lock))))
+         (is (= 1 (car (graph-db::tried-lock-sleeping lock))))
+         (is-false got)
+         (funcall let-go)
+         (is-true (%tl-join two)))))
+    (is-true got)
+    (is-true (%tl-clean-p lock))))
+
+#+sbcl
+(test a-handler-take-sleeps-behind-its-own-outer-take
+  "A thread waits in the mutex for a lock kept for it, and an interrupt of
+it takes the lock: that take sleeps too, runs first, and leaves the outer
+take its reservation."
+  (%tl-noting-waits
+    (let ((lock (graph-db::make-tried-lock "test"))
+          (wait (list nil))
+          (inner nil) (kept nil) (outer nil) (failed nil))
+      (%tl-plainly-held
+       lock
+       (lambda (let-go)
+         (let ((thread (bt:make-thread
+                        (lambda ()
+                          (let ((graph-db:*lock-tries* 0)
+                                (*tl-wait* wait))
+                            (graph-db::with-tried-lock (lock)
+                              (setf outer t)))))))
+           (is-true (%tl-sleeping lock 1))
+           (sb-thread:with-mutex ((graph-db::tried-lock-meta lock))
+             (setf (graph-db::tried-lock-reserved lock) (car wait)))
+           (is-true (%tl-in-mutex-p thread lock))
+           (sb-thread:interrupt-thread
+            thread
+            (lambda ()
+              (handler-case
+                  (let ((graph-db:*lock-tries* 0)
+                        (*tl-wait* nil))
+                    (graph-db::with-tried-lock (lock)
+                      (setf inner t
+                            kept (eq (car wait)
+                                     (graph-db::tried-lock-reserved lock)))))
+                (error () (setf failed t)))))
+           (is-true (%tl-sleeping lock 2) "the handler's take sleeps too")
+           (is-false inner)
+           (funcall let-go)
+           (is-true (%tl-join thread)))))
+      (is-false failed)
+      (is-true inner)
+      (is-true kept "the reservation is the outer take's meanwhile")
+      (is-true outer)
+      (is-true (%tl-clean-p lock)))))
+
+#+sbcl
+(test a-patience-of-nil-is-none
+  "As with the other two settings, NIL is 0."
+  (%tl-with ((graph-db::*lock-patience* nil)
+             (graph-db::*lock-patience-floor* nil))
+    (let ((lock (graph-db::make-tried-lock "test"))
+          (got nil) (thread nil))
+      (graph-db::with-tried-lock (lock)
+        (setf thread (bt:make-thread
+                      (lambda ()
+                        (let ((graph-db:*lock-tries* 0))
+                          (handler-case
+                              (graph-db::with-tried-lock (lock)
+                                (setf got t))
+                            (error () nil))))))
+        (loop repeat 200
+              until (plusp (graph-db::tried-lock-sleeps lock))
+              do (sleep 0.005))
+        (sleep 0.05))
+      (is-true (%tl-join thread))
+      (is-true got))))

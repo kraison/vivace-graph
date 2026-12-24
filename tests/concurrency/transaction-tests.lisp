@@ -220,4 +220,7 @@ it, or holds it."
         (is (plusp held))
         (is (null (sb-thread:mutex-owner (graph-db::tried-lock-mutex lock))))
         (is (zerop (car (graph-db::tried-lock-trying lock))))
+        (is (null (graph-db::tried-lock-queue lock)))
+        (is (zerop (car (graph-db::tried-lock-sleeping lock))))
+        (is (null (graph-db::tried-lock-reserved lock)))
         (finishes (with-transaction () (make-c-item :value 1)))))))

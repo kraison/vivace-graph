@@ -26,7 +26,8 @@ check() {
   local Leavers='{}' MayStop=TRUE Reserve=TRUE LookAfterTake=TRUE \
         LookBeforeTake=TRUE \
         JoinThenTry=TRUE LeaverDropsReservation=TRUE \
-        LeaverPassesWake=TRUE Patience=2 check='' r
+        LeaverPassesWake=TRUE LeaverAlwaysWakes=TRUE Patience=2 \
+        check='' r
   for r in "$@"; do local "$r"; done
   local dir="$work/$RANDOM$RANDOM"; mkdir "$dir"
   cp "$here/TriedLock.tla" "$dir/"
@@ -45,6 +46,7 @@ CONSTANTS
   JoinThenTry = $JoinThenTry
   LeaverDropsReservation = $LeaverDropsReservation
   LeaverPassesWake = $LeaverPassesWake
+  LeaverAlwaysWakes = $LeaverAlwaysWakes
 CFG
     if [ "$check" = live ]; then
       echo 'PROPERTY EveryoneGetsIt'
@@ -96,4 +98,6 @@ check 'a leaver keeps its reservation' ReservedIsQueued "$some" \
       LeaverDropsReservation=FALSE
 check 'a leaver swallows its wake'             deadlock "$some" \
       LeaverPassesWake=FALSE
+check 'a leaver wakes only when it was woken'  deadlock "$some" \
+      LeaverAlwaysWakes=FALSE
 exit $failed

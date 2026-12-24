@@ -103,9 +103,10 @@ to see the reservation). Having it, it clears the reservation and
 leaves the queue.
 
 **A sleeper that leaves without the lock** leaves the queue. If the
-lock was reserved for it, the reservation goes; and if it had been
-woken or held the reservation, it wakes the next oldest sleeper in
-its place. It reserves nothing for that one (changed by the model:
+lock was reserved for it, the reservation goes; and it wakes the next
+oldest sleeper, whatever it had been given itself (first: only if it
+had been woken or held the reservation; section 12). It reserves
+nothing for that one (changed by the model:
 another thread may be running under the lock just then, and a
 reservation made beside it would break the rule of step 2). The next
 thread that lets go makes the reservation, if that sleeper is owed
@@ -201,7 +202,8 @@ And, as in the commit's model, each rule broken on purpose once, to
 see that the model can fail: no reservation; no look at the
 reservation before the mutex is taken, and none after; a sleeper that
 tries before it joins the queue; a leaver that keeps its reservation;
-a leaver that swallows its wake. Each is found.
+a leaver that swallows its wake; a leaver that wakes the next only
+when it was woken itself. Each is found.
 
 The model changed the design twice before any code: the look before
 the take, and a leaver that passes on a wake and no reservation
@@ -306,7 +308,37 @@ Measured on the three machines on 2026-12-24 (#10063 has the tables;
   only kept from starving by the queue. Measured against the lock as
   it was (`LOCK_PLAIN=1`), with 16 writers, on the two machines where
   that was run: the same commits a second or more, and a 99th centile
-  of 3.4 ms against 5 to 9 (`linux-i7-1`) and 9 against 14.5
+  of 3.4 ms against 7.1 (`linux-i7-1`) and 9.1 against 14.4
   (`linux-xen-1`).
 - **A wait of 0.35 to 1.8 s in the first measurements was no lock's**:
   the default buffer pool's garbage collections (#10070).
+
+## 12. What the review changed
+
+The whole-branch review (2026-12-24, a fresh reviewer) found, and the
+code now has:
+
+- **No interrupt while a thread holds the queue's lock.** A sleeper
+  cleared its woken flag with interrupts on; a handler that ran there
+  and took the lock could not do the queue's bookkeeping when it let
+  go, SBCL signalled, and the mutex stayed held for good (reproduced
+  after 438 handler takes). Every use of the queue's lock goes through
+  one macro, `with-lock-meta`, with interrupts off; and a release
+  frees the mutex whatever its bookkeeping signals.
+- **A leaver always wakes the next sleeper.** The code let a woken
+  sleeper be unwound between clearing its flag and looking; it then
+  had nothing to pass on, and the next sleeper waited for its own
+  look. The model let a thread leave only while it waited. It now
+  lets one leave before its look too, and finds the lost wake under
+  the first rule (section 6).
+- **`*lock-patience*` and its floor at NIL are 0**, as the other two
+  settings.
+- **A memory barrier** after a release and after a join, for the
+  machines (ARM64) where a load after a store is not ordered against
+  another thread's: each side must see the other's store. Not
+  testable here; the 50 ms look covered it.
+
+Stated, not changed: SBCL's deadlock detector no longer sees a thread
+asleep on this lock, since it waits on a semaphore and not in the
+mutex; a cycle of locks through the manager lock that used to signal
+`thread-deadlock` now hangs.

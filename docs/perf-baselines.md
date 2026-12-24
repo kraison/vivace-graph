@@ -1016,20 +1016,29 @@ GH #255.)
   SBCL 2.6.6, 2026-12-24, at b848d8d, the settings by turns, three or
   four rounds, mean; a store with a buffer pool of 4,000 (#10070).
 
-  | Machine | The lock | Commits a second | Median wait, ms | 99th centile | 99.9th | Longest |
-  |---|---|---|---|---|---|---|
-  | `linux-xeon-1`, 32 cores, idle | nobody trying | 2,015 | 3.6 | 8.3 | 9.1 | 9.9 |
-  | | 2 trying, patience 4 | 1,806 | 0.5 | 19.5 | 20.8 | 22.7 |
-  | | **2 trying, patience 2** | 1,914 | 1.2 | 11.5 | 12.5 | 14.3 |
-  | | 16 trying, patience 2 | 4,958 | 1.0 | 6.7 | 11.0 | 23.2 |
-  | `linux-i7-1`, 4 cores and 8 threads, idle | as before #10056 | 3,526 | 1.8 | 7.1 | 11.2 | 20.7 |
-  | | nobody trying | 4,316 | 2.5 | 3.4 | 3.9 | 12.7 |
-  | | **2 trying, patience 2** | 5,470 | 0.4 | 3.3 | 4.6 | 12.8 |
-  | | 16 trying, patience 2 | 3,414 | 0.4 | 7.9 | 9.5 | 14.6 |
-  | `linux-xen-1`, 30 cores, load 21 | as before #10056 | 1,527 | 4.5 | 14.4 | 22.1 | 29.4 |
-  | | nobody trying | 1,500 | 5.6 | 9.1 | 12.2 | 13.8 |
-  | | **2 trying, patience 2** | 1,812 | 1.2 | 11.1 | 13.6 | 16.5 |
-  | | 16 trying, patience 2 | 1,806 | 1.3 | 15.4 | 21.4 | 46.8 |
+  | Machine | The lock | Commits a second | Median wait, ms | 99th centile | 99.9th | Longest | The reader's 99th centile | Hand-overs a second |
+  |---|---|---|---|---|---|---|---|---|
+  | `linux-xeon-1`, 32 cores, idle | nobody trying | 2,015 | 3.6 | 8.3 | 9.1 | 9.9 | 8.2 | 0 |
+  | | 2 trying, patience 4 | 1,806 | 0.5 | 19.5 | 20.8 | 22.7 | 19.7 | 475 |
+  | | **2 trying, patience 2** | 1,914 | 1.2 | 11.5 | 12.5 | 14.3 | 11.6 | 1,579 |
+  | | 16 trying, patience 2 | 4,958 | 1.0 | 6.7 | 11.0 | 23.2 | 7.2 | 0 |
+  | `linux-i7-1`, 4 cores and 8 threads, idle | as before #10056 | 3,526 | 1.8 | 7.1 | 11.2 | 20.6 | 7.0 | - |
+  | | nobody trying | 4,316 | 2.5 | 3.4 | 3.9 | 12.7 | 3.4 | 6 |
+  | | **2 trying, patience 2** | 5,470 | 0.4 | 3.3 | 4.5 | 12.8 | 3.4 | 4,501 |
+  | | 16 trying, patience 2 | 3,414 | 0.4 | 7.9 | 9.5 | 14.6 | 7.8 | 2,116 |
+  | `linux-xen-1`, 30 cores, load 21 | as before #10056 | 1,527 | 4.5 | 14.4 | 22.1 | 29.4 | 13.1 | - |
+  | | nobody trying | 1,500 | 5.6 | 9.1 | 12.1 | 13.8 | 8.6 | 0 |
+  | | **2 trying, patience 2** | 1,812 | 1.2 | 11.1 | 13.6 | 16.5 | 10.7 | 1,486 |
+  | | 16 trying, patience 2 | 1,806 | 1.2 | 15.4 | 21.4 | 46.8 | 13.9 | 954 |
+
+  With 4 writers, commits a second and the 99th centile of a writer's
+  wait in ms:
+
+  | Machine | As before #10056 | Nobody trying | **2 trying, patience 2** | 16 trying |
+  |---|---|---|---|---|
+  | `linux-xeon-1` | - | 2,434; 1.5 | 4,709; 0.9 | 5,771; 0.7 |
+  | `linux-i7-1` | 4,124; 1.4 | 4,014; 0.8 | 5,538; 0.8 | 6,536; 0.7 |
+  | `linux-xen-1` | 1,389; 2.9 | 1,430; 2.4 | 1,889; 2.5 | 1,992; 2.1 |
 
   The default is in bold. The 16-trying row of `linux-xeon-1` has one
   garbage collection of 15 ms in each run, which is its longest wait;
@@ -1037,9 +1046,10 @@ GH #255.)
   other work on the machine disturbed (a 99th centile over 40 ms in
   any setting) are left out, and its 16-trying row is one round. The
   lock as it was before #10056 was not run on `linux-xeon-1` in this
-  harness. With 4 writers the default made 1.3 to 1.9 times the
-  commits of the lock with nobody trying, at the same 99th centile or
-  below.
+  harness. A hand-over is a release that kept the lock for a sleeper:
+  with two trying there are about four to every five commits, which
+  is what the shorter waits cost, and the default still makes more
+  commits than the lock with nobody trying on two machines of three.
 
 - **#10042, a commit that a time limit cannot cut** (at 88c93c2, against
   its base 57c15cf, of `windows-port`), 2026-12-24, both sides in turn.

@@ -1117,7 +1117,7 @@ With either at 0 nobody tries: a thread that finds the lock taken sleeps in the 
 | Machine, 16 writers | Two trying | All 16 trying |
 |---+---+---|
 | 32 cores, idle | the same commits; a wait of 11.5 ms against 8.3 | 2.5 times the commits; 6.7 ms |
-| 4 cores and 8 threads, idle | 1.27 times; 3.3 ms against 3.4 | 0.8 times; 7.5 ms |
+| 4 cores and 8 threads, idle | 1.27 times; 3.3 ms against 3.4 | 0.8 times; 7.9 ms |
 | 30 cores, busy with other work | 1.2 times; 11 ms against 9 | 1.2 times; 15 ms, and single waits of 40 to 90 ms |
 
 So: on a machine that has a free processor for each writing thread, set ~*lock-triers*~ to the number of writing threads; anywhere else leave it: where the processors are not free, a sleeper that is handed the lock waits for one while the others spin. =docs/perf-baselines.md= has the tables, ~tests/perf/run-bench.sh bench-commit-writers~ measures a machine's commits (~PERF_SCALE=normal~, with ~LOCK_TRIERS=N~) and ~tests/perf/run-bench.sh lock-waits~ its waits.

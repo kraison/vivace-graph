@@ -56,8 +56,9 @@ image may start on another machine."
 
 (defstruct (lock-wait (:constructor make-lock-wait (thread joined patience)))
   "One take asleep on a TRIED-LOCK: its THREAD, the lock's turn count when
-it JOINED, how often it may be passed (PATIENCE), what it sleeps on, and
-whether it was WOKEN and has not looked since."
+it JOINED, how often it may be passed (PATIENCE), what it sleeps on,
+whether it was WOKEN and has not looked since, and whether it is still
+QUEUED."
   thread
   joined
   patience
@@ -104,6 +105,13 @@ than its patience."
 #+sbcl
 (progn
 
+(defmacro with-lock-meta ((lock) &body body)
+  "BODY with LOCK's META held and no interrupt: a handler that ran here
+and took LOCK would find META its own thread's (GH #10063, the review)."
+  `(sb-sys:without-interrupts
+     (sb-thread:with-mutex ((tried-lock-meta ,lock))
+       ,@body)))
+
 (declaim (notinline %reserved-for-another-p)) ; a test swaps it
 (defun %reserved-for-another-p (lock)
   "Is LOCK kept for a take of another thread?"
@@ -122,17 +130,21 @@ The caller holds META."
 (declaim (notinline %join-lock-queue %leave-lock-queue))
 (defun %join-lock-queue (lock)
   "Put a take of this thread at the end of LOCK's queue.  => its LOCK-WAIT"
-  (sb-thread:with-mutex ((tried-lock-meta lock))
-    (let* ((waiting (+ 1 (car (tried-lock-trying lock))
-                       (car (tried-lock-sleeping lock))))
-           (wait (make-lock-wait sb-thread:*current-thread*
-                                 (tried-lock-turns lock)
-                                 (max *lock-patience-floor*
-                                      (* *lock-patience* waiting)))))
-      (setf (tried-lock-queue lock)
-            (append (tried-lock-queue lock) (list wait)))
-      (incf (car (tried-lock-sleeping lock)))
-      wait)))
+  (prog1
+      (with-lock-meta (lock)
+        (let* ((waiting (+ 1 (car (tried-lock-trying lock))
+                           (car (tried-lock-sleeping lock))))
+               (wait (make-lock-wait sb-thread:*current-thread*
+                                     (tried-lock-turns lock)
+                                     (max (or *lock-patience-floor* 0)
+                                          (* (or *lock-patience* 0)
+                                             waiting)))))
+          (setf (tried-lock-queue lock)
+                (append (tried-lock-queue lock) (list wait)))
+          (incf (car (tried-lock-sleeping lock)))
+          wait))
+    ;; The try that follows must see a release that did not see this.
+    (sb-thread:barrier (:memory))))
 
 (defun %unqueue (lock wait)
   "Take WAIT out of LOCK's queue, and its reservation with it.  The caller
@@ -145,34 +157,36 @@ holds META."
       (setf (tried-lock-reserved lock) nil))))
 
 (defun %leave-lock-queue (lock wait)
-  "WAIT leaves LOCK's queue without the lock.  What it was given, a wake or
-the reservation, goes to the next oldest sleeper as a wake: the next
-release reserves, if that one is owed it."
-  (sb-thread:with-mutex ((tried-lock-meta lock))
-    (let ((given (or (lock-wait-woken wait)
-                     (eq wait (tried-lock-reserved lock)))))
-      (%unqueue lock wait)
-      (when given
-        (%wake-oldest lock)))))
+  "WAIT leaves LOCK's queue without the lock, and the next oldest sleeper
+is woken to look: WAIT may have been given a wake or the reservation, or
+have been woken and not have looked yet.  The next release reserves, if
+that one is owed it."
+  (with-lock-meta (lock)
+    (%unqueue lock wait)
+    (%wake-oldest lock)))
 
 (defun %let-go (lock mutex)
   "Free MUTEX, LOCK's, which this thread holds.  First the lock is kept for
 the oldest sleeper, if that was passed more than its patience; the queue
 is looked at again once the mutex is free, to wake: so no wake is lost
 to a sleeper that joins meanwhile (the spec's section 3)."
+  ;; Whatever the bookkeeping signals, the mutex is freed.
+  (unwind-protect
+       (when (plusp (car (tried-lock-sleeping lock)))
+         (with-lock-meta (lock)
+           (let ((head (first (tried-lock-queue lock))))
+             (when (and head
+                        (null (tried-lock-reserved lock))
+                        (> (- (tried-lock-turns lock)
+                              (lock-wait-joined head))
+                           (lock-wait-patience head)))
+               (setf (tried-lock-reserved lock) head)
+               (incf (third (tried-lock-counts lock)))))))
+    (sb-thread:release-mutex mutex))
+  ;; This look must see a sleeper that joined and did not see the release.
+  (sb-thread:barrier (:memory))
   (when (plusp (car (tried-lock-sleeping lock)))
-    (sb-thread:with-mutex ((tried-lock-meta lock))
-      (let ((head (first (tried-lock-queue lock))))
-        (when (and head
-                   (null (tried-lock-reserved lock))
-                   (> (- (tried-lock-turns lock)
-                         (lock-wait-joined head))
-                      (lock-wait-patience head)))
-          (setf (tried-lock-reserved lock) head)
-          (incf (third (tried-lock-counts lock)))))))
-  (sb-thread:release-mutex mutex)
-  (when (plusp (car (tried-lock-sleeping lock)))
-    (sb-thread:with-mutex ((tried-lock-meta lock))
+    (with-lock-meta (lock)
       (%wake-oldest lock))))
 
 ) ; #+sbcl
@@ -194,15 +208,16 @@ already goes straight on.  => FUNCTION's values."
                  ;; With the mutex, and inside WITHOUT-INTERRUPTS as
                  ;; written: no interrupt comes between the take and the
                  ;; protected call.
-                 `(progn
-                    (when wait
-                      (sb-thread:with-mutex ((tried-lock-meta lock))
-                        (%unqueue lock wait)))
-                    (incf (car (tried-lock-turn-cell lock)))
-                    (return-from call-with-tried-lock
-                      (unwind-protect
-                           (sb-sys:with-local-interrupts (funcall function))
-                        (%let-go lock mutex))))))
+                 `(return-from call-with-tried-lock
+                    (unwind-protect
+                         (progn
+                           (when wait
+                             (with-lock-meta (lock)
+                               (%unqueue lock wait)))
+                           (incf (car (tried-lock-turn-cell lock)))
+                           (sb-sys:with-local-interrupts
+                             (funcall function)))
+                      (%let-go lock mutex)))))
       (labels ((grab (by-trying)
                 ;; Look, take, look again: a lock that was reserved in
                 ;; between is let go and nothing runs under it.
@@ -258,7 +273,7 @@ already goes straight on.  => FUNCTION's values."
                           (run))))
                     (sb-thread:wait-on-semaphore (lock-wait-semaphore wait)
                                                  :timeout *lock-look*)
-                    (sb-thread:with-mutex ((tried-lock-meta lock))
+                    (with-lock-meta (lock)
                       (setf (lock-wait-woken wait) nil)))))
            (when (and wait (lock-wait-queued wait))
              (%leave-lock-queue lock wait))))))))

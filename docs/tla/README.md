@@ -150,11 +150,12 @@ TRACE=1 TLA2TOOLS=... docs/tla/check-tried-lock.sh 'swallows'
 ```
 
 Three threads, a patience of 2; two of the threads may leave while
-they wait, where a case says so, and any may stop wanting the lock.
+they wait, and when they have been woken and have not looked yet,
+where a case says so; and any may stop wanting the lock.
 
 | The design | TLC |
 |---|---|
-| **as designed**, nobody leaving, and two of three leaving | **holds** (164,165 and 264,475 states) |
+| **as designed**, nobody leaving, and two of three leaving | **holds** (164,165 and 266,959 states) |
 | as designed: a sleeper that stays gets the lock, beside two that leave | holds |
 | without the reservation | passed without bound; a sleeper starves |
 | without the look at the reservation before the mutex is taken | a sleeper the lock is kept for is kept out for ever |
@@ -162,11 +163,16 @@ they wait, where a case says so, and any may stop wanting the lock.
 | a sleeper that does not try again once it has joined the queue | a lost wake |
 | a leaver that keeps its reservation | a reservation for a thread that is gone |
 | a leaver that swallows its wake | a lost wake |
+| a leaver that wakes the next only when it was woken or reserved itself | a lost wake: it was woken, and left before its look |
 
 The model changed the design twice before any code was written: the
 look before the take was not in it, and a leaver was to reserve the
 lock for the next sleeper, which could put a reservation beside a
-thread running under the lock.
+thread running under the lock. The review of the code changed both a
+third time: the code let a woken sleeper be unwound before its look,
+where the model let a thread leave only while it waited. With that
+step in the model the rule "a leaver passes on what it was given" loses
+a wake, so a leaver now wakes the next sleeper whatever it was given.
 
 **What this is not.** Three threads and one patience; the code's
 interrupts-off sections are single steps here. Not modelled: a
