@@ -2,9 +2,9 @@
 
 GH #10029. Designed 2026-12-24, after Kevin turned down a repair of
 half-applied commits because it "violates the principle of atomicity".
-This is the design; the plan follows its approval. Its rules were
-checked with TLA+ (section 8), and two drafts by a fresh reviewer
-against the code, which changed section 7 most.
+Kevin approved it on 2026-12-24, with the choices in section 12. Its
+rules were checked with TLA+ (section 8), and two drafts by a fresh
+reviewer against the code, which changed section 7 most.
 
 ## 0. The problem
 
@@ -370,7 +370,7 @@ a slave or a peer does inside its own apply; a store with no log file.
 
 ## 12. Choices to check
 
-Mine, not Kevin's; each can be changed:
+The session's, approved by Kevin with the design:
 
 1. A commit returns without an error when its writing stops the store
    (section 7): an error would invite the caller to repeat it.
