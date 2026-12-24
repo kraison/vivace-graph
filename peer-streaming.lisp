@@ -1282,16 +1282,17 @@ not here is applied even then: it hides nothing, and an edge may need it
             (push (shipped-node-write w graph) final))))
       (setf final (nreverse final))
       (when final
-        (holding-off-interrupts
-          (with-pulled-writes (graph)
-            (apply-pulled-writes final graph tx-id)
-            ;; The stamps here are of values that are gone.  One could be
-            ;; past the hub's next edit of its field (GH #565).
-            (dolist (w final)
-              (remove-node-field-stamps graph (id w)))
-            ;; For a restart: the cursor moves only at the end of the pull.
-            (persist-highest-transaction-id tx-id graph)
-            (apply-pulled-writes-to-indexes final graph)))))
+        (with-id-file (graph)
+          (holding-off-interrupts
+            (with-pulled-writes (graph)
+              (apply-pulled-writes final graph tx-id)
+              ;; The stamps here are of values that are gone.  One could be
+              ;; past the hub's next edit of its field (GH #565).
+              (dolist (w final)
+                (remove-node-field-stamps graph (id w)))
+              ;; For a restart: the cursor moves only at the end of the pull.
+              (persist-highest-transaction-id tx-id graph)
+              (apply-pulled-writes-to-indexes final graph))))))
     again))
 
 (defun apply-peer-authored-op (graph op)

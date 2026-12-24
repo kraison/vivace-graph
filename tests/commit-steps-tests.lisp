@@ -167,22 +167,26 @@ its place."
                              :element-type '(unsigned-byte 8))
     (write-sequence octets out)))
 
-(defun %cs-receive (g)
-  "Apply %CS-COMMIT to the slave G as FOLLOW-MASTER does what it reads."
+(defun %cs-receive (g &optional (around #'funcall))
+  "Apply %CS-COMMIT to the slave G as FOLLOW-MASTER does what it reads.
+AROUND is called with a function that does the apply alone."
   (multiple-value-bind (octets place) (%cs-log-file g)
     (%cs-write-file octets place)
     (let ((file (graph-db::load-tx-file place)))
-      (graph-db::apply-transaction-file
+      (funcall
+       around
        (lambda ()
-         (graph-db::apply-replicated-transaction
-          (make-instance 'graph-db::replicated-transaction
-                         :graph g
-                         :transaction-id (graph-db::transaction-id file)
-                         :writes (graph-db::writes file))
-          g))
-       place
-       (graph-db::%posix-reopen place graph-db::+o-wronly+)
-       (graph-db::transaction-manager g)))))
+         (graph-db::apply-transaction-file
+          (lambda ()
+            (graph-db::apply-replicated-transaction
+             (make-instance 'graph-db::replicated-transaction
+                            :graph g
+                            :transaction-id (graph-db::transaction-id file)
+                            :writes (graph-db::writes file))
+             g))
+          place
+          (graph-db::%posix-reopen place graph-db::+o-wronly+)
+          (graph-db::transaction-manager g)))))))
 
 (defun %cs-loaded (g)
   "%CS-COMMIT on G, which is refused, as its log file reads."
@@ -200,17 +204,20 @@ its place."
         :lamport 9 :tx-id (graph-db::transaction-id file)
         :writes (graph-db::writes file)))))
 
-(defun %cs-ship (g)
+(defun %cs-ship (g &optional (around #'funcall))
   "Apply what %CS-COMMIT writes to the device G as nodes a hub ships:
-each a create, and none that is deleted."
+each a create, and none that is deleted.  AROUND is %CS-RECEIVE's."
   (let ((file (%cs-loaded g)))
-    (graph-db::apply-peer-create-writes
-     g (graph-db::transaction-id file)
-     (loop for write in (graph-db::writes file)
-           unless (typep write 'graph-db::tx-delete)
-             collect (make-instance 'graph-db::tx-create
-                                    :node (graph-db::node write)))
-     *cs-origin*)))
+    (funcall
+     around
+     (lambda ()
+       (graph-db::apply-peer-create-writes
+        g (graph-db::transaction-id file)
+        (loop for write in (graph-db::writes file)
+              unless (typep write 'graph-db::tx-delete)
+                collect (make-instance 'graph-db::tx-create
+                                       :node (graph-db::node write)))
+        *cs-origin*)))))
 
 (defun %cs-purge (g)
   "Purge an item and an edge from the device G, as its hub asks."
@@ -632,3 +639,92 @@ hook had run, and whether another thread could have the manager lock."
       (is-true tx)
       (is (null heard))
       (is (null (graph-db::kept-warnings tx))))))
+
+;;; --- The id file is open before the commit point --------------------------
+
+(defun %cs-id-file-openings (role)
+  "How often ROLE's work asks for the name of transaction-id.dat while it
+writes the id."
+  (with-temp-directory (dir)
+    (let* ((path (namestring dir)) (g (%cs-make role path)) (*graph* g)
+           (writing nil) (openings 0) (writings 0))
+      (%af-call-swapping
+       'graph-db::persist-highest-transaction-id
+       (lambda (old)
+         (lambda (&rest arguments)
+           (setf writing t)
+           (incf writings)
+           (unwind-protect (apply old arguments)
+             (setf writing nil))))
+       (lambda ()
+         (%af-call-swapping
+          'graph-db::highest-transaction-id-file
+          (lambda (old)
+            (lambda (&rest arguments)
+              (when writing (incf openings))
+              (apply old arguments)))
+          (lambda ()
+            (ecase role
+              ((:commit :memory) (%cs-commit))
+              (:slave (%cs-receive g))
+              (:ship (%cs-ship g))
+              (:replay (setf g (%cs-replay g role path))))))))
+      (%cs-close g)
+      (assert (plusp writings))
+      openings)))
+
+(test the-id-file-is-not-opened-after-the-commit-point
+  (dolist (role '(:commit :memory :slave :ship :replay))
+    (is (= 0 (%cs-id-file-openings role)) "~A" role)))
+
+(defun %cs-call-without-id-file (g thunk)
+  "Call THUNK while the id file of G cannot be opened: there is a directory
+in its place."
+  (let* ((file (graph-db::highest-transaction-id-file g))
+         (aside (make-pathname :type "aside" :defaults file))
+         (place (uiop:ensure-directory-pathname (namestring file))))
+    (rename-file file aside)
+    (ensure-directories-exist place)
+    (unwind-protect (funcall thunk)
+      (uiop:delete-empty-directory place)
+      (rename-file aside file))))
+
+(test a-commit-that-cannot-open-its-id-file-changes-nothing
+  (dolist (role '(:commit :slave :ship))
+    (with-temp-directory (dir)
+      (let* ((path (namestring dir)) (g (%cs-make role path)) (*graph* g)
+             (before (%cs-state g))
+             (outcome nil))
+        (flet ((without (apply)
+                 (setf outcome (%cs-call-without-id-file
+                                g (lambda () (%cs-outcome apply))))))
+          (ecase role
+            (:commit (without #'%cs-commit))
+            (:slave (%cs-receive g #'without))
+            (:ship (%cs-ship g #'without))))
+        ;; Of the system: SB-INT:SIMPLE-FILE-ERROR, or the engine's own.
+        (is-false (member outcome '(nil :ok type-error)) "~A" role)
+        (is (equal before (%cs-state g)) "~A" role)
+        (when (eq role :commit)
+          (is (null (%rl-files g "txn"))))
+        (%cs-close g)
+        (setf g (%cs-open role path))
+        ;; What a slave received is its master's: the open applies it.
+        (is (eq (eq role :slave) (not (equal before (%cs-state g))))
+            "~A" role)
+        (%cs-close g)))))
+
+(test a-missing-id-file-is-made-again
+  (with-cs-store (g before)
+    (delete-file (graph-db::highest-transaction-id-file g))
+    (%cs-commit)
+    (is (= 2 (graph-db::load-highest-transaction-id g)))))
+
+(test the-id-file-of-one-store-is-not-written-for-another
+  (with-cs-store (g before)
+    (let ((mine (graph-db::load-highest-transaction-id g)))
+      (with-ix-graph (other)
+        (graph-db::with-id-file (g)
+          (graph-db::persist-highest-transaction-id 77 other))
+        (is (= 77 (graph-db::load-highest-transaction-id other))))
+      (is (= mine (graph-db::load-highest-transaction-id g))))))

@@ -1183,6 +1183,9 @@ APPLY-TRANSACTION)."
                    :type "dat"
                    :defaults (location graph))))
 
+(defvar *id-file* nil
+  "(GRAPH . DESCRIPTOR) while WITH-ID-FILE has GRAPH's id file open.")
+
 (defgeneric %write-highest-transaction-id (transaction-id graph)
   (:documentation "Unconditional raw overwrite of transaction-id.dat --
 no max, no lock.  For crash-fabricating tests; production writers go
@@ -1191,15 +1194,16 @@ watermark cache to the written value -- a deliberate rewind must not
 leave a stale higher cache behind (GH #237).  Not concurrency-safe;
 never call it on a graph with live committers.")
   (:method (transaction-id graph)
-    (let ((persist-file (highest-transaction-id-file graph))
-          (serialized (make-byte-vector 8)))
+    (let ((serialized (make-byte-vector 8)))
       (serialize-uint64 serialized transaction-id 0)
-      (with-open-file (stream persist-file
-                              :direction :output
-                              :element-type '(unsigned-byte 8)
-                              :if-does-not-exist :create
-                              :if-exists :overwrite)
-        (write-sequence serialized stream))
+      (if (eq graph (car *id-file*))
+          (%posix-pwrite-octets (cdr *id-file*) serialized 0)
+          (with-open-file (stream (highest-transaction-id-file graph)
+                                  :direction :output
+                                  :element-type '(unsigned-byte 8)
+                                  :if-does-not-exist :create
+                                  :if-exists :overwrite)
+            (write-sequence serialized stream)))
       (setf (watermark-cache graph) transaction-id)
       transaction-id)))
 
@@ -1244,6 +1248,30 @@ seed the cache (GH #237).")
                   (error "Bad read-sequence from transaction id file"))
                 (deserialize-uint64 serialized 0)))
             0)))))
+
+(defun call-with-id-file (graph function)
+  "WITH-ID-FILE's work.  The first call for GRAPH reads the id too, or the
+writing of the next one would.  A missing file is made with the id in it: an
+empty one, which a kill would leave, no open can read."
+  (with-recursive-lock-held ((watermark-lock graph))
+    (unless (watermark-cache graph)
+      (setf (watermark-cache graph) (load-highest-transaction-id graph))))
+  (let* ((file (highest-transaction-id-file graph))
+         (fd (handler-case (%posix-reopen file +o-wronly+)
+               (error (c)
+                 (when (probe-file file)
+                   (error c))
+                 (%write-highest-transaction-id (watermark-cache graph)
+                                                graph)
+                 (%posix-reopen file +o-wronly+)))))
+    (unwind-protect (let ((*id-file* (cons graph fd)))
+                      (funcall function))
+      (%posix-close fd))))
+
+(defmacro with-id-file ((graph) &body body)
+  "BODY with GRAPH's transaction-id.dat open for the id it writes, so that
+no commit takes effect whose id cannot be written (GH #10029)."
+  `(call-with-id-file ,graph (lambda () ,@body)))
 
 (defgeneric apply-tx-writes (writes graph)
   (:documentation "Apply WRITES to GRAPH's tables: a commit's, or a
@@ -3834,11 +3862,12 @@ that is neither signals, or an open would apply it over what is newer (GH
   (with-warnings-after
     (let ((flagged-p nil))
       (unwind-protect
-           (holding-off-interrupts
-             (funcall function)
-             (setf flagged-p
-                   (handler-case (progn (%flag-transaction-file fd) t)
-                     (error () nil))))
+           (with-id-file ((graph tm))
+             (holding-off-interrupts
+               (funcall function)
+               (setf flagged-p
+                     (handler-case (progn (%flag-transaction-file fd) t)
+                       (error () nil)))))
         (%posix-close fd))
       (if flagged-p
           (discard-transaction-file file tm)
@@ -3982,30 +4011,31 @@ TX, for after the commit."
                ;; the change is visible in memory.
                ;; From the rename on, the transaction is to take effect
                ;; whole: a limit on its caller's time comes after it.
-               (holding-off-interrupts
-                 (finalize-tx-persistence tx tmp fd)
-                 (setf renamed t)
-                 ;; Inside the manager lock so that:
-                 ;; (a) applies happen in tx-id order (no lower-tx-id apply
-                 ;;     overwrites a higher one);
-                 ;; (b) the graph cache is updated before the lock is
-                 ;;     released: a transaction created after this commit
-                 ;;     (start-tx-id > this tx-id) reads the committed
-                 ;;     value, not a stale pre-apply snapshot.
-                 (apply-transaction tx (graph tx))
-                 ;; Under the lock too: once it is released, a newer commit
-                 ;; may be applied, and this file must not be replayed over
-                 ;; it (GH #10027).
-                 (when (and fd (not (retain-committed-transaction-p
-                                     (graph tx))))
-                   (handler-case (%flag-transaction-file fd)
-                     (error (c)
-                       (log:error "Transaction ~D is committed, but ~A ~
+               (with-id-file ((graph tx))
+                 (holding-off-interrupts
+                   (finalize-tx-persistence tx tmp fd)
+                   (setf renamed t)
+                   ;; Inside the manager lock so that:
+                   ;; (a) applies happen in tx-id order (no lower-tx-id apply
+                   ;;     overwrites a higher one);
+                   ;; (b) the graph cache is updated before the lock is
+                   ;;     released: a transaction created after this commit
+                   ;;     (start-tx-id > this tx-id) reads the committed
+                   ;;     value, not a stale pre-apply snapshot.
+                   (apply-transaction tx (graph tx))
+                   ;; Under the lock too: once it is released, a newer commit
+                   ;; may be applied, and this file must not be replayed over
+                   ;; it (GH #10027).
+                   (when (and fd (not (retain-committed-transaction-p
+                                       (graph tx))))
+                     (handler-case (%flag-transaction-file fd)
+                       (error (c)
+                         (log:error "Transaction ~D is committed, but ~A ~
 cannot be marked (~A): killed before it is deleted, an open applies it again"
-                                  (transaction-id tx)
-                                  (transaction-pathname tx)
-                                  c))))
-                 (setf (state tx) :committed))))
+                                    (transaction-id tx)
+                                    (transaction-pathname tx)
+                                    c))))
+                   (setf (state tx) :committed)))))
         ;; The .txn file's descriptor, on every way out.
         (when fd
           (%posix-close fd))
