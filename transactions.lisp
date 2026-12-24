@@ -12,7 +12,8 @@
 ;; write-plan.lisp (GH #10043).
 (declaim (ftype (function (t t) t) plan-writes)
          (ftype (function (t) t) withdraw-plan write-plan-writes
-                write-plan-unique write-plan-secondary))
+                write-plan-spatial write-plan-unique write-plan-secondary
+                write-plan-counts))
 ;; count-journal.lisp (GH #521).
 (declaim (ftype (function (t t t) t)
                 prepare-count-pass finish-count-pass count-replay-mode))
@@ -1598,8 +1599,58 @@ rebuilds, the overlay -- iterates this (#60, spec §5.2)."
           collect (cons (cons (%node-spatial-owner-name class slot) slot)
                         geom))))
 
+;; Tests swap these.
+(declaim (notinline %store-spatial-entry %drop-spatial-entry))
+(defun %store-spatial-entry (idx place id geom cells tag)
+  "Insert the node ID, at GEOM, into IDX under CELLS.  PLACE is IDX's
+(OWNER SLOT), for the warning that it now covers more coarsely."
+  (let ((before (spatial-index-coarsest-precision idx)))
+    (%insert-spatial-cells idx id cells tag)
+    ;; §7.4: an insert whose cover was capped can LOWER the index's coarsest
+    ;; occupied precision, which widens every subsequent query's covering
+    ;; clamp.  Only this layer can name the node responsible -- the index
+    ;; itself sees a bare node-id -- so the warning is emitted here.
+    (let ((after (spatial-index-coarsest-precision idx)))
+      (when (< after before)
+        ;; NO sidecar save here.  The histogram lives in RAM between closes and
+        ;; is persisted at CLOSE-GRAPH; a crash (which loses the RAM copy)
+        ;; forces recovery, and OPEN-GRAPH re-derives every spatial index from
+        ;; the recovered node geometries after replaying the WAL (see the
+        ;; crash-recovery rebuild there), so a lost decrease is reconstructed
+        ;; from authoritative data rather than from a file written on the hot
+        ;; commit path under the transaction-manager lock.  §7.2's silent-miss
+        ;; concern is met by that rebuild, not by an incremental write.
+        (multiple-value-bind (mnl mnt mxl mxt) (geometry-bbox geom)
+          ;; Report REQUESTED vs GRANTED (§7.4): naming only the previous
+          ;; coarsest would tell an operator "coarsened to 4 (was 5)" on a
+          ;; second coarsening and never reveal that the index was CONFIGURED
+          ;; at 7 -- the number they need to judge how far selectivity has
+          ;; fallen and what a regenerate would restore.
+          (destructuring-bind (owner slot) place
+            (warn "Spatial index ~S.~S coarsened to precision ~D ~
+                   (configured ~D; previously ~D) for node ~S, bbox (~,4F ~
+                   ~,4F ~,4F ~,4F).  Queries on this index now cover at ~
+                   precision ~D.  Removing every node stored at that ~
+                   precision restores it automatically (the clamp is ~
+                   self-healing), or call ~
+                   (REGENERATE-SPATIAL-INDEX graph '~S '~S)."
+                  owner slot after (spatial-index-precision idx) before
+                  id mnl mnt mxl mxt after owner slot)))))))
+
+(defun %drop-spatial-entry (idx place id cells)
+  "Remove the node ID from under CELLS of IDX, whose (OWNER SLOT) is PLACE."
+  (let ((before (spatial-index-coarsest-precision idx)))
+    (%remove-spatial-cells idx id cells)
+    ;; Symmetric to the warning above: the clamp is self-healing, so note
+    ;; when removing this node gave the index its selectivity back.
+    (let ((after (spatial-index-coarsest-precision idx)))
+      (when (> after before)
+        (log:info "Spatial index ~S.~S recovered to precision ~D (was ~D) ~
+after removing node ~S." (first place) (second place) after before id)))))
+
 (defun %spatial-index-node (graph node)
-  "Insert NODE into the index of each of its geometries (NODE-GEOMETRIES, #60).
+  "Insert NODE into the index of each of its geometries (NODE-GEOMETRIES,
+#60), or plan that.
 
 A node whose geometry came from a declared :INDEX slot is keyed by (OWNER . SLOT);
 one reported by an application's own NODE-GEOMETRY method has no slot and is keyed
@@ -1609,55 +1660,22 @@ miss the entry the insert wrote."
   (unless (deleted-p node)
     (loop for (slot . geom) in (node-geometries node) do
       (let* ((owner (%node-spatial-owner-name (class-of node) slot))
-             (idx (%spatial-index-for graph owner slot))
-             (before (spatial-index-coarsest-precision idx)))
-        (spatial-index-insert idx (id node) geom (%node-spatial-type-tag node))
-        ;; §7.4: an insert whose cover was capped can LOWER the index's coarsest
-        ;; occupied precision, which widens every subsequent query's covering
-        ;; clamp.  Only this layer can name the node responsible -- the index
-        ;; itself sees a bare node-id -- so the warning is emitted here.
-        (let ((after (spatial-index-coarsest-precision idx)))
-          (when (< after before)
-            ;; NO sidecar save here.  The histogram lives in RAM between closes and
-            ;; is persisted at CLOSE-GRAPH; a crash (which loses the RAM copy) forces
-            ;; recovery, and OPEN-GRAPH re-derives every spatial index from the
-            ;; recovered node geometries after replaying the WAL (see the crash-
-            ;; recovery rebuild there), so a lost decrease is reconstructed from
-            ;; authoritative data rather than from a file written on the hot commit
-            ;; path under the transaction-manager lock.  §7.2's silent-miss concern
-            ;; is met by that rebuild, not by an incremental write.
-            (multiple-value-bind (mnl mnt mxl mxt) (geometry-bbox geom)
-              ;; Report REQUESTED vs GRANTED (§7.4): naming only the previous
-              ;; coarsest would tell an operator "coarsened to 4 (was 5)" on a
-              ;; second coarsening and never reveal that the index was CONFIGURED
-              ;; at 7 -- the number they need to judge how far selectivity has
-              ;; fallen and what a regenerate would restore.
-              (warn "Spatial index ~S.~S coarsened to precision ~D (configured ~D; ~
-                     previously ~D) for node ~S, bbox (~,4F ~,4F ~,4F ~,4F).  ~
-                     Queries on this index now cover at precision ~D.  Removing ~
-                     every node stored at that precision restores it automatically ~
-                     (the clamp is self-healing), or call ~
-                     (REGENERATE-SPATIAL-INDEX graph '~S '~S)."
-                    owner slot after (spatial-index-precision idx) before
-                    (id node) mnl mnt mxl mxt after owner slot))))))))
+             (idx (%spatial-index-for graph owner slot)))
+        (plan-or-do '%store-spatial-entry idx (list owner slot) (id node) geom
+                    (%spatial-entry-cells idx geom)
+                    (%node-spatial-type-tag node))))))
 
 (defun %spatial-unindex-node (graph node)
-  "Remove NODE from the index of each of its geometries (NODE-GEOMETRIES, #60);
-no-op for an index that does not exist (nothing was ever written).  Resolves the
-owner through %NODE-SPATIAL-OWNER-NAME, exactly as %SPATIAL-INDEX-NODE does."
-  (dolist (pair (node-geometries node))
-    (destructuring-bind (slot . geom) pair
-      (let* ((owner (%node-spatial-owner-name (class-of node) slot))
-             (idx (spatial-index-for graph owner slot)))
-        (when idx
-          (let ((before (spatial-index-coarsest-precision idx)))
-            (spatial-index-remove idx (id node) geom)
-            ;; Symmetric to the warning above: the clamp is self-healing, so note
-            ;; when removing this node gave the index its selectivity back.
-            (let ((after (spatial-index-coarsest-precision idx)))
-              (when (> after before)
-                (log:info "Spatial index ~S.~S recovered to precision ~D (was ~D) ~
-after removing node ~S." owner slot after before (id node))))))))))
+  "Remove NODE from the index of each of its geometries (NODE-GEOMETRIES,
+#60), or plan that; no-op for an index that does not exist (nothing was ever
+written).  Resolves the owner through %NODE-SPATIAL-OWNER-NAME, exactly as
+%SPATIAL-INDEX-NODE does."
+  (loop for (slot . geom) in (node-geometries node) do
+    (let* ((owner (%node-spatial-owner-name (class-of node) slot))
+           (idx (spatial-index-for graph owner slot)))
+      (when idx
+        (plan-or-do '%drop-spatial-entry idx (list owner slot) (id node)
+                    (%spatial-entry-cells idx geom))))))
 
 (defgeneric apply-tx-write-to-spatial-index (write graph)
   (:method (write graph) (declare (ignore write graph)) nil))
@@ -2113,7 +2131,9 @@ write (GH #10046).")
             (setf *after-apply-tx-writes-hook* nil)
             (funcall hook)))
         (apply-tx-writes-to-views writes graph)
-        (apply-tx-writes-to-spatial-index writes graph)
+        (if plan
+            (store-planned-steps (write-plan-spatial plan))
+            (apply-tx-writes-to-spatial-index writes graph))
         (apply-tx-writes-to-vector-segments writes graph)
         (cond (plan
                (store-planned-steps (write-plan-unique plan))

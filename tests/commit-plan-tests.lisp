@@ -238,7 +238,7 @@ does not leave the store as it was."
                         collect (list name write call))))))
 
 (defparameter *cp-broken*
-  '(:map :reduce :count :current-p :geometry)
+  '(:map :reduce)
   "The functions in which an error still breaks a commit.")
 
 (test an-error-in-application-code-still-breaks-these
@@ -375,6 +375,94 @@ is to be put in its place."
                 (%cp-reopened (shiftf g nil) role path)
               (setf g reopened)
               (is (equal state then) "~A" role))))))))
+
+;;; --- Places and counts ----------------------------------------------------
+
+(defun %cp-wide ()
+  "The write of an item whose cells are far coarser than a point's."
+  (make-cp-item :tag "w" :size 9 :label "w"
+                :spot (graph-db:make-polygon
+                       '(((10d0 10d0) (40d0 10d0) (40d0 40d0) (10d0 40d0)
+                          (10d0 10d0))))))
+
+(defun %cp-coarsest (g)
+  (graph-db::spatial-index-coarsest-precision
+   (first (graph-db::all-spatial-indexes g))))
+
+(defun %cp-coarsenings-heard (act)
+  "Commit %CP-WIDE with ACT.  => how it ended, and for each warning about
+the index's precision whether the commit was made by then."
+  (let ((heard '()) (tx nil))
+    (values (handler-bind
+                ((warning
+                   (lambda (c)
+                     (when (search "coarsened" (princ-to-string c))
+                       (push (transaction-committed-p tx) heard)
+                       (muffle-warning c)))))
+              (%cp-commit act (lambda ()
+                                (setf tx graph-db::*transaction*)
+                                (%cp-wide))))
+            heard)))
+
+(test the-coarsening-warning-comes-after-the-commit
+  "And a refused commit neither coarsens the index nor says so."
+  (dolist (role '(:commit :memory :peer))
+    (with-cp-store (g path :role role)
+      (%cp-state g)                     ; a memory graph's counts
+      (let ((fine (%cp-coarsest g)))
+        (multiple-value-bind (outcome heard)
+            (%cp-coarsenings-heard (lambda (who argument)
+                                     (declare (ignore argument))
+                                     (when (eq who :count)
+                                       (error 'cp-error))))
+          (is (typep outcome 'cp-error))
+          (is (null heard) "~A" role)
+          (is (= fine (%cp-coarsest g)) "~A" role))
+        (is (equal '(:ok (t))
+                   (multiple-value-list (%cp-coarsenings-heard nil))))
+        (is (> fine (%cp-coarsest g)))))))
+
+(test a-count-on-a-memory-or-peer-graph-is-planned
+  "Its functions run before the commit takes effect."
+  (dolist (role '(:memory :peer))
+    (loop for (name write) in '((:count :create) (:current-p :update))
+          do (is-true (%cp-whole-after-p role :skip-list write name 1)
+                      "~A ~A" role name))))
+
+(defun %cp-count (label)
+  (multiple-value-list (count-index-lookup *graph* 'cp-item '(label) label)))
+
+(test labels-of-one-value-count-as-one
+  "1 and 1.0 are one key of the index, in one transaction too."
+  (dolist (role '(:commit :memory :peer))
+    (with-cp-store (g path :role role)
+      (%cp-count 1)
+      (with-transaction ()
+        (%cp-new "d" 4 1)
+        (%cp-new "e" 5 1d0)
+        (%cp-new "f" 6 1f0))
+      (is (equal '(3 2) (%cp-count 1)) "~A" role)
+      (is (equal '(3 2) (%cp-count 1d0)) "~A" role)
+      (with-transaction ()
+        (mark-deleted (%cp-find "d"))
+        (mark-deleted (%cp-find "e")))
+      (is (equal '(1 1) (%cp-count 1)) "~A" role))))
+
+(test a-predicate-may-read-a-count
+  "A read of a memory graph's stale counts builds them, also while a commit
+asks for them."
+  (dolist (role '(:memory :commit))
+    (with-cp-store (g path :role role)
+      (setf (graph-db::count-indexes-stale-p g) t)
+      (is (eq :ok (%cp-commit (lambda (who argument)
+                                (declare (ignore argument))
+                                (when (eq who :current-p)
+                                  (setf *cp-act* nil)
+                                  (%cp-count "a")
+                                  nil)))))
+      (is (equal '((1 0) (1 1) (1 0) (1 1))
+                 (mapcar #'%cp-count '("a" "b" "c" "d")))
+          "~A" role))))
 
 ;;; --- A commit and its replay ----------------------------------------------
 
