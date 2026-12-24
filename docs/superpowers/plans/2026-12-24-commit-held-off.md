@@ -5,6 +5,10 @@
 **Status:** built on 2026-12-24; approved by Kevin the same day, to be built in one session
 with one fresh review at the end.
 
+**On `experiment`** the same work is a series of its own, without the
+port's files. The commits, `windows-port`, `tests/windows-suites.txt` and
+`docs/windows.md` named here are the port's.
+
 **Goal:** Once a transaction's log file has its name, no time limit, ended
 thread or warning stops its commit part way, and an older log file is
 settled before a newer commit is written (GH #10029, parts 1 and 2).

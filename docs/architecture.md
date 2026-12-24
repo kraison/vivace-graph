@@ -343,9 +343,9 @@ against every transaction committed since it started, and planned: the
 application's functions are called and every index entry is worked out,
 and an error there refuses the commit (#10043). Then it is given its
 epoch, which is written into the journal file's header, one rename makes
-it durable, and it is applied, handed to the slave sessions, and marked as applied. A
-master or a peer logs it after the rename; if it cannot, it undoes the
-rename, and the commit fails. From the rename to the mark no time limit,
+it durable, and it is applied, handed to the slave sessions, and marked as
+applied. A master or a peer logs it after the rename; if it cannot, it
+undoes the rename, and the commit fails. From the rename to the mark no time limit,
 interrupt or end of the thread cuts it (#10029; on ECL they still can,
 #10047).
 After the lock come the bookkeeping, the after-commit hooks, which is

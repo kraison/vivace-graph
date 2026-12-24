@@ -106,9 +106,9 @@ between releases; cutting a release renames it to the new version and dates it.
   `write-during-commit-error`; a transaction that only reads is neither
   logged nor passed to the hooks. A key without an order, one that cannot
   be stored and one too long for a B+ tree index (about 4,000 octets, as
-  before) are refused with `index-entry-error` before anything changes. Not yet covered: the log
-  files an open applies, a slave's apply, a restore and a device's pull
-  (#10046).
+  before) are refused with `index-entry-error` before anything changes.
+  Not yet covered: the log files an open applies, a slave's apply, a
+  restore and a device's pull (#10046).
 
 - **A reduce function gets a key's rows in no particular order** (#10043),
   and a total is stored, never added to in place.
