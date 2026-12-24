@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+#
+# Kill a process before each step of a commit in turn, and see in a new
+# process that the store has all of the commit or nothing of it (GH
+# #10029).  The FiveAM tests of tests/commit-steps-tests.lisp put a fault
+# there; this is the real thing, a SIGKILL.
+#
+# Usage:
+#   tests/commit-kill.sh [FIRST [LAST]]     # default: every step
+#
+# Each round fills a store, starts a commit that stops before step ROUND
+# and says so, kills it, then opens the store and prints a CHECK line.  It
+# exits 0 only when every state is the one before the commit or the one
+# after it.  The totals of a view are told apart: they can be wrong after
+# a replay (#10039).
+#
+# CK_JOBS sets how many rounds run at once (default 1; on Windows leave it,
+# see docs/windows.md).  The scratch stores go under
+# ${TMPDIR:-/tmp}/graph-db-commit-kill-* and are removed at the end, unless
+# a round failed: then they are kept.
+
+set -u
+
+HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$HERE/tests/env.sh"
+export CL_SOURCE_REGISTRY="$(source_registry "$HERE")"
+
+TOP="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-commit-kill-XXXXXX")"
+export HERE TOP
+export CK_REFERENCE="$(native_path "$TOP")/reference"
+
+# The engine is in this image, so every process makes the same node ids
+# (#10028): no round makes nodes in two of them.
+if ! sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
+     --load "$HERE/tests/features.lisp" \
+     --eval '(require :asdf)' \
+     --eval '(unless (find-package :ql)
+               (load (merge-pathnames "quicklisp/setup.lisp"
+                                      (user-homedir-pathname))))' \
+     --eval '(asdf:load-system :graph-db/test)' \
+     --eval "(sb-ext:save-lisp-and-die \"$(native_path "$TOP/test.core")\")" \
+     > "$TOP/image.log" 2>&1
+then
+  echo "graph-db/test could not be loaded"
+  tail -20 "$TOP/image.log"
+  exit 1
+fi
+
+# exec, so that a backgrounded run's $! is SBCL itself.
+run () {
+  exec sbcl --core "$(native_path "$TOP/test.core")" \
+       --dynamic-space-size 2048 --non-interactive \
+       --load "$(native_path "$HERE/tests/commit-kill.lisp")"
+}
+
+round () {
+  local n="$1" dir="$TOP/$1" log="$TOP/writer-$1.log" writer line
+  mkdir -p "$dir"
+  export CK_STEP="$n" CK_ROOT="$(native_path "$dir")/"
+  (CK_MODE=write run) > "$log" 2>&1 &
+  writer=$!
+  for _ in $(seq 1 1200); do
+    grep -q '^STOPPED\|^DONE' "$log" 2>/dev/null && break
+    kill -0 "$writer" 2>/dev/null || break
+    sleep 0.1
+  done
+  if ! grep -q '^STOPPED' "$log" 2>/dev/null; then
+    echo "round $n: FAILED, the writer did not stop ($log)"
+    return
+  fi
+  if [ "$(program_of "$writer")" != sbcl ]; then
+    echo "round $n: FAILED, process $writer is not the writer's SBCL"
+    return
+  fi
+  kill -9 "$writer" 2>/dev/null
+  wait "$writer" 2>/dev/null
+  (CK_MODE=check run) > "$TOP/checker-$n.log" 2>&1
+  line="$(grep '^CHECK' "$TOP/checker-$n.log" | tr -d '\r')"
+  case "$line" in
+    *" state=before "*|*" state=after "*)
+      echo "round $n: $line"
+      rm -rf "$dir" ;;
+    *) echo "round $n: FAILED ${line:-, no CHECK line ($TOP/checker-$n.log)}" ;;
+  esac
+}
+export -f run round native_path program_of
+
+mkdir "$TOP/reference-store"
+steps="$( (export CK_ROOT="$(native_path "$TOP/reference-store")/"
+           CK_MODE=reference run) 2>"$TOP/reference.log" |
+         tr -d '\r' | sed -n 's/^STEPS //p')"
+if [ -z "$steps" ]; then
+  echo "a commit that is not killed did not work ($TOP/reference.log)"
+  exit 1
+fi
+
+seq "${1:-1}" "${2:-$steps}" |
+  xargs -P "${CK_JOBS:-1}" -I{} bash -c 'round "$1"' _ {} | tee "$TOP/verdict"
+
+if grep -q FAILED "$TOP/verdict" || ! [ -s "$TOP/verdict" ]; then
+  echo "kept: $TOP"
+  exit 1
+fi
+rm -rf "$TOP"
