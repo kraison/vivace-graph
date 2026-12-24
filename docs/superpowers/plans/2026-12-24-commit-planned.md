@@ -2,7 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by Kevin on 2026-12-24, without Task 7. That task is
+**Status:** approved by Kevin on 2026-12-24, without Task 7, and built on
+the same day; how it came out differs in places, and `docs/commit-steps.md`
+describes the code. Task 7 is
 tied to the log file of each commit, which one log for the whole store may
 replace (#10051). Two things of it the other tasks need: the lists of steps
 in the tests follow the code as each task changes it, and in Task 5
@@ -146,7 +148,7 @@ creates, updates or deletes one node:
 - The benchmark label `commit-10000-indexed`: two transactions of 10,000
   creates.
 
-- [ ] **Step 1:** Write the helpers and the test. The engine does not
+- [x] **Step 1:** Write the helpers and the test. The engine does not
   change:
 
 ```lisp
@@ -158,12 +160,12 @@ creates, updates or deletes one node:
         "~A" role)))
 ```
 
-- [ ] **Step 2:** Run `commit-plan-suite`. Expected: ok with all seven on
+- [x] **Step 2:** Run `commit-plan-suite`. Expected: ok with all seven on
   the list. Take one off and run again. Expected: FAILED; put it back.
-- [ ] **Step 3:** Run `bench-commit-steps` three times on Windows and on
+- [x] **Step 3:** Run `bench-commit-steps` three times on Windows and on
   Linux. Keep the reports as
   `results/commit-plan-before-<label>-<sha>-r<n>.report`.
-- [ ] **Step 4:** Commit: `tests: an error in each application function of
+- [x] **Step 4:** Commit: `tests: an error in each application function of
   a commit, and the speed before (GH #10043)`.
 
 ### Task 2: An entry of up to half a page always fits a B+ tree
@@ -179,7 +181,7 @@ Why half: a page that overflows held everything but the new entry, so what
 is before it and what is after it are together at most one page. The
 smaller of the two is at most half, and takes the new entry.
 
-- [ ] **Step 1:** Write the tests:
+- [x] **Step 1:** Write the tests:
 
 ```lisp
 (test entries-of-up-to-half-a-page-always-fit
@@ -189,13 +191,13 @@ signals, and every key is found and in order.")
   "The same into a tree that already holds entries of nearly a page.")
 ```
 
-- [ ] **Step 2:** Run. Expected: FAILED, "entries too large for two
+- [x] **Step 2:** Run. Expected: FAILED, "entries too large for two
   4096-byte pages": the split goes by half the bytes, which can put too
   much on the left.
-- [ ] **Step 3:** `%bpt-split-index` keeps its choice when both sides fit,
+- [x] **Step 3:** `%bpt-split-index` keeps its choice when both sides fit,
   and otherwise takes the split nearest to it where both do.
-- [ ] **Step 4:** Run the suite and `bplus-recovery-suite`. Expected: ok.
-- [ ] **Step 5:** Commit: `bplus-tree: a split finds the place where both
+- [x] **Step 4:** Run the suite and `bplus-recovery-suite`. Expected: ok.
+- [x] **Step 5:** Commit: `bplus-tree: a split finds the place where both
   halves fit (GH #10043)`.
 
 ### Task 3: The plan, with ordered and unique indexes
@@ -223,7 +225,7 @@ signals, and every key is found and in order.")
 - Slot `write-plan` of `tx`; `(write-plan-of transaction)` is NIL for
   every other kind.
 
-- [ ] **Step 1:** Write the tests, each for `:commit` and `:memory`:
+- [x] **Step 1:** Write the tests, each for `:commit` and `:memory`:
 
 ```lisp
 (test a-key-with-no-order-refuses-the-commit
@@ -241,25 +243,25 @@ backend: the store a commit made and one that replayed the same log files
 read the same.")
 ```
 
-- [ ] **Step 2:** Run. Expected: FAILED, all but the last, which guards
+- [x] **Step 2:** Run. Expected: FAILED, all but the last, which guards
   what must not change.
-- [ ] **Step 3:** In `%commit`, once the validators are done: draw the id,
+- [x] **Step 3:** In `%commit`, once the validators are done: draw the id,
   make the plan with `*graph*` and `*commit-epoch*` bound as in the apply
   and `*read-own-writes*` true, then grow the vector segments. The heads
   get their revision and commit number first, since application code may
   read them. A plan whose commit does not get its name is withdrawn. A
   refusal may leave a gap in the ids, as a refused rename does today, and
   an empty index that its transaction would have been the first to use.
-- [ ] **Step 4:** `%uix-claim`, `%uix-release`, `%ix-claim`, `%ix-release`
+- [x] **Step 4:** `%uix-claim`, `%uix-release`, `%ix-claim`, `%ix-release`
   call `uix-put`, `uix-remove`, `ix-put`, `ix-remove` and
   `set-node-origin` through `plan-or-do`, and check an entry while a plan
   is made. `apply-transaction` stores the planned steps in the place of
   each pass, and runs the pass as now without a plan.
-- [ ] **Step 5:** Take `:index` and `:unique` off `*cp-broken*`. Run the
+- [x] **Step 5:** Take `:index` and `:unique` off `*cp-broken*`. Run the
   suite, `index-suite`, `unique-constraint-suite`,
   `unique-constraint-paths-suite`, `key-order-suite`, the peer suites.
   Expected: ok.
-- [ ] **Step 6:** Commit: `transactions: plan ordered and unique indexes
+- [x] **Step 6:** Commit: `transactions: plan ordered and unique indexes
   before a commit takes effect (GH #10043)`.
 
 ### Task 4: Spatial indexes and counts
@@ -275,7 +277,7 @@ read the same.")
 - `(plan-count-writes writes graph)` => what `%count-plan` gives, for a
   graph with or without a count journal.
 
-- [ ] **Step 1:** Write the tests:
+- [x] **Step 1:** Write the tests:
 
 ```lisp
 (test the-coarsening-warning-comes-after-the-commit)
@@ -283,17 +285,17 @@ read the same.")
   "Its canonicalizer runs before the commit takes effect.")
 ```
 
-- [ ] **Step 2:** Run. Expected: the second FAILED for `:memory` and
+- [x] **Step 2:** Run. Expected: the second FAILED for `:memory` and
   `:peer`.
-- [ ] **Step 3:** `node-geometries` and the cells are worked out in the
+- [x] **Step 3:** `node-geometries` and the cells are worked out in the
   plan, the entries are stored in the apply. `%count-plan` files its
   changes by index and not by address, which a memory graph's has none of.
   `prepare-count-pass` records the plan it is given in the journal; it no
   longer makes one for a commit.
-- [ ] **Step 4:** Take `:geometry`, `:count` and `:current-p` off the list.
+- [x] **Step 4:** Take `:geometry`, `:count` and `:current-p` off the list.
   Run the suite, the spatial and the count suites, and
   `tests/count-journal-kill.sh`. Expected: ok.
-- [ ] **Step 5:** Commit: `transactions: plan spatial entries and counts
+- [x] **Step 5:** Commit: `transactions: plan spatial entries and counts
   before a commit takes effect (GH #10043)`.
 
 ### Task 5: Views and their totals
@@ -327,7 +329,7 @@ A row that is already stored means that a killed commit may have counted
 it. Rows are stored before totals, so a total never counts a row that is
 missing (#10039).
 
-- [ ] **Step 1:** Write the tests, for `:lessp` and `:greaterp` views:
+- [x] **Step 1:** Write the tests, for `:lessp` and `:greaterp` views:
 
 ```lisp
 (test a-replay-counts-a-transaction-once)          ; GH #10039
@@ -347,18 +349,18 @@ deleted, and one changed and then deleted, among them.")
   The function that never returns gives up after 10 seconds, and each
   commit that may hang runs in a thread that is waited for no longer than
   that, so that a red run ends.
-- [ ] **Step 2:** Run. Expected: FAILED, all but
+- [x] **Step 2:** Run. Expected: FAILED, all but
   `a-view-function-sees-its-transactions-nodes-and-edges`, which guards
   what must not change.
-- [ ] **Step 3:** Write the planner. No view lock is held while a map or
+- [x] **Step 3:** Write the planner. No view lock is held while a map or
   reduce function runs: rows are read under the read lock first. A deleted
   node's rows out come from the old node, not from the changed copy.
-- [ ] **Step 4:** Take `:map` and `:reduce` off the list, which is then
+- [x] **Step 4:** Take `:map` and `:reduce` off the list, which is then
   empty: the test becomes `an-error-in-application-code-changes-nothing`.
   Run the suite, `view-suite`, `view-walk-suite`, `view-lock-suite`,
   `view-stress-suite`, `peer-index-suite`, `memory-graph-suite` and the
   acid system. Expected: ok.
-- [ ] **Step 5:** Commit: `views: plan rows and totals before a commit
+- [x] **Step 5:** Commit: `views: plan rows and totals before a commit
   takes effect (GH #10043, #10039, #10040, #10054, #10055)`.
 
 ### Task 6: A function that writes refuses the commit
@@ -371,7 +373,7 @@ deleted, and one changed and then deleted, among them.")
 LOGGED, the list that went into the log file, or when a node of one, new or
 old, was changed since.
 
-- [ ] **Step 1:** Write the tests, for a map function, a canonicalizer, a
+- [x] **Step 1:** Write the tests, for a map function, a canonicalizer, a
   `:current-p`, a `node-geometry` method and a commit validator:
 
 ```lisp
@@ -381,12 +383,12 @@ old, was changed since.
 (test a-function-that-saves-or-deletes-refuses-the-commit)
 ```
 
-- [ ] **Step 2:** Run. Expected: FAILED: each commit reports success.
-- [ ] **Step 3:** `%commit` keeps the list that `prepare-tx-persistence`
+- [x] **Step 2:** Run. Expected: FAILED: each commit reports success.
+- [x] **Step 3:** `%commit` keeps the list that `prepare-tx-persistence`
   wrote, and checks it when the plan is made.
-- [ ] **Step 4:** Run the suite, and the spacetime and rules systems, whose
+- [x] **Step 4:** Run the suite, and the spacetime and rules systems, whose
   validators and hooks run around a commit. Expected: ok.
-- [ ] **Step 5:** Commit: `transactions: refuse a commit whose functions
+- [x] **Step 5:** Commit: `transactions: refuse a commit whose functions
   write (GH #10053)`.
 
 ### Task 7: Old versions after the mark; the steps and the kills
@@ -425,7 +427,7 @@ versions.
 
 ### Task 8: Docs, speed after, and the checks
 
-- [ ] **Step 1:** `docs/commit-steps.md`: step 4 as built, and what
+- [x] **Step 1:** `docs/commit-steps.md`: step 4 as built, and what
   application code still runs in step 8 and for whom. The manual, chapters
   5, 8 and 13: an error in these functions refuses the commit; they must
   only read; a view's function sees its transaction's nodes but every view
@@ -433,18 +435,18 @@ versions.
   (#10055 stays open for that); the B+ tree's limit. Also
   `docs/architecture.md`, the README if it names the limit, CHANGELOG, and
   the design's section 4: how order is checked, and choices 4 and 5.
-- [ ] **Step 2:** The benchmark, before and after in turn, three rounds on
+- [x] **Step 2:** The benchmark, before and after in turn, three rounds on
   each system. Expected: `commit-1-indexed` at most 5% slower,
   `commit-100-indexed` and `commit-10000-indexed` no slower. Otherwise
   find out why before going on. Numbers into `docs/perf-baselines.md`.
-- [ ] **Step 3:** Coverage of the changed lines: each has a test or a
+- [x] **Step 3:** Coverage of the changed lines: each has a test or a
   reason. Each new rule is taken out in turn, and a test must fail.
-- [ ] **Step 4:** All suites on Windows and Linux, the separate systems,
+- [x] **Step 4:** All suites on Windows and Linux, the separate systems,
   the kill scripts, the build warnings; the two commit suites on CCL and
   ECL. Expected: ok.
-- [ ] **Step 5:** A fresh reviewer reads the branch. Fix what it finds in
+- [x] **Step 5:** A fresh reviewer reads the branch. Fix what it finds in
   one pass, with a failing test first.
-- [ ] **Step 6:** Merge into `windows-port` locally. Update #10043, #10039,
+- [x] **Step 6:** Merge into `windows-port` locally. Update #10043, #10039,
   #10040, #10053 to #10055, #657 and #10029, and hand over with what is
   left: an error inside the engine's own writing still leaves part of a
   commit until #10045.
