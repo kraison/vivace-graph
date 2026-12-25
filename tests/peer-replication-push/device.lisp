@@ -88,6 +88,7 @@
       (unless (wait-flag "ready")
         (format t "~&DEVICE: hub never became ready~%") (dexit 1))
       (let* ((dir  (uiop:getenv "REPL_DEVICE_DIR"))
+             (host (or (uiop:getenv "REPL_MASTER_HOST") "localhost"))
              (port (parse-integer (uiop:getenv "REPL_PORT")))
              ;; REPL_DEVICE_MEMORY -> in-memory device (memory-peer-graph); the
              ;; authored-write / push path is identical (the ship mobile config).
@@ -95,7 +96,7 @@
                     (make-memory-graph :push-test-app dir
                                        :peer-role :device
                                        :origin-id *device-origin*
-                                       :peer-host "localhost"
+                                       :peer-host host
                                        :replication-port port
                                        :replication-key "peer-secret"
                                        :merge-policy (push-merge-policy)
@@ -103,7 +104,7 @@
                     (make-graph :push-test-app dir
                                 :peer-role :device
                                 :origin-id *device-origin*
-                                :peer-host "localhost"
+                                :peer-host host
                                 :replication-port port
                                 :replication-key "peer-secret"
                                 :merge-policy (push-merge-policy)

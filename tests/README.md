@@ -55,22 +55,34 @@ starts each suite from it: `RUN_SUITE_CORE` names such an image to
 A name with a `/` is a test system there, run by
 `tests/run-system-tests.sh`.
 
-## The replication harness is outside the FiveAM matrix
+## The replication runs are outside the FiveAM matrix
 
-`tests/replication/run-replication-test.sh` is a shell script, not a
-FiveAM suite — `asdf:test-system` never runs it. Run it deliberately.
-It spawns master and slave as two separate OS processes (replication
-cannot be tested in one Lisp image; they'd share process-global state
-such as `*buffer-pool*` and `*graphs*`) and loads `graph-db` via
-`ql:quickload`, which resolves through Quicklisp's `local-projects`
-registry — if that's a symlink to a *different* checkout than the one
-you're testing, the harness silently tests the wrong code. Point it at
-the checkout you mean with `CL_SOURCE_REGISTRY`, e.g.:
+`tests/replication-runs.sh` runs four shell scripts that are no FiveAM
+suites, so `asdf:test-system` never runs them: a master and its slave
+(`tests/replication/run-replication-test.sh`), and a hub with a device
+that pulls, one that pushes, and two devices
+(`tests/peer-replication*/`). Each end is a process of its own:
+replication cannot be tested in one Lisp image, where the ends would
+share process-global state such as `*buffer-pool*` and `*graphs*`. The
+four load the checkout they lie in, take about three minutes together,
+and run on Windows too, in Git Bash. Run them after a change to
+`transaction-streaming.lisp`, `peer-streaming.lisp` or what replication
+sends.
 
 ```sh
-CL_SOURCE_REGISTRY='(:source-registry (:tree "/path/to/your/checkout/") :inherit-configuration)' \
-  tests/replication/run-replication-test.sh
+tests/replication-runs.sh           # both ends on this host
+export ON_HOST=me@linux ON_HOST_TREE=/path/to/the/same/commit
+tests/replication-runs.sh master    # the master or hub on ON_HOST
+tests/replication-runs.sh slave     # the slave or the devices there
 ```
+
+The last two run one end on another host (#10011). They need an ssh key
+that works without a password, and a checkout of the same commit there,
+with SBCL and Quicklisp. `tests/on-host.sh` runs such an end and copies
+the flag files the ends wait for. With `master` the ends here connect to
+that host's ports 23000 to 24999; with `slave` an ssh tunnel leads back.
+Run both after a change to what replication sends, or to a system's own
+socket code, from a Windows host with a Linux one.
 
 ## The kill check is outside the FiveAM matrix too
 

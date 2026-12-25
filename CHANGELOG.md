@@ -79,6 +79,8 @@ between releases; cutting a release renames it to the new version and dates it.
   too, with the same times (`*replication-keepalive*`). On a disk that is
   almost full a slave applies nothing and asks its master again, and a
   device's `peer-sync` signals `disk-room-low-error`.
+  `tests/replication-runs.sh` runs the four cross-process replication runs,
+  also with one end on another host.
 
 - **A copy of a store keeps its holes on Windows** (#10009): a shadow
   and a migration's backup of a new store take about 2 MB there, not its

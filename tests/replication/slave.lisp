@@ -96,7 +96,9 @@
              ;; :keep-revisions 2 (slave-local reaper config, independent of the
              ;; master) so replicated updates leave a retained version chain we
              ;; can walk to prove the slave built it from LOCAL heap addresses.
-             (g (make-graph :repl-test-app dir :slave-p t :master-host "localhost"
+             (g (make-graph :repl-test-app dir :slave-p t
+                            :master-host (or (uiop:getenv "REPL_MASTER_HOST")
+                                             "localhost")
                             :replication-port port :replication-key "test-secret"
                             :buffer-pool-size 1000 :keep-revisions 2
                             :replication-filter (make-spatial-replication-filter
