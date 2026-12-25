@@ -162,6 +162,22 @@ and give it the CRC that goes with that."
           (%du-with-open (g path)
             (is (= segments (length (%du-files g "vgl"))))))))))
 
+(test a-store-of-an-older-format-is-left-as-it-was
+  "MIGRATE-GRAPH opens its source to read it: no stamp, no log (GH #543)."
+  (%du-with-store (g path)
+    (%cs-close g)
+    (mapc #'delete-file (%du-files g "vgl"))
+    (%du-stamp path 2)
+    (let* ((g (open-graph :cs-graph path :buffer-pool-size 1000
+                                         :accept-versions '(2 3 4)))
+           (*graph* g))
+      (unwind-protect
+           (progn (is (null (graph-db::commit-log g)))
+                  (is (= 1 (slot-value (%cs-find "a") 'size))))
+        (%cs-close g)))
+    (is (= 2 (%du-version path)))
+    (is (null (%du-files g "vgl")))))
+
 (defun %du-open-master (path)
   (open-graph :cs-graph path :buffer-pool-size 1000
                              :if-not-closed :recover

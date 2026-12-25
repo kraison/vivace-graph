@@ -4355,16 +4355,19 @@ opened: its commit log failed (~A)"
 
 (defun open-store-log (graph)
   "Open GRAPH's commit log: when it keeps one, and then its heap says so;
-or when one is there, for REPLAY-COMMIT-LOG alone."
-  (let ((directory (persistent-transaction-directory graph))
-        (tm (transaction-manager graph)))
-    (when (uses-commit-log-p graph)
-      (let ((heap (memory-mmap (heap graph))))
-        (unless (= +log-storage-version+
-                   (get-byte heap +memory-storage-version-offset+))
-          (set-byte heap +memory-storage-version-offset+
-                    +log-storage-version+))))
-    (when (or (uses-commit-log-p graph)
+or when one is there, for REPLAY-COMMIT-LOG alone.  A store of an older
+format, which MIGRATE-GRAPH opens to read, gets neither (GH #543)."
+  (let* ((directory (persistent-transaction-directory graph))
+         (tm (transaction-manager graph))
+         (heap (memory-mmap (heap graph)))
+         (found (get-byte heap +memory-storage-version-offset+))
+         (keeps-p (and (uses-commit-log-p graph)
+                       (member found (list +storage-version+
+                                           +log-storage-version+)))))
+    (when (and keeps-p (/= found +log-storage-version+))
+      (set-byte heap +memory-storage-version-offset+
+                +log-storage-version+))
+    (when (or keeps-p
               (and (probe-file directory) (%segment-files directory)))
       (setf (commit-log graph)
             (open-commit-log
@@ -4376,10 +4379,12 @@ or when one is there, for REPLAY-COMMIT-LOG alone."
              :on-stop (lambda (cause) (stop-store graph cause)))))))
 
 (defun close-store-log (graph)
-  "Flush and close GRAPH's commit log, if it has one open."
+  "Flush and close GRAPH's commit log, if it has one open.  Its segments
+at or below the last id this session applied go, but the last."
   (when (commit-log graph)
+    ;; Not the id file: a close must not fail on it (GH #168).
     (close-commit-log (shiftf (commit-log graph) nil)
-                      :mark (load-highest-transaction-id graph))))
+                      :mark (or (watermark-cache graph) 0))))
 
 (defun commit-log-replay-due-p (graph)
   "True when GRAPH's commit log holds a record above the highest id
