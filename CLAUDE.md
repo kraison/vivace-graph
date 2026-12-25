@@ -171,6 +171,12 @@ Scratch locations differ between the two generations of tests:
   clones of the private consumers, and GitHub's code search. Also check
   where guarded Prolog lets a person or an agent write the call. Post
   the findings on the issue before the code changes (#625's audit).
+- **Linux is the production target, macOS second, Windows last**
+  (Kevin, 2026-12-24). A choice that trades durability or correctness
+  against speed is decided on the production host's numbers
+  (`linux-xeon-1` in `docs/perf-baselines.md`), with each candidate
+  measured there and on a second machine, and with how other
+  databases do it, before it is put to him (#10051, #10085).
 - **ECL is not release-gating.** Verify on SBCL, catch ECL up in dedicated
   sessions, and say when it was skipped. Support stays: don't remove
   `#+ecl` arms. ECL's default GC heap cap (4 GB) is below what the suites
