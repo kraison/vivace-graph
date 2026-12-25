@@ -13,6 +13,25 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **A commit is on the disk when it returns** (#10077, the second unit
+  of #10085). A plain store on disk keeps one commit log,
+  `tx/log-<number>.vgl`: a commit's record is appended under the commit
+  lock, where the commit takes effect, and the log is flushed past it
+  before `with-transaction` returns, by a flush that the commits
+  waiting at that moment share. Three levels, `:durability` of
+  `make-graph`, `open-graph` and `with-transaction`: `:strict` (on the
+  disk before anybody can read it), `:flushed` (the default) and
+  `:relaxed` (within `*log-flush-interval*`, 5 ms). A record that
+  cannot be appended refuses the commit (`log-append-error`); a log
+  that cannot be flushed stops the store, and a commit that was not on
+  the disk signals `commit-not-durable`. `open-graph` refuses a store
+  whose log may be behind its data (`log-behind-data-error`) or is
+  damaged before its last segment (`commit-log-damaged-error`). **No
+  release yet says that a store survives a power loss**: the records
+  are on the disk, and the checkpoints that bring a store back from
+  them are #10082. The manual, chapter 5, "When a commit is on the
+  disk"; `docs/commit-steps.md`.
+
 - **A rule can make the thing it concludes about** (#649). `(thing-key
   PART...)` as the key of a rule head's subject or object spells the key
   from the body's values, and the run makes the node when the store has
@@ -60,6 +79,27 @@ between releases; cutting a release renames it to the new version and dates it.
   a key it gave. Manual, Chapter 5, "A time limit round a transaction".
 
 ### Changed
+
+- **BREAKING: a plain store on disk is at storage version 4**
+  (#10077). Its commits go to a commit log in place of a `.txn` file
+  each, and an open applies the records above the highest id applied
+  and nothing else, so an older commit's file can no longer be applied
+  over a newer one. The first open by this engine settles the `.txn`
+  files an older engine left and writes the version into `heap.dat`;
+  nothing else is rewritten, and `migrate-graph` is not needed. **An
+  older engine refuses the store from then on, and there is no way back
+  but a snapshot and `replay`.** A master, a slave, a peer and a memory
+  graph are as before, until #10078 and #10079.
+- **A commit waits for a flush of the disk** (#10077): about 0.1 ms on
+  a server disk with a protected write cache, 1 to 3 ms on an ordinary
+  SSD, for a lone writer; several writers share one. A bulk load of
+  many small transactions is slower unless it asks for `:durability
+  :relaxed`. A transaction that only read writes nothing and waits for
+  nothing, where it wrote, renamed and deleted a file before.
+  `docs/perf-baselines.md`.
+- **Old versions that cannot be removed no longer fail a commit**
+  (#10043, #10077): they are removed after the commit's id is written,
+  a failure is logged, and the next change of the node removes them.
 
 - **Commits slow down far less as writers are added, on SBCL**
   (#10056). A thread that found the transaction manager's lock taken

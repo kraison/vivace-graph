@@ -29,7 +29,7 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, 261 `.lisp` files across `tests/`
+**There IS an automated test framework** — FiveAM, 289 `.lisp` files across `tests/`
 and its subdirectories, in thirteen test systems (`graph-db/test`,
 `/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
 `/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
@@ -199,6 +199,11 @@ Scratch locations differ between the two generations of tests:
   - a test that swaps an engine function with `(setf fdefinition)` needs it
     declaimed `notinline`, or ECL compiles same-file calls directly and the
     swap never fires (`mmap.lisp`, 2277ee8);
+  - a test that fabricates a crash of a plain store leaves its last
+    commit's record above the mark (`leave-last-commit-to-replay`,
+    `tests/suite.lisp`); the `.txn` file tricks (a kept `.committed`
+    file renamed back) work only on a master, a slave, a peer or a
+    memory graph, which keep such files until #10078 and #10079;
   - the peer replication wire (`serialize.lisp`'s tag-length-value encoding
     with its tags in `globals.lisp`, the packet framing, the node-head
     layout and the plist handshake) is a frozen contract that non-Lisp
@@ -215,9 +220,9 @@ path. Each cites the lines it was drawn from, and it is kept true at
 every `/wrap` (the `diagrams` skill). The short version:
 
 - **A dozen systems, one engine.** `graph-db/core` is the embeddable
-  engine: 81 files in one `:serial` chain in `graph-db.asd`. In load
+  engine: 83 files in one `:serial` chain in `graph-db.asd`. In load
   order: the storage primitives (`mmap.lisp`, `posix.lisp`,
-  `tried-lock.lisp`, `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
+  `tried-lock.lisp`, `crc32c.lisp`, `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
   every graph of a system directory shares (`system-clock.lisp`,
   `type-registry.lisp`, `store-registry.lisp`, `type-occupancy.lisp`),
   the on-disk collections (`linear-hash.lisp`, `allocator.lisp`,
@@ -229,7 +234,9 @@ every `/wrap` (the `diagrams` skill). The short version:
   `memory-graph` in `memory-graph.lisp`; `schema.lisp`, the MOP node
   files, `views.lisp`), transactions (`transactions.lisp`: OCC with
   read-set/write-set validation and retry, `*maximum-transaction-attempts*`
-  then the exclusive lock), on-disk logging, backup and recovery
+  then the exclusive lock; `commit-log.lisp`, loaded before it, is a
+  plain store's one append-only log, flushed before a commit returns,
+  #10077), on-disk logging, backup and recovery
   (`transaction-restore.lisp`, `transaction-log-streaming.lisp`,
   `shadow-store.lisp`, `system-restore.lisp`, `backup.lisp`,
   `replication.lisp`, `txn-log.lisp`; none of them opens a socket), the
@@ -265,8 +272,10 @@ where. In short: the two allocator regions `heap.dat` and `indexes.dat`;
 the linear-hash directories `vertex/`, `edge/`, `ve-index-in/`,
 `ve-index-out/` and `vev-index/`; the type-index files `vertex-index.dat`
 and `edge-index.dat`; `schema.dat`, `views.dat` and the index sidecars;
-`tx/`, `txn-log/` and `transaction-id.dat`; the peer sidecars for a peer
-role; and the `.dirty` marker. The registries live outside it, in
+`tx/` (a plain store's commit log, `log-*.vgl`; the other roles' `.txn`
+files and replication logs), `txn-log/` and `transaction-id.dat`, the
+mark a replay goes by; the peer sidecars for a peer role; and the
+`.dirty` marker. The registries live outside it, in
 `*system-directory*`.
 
 **The `.dirty` file is the crash sentinel.** It is written on open and deleted on clean `close-graph`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals `store-not-closed-cleanly-error`, unless it was given `:if-not-closed :recover`, which proceeds and recovers (#518; the caller vouches that no live process holds the store). Otherwise recovery (`recover-transactions`, and possibly `snapshot`/`replay`) is by hand. Always `close-graph` to release mmaps and remove `.dirty`.
@@ -275,7 +284,7 @@ role; and the `.dirty` marker. The registries live outside it, in
 
 - Schema is defined with `def-vertex` / `def-edge` (CLOS-like, with typed slots; single inheritance by convention, though several parents are accepted), associated with a named graph. See `examples/example.lisp`.
 - `def-view` defines secondary indexes; the `:map` lambda calls `yield`, and an optional `:reduce` lambda makes it a map-reduce view. Query views with `invoke-graph-view` / `map-view` / `map-reduced-view`.
-- All mutations go through `with-transaction`. `make-<type>` constructors, `save`, `update-node`, `delete-node`/`mark-deleted` operate inside a transaction.
+- All mutations go through `with-transaction`. `make-<type>` constructors, `save`, `update-node`, `delete-node`/`mark-deleted` operate inside a transaction. A commit to a plain store on disk waits for a flush of its commit log before it returns (`:durability :flushed`, the default; `:strict`, `:relaxed`; #10077): a test or a bulk load that makes thousands of small commits and needs no power-loss guarantee can open its store with `:durability :relaxed`.
 - `*graph*` is the dynamically-bound "current graph" used by most operations when no explicit graph is passed.
 
 ## Conventions / gotchas

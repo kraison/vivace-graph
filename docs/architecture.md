@@ -164,9 +164,9 @@ migration signal.
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520); a plain graph in a peer's store removes `unique-indexes.dat` instead (#583) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
-| `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit, which marks its `.txn` as applied and then deletes it, so that a kill leaves one to replay at most (#10027); masters and peers log, and a killed one's next open completes its last log |
+| `tx/` | a plain store: `log-<number>.vgl`, the commit log's segments, and `log-in-doubt` while a flush of it has failed. A master, a slave, a peer, a memory graph: `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | a plain store's commit appends its record and flushes the log before it returns; an open applies the records above `transaction-id.dat`'s id, and an open and a close delete the segments below it but the last (#10077). The others' commits mark their `.txn` as applied and then delete it, so that a kill leaves one to replay at most (#10027); masters and peers log, and a killed one's next open completes its last log |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
-| `transaction-id.dat` | the highest committed id | commits |
+| `transaction-id.dat` | the highest id applied whole: the mark a plain store's replay goes by | commits, as the last write of each |
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` |
 | `policy.dat` | the recovery policy | only with `:recovery-policy` |
 | `migrations.sexp` | the store migration steps the store has had, each at its fingerprint, and a run under way with the copy that is its way back (#636) | `make-graph` (every declared step done); `open-graph :if-migration-pending :migrate` and `migrate-store`, via `.tmp` and rename; a plain open never writes it |
@@ -339,19 +339,27 @@ is recursive (`utilities.lisp:602-612`,
 Every write passes through one path, and the manual's Chapter 5 tells
 it in prose; this is the same path with its lock boundary drawn. Off
 the lock, a transaction registers, runs its body against the versions
-visible at its start epoch, and serializes its writes to a temporary
-journal file. Under the transaction-manager lock it is validated
-against every transaction committed since it started, and planned: the
-application's functions are called and every index entry is worked out,
-and an error there refuses the commit (#10043). Then it is given its
-epoch, which is written into the journal file's header, one rename makes
-it durable, and it is applied, handed to the slave sessions, and marked as
-applied. A master or a peer logs it after the rename; if it cannot, it
-undoes the rename, and the commit fails. From the rename to the mark no time limit,
+visible at its start epoch, and serializes its writes. Under the
+transaction-manager lock it is validated against every transaction
+committed since it started, and planned: the application's functions
+are called and every index entry is worked out, and an error there
+refuses the commit (#10043). Then it is given its epoch, and its record
+is appended to the store's commit log: the commit takes effect there
+(#10077). It is applied, and the last write of the apply is the mark,
+the highest id applied. From the append to the mark no time limit,
 interrupt or end of the thread cuts it (#10029; on ECL they still can,
-#10047).
-After the lock come the bookkeeping, the after-commit hooks, which is
-where forward rules run, and the warnings the commit kept.
+#10047). After the lock it waits until the log is flushed past its
+record, by a flush that the commits waiting then share; a `:strict`
+commit has flushed under the lock, before its apply, and a `:relaxed`
+one leaves the flush to the store's thread. Then come the after-commit
+hooks, which is where forward rules run, and the warnings the commit
+kept.
+
+A master, a slave, a peer and a memory graph are not on the log yet
+(#10078, #10079): their commit writes a temporary journal file before
+the lock, gives it its name by one rename, which is where it takes
+effect, logs it for the slaves or the hub, applies it, marks the file
+as applied and deletes it after the lock.
 `docs/commit-steps.md` lists the steps with their functions, what a
 failure of each does, and the locks the apply takes.
 

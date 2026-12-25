@@ -149,18 +149,24 @@ holding stops off removes, `Redo` and `RedoFails`, which belong to
 other versions, and `Sync` and `SyncFails`, which the `:strict` case
 takes.
 
-| Step | Code, as designed (unit 2: #10077) |
+| Step | Code (a plain store on disk, #10077) |
 |---|---|
 | `TakeLock`, `Refuse` | `%commit`: the manager lock, then all it does before the append |
-| `Record`, `RecordFails`, `Truncate`, `Seal` | `commit-log-append` |
+| `Record`, `RecordFails`, `Truncate`, `Seal` | `append-log-record`: `commit-log-append`, `%undo-append` |
 | `Sync` | `commit-log-flush`, for `:strict` |
 | `Apply` 1 to 4 | `apply-transaction`: the nodes, a view's rows, its totals, `persist-highest-transaction-id`, the mark |
-| `Unlock`, `Return` | the lock released; `commit-log-await` |
-| `FlushStart`, `FlushDone` | the flush a waiting commit makes, or the store's thread for `:relaxed` |
-| `FlushFails`, `Rewrite`, `RewriteFails` | the note `log-in-doubt`, the new segment |
-| `Recover` | as designed (#10045); in unit 2 the application closes the store and opens it |
-| `Open` to `Opened` | `open-commit-log`, `replay-commit-log` |
-| `Connect`, `Feed`, `Deliver` | unit 3 (#10078); `SlaveCatchup.tla` |
+| `Unlock`, `Return` | the lock released; `await-durable`: `commit-log-await` |
+| `FlushStart`, `FlushDone` | `%flush-once`, `%flush-turn`, by a waiting commit or by `%flusher-loop` for `:relaxed` |
+| `FlushFails`, `Rewrite`, `RewriteFails` | `%note-doubt`, `stop-store`, `%rewrite-unflushed` |
+| `Recover` | as designed (#10045); now the application closes the store and opens it |
+| `Open` to `Opened` | `open-store-log` (`open-commit-log`), `replay-commit-log` |
+| `Connect`, `Feed`, `Deliver` | as designed, unit 3 (#10078); `SlaveCatchup.tla` |
+
+Where the code is narrower than the model: after a flush that failed,
+every commit that was not flushed before it gets `commit-not-durable`,
+also once the new segment holds its record, where the model lets such
+a commit return. And a strict commit whose flush fails has withdrawn
+its plan: nothing of it is applied until the next open.
 
 Each step is atomic here and is not in the code: a kill inside one
 hash-table split or one page is for the structures' own tests (#543,
