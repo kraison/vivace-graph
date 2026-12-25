@@ -174,9 +174,9 @@ with room the slave goes on."
                 (is (null (ended-by)))
                 (is (equal '(0 0) (%sv-asked-ids stub)))))))))))
 
-(defun %dr-ship (graph socket ids title end-p)
+(defun %dr-ship (graph socket ids title purge end-p)
   "Play GRAPH's hub over SOCKET: a pull that ships IDS, called TITLE, and
-with END-P its end and the push."
+purges the ids PURGE, and with END-P its end and the push."
   (let* ((*graph* graph)
          (version (graph-db::peer-schema-version graph)))
     (graph-db::peer-write-plist
@@ -192,6 +192,9 @@ with END-P its end and the push."
     (dolist (id ids)
       (graph-db::write-node-as-create
        socket graph (pv-node graph id (pv-data title 0.5 0.5))))
+    (when purge
+      (graph-db::write-packet (graph-db::serialize-purge-packet purge)
+                              socket))
     (when end-p
       (graph-db::peer-write-plist
        (list :peer-control :pull-end :cursor 7) socket)
@@ -199,9 +202,9 @@ with END-P its end and the push."
       (graph-db::read-plist-packet socket) ; the end of its push
       (graph-db::peer-write-plist (list :push-ack 0) socket))))
 
-(defun %dr-sync (graph ids &key (title "shipped") (end-p t))
-  "PEER-SYNC of the device GRAPH with a hub that ships IDS, called TITLE.
-=> its value, or the error."
+(defun %dr-sync (graph ids &key (title "shipped") purge (end-p t))
+  "PEER-SYNC of the device GRAPH with a hub that ships IDS, called TITLE,
+and purges the ids PURGE.  => its value, or the error."
   (let* ((listener (graph-db::listen-on-port 0))
          (hub (bordeaux-threads:make-thread
                (lambda ()
@@ -211,7 +214,7 @@ with END-P its end and the push."
                                    listener
                                    :element-type '(unsigned-byte 8))))
                       (unwind-protect (%dr-ship graph socket ids title
-                                                 end-p)
+                                                 purge end-p)
                         (usocket:socket-close socket)))))))))
     (setf (graph-db::replication-port graph)
           (usocket:get-local-port listener))
@@ -224,17 +227,21 @@ with END-P its end and the push."
   "What it applied stays, PEER-SYNC's caller gets the error, and the next
 sync brings the rest."
   (with-pv-device (g dir)
-    (let ((ids (loop repeat 3 collect (gen-id))) (asked 0))
+    (let ((ids (loop repeat 3 collect (gen-id))) (old (gen-id)) (asked 0))
+      (pv-ship g old (pv-data "old" 0.5 0.5))
       (flet ((there-p (id) (and (lookup-vertex id) t)))
         (is (typep (with-disk-room ((if (= 2 (incf asked)) 0 (expt 2 40)))
-                     (%dr-sync g ids))
+                     (%dr-sync g ids :purge (list old)))
                    'disk-room-low-error))
         (is (= 2 asked) "nothing after the refusal is asked for")
         (is (equal '(t nil nil) (mapcar #'there-p ids)))
+        (is-true (there-p old))
         (is (= 0 (graph-db::load-peer-pull-cursor g)))
-        (let ((taken (%dr-sync g ids)))
+        (let ((taken (%dr-sync g ids :purge (list old))))
           (is (= 3 (length (getf taken :created))))
+          (is (equalp (list old) (getf taken :purged)))
           (is (equal '(t t t) (mapcar #'there-p ids)))
+          (is (not (there-p old)))
           (is (= 7 (graph-db::load-peer-pull-cursor g))))))))
 
 (test a-device-asks-for-room-by-the-size
@@ -304,7 +311,8 @@ send an edit again."
         (let* ((pull (graph-db::make-peer-pull))
                (edit (%dr-edit g pull edited "new"))
                (barrier (%dr-barrier pull))
-               (answers (%dr-write g (list much much)
+               ;; The end of a pull takes no room.
+               (answers (%dr-write g (list much much 0)
                                    edit (purge pull) barrier)))
           (is (equalp (list purged) (getf (first answers) :purged)))
           (is (equal (list "new" nil (graph-db::peer-op-tx-id barrier))
