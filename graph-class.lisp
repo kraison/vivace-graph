@@ -277,7 +277,17 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    ;; same thread.  NIL by default: an ordinary graph is never suppressed.
    (wal-suppressed-p :accessor wal-suppressed-p :initform nil)
    ;; The open COMMIT-LOG of a store that keeps one, or NIL (GH #10077).
-   (commit-log :accessor commit-log :initform nil)))
+   (commit-log :accessor commit-log :initform nil)
+   ;; The level of its commits that ask for none: :STRICT, :FLUSHED or
+   ;; :RELAXED.  An option of the open; the store does not record it.
+   (durability :accessor graph-durability :initform :flushed)))
+
+(defun check-durability (level)
+  "LEVEL, or an error when it is no level of a commit."
+  (unless (member level '(:strict :flushed :relaxed))
+    (error "~S is not a level of a commit: it is :STRICT, :FLUSHED or ~
+:RELAXED" level))
+  level)
 
 (defstruct epoch-lease
   "A shadow store's leased txn-id range [START, END) (GH #170).  NEXT is

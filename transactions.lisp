@@ -500,6 +500,10 @@ forms of SPEC:
   (with-transaction (TM) ...)            an explicit transaction manager
   (with-transaction (:graph G) ...)      G's manager, with *GRAPH* bound
                                          to G for BODY (GH #175)
+  (with-transaction (:durability L) ...) this transaction's level, with
+                                         :GRAPH or without: :STRICT,
+                                         :FLUSHED or :RELAXED in place of
+                                         its store's (GH #10077)
 
 The :GRAPH form is the multi-store idiom: it selects the store's manager
 AND binds *GRAPH*, because a body committing to one store while its
@@ -516,19 +520,32 @@ inside the transaction, mutate the copy, then SAVE it."
   (cond ((null spec)
          `(call-with-transaction (lambda () ,@body)
                                  (transaction-manager *graph*)))
-        ((eq (first spec) :graph)
-         (unless (and (= (length spec) 2) (second spec))
+        ((keywordp (first spec))
+         (unless (and (evenp (length spec))
+                      (loop for (key form) on spec by #'cddr
+                            always (and form
+                                        (member key '(:graph :durability))))
+                      (= (length spec)
+                         (* 2 (length (remove-duplicates
+                                       (loop for key in spec by #'cddr
+                                             collect key))))))
            (error "WITH-TRANSACTION: (:GRAPH G) takes exactly one graph ~
-                   form, got ~S." spec))
-         (let ((g (gensym "GRAPH")))
-           `(let* ((,g ,(second spec))
-                   (*graph* ,g))
-              (call-with-transaction (lambda () ,@body)
-                                     (transaction-manager ,g)))))
+                   form, and (:DURABILITY LEVEL) one level, got ~S." spec))
+         (let ((g (gensym "GRAPH"))
+               (graph-p (member :graph spec)))
+           `(let* (,@(when graph-p
+                       `((,g ,(getf spec :graph))
+                         (*graph* ,g)))
+                   ,@(when (member :durability spec)
+                       `((*durability*
+                          (check-durability ,(getf spec :durability))))))
+              (call-with-transaction
+               (lambda () ,@body)
+               (transaction-manager ,(if graph-p g '*graph*))))))
         ((= (length spec) 1)
          `(call-with-transaction (lambda () ,@body) ,(first spec)))
-        (t (error "WITH-TRANSACTION: SPEC is (), (TM) or (:GRAPH G), ~
-                   got ~S." spec))))
+        (t (error "WITH-TRANSACTION: SPEC is (), (TM), or :GRAPH G and ~
+                   :DURABILITY LEVEL, got ~S." spec))))
 
 (defclass tx ()
   ((read-set
@@ -628,6 +645,12 @@ inside the transaction, mutate the copy, then SAVE it."
     :accessor bytes
     :documentation "BYTES has a serialization of the transaction after
     it has been committed.")
+   (durability
+    :initarg :durability
+    :initform nil
+    :reader tx-durability
+    :documentation "The level WITH-TRANSACTION asked for, or NIL: its
+    store's (GH #10077).")
    (log-position
     :initform nil
     :accessor log-position
@@ -3518,10 +3541,15 @@ the disk: none of them is called for it"
   (let ((committed-tx nil)
         (last-tx nil)
         (hooks-due-p t)
-        (attempt-count 0))
+        (attempt-count 0)
+        ;; This transaction's alone: not its body's, nor its hooks'.
+        (level (shiftf *durability* nil)))
     (flet ((call-transaction-fun ()
-             (let ((*transaction* (setf last-tx (create-transaction
-                                                 transaction-manager)))
+             (let ((*transaction* (setf last-tx
+                                        (create-transaction
+                                         transaction-manager
+                                         :initargs
+                                         (list :durability level))))
                    ;; This attempt's: one before it may have ended (GH #563).
                    (completed nil))
                (unwind-protect
@@ -4218,7 +4246,11 @@ the log would come before those of the commit around it."
                      ;; append (docs/commit-steps.md, step 7).
                      (if log
                          (when crc
-                           (append-log-record tx log crc))
+                           (append-log-record tx log crc)
+                           ;; On the disk before anybody can read it.
+                           (when (eq :strict (tx-level tx))
+                             (%call-naming-commit
+                              tx (lambda () (commit-log-flush log)))))
                          (finalize-tx-persistence tx tmp fd))
                      (setf renamed t)
                      ;; Inside the manager lock so that:
@@ -4335,14 +4367,21 @@ Signals LOG-APPEND-ERROR when the commit is to be refused."
 
 ;; Tests swap it; ECL would compile a same-file call directly.
 (declaim (notinline await-durable))
+(defun tx-level (tx)
+  "TX's level: the one it was given, or its store's."
+  (or (tx-durability tx) (graph-durability (graph tx))))
+
 (defun await-durable (tx)
-  "Return once TX's record is flushed: step 10.  Signals
-COMMIT-NOT-DURABLE when that is not known; the store has stopped then."
+  "Return once TX's record is flushed: step 10; a :RELAXED one's will be
+within *LOG-FLUSH-INTERVAL*.  Signals COMMIT-NOT-DURABLE when that is
+not known; the store has stopped then."
   (let ((log (commit-log (graph tx)))
         (position (log-position tx)))
     (when (and log position)
-      (%call-naming-commit
-       tx (lambda () (commit-log-await log position))))))
+      (if (eq :relaxed (tx-level tx))
+          (commit-log-flush-soon log)
+          (%call-naming-commit
+           tx (lambda () (commit-log-await log position)))))))
 
 (defun stop-store (graph cause)
   "Have GRAPH take no new transaction until it is closed and opened: its

@@ -296,3 +296,246 @@ must not wait for the next open as a plain one."
     (%cs-close g)
     (is (%du-signals-p 'graph-db:log-behind-data-error
                        (lambda () (%cs-close (%cs-open :commit path)))))))
+
+;;; --- The three levels -----------------------------------------------------
+
+(defmacro %du-with-level-store ((g path level) &body body)
+  "As %DU-WITH-STORE, for a store made with the level LEVEL."
+  (let ((dir (gensym "DIR")))
+    `(with-temp-directory (,dir)
+       (let* ((,path (namestring ,dir))
+              (,g (make-graph :cs-graph ,path :buffer-pool-size 1000
+                                              :durability ,level))
+              (*graph* ,g))
+         (declare (ignorable ,path))
+         (unwind-protect (progn (%cs-fill) ,@body)
+           (when (graph-db::graph-open-p ,g)
+             (ignore-errors (%cs-close ,g))))))))
+
+(defun %du-unflushed-p (g)
+  (let ((log (graph-db::commit-log g)))
+    (< (graph-db::commit-log-flushed log)
+       (graph-db::commit-log-position log))))
+
+(defun %du-records (log)
+  "How many records LOG's last segment holds."
+  (graph-db::log-segment-records
+   (first (last (graph-db::commit-log-segments log)))))
+
+(defun %du-store-threads ()
+  "The threads that flush a store's log for its relaxed commits."
+  (remove-if-not (lambda (thread)
+                   (search "commit log" (bt:thread-name thread)))
+                 (bt:all-threads)))
+
+(test a-strict-commit-is-flushed-before-it-is-applied
+  (%du-with-store (g path)
+    (let* ((log (graph-db::commit-log g))
+           (seen nil)
+           (graph-db::*after-apply-tx-writes-hook*
+             (lambda ()
+               (setf seen (list (graph-db::commit-log-flushed log)
+                                (graph-db::commit-log-position log))))))
+      (with-transaction (:durability :strict) (%cs-new "e" 9))
+      (is (not (null seen)))
+      (is (= (first seen) (second seen)))
+      ;; And at the default level it is not: the flush comes after.
+      (setf seen nil
+            graph-db::*after-apply-tx-writes-hook*
+            (lambda ()
+              (setf seen (list (graph-db::commit-log-flushed log)
+                               (graph-db::commit-log-position log)))))
+      (with-transaction () (%cs-new "f" 10))
+      (is (< (first seen) (second seen)))
+      (is (not (%du-unflushed-p g))))))
+
+(test a-strict-commit-flushes-those-before-it
+  (%du-with-store (g path)
+    (%tl-with ((graph-db::*log-flush-interval* 60))
+      (with-transaction (:durability :relaxed) (%cs-new "e" 9))
+      (with-transaction (:durability :relaxed) (%cs-new "f" 10))
+      (is (%du-unflushed-p g))
+      (is (= 1 (%lg-call-with-flushes
+                #'identity
+                (lambda ()
+                  (with-transaction (:durability :strict)
+                    (%cs-new "h" 11))))))
+      (is (not (%du-unflushed-p g))))))
+
+(test a-relaxed-commit-returns-unflushed
+  (%du-with-store (g path)
+    (%tl-with ((graph-db::*log-flush-interval* 60))
+      (is (zerop (%lg-call-with-flushes
+                  #'identity
+                  (lambda ()
+                    (with-transaction (:graph g :durability :relaxed)
+                      (%cs-new "e" 9))))))
+      (is (not (null (%cs-find "e"))))
+      (is (%du-unflushed-p g)))))
+
+(test a-relaxed-commit-is-flushed-in-time
+  "At the default interval: well within a second."
+  (%du-with-store (g path)
+    (dotimes (i 3)
+      (with-transaction (:durability :relaxed)
+        (%cs-new (format nil "r~D" i) (+ 30 i)))
+      (is (%lg-wait-until (lambda () (not (%du-unflushed-p g))) 1)))))
+
+(test a-store-s-level-and-a-transaction-s
+  (dolist (store '(:strict :flushed :relaxed))
+    (%du-with-level-store (g path store)
+      (is (eq store (graph-db::graph-durability g)))
+      (%tl-with ((graph-db::*log-flush-interval* 60))
+        (dolist (level '(nil :strict :flushed :relaxed))
+          (let ((tag (format nil "~A-~A" store level))
+                (flushes 0)
+                (flushed-in-the-apply nil)
+                (log (graph-db::commit-log g)))
+            (setf graph-db::*after-apply-tx-writes-hook*
+                  (lambda ()
+                    (setf flushed-in-the-apply
+                          (= (graph-db::commit-log-flushed log)
+                             (graph-db::commit-log-position log))))
+                  flushes
+                  (%lg-call-with-flushes
+                   #'identity
+                   (lambda ()
+                     (if level
+                         (with-transaction (:durability level)
+                           (%cs-new tag 9))
+                         (with-transaction () (%cs-new tag 9))))))
+            (ecase (or level store)
+              (:strict (is-true flushed-in-the-apply "~A" tag)
+               (is (not (%du-unflushed-p g)) "~A" tag))
+              (:flushed (is-false flushed-in-the-apply "~A" tag)
+               (is (not (%du-unflushed-p g)) "~A" tag))
+              (:relaxed (is-false flushed-in-the-apply "~A" tag)
+               (is (zerop flushes) "~A" tag)
+               (is (%du-unflushed-p g) "~A" tag)))))))))
+
+(test an-open-takes-a-level-too
+  (%du-with-store (g path)
+    (is (eq :flushed (graph-db::graph-durability g)))
+    (%cs-close g)
+    (let* ((g (open-graph :cs-graph path :buffer-pool-size 1000
+                                         :durability :relaxed))
+           (*graph* g))
+      (unwind-protect
+           (%tl-with ((graph-db::*log-flush-interval* 60))
+             (is (eq :relaxed (graph-db::graph-durability g)))
+             (with-transaction () (%cs-new "e" 9))
+             (is (%du-unflushed-p g)))
+        (%cs-close g)))))
+
+(test a-close-flushes-a-relaxed-commit
+  (let ((threads (length (%du-store-threads))))
+    (%du-with-store (g path)
+      (let ((log (graph-db::commit-log g)))
+        (%tl-with ((graph-db::*log-flush-interval* 60))
+          (with-transaction (:durability :relaxed) (%cs-new "e" 9))
+          (is (%du-unflushed-p g))
+          (is (= (1+ threads) (length (%du-store-threads))))
+          (is (= 1 (%lg-call-with-flushes #'identity
+                                          (lambda () (%cs-close g))))))
+        (is (= (graph-db::commit-log-flushed log)
+               (graph-db::commit-log-position log))))
+      ;; Its thread is gone.
+      (is (%lg-wait-until
+           (lambda () (= threads (length (%du-store-threads)))) 5))
+      (%du-with-open (g path)
+        (is (not (null (%cs-find "e"))))))))
+
+(test a-flush-that-fails-under-a-strict-commit
+  (let ((after (%du-after)))
+    (%du-with-level-store (g path :strict)
+      (let ((before (%cs-state g)))
+        (%du-call-with-failing-log-flushes
+         g (lambda ()
+             (is (%du-signals-p 'graph-db:commit-not-durable
+                                #'%cs-commit))))
+        ;; Nothing of it was applied, and nobody could read it.
+        (is (equal before (%cs-state g)))
+        (is (%du-signals-p 'graph-db:store-not-accepting-error
+                           (lambda ()
+                             (with-transaction () (%cs-new "e" 9)))))
+        (%cs-close g)
+        ;; Its record was written again: the open applies it.
+        (%du-with-open (g path)
+          (is (equal after (%cs-state g))))))))
+
+(test a-flush-that-fails-after-the-lock
+  "Two commits wait for it: both are told, and both are there after."
+  (%du-with-store (g path)
+    (let* ((unsure 0) (lock (bt:make-lock))
+           (system graph-db::*system-directory*)
+           (log (graph-db::commit-log g))
+           (fds (list (graph-db::commit-log-flush-fd log)
+                      (graph-db::commit-log-fd log)))
+           (start (%du-records log))
+           (gate (bt:make-semaphore))
+           (back nil))
+      (%lg-call-with-flushes
+       ;; The flush waits until both have appended, and then fails.
+       (lambda (fd)
+         (when (member fd fds)
+           (bt:wait-on-semaphore gate :timeout 30)
+           (error "the disk does not answer")))
+       (lambda ()
+         (%lg-thread
+          (lambda ()
+            (setf back
+                  (%tl-threads
+                   2 (lambda (i)
+                       (let ((*graph* g)
+                             (graph-db::*system-directory* system))
+                         (handler-case
+                             (with-transaction ()
+                               (%cs-new (format nil "w~D" i) (+ 20 i)))
+                           (graph-db:commit-not-durable ()
+                             (bt:with-lock-held (lock)
+                               (incf unsure))))))))))
+         ;; Both are past the lock: their records are appended, and
+         ;; one of them is in the flush.
+         (is (%lg-wait-until
+              (lambda () (= 2 (- (%du-records log) start)))
+              10))
+         (sleep 0.2)
+         (bt:signal-semaphore gate)
+         (is (%lg-wait-until (lambda () back) 20))))
+      (is (= 2 unsure))
+      (%cs-close g)
+      (%du-with-open (g path)
+        (is (not (null (%cs-find "w0"))))
+        (is (not (null (%cs-find "w1"))))))))
+
+(test a-level-that-is-not-one-signals
+  (with-temp-directory (dir)
+    (is (%du-signals-p 'error
+                       (lambda ()
+                         (make-graph :cs-graph (namestring dir)
+                                     :buffer-pool-size 1000
+                                     :durability :durable)))))
+  (%du-with-store (g path)
+    (is (%du-signals-p 'error
+                       (lambda ()
+                         (with-transaction (:durability :sometimes)
+                           (%cs-new "e" 9)))))
+    (is (null (%cs-find "e")))
+    (%cs-close g)
+    (is (%du-signals-p 'error
+                       (lambda ()
+                         (open-graph :cs-graph path :buffer-pool-size 1000
+                                                    :durability 3))))))
+
+(test a-level-is-its-transaction-s-alone
+  "A hook's commit, made in the same dynamic extent, has its store's."
+  (%du-with-store (g path)
+    (%tl-with ((graph-db::*log-flush-interval* 60))
+      (let ((graph-db::*after-commit-hooks*
+              (list (lambda (tx)
+                      (declare (ignore tx))
+                      (let ((graph-db::*after-commit-hooks* '()))
+                        (with-transaction () (%cs-new "hook" 12)))))))
+        (with-transaction (:durability :relaxed) (%cs-new "e" 9)))
+      (is (not (null (%cs-find "hook"))))
+      (is (not (%du-unflushed-p g))))))

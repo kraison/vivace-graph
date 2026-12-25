@@ -46,6 +46,10 @@
   stopped                               ; NIL, or why nothing is appended
   in-doubt                              ; a flush failed: none is made
   (kept '())                            ; (position head body), unflushed
+  flusher                               ; the thread of FLUSH-SOON, or NIL
+  (flusher-wake (bt:make-semaphore))    ; something is to be flushed
+  (flusher-quit (bt:make-semaphore))    ; the close
+  flush-wanted
   with-lock
   on-stop
   closed-p)
@@ -420,6 +424,44 @@ COMMIT-NOT-DURABLE when a flush fails."
   (when (< (commit-log-flushed log) (commit-log-appended log))
     (%flush-once log)))
 
+;;; The store's own thread, for commits that return before their flush.
+
+(defun %flusher-loop (log)
+  (loop
+    (bt:wait-on-semaphore (commit-log-flusher-wake log))
+    ;; The interval, which a close cuts short.
+    (when (or (commit-log-closed-p log)
+              (bt:wait-on-semaphore (commit-log-flusher-quit log)
+                                    :timeout *log-flush-interval*))
+      (return))
+    (bt:with-lock-held ((commit-log-lock log))
+      (setf (commit-log-flush-wanted log) nil))
+    (handler-case (commit-log-flush-due log)
+      (error (c)
+        (log:error "The commit log in ~A: ~A"
+                   (commit-log-directory log) c)))))
+
+(defun commit-log-flush-soon (log)
+  "Have LOG flushed within *LOG-FLUSH-INTERVAL* seconds by a thread of
+its own, which the first call starts and the close ends."
+  (when (bt:with-lock-held ((commit-log-lock log))
+          (unless (or (commit-log-flush-wanted log)
+                      (commit-log-closed-p log))
+            (unless (commit-log-flusher log)
+              (setf (commit-log-flusher log)
+                    (bt:make-thread (lambda () (%flusher-loop log))
+                                    :name "commit log flush")))
+            (setf (commit-log-flush-wanted log) t)))
+    (bt:signal-semaphore (commit-log-flusher-wake log))))
+
+(defun %end-flusher (log)
+  "End LOG's thread, once it is out of a flush.  LOG is closed."
+  (let ((thread (shiftf (commit-log-flusher log) nil)))
+    (when thread
+      (bt:signal-semaphore (commit-log-flusher-quit log))
+      (bt:signal-semaphore (commit-log-flusher-wake log))
+      (bt:join-thread thread))))
+
 ;;; --- Open, append, read, close --------------------------------------------
 
 ;; Tests swap these; ECL would compile a same-file call directly.
@@ -539,6 +581,7 @@ below the id MARK but the last.  A second call does nothing.  A flush
 that fails here leaves the note of it, and the next open refuses."
   (unless (commit-log-closed-p log)
     (setf (commit-log-closed-p log) t)
+    (%end-flusher log)
     (unwind-protect
          (when (< (commit-log-flushed log) (commit-log-appended log))
            (%flush-once log t))

@@ -166,6 +166,14 @@ are not checked against the registry.")
 ;; +STORAGE-VERSION+ (GH #10077; spec, section 9).
 (alexandria:define-constant +log-storage-version+ #x04)
 
+(defvar *log-flush-interval* 0.005
+  "Seconds within which the record of a :RELAXED commit is flushed: what
+a power loss can take of such commits (GH #10077).")
+
+(defvar *durability* nil
+  "The level WITH-TRANSACTION asks for, for the transaction that
+CALL-WITH-TRANSACTION is about to begin; NIL: the store's.")
+
 (defvar *log-segment-size* (* 64 1024 1024)
   "A commit log's segment is not appended to once it holds this many
 octets (GH #10077).")
