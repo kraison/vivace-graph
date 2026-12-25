@@ -75,7 +75,8 @@ between releases; cutting a release renames it to the new version and dates it.
   has already read and never reports the end of a connection. A second
   master or hub on a port that is taken is refused there, as on Linux.
   A slave that has left ends its session quietly, and a device tries again
-  when its hub cannot be reached, as on Linux.
+  when its hub cannot be reached, as on Linux. TCP keep-alive is on there
+  too, with the same times (`*replication-keepalive*`).
 
 - **A copy of a store keeps its holes on Windows** (#10009): a shadow
   and a migration's backup of a new store take about 2 MB there, not its

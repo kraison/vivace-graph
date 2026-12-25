@@ -3,7 +3,6 @@
 # that makes another one pass adds it.
 #
 # Not here yet, each with the unit that will bring it:
-#   slave-connection-suite                   #10011
 #   rest-suite, rest-http-suite              #10012
 
 aggregation-suite
@@ -96,6 +95,7 @@ sidecar-io-suite
 skip-list-close-suite
 skip-list-paths-suite
 skip-list-suite
+slave-connection-suite
 slot-mutation-suite
 spatial-hook-suite
 spatial-index-suite

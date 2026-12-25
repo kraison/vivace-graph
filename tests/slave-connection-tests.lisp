@@ -716,26 +716,23 @@ inside the write."
 
 (defun %sv-reset-on-close (socket)
   "Have SOCKET's connection reset when it is closed, as when its process
-is killed: SO_LINGER, for 0 seconds."
+is killed: SO_LINGER, for 0 seconds.  => true"
   (let ((type #+win32 :uint16 #-win32 :int)
         (fd (graph-db::%socket-fd socket)))
     (cffi:with-foreign-object (linger type 2)
       (setf (cffi:mem-aref linger type 0) 1
             (cffi:mem-aref linger type 1) 0)
-      (assert (zerop (cffi:foreign-funcall
-                      "setsockopt"
-                      #+win32 :uint64 #-win32 :int fd
-                      :int graph-db::+sol-socket+
-                      :int #+linux 13 #-linux #x80
-                      :pointer linger
-                      :uint32 (* 2 (cffi:foreign-type-size type))
-                      :int))))))
+      (zerop (cffi:foreign-funcall
+              "setsockopt" graph-db::socket-fd fd
+              :int graph-db::+sol-socket+ :int #+linux 13 #-linux #x80
+              :pointer linger :uint32 (* 2 (cffi:foreign-type-size type))
+              :int)))))
 
 (test a-slave-reconnects-after-a-reset
   "GH #10011: a master killed half way through sending a transaction."
   (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
     (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
-      (let ((slave nil))
+      (let ((slave nil) (reset-p nil))
         (%sv-with-slave (g stub ended-by)
             (handshake
              (lambda (s)
@@ -744,10 +741,11 @@ is killed: SO_LINGER, for 0 seconds."
                ;; A reset drops what is not read yet.
                (%sv-reaches slave id1)
                (apply #'%sv-send s (butlast tx2))
-               (%sv-reset-on-close s))
+               (setf reset-p (%sv-reset-on-close s)))
              (lambda (s) (apply #'%sv-send s tx2)))
           (setf slave g)
           (is-true (%sv-reaches g id2))
+          (is-true reset-p)
           (is (null (ended-by)))
           (is (equal (list 0 id1) (%sv-asked-ids stub)))
           (is (equal (list 3 '(3 nil) id2) (%ra-state g))))))))
@@ -772,7 +770,8 @@ is killed: SO_LINGER, for 0 seconds."
                                               (min (length all)
                                                    (+ start size))))
                           (when (<= n 2) (sleep 12/10)))))
-            (is-true (%sv-reaches g id))
+            ;; CCL took most of 15 seconds.
+            (is-true (%sv-wait (lambda () (= id (%sv-highest g))) 60))
             (is (null (ended-by)))
             (is (equal '(0) (%sv-asked-ids stub)))
             (is (equal (list key)
@@ -892,17 +891,19 @@ end a master run with --non-interactive, and closes its connection."
 (defun %sv-getsockopt (fd level name)
   "getsockopt(2) of an int option on FD."
   (cffi:with-foreign-objects ((v :int) (len :uint32))
-    (setf (cffi:mem-ref len :uint32) (cffi:foreign-type-size :int))
-    (assert (zerop (cffi:foreign-funcall "getsockopt" :int fd :int level
-                                         :int name :pointer v :pointer len
-                                         :int)))
+    ;; Windows writes one octet of a flag.
+    (setf (cffi:mem-ref v :int) 0
+          (cffi:mem-ref len :uint32) (cffi:foreign-type-size :int))
+    (assert (zerop (cffi:foreign-funcall "getsockopt" graph-db::socket-fd fd
+                                         :int level :int name :pointer v
+                                         :pointer len :int)))
     (cffi:mem-ref v :int)))
 
 (test a-replication-connection-probes-a-silent-far-end
   "TCP keep-alive is on, with the times asked for, so a far end that
 vanishes without closing is noticed (GH #552)."
-  #-(or linux darwin) (skip "keep-alive times are set on Linux and macOS")
-  #+(or linux darwin)
+  #-(or linux darwin win32) (skip "no keep-alive times on this system")
+  #+(or linux darwin win32)
   (%sv-with-socket-pair (client server)
     (is-true server)
     (graph-db::%enable-keepalive client '(:idle 7 :interval 3 :count 4))
@@ -936,8 +937,8 @@ vanishes without closing is noticed (GH #552)."
 (test a-device-connection-to-its-hub-probes-a-silent-far-end
   "CONNECT-SLAVE-TO-MASTER, a device's connection to its hub for a sync,
 turns keep-alive on with *REPLICATION-KEEPALIVE*'s times (GH #552)."
-  #-(or linux darwin) (skip "keep-alive times are set on Linux and macOS")
-  #+(or linux darwin)
+  #-(or linux darwin win32) (skip "no keep-alive times on this system")
+  #+(or linux darwin win32)
   (let ((listener (usocket:socket-listen "127.0.0.1" 0
                                          :element-type '(unsigned-byte 8))))
     (unwind-protect

@@ -444,14 +444,15 @@ usocket has no conditions for on Windows (GH #10011)."
 hub: seconds idle before the first probe, seconds between probes, probes
 unanswered before the connection fails -- a vanished far end is noticed
 in IDLE + INTERVAL * COUNT seconds.  NIL leaves the platform's default,
-which on Linux waits about two hours (GH #552).")
+which on Linux and Windows waits about two hours (GH #552).")
 
-(defconstant +sol-socket+ #+darwin #xffff #-darwin 1)
-(defconstant +so-keepalive+ #+darwin #x8 #-darwin 9)
+(defconstant +sol-socket+ #+(or darwin win32) #xffff #-(or darwin win32) 1)
+(defconstant +so-keepalive+ #+(or darwin win32) 8 #-(or darwin win32) 9)
 (defconstant +ipproto-tcp+ 6)
-(defconstant +tcp-keepidle+ #+darwin #x10 #-darwin 4) ; TCP_KEEPALIVE
-(defconstant +tcp-keepintvl+ #+darwin #x101 #-darwin 5)
-(defconstant +tcp-keepcnt+ #+darwin #x102 #-darwin 6)
+(defconstant +tcp-keepidle+
+  #+darwin #x10 #+win32 3 #-(or darwin win32) 4) ; macOS: TCP_KEEPALIVE
+(defconstant +tcp-keepintvl+ #+darwin #x101 #+win32 17 #-(or darwin win32) 5)
+(defconstant +tcp-keepcnt+ #+darwin #x102 #+win32 16 #-(or darwin win32) 6)
 
 (defun %socket-fd (socket)
   "The file descriptor of the usocket SOCKET, or NIL on a Lisp where it
@@ -462,11 +463,14 @@ is not known here."
     #+ccl (ccl:socket-os-fd s)
     #-(or sbcl ecl ccl) nil))
 
+;; A Windows socket is a handle.
+(cffi:defctype socket-fd #+win32 :uint64 #-win32 :int)
+
 (defun %setsockopt-int (fd level name value)
   "setsockopt(2) of an int option.  => true when it took."
   (cffi:with-foreign-object (v :int)
     (setf (cffi:mem-ref v :int) value)
-    (zerop (cffi:foreign-funcall "setsockopt" :int fd :int level
+    (zerop (cffi:foreign-funcall "setsockopt" socket-fd fd :int level
                                  :int name :pointer v
                                  :uint32 (cffi:foreign-type-size :int)
                                  :int))))
@@ -478,7 +482,8 @@ is not known here."
 *REPLICATION-KEEPALIVE*); SPEC NIL keeps the platform's.  A refusal is
 logged, not signalled: the connection works without it (GH #552)."
   (let ((fd (%socket-fd socket)))
-    (when (and fd spec #+(or linux darwin) t #-(or linux darwin) nil)
+    (when (and fd spec #+(or linux darwin win32) t
+               #-(or linux darwin win32) nil)
       (unless (and (%setsockopt-int fd +sol-socket+ +so-keepalive+ 1)
                    (%setsockopt-int fd +ipproto-tcp+ +tcp-keepidle+
                                     (getf spec :idle))
