@@ -72,12 +72,13 @@ between releases; cutting a release renames it to the new version and dates it.
   transaction it is sent, also two that arrive together, and notices that
   its master has gone and connects again. It waits on the socket itself
   (`wait-for-socket`), since usocket's wait there misses what the stream
-  has already read and never reports the end of a connection. A second
-  master or hub on a port that is taken is refused there, as on Linux.
+  has already read and never reports the end of a connection. A master
+  or hub on a port that is taken is refused there, as on Linux, also when
+  the other program listens on one address only.
   A slave that has left ends its session quietly, and a device tries again
   when its hub cannot be reached, as on Linux. TCP keep-alive is on there
   too, with the same times (`*replication-keepalive*`). On a disk that is
-  almost full a slave applies nothing and asks its master again, and a
+  almost full a slave writes nothing and asks its master again, and a
   device's `peer-sync` signals `disk-room-low-error`.
   `tests/replication-runs.sh` runs the four cross-process replication runs,
   also with one end on another host.

@@ -93,8 +93,8 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   bulk load that writes no log is asked for the 256 MB alone, so keep its
   transactions under 100 MB, or more room free.
 - A slave asks the same before it applies a transaction, and a device
-  before each thing it pulls. The slave waits and asks its master again,
-  so it needs only the room. The device's `peer-sync` signals the error;
+  before each thing it pulls. The slave writes nothing, waits and asks its
+  master again, so it needs only the room. The device's `peer-sync` signals the error;
   sync again once there is room.
 - **Still, do not let the disk fill.** A store's holes take no room until
   they are written, so another program can fill the disk under a commit.
@@ -125,9 +125,11 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   hosts then get no answer, and go on trying. Change the inbound rules, or
   bring them in through a tunnel. Two programs on one host reach each other
   whatever the rules say.
-- One port, one master or hub: a second program that asks for a port that
-  is taken gets `usocket:address-in-use-error`. A port that was just closed
-  is free at once.
+- One port, one master or hub. One that asks for a port that another
+  program listens on, on every address or only on this host's own, gets
+  `usocket:address-in-use-error`, and a program that comes later gets an
+  error too. A port that was just closed is free at once. Only IPv6 is
+  apart: a program that listens on `[::]` can have the same port number.
 - Windows takes two seconds to say that nobody listens on a port, where
   Linux says so at once. So the attempts to connect are that much slower.
 - A master that is killed or closes is noticed at once. One that vanishes,

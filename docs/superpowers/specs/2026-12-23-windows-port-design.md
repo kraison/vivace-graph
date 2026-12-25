@@ -306,6 +306,9 @@ Done on 2026-12-25 (#10011). Found on the way:
   device pulls. A refused slave waits and asks its master again. A device's
   reader runs ahead of its writer, so the writer asks, and `peer-sync`
   signals.
+- **A taken port:** without `:reuse-address` Windows still lets one program
+  listen on every address and another on a single one. The engine asks for
+  the port alone (`SO_EXCLUSIVEADDRUSE`).
 - Both systems can be at either end: the runs also pass with the slave or
   the devices on Linux.
 

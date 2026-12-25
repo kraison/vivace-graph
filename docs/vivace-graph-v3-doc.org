@@ -606,7 +606,7 @@ minimum alone. A store's files have holes, and a write into one that the
 disk cannot take would stop a commit half applied. Linux and macOS do not
 ask yet (#10031).
 
-A slave asks before it applies a transaction, too, and a device before each
+A slave asks before it saves a transaction, too, and a device before each
 thing it pulls (#10011). A slave that is refused logs a warning, waits and
 asks its master for the same transaction again, so it goes on by itself once
 there is room. A device's ~peer-sync~ signals ~disk-room-low-error~: what it

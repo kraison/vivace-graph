@@ -814,6 +814,63 @@ is killed: SO_LINGER, for 0 seconds.  => true"
            (is-true (%sv-reaches-listener-p listener)))
       (usocket:socket-close listener))))
 
+(test a-port-taken-on-one-address-is-refused
+  "And a program that comes later gets no address of ours: on Windows both
+would listen, and one of them get the connections."
+  #+darwin (skip "BSD lets two listeners share a port like this")
+  #-darwin
+  (flet ((program (port)
+           (usocket:socket-listen "127.0.0.1" port
+                                  :element-type '(unsigned-byte 8))))
+    (let ((other (program 0)))
+      (unwind-protect
+           (signals usocket:address-in-use-error
+             (usocket:socket-close
+              (graph-db::listen-on-port (usocket:get-local-port other))))
+        (usocket:socket-close other)))
+    (let ((ours (graph-db::listen-on-port 0)))
+      (unwind-protect
+           (progn
+             (signals error
+               (usocket:socket-close
+                (program (usocket:get-local-port ours))))
+             (is-true (%sv-reaches-listener-p ours)))
+        (usocket:socket-close ours)))))
+
+(test a-listener-hands-over-each-connection
+  "To a thread of its own, until replication stops; the port is free then."
+  (let* ((port (let ((listener (graph-db::listen-on-port 0)))
+                 (prog1 (usocket:get-local-port listener)
+                   (usocket:socket-close listener))))
+         (graph (make-instance 'graph-db::master-graph
+                               :replication-port port))
+         (got '())
+         (loop (bordeaux-threads:make-thread
+                (lambda ()
+                  (graph-db::accept-connections
+                   graph
+                   (lambda (g socket)
+                     (lambda ()
+                       (write-byte 42 (usocket:socket-stream socket))
+                       (finish-output (usocket:socket-stream socket))
+                       (usocket:socket-close socket)
+                       (push (list g (bordeaux-threads:thread-name
+                                      (bordeaux-threads:current-thread)))
+                             got)))
+                   "a session")))))
+    (unwind-protect
+         (loop repeat 2
+               for client = (graph-db::connect-slave-to-master
+                             "127.0.0.1" port)
+               do (is (= 42 (read-byte (usocket:socket-stream client))))
+                  (usocket:socket-close client))
+      (setf (graph-db::stop-replication-p graph) t)
+      (bordeaux-threads:join-thread loop))
+    (is-true (%sv-wait (lambda () (= 2 (length got)))))
+    (is (equal (list (list graph "a session") (list graph "a session"))
+               got))
+    (usocket:socket-close (graph-db::listen-on-port port))))
+
 (test a-port-just-closed-is-taken-again
   "While a connection to the listener before is still open."
   (let* ((first (graph-db::listen-on-port 0))
@@ -916,6 +973,15 @@ vanishes without closing is noticed (GH #552)."
                                graph-db::+tcp-keepintvl+)))
       (is (= 4 (%sv-getsockopt fd graph-db::+ipproto-tcp+
                                graph-db::+tcp-keepcnt+))))))
+
+(test keep-alive-can-be-left-to-the-system
+  (%sv-with-socket-pair (client server)
+    (is-true server)
+    (is (eq client (graph-db::%enable-keepalive client nil)))
+    #+(or linux darwin win32)
+    (is (= 0 (%sv-getsockopt (graph-db::%socket-fd client)
+                             graph-db::+sol-socket+
+                             graph-db::+so-keepalive+)))))
 
 (test a-slave-turns-keep-alive-on-when-it-connects
   "The slave's own connection to its master gets keep-alive (GH #552)."

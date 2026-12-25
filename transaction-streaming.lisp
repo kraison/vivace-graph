@@ -305,6 +305,30 @@ included: whatever connects to the port decides those (GH #549)."
           (log:error "~:[A slave's handshake~;~:*~A~] erred: ~A"
                      session c))))))
 
+(defun %socket-fd (socket)
+  "The file descriptor of the usocket SOCKET, or NIL on a Lisp where it
+is not known here."
+  (let ((s (usocket:socket socket)))
+    (declare (ignorable s))
+    #+(or sbcl ecl) (sb-bsd-sockets:socket-file-descriptor s)
+    #+ccl (ccl:socket-os-fd s)
+    #-(or sbcl ecl ccl) nil))
+
+;; A Windows socket is a handle.
+(cffi:defctype socket-fd #+win32 :uint64 #-win32 :int)
+
+(defconstant +sol-socket+ #+(or darwin win32) #xffff #-(or darwin win32) 1)
+#+win32 (defconstant +so-exclusiveaddruse+ -5)
+
+(defun %setsockopt-int (fd level name value)
+  "setsockopt(2) of an int option.  => true when it took."
+  (cffi:with-foreign-object (v :int)
+    (setf (cffi:mem-ref v :int) value)
+    (zerop (cffi:foreign-funcall "setsockopt" socket-fd fd :int level
+                                 :int name :pointer v
+                                 :uint32 (cffi:foreign-type-size :int)
+                                 :int))))
+
 ;; NOTINLINE: tests swap it (CLAUDE.md engine traps).
 (declaim (notinline wait-for-socket))
 (defun wait-for-socket (socket seconds)
@@ -319,17 +343,36 @@ NIL."
                    (listen (usocket:socket-stream socket)))
               (%socket-ready-p (%socket-fd socket) seconds)))
 
+#+win32
+(defun %listen-exclusively (port)
+  "LISTEN-ON-PORT where two programs may share a port, one of them on a single
+address, unless one asks for it alone.  USOCKET cannot ask (GH #10011)."
+  (let ((socket (make-instance 'sb-bsd-sockets:inet-socket
+                               :type :stream :protocol :tcp))
+        (listening-p nil))
+    (unwind-protect
+         (usocket:with-mapped-conditions ()
+           (unless (%setsockopt-int (sb-bsd-sockets:socket-file-descriptor
+                                     socket)
+                                    +sol-socket+ +so-exclusiveaddruse+ 1)
+             (error "Port ~D cannot be had alone: setsockopt failed." port))
+           (sb-bsd-sockets:socket-bind socket #(0 0 0 0) port)
+           (sb-bsd-sockets:socket-listen socket 5)
+           (prog1 (usocket::make-stream-server-socket
+                   socket :element-type '(unsigned-byte 8))
+             (setf listening-p t)))
+      (unless listening-p
+        (sb-bsd-sockets:socket-close socket)))))
+
 (defun listen-on-port (port)
   "=> a listener for octets on PORT of every address of this machine.
 Signals USOCKET:ADDRESS-IN-USE-ERROR when another has the port."
   ;; The element type here too: on CCL an accepted socket has its
   ;; listener's, and a character stream cannot carry the packets.
-  (usocket:socket-listen usocket:*wildcard-host* port
-                         ;; With it two may share a port on Windows,
-                         ;; which needs none to take a closed one again
-                         ;; (GH #10011).
-                         :reuse-address #-win32 t #+win32 nil
-                         :element-type '(unsigned-byte 8)))
+  #-win32 (usocket:socket-listen usocket:*wildcard-host* port
+                                 :reuse-address t
+                                 :element-type '(unsigned-byte 8))
+  #+win32 (%listen-exclusively port))
 
 (defun accept-connections (graph make-handler name)
   "Listen on GRAPH's replication port until its replication is stopped.
@@ -394,6 +437,9 @@ MAKE-HANDLER returns for GRAPH and the socket."
              (temporary-name (make-pathname :type "txn-replica-tmp"
                                             :defaults permanent-name)))
         (log:debug "Saving ~A to ~A" tx-header permanent-name)
+        ;; Before anything is written (GH #10011).
+        (check-disk-room graph (+ (length tx-header-vector)
+                                  (write-size tx-header)))
         ;; One that exists was left by a slave killed while it received
         ;; this transaction (GH #549).
         (with-open-file (stream temporary-name
@@ -406,8 +452,6 @@ MAKE-HANDLER returns for GRAPH and the socket."
               (write-sequence packet stream)
               (push (deserialize-tx-write-vector packet)
                     (writes transaction)))))
-        ;; Before it has a name an open would replay (GH #10011).
-        (check-disk-room graph (%file-size temporary-name))
         ;; A second copy (GH #504) is dropped.  Flagged first: killed
         ;; before that, an open would replay it over what is newer.
         (when (<= (transaction-id transaction)
@@ -448,34 +492,12 @@ unanswered before the connection fails -- a vanished far end is noticed
 in IDLE + INTERVAL * COUNT seconds.  NIL leaves the platform's default,
 which on Linux and Windows waits about two hours (GH #552).")
 
-(defconstant +sol-socket+ #+(or darwin win32) #xffff #-(or darwin win32) 1)
 (defconstant +so-keepalive+ #+(or darwin win32) 8 #-(or darwin win32) 9)
 (defconstant +ipproto-tcp+ 6)
 (defconstant +tcp-keepidle+
   #+darwin #x10 #+win32 3 #-(or darwin win32) 4) ; macOS: TCP_KEEPALIVE
 (defconstant +tcp-keepintvl+ #+darwin #x101 #+win32 17 #-(or darwin win32) 5)
 (defconstant +tcp-keepcnt+ #+darwin #x102 #+win32 16 #-(or darwin win32) 6)
-
-(defun %socket-fd (socket)
-  "The file descriptor of the usocket SOCKET, or NIL on a Lisp where it
-is not known here."
-  (let ((s (usocket:socket socket)))
-    (declare (ignorable s))
-    #+(or sbcl ecl) (sb-bsd-sockets:socket-file-descriptor s)
-    #+ccl (ccl:socket-os-fd s)
-    #-(or sbcl ecl ccl) nil))
-
-;; A Windows socket is a handle.
-(cffi:defctype socket-fd #+win32 :uint64 #-win32 :int)
-
-(defun %setsockopt-int (fd level name value)
-  "setsockopt(2) of an int option.  => true when it took."
-  (cffi:with-foreign-object (v :int)
-    (setf (cffi:mem-ref v :int) value)
-    (zerop (cffi:foreign-funcall "setsockopt" socket-fd fd :int level
-                                 :int name :pointer v
-                                 :uint32 (cffi:foreign-type-size :int)
-                                 :int))))
 
 ;; NOTINLINE: a test counts the calls by swapping it (CLAUDE.md engine traps).
 (declaim (notinline %enable-keepalive))
