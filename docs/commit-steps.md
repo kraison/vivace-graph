@@ -48,6 +48,7 @@ rest. The rules are checked by `docs/tla/Commit.tla`.
 | 1 | Serialize, and sum the record's body. No file is written; no lock is held | `assemble-tx-bytes`, `crc32c` | refused |
 | 2 | Nothing: there is no older file to settle | | |
 | 7 | **Append the record** to the log: the commit takes effect here. A `:strict` commit then flushes the log, with every record before it | `append-log-record` (`commit-log-append`), `commit-log-flush` | the record is cut off again and the cut flushed: refused, `log-append-error`. A cut that fails, or a flush that fails: the store stops, and the commit signals `commit-not-durable` |
+| 8 | Write what was planned, as above | `apply-transaction` | **the store stops**: its record is in the log and the mark is below it, so no commit may come after it. The caller gets the error; the next open applies all of it (#10045 is to answer "done", and to recover without a close) |
 | 9 | The mark is the last write of step 8: `transaction-id.dat`, the highest id applied. Old versions are removed after it. Let the limits through; release the lock | `persist-highest-transaction-id`, `reap-old-versions` | old versions that cannot be removed are logged, and the commit stands |
 | 10 | Wait until the log is flushed past the record, by a flush that the waiting commits share; a `:relaxed` commit has the store's thread flush within `*log-flush-interval*` instead. Then the hooks and the kept warnings | `await-durable` (`commit-log-await`, `commit-log-flush-soon`) | `commit-not-durable`: no hook is called, and the log says so. A limit may end the wait: the commit stands |
 
@@ -58,9 +59,12 @@ rest. The rules are checked by `docs/tla/Commit.tla`.
   it; `:flushed`, the default, on the disk when the commit returns;
   `:relaxed`, within 5 ms. The manual's chapter 5 says what a power
   loss can take at each.
-- **A store that stops** (`stop-store`) takes no new transaction
-  (`store-not-accepting-error`, reason `:stopped`) until it is closed and
-  opened. Reads go on. A commit that was not flushed before a failed
+- **A store that stops** (`stop-store`) begins no transaction, and
+  refuses the commit of one that was under way, one that only read
+  too (`store-not-accepting-error`, reason `:stopped`), until it is
+  closed and opened. Reads outside a transaction go on. The stop is a
+  flag of the store's own: a detach's or a shadow's window does not
+  lift it. A commit that was not flushed before a failed
   flush signals `commit-not-durable`: whether it stands is known at the
   next open. The log writes what it had not flushed to a new segment,
   and says in `tx/log-in-doubt` that it had to; while that file is there
@@ -160,9 +164,12 @@ application code or waits for something other than a lock further down:
 - a slave's mailbox, for one message.
 
 With a commit log, step 7 takes the log's own lock for a moment, after
-the manager's; step 10 waits on it with no other lock held; and a log
+the manager's, and for the time of a flush and of making a file when a
+segment is full; step 10 waits on it with no other lock held; and a log
 whose flush failed takes the manager's, then its own, to write its new
-segment. Step 7 takes the replication log's lock. Step 5 takes the system clock's,
+segment. The thread whose flush failed waits for the manager's lock
+with time limits held off. Step 7 takes the replication log's lock.
+Step 5 takes the system clock's,
 when the store has one, and lets go of it before the name.
 
 ## Order

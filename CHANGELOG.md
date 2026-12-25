@@ -24,7 +24,10 @@ between releases; cutting a release renames it to the new version and dates it.
   `:relaxed` (within `*log-flush-interval*`, 5 ms). A record that
   cannot be appended refuses the commit (`log-append-error`); a log
   that cannot be flushed stops the store, and a commit that was not on
-  the disk signals `commit-not-durable`. `open-graph` refuses a store
+  the disk signals `commit-not-durable`. So does an error in the
+  writing after the append: a stopped store commits nothing until it
+  is closed and opened, where it went on before with part of a
+  transaction (#10045 has the rest). `open-graph` refuses a store
   whose log may be behind its data (`log-behind-data-error`) or is
   damaged before its last segment (`commit-log-damaged-error`). **No
   release yet says that a store survives a power loss**: the records

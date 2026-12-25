@@ -864,7 +864,7 @@ A warning signalled during the commit, by a view's map function for instance, is
 
 *Nothing cuts the writing itself*, which comes after them. A lock that another thread keeps for long while the commit writes holds up a limit (~docs/commit-steps.md~ lists the locks). On ECL a limit can still cut a commit (#10047). When an open applies the log files that a kill left, and in a slave's apply, a restore and a device's pull, your functions still run during the writing (#10046): an error there leaves part of a transaction, and a limit does not go off.
 
-~transaction-committed-p~ tells a late limit from an early one. *After an error in the writing itself* (a full disk) it is NIL too, although part of the transaction is in the store and the next open applies all of it: close the store and open it again before another commit (#10045).
+~transaction-committed-p~ tells a late limit from an early one. *After an error in the writing itself* (a full disk) it is NIL too, although part of the transaction is in the store and the next open applies all of it: close the store and open it again before another commit (#10045). A plain store on disk sees to that itself: it stops, and commits nothing more until it is closed and opened (#10077).
 
 *** The ~with-transaction~ Macro
 
@@ -971,6 +971,15 @@ are not called. The stopped store writes what it had not flushed to a
 new segment; while it cannot, the file ~tx/log-in-doubt~ stays, and an
 open refuses the store with ~log-behind-data-error~: its log may be
 behind its data, and it is to be restored from a backup.
+
+*When the writing after the append fails* (a full disk under the
+store's own files), the store stops in the same way: the commit's
+record is in the log, and nothing may be committed after it before it
+is applied whole. The caller gets the error; the next open applies the
+commit. A transaction that was under way when a store stopped is
+refused when it commits, one that only read too. A time limit that
+ends a commit's wait for its flush leaves the commit standing, and the
+store's thread flushes its record.
 
 *** Read/Write Sets and Validation
 

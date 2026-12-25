@@ -119,7 +119,10 @@ milliseconds (the pack failed); any workload but one small edit.
 ## 4. The log
 
 **One append-only log for each store**, in `tx/`, in segments:
-`log-<first id, 16 hex digits>.vgl`. It replaces the `.txn` files and
+`log-<number, 16 hex digits>.vgl`. The number only orders the segments:
+one above the highest id the log held when the segment was made, or one
+above the last segment's number, whichever is higher (as built; the
+segment a stopped log writes holds ids below its number). It replaces the `.txn` files and
 the `replication-*.log` files: it is the record a replay reads, a
 memory graph's journal, and the feed a slave or a device is sent.
 
@@ -375,6 +378,11 @@ Mine, for Kevin to confirm or change:
    segment's header says where the one before it ends. A store whose
    flush failed says so in a file, so that it stays shut through a
    restart.
+10. (2026-12-25, from the review of unit 2.) A commit whose record is
+    in the log and whose apply fails stops the store, in unit 2
+    already: with the replay by the mark, a later commit would put the
+    mark past it and no open would finish it. #10045 still has the
+    answer "done" for that commit and the recovery without a close.
 7. The storage version changes, stamped in place: a major release
    (section 9).
 8. No release claims that a store survives a power loss until the

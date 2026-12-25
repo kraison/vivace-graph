@@ -168,6 +168,12 @@ also once the new segment holds its record, where the model lets such
 a commit return. And a strict commit whose flush fails has withdrawn
 its plan: nothing of it is applied until the next open.
 
+Where it is neither row of the table: after an error in the apply the
+store stops and stays so until the application closes it (the model's
+"stop" without `Recover`), and the caller is told of the error (as in
+"go on"). So nobody is let in to see part of a transaction, and the
+error is still for a commit that the next open finishes: #10045.
+
 Each step is atomic here and is not in the code: a kill inside one
 hash-table split or one page is for the structures' own tests (#543,
 #528), and the note of a failed flush is written in the step of the
