@@ -67,6 +67,10 @@
     (dolist (file (uiop:directory-files from) to)
       (uiop:copy-file file (merge-pathnames (file-namestring file) to)))))
 
+(defun %lg-size (file)
+  (with-open-file (in file :element-type '(unsigned-byte 8))
+    (file-length in)))
+
 (defun %lg-same (records others)
   (and (= (length records) (length others))
        (every (lambda (a b)
@@ -198,11 +202,17 @@ records."
       (is (%lg-same records (%lg-read dir))))))
 
 (test a-missing-segment-refuses
+  "Of the same length as the one before it: only its number tells."
   (%lg-with-directory (dir)
-    (%lg-two-segments dir)
-    (%lg-fill dir (%lg-some '(6)))
+    (flet ((fill (&rest ids)
+             (%lg-fill dir (loop for id in ids
+                                 collect (cons id (%lg-body 10))))))
+      (fill 1 2)
+      (fill 3 4)
+      (fill 5))
     (let ((files (%lg-files dir)))
       (is (= 3 (length files)))
+      (is (= (%lg-size (first files)) (%lg-size (second files))))
       (delete-file (second files))
       (signals graph-db:commit-log-damaged-error (%lg-read dir)))))
 
