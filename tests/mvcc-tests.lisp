@@ -84,13 +84,10 @@ auto-shifts with the larger v3 head)."
 (defun extract-v1-fixture (dest)
   "Extract the committed v1 graph fixture into DEST (created if needed); return
 DEST as a string."
-  (let ((tarball (asdf:system-relative-pathname
-                  :graph-db/test "tests/fixtures/v1-graph.tar.gz")))
-    (ensure-directories-exist dest)
-    (uiop:run-program (list "tar" "xzf" (namestring tarball)
-                            "-C" (namestring dest))
-                      :output t :error-output t)
-    (namestring dest)))
+  ;; The archive holds macOS's ._ files.  None is the store's, and
+  ;; Windows cannot delete the one named "._." (GH #10010).
+  (unpack-fixture "v1-graph.tar.gz" dest "--exclude=._*")
+  (namestring dest))
 
 (test migrate-v1-graph-to-v3-without-renumbering
   "A pre-MVCC (v1, 15-byte head) graph cannot be opened directly by v3 code but
@@ -241,15 +238,14 @@ and a retry runs; what was there stays, and so does the source (#10001)."
 
 (test a-failed-migration-it-cannot-clear-reports-the-failure
   "What stops the clearing is logged; the caller gets the replay's error."
-  (if (zerop (cffi:foreign-funcall "geteuid" :unsigned-int))
+  (if (pcd-root-p)
       (skip "root deletes in spite of the mode")
       (with-temp-directory (root)
         (let* ((source (%migration-source root))
                (new (namestring (merge-pathnames "new/" root)))
                (locked (concatenate 'string new "vertex")))
           (flet ((mode (mode)
-                   (cffi:foreign-funcall "chmod" :string locked
-                                                 :unsigned-int mode :int)))
+                   (pcd-chmod locked mode)))
             (unwind-protect
                  (with-replay-cut-short ((progn (mode #o500)
                                                 (error "replay failed")))

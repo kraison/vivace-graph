@@ -30,14 +30,16 @@ export CK_REFERENCE="$(native_path "$TOP")/reference"
 
 # The engine is in this image, so every process makes the same node ids
 # (#10028): no round makes nodes in two of them.
-if ! sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
+# By its bare name: tests/env.sh says why.
+if ! (cd "$TOP" &&
+     sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
      --load "$HERE/tests/features.lisp" \
      --eval '(require :asdf)' \
      --eval '(unless (find-package :ql)
                (load (merge-pathnames "quicklisp/setup.lisp"
                                       (user-homedir-pathname))))' \
      --eval '(asdf:load-system :graph-db/test)' \
-     --eval "(sb-ext:save-lisp-and-die \"$(native_path "$TOP/test.core")\")" \
+     --eval '(sb-ext:save-lisp-and-die "test.core")') \
      > "$TOP/image.log" 2>&1
 then
   echo "graph-db/test could not be loaded"
@@ -47,7 +49,8 @@ fi
 
 # exec, so that a backgrounded run's $! is SBCL itself.
 run () {
-  exec sbcl --core "$(native_path "$TOP/test.core")" \
+  cd "$TOP" || exit 1
+  exec sbcl --core test.core \
        --dynamic-space-size 2048 --non-interactive \
        --load "$(native_path "$HERE/tests/commit-kill.lisp")"
 }
@@ -94,10 +97,16 @@ if [ -z "$steps" ]; then
   exit 1
 fi
 
-seq "${1:-1}" "${2:-$steps}" |
+rounds="$(seq "${1:-1}" "${2:-$steps}")"
+printf '%s\n' "$rounds" |
   xargs -P "${CK_JOBS:-1}" -I{} bash -c 'round "$1"' _ {} | tee "$TOP/verdict"
 
-if grep -q FAILED "$TOP/verdict" || ! [ -s "$TOP/verdict" ]; then
+# xargs stops when what it runs is killed: every round needs its line.
+for n in ${rounds:-none}; do
+  grep -q "^round $n: " "$TOP/verdict" ||
+    echo "round $n: FAILED, it has no verdict" | tee -a "$TOP/verdict"
+done
+if grep -q FAILED "$TOP/verdict"; then
   echo "kept: $TOP"
   exit 1
 fi

@@ -1,14 +1,15 @@
 # vivace-graph on Windows
 
-**In progress** (#10003, on the branch `windows-port`), with SBCL only.
-A store can be made, committed to, closed and opened again there, by one
-process after another, and can be copied to Linux and back while it is
-closed. A killed process loses no commit it had reported as done: the next
-open recovers them. Copies of a store, swaps, restore, compaction and
-backup work (#10009). Not ported or not tried yet: the rest of the engine's
-suites (#10010), replication (#10011), REST and the GUI (#10012). **Keep a
-backup elsewhere of anything that matters.** The design is
-`docs/superpowers/specs/2026-12-23-windows-port-design.md`.
+**In progress** (#10003, on the branch `windows-port`), with SBCL only. The
+engine works there, with its queries, rules and spacetime layer, and their
+tests pass (#10010). A store can be made, committed to, closed and opened
+again, by one process after another. A killed process loses no commit it had
+reported as done: the next open recovers them. Copies of a store, swaps,
+restore, compaction and backup work (#10009). A store can be moved to Linux
+and back. Not ported yet: replication (#10011), REST and the GUI (#10012).
+Not tried as a whole yet: `graph-db/algorithms`, whose tests need two more
+libraries (#10010). **Keep a backup elsewhere of anything that matters.**
+The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
 
@@ -20,9 +21,25 @@ backup elsewhere of anything that matters.** The design is
   Network drives are not supported. `make-graph` refuses a disk without
   sparse files.
 - Paths may be longer than 260 characters.
-- To bring a store from another system, copy its folder and its system
-  directory with a tool that keeps holes. Most do not on Windows, and the
-  copy then takes the store's whole 12 GB; it still works.
+- The optional `graph-db/geos` has not been tried there. Without it a test
+  of two shapes is coarser, or signals `geos-required-for-operation`, as
+  on any system.
+
+## Moving a store
+
+- To move a store from or to another system, copy its folder and its system
+  directory while no process has it open, with a tool that keeps holes.
+  Most do not on Windows, and the copy then takes the store's whole 12 GB;
+  it still works. In Git Bash, `tar -S` packs the holes, and its `tar` and
+  Windows' own both leave them when they unpack such an archive. Windows'
+  own spoils a path with letters outside the system's code page: start it in
+  the folder, with the archive on its standard input.
+- It need not have been closed. Open a store whose process ended with it
+  open with `:if-not-closed :recover`, as on one system. A commit that was
+  half way through its writes is then finished.
+- A snapshot replays on the other system too.
+- Tested in both directions between Linux and Windows on x86-64
+  (`store-exchange-suite`).
 
 ## Files
 
@@ -109,19 +126,52 @@ from Hunchentoot itself installs OpenSSL and loads Hunchentoot first.
   the last, in address space reserved when the file was opened. So
   readers take no lock, as elsewhere. `win32-map.lisp` has the calls.
 
+## Speed
+
+Operations a second unless the row says otherwise, from one full run of the
+speed suite on each machine (2026-12-25). `windows-1` is a laptop with two
+cores; `linux-xen-1` is a virtual server that was busy with other work.
+**The machines differ, and so do their SBCLs (2.6.11 and 2.6.6), so the
+ratio of the two columns is no measure of the port.** How they were taken: `docs/perf-baselines.md`.
+
+| | `windows-1` | `linux-xen-1` |
+|---|---|---|
+| nodes inserted, many to a commit | 10,801 | 5,873 |
+| nodes with an indexed slot inserted | 8,582 | 4,294 |
+| nodes looked up by id | 58,069 | 263,148 |
+| lookups in an ordered index | 23,220 | 17,376 |
+| two-hop walks between claims | 1,066 | 608 |
+| nearest ten of 20,000 vectors | 50 | 27 |
+| close and open again, in seconds | 1.9 s | 3.2 s |
+| reads and writes of several threads | 992 | 3,164 |
+| commits of one node each | 294 | 1,514 |
+| commits to eight graphs at once | 418 | 10,869 |
+
+- **Commits.** What to plan for is the last two rows. A commit takes about
+  3.4 ms on the laptop, most of it in calls to Windows about the commit's
+  files (#10026), and several graphs at once hardly do better. Put many
+  changes in one commit where the program allows it.
+- **Lookups by id** differ by the heap, which was 2 GB on the laptop and 16
+  GB on the server. A garbage collection lets go of the nodes that the
+  engine keeps in memory, and a small heap is collected more often. The
+  server with a 2 GB heap made 59,000 to 70,000 a second in four tries.
+
 ## Running the tests
 
 In Git Bash, from the checkout:
 
 ```
-tests/windows.sh             # the suites that pass on Windows
-tests/windows.sh SUITE...    # named suites
+tests/windows.sh             # the suites and systems that pass there
+tests/windows.sh NAME...     # these; graph-db/rules-test is a system
 tests/windows.sh --rest      # the main suite's others: what fails yet
 tests/run-suite.sh SUITE     # one suite, loaded from scratch
 ```
 
-- The suites that pass are listed in `tests/windows-suites.txt`. A change
-  that makes one pass adds it.
+- What passes is listed in `tests/windows-suites.txt`: suites of
+  `graph-db/test`, and whole test systems, whose names have a `/`. A
+  change that makes one pass adds it.
+- The whole list takes about 65 minutes on the laptop of "Speed", the
+  seven systems about 20 of them.
 - `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
 - CI has no Windows host. Run `tests/windows.sh` after every merge into
   the branch, and after one that touches commits or recovery also these,
@@ -132,14 +182,14 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
   KJ_BACKEND=bplus-tree tests/count-journal-kill.sh
   tests/lhash-split-kill.sh
   tests/commit-kill.sh
-  tests/run-system-tests.sh graph-db/acid-test
   ```
 
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
-- Each suite has a temporary folder of its own, deleted after it, and is
+- Each has a temporary folder of its own, deleted after it, and is
   stopped when less than 20 GB of the disk is free
-  (`SUITE_MIN_FREE_GB`).
-- One suite runs at a time; `SUITE_JOBS` sets another number. Five images
+  (`SUITE_MIN_FREE_GB`), or after 900 seconds (`SUITE_TIMEOUT`).
+- One suite runs at a time; `SUITE_JOBS` sets another number, for the
+  suites only: the systems never run two at once. Five images
   flushing mapped files at once ended in a blue screen in Windows' own
   `ntfs.sys` (Windows 10 22H2, 2026-12-23), and each may take the whole
   heap.

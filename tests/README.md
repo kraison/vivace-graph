@@ -52,6 +52,8 @@ image, from Git Bash (`docs/windows.md`, #10003). Loading the tests takes
 longer than most suites, so it loads them once, saves the image, and
 starts each suite from it: `RUN_SUITE_CORE` names such an image to
 `tests/run-suite.sh`. It works on Linux too, for several suites at once.
+A name with a `/` is a test system there, run by
+`tests/run-system-tests.sh`.
 
 ## The replication harness is outside the FiveAM matrix
 
@@ -136,6 +138,23 @@ link claim is written beside them, and that the representation rules
 hold (GH #630, design 5.8). Two images because a class is image-wide:
 one image cannot hold both forms of one family. CI runs it after the
 examples. It takes about a minute.
+
+## Stores from the other system
+
+`store-exchange-suite` opens stores that were made on Linux and on
+Windows (GH #10010): `tests/fixtures/store-from-linux.tar.gz` and
+`store-from-windows.tar.gz`. Each holds one that was closed, one that was
+left open, one whose process ended half way through a commit, and a
+snapshot. The tests read each in every way `%cs-state` knows, commit to
+it, and compare it with a store that never moved.
+
+The fixtures are made by `tests/store-exchange.sh FILE DIR`, each on its
+own system; the script's header has the two commands. **Make both again
+after a change to the storage format,** in the same commit, as a store of
+the old format is refused by then, and after a change to `%cs-fill`,
+`%cs-commit` or `%sx-turn`. The archives are public and a store holds the
+path it was made in: the script refuses one with the user's or the
+machine's name in it, and what else it holds is worth a look.
 
 ## Coverage
 
@@ -276,7 +295,8 @@ engine traps, these are the ones a test author meets.
 
 `tests/run-system-tests.sh SYSTEM...` runs each named system's
 `test-op` in its own fresh SBCL with the 16 GB heap, against this
-checkout (`CL_SOURCE_REGISTRY`), and exits non-zero when any fails. One
+checkout (`CL_SOURCE_REGISTRY`), and exits non-zero when any fails, or
+runs no checks: ASDF passes a system without tests in silence. One
 image per system, as CI runs them: a suite's schema registers functors
 another suite's tripwire counts (the GUI's pinned functor inventory).
 

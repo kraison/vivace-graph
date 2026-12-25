@@ -397,6 +397,8 @@ and read-only neighborhood exploration."
 (defsystem graph-db/test-scratch
   :name "VivaceGraph shared test scratch-space manager"
   :description "Per-run scratch parent + stale sweep for all suites (GH #214)."
+  ;; On Windows only the engine can tell a link (GH #10010).
+  :depends-on ((:feature :win32 :graph-db/core))
   :pathname "tests/"
   :components ((:file "scratch")))
 
@@ -869,6 +871,8 @@ cl-temporal-extent."
                ;; GH #10029; ECL lets interrupts in (GH #10047).
                #-ecl
                (:file "commit-steps-tests")
+               #-ecl
+               (:file "store-exchange-tests") ; GH #10010
                (:file "commit-plan-tests")   ; GH #10043
                (:file "mailbox-tests") ; GH #557
                (:file "read-your-own-writes-tests") ; GH #408

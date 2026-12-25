@@ -1,10 +1,11 @@
-# The children of graph-db-suite that pass on Windows, one a line, run by
-# tests/windows.sh (#10003).  A change that makes another one pass adds it.
+# What passes on Windows, one a line, run by tests/windows.sh (#10003):
+# children of graph-db-suite and, at the end, whole test systems.  A change
+# that makes another one pass adds it.
 #
 # Not here yet, each with the unit that will bring it:
-#   mvcc-suite, scratch-cleanup-suite        #10010
 #   slave-connection-suite                   #10011
 #   rest-suite, rest-http-suite              #10012
+#   graph-db/algorithms-test                 #10010, needs two libraries
 
 aggregation-suite
 allocator-suite
@@ -46,6 +47,7 @@ memory-graph-suite
 mixin-owner-suite
 mmap-paths-suite
 multi-graph-suite
+mvcc-suite
 node-class-suite
 node-id-suite
 open-hygiene-suite
@@ -86,6 +88,7 @@ reopen-suite
 replicated-apply-suite
 runtime-schema-suite
 schema-retraction-suite
+scratch-cleanup-suite
 segment-integration-suite
 segment-query-suite
 segment-suite
@@ -102,6 +105,7 @@ spatial-multi-slot-suite
 spatial-prolog-suite
 spatial-query-suite
 spatial-scope-suite
+store-exchange-suite
 store-files-suite
 store-migration-suite
 store-registry-suite
@@ -199,3 +203,11 @@ unrelated-classes-may-be-declared-disjoint
 value-constraint-declaration-registers-one-spec
 write-once-and-transition-together-are-refused
 write-once-registers-as-a-transition-spec
+
+graph-db/query-test
+graph-db/concurrency-test
+graph-db/stress-test
+graph-db/concurrent-stress-test
+graph-db/acid-test
+graph-db/spacetime-test
+graph-db/rules-test

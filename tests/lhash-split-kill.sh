@@ -36,7 +36,8 @@ trap '[ "$bad" = 0 ] && rm -rf "$TOP"' EXIT
 
 # exec, so that a backgrounded run's $! is SBCL itself.
 run () {
-  exec sbcl --core "$(native_path "$TOP/libraries.core")" \
+  cd "$TOP" || exit 1
+  exec sbcl --core libraries.core \
        --dynamic-space-size 2048 --non-interactive \
        --load "$(native_path "$HERE/tests/lhash-split-kill.lisp")"
 }
@@ -86,5 +87,9 @@ for round in $(seq "$FIRST" "$LAST"); do
   esac
 done
 
+if [ -z "${round:-}" ]; then
+  echo "no round ran"
+  bad=1
+fi
 [ "$bad" = 0 ] || echo "kept: $TOP"
 exit "$bad"

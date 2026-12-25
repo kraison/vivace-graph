@@ -84,6 +84,23 @@ between releases; cutting a release renames it to the new version and dates it.
   NTFS's own journal is full, error 1502 (#10008). A guess at what keeps
   clear of the crash of 2026-12-23, when five images flushed at once.
 
+- **The rest of the engine's suites run on Windows**, but for those of the
+  algorithms (#10010). What failed there was the tests' own: fixtures that
+  left their system clock open, and an old store's archive with a file
+  Windows cannot delete. The clean-up of old test folders went through a
+  link or a junction there and deleted what it led to; now it stops at one.
+  `tests/windows.sh` takes whole test systems too (`graph-db/rules-test`),
+  and works in a folder whose name has letters outside ASCII, as do the kill
+  checks. `tests/run-system-tests.sh` and `tests/run-suite.sh` fail what
+  runs no checks, and `tests/windows.sh` and `tests/commit-kill.sh` fail
+  what they never came to. On Linux the clean-up of a test folder that is
+  itself a link no longer empties what it leads to.
+
+- **A store made on Linux opens on Windows, and the other way round**
+  (#10010): closed, left open, or killed half way through a commit; a
+  snapshot replays too. `store-exchange-suite` opens one of each from each
+  system, which `tests/store-exchange.sh` makes.
+
 - **`COVER_SUITES` limits `tests/coverage.sh` to the named suites** of
   the main suite (#10003).
 
