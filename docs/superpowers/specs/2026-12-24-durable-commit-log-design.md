@@ -1,0 +1,371 @@
+# One log for a store, flushed before a commit returns
+
+GH #10051 (the audit this came out of), #10056 (the lock). Designed
+2026-12-24 with Kevin; the decisions in section 1 are his, with their
+dates on #10051. Not yet approved. Nothing here is built: the numbers
+come from a throwaway prototype (section 3).
+
+This is the first of three designs. The second is checkpoints and
+recovery after a power loss; the third is what a reader can see while
+a commit is applied. Section 12 says what this one leaves to them.
+
+## 0. The problem
+
+A commit has a file of its own. It is written under a temporary name,
+renamed to `<id>.txn` under the manager lock (the commit point),
+applied, and deleted after the lock is released. A master or a peer
+appends the same octets to `tx/replication-<id>.log` as well. Nothing
+on that path is flushed to disk.
+
+- **A power loss can take back a commit that returned.** A killed
+  process cannot: the kernel still has the pages.
+- **The files themselves are a source of defects.** An older file
+  left behind is replayed over newer commits (#10027, #10029); a
+  checkpoint deletes a live commit's file (#10034); a slave keeps a
+  second copy (#10035); a memory graph clears its files in the wrong
+  order (#10037); on Windows the delete is 6 of a commit's 8 ms
+  (#10026). Earlier: #422, #537, #555, #556.
+- **The three directory operations are a third of a small commit**,
+  and one of them, the rename, is done under the manager lock.
+- **Commits get slower as writers are added** (#10056): threads sleep
+  on the manager lock, and run cold when they wake.
+
+## 1. Decided
+
+By Kevin on 2026-12-24:
+
+1. **A commit survives a power loss**, not only a killed process.
+2. **The memory-mapped store stays.** After a power loss a store is
+   restored from its last whole checkpoint, and the log is replayed
+   from there. Not chosen: page-level logging; a copy-on-write store.
+3. **A commit is flushed before it returns, by default**, with an
+   explicit opt-out for a store or for one transaction.
+4. **The flush comes after the manager lock**, so that one flush can
+   cover several commits. The strict shape, flush under the lock and
+   before the apply, is offered as a store setting and as an option to
+   `with-transaction`.
+5. **The production host's disk decides**; Linux first, macOS second,
+   Windows last.
+6. **#10042 comes to `experiment` before this is built**, ahead of
+   the rest of the Windows port: both rewrite `%commit`, the replay,
+   the slave's apply and the pulls.
+
+## 2. What a caller can rely on
+
+A commit has one of three levels. A store has a default, `:flushed`
+unless it was opened with another; `with-transaction` takes
+`:durability` to choose for one transaction.
+
+| Level | When `commit` returns | Another thread can read it | A power loss can lose it |
+|---|---|---|---|
+| `:strict` | its record is on disk, then it was applied | only once it is on disk | no |
+| `:flushed` (default) | it was applied, and its record is on disk | from the apply: about 0.15 ms before it is on disk, on the production host | not once `commit` has returned |
+| `:relaxed` | it was applied | from the apply | yes: the commits of the last few milliseconds (`*log-flush-interval*`, 5 ms) |
+
+- **At every level a commit takes effect whole or not at all**, and a
+  killed process loses nothing that was appended. The levels differ
+  only in what a power loss can take.
+- **A power loss never leaves part of a commit, and never a commit
+  without the ones before it**: the log is cut at its first record
+  that is not whole, and everything after that is dropped.
+- **Nothing leaves the process before it is on disk.** A slave or a
+  device is sent a record only once it is flushed, at every level.
+- **A `:strict` commit also flushes every commit before it.**
+
+**Until the second design is built, a power loss is answered as it
+is today: from the last backup, without what came after it.** This
+design puts the record of every commit on disk; nothing yet replays
+those records onto a backup, and a snapshot does not say which record
+it reaches. The store's own files can be torn by a power loss, as
+now. So no release says that a store survives a power loss before
+both designs are in it (section 14).
+
+## 3. What was measured
+
+A throwaway prototype of the commit path (`spike-durable-commit`,
+local; no recovery), run on the production host: 32 cores, idle; an
+ext4 volume on a RAID-1 pair behind a controller whose write cache is
+protected by a capacitor pack. A plain graph; each writer edits one
+node of its own; 8,000 commits a run; rounds agree within 5%. All the
+tables are on #10051 and #10056.
+
+A flush there takes 0.12 ms (99th centile 0.28 ms), and 16 threads get
+30,000 flushed appends a second on one file.
+
+Commits a second:
+
+| writers | the engine now | now, lock tried before a sleep | one log, no flush | flush under the lock | flush after the lock |
+|---|---|---|---|---|---|
+| 1 | 4,423 | 4,296 | 9,190 | 3,903 | 3,750 |
+| 4 | 3,474 | 6,438 | 9,853 | 3,983 | 7,740 |
+| 16 | 1,532 | 5,681 | 8,067 | 3,087 | 6,296 |
+
+The last three columns have the lock tried before a sleep.
+
+- A lone writer gives up 12% to 15% for a flushed commit.
+- With 4 writers the default level is 2.2 times today's rate, with 16
+  writers 4.1 times. `:strict` is 1.15 and 2.0 times; `:relaxed` 2.8
+  and 5.3 times, and 2.1 times for a lone writer.
+- On the development host (a shared virtual disk, busy) a flush takes
+  0.6 ms with a tail to 20 ms, and on a Windows laptop's SSD 2.8 ms.
+  There a lone writer's flushed commit is slower than today's by more.
+
+Not measured: more writers than free cores; a flush that takes
+milliseconds (the pack failed); any workload but one small edit.
+
+## 4. The log
+
+**One append-only log for each store**, in `tx/`, in segments:
+`log-<first id, 16 hex digits>.vgl`. It replaces the `.txn` files and
+the `replication-*.log` files: it is the record a replay reads, a
+memory graph's journal, and the feed a slave or a device is sent.
+
+A record:
+
+| Octets | |
+|---|---|
+| 8 | length of what follows |
+| 4 | CRC-32C of what follows |
+| 1 | kind: a transaction; later, a checkpoint's mark |
+| 8 | transaction id |
+| n | the body: for a peer the op's identity packet, then the header and the writes as they are sent now, then the op's field stamps (#10041) |
+
+- The body's packets are today's, octet for octet, so what goes over
+  the wire does not change, and neither does `*peer-protocol-version*`.
+  The stamps are not sent, as now.
+- **A new segment** begins when the last is 64 MiB, and at each open.
+  The directory is flushed when one is made.
+- **Reading stops at the first record that is not whole** (short, or
+  its CRC wrong) in the last segment, and the segment is cut there. In
+  an earlier segment that is damage: the open refuses, and names it.
+- **Segments are retired in the background**, never by a commit: one
+  whose last id is at or below the applied-through mark (section 6;
+  for a memory graph, its image's position, section 8), below what
+  every connected or registered slave and device has had, and below
+  the last checkpoint once there are checkpoints. Today the
+  replication logs are never removed; a store with no slave keeps one
+  segment.
+
+## 5. The commit
+
+The steps are those of the atomic-commit design
+(`2026-12-24-atomic-commit-design.md` on `windows-port`, section 3),
+with the file's steps replaced:
+
+| | Step | Was |
+|---|---|---|
+| 1 | Serialize, outside the lock | the same, and a temp file written |
+| 2 | — | settle an older unmarked file |
+| 3 to 6 | validate, plan, room, hold off | the same |
+| 7 | **Append the record**: one write to the open log. The commit takes effect here. `:strict`: flush now | rename the file; append to the replication log |
+| 8 | write what was planned | the same |
+| 9 | **Advance the applied-through mark**; release the lock | mark the file |
+| 10 | `:flushed`: wait until the log is flushed past this record. Hooks | delete the file |
+
+- **An append that fails** truncates the log back to where the record
+  began, and the commit is refused. If the truncate fails too, the
+  record may be whole on disk, so it counts as committed and the store
+  stops and recovers (#10045), as the other design has it for a name
+  that cannot be taken back.
+- **The flush** (step 10) is shared: the first thread that needs one
+  flushes up to what is appended by then, and every thread whose
+  record that covers returns with it. A thread waits only while
+  another is flushing.
+- **`:relaxed`** skips step 10. A thread of the store flushes every
+  `*log-flush-interval*`, when something is unflushed.
+- **A flush that fails stops the store**, at once and for every
+  thread waiting on it. It is not tried again on that descriptor: the
+  kernel may have dropped the pages and will then report success.
+  This is one more cause for #10045, with a step of its own, because
+  those commits are applied, and the mark is past them:
+  - **The octets of every record stay in memory until it is flushed.**
+  - The stopped store writes the unflushed records to a new segment
+    and flushes that. Then the log has them, and the store recovers
+    as in the other design.
+  - If that fails too, the store stays stopped, and says that its log
+    is behind its data: its slaves and devices have to be synced whole
+    once it is back, and a checkpoint (the second design) is what
+    restores it.
+  - **A commit that was waiting for that flush signals
+    `commit-not-durable`**: it took effect, and whether it is on disk
+    is not known. That is a third outcome beside "nothing happened"
+    and "done", and only this failure gives it.
+- **The call that flushes:** `fdatasync` on Linux; `fcntl
+  F_FULLFSYNC` on macOS, where `fsync` does not reach the disk;
+  `FlushFileBuffers` on Windows.
+
+## 6. The applied-through mark, and the replay
+
+`transaction-id.dat` holds the highest id that was applied whole,
+written at the end of each apply, as now. It becomes the one thing a
+replay goes by:
+
+- **An open replays the records above the mark, in order, and nothing
+  else.** At most one of them, the first, can have been applied in
+  part. That is the replay a commit's plan must be safe for (#10043,
+  #10039).
+- **An older record can never be replayed over a newer one**, which
+  is what #10027, #10029, #10035 and #10037 each are in the files.
+- The mark is not flushed. After a power loss it and the store's
+  files are not trusted at all: that is the second design.
+- **A memory graph has no such mark**: what it applied is gone with
+  the process. It replays every record above its image's position
+  (section 8).
+
+## 7. The feed
+
+- **A master or a hub sends from its log**, through a second
+  descriptor, up to the flushed position and no further.
+- **A hub's pull ships the store's state as well as the log.** Before
+  it answers one, it flushes the log up to that pull's frontier, at
+  every level. **An op it re-homes is flushed before the device is
+  told that it was taken**, on a `:relaxed` store too.
+- **A slave appends what it receives to its own log**, flushes
+  according to its own level, applies, and advances its mark. It asks
+  its master for what follows its log's last id, as now.
+- **A device** pushes from its log above its push-ack, as now from
+  its feed. What it pulls is applied without a record, as now.
+
+## 8. A memory graph
+
+Its journal is the same log. A checkpoint writes the image with the
+log position it holds, and an open replays every record above that
+position: the position in the image is read and kept, which it is not
+today. The segments below it are then retired like any others. Nothing
+clears files in an order any more.
+
+## 9. A store written by an older engine
+
+At its first open by this engine:
+
+1. Leftover `.txn` files are settled as the old engine's open does,
+   once.
+2. The `replication-*.log` files are kept and read as they are, for a
+   slave or a device that is still behind them. New records go to the
+   new log. They are retired by the same rule as segments.
+3. **The store is stamped so that an older engine refuses it.** A
+   released engine reads only the storage version in `heap.dat`, so
+   that is what changes: the new engine opens version 3, does steps 1
+   and 2, and writes the new version there. No data is rewritten, and
+   `migrate-graph` is not needed. A memory graph has no `heap.dat`:
+   its image gets the stamp, and the plan's first task is to find what
+   an older engine does with such an image, and to make it refuse.
+
+There is no way back but a snapshot and `replay`. By this project's
+versioning a change of the storage version is a major release.
+
+## 10. The manager lock (#10056)
+
+Built first, as a unit of its own, since the grouping in section 5
+depends on commits leaving the lock quickly:
+
+- **A thread tries the manager lock for a bounded while before it
+  sleeps on it**, on SBCL only until it is measured on the others.
+- **At most two threads try at a time** (changed while building, on a
+  measurement): the others sleep. With every waiter trying, 16 writers
+  on a machine with no free core were a fifth slower than with the
+  plain lock; with two trying they are faster at every width tried.
+  The lock's own waiters do not show a machine's other load, so "only
+  when a core is free" could not be built as first written. Where
+  every writer does have a core, all of them trying is 2.4 times
+  faster again; Kevin, 2026-12-24: two now, and a lock that finds its
+  own limit soon (#10063).
+
+A transaction still takes the lock to begin, and so waits twice.
+The lock is what keeps it from beginning inside another's apply and
+seeing half of it; beginning without the lock belongs to the third
+design. The numbers of section 3 were measured with both waits. A
+commit path where one thread applies a queue of waiting commits would
+do more, and is not designed here.
+
+## 11. Tests
+
+1. **A kill at every step** of section 5, of a child process, for
+   each level, on disk and in memory, for a plain store, a master, a
+   slave, a hub and a device. After each: every read path against a
+   plain model, and the log against the store.
+2. **The log cut at every octet of its last three records**, and one
+   octet changed in each: the open stops at the first record that is
+   not whole and drops the rest; a damaged earlier segment refuses.
+3. **A power loss, as far as this design goes:** the log cut back to
+   its flushed position at any moment. The record of every `:strict`
+   and `:flushed` commit that returned is in it, whole and in order,
+   and nothing was sent to a slave or a device that is not.
+4. **A flush that fails**: the store stops, the records are written
+   to a new segment, and it opens again with every applied commit in
+   its log; the waiting commits signal `commit-not-durable`. With the
+   new segment failing too: it stays stopped and says why. **An
+   append that fails**, with and without its truncate.
+5. **Nothing is sent before it is flushed**: a slave beside a master
+   whose flush is held.
+6. **An older engine's store**, with `.txn` files left and a slave
+   behind its replication logs.
+7. **The numbers of section 3 as a baseline** on the production host,
+   and a test that 16 writers that do not conflict are not slower than
+   one.
+8. **TLA+:** `Commit.tla` with the log's append, the flushed
+   position and the applied-through mark in place of the file's name
+   and mark; a new fault, a power loss that drops the unflushed tail.
+   The rules of the other design, and: a commit that returned at
+   `:strict` or `:flushed` is in the log after any fault.
+
+## 12. Not in this design
+
+- **Checkpoints, and the open after a power loss** (the boot's
+  identity in `.dirty`; restoring the store's files): the second
+  design. Until then section 2's last paragraph holds.
+- **What a reader sees during an apply**, and closing the 0.15 ms of
+  the default level for readers in the process: the third.
+- **A queue of commits applied by one thread.**
+- **#10042 to #10046**, the atomic-commit design: this one changes
+  its steps 1, 2, 7, 9 and 10 and no other.
+- **The moment a commit's id is drawn.** #10043 draws it after the
+  application's functions have run, and keeps read pins at or below it
+  until the commit is stored (#10059). The log's append takes the id as
+  that design hands it over, and keeps that rule.
+
+## 13. Approaches not chosen
+
+- **Flush under the lock for everyone.** Half the rate with several
+  writers (section 3). Kept as `:strict`.
+- **Hide a commit from readers until it is flushed.** What PostgreSQL
+  and MySQL do. It needs every reader to read a snapshot, and the
+  views and indexes to have more than one state: the third design.
+- **Keep the files and flush each.** A flush of the file and of its
+  directory for every commit, and all the defects of section 0.
+- **Keep the kernel from writing a page before its record is
+  flushed**, as MongoDB's MMAPv1 did with a private mapping. It
+  doubles the memory in use for changed pages, and is not needed when
+  a power loss is answered from a checkpoint.
+
+## 14. Choices to check
+
+Mine, for Kevin to confirm or change:
+
+1. The upgrade is in place and one-way (section 9).
+2. `:relaxed` may lose 5 ms of commits; the interval is a variable.
+3. Segments of 64 MiB; a store with no slave keeps one.
+4. The lock is tried first on SBCL only, until measured elsewhere.
+6. A failed flush gives a waiting commit a third outcome,
+   `commit-not-durable` (section 5).
+7. The storage version changes, stamped in place: a major release
+   (section 9).
+8. No release claims that a store survives a power loss until the
+   second design is in it too (section 2).
+5. (Changed 2026-12-24.) #10027, #10034 and #10035 come to
+   `experiment` with #10042 after all: it is built on #10027's mark in
+   the log file, and the review of that unit fixed the other two. The
+   log then replaces what they fixed.
+
+## 15. Order of work
+
+1. The lock (#10056): try before a sleep.
+2. The log's writer and reader, the three levels and the shared
+   flush, for a plain store on disk. The replay by the mark.
+3. The feed from the log: master and slave, hub and device.
+4. The memory graph's journal.
+5. The upgrade, and the retirement of segments.
+6. The baseline on the production host; the manual; the figures in
+   `docs/architecture.md`.
+
+Each with its TLA+ rule and its kill tests before the next.

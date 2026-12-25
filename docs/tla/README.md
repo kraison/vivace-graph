@@ -129,3 +129,70 @@ plan (#10059), so a transaction that is refused before then has none.
 `HasRoom` is taken to come in the end, and `Recover` waits for
 nobody. Not modelled: a power loss, the old versions of a node, what a
 slave or a peer does inside its own apply, a store with no log file.
+
+## TriedLock: a lock that hands itself to a starved sleeper
+
+The design of #10063 (`tried-lock.lisp`;
+`docs/superpowers/specs/2026-12-24-fair-tried-lock-design.md`): a lock
+that threads try for before they sleep on it, and that is kept for a
+sleeper once it has been passed more than its patience. The rules:
+whoever is at a step under the lock is its one holder (`OneHolder`); a
+reservation is for a thread that sleeps on the lock
+(`ReservedIsQueued`); nobody runs under a lock that is kept for a
+sleeper (`OnlyTheReserved`); a sleeper is passed at most its patience
+and once more, and once for each sleeper ahead of it (`Bounded`, where
+nobody leaves); a sleeper that stays gets the lock (`EveryoneGetsIt`);
+no wake is lost (`NoLostWake`, and TLC's deadlock check); and a thread that stops
+while it waits, in a debugger or a slow interrupt handler, holds
+nobody up: the lock is not kept for it beyond a limit (the spec's
+section 13).
+
+```
+TLA2TOOLS=/path/to/tla2tools.jar docs/tla/check-tried-lock.sh  # 40 minutes
+TLA2TOOLS=... docs/tla/check-tried-lock.sh leave swallow  # the cases so named
+TRACE=1 TLA2TOOLS=... docs/tla/check-tried-lock.sh 'swallows'
+```
+
+Three threads, a patience of 2; two of the threads may leave while
+they wait, and when they have been woken and have not looked yet,
+where a case says so; and any may stop wanting the lock. One thread
+may stop while it waits, for a while or for good, where a case says
+so. Time is not in the model: a stopped thread counts as over the
+limit, and in two cases any thread may be.
+
+| The design | TLC |
+|---|---|
+| **as designed**, nobody leaving, and two of three leaving | **holds** (320,597 and 484,539 states) |
+| as designed: a sleeper that stays gets the lock, beside two that leave | holds |
+| without the reservation | passed without bound; a sleeper starves |
+| without the look at the reservation before the mutex is taken | a sleeper the lock is kept for is kept out for ever |
+| without the look after it is taken | a thread runs under a lock kept for another |
+| a sleeper that does not try again once it has joined the queue | a lost wake |
+| a leaver that keeps its reservation | a reservation for a thread that is gone |
+| a leaver that swallows its wake | a lost wake |
+| a leaver that wakes the next only when it was woken or reserved itself | a lost wake: it was woken, and left before its look |
+| **as designed**, one thread that may stop while it waits, and beside one that may leave | **holds** (1,998,334 and 2,353,229 states) |
+| as designed: two threads beside one that is stopped for good | both get the lock |
+| a reservation that does not lapse | one stopped thread holds up the others for ever |
+| a reservation that may lapse though its thread is only slow | no rule breaks; a thread that lapses every time never gets the lock |
+| a release that wakes the oldest sleeper, not the one the lock is kept for | a lost wake: the lock is kept for a sleeper nobody woke |
+
+The model changed the design twice before any code was written: the
+look before the take was not in it, and a leaver was to reserve the
+lock for the next sleeper, which could put a reservation beside a
+thread running under the lock. The review of the code changed both a
+third time: the code let a woken sleeper be unwound before its look,
+where the model let a thread leave only while it waited. With that
+step in the model the rule "a leaver passes on what it was given" loses
+a wake, so a leaver now wakes the next sleeper whatever it was given.
+And the review of the lapse found a lost wake the model could not
+see, because its sleeper saw a reservation without being woken: a
+sleeper now sees one only when it looks.
+
+**What this is not.** Three threads and one patience; the code's
+interrupts-off sections are single steps here. Not modelled: a
+sleeper's own look after 50 ms, but where the lock is kept for a
+stopped thread and every other thread may be asleep; a take from an
+interrupt handler of a sleeping thread, code that takes the mutex in the plain way, a thread
+that holds the lock and takes it again, and the limit on how many
+threads try at a time.

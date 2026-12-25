@@ -303,7 +303,9 @@ when, and the lock domains](architecture/threads.svg)
 Teal: a thread of this process. The lock column is the order the
 commit path takes them, outermost first: the transaction-manager lock
 is a recursive mutex, one per store, and the retry fallback holds it
-for a whole body. Nothing may wait for the manager's lock with a view's
+for a whole body. On SBCL a thread tries for it before it sleeps on it,
+and a sleeper that was passed too often is handed it (`tried-lock.lisp`,
+#10056, #10063). Nothing may wait for the manager's lock with a view's
 held: a view walk lets go of it before it calls its function, and a
 rebuild of a view takes the manager's first (#568). A commit calls a
 view's functions with no view's lock held (#10043). It then takes one
