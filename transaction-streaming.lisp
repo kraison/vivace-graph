@@ -315,27 +315,37 @@ NIL."
                    (listen (usocket:socket-stream socket)))
               (%socket-ready-p (%socket-fd socket) seconds)))
 
-(defun server-accept-loop (graph)
-  (let ((port (replication-port graph))
-        (address usocket:*wildcard-host*))
-    ;; :element-type on the LISTENER (not just socket-accept): on CCL the
-    ;; accepted socket inherits the listener's element-type, so without this the
-    ;; accepted stream is a character stream and binary read-sequence on the
-    ;; replication packets signals a type error.
-    (usocket:with-socket-listener (listener address port :reuse-address t
-                                            :element-type '(unsigned-byte 8))
-      (loop
-         (when (stop-replication-p graph)
-           (return))
-         (when (wait-for-socket listener 1)
-           (let ((socket (usocket:socket-accept listener
-                                                :element-type '(unsigned-byte 8))))
-             (log:debug "Got a connection: ~A" socket)
-             (bordeaux-threads:make-thread
-              (make-slave-session-handler graph
-                                          socket)
-              :name "slave session")))))))
+(defun listen-on-port (port)
+  "=> a listener for octets on PORT of every address of this machine.
+Signals USOCKET:ADDRESS-IN-USE-ERROR when another has the port."
+  ;; The element type here too: on CCL an accepted socket has its
+  ;; listener's, and a character stream cannot carry the packets.
+  (usocket:socket-listen usocket:*wildcard-host* port
+                         ;; With it two may share a port on Windows,
+                         ;; which needs none to take a closed one again
+                         ;; (GH #10011).
+                         :reuse-address #-win32 t #+win32 nil
+                         :element-type '(unsigned-byte 8)))
 
+(defun accept-connections (graph make-handler name)
+  "Listen on GRAPH's replication port until its replication is stopped.
+Each connection gets a thread called NAME, which runs the function that
+MAKE-HANDLER returns for GRAPH and the socket."
+  (let ((listener (listen-on-port (replication-port graph))))
+    (unwind-protect
+         (loop until (stop-replication-p graph)
+               when (wait-for-socket listener 1)
+                 do (let ((socket (usocket:socket-accept
+                                   listener
+                                   :element-type '(unsigned-byte 8))))
+                      (log:debug "Got a connection: ~A" socket)
+                      (bordeaux-threads:make-thread
+                       (funcall make-handler graph socket) :name name)))
+      (usocket:socket-close listener))))
+
+(defun server-accept-loop (graph)
+  "The master GRAPH's: a session for each slave that connects."
+  (accept-connections graph 'make-slave-session-handler "slave session"))
 
 (defgeneric check-handshake-plist (plist graph)
   (:documentation "Check the validity of the handshake plist for

@@ -1074,23 +1074,8 @@ this connection either."
           (log:error "peer hub session error: ~A" c))))))
 
 (defun peer-server-accept-loop (graph)
-  "Hub accept loop: bind REPLICATION-PORT and hand each device connection to its
-own session thread.  Mirrors SERVER-ACCEPT-LOOP (incl. the binary :element-type
-on the listener so accepted sockets are binary on CCL)."
-  (let ((port (replication-port graph))
-        (address usocket:*wildcard-host*))
-    (usocket:with-socket-listener (listener address port :reuse-address t
-                                            :element-type '(unsigned-byte 8))
-      (loop
-        (when (stop-replication-p graph)
-          (return))
-        (when (wait-for-socket listener 1)
-          (let ((socket (usocket:socket-accept listener
-                                               :element-type '(unsigned-byte 8))))
-            (log:debug "Peer hub got a connection: ~A" socket)
-            (bordeaux-threads:make-thread
-             (make-peer-session-handler graph socket)
-             :name "peer hub session")))))))
+  "The hub GRAPH's: a session for each device that connects."
+  (accept-connections graph 'make-peer-session-handler "peer hub session"))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Device: the single-writer apply funnel (WP-8 / PT-5).

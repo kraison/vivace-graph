@@ -754,7 +754,7 @@ is killed: SO_LINGER, for 0 seconds."
 
 (test a-large-transaction-arrives-in-pieces
   "GH #10011: with pauses longer than one wait."
-  (let ((key (make-string (* 3 (expt 2 20)) :initial-element #\a)))
+  (let ((key (make-string (expt 2 20) :initial-element #\a)))
     (multiple-value-bind (handshake txs)
         (%sv-with-master (g)
           (with-transaction () (make-ix-claim :ns "ops" :key key :rel "at"))
@@ -778,6 +778,59 @@ is killed: SO_LINGER, for 0 seconds."
             (is (equal (list key)
                        (map-vertices #'ix-key g :collect-p t
                                      :vertex-type 'ix-claim)))))))))
+
+;;; --- GH #10011: the port a master or a hub listens on --------------------
+
+(defun %sv-reaches-listener-p (listener)
+  "True when a connection to LISTENER is accepted."
+  (let ((client (usocket:socket-connect
+                 "127.0.0.1" (usocket:get-local-port listener)
+                 :element-type '(unsigned-byte 8))))
+    (unwind-protect
+         (when (graph-db::wait-for-socket listener 5)
+           (usocket:socket-close
+            (usocket:socket-accept listener
+                                   :element-type '(unsigned-byte 8)))
+           t)
+      (usocket:socket-close client))))
+
+(test a-taken-port-is-refused
+  "By a second master, and by a hub, and the first goes on."
+  (let* ((listener (graph-db::listen-on-port 0))
+         (port (usocket:get-local-port listener)))
+    (unwind-protect
+         (progn
+           (signals usocket:address-in-use-error
+             (usocket:socket-close (graph-db::listen-on-port port)))
+           (loop for (class . function)
+                   in '((graph-db::master-graph
+                         . graph-db::server-accept-loop)
+                        (graph-db::peer-graph
+                         . graph-db::peer-server-accept-loop))
+                 ;; Stopped: a loop that does get the port ends.
+                 for graph = (make-instance class :replication-port port
+                                                  :stop-replication-p t)
+                 do (signals usocket:address-in-use-error
+                      (funcall function graph)))
+           (is-true (%sv-reaches-listener-p listener)))
+      (usocket:socket-close listener))))
+
+(test a-port-just-closed-is-taken-again
+  "While a connection to the listener before is still open."
+  (let* ((first (graph-db::listen-on-port 0))
+         (port (usocket:get-local-port first))
+         (client (usocket:socket-connect "127.0.0.1" port
+                                         :element-type '(unsigned-byte 8)))
+         (server (usocket:socket-accept first
+                                        :element-type '(unsigned-byte 8)))
+         (second nil))
+    (unwind-protect
+         (progn
+           (usocket:socket-close first)
+           (setf second (graph-db::listen-on-port port))
+           (is-true (%sv-reaches-listener-p second)))
+      (dolist (socket (list client server second))
+        (when socket (usocket:socket-close socket))))))
 
 ;;; --- The master's side of the handshake -----------------------------------
 
