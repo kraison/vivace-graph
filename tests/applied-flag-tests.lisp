@@ -456,17 +456,14 @@ commit's file as an older release writes it."
 (test a-slave-goes-on-past-a-stuck-file
   (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
     (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+      (declare (ignore id1))
       (let ((slave nil))
         (with-kept-files ()
           (%sv-with-slave (g stub ended-by)
               (handshake
                (lambda (s)
                  (%sv-wait (lambda () slave))
-                 (apply #'%sv-send s tx1)
-                 ;; In one piece the second is missed on Windows (GH
-                 ;; #10011).
-                 (%sv-reaches slave id1)
-                 (apply #'%sv-send s tx2)))
+                 (apply #'%sv-send s (append tx1 tx2))))
             (setf slave g)
             (is-true (%sv-reaches g id2))
             (is (equal (list 3 '(3 nil) id2) (%ra-state g)))

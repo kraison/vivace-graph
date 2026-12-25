@@ -6,8 +6,9 @@ and their tests pass (#10010). A store can be made, committed to, closed and
 opened again, by one process after another. A killed process loses no commit
 it had reported as done: the next open recovers them. Copies of a store,
 swaps, restore, compaction and backup work (#10009). A store can be moved to
-Linux and back. Not ported yet: replication (#10011), REST and the GUI
-(#10012). **Keep a backup elsewhere of anything that matters.**
+Linux and back. Replication works, between Windows hosts and with Linux at
+either end (#10011). Not ported yet: REST and the GUI (#10012). **Keep a
+backup elsewhere of anything that matters.**
 The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
@@ -91,6 +92,10 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   Reading goes on. Free some space and try again: nothing needs repair. A
   bulk load that writes no log is asked for the 256 MB alone, so keep its
   transactions under 100 MB, or more room free.
+- A slave asks the same before it applies a transaction, and a device
+  before each thing it pulls. The slave writes nothing, waits and asks its
+  master again, so it needs only the room. The device's `peer-sync` signals the error;
+  sync again once there is room.
 - **Still, do not let the disk fill.** A store's holes take no room until
   they are written, so another program can fill the disk under a commit.
   Tried on a full 3 GB disk, 2026-12-24:
@@ -109,6 +114,30 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   `close-lost-writes-error` and leaves the store marked as not closed
   cleanly (#10021). Recovery does not bring such writes back; a backup
   does.
+
+## Replication
+
+- A master and its slaves, and a hub and its devices, work as on Linux,
+  and the two systems can be mixed.
+- **The firewall.** The first time a program listens, Windows asks whether
+  the network may reach it. A question that is dismissed leaves rules that
+  block the program, `sbcl.exe` for instance: slaves and devices on other
+  hosts then get no answer, and go on trying. Change the inbound rules, or
+  bring them in through a tunnel. Two programs on one host reach each other
+  whatever the rules say.
+- One port, one master or hub. One that asks for a port that another
+  program listens on, on every address or only on this host's own, gets
+  `usocket:address-in-use-error`, and a program that comes later gets an
+  error too. A port that was just closed is free at once. Only IPv6 is
+  apart: a program that listens on `[::]` can have the same port number.
+- Windows takes two seconds to say that nobody listens on a port, where
+  Linux says so at once. So the attempts to connect are that much slower.
+- A master that is killed or closes is noticed at once. One that vanishes,
+  its host without power for instance, is noticed in about two minutes, by
+  TCP keep-alive (`*replication-keepalive*`). That Windows takes the
+  settings is tested there; a host that really vanished was tried on Linux
+  only (`tests/slave-keepalive.sh`).
+- A slave or a device on a disk that is almost full: see "Files".
 
 ## TLS
 
@@ -187,6 +216,10 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
   tests/commit-kill.sh
   ```
 
+- `tests/replication-runs.sh` runs a master and a slave, and a hub and its
+  devices, as processes of their own, in about three minutes. With a Linux
+  host at hand it runs either end there (`tests/README.md`). Run all three
+  ways after a change to replication.
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
 - Each has a temporary folder of its own, deleted after it, and is
   stopped when less than 20 GB of the disk is free

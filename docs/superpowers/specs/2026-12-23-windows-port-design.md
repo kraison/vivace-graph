@@ -298,6 +298,20 @@ Finished when the master and slave runs and the peer runs under `tests/`
 pass with both ends on Windows, and with a Linux master and a Windows
 slave; and when a slave whose master is killed reconnects.
 
+Done on 2026-12-25 (#10011). Found on the way:
+
+- **A host that cannot be reached** has no usocket condition on Windows, so
+  a device gave up at once. Its two error numbers are tried again now.
+- **A low disk (4.7)** has two more ways in: what a slave is sent and what a
+  device pulls. A refused slave waits and asks its master again. A device's
+  reader runs ahead of its writer, so the writer asks, and `peer-sync`
+  signals.
+- **A taken port:** without `:reuse-address` Windows still lets one program
+  listen on every address and another on a single one. The engine asks for
+  the port alone (`SO_EXCLUSIVEADDRUSE`).
+- Both systems can be at either end: the runs also pass with the slave or
+  the devices on Linux.
+
 ### Phase 3: REST and the GUI
 
 - **The GUI's static files: a security fix that comes first.** Its path

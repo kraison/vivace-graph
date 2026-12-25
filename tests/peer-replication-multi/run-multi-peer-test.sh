@@ -15,6 +15,7 @@
 #   REPL_LISP_CMD        load+run a Lisp file for all three (default sbcl)
 #   REPL_HUB_LISP_CMD    override just the hub    (default REPL_LISP_CMD)
 #   REPL_DEVICE_LISP_CMD override both devices    (default REPL_LISP_CMD)
+#   REPL_MASTER_HOST     where the devices connect (default localhost)
 #   REPL_PORT            hub listener port        (default random high port)
 #
 # Ship config (SBCL hub, ECL devices):
@@ -22,8 +23,12 @@
 #   REPL_DEVICE_LISP_CMD="ecl --load" tests/peer-replication-multi/run-multi-peer-test.sh
 
 set -u
-HERE="$(cd "$(dirname "$0")" && pwd)"
-LISP_CMD="${REPL_LISP_CMD:-sbcl --non-interactive --load}"
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+. "$HERE/../env.sh"
+# This checkout, not one that Quicklisp knows.
+export CL_SOURCE_REGISTRY="$(source_registry "$(cd "$HERE/../.." && pwd -P)")"
+SBCL="sbcl --dynamic-space-size $TEST_HEAP --non-interactive --load"
+LISP_CMD="${REPL_LISP_CMD:-$SBCL}"
 HUB_LISP_CMD="${REPL_HUB_LISP_CMD:-$LISP_CMD}"
 DEVICE_LISP_CMD="${REPL_DEVICE_LISP_CMD:-$LISP_CMD}"
 PORT="${REPL_PORT:-$(( 21000 + RANDOM % 2000 ))}"

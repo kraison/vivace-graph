@@ -5,9 +5,13 @@
 ;;; Catching EPIPE: ugh. But I don't think there's a better way on
 ;;; SBCL
 (defun broken-pipe-error-p (condition)
-  (and (typep condition 'simple-condition)
-       (equalp (last (simple-condition-format-arguments condition))
-               '("Broken pipe"))))
+  "True when CONDITION comes from a write to a far end that has closed."
+  #-win32 (and (typep condition 'simple-condition)
+               (equalp (last (simple-condition-format-arguments condition))
+                       '("Broken pipe")))
+  ;; Its text is in the user's language there (GH #10011).
+  #+win32 (and (typep condition 'stream-error)
+               (not (typep condition 'end-of-file))))
 
 (deftype broken-pipe-error ()
   '(satisfies broken-pipe-error-p))
@@ -301,27 +305,94 @@ included: whatever connects to the port decides those (GH #549)."
           (log:error "~:[A slave's handshake~;~:*~A~] erred: ~A"
                      session c))))))
 
-(defun server-accept-loop (graph)
-  (let ((port (replication-port graph))
-        (address usocket:*wildcard-host*))
-    ;; :element-type on the LISTENER (not just socket-accept): on CCL the
-    ;; accepted socket inherits the listener's element-type, so without this the
-    ;; accepted stream is a character stream and binary read-sequence on the
-    ;; replication packets signals a type error.
-    (usocket:with-socket-listener (listener address port :reuse-address t
-                                            :element-type '(unsigned-byte 8))
-      (loop
-         (when (stop-replication-p graph)
-           (return))
-         (when (usocket:wait-for-input listener :timeout 1 :ready-only t)
-           (let ((socket (usocket:socket-accept listener
-                                                :element-type '(unsigned-byte 8))))
-             (log:debug "Got a connection: ~A" socket)
-             (bordeaux-threads:make-thread
-              (make-slave-session-handler graph
-                                          socket)
-              :name "slave session")))))))
+(defun %socket-fd (socket)
+  "The file descriptor of the usocket SOCKET, or NIL on a Lisp where it
+is not known here."
+  (let ((s (usocket:socket socket)))
+    (declare (ignorable s))
+    #+(or sbcl ecl) (sb-bsd-sockets:socket-file-descriptor s)
+    #+ccl (ccl:socket-os-fd s)
+    #-(or sbcl ecl ccl) nil))
 
+;; A Windows socket is a handle.
+(cffi:defctype socket-fd #+win32 :uint64 #-win32 :int)
+
+(defconstant +sol-socket+ #+(or darwin win32) #xffff #-(or darwin win32) 1)
+#+win32 (defconstant +so-exclusiveaddruse+ -5)
+
+(defun %setsockopt-int (fd level name value)
+  "setsockopt(2) of an int option.  => true when it took."
+  (cffi:with-foreign-object (v :int)
+    (setf (cffi:mem-ref v :int) value)
+    (zerop (cffi:foreign-funcall "setsockopt" socket-fd fd :int level
+                                 :int name :pointer v
+                                 :uint32 (cffi:foreign-type-size :int)
+                                 :int))))
+
+;; NOTINLINE: tests swap it (CLAUDE.md engine traps).
+(declaim (notinline wait-for-socket))
+(defun wait-for-socket (socket seconds)
+  "Wait up to SECONDS for the usocket SOCKET to have something to read, its
+end or an error included, or a connection to accept.  => true then, else
+NIL."
+  #-win32 (and (usocket:wait-for-input socket :timeout seconds :ready-only t)
+               t)
+  ;; usocket's misses what the stream holds, and the far end's closing
+  ;; (GH #10011).
+  #+win32 (or (and (typep socket 'usocket:stream-usocket)
+                   (listen (usocket:socket-stream socket)))
+              (%socket-ready-p (%socket-fd socket) seconds)))
+
+#+win32
+(defun %listen-exclusively (port)
+  "LISTEN-ON-PORT where two programs may share a port, one of them on a single
+address, unless one asks for it alone.  USOCKET cannot ask (GH #10011)."
+  (let ((socket (make-instance 'sb-bsd-sockets:inet-socket
+                               :type :stream :protocol :tcp))
+        (listening-p nil))
+    (unwind-protect
+         (usocket:with-mapped-conditions ()
+           (unless (%setsockopt-int (sb-bsd-sockets:socket-file-descriptor
+                                     socket)
+                                    +sol-socket+ +so-exclusiveaddruse+ 1)
+             (error "Port ~D cannot be had alone: setsockopt failed." port))
+           (sb-bsd-sockets:socket-bind socket #(0 0 0 0) port)
+           (sb-bsd-sockets:socket-listen socket 5)
+           (prog1 (usocket::make-stream-server-socket
+                   socket :element-type '(unsigned-byte 8))
+             (setf listening-p t)))
+      (unless listening-p
+        (sb-bsd-sockets:socket-close socket)))))
+
+(defun listen-on-port (port)
+  "=> a listener for octets on PORT of every address of this machine.
+Signals USOCKET:ADDRESS-IN-USE-ERROR when another has the port."
+  ;; The element type here too: on CCL an accepted socket has its
+  ;; listener's, and a character stream cannot carry the packets.
+  #-win32 (usocket:socket-listen usocket:*wildcard-host* port
+                                 :reuse-address t
+                                 :element-type '(unsigned-byte 8))
+  #+win32 (%listen-exclusively port))
+
+(defun accept-connections (graph make-handler name)
+  "Listen on GRAPH's replication port until its replication is stopped.
+Each connection gets a thread called NAME, which runs the function that
+MAKE-HANDLER returns for GRAPH and the socket."
+  (let ((listener (listen-on-port (replication-port graph))))
+    (unwind-protect
+         (loop until (stop-replication-p graph)
+               when (wait-for-socket listener 1)
+                 do (let ((socket (usocket:socket-accept
+                                   listener
+                                   :element-type '(unsigned-byte 8))))
+                      (log:debug "Got a connection: ~A" socket)
+                      (bordeaux-threads:make-thread
+                       (funcall make-handler graph socket) :name name)))
+      (usocket:socket-close listener))))
+
+(defun server-accept-loop (graph)
+  "The master GRAPH's: a session for each slave that connects."
+  (accept-connections graph 'make-slave-session-handler "slave session"))
 
 (defgeneric check-handshake-plist (plist graph)
   (:documentation "Check the validity of the handshake plist for
@@ -366,6 +437,9 @@ included: whatever connects to the port decides those (GH #549)."
              (temporary-name (make-pathname :type "txn-replica-tmp"
                                             :defaults permanent-name)))
         (log:debug "Saving ~A to ~A" tx-header permanent-name)
+        ;; Before anything is written (GH #10011).
+        (check-disk-room graph (+ (length tx-header-vector)
+                                  (write-size tx-header)))
         ;; One that exists was left by a slave killed while it received
         ;; this transaction (GH #549).
         (with-open-file (stream temporary-name
@@ -387,6 +461,15 @@ included: whatever connects to the port decides those (GH #549)."
         (setf (writes transaction) (nreverse (writes transaction)))
         transaction))))
 
+#+win32
+(defun %host-unreachable-p (condition)
+  "True for the errors of a host that is down or has no route to it, which
+usocket has no conditions for on Windows (GH #10011)."
+  (and (typep condition 'sb-bsd-sockets:socket-error)
+       (member (sb-bsd-sockets::socket-error-errno condition)
+               '(10064 10065))
+       t))
+
 (deftype retryable-network-error ()
   "A network connection attempt that signals one of these errors may
   be retried."
@@ -394,7 +477,8 @@ included: whatever connects to the port decides those (GH #549)."
     usocket:ns-host-not-found-error
     usocket:connection-refused-error usocket:network-unreachable-error
     usocket:host-unreachable-error usocket:network-down-error
-    usocket:host-down-error usocket:timeout-error))
+    usocket:host-down-error usocket:timeout-error
+    #+win32 (satisfies %host-unreachable-p)))
 
 ;;; A connection whose far end vanishes without a FIN or a reset -- its host
 ;;; lost power, a firewall dropped the state -- never becomes readable, so
@@ -406,32 +490,14 @@ included: whatever connects to the port decides those (GH #549)."
 hub: seconds idle before the first probe, seconds between probes, probes
 unanswered before the connection fails -- a vanished far end is noticed
 in IDLE + INTERVAL * COUNT seconds.  NIL leaves the platform's default,
-which on Linux waits about two hours (GH #552).")
+which on Linux and Windows waits about two hours (GH #552).")
 
-(defconstant +sol-socket+ #+darwin #xffff #-darwin 1)
-(defconstant +so-keepalive+ #+darwin #x8 #-darwin 9)
+(defconstant +so-keepalive+ #+(or darwin win32) 8 #-(or darwin win32) 9)
 (defconstant +ipproto-tcp+ 6)
-(defconstant +tcp-keepidle+ #+darwin #x10 #-darwin 4) ; TCP_KEEPALIVE
-(defconstant +tcp-keepintvl+ #+darwin #x101 #-darwin 5)
-(defconstant +tcp-keepcnt+ #+darwin #x102 #-darwin 6)
-
-(defun %socket-fd (socket)
-  "The file descriptor of the usocket SOCKET, or NIL on a Lisp where it
-is not known here."
-  (let ((s (usocket:socket socket)))
-    (declare (ignorable s))
-    #+(or sbcl ecl) (sb-bsd-sockets:socket-file-descriptor s)
-    #+ccl (ccl:socket-os-fd s)
-    #-(or sbcl ecl ccl) nil))
-
-(defun %setsockopt-int (fd level name value)
-  "setsockopt(2) of an int option.  => true when it took."
-  (cffi:with-foreign-object (v :int)
-    (setf (cffi:mem-ref v :int) value)
-    (zerop (cffi:foreign-funcall "setsockopt" :int fd :int level
-                                 :int name :pointer v
-                                 :uint32 (cffi:foreign-type-size :int)
-                                 :int))))
+(defconstant +tcp-keepidle+
+  #+darwin #x10 #+win32 3 #-(or darwin win32) 4) ; macOS: TCP_KEEPALIVE
+(defconstant +tcp-keepintvl+ #+darwin #x101 #+win32 17 #-(or darwin win32) 5)
+(defconstant +tcp-keepcnt+ #+darwin #x102 #+win32 16 #-(or darwin win32) 6)
 
 ;; NOTINLINE: a test counts the calls by swapping it (CLAUDE.md engine traps).
 (declaim (notinline %enable-keepalive))
@@ -440,7 +506,8 @@ is not known here."
 *REPLICATION-KEEPALIVE*); SPEC NIL keeps the platform's.  A refusal is
 logged, not signalled: the connection works without it (GH #552)."
   (let ((fd (%socket-fd socket)))
-    (when (and fd spec #+(or linux darwin) t #-(or linux darwin) nil)
+    (when (and fd spec #+(or linux darwin win32) t
+               #-(or linux darwin win32) nil)
       (unless (and (%setsockopt-int fd +sol-socket+ +so-keepalive+ 1)
                    (%setsockopt-int fd +ipproto-tcp+ +tcp-keepidle+
                                     (getf spec :idle))
@@ -512,7 +579,7 @@ brings no transaction.  Set it globally: the slave has its own thread.")
   "Wait until there is something to read from SOCKET, its end included.
 => true then, NIL when GRAPH's replication is stopped first."
   (loop until (stop-replication-p graph)
-        thereis (usocket:wait-for-input socket :timeout 1 :ready-only t)))
+        thereis (wait-for-socket socket 1)))
 
 (defun receive-transaction (socket graph)
   "Read a transaction from SOCKET and save it to GRAPH's disk.  => the

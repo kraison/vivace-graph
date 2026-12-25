@@ -98,6 +98,7 @@
       (unless (wait-flag "ready")
         (format t "~&DEVICE: hub never became ready~%") (dexit 1))
       (let* ((dir  (uiop:getenv "REPL_DEVICE_DIR"))
+             (host (or (uiop:getenv "REPL_MASTER_HOST") "localhost"))
              (port (parse-integer (uiop:getenv "REPL_PORT")))
              ;; REPL_DEVICE_MEMORY opts the device into the in-memory backend
              ;; (memory-peer-graph) instead of the on-disk one; the peer transport
@@ -110,14 +111,14 @@
                     (make-memory-graph :peer-test-app dir
                                        :peer-role :device
                                        :origin-id *device-origin*
-                                       :peer-host "localhost"
+                                       :peer-host host
                                        :replication-port port
                                        :replication-key "peer-secret"
                                        :lazy (and (uiop:getenv "REPL_DEVICE_LAZY") t))
                     (make-graph :peer-test-app dir
                                 :peer-role :device
                                 :origin-id *device-origin*
-                                :peer-host "localhost"
+                                :peer-host host
                                 :replication-port port
                                 :replication-key "peer-secret"
                                 :buffer-pool-size 1000))))
@@ -210,7 +211,7 @@
             (let ((g2 (open-memory-graph :peer-test-app dir
                                          :peer-role :device
                                          :origin-id *device-origin*
-                                         :peer-host "localhost"
+                                         :peer-host host
                                          :replication-port port
                                          :replication-key "peer-secret")))
               (flet ((n (type)
