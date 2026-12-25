@@ -1373,24 +1373,24 @@ for a shadow (the spec's whole premise for this path)."
 
 (test normal-graph-still-writes-txn-files
   "The no-leak pin: an ordinary (non-shadow) graph's commit really does
-rename a .txn file into place -- CLEANUP-TRANSACTION deletes it right
-after (the default *DELETE-COMMITTED-TRANSACTION-FILES* T), so bind
-that NIL and look for the renamed *.committed file instead, proof that
-FINALIZE-TX-PERSISTENCE's rename actually ran.  Nearest wrong
-implementation: WAL suppression via a dynamic variable, which -- unlike
-the per-graph WAL-SUPPRESSED-P slot this checks indirectly by observing
-its effect -- would leak onto whatever graph happens to be committing
-on the thread that last set it."
+write its record -- to its commit log since GH #10077, where it stays,
+so look for it there: proof that APPEND-LOG-RECORD actually ran.  Nearest
+wrong implementation: WAL suppression via a dynamic variable, which --
+unlike the per-graph WAL-SUPPRESSED-P slot this checks indirectly by
+observing its effect -- would leak onto whatever graph happens to be
+committing on the thread that last set it."
   (with-clocked-store (g clock sys)
     clock sys
     (is (= 0 (%txn-file-count g)))
-    (let ((graph-db::*delete-committed-transaction-files* nil))
+    (let ((log (graph-db::commit-log g)) (vertex nil) (ids '()))
+      (is (zerop (graph-db::commit-log-highest-id log)))
       (with-transaction ((graph-db::transaction-manager g))
-        (graph-db:make-vertex :generic nil :graph g)))
-    (is (= 1 (length (directory
-                      (merge-pathnames
-                       "*.committed"
-                       (graph-db::persistent-transaction-directory g))))))))
+        (setf vertex (graph-db:make-vertex :generic nil :graph g)))
+      (graph-db::map-commit-log (lambda (id kind body)
+                                  (declare (ignore kind body))
+                                  (push id ids))
+                                log)
+      (is (equal (list (graph-db::commit-epoch vertex)) ids)))))
 
 ;;; Whole-branch review fixes (GH #170, 2026-08-22).
 
@@ -1639,15 +1639,13 @@ meaning once the location is a plain, non-shadow live store."
 ;;; the gate before this: there was no crash-recovery test at all.
 
 (test crash-recovery-reseeds-the-tx-id-watermark
-  "A plain (non-clocked) on-disk graph: commit two transactions, the
-second with *DELETE-COMMITTED-TRANSACTION-FILES* NIL so its .txn file
-survives as .committed instead of being deleted, then close cleanly.
-Fabricate a crash: rename the survived .committed file back to .txn (a
-WAL tail RECOVER-TRANSACTIONS will replay -- idempotent via
+  "A plain (non-clocked) on-disk graph: commit two transactions, then
+close cleanly.  Fabricate a crash: REWIND transaction-id.dat (via the
+same PERSIST-HIGHEST-TRANSACTION-ID writer) to the FIRST transaction's
+id, so that the second's record in the commit log is one
+REPLAY-COMMIT-LOG will apply (GH #10077) -- idempotent via
 *ADD-TO-INDEXES-UNLESS-PRESENT-P*, the flag documented for exactly this
-case), and REWIND transaction-id.dat (via the same
-PERSIST-HIGHEST-TRANSACTION-ID writer) to the FIRST transaction's id --
-simulating a crash between FINALIZE-TX-PERSISTENCE (durable .txn) and
+case -- simulating a crash between the append of the record and
 APPLY-TRANSACTION (which would have advanced the persisted watermark).
 Plant then clear .dirty, mirroring RECOVERY-FROM-DIRTY-MARKER, and
 reopen (recovery runs). A transaction committed after that open must
@@ -1684,23 +1682,15 @@ assertion fail -- it would still encode ID-A+1."
           (with-transaction ((graph-db::transaction-manager g))
             (setq va (graph-db:make-vertex :generic nil :graph g)))
           (setq id-a (graph-db::commit-epoch va))
-          (let ((graph-db::*delete-committed-transaction-files* nil))
-            (with-transaction ((graph-db::transaction-manager g))
-              (setq vb (graph-db:make-vertex :generic nil :graph g)))
-            (setq id-b (graph-db::commit-epoch vb)))
+          (with-transaction ((graph-db::transaction-manager g))
+            (setq vb (graph-db:make-vertex :generic nil :graph g)))
+          (setq id-b (graph-db::commit-epoch vb))
           (let ((graph-db:*graph* g))
             (close-graph g :snapshot-p nil))
           ;; Fabricate the crash shape.
-          (let* ((tx-dir (graph-db::persistent-transaction-directory g))
-                 (committed-files
-                  (directory (merge-pathnames "*.committed" tx-dir)))
-                 (dirty (format nil "~A/.dirty" path)))
-            (is (= 1 (length committed-files))
-                "sanity: exactly the second commit's .txn survived as ~
-.committed")
-            (rename-file (first committed-files)
-                         (make-pathname :type "txn"
-                                        :defaults (first committed-files)))
+          (let ((dirty (format nil "~A/.dirty" path)))
+            (is (= id-b (leave-last-commit-to-replay g))
+                "sanity: the second commit's record is the log's last")
             ;; Raw writer: PERSIST-HIGHEST-TRANSACTION-ID is monotonic
             ;; now (GH #177), and this fabricates a crashed, rewound
             ;; watermark on purpose.

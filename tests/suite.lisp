@@ -106,6 +106,24 @@ everything."
      (unwind-protect (progn ,@body)
        (uiop:delete-directory-tree ,var :validate t :if-does-not-exist :ignore))))
 
+(defun leave-last-commit-to-replay (g)
+  "Have the next open of G, a closed store with a commit log, apply its
+last commit again: the highest id applied is put back to one below that
+commit's, as a kill between its append and its apply leaves it (GH
+#10077).  => that commit's id."
+  (let* ((log (graph-db::open-commit-log
+               (graph-db::persistent-transaction-directory g)))
+         (last (graph-db::commit-log-highest-id log))
+         (octets (graph-db::make-byte-vector 8)))
+    (graph-db::close-commit-log log)
+    (assert (plusp last) () "~A's log holds no commit" g)
+    (graph-db::serialize-uint64 octets (1- last) 0)
+    (with-open-file (out (graph-db::highest-transaction-id-file g)
+                         :direction :output :if-exists :supersede
+                         :element-type '(unsigned-byte 8))
+      (write-sequence octets out))
+    last))
+
 (defun collect-garbage ()
   "Force a full GC.  This reclaims Lisp-heap objects only -- index-list
 structs, buffer-pool entries, node instances -- not mmap'd regions (those

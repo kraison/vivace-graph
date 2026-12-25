@@ -1244,15 +1244,9 @@ again, and the next open builds a second copy beside the first."
         (collect-garbage)))))
 
 (defun %ix-leave-one-transaction-to-replay (g)
-  "Rename G's one kept .committed file to .txn, for the next open to
-replay (the shape of %OH-LEAKY-STORE).  Call it after the close."
-  (let ((files (directory
-                (merge-pathnames
-                 "*.committed"
-                 (graph-db::persistent-transaction-directory g)))))
-    (assert (= 1 (length files)))
-    (rename-file (first files)
-                 (make-pathname :type "txn" :defaults (first files)))))
+  "Leave G's last commit for the next open to replay, from its commit
+log (GH #10077).  Call it after the close."
+  (leave-last-commit-to-replay g))
 
 (test a-replayed-write-is-in-the-index-the-root-file-names
   "GH #520: a transaction that was in the log and not yet in the index
@@ -1266,8 +1260,7 @@ The entry is taken out by hand to stand for the crash."
              (setf g (make-graph :ix-twice-graph path
                                  :buffer-pool-size 1000))
              (%ix-twice-fill g #'make-ix-kept-item "a" 5)
-             (let* ((graph-db::*delete-committed-transaction-files* nil)
-                    (*graph* g)
+             (let* ((*graph* g)
                     (node (with-transaction ()
                             (make-ix-kept-item :tag "late" :graph g)))
                     (six (gethash '(ix-kept-item tag)
@@ -1362,8 +1355,7 @@ the crash."
              (setf g (make-graph :ix-twice-graph path
                                  :buffer-pool-size 1000))
              (%ix-twice-fill g #'make-ix-lazy-unique "u" 3)
-             (let* ((graph-db::*delete-committed-transaction-files* nil)
-                    (*graph* g)
+             (let* ((*graph* g)
                     (node (with-transaction ()
                             (make-ix-lazy-unique :tag "late" :graph g))))
                (graph-db::%uix-release node g)
