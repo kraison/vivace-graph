@@ -195,7 +195,7 @@ Awake(q, l) == SelectSeq(q, LAMBDA x : ~l[x])
 
 VARIABLE saw
 
-vars == << holder, queue, reserved, woken, passed, ahead, lapsed, stopped, pc, 
+vars == << holder, queue, reserved, woken, passed, ahead, lapsed, stopped, pc,
            saw >>
 
 ProcSet == (Threads)
@@ -218,7 +218,7 @@ want(self) == /\ pc[self] = "want"
                     /\ pc' = [pc EXCEPT ![self] = "Done"]
                  \/ /\ TRUE
                     /\ pc' = [pc EXCEPT ![self] = "peek"]
-              /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead, 
+              /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead,
                               lapsed, stopped, saw >>
 
 peek(self) == /\ pc[self] = "peek"
@@ -243,7 +243,7 @@ take1(self) == /\ pc[self] = "take1"
                           /\ pc' = [pc EXCEPT ![self] = "look1"]
                      ELSE /\ pc' = [pc EXCEPT ![self] = "decide"]
                           /\ UNCHANGED << holder, saw >>
-               /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed, 
+               /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed,
                                stopped >>
 
 look1(self) == /\ pc[self] = "look1"
@@ -252,7 +252,7 @@ look1(self) == /\ pc[self] = "look1"
                           /\ pc' = [pc EXCEPT ![self] = "decide"]
                      ELSE /\ pc' = [pc EXCEPT ![self] = "cs"]
                           /\ UNCHANGED holder
-               /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed, 
+               /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed,
                                stopped, saw >>
 
 decide(self) == /\ pc[self] = "decide"
@@ -260,7 +260,7 @@ decide(self) == /\ pc[self] = "decide"
                 /\ \/ /\ pc' = [pc EXCEPT ![self] = "peek"]
                    \/ /\ TRUE
                       /\ pc' = [pc EXCEPT ![self] = "join"]
-                /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead, 
+                /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead,
                                 lapsed, stopped >>
 
 join(self) == /\ pc[self] = "join"
@@ -299,14 +299,14 @@ take2(self) == /\ pc[self] = "take2"
                      ELSE /\ saw' = [saw EXCEPT ![self] = None]
                           /\ pc' = [pc EXCEPT ![self] = "wait"]
                           /\ UNCHANGED holder
-               /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed, 
+               /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed,
                                stopped >>
 
 look2(self) == /\ pc[self] = "look2"
                /\ IF LookAfterTake /\ reserved \notin {None, self}
                      THEN /\ holder' = None
                           /\ pc' = [pc EXCEPT ![self] = "wait"]
-                          /\ UNCHANGED << queue, reserved, woken, passed, 
+                          /\ UNCHANGED << queue, reserved, woken, passed,
                                           ahead, lapsed >>
                      ELSE /\ queue' = Without(queue, self)
                           /\ passed' = [passed EXCEPT ![self] = 0]
@@ -397,7 +397,7 @@ paused(self) == /\ pc[self] = "paused"
                    \/ /\ Resume
                       /\ stopped' = [stopped EXCEPT ![self] = FALSE]
                       /\ pc' = [pc EXCEPT ![self] = "wait"]
-                /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead, 
+                /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead,
                                 lapsed, saw >>
 
 pausedm(self) == /\ pc[self] = "pausedm"
@@ -406,7 +406,7 @@ pausedm(self) == /\ pc[self] = "pausedm"
                     \/ /\ Resume
                        /\ stopped' = [stopped EXCEPT ![self] = FALSE]
                        /\ pc' = [pc EXCEPT ![self] = "mine"]
-                 /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead, 
+                 /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead,
                                  lapsed, saw >>
 
 cs(self) == /\ pc[self] = "cs"
@@ -414,7 +414,7 @@ cs(self) == /\ pc[self] = "cs"
                             IF InQueue(t) /\ t # self THEN Cap(passed[t])
                             ELSE passed[t]]
             /\ pc' = [pc EXCEPT ![self] = "rel1"]
-            /\ UNCHANGED << holder, queue, reserved, woken, ahead, lapsed, 
+            /\ UNCHANGED << holder, queue, reserved, woken, ahead, lapsed,
                             stopped, saw >>
 
 rel1(self) == /\ pc[self] = "rel1"
@@ -425,13 +425,13 @@ rel1(self) == /\ pc[self] = "rel1"
                       ELSE /\ TRUE
                            /\ UNCHANGED reserved
               /\ pc' = [pc EXCEPT ![self] = "rel2"]
-              /\ UNCHANGED << holder, queue, woken, passed, ahead, lapsed, 
+              /\ UNCHANGED << holder, queue, woken, passed, ahead, lapsed,
                               stopped, saw >>
 
 rel2(self) == /\ pc[self] = "rel2"
               /\ holder' = None
               /\ pc' = [pc EXCEPT ![self] = "rel3"]
-              /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed, 
+              /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed,
                               stopped, saw >>
 
 rel3(self) == /\ pc[self] = "rel3"
@@ -441,7 +441,7 @@ rel3(self) == /\ pc[self] = "rel3"
                       ELSE /\ TRUE
                            /\ woken' = woken
               /\ pc' = [pc EXCEPT ![self] = "want"]
-              /\ UNCHANGED << holder, queue, reserved, passed, ahead, lapsed, 
+              /\ UNCHANGED << holder, queue, reserved, passed, ahead, lapsed,
                               stopped, saw >>
 
 thread(self) == want(self) \/ peek(self) \/ take1(self) \/ look1(self)
