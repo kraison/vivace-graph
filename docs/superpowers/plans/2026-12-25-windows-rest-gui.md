@@ -186,10 +186,10 @@ Most likely first. Each has its test in the task named.
 - `(%pathname-under-p path root)`: on Windows compares what
   `graph-db::%posix-realpath` says of both.
 
-- [ ] **Step 1: The tests compile.** Move `make-symlink`, use it in
+- [x] **Step 1: The tests compile.** Move `make-symlink`, use it in
   `static-symlink-escape-rejected`. That test now fails on Windows: status
   200, wanted 404.
-- [ ] **Step 2: Failing tests:**
+- [x] **Step 2: Failing tests:**
   - `static-paths-windows-reads-otherwise-are-never-looked-up`: with
     `%static-truename` swapped for one that records, every path of a table
     answers NIL and nothing was recorded. The table: a machine
@@ -208,12 +208,12 @@ Most likely first. Each has its test in the task named.
     name included.
   Run: `tests/windows.sh graph-db/gui-test`. Expected: those fail for the
   reasons measured above, but for the last, which passes.
-- [ ] **Step 3: The two functions and the check.** The refusal comes before
+- [x] **Step 3: The two functions and the check.** The refusal comes before
   `merge-pathnames`.
-- [ ] **Step 4: Run it on Windows and Linux.** Expected on Linux: no
+- [x] **Step 4: Run it on Windows and Linux.** Expected on Linux: no
   failures. On Windows two are left for task 2: the taken port and the
   over-large body.
-- [ ] **Step 5: CHANGELOG** ("Security") **and commit** (`the GUI on Windows
+- [x] **Step 5: CHANGELOG** ("Security") **and commit** (`the GUI on Windows
   asks for no file but its own`).
 
 ### Task 2: The listener has its port alone and ends its connections
@@ -239,7 +239,7 @@ Most likely first. Each has its test in the task named.
   `hunchentoot:initialize-connection-stream`. `start-http-listener` makes one
   on Windows; what it returns and signals does not change.
 
-- [ ] **Step 1: Failing tests,** in `rest-http-suite`, on every platform:
+- [x] **Step 1: Failing tests,** in `rest-http-suite`, on every platform:
   - `a-taken-port-is-refused-to-a-server`: the port held by a plain listener,
     by one with `:reuse-address`, and by another server of ours, on
     `127.0.0.1`, on every address (`0.0.0.0`) and on `::1`. Each signals
@@ -267,16 +267,16 @@ Most likely first. Each has its test in the task named.
     is refused and the first still answers.
   Expected on Linux: all pass. On Windows the tests of the port, the idle
   connection and the refusal fail.
-- [ ] **Step 2: `%listen-exclusively` with an address.** `listen-on-port` calls
+- [x] **Step 2: `%listen-exclusively` with an address.** `listen-on-port` calls
   it as before. `slave-connection-suite` still passes.
-- [ ] **Step 3: The stream and the acceptor.** Reading takes what has arrived
+- [x] **Step 3: The stream and the acceptor.** Reading takes what has arrived
   in one go, not octet by octet through the generic function, if that is
   measurably faster for a 5 MB body.
-- [ ] **Step 4: Run** `rest-http-suite`, `slave-connection-suite` and
+- [x] **Step 4: Run** `rest-http-suite`, `slave-connection-suite` and
   `graph-db/gui-test` on both systems. Expected: no failures, the GUI's
   `oversize-request-body-is-refused-before-it-is-decoded` among them. The
   system then joins `tests/windows-suites.txt`.
-- [ ] **Step 5: Docs** (CHANGELOG, `docs/architecture.md` where it describes
+- [x] **Step 5: Docs** (CHANGELOG, `docs/architecture.md` where it describes
   the listener) **and commit** (`an HTTP server on Windows has its port alone
   and ends its connections properly`).
 
@@ -293,11 +293,11 @@ Most likely first. Each has its test in the task named.
 - A program that cannot be started is an error that names the program and its
   setting, from `add-rest-user`, `delete-rest-user` and `auth-rest-user`.
 
-- [ ] **Step 1: The tests run on Windows.** `%fake-htpasswd` returns
+- [x] **Step 1: The tests run on Windows.** `%fake-htpasswd` returns
   `("sh" SCRIPT)` there. Expected: the two tests with the stand-in still fail,
   because the setting may not be a list yet, and three fail on the carriage
   return that `openssl` prints.
-- [ ] **Step 2: Failing tests:**
+- [x] **Step 2: Failing tests:**
   - `rest-auth-reads-windows-line-ends`: a file with CR LF, and one with both
     kinds, lets the right passwords in and refuses a wrong one.
   - `rest-auth-an-accented-password`: the known line
@@ -311,25 +311,25 @@ Most likely first. Each has its test in the task named.
     the real one.)
   - `htpasswd-may-be-a-list`: the stand-in gets the first arguments, then the
     same as before.
-- [ ] **Step 3: The settings, the error, the line's end.**
-- [ ] **Step 4: Run** `rest-suite` and `rest-http-suite` on both systems, and
+- [x] **Step 3: The settings, the error, the line's end.**
+- [x] **Step 4: Run** `rest-suite` and `rest-http-suite` on both systems, and
   once by hand on Windows with the real `openssl`: a user whose line was made
   as the docs say logs in with curl, and a wrong password gets 401. Both
   suites join `tests/windows-suites.txt`, and its "not here yet" part goes.
-- [ ] **Step 5: Docs:** `docs/windows.md`, "REST users"; the manual where it
+- [x] **Step 5: Docs:** `docs/windows.md`, "REST users"; the manual where it
   describes `*htpasswd-bin*`; CHANGELOG. **Commit** (`REST users on Windows`).
 
 ### Task 4: `visualize`
 
 **Files:** `algorithms/io.lisp`, `tests/algorithms/io-tests.lisp`.
 
-- [ ] **Step 1: Failing test** `visualize-without-a-file` (Windows only):
+- [x] **Step 1: Failing test** `visualize-without-a-file` (Windows only):
   called without `:file` it writes `graph.dot` in the user's temporary folder
   and returns that native path; the test puts back what was there. Expected:
   an error today, since `/var/tmp` does not exist.
-- [ ] **Step 2: The default on Windows** is `graph.dot` in
+- [x] **Step 2: The default on Windows** is `graph.dot` in
   `(uiop:temporary-directory)`, a native namestring as elsewhere.
-- [ ] **Step 3: Run** `graph-db/algorithms-test` on both systems. Manual and
+- [x] **Step 3: Run** `graph-db/algorithms-test` on both systems. Manual and
   CHANGELOG. **Commit** (`visualize on Windows writes to the temporary
   folder`).
 
@@ -350,44 +350,44 @@ Most likely first. Each has its test in the task named.
   none and stops none. The far end of `ON_HOST` uses it.
 - `CHROME` as now; without it, on Windows, the installed Chrome or Edge.
 
-- [ ] **Step 1: The runner in Git Bash.** Then run it from Windows with
+- [x] **Step 1: The runner in Git Bash.** Then run it from Windows with
   `ON_HOST`. Expected: the three failures measured above.
-- [ ] **Step 2: The three checks wait for what they look at,** as the others
+- [x] **Step 2: The three checks wait for what they look at,** as the others
   do, instead of for a moment: `I7 3.4 removing something else...`,
   `click #find-rows li.find-row` and `R7 3.4 another graph...`. What they
   check does not change. Expected: 199 checks from Windows, no failures, and
   no error of the page.
-- [ ] **Step 3: What must fail:** a host that does not answer, a tree that is
+- [x] **Step 3: What must fail:** a host that does not answer, a tree that is
   not there, a check broken on purpose, and the runner stopped halfway. Each
   exits with 1 or 2 and a reason, and no Lisp, browser, node or ssh process
   stays behind on either host.
-- [ ] **Step 4: Run it on Linux** as before. Expected: 199, no failures.
-- [ ] **Step 5: By hand,** once: `start-gui` on a store on the laptop, opened
+- [x] **Step 4: Run it on Linux** as before. Expected: 199, no failures.
+- [x] **Step 5: By hand,** once: `start-gui` on a store on the laptop, opened
   in a browser there: the roster, a node, a query in the workbench. This is
   what the design calls finished.
-- [ ] **Step 6: Docs and commit** (`the GUI's browser run works from
+- [x] **Step 6: Docs and commit** (`the GUI's browser run works from
   Windows`).
 
 ### Task 6: The whole of it
 
-- [ ] **Step 1: Docs.** `docs/windows.md`: REST and the GUI work; no HTTPS and
+- [x] **Step 1: Docs.** `docs/windows.md`: REST and the GUI work; no HTTPS and
   what follows from it; the firewall's question for a server that is not on
   loopback; REST users without `htpasswd`; the browser run. The first
   paragraph no longer names a part that is not ported. The README's list of
   platforms. The design's phase 3: what was found. `docs/architecture.md` and
   its figures if the listener's threads are drawn there.
-- [ ] **Step 2: On Windows** `tests/windows.sh`, everything in the list, about
+- [x] **Step 2: On Windows** `tests/windows.sh`, everything in the list, about
   70 minutes, and `tests/check-build-warnings.sh`.
-- [ ] **Step 3: On Linux** the main suite, `graph-db/gui-test`,
+- [x] **Step 3: On Linux** the main suite, `graph-db/gui-test`,
   `graph-db/algorithms-test`, `tests/check-build-warnings.sh` and the browser
   run; `rest-suite` and `rest-http-suite` under CCL and ECL too.
-- [ ] **Step 4: Coverage.** `tests/coverage.sh` and
+- [x] **Step 4: Coverage.** `tests/coverage.sh` and
   `tests/coverage-report.py changed` on both systems. Each line no test ran
   gets a test or a reason. For each fix, take it out and watch its test fail.
-- [ ] **Step 5: One fresh reviewer** of the whole branch, with this plan, the
+- [x] **Step 5: One fresh reviewer** of the whole branch, with this plan, the
   spec and the review focus, before the long list of step 2. One pass of
   fixes, each with a test that failed first.
-- [ ] **Step 6: Merge into `windows-port`,** close #10012, update #10003.
+- [x] **Step 6: Merge into `windows-port`,** close #10012, update #10003.
   Pushing waits for Kevin's word; then the arm64 and Linux runs are started
   by hand.
 
