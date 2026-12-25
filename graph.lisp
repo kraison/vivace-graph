@@ -515,6 +515,7 @@ condition unchanged."
       (ignore-errors (%close-open-resource (indexes graph)))
       (ignore-errors (%close-open-resource (heap graph)))
       (ignore-errors (close-replication-log graph))
+      (ignore-errors (close-store-log graph))
       (ignore-errors
         (when (and (slot-exists-p graph 'applied-op-ids)
                    (slot-boundp graph 'applied-op-ids)
@@ -698,6 +699,7 @@ condition unchanged."
         (attach-to-system-clock graph system-clock))
       (ensure-directories-exist (persistent-transaction-directory graph))
       (init-replication-log graph)
+      (open-store-log graph)
       ;; Build the DEF-UNIQUE constraints registered for this graph, as
       ;; OPEN-GRAPH does.  A fresh graph has no nodes, so this registers empty
       ;; indexes rather than scanning -- but registration is what lets an
@@ -1242,9 +1244,14 @@ policy.dat's ~S; the file wins."
         ;; applied.  Capture that BEFORE the replay marks/consumes them.
         ;; A flagged file is one of a kill's traces only where the store
         ;; was not closed (GH #10027).
-        (let ((crash-recovery-p (and (if (%gos-inherited-marker state)
-                                         (transaction-files graph)
-                                         (recovery-transaction-files graph))
+        ;; The log is opened by any role: a store that was a plain one
+        ;; may hold a record that is not applied (GH #10077).
+        (open-store-log graph)
+        (let ((crash-recovery-p (and (or (if (%gos-inherited-marker state)
+                                             (transaction-files graph)
+                                             (recovery-transaction-files
+                                              graph))
+                                         (commit-log-replay-due-p graph))
                                      t))
               (count-scan-p nil))
           ;; The count roots are reopened before the replay too, and
@@ -1253,7 +1260,11 @@ policy.dat's ~S; the file wins."
           (setf count-scan-p
                 (prepare-count-recovery graph crash-recovery-p))
           (delete-left-files (transaction-manager graph) :wait t)
+          ;; The .txn files first: where both are, the files are older.
           (recover-transactions graph)
+          (replay-commit-log graph)
+          (unless (uses-commit-log-p graph)
+            (close-store-log graph))
           ;; The heap is collected where a leak can be: on a recovering
           ;; open, or when the caller asks.  GC-HEAP walks every node,
           ;; so a clean open leaves it out (GH #510).  After the
@@ -1354,7 +1365,8 @@ those apart (GH #518)."
                    replication-key package (buffer-pool-p t)
                    (gc-heap-p :recovery)
                    (buffer-pool-size 100000)
-                   (accept-versions (list +storage-version+))
+                   (accept-versions (list +storage-version+
+                                          +log-storage-version+))
                    keep-revisions regenerate-views
                    peer-role origin-id peer-host
                    export-predicate device-registry merge-policy
@@ -1701,6 +1713,9 @@ a snapshot failure does NOT abort the close (GH #120)."
           (log:error "The next open applies ~A again: it can be neither ~
 marked nor deleted (~A)" (older-transaction-file c)
                          (older-transaction-cause c))))
+      ;; Before the marker goes: a log that cannot be flushed leaves a
+      ;; note, and the next open refuses (GH #10077).
+      (close-store-log graph)
       ;; A marker already gone here means someone deleted it mid-session
       ;; (or a bug); the close itself succeeded, so warn rather than
       ;; signal FILE-ERROR after a completed teardown.  Attempt-and-catch,

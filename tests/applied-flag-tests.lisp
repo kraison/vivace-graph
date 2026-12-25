@@ -1,6 +1,10 @@
 ;;;; tests/applied-flag-tests.lisp -- a transaction's log file says when
 ;;;; it has been applied, or refused, and no open replays it then (GH
 ;;;; #10027).  So a file that cannot be deleted stops nothing.
+;;;;
+;;;; The stores here are masters: a plain store has a commit log and no
+;;;; such file since GH #10077 (tests/commit-durability-tests.lisp); a
+;;;; master, a slave, a peer and a memory graph keep theirs.
 
 (in-package #:graph-db/test)
 
@@ -51,11 +55,15 @@ deleted, or renamed to .committed."
   `(%af-call-with-kept-files ,stays-p (lambda () ,@body)))
 
 (defun %af-make (path)
-  (make-graph :af-graph path :buffer-pool-size 1000))
+  (make-graph :af-graph path :buffer-pool-size 1000
+                             :master-p t :replication-port 0
+                             :replication-key "k"))
 
 (defun %af-open (path)
   (open-graph :af-graph path :buffer-pool-size 1000
-                             :if-not-closed :recover))
+                             :if-not-closed :recover
+                             :master-p t :replication-port 0
+                             :replication-key "k"))
 
 (defun %af-add (tag &key (size 1) (label "new"))
   "Commit an item to *GRAPH*."

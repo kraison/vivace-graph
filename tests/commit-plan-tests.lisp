@@ -671,15 +671,30 @@ then passed the outer commit by, as older."
 
 (defun %cp-call-seeing-logs (function see)
   "Call FUNCTION; SEE gets the octets and the place of each log file that
-is to be put in its place."
+is to be put in its place.  Of a store with a commit log (GH #10077):
+what the file of each record would be, and where, before it is
+appended; an open applies such a file as one an older engine left."
   (%af-call-swapping
-   'graph-db::%posix-rename
+   'graph-db::commit-log-append
    (lambda (old)
-     (lambda (from to)
-       (when (search ".txn" (namestring to))
-         (funcall see (%rl-octets from) to))
-       (funcall old from to)))
-   function))
+     (lambda (log id body crc)
+       (let ((octets (copy-seq body)))
+         (graph-db::serialize-uint64 octets id
+                                     graph-db::+tx-header-id-offset+)
+         (funcall see octets
+                  (merge-pathnames
+                   (format nil "~16,'0X.txn" id)
+                   (graph-db::commit-log-directory log))))
+       (funcall old log id body crc)))
+   (lambda ()
+     (%af-call-swapping
+      'graph-db::%posix-rename
+      (lambda (old)
+        (lambda (from to)
+          (when (search ".txn" (namestring to))
+            (funcall see (%rl-octets from) to))
+          (funcall old from to)))
+      function))))
 
 (test a-refusal-in-the-plan-leaves-the-store-working
   "For the next commit, a replay of a log file, and a close and an open."

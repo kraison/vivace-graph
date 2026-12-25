@@ -160,6 +160,11 @@ are not checked against the registry.")
 ;; MIGRATE-GRAPH (snapshot + replay); a v1 or v2 graph is refused at
 ;; OPEN-GRAPH, not silently misread.
 (alexandria:define-constant +storage-version+     #x03)
+;; A store whose commits are in a commit log (commit-log.lisp) says so in
+;; its heap, so that an engine without the log refuses it: after a kill
+;; that engine would apply part of the last commit.  The nodes are as in
+;; +STORAGE-VERSION+ (GH #10077; spec, section 9).
+(alexandria:define-constant +log-storage-version+ #x04)
 
 (defvar *log-segment-size* (* 64 1024 1024)
   "A commit log's segment is not appended to once it holds this many

@@ -275,7 +275,9 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    ;; entirely when this is set.  Per-graph slot, not a dynamic variable --
    ;; a special would leak suppression to any OTHER graph committing on the
    ;; same thread.  NIL by default: an ordinary graph is never suppressed.
-   (wal-suppressed-p :accessor wal-suppressed-p :initform nil)))
+   (wal-suppressed-p :accessor wal-suppressed-p :initform nil)
+   ;; The open COMMIT-LOG of a store that keeps one, or NIL (GH #10077).
+   (commit-log :accessor commit-log :initform nil)))
 
 (defstruct epoch-lease
   "A shadow store's leased txn-id range [START, END) (GH #170).  NEXT is
@@ -544,6 +546,16 @@ peer that has them open."
 (defgeneric peer-graph-p (thing)
   (:method ((graph peer-graph)) graph)
   (:method (thing) nil))
+
+(defgeneric uses-commit-log-p (graph)
+  (:documentation "True if GRAPH's commits go to a commit log
+(commit-log.lisp): a plain store on disk.  A master, a slave, a peer and
+a memory graph keep a .txn file for each until units 3 and 4 of GH
+#10085.")
+  (:method ((graph graph)) t)
+  (:method ((graph master-graph)) nil)
+  (:method ((graph slave-graph)) nil)
+  (:method ((graph peer-graph)) nil))
 
 (defgeneric journals-own-feed-p (graph)
   (:documentation "True if GRAPH appends its OWN committed transactions to a

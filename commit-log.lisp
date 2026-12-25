@@ -422,6 +422,9 @@ COMMIT-NOT-DURABLE when a flush fails."
 
 ;;; --- Open, append, read, close --------------------------------------------
 
+;; Tests swap these; ECL would compile a same-file call directly.
+(declaim (notinline commit-log-append commit-log-await))
+
 (defun open-commit-log (directory &key (mark 0) (with-lock #'funcall)
                                     on-stop)
   "Open the commit log in DIRECTORY, made if it is not there.  The last

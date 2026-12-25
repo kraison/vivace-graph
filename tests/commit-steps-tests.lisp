@@ -149,18 +149,36 @@ condition's type."
 
 (defun %cs-log-file (g)
   "The log file of %CS-COMMIT on G, which is refused: => its octets and
-its place."
-  (let ((octets nil) (place nil) (*graph* g))
-    (%af-call-swapping
-     'graph-db::%posix-rename
-     (lambda (old)
-       (lambda (from to)
-         (cond ((search ".txn" (namestring to))
-                (setf octets (%rl-octets from) place to)
-                (error "refused"))
-               (t (funcall old from to)))))
-     (lambda () (ignore-errors (%cs-commit))))
-    (values octets place)))
+its place.  Of a store with a commit log: what its file would be, the
+id in its header, and where; the third value is that id."
+  (let ((octets nil) (place nil) (id nil) (*graph* g))
+    (if (graph-db::commit-log g)
+        (%af-call-swapping
+         'graph-db::commit-log-append
+         (lambda (old)
+           (declare (ignore old))
+           (lambda (log record-id body crc)
+             (declare (ignore log crc))
+             (setf octets (copy-seq body)
+                   id record-id
+                   place (make-pathname
+                          :name (format nil "~16,'0X" id) :type "txn"
+                          :defaults
+                          (graph-db::persistent-transaction-directory g)))
+             (graph-db::serialize-uint64
+              octets id graph-db::+tx-header-id-offset+)
+             (error 'graph-db:log-append-error :cause "refused")))
+         (lambda () (ignore-errors (%cs-commit))))
+        (%af-call-swapping
+         'graph-db::%posix-rename
+         (lambda (old)
+           (lambda (from to)
+             (cond ((search ".txn" (namestring to))
+                    (setf octets (%rl-octets from) place to)
+                    (error "refused"))
+                   (t (funcall old from to)))))
+         (lambda () (ignore-errors (%cs-commit)))))
+    (values octets place id)))
 
 (defun %cs-receive (g &optional (around #'funcall))
   "Apply %CS-COMMIT to the slave G as FOLLOW-MASTER does what it reads.
@@ -225,12 +243,24 @@ each a create, and none that is deleted.  AROUND is %CS-RECEIVE's."
            (map-edges #'id g :collect-p t :edge-type 'cs-link))))
 
 (defun %cs-replay (g role path)
-  "Close G, put the log file of %CS-COMMIT where a kill leaves it, and
-open the store, which applies it.  => the open store."
-  (multiple-value-bind (octets place) (%cs-log-file g)
-    (%cs-close g)
-    (%rl-write-file octets place)
-    (%cs-open role path)))
+  "Close G, put the log file of %CS-COMMIT, or its record in the commit
+log, where a kill leaves it, and open the store, which applies it.  =>
+the open store."
+  (let ((log-p (graph-db::commit-log g))
+        (directory (graph-db::persistent-transaction-directory g)))
+    (multiple-value-bind (octets place id) (%cs-log-file g)
+      (%cs-close g)
+      (if log-p
+          ;; The record's body has no id in its header.
+          (let ((log (graph-db::open-commit-log directory))
+                (body (copy-seq octets)))
+            (graph-db::serialize-uint64
+             body 0 graph-db::+tx-header-id-offset+)
+            (graph-db::commit-log-append log id body
+                                         (graph-db::crc32c body))
+            (graph-db::close-commit-log log))
+          (%rl-write-file octets place))
+      (%cs-open role path))))
 
 ;;; --- The fault ------------------------------------------------------------
 
@@ -307,10 +337,10 @@ not."
     (graph-db::ix-remove 1)
     (graph-db::finish-count-pass 1)
     (graph-db::reap-old-versions 1)
-    (graph-db::persist-highest-transaction-id 1)
-    (graph-db::%flag-transaction-file 1))
-  "The steps of an apply and of what surrounds it, in their order: a
-function, and which call of it the fault comes before.")
+    (graph-db::persist-highest-transaction-id 1))
+  "The steps of an apply, in their order: a function, and which call of
+it the fault comes before.  The last is the mark that an open's replay
+goes by (GH #10077).")
 
 (defun %cs-run (role fault step)
   "Make a store for ROLE and commit to it, or what ROLE does instead,
@@ -378,8 +408,9 @@ an open; nothing when the caller got an error, all when it got none."
 
 ;;; --- What is known to be broken -------------------------------------------
 
-(defparameter *cs-broken-by-an-error* (butlast *cs-steps*)
-  "The last is the mark, and a commit does without it.")
+(defparameter *cs-broken-by-an-error* *cs-steps*
+  "Before the mark too: the commit is whole then, and the caller is told
+of an error.")
 
 (test a-commit-that-nothing-stops-is-whole
   (is (null (%cs-broken :none :steps '((graph-db::prepare-count-pass 1))))))
@@ -412,11 +443,12 @@ until it is taken off the list."
               (graph-db::forget-peer-conflicts 1)))
     (t *cs-few*)))
 
-(defmacro with-cs-store ((g before) &body body)
-  "BODY with G a new store, *GRAPH* too, and BEFORE its state."
+(defmacro with-cs-store ((g before &optional (role :commit)) &body body)
+  "BODY with G a new store for ROLE, *GRAPH* too, and BEFORE its state.
+:COMMIT's has a commit log; :PEER's keeps a log file for each commit."
   (let ((dir (gensym "DIR")))
     `(with-temp-directory (,dir)
-       (let* ((,g (%cs-make :commit (namestring ,dir)))
+       (let* ((,g (%cs-make ,role (namestring ,dir)))
               (*graph* ,g)
               (,before (%cs-state ,g)))
          (declare (ignorable ,before))
@@ -476,9 +508,10 @@ until it is taken off the list."
                    ((graph-db::transaction-manager g))
                  (bt:signal-semaphore taken)
                  (bt:wait-on-semaphore let-go :timeout 20))))
+        ;; What a commit to a log does before the lock (GH #10077).
         (is (eq :limit
                 (%af-call-swapping
-                 'graph-db::prepare-tx-persistence
+                 'graph-db::assemble-tx-bytes
                  (lambda (old)
                    (lambda (tx)
                      (let ((me (bt:current-thread)))
@@ -512,17 +545,23 @@ until it is taken off the list."
       (is (equal '(1 7 nil 4) (getf (%cs-state g) :unique))))))
 
 (test a-limit-in-the-clean-up-leaves-no-log-file
-  (with-cs-store (g before)
-    (is (eq :limit
-            (%af-call-swapping
-             'graph-db::discard-transaction-file
-             (lambda (old)
-               (lambda (&rest arguments)
-                 (%cs-fault :limit)
-                 (apply old arguments)))
-             (lambda () (%cs-outcome #'%cs-commit)))))
-    (is (null (%rl-files g "txn")))
-    (is (equal '(1 7 nil 4) (getf (%cs-state g) :unique)))))
+  "A device's clean-up deletes its log file; a store with a commit log
+waits there for its flush (GH #10077)."
+  (loop for (role step) in '((:peer graph-db::discard-transaction-file)
+                             (:commit graph-db::await-durable))
+        do (with-cs-store (g before role)
+             (is (eq :limit
+                     (%af-call-swapping
+                      step
+                      (lambda (old)
+                        (lambda (&rest arguments)
+                          (%cs-fault :limit)
+                          (apply old arguments)))
+                      (lambda () (%cs-outcome #'%cs-commit))))
+                 "~A" role)
+             (is (null (%rl-files g "txn")) "~A" role)
+             (is (equal '(1 7 nil 4) (getf (%cs-state g) :unique))
+                 "~A" role))))
 
 (test a-transaction-says-whether-it-took-effect
   "NIL in its body and after a refusal, true after a limit that came late."
@@ -735,15 +774,22 @@ ended, whether the hook was called, and what was logged."
       (values outcome called text))))
 
 (test a-late-limit-skips-the-hooks-and-the-log-says-so
-  "In the writing, and while the log file is deleted after it."
-  (dolist (step '(graph-db::apply-tx-write
-                  graph-db::discard-transaction-file nil))
-    (with-cs-store (g before)
-      (multiple-value-bind (outcome called text) (%cs-late-limit step)
-        (is (eq (if step :limit :ok) outcome) "~A" step)
-        (is (eq (null step) called) "~A" step)
-        (is (eq (null step) (null (search "hooks" text))) "~A: ~A" step text))
-      (is (not (equal before (%cs-state g))) "~A" step))))
+  "In the writing, and after it: while a device's log file is deleted, or
+a commit waits for its flush (GH #10077)."
+  (loop for (role step) in '((:commit graph-db::apply-tx-write)
+                             (:commit graph-db::await-durable)
+                             (:commit nil)
+                             (:peer graph-db::apply-tx-write)
+                             (:peer graph-db::discard-transaction-file)
+                             (:peer nil))
+        do (with-cs-store (g before role)
+             (multiple-value-bind (outcome called text)
+                 (%cs-late-limit step)
+               (is (eq (if step :limit :ok) outcome) "~A ~A" role step)
+               (is (eq (null step) called) "~A ~A" role step)
+               (is (eq (null step) (null (search "hooks" text)))
+                   "~A ~A: ~A" role step text))
+             (is (not (equal before (%cs-state g))) "~A ~A" role step))))
 
 (test the-log-says-hooks-are-skipped-only-when-they-are
   "Not of a transaction that did not take effect, nor where there are none."
@@ -1015,14 +1061,22 @@ before anything newer."
       (is (= 1 (length (graph-db::unmarked-files tm)))))))
 
 (test a-commit-that-only-read-leaves-nothing-to-settle
-  "Its file cannot be marked either, and an open that applies it again
-changes nothing."
-  (with-cs-store (g before)
+  "A device's file cannot be marked either, and an open that applies it
+again changes nothing.  A store with a commit log has no record of it
+(GH #10077)."
+  (with-cs-store (g before :peer)
     (with-stuck-files (nil nil)
       (with-transaction () (lookup-vertex (id (%cs-find "a"))))
       (is (= 1 (length (%rl-files g "txn"))))
       (is (null (graph-db::unmarked-files
-                 (graph-db::transaction-manager g)))))))
+                 (graph-db::transaction-manager g))))))
+  (with-cs-store (g before)
+    (let ((position (graph-db::commit-log-position
+                     (graph-db::commit-log g))))
+      (with-transaction () (lookup-vertex (id (%cs-find "a"))))
+      (is (null (%rl-files g "txn")))
+      (is (= position (graph-db::commit-log-position
+                       (graph-db::commit-log g)))))))
 
 (test a-file-that-cannot-go-is-listed-once
   (with-cs-store (g before)

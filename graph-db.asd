@@ -862,6 +862,7 @@ cl-temporal-extent."
                (:file "commit-steps-tests")
                (:file "commit-plan-tests")   ; GH #10043
                (:file "commit-log-tests")    ; GH #10077
+               (:file "commit-durability-tests") ; GH #10077
                (:file "mailbox-tests") ; GH #557
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140
