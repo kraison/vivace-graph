@@ -1,5 +1,19 @@
 (in-package :graph-db)
 
+(defun %rename-file (old new)
+  "%POSIX-RENAME of a file, of pathnames or Lisp namestrings."
+  (%posix-rename (%native-path (pathname old))
+                 (%native-path (pathname new))))
+
+(defun %directory-pathname (path)
+  "The directory at PATH, a pathname or a Lisp namestring, with or without
+a last slash.  Trap: UIOP:ENSURE-DIRECTORY-PATHNAME escapes the last name of
+one without a second time, so that a^b becomes a^^b (GH #10009)."
+  (if (uiop:directory-pathname-p path)
+      (pathname path)
+      (uiop:ensure-directory-pathname
+       (concatenate 'string (namestring path) "/"))))
+
 (defun dbg (fmt &rest args)
   (apply #'format t fmt args)
   (terpri))

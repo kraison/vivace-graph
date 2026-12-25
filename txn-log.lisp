@@ -17,10 +17,10 @@ good snapshot out, and it stays as evidence (GH #441)."
                                 (eq :complete
                                     (%snapshot-completeness file))))
                          (uiop:directory-files
-                          (uiop:ensure-directory-pathname dir)))
+                          (%directory-pathname dir)))
                         '> :key 'file-write-date)))
     (loop for file in (nthcdr keep complete)
-          do (delete-file file)
+          do (%delete-file file)
           collect file)))
 
 (defmethod snapshot ((graph graph) &key include-deleted-p
@@ -62,13 +62,7 @@ list deleted (GH #441)."
                      ;; "txn-log/snap-*" glob never look -- and renamed up
                      ;; only once BACKUP has written its completion
                      ;; trailer, so an interrupted snapshot never bears
-                     ;; the snap- name at all (GH #127).  The partial
-                     ;; keeps the SAME dot-free basename: RENAME-FILE
-                     ;; merges a missing TYPE from the old pathname, so a
-                     ;; dotted temp name ("in-progress.snap-X") comes out
-                     ;; the other side as "snap-X.snap-X" -- matching the
-                     ;; ^snap- regex but not the type-less glob every
-                     ;; operator script uses.  Measured, not guessed.
+                     ;; the snap- name at all (GH #127).
                      ;; The partial is deleted on the way out; a crash
                      ;; that skips even that leaves it inert in the
                      ;; subdirectory.
@@ -82,10 +76,10 @@ list deleted (GH #441)."
                        (setq count (backup graph tmp-file
                                            :include-deleted-p
                                            include-deleted-p))
-                       (rename-file tmp-file snap-file)
+                       (%rename-file tmp-file snap-file)
                        (setq renamed t))
                   (when (and (not renamed) (probe-file tmp-file))
-                    (ignore-errors (delete-file tmp-file))))
+                    (ignore-errors (%delete-file tmp-file))))
                 ;; Only once this snapshot is in place: a failed write
                 ;; unwinds past here and prunes nothing (GH #441).
                 (when keep
@@ -158,7 +152,7 @@ the cut and report success (GH #127, the #146 chain).  A legacy file
                            ;; /x/: some UIOPs merge a non-directory
                            ;; pathname as given (GH #461).
                            (uiop:directory-files
-                            (uiop:ensure-directory-pathname dir)))
+                            (%directory-pathname dir)))
                           '> :key 'file-write-date)))
     (dolist (file candidates)
       (ecase (%snapshot-completeness file)
@@ -176,9 +170,9 @@ the cut and report success (GH #127, the #146 chain).  A legacy file
 (defmethod replay ((graph graph) txn-dir package-name &key (check-integrity-p t))
   (let ((rec-path (merge-pathnames
                    "migrations.sexp"
-                   (uiop:ensure-directory-pathname (location graph)))))
+                   (%directory-pathname (location graph)))))
     (when (probe-file rec-path)
-      (delete-file rec-path)))
+      (%delete-file rec-path)))
   (let ((snapshot (find-newest-snapshot txn-dir)))
     (when snapshot
       (recreate-graph graph snapshot :package-name package-name))

@@ -13,26 +13,28 @@
 set -u
 
 HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$HERE/tests/env.sh"
 if [ -n "${SI_TREE:-}" ]; then
-  export CL_SOURCE_REGISTRY="$SI_TREE//:"
+  export CL_SOURCE_REGISTRY="$(source_registry "$SI_TREE")"
 else
-  export CL_SOURCE_REGISTRY="${CL_SOURCE_REGISTRY:-$HERE//:}"
+  export CL_SOURCE_REGISTRY="${CL_SOURCE_REGISTRY:-$(source_registry "$HERE")}"
 fi
 
-SI_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-saved-image-XXXXXX")/"
+si_made="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-saved-image-XXXXXX")"
+trap 'rm -rf -- "${si_made:?}"' EXIT
+SI_ROOT="$(native_path "$si_made")/"
 export SI_ROOT
-trap 'rm -rf -- "${SI_ROOT:?}"' EXIT
 out="${SI_ROOT}out"
 
 # The ids are used once before the save, so that a state made at the
-# first use is in the image too.
-sbcl --noinform --non-interactive \
+# first use is in the image too.  Its bare name: tests/env.sh says why.
+(cd "$si_made" && sbcl --noinform --non-interactive \
      --load "$HOME/quicklisp/setup.lisp" \
      --eval '(asdf:load-system :graph-db/core)' \
      --load "$HERE/tests/saved-image-ids.lisp" \
      --eval '(progn (graph-db::gen-v8-uuid 1) (graph-db::gen-op-id)
                     (graph-db::gen-id) (graph-db::gen-vertex-id))' \
-     --eval "(sb-ext:save-lisp-and-die \"${SI_ROOT}image\")" \
+     --eval '(sb-ext:save-lisp-and-die "image")') \
      > "${SI_ROOT}build.log" 2>&1
 [ -s "${SI_ROOT}image" ] || {
   echo "saved-image-ids: no image was saved" >&2
@@ -42,9 +44,10 @@ sbcl --noinform --non-interactive \
 
 : > "$out"
 for start in 1 2 3; do
-  sbcl --core "${SI_ROOT}image" --noinform --dynamic-space-size 2048 \
-       --no-userinit --non-interactive \
-       --eval "(graph-db::si-start $start)" > "${SI_ROOT}log" 2>&1
+  (cd "$si_made" &&
+   sbcl --core image --noinform --dynamic-space-size 2048 \
+        --no-userinit --non-interactive \
+        --eval "(graph-db::si-start $start)") > "${SI_ROOT}log" 2>&1
   grep -a "^START \|^ID " "${SI_ROOT}log" >> "$out"
   grep -a -q "^START $start " "${SI_ROOT}log" || {
     echo "saved-image-ids: start $start failed" >&2

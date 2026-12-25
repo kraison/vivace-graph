@@ -13,28 +13,33 @@
 # exits 0 only when the store reads as before the commit when it was killed
 # before the log file had its name, and as after it in every other round.
 #
-# CK_JOBS sets how many rounds run at once (default 1).  The scratch stores
-# go under ${TMPDIR:-/tmp}/graph-db-commit-kill-* and are removed at the
-# end, unless a round failed: then they are kept.
+# CK_JOBS sets how many rounds run at once (default 1; on Windows leave it,
+# see docs/windows.md).  The scratch stores go under
+# ${TMPDIR:-/tmp}/graph-db-commit-kill-* and are removed at the end, unless
+# a round failed: then they are kept.
 
 set -u
 
 HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
-export CL_SOURCE_REGISTRY="$HERE//:"
+. "$HERE/tests/env.sh"
+export CL_SOURCE_REGISTRY="$(source_registry "$HERE")"
 
 TOP="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-commit-kill-XXXXXX")"
 export HERE TOP
-export CK_REFERENCE="$TOP/reference"
+export CK_REFERENCE="$(native_path "$TOP")/reference"
 
 # The engine is in this image, so every process makes the same node ids
 # (#10028): no round makes nodes in two of them.
-if ! sbcl --dynamic-space-size 16384 --non-interactive \
+# By its bare name: tests/env.sh says why.
+if ! (cd "$TOP" &&
+     sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
+     --load "$HERE/tests/features.lisp" \
      --eval '(require :asdf)' \
      --eval '(unless (find-package :ql)
                (load (merge-pathnames "quicklisp/setup.lisp"
                                       (user-homedir-pathname))))' \
      --eval '(asdf:load-system :graph-db/test)' \
-     --eval "(sb-ext:save-lisp-and-die \"$TOP/test.core\")" \
+     --eval '(sb-ext:save-lisp-and-die "test.core")') \
      > "$TOP/image.log" 2>&1
 then
   echo "graph-db/test could not be loaded"
@@ -44,15 +49,16 @@ fi
 
 # exec, so that a backgrounded run's $! is SBCL itself.
 run () {
-  exec sbcl --core "$TOP/test.core" \
+  cd "$TOP" || exit 1
+  exec sbcl --core test.core \
        --dynamic-space-size 2048 --non-interactive \
-       --load "$HERE/tests/commit-kill.lisp"
+       --load "$(native_path "$HERE/tests/commit-kill.lisp")"
 }
 
 round () {
   local n="$1" dir="$TOP/$1" log="$TOP/writer-$1.log" writer line
   mkdir -p "$dir"
-  export CK_STEP="$n" CK_ROOT="$dir/"
+  export CK_STEP="$n" CK_ROOT="$(native_path "$dir")/"
   (CK_MODE=write run) > "$log" 2>&1 &
   writer=$!
   for _ in $(seq 1 1200); do
@@ -65,16 +71,14 @@ round () {
     kill -9 "$writer" 2>/dev/null
     return
   fi
-  # macOS prints the program's whole path, Linux its name.
-  case "$(ps -o comm= -p "$writer")" in
-    sbcl|*/sbcl) ;;
-    *) echo "round $n: FAILED, process $writer is not the writer's SBCL"
-       return ;;
-  esac
+  if [ "$(program_of "$writer")" != sbcl ]; then
+    echo "round $n: FAILED, process $writer is not the writer's SBCL"
+    return
+  fi
   kill -9 "$writer" 2>/dev/null
   wait "$writer" 2>/dev/null
   (CK_MODE=check run) > "$TOP/checker-$n.log" 2>&1
-  line="$(grep '^CHECK' "$TOP/checker-$n.log")"
+  line="$(grep '^CHECK' "$TOP/checker-$n.log" | tr -d '\r')"
   case "$line" in
     *" state=before wanted=before "*|*" state=after wanted=after "*)
       echo "round $n: $line"
@@ -82,21 +86,27 @@ round () {
     *) echo "round $n: FAILED ${line:-, no CHECK line ($TOP/checker-$n.log)}" ;;
   esac
 }
-export -f run round
+export -f run round native_path program_of
 
 mkdir "$TOP/reference-store"
-steps="$( (export CK_ROOT="$TOP/reference-store/"
+steps="$( (export CK_ROOT="$(native_path "$TOP/reference-store")/"
            CK_MODE=reference run) 2>"$TOP/reference.log" |
-         sed -n 's/^STEPS //p')"
+         tr -d '\r' | sed -n 's/^STEPS //p')"
 if [ -z "$steps" ]; then
   echo "a commit that is not killed did not work ($TOP/reference.log)"
   exit 1
 fi
 
-seq "${1:-1}" "${2:-$steps}" |
+rounds="$(seq "${1:-1}" "${2:-$steps}")"
+printf '%s\n' "$rounds" |
   xargs -P "${CK_JOBS:-1}" -I{} bash -c 'round "$1"' _ {} | tee "$TOP/verdict"
 
-if grep -q FAILED "$TOP/verdict" || ! [ -s "$TOP/verdict" ]; then
+# xargs stops when what it runs is killed: every round needs its line.
+for n in ${rounds:-none}; do
+  grep -q "^round $n: " "$TOP/verdict" ||
+    echo "round $n: FAILED, it has no verdict" | tee -a "$TOP/verdict"
+done
+if grep -q FAILED "$TOP/verdict"; then
   echo "kept: $TOP"
   exit 1
 fi

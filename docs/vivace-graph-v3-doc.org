@@ -586,7 +586,7 @@ The clean-shutdown flag is what makes recovery cheap: it is cleared (and synced)
 How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database in an inconsistent state? It uses a simple but effective mechanism: the "dirty file."
 
 - *On Startup:* When you call ~make-graph~ or ~open-graph~, a hidden file named ~.dirty~ is created in the root of your database directory.
-- *On Shutdown:* When you call ~close-graph~, all files are safely synced to disk, and only then is the ~.dirty~ file deleted.
+- *On Shutdown:* When you call ~close-graph~, all files are safely synced to disk, and only then is the ~.dirty~ file deleted. When a file could not be synced, as on a full or failing disk, the close still completes, but keeps ~.dirty~ and then signals ~close-lost-writes-error~ (#10021). Its readers ~close-lost-writes-location~ and ~close-lost-writes-files~ name the store and the files. Recovery does not bring such writes back, since the log files of applied commits are gone: go back to a backup or a snapshot. ~dirty-marker-left-error~ says instead that everything was saved and only the marker could not be deleted (~dirty-marker-left-location~, ~dirty-marker-left-cause~). Vector segments are not covered by either.
 - *On Next Startup:* When you next call ~open-graph~, it first checks for the existence of the ~.dirty~ file.
   - If the file is *not* present, it means the last session was closed cleanly. The graph opens normally.
   - If the file *is* present, it means the application crashed or was killed before ~close-graph~ could complete. The database is potentially in an inconsistent state, and ~open-graph~ signals ~store-not-closed-cleanly-error~ (its ~store-not-closed-location~ reader names the store), refusing to open; the recovery procedure is to delete the ~.dirty~ marker and reopen — ~open-graph~ then runs recovery itself, replaying the ~tx/*.txn~ files in filename order. A commit marks its file as applied, in the file's header, before a later commit can be applied, and an open replays no marked file (#10027). So one that is still there, because the process was killed or another program held the file, cannot bring an older value back; a later commit, the close or the next open deletes it. If a file can be neither marked nor deleted, the next commit that writes signals ~older-transaction-unsettled-error~ and changes nothing (~older-transaction-file~ and ~older-transaction-cause~ name the file and the reason): free the file and try again (#10029). Each file's header carries its transaction-id, written under the commit lock just before the rename that gives the file its name, so a file a killed process leaves carries it too (#537; before 5.2.0 it was written after the lock, and such a file had 0). A store that may hold geometries has its spatial indexes derived again from its nodes at the next open after a kill, whether or not a log file or the marker is left: ~spatial-indexes.dat~ says whether a clean close wrote it (#10030). Recovery refuses a file whose nonzero header id disagrees with its filename with ~transaction-file-id-mismatch~ — a renamed or misplaced file is reported, never replayed under the wrong id (#422). A header of 0 is accepted: a file left by a crash under an older release has it. ~make-graph~ refuses a location carrying ~.dirty~ with the same condition, before creating anything (GH #246). A cleanly closed store has no ~.dirty~, so ~make-graph~ and ~make-memory-graph~ also refuse a location holding one of the files only a store writes (~heap.dat~, ~schema.dat~ or ~graph.img~) with ~store-already-exists-error~, whose ~store-already-exists-location~ reader names it (#587). Before that, ~make-graph~ over a closed store reset its heap's allocation before failing, and the next open wrote over the store's nodes. A make that fails before it has built a store removes those files again, so a retry runs; a disk make that fails later leaves a whole, empty store, which ~open-graph~ opens (GH #224).
@@ -594,6 +594,23 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
 
 A program that must come back by itself after a crash can skip the manual step: ~(open-graph name location :if-not-closed :recover)~ proceeds over the marker and recovers, and ~(store-closed-cleanly-p location)~ says beforehand whether it will have to. The default, ~:error~, is the refusal above. *The caller vouches for exclusion:* the marker cannot tell a crashed process from a live one, and two processes holding one store corrupt it. A program can know: for instance, it holds the system clock's directory lock for the directory the store lives beside, and opens its stores only after the clock. An open that aborts before it has changed anything leaves the marker it found (GH #518).
+
+*A disk that is almost full.* On Windows a commit with writes, and an open
+that has transactions to replay, first ask how much of the store's disk is
+free. With less than ~*minimum-disk-room*~ (256 MB) and twice the size of
+the transactions' log files, they signal ~disk-room-low-error~
+(~disk-room-low-location~, ~disk-room-low-room~, ~disk-room-low-needed~) and
+change nothing. Free some space and try again: nothing needs repair. NIL
+turns the check off. A bulk load that writes no log file is asked for the
+minimum alone. A store's files have holes, and a write into one that the
+disk cannot take would stop a commit half applied. Linux and macOS do not
+ask yet (#10031).
+
+A slave asks before it saves a transaction, too, and a device before each
+thing it pulls (#10011). A slave that is refused logs a warning, waits and
+asks its master for the same transaction again, so it goes on by itself once
+there is room. A device's ~peer-sync~ signals ~disk-room-low-error~: what it
+applied before that stays, and the next sync brings the rest.
 
 *What an open does with the log and the index roots.* An open reopens
 the unique and ordered indexes from their root files
@@ -2714,7 +2731,7 @@ The REST API is protected by a username and password authentication system. It u
 *Important:* Authentication credentials are *not* sent via standard HTTP Basic Auth headers. Instead, they must be included as `username` and `password` fields in the JSON body of *every single request*.
 
 **** What runs, and which entries are accepted
-~add-rest-user~ and ~delete-rest-user~ run ~*htpasswd-bin*~ (default ~/usr/bin/htpasswd~; it must be Apache httpd 2.4's, whose ~-i~ flag reads the password from stdin), and every login runs ~openssl passwd~ from ~PATH~. Both run from argument lists, never through a shell, and the password reaches them on stdin, so it never appears on a command line where ~ps~ would show it (#461).
+~add-rest-user~ and ~delete-rest-user~ run ~*htpasswd-bin*~ (default ~/usr/bin/htpasswd~; it must be Apache httpd 2.4's, whose ~-i~ flag reads the password from stdin), and every login runs ~openssl passwd~, with the ~openssl~ of ~PATH~ unless ~*openssl-bin*~ names another. Either variable holds a program, or a list of one and the first arguments it always gets; a program that cannot be started, or fails, is an error that names it and its variable. A login that cannot be checked for such a reason answers 500, not 401, and the log says why, without the password (#10012). Both run from argument lists, never through a shell, and the password reaches them on stdin, so it never appears on a command line where ~ps~ would show it (#461).
 
 A login checks entries of the form ~$alg$salt$hash~ for the algorithms ~openssl passwd~ takes as a flag: ~apr1~ (htpasswd's default), ~1~, ~5~ and ~6~. Any other entry, including a bcrypt one written by ~htpasswd -B~, refuses every password. The computed and stored hashes are compared exactly, case included, and the comparison takes the same time wherever they differ. A missing password, or one containing a newline, carriage return or NUL, is refused. ~add-rest-user~ signals an error for such a password, for a username that is empty or contains a colon or a line break, and when htpasswd exits non-zero.
 
@@ -2865,7 +2882,10 @@ listing every known store (open/closed badge, recorded location) with
 per-graph Open/Close buttons and a manual Refresh — engine errors,
 including the dirty-store 409 report, surface verbatim in a
 dismissible error strip — and a stats pane for the selected graph
-(totals, per-type counts, views, indexes, on-disk size, schema).
+(totals, per-type counts, views, indexes, on-disk size, schema). Where a
+store lies is known from the system clock's journal: a store that was
+never open in an image with a clock (~open-system-clock~, Chapter 17) is
+listed, and Open answers that it has no recorded location.
 Nothing polls; the panes re-render from each server response. The
 counts are of stored nodes, read from the type index with no node
 read: a deleted node is counted, in its type and in the total, until
@@ -3809,7 +3829,7 @@ The communication protocol between master and slave is designed for efficiency a
     - A connection it cannot open, a read that fails, a packet it cannot decode and a transaction it cannot save (a full disk) are all treated this way, each with a warning in the log.
     - Two errors are not retried, because connecting again would only repeat them: a handshake that does not match (graph name, schema or protocol version) and a transaction that cannot be applied. Either is signalled in the slave's receiving thread and ends it. Reopen the slave once the cause is mended.
     - A master does not say why it refused a replication key: it logs the error and closes the connection, and the slave keeps trying.
-    - A slave notices a connection that is closed or reset, and, by TCP keep-alive, one whose master vanished without either: a host that lost power, or a firewall that dropped the connection's state (#552). The kernel probes a connection idle for a minute every ten seconds and fails it after five unanswered probes, so a vanished master is noticed in about two minutes; ~*replication-keepalive*~ (a plist of ~:idle~, ~:interval~ and ~:count~, in seconds and probes) sets those times, on Linux and macOS. A device's connection to its hub for a sync has the same. ~nil~ leaves the platform's defaults, which on Linux notice after about two hours.
+    - A slave notices a connection that is closed or reset, and, by TCP keep-alive, one whose master vanished without either: a host that lost power, or a firewall that dropped the connection's state (#552). The kernel probes a connection idle for a minute every ten seconds and fails it after five unanswered probes, so a vanished master is noticed in about two minutes; ~*replication-keepalive*~ (a plist of ~:idle~, ~:interval~ and ~:count~, in seconds and probes) sets those times, on Linux, macOS and Windows. A device's connection to its hub for a sync has the same. ~nil~ leaves the platform's defaults, which on Linux and Windows notice after about two hours.
 
 *** Beyond master-slave: peer replication
 
@@ -4719,7 +4739,9 @@ Import from standard graph file formats and export to Graphviz live in a *separa
                                       (make-road :from from :to to :weight weight)))
   (import-pajek "graph.net" :vertex-constructor #'... :edge-constructor #'...)
 
-  ;; write a DOT file and render it (needs Graphviz's `dot` on PATH):
+  ;; write a DOT file and render it (needs Graphviz's `dot` on PATH).  Without
+  ;; :file it writes /var/tmp/graph.dot, on Windows graph.dot in the temporary
+  ;; folder:
   (visualize :file "/tmp/g.dot" :render :hierarchical :format "svg"
              :label-fn (lambda (v) (slot-value v 'name)))
   ;; or just emit DOT to a stream:
@@ -6313,13 +6335,16 @@ recovers by reopening the *new* generation and signalling
 ~swap-recovered-warning~ (a warning, not an error) rather than
 re-signalling — re-signalling here would wrongly tell the caller the
 swap never happened. A failure *before* both renames complete instead
-reopens the *old* store, restores full service, and re-signals the
-original error, mirroring ~shadow-store~'s own recovery. A crash
-*between* the two renames is not recovered by this function at all —
-the live data sits at the retired path and the live location may be
-missing or half-replaced, needing manual recovery; that window, and
-the possibility of a missing ~:swap~ journal record after a completed
-swap, are tracked as GH #171 and #212 (the missing-record shape is
+renames the old store back if it was the second rename that failed,
+reopens it, restores full service, and re-signals the original error,
+mirroring ~shadow-store~'s own recovery; the shadow is left as it was,
+so the swap can be tried again. Should the old store not go back either,
+~shadow-recovery-failed~ is signalled, nothing is opened, and
+~shadow-recovery-failed-retired~ names the directory that holds the
+store whole (#10009). That, and a crash *between* the two renames, is
+what ~repair-interrupted-swap~ is for: with no live directory and one
+stranded at the retired path, it renames that one back (GH #171). A
+missing ~:swap~ journal record after a completed swap is GH #212 (it is
 tolerated on read: ~retired-generations~ warns
 ~swap-record-missing-warning~ and takes the epoch from the directory
 name). One #212 hazard is fixed outright: an ~attach-to-system-clock~
@@ -6331,6 +6356,16 @@ itself failing signals ~shadow-recovery-failed~, same as
 ~shadow-store~.
 ~swap-in-shadow~ returns ~(values new-graph retired-path)~; the retired
 directory is kept, not deleted, on success.
+
+A directory's rename waits up to ~graph-db::*folder-wait*~ seconds, 10,
+for a program that holds a file in it, which matters on Windows alone.
+Each of these operations closes the live store and goes on with its
+files, and so waits as long for a ~.dirty~ marker that the close could
+not delete. If it stays, ~shadow-store~ and ~swap-in-shadow~ stop with
+~dirty-marker-left-error~, before they copy or rename anything: the
+store is closed and saved, so delete the marker by hand and open it.
+~detach-store~ returns its handle all the same and signals
+~dirty-marker-left-warning~ (#10009).
 
 **Ending the lifecycle without a swap: ~discard-shadow~ /
 ~abandon-shadow~.** A shadow never registers anywhere, so there is
@@ -6491,6 +6526,8 @@ nothing stranded, it returns ~:nothing-to-do~ rather than erroring.
 ~restore-system~ refuses to start at all while a registered store is in
 this state (reason ~:interrupted-swap~), naming the tool rather than
 attempting to reason about which side holds the truth.
+A swap or a restore that could not rename the old store back leaves the
+same state, and its ~shadow-recovery-failed~ names this tool (#10009).
 
 **Limitations, stated plainly.** There is no point-in-time rewind
 *inside* a generation — ~snapshot~/~replay~ (Chapter 11) is the only
@@ -8740,7 +8777,7 @@ This chapter provides a categorized reference for the most important exported sy
   Signalled by ~swap-in-shadow~ when both renames completed but something after them (typically the ~:swap~ journal append, GH #212) failed; the swap itself succeeded and the new generation is reopened and returned normally. Reader: ~swap-recovered-warning-original~.
 
 - ~shadow-recovery-failed~ (condition) ::
-  Signalled by ~shadow-store~ or ~swap-in-shadow~ when *both* the original operation and its recovery reopen failed — the store may be left closed and needs a manual ~open-graph~. Readers: ~shadow-recovery-failed-original~, ~-recovery~.
+  Signalled by ~shadow-store~, ~swap-in-shadow~ or ~restore-system~ when *both* the original operation and its recovery failed: the store is left closed. With ~shadow-recovery-failed-retired~ nil, open it with ~open-graph~. Otherwise that names the directory which holds the store whole, since it could not be renamed back: run ~repair-interrupted-swap~ first (#10009). Other readers: ~shadow-recovery-failed-original~, ~-recovery~.
 
 **** MVCC / Versioning
 

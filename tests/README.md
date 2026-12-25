@@ -47,22 +47,42 @@ in `tests/package.lisp` explicitly — don't assume `:use`-style visibility.
 (fiveam:run! 'graph-db/test::peer-unique-suite)
 ```
 
-## The replication harness is outside the FiveAM matrix
+`tests/windows.sh` runs the suites that pass on Windows, each in its own
+image, from Git Bash (`docs/windows.md`, #10003). Loading the tests takes
+longer than most suites, so it loads them once, saves the image, and
+starts each suite from it: `RUN_SUITE_CORE` names such an image to
+`tests/run-suite.sh`. It works on Linux too, for several suites at once.
+A name with a `/` is a test system there, run by
+`tests/run-system-tests.sh`.
 
-`tests/replication/run-replication-test.sh` is a shell script, not a
-FiveAM suite — `asdf:test-system` never runs it. Run it deliberately.
-It spawns master and slave as two separate OS processes (replication
-cannot be tested in one Lisp image; they'd share process-global state
-such as `*buffer-pool*` and `*graphs*`) and loads `graph-db` via
-`ql:quickload`, which resolves through Quicklisp's `local-projects`
-registry — if that's a symlink to a *different* checkout than the one
-you're testing, the harness silently tests the wrong code. Point it at
-the checkout you mean with `CL_SOURCE_REGISTRY`, e.g.:
+## The replication runs are outside the FiveAM matrix
+
+`tests/replication-runs.sh` runs four shell scripts that are no FiveAM
+suites, so `asdf:test-system` never runs them: a master and its slave
+(`tests/replication/run-replication-test.sh`), and a hub with a device
+that pulls, one that pushes, and two devices
+(`tests/peer-replication*/`). Each end is a process of its own:
+replication cannot be tested in one Lisp image, where the ends would
+share process-global state such as `*buffer-pool*` and `*graphs*`. The
+four load the checkout they lie in, take about three minutes together,
+and run on Windows too, in Git Bash. Run them after a change to
+`transaction-streaming.lisp`, `peer-streaming.lisp` or what replication
+sends.
 
 ```sh
-CL_SOURCE_REGISTRY='(:source-registry (:tree "/path/to/your/checkout/") :inherit-configuration)' \
-  tests/replication/run-replication-test.sh
+tests/replication-runs.sh           # both ends on this host
+export ON_HOST=me@linux ON_HOST_TREE=/path/to/the/same/commit
+tests/replication-runs.sh master    # the master or hub on ON_HOST
+tests/replication-runs.sh slave     # the slave or the devices there
 ```
+
+The last two run one end on another host (#10011). They need an ssh key
+that works without a password, and a checkout of the same commit there,
+with SBCL and Quicklisp. `tests/on-host.sh` runs such an end and copies
+the flag files the ends wait for. With `master` the ends here connect to
+that host's ports 23000 to 24999; with `slave` an ssh tunnel leads back.
+Run both after a change to what replication sends, or to a system's own
+socket code, from a Windows host with a Linux one.
 
 ## The kill check is outside the FiveAM matrix too
 
@@ -78,7 +98,10 @@ and exits 0 only when every round's indexes agree with the scan. Run
 it after a change to the commit path, the replay, the skip list or
 `count-journal.lisp`. `KJ_BACKEND=bplus-tree` runs it on the B+ tree
 backend (#528): there the `marked` figure counts the trees an open
-found a killed writer had left marked, and rebuilt.
+found a killed writer had left marked, and rebuilt. Like the script
+below it runs on Windows too, in Git Bash, and starts every process from
+an image of the libraries alone: one that held the engine would make the
+same node ids at every start (#10028).
 
 `tests/lhash-split-kill.sh [FIRST [LAST]]` kills a process inside a
 linear hash's split, at one chosen store after another, and looks in
@@ -95,11 +118,12 @@ before 5.2.1 every round loses entries. Run it after a change to
 index (#10029). Killed before the log file has its name, the transaction
 must not be there at all; after any later step, all of it must be.
 One round runs a commit to its end, to compare with. `CK_JOBS` sets how
-many rounds run at once. It takes 80 seconds with six. Run it after a
-change to the commit's steps, which `docs/commit-steps.md` lists.
-`commit-steps-suite` asks the same of an error, a time limit, the end of
-the thread and a warning. It is not loaded on ECL, where a time limit can
-still cut a commit (#10047).
+many rounds run at once. It takes 80 seconds with six on Linux, and
+three minutes one at a time on Windows. Run it after a change to the
+commit's steps, which `docs/commit-steps.md` lists. `commit-steps-suite`
+asks the same of an error, a time limit, the end of the thread and a
+warning. It is not loaded on ECL, where a time limit can still cut a
+commit (#10047).
 
 `tests/saved-image-ids.sh` saves an SBCL image with the engine in it,
 starts it three times on one store, and checks that every start's nodes
@@ -127,6 +151,23 @@ hold (GH #630, design 5.8). Two images because a class is image-wide:
 one image cannot hold both forms of one family. CI runs it after the
 examples. It takes about a minute.
 
+## Stores from the other system
+
+`store-exchange-suite` opens stores that were made on Linux and on
+Windows (GH #10010): `tests/fixtures/store-from-linux.tar.gz` and
+`store-from-windows.tar.gz`. Each holds one that was closed, one that was
+left open, one whose process ended half way through a commit, and a
+snapshot. The tests read each in every way `%cs-state` knows, commit to
+it, and compare it with a store that never moved.
+
+The fixtures are made by `tests/store-exchange.sh FILE DIR`, each on its
+own system; the script's header has the two commands. **Make both again
+after a change to the storage format,** in the same commit, as a store of
+the old format is refused by then, and after a change to `%cs-fill`,
+`%cs-commit` or `%sx-turn`. The archives are public and a store holds the
+path it was made in: the script refuses one with the user's or the
+machine's name in it, and what else it holds is worth a look.
+
 ## Coverage
 
 `tests/coverage.sh [SYSTEM...]` runs each test system, the main suite
@@ -142,6 +183,10 @@ build never loads them. As with that build, run one coverage run of a
 checkout at a time. The main suite takes about 47 minutes under
 instrumentation on the CI host, against about 36 without it (measured
 once, under load, 2026-12-10; GH #601).
+
+`COVER_SUITES`, a space-separated list, runs only those suites (or lone
+tests) of the main suite: `COVER_SUITES="segment-suite posix-suite"
+tests/coverage.sh`. A name the main suite does not carry is refused.
 
 `tests/coverage-report.py` reads a report, or a directory of them
 such as `$COVER_DIR` after a run of several systems, from the checkout
@@ -262,7 +307,8 @@ engine traps, these are the ones a test author meets.
 
 `tests/run-system-tests.sh SYSTEM...` runs each named system's
 `test-op` in its own fresh SBCL with the 16 GB heap, against this
-checkout (`CL_SOURCE_REGISTRY`), and exits non-zero when any fails. One
+checkout (`CL_SOURCE_REGISTRY`), and exits non-zero when any fails, or
+runs no checks: ASDF passes a system without tests in silence. One
 image per system, as CI runs them: a suite's schema registers functors
 another suite's tripwire counts (the GUI's pinned functor inventory).
 
@@ -286,10 +332,28 @@ headless shell. Its checks are in `checks-sidebar.mjs`,
 `DRIVE_ONLY=node,address` runs the named groups alone (`sidebar`,
 `explorer`, `node`, `frame`, `find`, `address`), for a loop on one
 file; the checks of the whole run are then left out, and the run says
-so. It exits 0 when every check passed, 1 when one failed or the
-page logged an error, and 2 when node, SBCL or the browser is missing.
-`CHROME` names the browser; the default is the newest headless shell
-in Playwright's cache.
+so. It exits 0 when every check passed, 1 when one failed, the page
+logged an error or the run was stopped, and 2 when node, SBCL, the
+browser or the other host is missing. `CHROME` names the browser, which
+opens no window, a whole Chrome included; the default is the newest
+headless shell in Playwright's cache, and on Windows the installed Chrome
+or Edge.
+
+The server and the browser may be on two hosts (#10012), as on Windows
+without node. With these set, the server runs here, and node and the
+browser on the other host, which reaches the server's two ports through
+an ssh tunnel under the same numbers:
+
+```sh
+export ON_HOST=me@linux ON_HOST_TREE=/path/to/the/same/commit
+tests/gui/run-page-drive.sh [SHOT-DIR]    # the pictures come back here
+```
+
+It needs an ssh key that works without a password, and there node 22 on
+the `PATH` of a login shell, a headless shell, and a checkout of the same
+commit. `CHROME` then names the browser there. `DRIVE_AT="PORT PORT"`
+drives a server of `page/server.lisp` that is running already, at `/` and
+at `/gui/`; it is what the far end uses.
 
 - **A check's name begins with what it covers:** the function numbers
   of `docs/gui-explorer-functions.md` (`R2`, `C7`) or a section of the
@@ -302,6 +366,8 @@ in Playwright's cache.
 - **A wait is a condition with a time limit.** A check that reads the
   page before an answer has come passes on a broken page: the pick's
   survival of a refresh did, until it waited for the roster's answer.
+  And it fails on a sound page when the server is far: three did, 190 ms
+  away (#10012). A run with `ON_HOST` finds such a check.
 - **Each check was seen to fail** with the line it protects broken.
   When adding one, break the page and watch it fail before trusting
   it.

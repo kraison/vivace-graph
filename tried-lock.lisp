@@ -48,6 +48,11 @@ fewer sets *LOCK-TRIES* to 0 (GH #10063).  Asked each time: a saved
 image may start on another machine."
   (or *processors-online*
       (let ((count (ignore-errors
+                    #+win32
+                    (cffi:foreign-funcall "GetActiveProcessorCount"
+                                          :uint16 #xffff ; every group
+                                          :uint32)
+                    #-win32
                     (cffi:foreign-funcall
                      "sysconf"
                      ;; _SC_NPROCESSORS_ONLN: glibc and musl, Darwin.

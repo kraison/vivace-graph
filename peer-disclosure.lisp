@@ -50,7 +50,7 @@ one that has overlapped with no other, or NIL."
                              :if-exists :supersede :if-does-not-exist :create)
       (loop for id being the hash-keys of (disclosure-ids disclosure)
             do (write-sequence id out)))
-    (%posix-rename tmp file)))
+    (%rename-file tmp file)))
 
 (defun device-disclosure (hub origin-id)
   "HUB's DISCLOSURE for the device ORIGIN-ID, read when it is first asked for.

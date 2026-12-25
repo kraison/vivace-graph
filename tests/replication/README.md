@@ -25,6 +25,13 @@ REPL_LISP_CMD="ccl --load" tests/replication/run-replication-test.sh
 
 `REPL_PORT` overrides the (random high) listener port.
 
+`REPL_MASTER_LISP_CMD` and `REPL_SLAVE_LISP_CMD` override one end, and
+`REPL_MASTER_HOST` is where the slave connects (`localhost` without it).
+`tests/replication-runs.sh` sets them to run an end on another host
+(`tests/README.md`).
+
+The run loads the checkout it lies in, whatever Quicklisp knows.
+
 ## What it covers
 
 - **Catch-up**: the master commits 2 vertices + 1 edge *before* the slave

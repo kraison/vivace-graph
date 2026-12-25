@@ -18,7 +18,9 @@
 set -u
 
 HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
-export CL_SOURCE_REGISTRY="${CL_SOURCE_REGISTRY:-$HERE//:}"
+. "$HERE/tests/env.sh"
+export CL_SOURCE_REGISTRY="${CL_SOURCE_REGISTRY:-$(source_registry "$HERE")}"
+TREE="$(native_path "$HERE")/"
 if [ "$#" -ge 1 ]; then
   systems="$*"
 else
@@ -26,19 +28,21 @@ else
 fi
 cache="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-build-warnings-XXXXXX")/"
 trap 'rm -rf "$cache"' EXIT
+target="$(native_path "$cache")"
 
 sbcl --dynamic-space-size 4096 --non-interactive \
+  --load "$HERE/tests/features.lisp" \
   --eval '(require :asdf)' \
   --eval '(unless (find-package :ql)
             (let ((setup (merge-pathnames "quicklisp/setup.lisp"
                                           (user-homedir-pathname))))
               (when (probe-file setup) (load setup))))' \
   --eval "(asdf:initialize-output-translations
-            '(:output-translations (\"$HERE/\" \"$cache\")
+            '(:output-translations (\"$TREE\" \"$target\")
               :inherit-configuration))" \
   --eval "(defvar cl-user::*systems* '($systems))" \
   --eval '(defvar cl-user::*warnings* (list))' \
-  --eval "(defvar cl-user::*tree* \"$HERE/\")" \
+  --eval "(defvar cl-user::*tree* \"$TREE\")" \
   --eval '(handler-bind
               ((warning
                  (lambda (w)

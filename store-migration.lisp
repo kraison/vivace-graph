@@ -109,7 +109,7 @@ steps, phase inversions, or cycles (spec 4.1)."
 
 (defun %migrations-record-path (location)
   (merge-pathnames "migrations.sexp"
-                   (uiop:ensure-directory-pathname location)))
+                   (%directory-pathname location)))
 
 (defun read-store-migration-record (location)
   "Read migrations.sexp at LOCATION, or return an empty record (spec 4.2)."
@@ -132,8 +132,7 @@ steps, phase inversions, or cycles (spec 4.1)."
         (prin1 record out)
         (terpri out)
         (finish-output out)))
-    (%posix-rename (uiop:native-namestring (merge-pathnames tmp))
-                   (uiop:native-namestring (merge-pathnames path)))
+    (%rename-file (merge-pathnames tmp) (merge-pathnames path))
     record))
 
 (defun %step-fingerprint (step)
@@ -261,7 +260,7 @@ each call's counts; the record keeps their sum (spec 4.2)."
 
 (defun %directory-empty-p (dir)
   "True when DIR has no files or subdirectories."
-  (let ((d (uiop:ensure-directory-pathname dir)))
+  (let ((d (%directory-pathname dir)))
     (and (null (uiop:directory-files d))
          (null (uiop:subdirectories d)))))
 

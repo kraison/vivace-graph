@@ -39,9 +39,15 @@ an index's large, mostly empty file."
   "The (START . END) byte ranges of the file at PATH, LENGTH bytes long, that
 can hold data.  The stores' files are sparse, about a gigabyte each, and
 reading their holes took a minute a scan: on Linux SEEK_DATA and SEEK_HOLE
-skip them; elsewhere the whole file is one range."
-  #-linux (declare (ignore path))
-  #-linux (list (cons 0 length))
+skip them, and on Windows the engine's own list of ranges; elsewhere the
+whole file is one range."
+  #-(or linux win32) (declare (ignore path))
+  #-(or linux win32) (list (cons 0 length))
+  #+win32
+  (multiple-value-bind (extents size supported)
+      (graph-db::%posix-data-extents path)
+    (declare (ignore size))
+    (if supported extents (list (cons 0 length))))
   #+linux
   (let ((fd (cffi:foreign-funcall "open" :string (namestring path)
                                          :int 0 :int)))
@@ -349,6 +355,8 @@ kill leaves around a marker; it does not stop the next compaction."
       (setf g (pv-open #'open-graph dir)))))
 
 (defun pcd-link (target link)
+  #+win32 (assert (%make-directory-link target link))
+  #-win32
   (assert (zerop (cffi:foreign-funcall "symlink" :string target
                                                  :string link :int))))
 
@@ -378,7 +386,7 @@ reaches it; nothing is deleted through the link."
              (let ((*graph* g))
                (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))
         (ignore-errors (close-graph g :snapshot-p nil))
-        (cffi:foreign-funcall "unlink" :string alias :int)))))
+        (ignore-errors (graph-db::%posix-unlink alias))))))
 
 (test a-location-without-a-last-name-is-left-to-the-open
   "No replacement uses the directory beside \"../\"; the recovery must not
@@ -471,6 +479,38 @@ the old store's directory never emptied and every later open failed."
       (setf g (pv-open #'open-graph dir))
       (is-true (graph-db::graph-open-p g)))))
 
+(defun pcd-root-p ()
+  "True for the user whom no mode stops."
+  #+win32 nil
+  #-win32 (zerop (cffi:foreign-funcall "geteuid" :unsigned-int)))
+
+#+win32
+(defvar *pcd-held* (make-hash-table :test #'equal)
+  "The handle PCD-CHMOD has on each path.")
+
+#+win32
+(defun pcd-chmod (path mode)
+  "What the mode does elsewhere, by a handle on a file: #o500 keeps the one
+in the folder PATH from being deleted, #o000 keeps PATH, or the marker in the
+folder PATH, from being read.  Any other mode lets go."
+  (let ((held (gethash path *pcd-held*)))
+    (when held
+      (graph-db::%posix-close held)
+      (remhash path *pcd-held*)))
+  (flet ((hold (name share)
+           (let ((handle (%w32-hold name share)))
+             (assert (/= -1 handle))
+             (setf (gethash path *pcd-held*) handle)))
+         (inside (name) (concatenate 'string path "/" name)))
+    (case mode
+      (#o500 (hold (inside (first (graph-db::%posix-directory-names path)))
+                   3))
+      (#o000 (hold (if (graph-db::%posix-directory-p path)
+                       (inside "replacement.dat")
+                       path)
+                   0)))))
+
+#-win32
 (defun pcd-chmod (path mode)
   (cffi:foreign-funcall "chmod" :string path :unsigned-int mode :int))
 
@@ -495,7 +535,7 @@ for it holds the old store; once it can go, the next open removes it."
              (let ((*graph* g))
                (is (equal "kept" (slot-value (lookup-vertex kept) 'title))))
              ;; Root deletes in spite of the mode.
-             (unless (zerop (cffi:foreign-funcall "geteuid" :unsigned-int))
+             (unless (pcd-root-p)
                (is-true (uiop:directory-exists-p old) "the open left it")
                (signals graph-db::device-not-compactable
                  (graph-db::compact-device g))
@@ -511,7 +551,8 @@ recovery finds the directory the link names."
   (with-temp-directory (temp)
     (let* ((base (namestring temp))
            (plain (concatenate 'string base "plain/"))
-           (starred (concatenate 'string base "a*[1]"))
+           (starred (concatenate 'string base
+                                 #-win32 "a*[1]" #+win32 "a^[1]"))
            (alias (concatenate 'string base "alias"))
            (g (pv-open #'make-graph plain)))
       (unwind-protect
@@ -520,10 +561,9 @@ recovery finds the directory the link names."
              (graph-db::%posix-rename (string-right-trim "/" plain) starred)
              (pcd-link starred alias)
              (is (equal (graph-db::%posix-realpath starred)
-                        (string-right-trim
-                         "/" (uiop:native-namestring
-                              (graph-db::%store-directory
-                               (concatenate 'string alias "/"))))))
+                        (graph-db::%directory-namestring-bare
+                         (graph-db::%store-directory
+                          (concatenate 'string alias "/")))))
              (setf g (pv-open #'open-graph (concatenate 'string alias "/")))
              (is-true (graph-db::graph-open-p g)))
         (ignore-errors (close-graph g :snapshot-p nil))

@@ -302,7 +302,11 @@ tables whole."
             (if fail-p
                 (%pk-fail-rename
                  "field-stamps"
-                 (lambda () (%pk-fail-rename "node-origins" #'shut)))
+                 (lambda ()
+                   (%pk-fail-rename
+                    "node-origins"
+                    ;; Which such a close says since GH #10021.
+                    (lambda () (signals close-lost-writes-error (shut))))))
                 (shut))))
         (is (notany #'graph-db::peer-log-fd logs) "failing ~A" fail-p)
         (is (eq fail-p (and (%ps-logs g) t)))))))

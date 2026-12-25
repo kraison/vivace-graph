@@ -1,0 +1,14 @@
+;;;; graph-db perf report
+;;;; tag=perf impl=SBCL 2.6.11 scale=NORMAL generation=5 host=windows-1
+
+;; commit-1-plain                         OPS 1000  SECONDS 8.161  OPS/S 123  
+;; commit-1-indexed                       OPS 1000  SECONDS 9.124  OPS/S 110  
+;; commit-100-plain                       OPS 50  SECONDS 0.679  OPS/S 74  
+;; commit-100-indexed                     OPS 50  SECONDS 3.359  OPS/S 15  
+
+(:PERF-REPORT :TAG "perf" :IMPL "SBCL 2.6.11" :SCALE :NORMAL :GENERATION 5
+ :HOST "windows-1" :ENTRIES
+ (("commit-1-plain" :OPS 1000 :SECONDS 8.161 :OPS/S 123)
+  ("commit-1-indexed" :OPS 1000 :SECONDS 9.124 :OPS/S 110)
+  ("commit-100-plain" :OPS 50 :SECONDS 0.679 :OPS/S 74)
+  ("commit-100-indexed" :OPS 50 :SECONDS 3.359 :OPS/S 15)))

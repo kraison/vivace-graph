@@ -14,7 +14,9 @@
            #:make-scratch-directory
            #:make-scratch-file-name
            #:cleanup-scratch-run
+           #:delete-scratch-tree
            #:sweep-stale-scratch
+           #:make-symlink
            #:*scratch-prefixes*))
 
 (in-package #:graph-db-test-scratch)
@@ -59,6 +61,28 @@ use (and again after CLEANUP-SCRATCH-RUN).")
                  (string= prefix name :end2 len))))
         *scratch-prefixes*))
 
+#-win32
+(defun %itself-a-link-p (dir)
+  "True when the directory DIR is a link; its parents may be."
+  (let ((real (uiop:truename* dir))
+        (parent (uiop:truename*
+                 (uiop:pathname-parent-directory-pathname dir))))
+    (and real parent
+         (not (equal (pathname-directory real)
+                     (append (pathname-directory parent)
+                             (last (pathname-directory dir))))))))
+
+(defun delete-scratch-tree (dir)
+  "Delete the directory DIR and all in it, never through a link: when DIR
+itself is one, only the link goes."
+  ;; On Windows UIOP's goes through one, and stops at one whose target is
+  ;; gone (GH #10009, #10010).
+  #+win32 (graph-db::%delete-store-tree dir)
+  #-win32 (if (%itself-a-link-p dir)
+              (delete-file (string-right-trim "/" (namestring dir)))
+              (uiop:delete-directory-tree dir :validate t
+                                              :if-does-not-exist :ignore)))
+
 (defun sweep-stale-scratch (&key (root (uiop:temporary-directory))
                               (max-age-seconds (* 24 60 60)))
   "Delete ROOT entries whose names match *SCRATCH-PREFIXES* and whose
@@ -82,9 +106,11 @@ safe on a shared host: a live run's scratch is always younger than the
                (and write-date (>= (- now write-date) max-age-seconds))))
            ;; Skip symlinks: TRUENAME resolves them, so a link's truename
            ;; differs from its listed path under TRUE-ROOT.  Deleting
-           ;; through one would empty its target (GH #214).
+           ;; through one would empty its target (GH #214).  On Windows a
+           ;; link's truename is its own path (GH #10010).
            (not-a-symlink-p (path)
-             (equal (uiop:truename* path) path)))
+             #+win32 (not (graph-db::%link-p path))
+             #-win32 (equal (uiop:truename* path) path)))
       (dolist (dir (ignore-errors (uiop:subdirectories true-root)))
         (let ((name (first (last (pathname-directory dir)))))
           (when (and (stringp name)
@@ -94,10 +120,7 @@ safe on a shared host: a live run's scratch is always younger than the
                      (not-a-symlink-p dir)
                      (stale-p dir))
             (handler-case
-                (progn
-                  (uiop:delete-directory-tree
-                   dir :validate t :if-does-not-exist :ignore)
-                  (incf deleted))
+                (progn (delete-scratch-tree dir) (incf deleted))
               (error () nil)))))
       (dolist (file (ignore-errors (uiop:directory-files true-root)))
         (let ((name (file-namestring file)))
@@ -146,5 +169,44 @@ Trap: everything under the parent dies -- close mmaps first."
   (let ((dir *scratch-run-directory*))
     (setf *scratch-run-directory* nil)
     (when dir
-      (uiop:delete-directory-tree dir :validate t
-                                      :if-does-not-exist :ignore))))
+      (delete-scratch-tree dir))))
+
+(defun %bare (path)
+  "PATH's native name without its last slash."
+  (string-right-trim "/" #-win32 (namestring path)
+                         #+win32 (graph-db::%native-path path)))
+
+#+win32
+(defun %windows-link (target link flags)
+  "CreateSymbolicLinkW with FLAGS, native paths.  Returns false where this
+user may not: without administrator's rights, only Developer Mode allows it."
+  (cffi:with-foreign-string (to (substitute #\\ #\/ target)
+                                :encoding :utf-16le)
+    (cffi:with-foreign-string (from link :encoding :utf-16le)
+      (not (zerop (logand 255 (cffi:foreign-funcall
+                               "CreateSymbolicLinkW" :pointer from
+                               :pointer to :uint32 flags :uint32)))))))
+
+#+win32
+(defun %windows-junction (target link)
+  "Make LINK a junction to the folder TARGET, native paths: Windows' older
+kind of link, which every user may make."
+  (uiop:run-program (list "cmd" "/c" "mklink" "/J"
+                          (substitute #\\ #\/ link)
+                          (substitute #\\ #\/ target)))
+  t)
+
+(defun make-symlink (target link &key junction)
+  "Symlink LINK -> TARGET; NIL where that isn't possible.  With JUNCTION a
+folder's link is a junction on Windows."
+  #-win32
+  (progn junction
+         (ignore-errors
+           (uiop:run-program (list "ln" "-s" (%bare target) (%bare link)))
+           t))
+  ;; Not ln: Git's makes a copy (GH #10010).
+  #+win32
+  (cond ((not (uiop:directory-exists-p target))
+         (%windows-link (%bare target) (%bare link) 2))
+        (junction (%windows-junction (%bare target) (%bare link)))
+        (t (%windows-link (%bare target) (%bare link) 3))))

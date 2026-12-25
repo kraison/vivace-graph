@@ -1,6 +1,7 @@
 ;;;; tests/applied-flag-tests.lisp -- a transaction's log file says when
 ;;;; it has been applied, or refused, and no open replays it then (GH
-;;;; #10027).  So a file that cannot be deleted stops nothing.
+;;;; #10027).  So a file that cannot be deleted, as Windows refuses while
+;;;; another program holds it, stops nothing (GH #10008).
 
 (in-package #:graph-db/test)
 
@@ -456,16 +457,14 @@ commit's file as an older release writes it."
 (test a-slave-goes-on-past-a-stuck-file
   (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
     (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+      (declare (ignore id1))
       (let ((slave nil))
         (with-kept-files ()
           (%sv-with-slave (g stub ended-by)
               (handshake
                (lambda (s)
                  (%sv-wait (lambda () slave))
-                 (apply #'%sv-send s tx1)
-                 ;; One at a time: see GH #10011.
-                 (%sv-reaches slave id1)
-                 (apply #'%sv-send s tx2)))
+                 (apply #'%sv-send s (append tx1 tx2))))
             (setf slave g)
             (is-true (%sv-reaches g id2))
             (is (equal (list 3 '(3 nil) id2) (%ra-state g)))
@@ -613,6 +612,65 @@ newer image."
     (%rl-with-graph (g (graph-db::open-memory-graph :af-graph path))
       (is (equal "two" (%af-label "x")))
       (graph-db::checkpoint-memory-graph g)
+      (is (null (%rl-files g "txn"))))))
+
+#+win32
+(test w32-a-replay-waits-for-a-program-that-lets-nobody-write
+  "It shares its reads alone.  For a moment, and then for good: nothing is
+applied, and the error names the file."
+  (%rl-with-store (path)
+    (%af-killed-after-one path)
+    (let* ((file (first (directory (merge-pathnames "tx/*.txn" path))))
+           (handle (%w32-hold file 1)))
+      (is (/= -1 handle))
+      (handler-case (progn (close-graph (%af-open path))
+                           (fail "the open was not refused"))
+        (graph-db::win32-error (e)
+          (is (= 32 (graph-db::win32-error-code e)))
+          (is (search (file-namestring file) (princ-to-string e)))))
+      (let ((thread (bt:make-thread
+                     (lambda ()
+                       (sleep 0.3)
+                       (graph-db::%posix-close handle)))))
+        (%rl-with-graph (g (%af-open path))
+          (is (equal "one" (%af-label "x")))
+          (is (null (%rl-files g "txn"))))
+        (bt:join-thread thread)))))
+
+#+win32
+(test w32-a-memory-close-passes-a-file-held-from-everyone
+  (%rl-with-store (path)
+    (let ((g (graph-db::make-memory-graph :af-graph path)) (handle nil))
+      (let ((*graph* g)) (%af-add "x"))
+      (setf handle (%w32-hold (first (%rl-files g "txn")) 0))
+      (is (/= -1 handle))
+      (unwind-protect (finishes (close-graph g))
+        (graph-db::%posix-close handle)))
+    (%rl-with-graph (g (graph-db::open-memory-graph :af-graph path))
+      (is-true (%af-find "x")))))
+
+#+win32
+(test w32-a-held-log-file-costs-no-wait
+  "A second for each of these would be twenty."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%af-make path))
+      (let ((held '()))
+        (unwind-protect
+             (let ((seconds
+                     (%w32-seconds
+                      (lambda ()
+                        (dotimes (i 20)
+                          (setf graph-db::*after-apply-tx-writes-hook*
+                                (lambda ()
+                                  (push (%w32-hold
+                                         (first (last (%rl-files g "txn"))))
+                                        held)))
+                          (%af-add (format nil "t~D" i)))))))
+               (is (< seconds 5) "~A s" seconds)
+               (is (notany (lambda (handle) (= -1 handle)) held))
+               (is (= 20 (length (%rl-files g "txn")))))
+          (mapc #'graph-db::%posix-close held)))
+      (%af-add "after")
       (is (null (%rl-files g "txn"))))))
 
 ;;; --- A file that is neither marked nor deleted (GH #10029) ----------------

@@ -72,6 +72,30 @@ Blessing is deliberate: the new baseline file **must be committed via a reviewed
 automatically — re-blessing after an intentional perf change is part of
 that change's review.
 
+### The baselines
+
+- **`linux-xen-1`**: a virtual server; SBCL's heap 16384 MB.
+- **`windows-1`** (GH #10010): a laptop with an Intel Core i5-6300U (two
+  cores, four threads), 8 GB of RAM and a 128 GB SSD, on mains power with
+  the power plan "Balanced". SBCL 2.6.11, heap 2048 MB:
+
+  ```
+  sbcl --dynamic-space-size 2048
+  ```
+
+  Blessed 2026-12-25 at 8a975cd: the middle one of three runs by the
+  geometric mean of the times, which are within 6% of each other. Single
+  rows are not. The other two runs fail `check-perf` against it on 7 and
+  20 of 162 rows; their reports are not kept. 134 rows are times. Of the
+  81 whose fastest run is under a second, 41 differ by more than 15%
+  between the runs, `v5scan-f10-s4` by 2.5 times; of the 53 longer ones,
+  12 do, `insert-edges` by 1.5 times. The steady ones
+  include `commit-per-op-Ntxn` and `concurrent-rw`, within 2%. So a failed
+  row counts on this host only when it fails in each of three runs. The
+  tolerances are not widened for it.
+  `results/with-windows-linux-xen-1-eadb1da.report` is `linux-xen-1` with
+  the same engine, for the table in `docs/windows.md`.
+
 ## Checking a run
 
 ```lisp
@@ -1095,7 +1119,19 @@ GH #255.)
   | 100 plain nodes | 15.4, 17.0 | 15.7, 15.7 |
   | 100 indexed nodes | 103, 110 | 103, 104 |
 
-  Holding the limits off costs nothing that shows. Reports:
+  Wall time on `windows-1`, SBCL 2.6.11, three rounds.
+
+  | | Before | After |
+  |---|---|---|
+  | 1 plain node | 8.5, 8.2, 8.3 | 2.8, 2.9, 2.8 |
+  | 1 indexed node | 8.8, 9.1, 8.2 | 8.7, 8.8, 9.0 |
+  | 100 plain nodes | 14.1, 13.6, 14.0 | 13.1, 13.3, 18.4 |
+  | 100 indexed nodes | 65.8, 67.2, 64.8 | 65.7, 67.4, 72.5 |
+
+  Holding the limits off costs nothing that shows. The one gain, plain
+  one-node commits on Windows, is all in the call that deletes the log
+  file: 6.2 ms before, 0.7 ms after (#10026). Why a commit of one indexed
+  node does not gain it too is not known. Reports:
   `tests/perf/results/commit-steps-*`, which hold the wall times.
 
 - **#10043, a commit that is planned before it takes effect** (at aa4ab48,
@@ -1113,6 +1149,16 @@ GH #255.)
   | 100 plain nodes | 16.4, 15.3, 17.1, 15.6 | 16.6, 17.3, 14.4, 18.0 |
   | 100 indexed nodes | 90.5, 85.7, 86.8, 90.6 | 57.1, 56.5, 58.9, 53.8 |
   | 10,000 indexed nodes | 9554, 9450, 9141, 9889 | 5867, 5706, 5666, 5532 |
+
+  Wall time on `windows-1`, SBCL 2.6.11, three rounds.
+
+  | | Before | After |
+  |---|---|---|
+  | 1 plain node | 3.0, 2.9, 2.9 | 2.9, 2.8, 2.8 |
+  | 1 indexed node | 8.9, 8.9, 8.9 | 8.9, 8.9, 8.9 |
+  | 100 plain nodes | 13.9, 17.4, 13.7 | 13.9, 14.9, 14.1 |
+  | 100 indexed nodes | 65.9, 58.6, 66.4 | 41.3, 55.0, 44.3 |
+  | 10,000 indexed nodes | 5722, 5689, 5716 | 3142, 3209, 3168 |
 
   A small commit costs what it did. One of many nodes in a view with a
   total costs about 40% less. The likely reason, not profiled: a total is

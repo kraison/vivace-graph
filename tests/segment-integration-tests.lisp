@@ -797,6 +797,9 @@ shape, scaled to a single edge."
     ;;    CAPACITY-EXHAUSTION-UNDER-A-FAILING-RELOCATION-ROLLS-BACK below, and
     ;;    at the segment level by the two fault-injection tests in
     ;;    tests/segment-tests.lisp.
+    ;; 5. *SEGMENT-EXTEND-ADJACENT-ON-EXHAUSTION* MUST be bound NIL too: left
+    ;;    on, the segment grows for as long as the range after its window is
+    ;;    free, which is up to the system (seen on Windows, GH #10007).
     ;; Re-proven to discriminate, both times, by disabling the
     ;; ENSURE-VECTOR-SEGMENT-CAPACITY call site with #+(or) and confirming it
     ;; fails.
@@ -804,6 +807,7 @@ shape, scaled to a single edge."
            (graph-db::*mmap-reservation-multiplier* 1)
            (graph-db::*segment-min-reservation* (* 64 1024))
            (graph-db::*segment-relocate-on-exhaustion* nil)
+           (graph-db::*segment-extend-adjacent-on-exhaustion* nil)
            (g (make-graph *integration-graph-name* (namestring dir) :buffer-pool-size 1000))
            (count-before nil)
            (live-before nil))
@@ -861,10 +865,12 @@ full target capacity, instead of letting individual doublings signal."
   (with-temp-directory (dir)
     ;; Same degenerate reservations as the test above, and the same three
     ;; caveats apply (they throttle every mapped file; the LET* covers G2).
-    ;; *SEGMENT-RELOCATE-ON-EXHAUSTION* is deliberately left at its default T.
+    ;; *SEGMENT-RELOCATE-ON-EXHAUSTION* is deliberately left at its default T;
+    ;; the adjacent claim is off, or no relocation need be attempted.
     (let* ((graph-db::*mmap-min-reservation* (* 64 1024))
            (graph-db::*mmap-reservation-multiplier* 1)
            (graph-db::*segment-min-reservation* (* 64 1024))
+           (graph-db::*segment-extend-adjacent-on-exhaustion* nil)
            (g (make-graph *integration-graph-name* (namestring dir) :buffer-pool-size 1000))
            (orig (fdefinition 'graph-db::relocate-vector-segment-mapping))
            (attempts 0)
