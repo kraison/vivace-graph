@@ -209,9 +209,9 @@ path. Each cites the lines it was drawn from, and it is kept true at
 every `/wrap` (the `diagrams` skill). The short version:
 
 - **A dozen systems, one engine.** `graph-db/core` is the embeddable
-  engine: 78 files in one `:serial` chain in `graph-db.asd`. In load
+  engine: 81 files in one `:serial` chain in `graph-db.asd`. In load
   order: the storage primitives (`mmap.lisp`, `posix.lisp`,
-  `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
+  `tried-lock.lisp`, `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
   every graph of a system directory shares (`system-clock.lisp`,
   `type-registry.lisp`, `store-registry.lisp`, `type-occupancy.lisp`),
   the on-disk collections (`linear-hash.lisp`, `allocator.lisp`,
@@ -275,5 +275,5 @@ role; and the `.dirty` marker. The registries live outside it, in
 ## Conventions / gotchas
 
 - The compatibility note in `README.md` (2016-12-12) records a breaking change to the UUID/hash scheme: graphs created before commit `58f87d6` are incompatible and must be re-loaded via snapshot + `replay`.
-- Concurrency uses bordeaux-threads plus a custom `rw-lock.lisp` (SBCL/LispWorks/ECL; CCL wraps its native `make-read-write-lock` in a reader gate in `utilities.lisp`, #118); per-view rw-locks are taken via `with-*-locked-view-group`. The per-class locks `schema.lisp` creates have macros (`with-write-locked-class` / `with-read-locked-class`) but no caller, and the transaction manager's lock is a recursive mutex, not an rw-lock (`transactions.lisp`; #503).
+- Concurrency uses bordeaux-threads plus a custom `rw-lock.lisp` (SBCL/LispWorks/ECL; CCL wraps its native `make-read-write-lock` in a reader gate in `utilities.lisp`, #118); per-view rw-locks are taken via `with-*-locked-view-group`. The per-class locks `schema.lisp` creates have macros (`with-write-locked-class` / `with-read-locked-class`) but no caller, and the transaction manager's lock is a recursive mutex, not an rw-lock (`transactions.lisp`; #503), which a thread tries for before it sleeps on it, on SBCL, and which is kept for a sleeper that was passed too often (`tried-lock.lisp`, #10056, #10063; a thread asleep on it waits on a semaphore, so SBCL's deadlock detector does not see it).
 - Logging is log4cl (`log:info`, `log:error`, …); `examples/example.lisp` shows configuring it to `graph.log` under its scratch root (`/var/tmp/` by default).

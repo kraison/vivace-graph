@@ -130,7 +130,8 @@ before a kill that leaves this one unmarked."
   (%rl-with-store (path)
     (%rl-with-graph (g (%af-make path))
       (let ((held '())
-            (lock (graph-db::lock (graph-db::transaction-manager g))))
+            (lock (graph-db::tried-lock-mutex
+                   (graph-db::lock (graph-db::transaction-manager g)))))
         (%af-call-swapping
          'graph-db::%flag-transaction-file
          (lambda (old)

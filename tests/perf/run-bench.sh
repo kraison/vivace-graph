@@ -20,6 +20,19 @@ if [ "$#" -lt 1 ]; then
   exit 2
 fi
 
+if [ "$1" = lock-waits ]; then
+  # A script of its own, not a bench function: tests/perf/lock-waits.lisp.
+  HERE="$(cd "$(dirname "$0")/../.." && pwd -P)"
+  export CL_SOURCE_REGISTRY="$HERE//:"
+  exec sbcl --dynamic-space-size 8192 --noinform --non-interactive \
+    --eval '(require :asdf)' \
+    --eval '(unless (find-package :ql)
+              (let ((setup (merge-pathnames "quicklisp/setup.lisp"
+                                            (user-homedir-pathname))))
+                (when (probe-file setup) (load setup))))' \
+    --load "$HERE/tests/perf/lock-waits.lisp" < /dev/null
+fi
+
 case "$1" in
   run-prolog-bench)
     CALL="(graph-db/perf-test::run-prolog-bench :scale :small)" ;;
@@ -35,6 +48,13 @@ case "$1" in
   bench-valid-at-open)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-valid-at-open :scale :small)" ;;
+  bench-commit-writers)
+    # PERF_SCALE=normal for a measurement; LOCK_TRIES=0 for the plain
+    # lock; LOCK_TRIERS=N for N threads trying at a time (GH #10056).
+    CALL="(progn ${LOCK_TRIES:+(setf graph-db::*lock-tries* $LOCK_TRIES)} \
+${LOCK_TRIERS:+(setf graph-db::*lock-triers* $LOCK_TRIERS)} \
+(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-commit-writers :scale :${PERF_SCALE:-small}))" ;;
   bench-claim-writes)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-claim-writes :scale :small)" ;;

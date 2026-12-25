@@ -216,6 +216,10 @@
            #:close-graph
            #:lookup-graph
            #:graph-stats
+           ;; The manager lock's two settings (tried-lock.lisp, GH #10056).
+           #:*lock-tries*
+           #:*lock-triers*
+           #:*lock-patience*           ; GH #10063
            #:check-data-integrity
            #:snapshot
            #:*snapshot-keep*                                ; GH #441
