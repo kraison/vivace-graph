@@ -835,3 +835,114 @@ not take the log for whole."
     (is (probe-file (merge-pathnames "log-in-doubt" dir)))
     (signals graph-db:log-behind-data-error
       (graph-db::open-commit-log dir))))
+
+;;; --- What the coverage of the branch showed no test ran (GH #601) ---------
+
+(defun %lg-call-failing-nth (name n function)
+  "Call FUNCTION while call N of the engine's NAME, counted from 1 under
+this, signals.  => true when it was reached."
+  (let ((calls 0))
+    (%lg-call-failing-once name (lambda (&rest arguments)
+                                  (declare (ignore arguments))
+                                  (= n (incf calls)))
+                           function)))
+
+(test a-new-segment-that-cannot-be-opened-refuses-the-commit
+  "It is made, and then one of the log's two descriptors of it cannot be
+had: the log goes on in the old one."
+  (dolist (n '(2 3))
+    (%lg-with-directory (dir)
+      (let* ((graph-db::*log-segment-size* 200)
+             (log (graph-db::open-commit-log dir)))
+        (%lg-append log 1 (%lg-body 300))
+        (is-true (%lg-call-failing-nth
+                  'graph-db::%posix-open n
+                  (lambda ()
+                    (signals graph-db:log-append-error
+                      (%lg-append log 2 (%lg-body 10)))))
+                 "open ~D" n)
+        (is (null (graph-db::commit-log-stopped-p log)))
+        (let ((position (%lg-append log 2 (%lg-body 10))))
+          (finishes (graph-db::commit-log-await log position)))
+        (graph-db::close-commit-log log)
+        (is (equal '(1 2) (mapcar #'car (%lg-read dir))) "open ~D" n)))))
+
+(test a-flush-that-fails-where-a-segment-was-to-begin
+  "The record that was to go into the new segment is refused: it was not
+appended.  The others are written again."
+  (%lg-with-directory (dir)
+    (let* ((graph-db::*log-segment-size* 200)
+           (stops '())
+           (log (graph-db::open-commit-log
+                 dir :on-stop (lambda (c) (push c stops))))
+           (old (list (graph-db::commit-log-flush-fd log))))
+      (%lg-append log 1 (%lg-body 300))
+      (%lg-call-with-flushes
+       (%lg-failing-flush-of (lambda () old))
+       (lambda ()
+         (signals graph-db:log-append-error
+           (%lg-append log 2 (%lg-body 10)))))
+      (is (= 1 (length stops)))
+      (is (not (probe-file (merge-pathnames "log-in-doubt" dir))))
+      (graph-db::close-commit-log log)
+      (is (equal '(1) (mapcar #'car (%lg-read dir)))))))
+
+(test a-cut-whose-flush-fails-is-not-a-refusal
+  "The record is cut off, and that cannot be flushed: whether it is gone
+is not known, so the commit is not told that nothing happened."
+  (%lg-with-directory (dir)
+    (let* ((log (graph-db::open-commit-log dir))
+           (old (list (graph-db::commit-log-flush-fd log))))
+      (%lg-append log 1 (%lg-body 30))
+      (%lg-call-with-flushes
+       (%lg-failing-flush-of (lambda () old))
+       (lambda ()
+         (%lg-call-with-writes
+          (%lg-failing-write :half)
+          (lambda ()
+            (is (%lg-not-durable-p
+                 (lambda () (%lg-append log 2 (%lg-body 30)))))))))
+      (is (graph-db::commit-log-stopped-p log))
+      (graph-db::close-commit-log log)
+      ;; The new segment says where the old one ends: before the cut.
+      (is (equal '(1) (mapcar #'car (%lg-read dir)))))))
+
+(test a-segment-that-cannot-be-deleted-stays-for-the-next-time
+  "Another program holds it, on Windows: the open goes on."
+  (%lg-with-directory (dir)
+    (%lg-fill dir (%lg-some '(1 2)))
+    (%lg-fill dir (%lg-some '(3)))
+    (is (= 2 (length (%lg-files dir))))
+    (%af-call-swapping
+     'graph-db::%delete-file
+     (lambda (old)
+       (declare (ignore old))
+       (lambda (file &rest keys)
+         (declare (ignore keys))
+         (error "~A is held" file)))
+     (lambda () (is (equal '(1 2 3) (mapcar #'car (%lg-read dir :mark 2))))))
+    (is (= 3 (length (%lg-files dir))))
+    ;; And then it goes.
+    (is (equal '(3) (mapcar #'car (%lg-read dir :mark 2))))
+    (is (= 2 (length (%lg-files dir))))))
+
+(test the-log-s-conditions-say-what-to-do
+  (flet ((says (condition &rest words)
+           (let ((text (princ-to-string condition)))
+             (every (lambda (word) (search word text)) words))))
+    (is (says (make-condition 'graph-db:commit-log-damaged-error
+                              :file "log-0000000000000007.vgl" :offset 61
+                              :detail "a record is not whole")
+              "log-0000000000000007.vgl" "61" "a record is not whole"
+              "backup"))
+    (is (says (make-condition 'graph-db:log-behind-data-error
+                              :location "/somewhere/tx/")
+              "/somewhere/tx/" "backup"))
+    (is (says (make-condition 'graph-db:log-append-error :cause "no room")
+              "Nothing was committed" "no room"))
+    (is (says (make-condition 'graph-db:commit-not-durable
+                              :transaction-id 42 :store :a-store
+                              :cause "the disk")
+              "transaction 42" "A-STORE" "not known" "the disk" "close"))
+    (is (says (make-condition 'graph-db:commit-not-durable :cause "x")
+              "Whether transaction stands"))))

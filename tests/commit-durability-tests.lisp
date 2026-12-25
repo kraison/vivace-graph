@@ -730,3 +730,50 @@ that the store was not closed."
       (let ((level nil))
         (with-transaction (:durability level) (%cs-new "e" 9))
         (is (%du-unflushed-p g))))))
+
+;;; --- What the coverage of the branch showed no test ran (GH #601) ---------
+
+(test which-stores-keep-a-commit-log
+  (with-temp-directory (dir)
+    (dolist (role '(:commit :peer :memory))
+      (let ((g (%cs-make role (format nil "~A~(~A~)/" dir role))))
+        (unwind-protect
+             (progn
+               (is (eq (eq role :commit)
+                       (not (null (graph-db::uses-commit-log-p g))))
+                   "~A" role)
+               (is (eq (eq role :commit)
+                       (not (null (graph-db::commit-log g))))
+                   "~A" role))
+          (%cs-close g))))))
+
+(test a-record-above-the-mark-that-cannot-be-read-refuses-the-open
+  "Its CRC is right and its body is no transaction: nothing is applied,
+and the open says so."
+  (%du-with-store (g path)
+    (%cs-commit)
+    (let ((file (first (%du-files g "vgl"))))
+      (%cs-close g)
+      (%du-spoil-last-record file)
+      (leave-last-commit-to-replay g)
+      (is (%du-signals-p 'error
+                         (lambda ()
+                           (%cs-close
+                            (open-graph :cs-graph path
+                                        :buffer-pool-size 1000
+                                        :if-not-closed :recover))))))))
+
+(test with-transaction-refuses-a-spec-it-does-not-know
+  (flet ((refused-p (spec)
+           (handler-case
+               (progn (macroexpand-1 `(with-transaction ,spec t)) nil)
+             (error () t))))
+    (is (refused-p '(:graph)))
+    (is (refused-p '(:durability)))
+    (is (refused-p '(:graph nil)))
+    (is (refused-p '(:graph g :graph h)))
+    (is (refused-p '(:level :strict)))
+    (is (refused-p '(a b)))
+    (is (not (refused-p '(:graph g))))
+    (is (not (refused-p '(:durability :strict :graph g))))
+    (is (not (refused-p '((transaction-manager g)))))))
