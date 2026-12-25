@@ -539,3 +539,83 @@ must not wait for the next open as a plain one."
         (with-transaction (:durability :relaxed) (%cs-new "e" 9)))
       (is (not (null (%cs-find "hook"))))
       (is (not (%du-unflushed-p g))))))
+
+;;; --- A power loss, as far as the log goes ---------------------------------
+
+(defun %du-records-to (file offset)
+  "The ids of the whole records of the segment FILE up to the octet
+OFFSET, in the file's order; and whether they end there."
+  (let ((octets (%rl-octets file)) (at 40) (ids '()))
+    (loop while (<= (+ at 21) offset)
+          do (let* ((length (graph-db::%log-get octets at 8))
+                    (end (+ at 8 length)))
+               (unless (and (<= 13 length)
+                            (<= end (min offset (length octets)))
+                            (= (graph-db::%log-get octets (+ at 8) 4)
+                               (graph-db::record-crc
+                                (graph-db::crc32c octets :start (+ at 21)
+                                                         :end end)
+                                (aref octets (+ at 12))
+                                (graph-db::%log-get octets (+ at 13) 8))))
+                 (return))
+               (push (graph-db::%log-get octets (+ at 13) 8) ids)
+               (setf at end)))
+    (values (nreverse ids) (= at offset))))
+
+(test what-returned-is-below-the-flushed-position
+  "Cut back to its flushed position at any moment, the log holds the
+record of every commit that has returned at :STRICT or :FLUSHED, whole
+and in order (spec, section 11.3)."
+  (%du-with-store (g path)
+    (let* ((log (graph-db::commit-log g))
+           (file (first (%du-files g "vgl")))
+           (system graph-db::*system-directory*)
+           (lock (bt:make-lock))
+           (returned '())
+           (back nil)
+           (samples 0)
+           (wrong '())
+           (nodes (loop for i below 8
+                        collect (id (with-transaction ()
+                                      (%cs-new (format nil "p~D" i) 0))))))
+      (flet ((write-many (i)
+               (let ((*graph* g)
+                     (graph-db::*system-directory* system)
+                     (level (nth (mod i 3) '(:strict :flushed :relaxed)))
+                     (graph-db::*after-commit-hooks*
+                       ;; Called once the commit's wait is over.
+                       (list (lambda (tx)
+                               (unless (eq :relaxed (graph-db::tx-level tx))
+                                 (bt:with-lock-held (lock)
+                                   (push (graph-db::transaction-id tx)
+                                         returned)))))))
+                 (dotimes (n 250)
+                   (with-transaction (:durability level)
+                     (let ((node (copy (lookup-vertex (nth i nodes)))))
+                       (setf (slot-value node 'size) n)
+                       (save node))))))
+             (look ()
+               ;; What has returned first, then how far the log is flushed.
+               (let* ((now (bt:with-lock-held (lock)
+                             (copy-list returned)))
+                      (offset (- (graph-db::commit-log-flushed log)
+                                 (graph-db::commit-log-origin log))))
+                 (multiple-value-bind (ids whole-p)
+                     (%du-records-to file offset)
+                   (incf samples)
+                   (unless (and whole-p
+                                (apply #'< ids)
+                                (subsetp now ids))
+                     (push (list offset (length ids)
+                                 (set-difference now ids))
+                           wrong))))))
+        (%lg-thread (lambda () (setf back (%tl-threads 8 #'write-many
+                                                       :timeout 300))))
+        (loop until back do (look) (sleep 0.002))
+        (look))
+      (is (null wrong) "~D of ~D looks: ~S" (length wrong) samples
+          (first wrong))
+      (is (<= 20 samples))
+      ;; Six of the eight threads, 250 commits each.
+      (is (= 1500 (length returned)))
+      (is (= 1 (length (%du-files g "vgl")))))))

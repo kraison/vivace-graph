@@ -412,6 +412,8 @@ a flush has failed and POSITION was not flushed before it."
       (unless (%flush-once log)
         (%not-durable log)))))
 
+;; A test swaps it; ECL would compile a same-file call directly.
+(declaim (notinline commit-log-flush))
 (defun commit-log-flush (log)
   "Flush LOG now, to all that is appended.  => that position.  Signals
 COMMIT-NOT-DURABLE when a flush fails."

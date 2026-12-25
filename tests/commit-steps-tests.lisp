@@ -120,6 +120,13 @@ condition's type."
 
 (defun %cs-peer-p (role) (member role '(:peer :pull :ship :purge)))
 
+(defvar *cs-level* nil
+  "The level of a store that %CS-MAKE and %CS-OPEN make or open without
+a role of its own; NIL: the default (GH #10077).")
+
+(defun %cs-level-args ()
+  (and *cs-level* (list :durability *cs-level*)))
+
 (defun %cs-make (role path)
   "A new store for ROLE at PATH, filled."
   (let* ((g (cond ((eq role :memory)
@@ -128,7 +135,8 @@ condition's type."
                    (make-graph :cs-graph path :buffer-pool-size 1000
                                :peer-role :device :origin-id (id16 3)
                                :peer-host "localhost" :replication-port 0))
-                  (t (make-graph :cs-graph path :buffer-pool-size 1000))))
+                  (t (apply #'make-graph :cs-graph path
+                            :buffer-pool-size 1000 (%cs-level-args)))))
          (*graph* g))
     (%cs-fill)
     g))
@@ -141,8 +149,8 @@ condition's type."
                                     :peer-role :device :origin-id (id16 3)
                                     :peer-host "localhost"
                                     :replication-port 0))
-        (t (open-graph :cs-graph path :buffer-pool-size 1000
-                                      :if-not-closed :recover))))
+        (t (apply #'open-graph :cs-graph path :buffer-pool-size 1000
+                  :if-not-closed :recover (%cs-level-args)))))
 
 (defun %cs-close (g)
   (let ((*graph* g)) (close-graph g :snapshot-p nil)))
@@ -336,11 +344,11 @@ not."
     (graph-db::ix-put 1)
     (graph-db::ix-remove 1)
     (graph-db::finish-count-pass 1)
-    (graph-db::reap-old-versions 1)
-    (graph-db::persist-highest-transaction-id 1))
+    (graph-db::persist-highest-transaction-id 1)
+    (graph-db::reap-old-versions 1))
   "The steps of an apply, in their order: a function, and which call of
-it the fault comes before.  The last is the mark that an open's replay
-goes by (GH #10077).")
+it the fault comes before.  The last but one is the mark that an open's
+replay goes by (GH #10077); the old versions go after it.")
 
 (defun %cs-run (role fault step)
   "Make a store for ROLE and commit to it, or what ROLE does instead,
@@ -408,9 +416,10 @@ an open; nothing when the caller got an error, all when it got none."
 
 ;;; --- What is known to be broken -------------------------------------------
 
-(defparameter *cs-broken-by-an-error* *cs-steps*
+(defparameter *cs-broken-by-an-error* (butlast *cs-steps*)
   "Before the mark too: the commit is whole then, and the caller is told
-of an error.")
+of an error.  Not the last: old versions that cannot be removed are
+logged, and the commit stands.")
 
 (test a-commit-that-nothing-stops-is-whole
   (is (null (%cs-broken :none :steps '((graph-db::prepare-count-pass 1))))))
@@ -420,6 +429,34 @@ of an error.")
 until it is taken off the list."
   (is (equal *cs-broken-by-an-error*
              (mapcar #'first (%cs-broken :error)))))
+
+(test a-failed-removal-of-old-versions-leaves-the-commit
+  "It is logged; the next change of the node removes them (GH #10043)."
+  (is (null (%cs-broken :error
+                        :steps '((graph-db::reap-old-versions 1))))))
+
+;;; --- The log's own steps (GH #10077) ---------------------------------------
+
+(test an-error-before-the-append-changes-nothing
+  "The commit takes effect with the append of its record."
+  (is (null (%cs-broken :error
+                        :steps '((graph-db::commit-log-append 1))))))
+
+(defun %cs-log-steps (level)
+  "The append, the flush under the lock of a strict commit, and the wait
+for the flush after the lock."
+  (append '((graph-db::commit-log-append 1))
+          (and (eq level :strict) '((graph-db::commit-log-flush 1)))
+          '((graph-db::await-durable 1))))
+
+(test the-log-s-steps-at-each-level
+  "A limit and the end of the thread before each: all of the commit or
+nothing, at once and after an open."
+  (dolist (level '(:strict :flushed :relaxed))
+    (let ((*cs-level* level))
+      (dolist (fault '(:limit :thread-end))
+        (is (null (%cs-broken fault :steps (%cs-log-steps level)))
+            "~A ~A" level fault)))))
 
 ;;; --- What comes from outside waits ----------------------------------------
 

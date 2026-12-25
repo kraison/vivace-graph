@@ -1092,7 +1092,8 @@ safety: NODE's node-type :keep-revisions if set, else the graph DEFAULT."
   "Post-commit: reclaim archived versions of every updated/deleted node that no
 active reader/transaction can still observe, keeping each node's configured
 :KEEP-REVISIONS window.  Runs inside the transaction-manager lock (via
-APPLY-TRANSACTION)."
+APPLY-TRANSACTION), after the id of the transaction is written: a failure
+is logged there, and the transaction stands."
   ;; During crash recovery OPEN-GRAPH replays transactions BEFORE it installs the
   ;; transaction-manager, so the slot may be unbound here.  No readers can be
   ;; active during recovery, so a NIL floor (reap-everything-safe) is correct.
@@ -2174,8 +2175,15 @@ write (GH #10046).")
                (apply-tx-writes-to-unique-indexes writes graph) ; issue #6
                (apply-tx-writes-to-secondary-indexes writes graph)))
         (finish-count-pass count-pass writes graph) ; GH #361, #521
-        (reap-old-versions writes graph)
-        (persist-highest-transaction-id (transaction-id transaction) graph)))))
+        (persist-highest-transaction-id (transaction-id transaction) graph)
+        ;; After the mark: the transaction is whole without it, and no
+        ;; replay comes back for it.  The next change of a node removes
+        ;; what stays (GH #10043, its plan's task 7; GH #10077).
+        (handler-case (reap-old-versions writes graph)
+          (error (c)
+            (log:error "Transaction ~D is applied, but old versions of ~
+its nodes could not be removed (~A)"
+                       (transaction-id transaction) c)))))))
 
 (defmethod apply-transaction :after (transaction (graph master-graph))
   (replicate-transaction transaction graph))

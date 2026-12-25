@@ -11,7 +11,13 @@
 # Each round fills a store, starts a commit that stops before step ROUND
 # and says so, kills it, then opens the store and prints a CHECK line.  It
 # exits 0 only when the store reads as before the commit when it was killed
-# before the log file had its name, and as after it in every other round.
+# before its record was appended, and as after it in every other round.
+#
+# CK_LEVEL, strict, flushed or relaxed, is the store's level (default: the
+# engine's, flushed).  A strict commit has one step more, its flush under
+# the lock.  The check also reads the commit log: it holds the record of
+# the commit when the commit took effect, and no other, and its last id
+# is the highest applied (GH #10077).
 #
 # CK_JOBS sets how many rounds run at once (default 1).  The scratch stores
 # go under ${TMPDIR:-/tmp}/graph-db-commit-kill-* and are removed at the
@@ -76,7 +82,8 @@ round () {
   (CK_MODE=check run) > "$TOP/checker-$n.log" 2>&1
   line="$(grep '^CHECK' "$TOP/checker-$n.log")"
   case "$line" in
-    *" state=before wanted=before "*|*" state=after wanted=after "*)
+    *" state=before wanted=before "*" log=ok"|\
+    *" state=after wanted=after "*" log=ok")
       echo "round $n: $line"
       rm -rf "$dir" ;;
     *) echo "round $n: FAILED ${line:-, no CHECK line ($TOP/checker-$n.log)}" ;;
