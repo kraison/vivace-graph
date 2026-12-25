@@ -91,6 +91,10 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   Reading goes on. Free some space and try again: nothing needs repair. A
   bulk load that writes no log is asked for the 256 MB alone, so keep its
   transactions under 100 MB, or more room free.
+- A slave asks the same before it applies a transaction, and a device
+  before each thing it pulls. The slave waits and asks its master again,
+  so it needs only the room. The device's `peer-sync` signals the error;
+  sync again once there is room.
 - **Still, do not let the disk fill.** A store's holes take no room until
   they are written, so another program can fill the disk under a commit.
   Tried on a full 3 GB disk, 2026-12-24:

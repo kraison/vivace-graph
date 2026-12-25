@@ -606,6 +606,12 @@ minimum alone. A store's files have holes, and a write into one that the
 disk cannot take would stop a commit half applied. Linux and macOS do not
 ask yet (#10031).
 
+A slave asks before it applies a transaction, too, and a device before each
+thing it pulls (#10011). A slave that is refused logs a warning, waits and
+asks its master for the same transaction again, so it goes on by itself once
+there is room. A device's ~peer-sync~ signals ~disk-room-low-error~: what it
+applied before that stays, and the next sync brings the rest.
+
 *What an open does with the log and the index roots.* An open reopens
 the unique and ordered indexes from their root files
 (~unique-indexes.dat~, ~secondary-indexes.dat~), or rebuilds them by

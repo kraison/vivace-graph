@@ -130,3 +130,118 @@ room replays it."
                (with-transaction () (make-oh-mem-thing :label "x")))
              (is (= 1 (length (map-vertices #'identity g :collect-p t)))))
         (close-graph g :snapshot-p nil)))))
+
+;;; --- What a slave and a device are sent (GH #10011) -----------------------
+
+(test a-slave-on-a-low-disk-asks-again
+  "Refused, a transaction leaves no log file that an open would replay,
+and is asked for again; with room the slave goes on."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1))
+    (destructuring-bind ((id . tx)) txs
+      (let ((room (list 0 0)) (left '()))
+        (flet ((session (s) (apply #'%sv-send s tx)))
+          (%sv-with-reconnect-delay (1/10)
+            (with-disk-room ((progn
+                               (setf left (append (%rl-files *graph* "txn")
+                                                  left))
+                               (if room (pop room) (expt 2 40))))
+              (%sv-with-slave (g stub ended-by)
+                  (handshake #'session #'session #'session)
+                (is-true (%sv-reaches g id))
+                (is (null (ended-by)))
+                (is (equal '(0 0 0) (%sv-asked-ids stub)))
+                (is (null left))))))))))
+
+(test a-slave-asks-for-room-by-the-size
+  (multiple-value-bind (handshake txs)
+      (%sv-with-master (g)
+        (with-transaction ()
+          (make-ix-claim :ns "ops" :rel "at"
+                         :key (make-string (expt 2 20)
+                                           :initial-element #\a)))
+        (values (graph-db::handshake-plist g)
+                (%sv-log-transactions (graph-db::replication-log-file g))))
+    (destructuring-bind ((id . tx)) txs
+      (let ((room (list *dr-enough*)))
+        (flet ((session (s) (apply #'%sv-send s tx)))
+          (%sv-with-reconnect-delay (1/10)
+            (with-disk-room ((or (pop room)
+                                 (+ *minimum-disk-room* (expt 2 22))))
+              (%sv-with-slave (g stub ended-by)
+                  (handshake #'session #'session)
+                (is-true (%sv-reaches g id))
+                (is (null (ended-by)))
+                (is (equal '(0 0) (%sv-asked-ids stub)))))))))))
+
+(defun %dr-ship (graph socket ids end-p)
+  "Play GRAPH's hub over SOCKET: a pull that ships IDS, and with END-P its
+end and the push."
+  (let* ((*graph* graph)
+         (version (graph-db::peer-schema-version graph)))
+    (graph-db::peer-write-plist
+     (list :peer-protocol-version graph-db::*peer-protocol-version*
+           :schema-major (first version) :schema-minor (second version))
+     socket)
+    (graph-db::read-plist-packet socket)
+    (graph-db::peer-write-plist
+     (list :peer-control :auth-ok
+           :type-table (graph-db::peer-type-table-string
+                        (graph-db::%peer-registry graph)))
+     socket)
+    (dolist (id ids)
+      (graph-db::write-node-as-create
+       socket graph (pv-node graph id (pv-data "shipped" 0.5 0.5))))
+    (when end-p
+      (graph-db::peer-write-plist
+       (list :peer-control :pull-end :cursor 7) socket)
+      (graph-db::read-plist-packet socket) ; what the device took
+      (graph-db::read-plist-packet socket) ; the end of its push
+      (graph-db::peer-write-plist (list :push-ack 0) socket))))
+
+(defun %dr-sync (graph ids &key (end-p t))
+  "PEER-SYNC of the device GRAPH with a hub that ships IDS.  => its value,
+or the error."
+  (let* ((listener (graph-db::listen-on-port 0))
+         (hub (bordeaux-threads:make-thread
+               (lambda ()
+                 (ignore-errors
+                  (when (graph-db::wait-for-socket listener 20)
+                    (let ((socket (usocket:socket-accept
+                                   listener
+                                   :element-type '(unsigned-byte 8))))
+                      (unwind-protect (%dr-ship graph socket ids end-p)
+                        (usocket:socket-close socket)))))))))
+    (setf (graph-db::replication-port graph)
+          (usocket:get-local-port listener))
+    (unwind-protect (handler-case (graph-db::peer-sync graph)
+                      (error (c) c))
+      (bordeaux-threads:join-thread hub)
+      (usocket:socket-close listener))))
+
+(test a-device-on-a-low-disk-stops-its-pull
+  "What it applied stays, PEER-SYNC's caller gets the error, and the next
+sync brings the rest."
+  (with-pv-device (g dir)
+    (let ((ids (loop repeat 3 collect (gen-id))) (asked 0))
+      (flet ((there-p (id) (and (lookup-vertex id) t)))
+        (is (typep (with-disk-room ((if (= 2 (incf asked)) 0 (expt 2 40)))
+                     (%dr-sync g ids))
+                   'disk-room-low-error))
+        (is (= 2 asked) "nothing after the refusal is asked for")
+        (is (equal '(t nil nil) (mapcar #'there-p ids)))
+        (is (= 0 (graph-db::load-peer-pull-cursor g)))
+        (let ((taken (%dr-sync g ids)))
+          (is (= 3 (length (getf taken :created))))
+          (is (equal '(t t t) (mapcar #'there-p ids)))
+          (is (= 7 (graph-db::load-peer-pull-cursor g))))))))
+
+(test a-refusal-does-not-outlive-its-pull
+  "Its connection ends before the caller could be told."
+  (with-pv-device (g dir)
+    (let ((ids (list (gen-id))) (asked 0))
+      (with-disk-room ((progn (incf asked) 0))
+        (is (typep (%dr-sync g ids :end-p nil) 'error))
+        (is-true (%sv-wait (lambda () (= 1 asked)))))
+      (is (null (lookup-vertex (first ids))))
+      (is (equalp ids (getf (%dr-sync g ids) :created)))
+      (is-true (lookup-vertex (first ids))))))

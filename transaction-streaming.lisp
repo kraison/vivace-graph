@@ -406,6 +406,8 @@ MAKE-HANDLER returns for GRAPH and the socket."
               (write-sequence packet stream)
               (push (deserialize-tx-write-vector packet)
                     (writes transaction)))))
+        ;; Before it has a name an open would replay (GH #10011).
+        (check-disk-room graph (%file-size temporary-name))
         ;; A second copy (GH #504) is dropped.  Flagged first: killed
         ;; before that, an open would replay it over what is newer.
         (when (<= (transaction-id transaction)

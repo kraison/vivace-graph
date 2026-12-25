@@ -1087,8 +1087,10 @@ this connection either."
 
 (defstruct (peer-op (:constructor make-peer-op))
   kind        ; :state-create :authored :purge :barrier :shutdown :local-write
+              ; :pull-start
   op-id origin lamport tx-id
   writes      ; list of tx-write (state-create / authored)
+  (size 0)    ; octets of what it writes, as sent (GH #10011)
   ids         ; list of node-ids (purge)
   full-p      ; the barrier of a full resync
   purge-rest-p ; and that is to purge what it did not ship
@@ -1836,7 +1838,10 @@ Accumulates the ids it durably holds/removed for the pull ack; a :barrier op
 reports + resets that accumulator, a :shutdown op ends the thread.
 
 A shipped node that has an edit to push is DEFERRED: it is not acknowledged, and
-PEER-SYNC pulls again once it has pushed (APPLY-PEER-CREATE-WRITES, GH #564)."
+PEER-SYNC pulls again once it has pushed (APPLY-PEER-CREATE-WRITES, GH #564).
+
+On a disk that is almost full it applies nothing more of the pull, and its
+answer to the :barrier is the DISK-ROOM-LOW-ERROR (GH #10011)."
   (let ((*graph* graph)
         (mailbox (peer-writer-mailbox graph))
         (unpushed-p (make-unpushed-test graph))
@@ -1847,14 +1852,29 @@ PEER-SYNC pulls again once it has pushed (APPLY-PEER-CREATE-WRITES, GH #564)."
         ;; and the accumulator survives it), and a list scan per op made a
         ;; first sync O(ops^2) (GH #260).
         (created (make-id-table))
-        (purged '()))     ; purge node-ids -> manifest removals this pull
+        (purged '())      ; purge node-ids -> manifest removals this pull
+        (refused nil)     ; the DISK-ROOM-LOW-ERROR of this pull
+        (kind nil))
     (loop
       (let ((op (receive-message mailbox :timeout 1)))
         (when op
           ;; Progress heartbeat: PEER-SYNC's barrier wait reads this to distinguish a
           ;; slow-but-advancing apply from a wedged writer (see PEER-SYNC).
           (incf (peer-writer-progress graph))
-          (ecase (peer-op-kind op)
+          (setf kind (peer-op-kind op))
+          (case kind
+            ((:state-create :authored :purge)
+             (unless refused
+               (handler-case (check-disk-room graph (peer-op-size op))
+                 (disk-room-low-error (c) (setf refused c))))
+             (when refused (setf kind :passed-over)))
+            (:barrier
+             (when refused
+               (send-message (peer-op-reply op) refused)
+               (setf kind :passed-over))))
+          (ecase kind
+            (:passed-over)              ; the hub sends it again
+            (:pull-start (setf refused nil))
             (:state-create
              ;; A membership-create: a node ENTERING the device's scope.  Its id
              ;; joins the manifest (reported at the barrier), unless it is
@@ -1960,16 +1980,18 @@ the writer (WP-8)."
        (multiple-value-bind (origin op-id lamport op-class)
            (deserialize-peer-meta packet)
          (let* ((txh (deserialize-tx-header-vector (read-packet socket)))
-                (writes (loop repeat (write-count txh)
-                              collect (deserialize-tx-write-vector (read-packet socket)))))
+                (packets (loop repeat (write-count txh)
+                               collect (read-packet socket)))
+                (writes (mapcar #'deserialize-tx-write-vector packets)))
            (send-message
             mailbox
             (make-peer-op :kind (if (= op-class +peer-op-authored+) :authored :state-create)
                           :op-id op-id :origin origin :lamport lamport
-                          :tx-id (transaction-id txh) :writes writes))
+                          :tx-id (transaction-id txh) :writes writes
+                          :size (reduce #'+ packets :key #'length)))
            t)))
       ((= type +peer-purge-type-code+)
-       (send-message mailbox (make-peer-op :kind :purge
+       (send-message mailbox (make-peer-op :kind :purge :size (length packet)
                                            :ids (deserialize-purge-packet packet)))
        t)
       ((= type +plist-packet-type-code+)
@@ -2034,12 +2056,13 @@ seconds and keep waiting while the writer thread is alive and its progress count
 is advancing.  Give up only on a genuine fault: the writer thread died, or it is
 alive but made no progress for STALL seconds (wedged -- shouldn't happen in the
 single-writer funnel, but bounds an otherwise-infinite hang).  Returns the reply
-plist or signals an error."
+plist, or signals an error: the reply itself when it is one (GH #10011)."
   (let ((writer (peer-writer-thread graph))
         (last (peer-writer-progress graph))
         (idle 0))
     (loop
       (let ((r (receive-message reply :timeout poll)))
+        (when (typep r 'error) (error r))
         (when r (return r))
         (let ((now (peer-writer-progress graph)))
           (cond
@@ -2083,6 +2106,9 @@ the writer's report, a plist of id lists: :CREATED, :PURGED and :DEFERRED."
            (peer-write-plist (peer-device-auth-plist graph :full-resync full-resync) socket)
            (peer-device-accept-auth-ok (read-plist-packet socket)
                                        (%peer-registry graph))
+           ;; Forgets the refusal of a pull that was cut (GH #10011).
+           (send-message (peer-writer-mailbox graph)
+                         (make-peer-op :kind :pull-start))
            (let* ((mailbox (peer-writer-mailbox graph))
                   ;; Drain the pull until the pull-end control plist (carries T).
                   (end (loop for r = (peer-read-and-enqueue socket graph mailbox)
