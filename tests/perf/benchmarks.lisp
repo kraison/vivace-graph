@@ -261,6 +261,31 @@ latter.  Ops are transactions."
                                    :name "perf-rw"))))
             (mapc #'bordeaux-threads:join-thread ts)))))))
 
+(defun bench-commit-writers ()
+  "1, 4 and 16 writers, each editing a node of its own in transactions of
+one edit: commits that do not conflict, so that only the manager lock
+makes one wait for another (GH #10056)."
+  (dolist (threads '(1 4 16))
+    (let ((each (ceiling (scale 8000) threads)))
+      (with-perf-graph (g)
+        (let ((ids (insert-p-nodes threads)))
+          (timed-ops ((format nil "commit-writers-~D" threads)
+                      (* threads each))
+            (let ((ts (loop for id across ids
+                            collect
+                            (let ((id id))
+                              (bordeaux-threads:make-thread
+                               (lambda ()
+                                 (let ((*graph* g))
+                                   (dotimes (k each)
+                                     (with-transaction ()
+                                       (let ((node (copy
+                                                    (lookup-vertex id))))
+                                         (setf (slot-value node 'val) k)
+                                         (save node))))))
+                               :name "perf-writer")))))
+              (mapc #'bordeaux-threads:join-thread ts))))))))
+
 (defun bench-disk-growth ()
   "Heap high-water (allocator USED bytes, not the preallocated file size) after N
 inserts, then after updating each node once.  This is the key MVCC metric: today
@@ -1083,6 +1108,7 @@ Measurement-only; always returns T."
            (bench-prolog)
            (bench-commit-overhead)
            (bench-concurrent-rw)
+           (bench-commit-writers)       ; GH #10056
            (bench-disk-growth)
            (bench-snapshot-restore-reopen)
            (bench-multigraph-commit)

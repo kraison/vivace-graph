@@ -99,3 +99,37 @@ rate in GRAPH-STATS."
   "GRAPH-STATS counts a memory graph's vertices and edges (GH #642)."
   (with-wc-graph (g :memory)
     (%wc-check-counts g)))
+
+;;; --- How the manager lock was got (GH #10056) ------------------------------
+
+(test graph-stats-shows-how-the-manager-lock-was-got
+  "Two counts, of the times it was not free: got by trying, and by
+sleeping.  A thread that may not try sleeps on a lock that is held."
+  (with-wc-graph (g :disk)
+    (let* ((tm (graph-db::transaction-manager g))
+           (stat (lambda (key)
+                   (cdr (assoc key (graph-db:graph-stats :graph g)))))
+           (sleeps (funcall stat :manager-lock-sleeps))
+           (asked nil))
+      (is (eql 0 (funcall stat :manager-lock-tries)))
+      (is (eql 0 sleeps))
+      (is (eql 0 (funcall stat :manager-lock-lapsed))
+          "a reservation that was not taken up in time")
+      (is (eql 0 (funcall stat :manager-lock-handed))
+          "kept for a sleeper that was passed too often (GH #10063)")
+      #+sbcl
+      (let ((thread nil))
+        (graph-db::with-transaction-manager-lock (tm)
+          (setf thread
+                (bt:make-thread
+                 (lambda ()
+                   (let ((graph-db:*lock-tries* 0))
+                     (setf asked t)
+                     (graph-db::with-transaction-manager-lock (tm) t)))))
+          (loop repeat 500
+                until (and asked
+                           (< sleeps (funcall stat :manager-lock-sleeps)))
+                do (sleep 0.01)))
+        (bt:join-thread thread)
+        (is (= (1+ sleeps) (funcall stat :manager-lock-sleeps)))
+        (is (eql 0 (funcall stat :manager-lock-tries)))))))

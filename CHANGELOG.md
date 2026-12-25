@@ -133,6 +133,45 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **Commits slow down far less as writers are added, on SBCL**
+  (#10056). A thread that found the transaction manager's lock taken
+  went to sleep on it; woken, it ran cold, and was then the thread
+  holding the lock, so that every commit behind it waited longer.
+  Sixteen writers that did not conflict made a third of one writer's
+  commits on an idle 32-core machine. A thread now tries for the lock
+  before it sleeps: at most `*lock-triers*` threads (2) at a
+  time, each up to `*lock-tries*` times (20,000), and none
+  when only one processor is online. With either at 0 nobody tries.
+  Nothing done under the lock has changed. CCL, ECL and
+  LispWorks keep the plain lock. With two trying, 4 writers made 1.2 to
+  1.5 times the commits of the lock as it was on three machines, and
+  16 writers 1.2 to 1.3 times on two of them and the same commits on
+  the third (32 cores, where the gain is in the next setting). On a machine with a core for every writer, set
+  `*lock-triers*` to the number of writers: 16 writers then made 1.5
+  to 3.3 times the commits, by the measure, where on a machine without
+  the cores that setting makes single waits of over 40 ms (#10063 is to make the
+  lock find this out). **A thread asleep on the lock is not passed for
+  ever** (#10063): trying alone made the longest wait five to ten times
+  the plain lock's, because a running thread takes the lock just before
+  a woken sleeper does. A sleeper that has been passed more than its
+  patience (`*lock-patience*`, 2, times the waiting threads, at least 8
+  turns) is handed the lock, and nobody else runs under it first. A
+  thread that may not try sleeps in the lock's own queue, oldest woken
+  first, not in SBCL's mutex: with 16 writers that alone made the 99th
+  centile of the wait 6.4 ms where it was 8.0, 4.2 where it was 7.7
+  and 8.4 where it was 13.9, on the three machines. The
+  rules were checked with TLA+ before the code (`docs/tla/TriedLock.tla`).
+  The lock is kept for a sleeper for 10 ms at most
+  (`graph-db::*lock-keep*`): one that does not come for it, a thread
+  stopped in the debugger or in a slow interrupt handler, would
+  otherwise hold every transaction, where before a thread stopped
+  while it waited held nobody up.
+  The three variables are exported, and `graph-stats`
+  reports `:manager-lock-tries`, `:manager-lock-sleeps`,
+  `:manager-lock-handed` and `:manager-lock-lapsed`: how the
+  lock was got when it was not free. The manual's "Tuning the manager
+  lock" says how to choose; `bench-commit-writers` measures a machine,
+  and `docs/perf-baselines.md` has the tables.
 - **A commit calls your functions before it takes effect** (#10043): a
   view's map and reduce functions, `node-geometry` methods,
   `:canonicalize` and `:current-p` functions. An error in one refuses the

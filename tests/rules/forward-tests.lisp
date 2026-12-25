@@ -71,7 +71,9 @@ hook still runs after that lock is released (spec §6)."
            (graph-db::*after-commit-hooks*
              (list (lambda (tx)
                      (declare (ignore tx))
-                     (push (lock-free-within-p (graph-db::lock tm) 2)
+                     (push (lock-free-within-p (graph-db::tried-lock-mutex
+                                                (graph-db::lock tm))
+                                               2)
                            *seen*)))))
       (seed-one g)
       (is (equal '(t) *seen*)))))
