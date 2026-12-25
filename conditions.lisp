@@ -451,3 +451,27 @@ data: a flush of it failed, and what it had not flushed could not be ~
 written again.  Restore the store from a backup; its slaves and devices ~
 have to be synced whole."
                      (log-behind-data-location c)))))
+
+(define-condition log-append-error (error)
+  ;; COMMIT-LOG-APPEND: nothing was appended; the commit is refused (GH
+  ;; #10077).
+  ((cause :initarg :cause :reader log-append-cause))
+  (:report (lambda (c s)
+             (format s "Nothing was committed: the transaction's record ~
+could not be appended to the commit log (~A)."
+                     (log-append-cause c)))))
+
+(define-condition commit-not-durable (error)
+  ;; A flush of the commit log failed, or a record could not be cut off
+  ;; again (GH #10077; spec, section 5).  The store has stopped.
+  ((transaction-id :initarg :transaction-id :initform nil
+                   :accessor commit-not-durable-transaction-id)
+   (store :initarg :store :initform nil :accessor commit-not-durable-store)
+   (cause :initarg :cause :reader commit-not-durable-cause))
+  (:report (lambda (c s)
+             (format s "Whether transaction ~:[~;~:*~D ~]~@[of ~A ~]stands ~
+is not known until the store is open again: its commit log failed (~A).  ~
+The store takes no more transactions; close it and open it."
+                     (commit-not-durable-transaction-id c)
+                     (commit-not-durable-store c)
+                     (commit-not-durable-cause c)))))

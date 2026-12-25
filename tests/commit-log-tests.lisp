@@ -204,12 +204,12 @@ records."
 (test a-missing-segment-refuses
   "Of the same length as the one before it: only its number tells."
   (%lg-with-directory (dir)
-    (flet ((fill (&rest ids)
+    (flet ((put (&rest ids)
              (%lg-fill dir (loop for id in ids
                                  collect (cons id (%lg-body 10))))))
-      (fill 1 2)
-      (fill 3 4)
-      (fill 5))
+      (put 1 2)
+      (put 3 4)
+      (put 5))
     (let ((files (%lg-files dir)))
       (is (= 3 (length files)))
       (is (= (%lg-size (first files)) (%lg-size (second files))))
@@ -285,3 +285,410 @@ records."
       (declare (ignorable out)))
     (signals graph-db:log-behind-data-error
       (graph-db::open-commit-log dir))))
+
+;;; --- The flush, and what fails --------------------------------------------
+
+(defvar *lg-appends* (bt:make-lock "commit-log tests' appends")
+  "What the manager lock is to a store: one append at a time.")
+
+(defun %lg-append-locked (log id body)
+  (bt:with-lock-held (*lg-appends*) (%lg-append log id body)))
+
+(defun %lg-call-with-flushes (during function)
+  "Call FUNCTION while each %POSIX-FDATASYNC first calls DURING with its
+descriptor: that may wait, or signal.  => how many there were."
+  (let ((calls 0) (lock (bt:make-lock)))
+    (%af-call-swapping
+     'graph-db::%posix-fdatasync
+     (lambda (old)
+       (lambda (fd)
+         (bt:with-lock-held (lock) (incf calls))
+         (funcall during fd)
+         (funcall old fd)))
+     function)
+    calls))
+
+(defvar *lg-thread-error* nil
+  "The last error that ended a thread of %LG-THREAD.")
+
+(defun %lg-thread (function)
+  "Call FUNCTION in a thread of its own, whose error ends only it."
+  (bt:make-thread (lambda ()
+                    (handler-case (funcall function)
+                      (error (c) (setf *lg-thread-error* c))))
+                  :name "commit-log test"))
+
+(defun %lg-wait-until (predicate &optional (seconds 30))
+  (loop repeat (* seconds 200)
+        until (funcall predicate)
+        do (sleep 0.005)
+        finally (return (funcall predicate))))
+
+(defun %lg-not-durable-p (thunk)
+  (handler-case (progn (funcall thunk) nil)
+    (graph-db:commit-not-durable () t)))
+
+(test a-flush-on-request-and-one-when-it-is-due
+  (%lg-with-directory (dir)
+    (let ((log (graph-db::open-commit-log dir)))
+      (unwind-protect
+           (progn
+             (is (zerop (%lg-call-with-flushes
+                         #'identity
+                         (lambda ()
+                           (graph-db::commit-log-flush-due log)))))
+             (let ((position (%lg-append log 1 (%lg-body 10))))
+               (is (= 1 (length (graph-db::commit-log-kept log))))
+               (is (= 1 (%lg-call-with-flushes
+                         #'identity
+                         (lambda ()
+                           (graph-db::commit-log-flush-due log)
+                           (graph-db::commit-log-flush-due log)))))
+               (is (= position (graph-db::commit-log-flushed log)))
+               ;; Its octets are let go of.
+               (is (null (graph-db::commit-log-kept log)))
+               ;; Flushed already: no call.
+               (is (zerop (%lg-call-with-flushes
+                           #'identity
+                           (lambda ()
+                             (graph-db::commit-log-await log position))))))
+             (let ((position (%lg-append log 2 (%lg-body 10))))
+               (is (= 1 (%lg-call-with-flushes
+                         #'identity
+                         (lambda () (graph-db::commit-log-flush log)))))
+               (is (= position (graph-db::commit-log-flushed log)))))
+        (graph-db::close-commit-log log)))))
+
+(test one-flush-serves-those-who-wait
+  (%lg-with-directory (dir)
+    (let* ((log (graph-db::open-commit-log dir))
+           (gate (bt:make-semaphore))
+           (inside 0)
+           (appended 0)
+           (back nil)
+           (calls
+             (%lg-call-with-flushes
+              (lambda (fd)
+                (declare (ignore fd))
+                (when (= 1 (incf inside))
+                  (bt:wait-on-semaphore gate :timeout 30)))
+              (lambda ()
+                (flet ((commit (i)
+                         (let ((position (%lg-append-locked
+                                          log (1+ i) (%lg-body 20))))
+                           (bt:with-lock-held (*lg-appends*)
+                             (incf appended))
+                           (graph-db::commit-log-await log position))))
+                  ;; One is in its flush; seven more append meanwhile.
+                  (%lg-thread (lambda () (commit 0)))
+                  (is (%lg-wait-until (lambda () (= 1 inside))))
+                  (%lg-thread
+                   (lambda ()
+                     (setf back (%tl-threads 7 (lambda (i)
+                                                 (commit (1+ i)))))))
+                  (is (%lg-wait-until (lambda () (= 8 appended))))
+                  (sleep 0.1)
+                  (bt:signal-semaphore gate)
+                  (is (%lg-wait-until (lambda () back)))))))
+           (position (graph-db::commit-log-position log)))
+      (is (= 2 calls))
+      (is (= position (graph-db::commit-log-flushed log)))
+      (graph-db::close-commit-log log)
+      (is (equal '(1 2 3 4 5 6 7 8) (sort (mapcar #'car (%lg-read dir))
+                                          #'<))))))
+
+(test a-flush-counts-what-was-appended-when-it-began
+  (%lg-with-directory (dir)
+    (let* ((log (graph-db::open-commit-log dir))
+           (gate (bt:make-semaphore))
+           (inside 0)
+           (first-back nil)
+           (second nil)
+           (flushed-between nil)
+           (calls
+             (%lg-call-with-flushes
+              (lambda (fd)
+                (declare (ignore fd))
+                (when (= 1 (incf inside))
+                  (bt:wait-on-semaphore gate :timeout 30)))
+              (lambda ()
+                (let ((first (%lg-append-locked log 1 (%lg-body 20))))
+                  (%lg-thread
+                   (lambda ()
+                     (graph-db::commit-log-await log first)
+                     (setf first-back t)))
+                  (is (%lg-wait-until (lambda () (= 1 inside))))
+                  (setf second (%lg-append-locked log 2 (%lg-body 20)))
+                  (bt:signal-semaphore gate)
+                  (is (%lg-wait-until (lambda () first-back)))
+                  (setf flushed-between (graph-db::commit-log-flushed log))
+                  (graph-db::commit-log-await log second))))))
+      (is (< flushed-between second))
+      (is (= 2 calls))
+      (is (= second (graph-db::commit-log-flushed log)))
+      (graph-db::close-commit-log log))))
+
+(defun %lg-call-with-writes (during function)
+  "Call FUNCTION while each %POSIX-PWRITE-OCTETS is (DURING old fd octets
+offset)."
+  (%af-call-swapping
+   'graph-db::%posix-pwrite-octets
+   (lambda (old)
+     (lambda (fd octets offset) (funcall during old fd octets offset)))
+   function))
+
+(defun %lg-failing-write (how)
+  "A DURING for %LG-CALL-WITH-WRITES whose first call fails: with :HALF of
+its octets written, or, with :WHOLE, with all of the record, whose head
+it lets through."
+  (let ((calls 0))
+    (lambda (old fd octets offset)
+      (incf calls)
+      (cond ((and (eq how :half) (= calls 1))
+             (funcall old fd (subseq octets 0 (floor (length octets) 2))
+                      offset)
+             (error "no room"))
+            ((and (eq how :whole) (= calls 2))
+             (funcall old fd octets offset)
+             (error "written, and failed"))
+            (t (funcall old fd octets offset))))))
+
+(test a-full-disk-refuses-and-leaves-the-log-as-it-was
+  (%lg-with-directory (dir)
+    (dolist (how '(:half :whole))
+      (let* ((stopped nil)
+             (log (graph-db::open-commit-log
+                   dir :on-stop (lambda (c) (setf stopped c))))
+             (id (1+ (graph-db::commit-log-highest-id log)))
+             (file (first (last (%lg-files dir)))))
+        (%lg-append log id (%lg-body 30))
+        (let ((size (%lg-size file))
+              (position (graph-db::commit-log-position log))
+              (flushes
+                (%lg-call-with-flushes
+                 #'identity
+                 (lambda ()
+                   (%lg-call-with-writes
+                    (%lg-failing-write how)
+                    (lambda ()
+                      (signals graph-db:log-append-error
+                        (%lg-append log (+ id 1) (%lg-body 30)))))))))
+          (is (= size (%lg-size file)))
+          (is (= position (graph-db::commit-log-position log)))
+          ;; The cut is flushed before the commit is refused.
+          (is (= 1 flushes))
+          (is (null stopped))
+          (is (null (graph-db::commit-log-stopped-p log))))
+        ;; And on, with the id that was refused.
+        (%lg-append log (+ id 1) (%lg-body 30))
+        (graph-db::close-commit-log log)
+        (is (equal (list id (+ id 1))
+                   (last (mapcar #'car (%lg-read dir)) 2)))))))
+
+(defun %lg-call-with-failing-cuts (function)
+  (%af-call-swapping 'graph-db::%posix-ftruncate
+                     (lambda (old)
+                       (declare (ignore old))
+                       (lambda (fd length)
+                         (declare (ignore fd length))
+                         (error "cannot be cut")))
+                     function))
+
+(test a-cut-that-fails-stops-the-log
+  (dolist (how '(:half :whole))
+    (%lg-with-directory (dir)
+      (let* ((stops '())
+             (log (graph-db::open-commit-log
+                   dir :on-stop (lambda (c) (push c stops)))))
+        (%lg-append log 1 (%lg-body 30))
+        (%lg-call-with-failing-cuts
+         (lambda ()
+           (%lg-call-with-writes
+            (%lg-failing-write how)
+            (lambda ()
+              (is (%lg-not-durable-p
+                   (lambda () (%lg-append log 2 (%lg-body 30)))))))))
+        (is (= 1 (length stops)))
+        (is (graph-db::commit-log-stopped-p log))
+        (signals graph-db:log-append-error
+          (%lg-append log 3 (%lg-body 30)))
+        (is (= 1 (length stops)))
+        ;; What was appended before it is flushed all the same.
+        (finishes (graph-db::commit-log-await
+                   log (graph-db::commit-log-position log)))
+        (graph-db::close-commit-log log)
+        (is (not (probe-file (merge-pathnames "log-in-doubt" dir))))
+        ;; The open applies the record if it is whole, and cuts it off.
+        (is (equal (if (eq how :whole) '(1 2) '(1))
+                   (mapcar #'car (%lg-read dir))))))))
+
+(defun %lg-failing-flush-of (fds)
+  "A DURING for %LG-CALL-WITH-FLUSHES that fails for the descriptors that
+the function FDS gives, and counts those calls in its second value."
+  (let ((calls (list 0)))
+    (values (lambda (fd)
+              (when (member fd (funcall fds))
+                (incf (car calls))
+                (error "the disk does not answer")))
+            calls)))
+
+(test a-flush-that-fails-stops-the-log-and-writes-a-new-segment
+  (%lg-with-directory (dir)
+    (let* ((stops '())
+           (note (merge-pathnames "log-in-doubt" dir))
+           (note-seen nil)
+           (log (graph-db::open-commit-log
+                 dir
+                 :on-stop (lambda (c) (push c stops))
+                 :with-lock (lambda (function)
+                              (setf note-seen (probe-file note))
+                              (bt:with-lock-held (*lg-appends*)
+                                (funcall function)))))
+           (old (list (graph-db::commit-log-flush-fd log)
+                      (graph-db::commit-log-fd log)))
+           (unsure 0)
+           (positions (loop for id from 1 to 3
+                            collect (%lg-append-locked log id
+                                                       (%lg-body 30)))))
+      (multiple-value-bind (during calls)
+          (%lg-failing-flush-of (lambda () old))
+        (%lg-call-with-flushes
+         during
+         (lambda ()
+           (is (%tl-threads
+                3 (lambda (i)
+                    (when (%lg-not-durable-p
+                           (lambda ()
+                             (graph-db::commit-log-await
+                              log (nth i positions))))
+                      (bt:with-lock-held (*lg-appends*)
+                        (incf unsure))))))))
+        ;; Not tried again on that descriptor.
+        (is (= 1 (car calls))))
+      (is (= 3 unsure))
+      (is (= 1 (length stops)))
+      (is (graph-db::commit-log-stopped-p log))
+      (is (not (null note-seen)))
+      (is (not (probe-file note)))
+      (is (= 2 (length (%lg-files dir))))
+      (signals graph-db:log-append-error
+        (%lg-append-locked log 4 (%lg-body 30)))
+      (graph-db::close-commit-log log)
+      (is (equal '(1 2 3) (mapcar #'car (%lg-read dir)))))))
+
+(test a-flush-that-fails-keeps-what-was-flushed-where-it-was
+  "The new segment begins where the old one's flushed records end."
+  (%lg-with-directory (dir)
+    (let* ((log (graph-db::open-commit-log dir))
+           (old (list (graph-db::commit-log-flush-fd log)))
+           (records (%lg-some '(1 2 3 4))))
+      (loop for (id . body) in (subseq records 0 2)
+            do (%lg-append log id body))
+      (graph-db::commit-log-flush log)
+      (loop for (id . body) in (subseq records 2)
+            do (%lg-append log id body))
+      (%lg-call-with-flushes
+       (%lg-failing-flush-of (lambda () old))
+       (lambda ()
+         (is (%lg-not-durable-p
+              (lambda () (graph-db::commit-log-flush log))))))
+      (graph-db::close-commit-log log)
+      ;; The old segment still holds all four; two are read from it,
+      ;; whatever the system kept of the others.
+      (let* ((files (%lg-files dir))
+             (octets (%rl-octets (first files)))
+             (ends (%lg-ends records)))
+        (is (= 2 (length files)))
+        (is (= (fourth ends) (length octets)))
+        (fill octets 0 :start (second ends))
+        (%lg-write octets (first files)))
+      (is (%lg-same records (%lg-read dir))))))
+
+(test a-new-segment-that-fails-leaves-the-log-in-doubt
+  (%lg-with-directory (dir)
+    (let* ((stops '())
+           (log (graph-db::open-commit-log
+                 dir :on-stop (lambda (c) (push c stops))))
+           (position (%lg-append log 1 (%lg-body 30))))
+      (%lg-call-with-flushes
+       (lambda (fd) (declare (ignore fd)) (error "the disk is gone"))
+       (lambda ()
+         (is (%lg-not-durable-p
+              (lambda () (graph-db::commit-log-await log position))))))
+      (is (= 1 (length stops)))
+      (is (probe-file (merge-pathnames "log-in-doubt" dir)))
+      (graph-db::close-commit-log log)
+      (signals graph-db:log-behind-data-error
+        (graph-db::open-commit-log dir)))))
+
+(test a-waiter-that-leaves-holds-nobody-up
+  "One thread is in the flush; another, waiting for it, is told to
+leave.  The flush itself is not cut: it ends with the disk's answer."
+  (%lg-with-directory (dir)
+    (let* ((log (graph-db::open-commit-log dir))
+           (gate (bt:make-semaphore))
+           (inside 0)
+           (left nil)
+           (first (%lg-append log 1 (%lg-body 20)))
+           (second nil)
+           (waiter nil))
+      (setf *lg-thread-error* nil)
+      (%lg-call-with-flushes
+       (lambda (fd)
+         (declare (ignore fd))
+         (when (= 1 (incf inside))
+           (bt:wait-on-semaphore gate :timeout 30)))
+       (lambda ()
+         (%lg-thread (lambda () (graph-db::commit-log-await log first)))
+         (is (%lg-wait-until (lambda () (= 1 inside))))
+         (setf second (%lg-append log 2 (%lg-body 20))
+               waiter (%lg-thread
+                       (lambda ()
+                         (handler-case
+                             (graph-db::commit-log-await log second)
+                           (cs-time-limit () (setf left t))))))
+         (sleep 0.2)
+         (bt:interrupt-thread waiter (lambda () (error 'cs-time-limit)))
+         (is (%lg-wait-until (lambda () left) 5))
+         (bt:signal-semaphore gate)
+         ;; The next one flushes for itself.
+         (is (%tl-threads 1 (lambda (i)
+                              (declare (ignore i))
+                              (graph-db::commit-log-await log second))
+                          :timeout 10))
+         (is (= second (graph-db::commit-log-flushed log)))))
+      (is (null *lg-thread-error*))
+      (is (null (graph-db::commit-log-stopped-p log)))
+      (graph-db::close-commit-log log))))
+
+(test one-stopped-log-leaves-another-alone
+  (%lg-with-directory (dir)
+    (%lg-with-directory (other-dir)
+      (let* ((log (graph-db::open-commit-log dir))
+             (other (graph-db::open-commit-log other-dir))
+             (old (list (graph-db::commit-log-flush-fd log)))
+             (position (%lg-append log 1 (%lg-body 20))))
+        (%lg-call-with-flushes
+         (%lg-failing-flush-of (lambda () old))
+         (lambda ()
+           (is (%lg-not-durable-p
+                (lambda () (graph-db::commit-log-await log position))))
+           (finishes (graph-db::commit-log-await
+                      other (%lg-append other 1 (%lg-body 20))))))
+        (is (graph-db::commit-log-stopped-p log))
+        (is (null (graph-db::commit-log-stopped-p other)))
+        (graph-db::close-commit-log log)
+        (graph-db::close-commit-log other)
+        (is (equal '(1) (mapcar #'car (%lg-read other-dir))))))))
+
+(test an-open-flushes-the-log-it-found
+  "A killed process leaves records that were never flushed."
+  (%lg-with-directory (dir)
+    (%lg-fill dir (%lg-some '(1 2)))
+    ;; This open begins a segment; the next finds it, and makes none.
+    (%lg-read dir)
+    (let ((log nil))
+      (is (= 1 (%lg-call-with-flushes
+                #'identity
+                (lambda () (setf log (graph-db::open-commit-log dir))))))
+      (graph-db::close-commit-log log))))

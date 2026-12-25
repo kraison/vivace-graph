@@ -151,6 +151,8 @@
            #:older-transaction-unsettled-error
            #:commit-log-damaged-error
            #:log-behind-data-error
+           #:commit-not-durable
+           #:log-append-error
            #:older-transaction-file
            #:older-transaction-cause
            ;; edge store-occupancy sidecar (GH #167)
