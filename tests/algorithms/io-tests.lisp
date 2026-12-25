@@ -213,6 +213,17 @@ line, so a directory named with a space, a quote and a ; renders (GH
                            out))
               (is-true (probe-file out))))))))
 
+#+win32
+(test visualize-without-a-file
+  "Writes graph.dot in the temporary folder: there is no /var/tmp."
+  (with-populated-graph (g h '("A" "B") '(("A" "B")))
+    (with-temp-directory (dir)
+      (let* ((uiop:*temporary-directory* dir)
+             (file (visualize :graph g)))
+        (is (equal (uiop:native-namestring (merge-pathnames "graph.dot" dir))
+                   file))
+        (is (eql 0 (search "digraph" (uiop:read-file-string file))))))))
+
 (test the-algorithms-stay-on-the-base-graph
   "GH #632: an edge that ends at an edge is no step of a walk and no
 line of the DOT export, with the node cache on and off; degree counts

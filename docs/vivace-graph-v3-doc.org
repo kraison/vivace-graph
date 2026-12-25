@@ -4736,7 +4736,9 @@ Import from standard graph file formats and export to Graphviz live in a *separa
                                       (make-road :from from :to to :weight weight)))
   (import-pajek "graph.net" :vertex-constructor #'... :edge-constructor #'...)
 
-  ;; write a DOT file and render it (needs Graphviz's `dot` on PATH):
+  ;; write a DOT file and render it (needs Graphviz's `dot` on PATH).  Without
+  ;; :file it writes /var/tmp/graph.dot, on Windows graph.dot in the temporary
+  ;; folder:
   (visualize :file "/tmp/g.dot" :render :hierarchical :format "svg"
              :label-fn (lambda (v) (slot-value v 'name)))
   ;; or just emit DOT to a stream:

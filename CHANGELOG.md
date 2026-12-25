@@ -503,6 +503,9 @@ between releases; cutting a release renames it to the new version and dates it.
   the hash, and refused every password. A missing `htpasswd` or `openssl`
   is an error that names the program and the variable to set.
 
+- **`visualize` without a file** writes `graph.dot` in the user's temporary
+  folder on Windows (#10012), which has no `/var/tmp`.
+
 ### Fixed
 
 - **A view's totals could be wrong for good.** After a kill the next open

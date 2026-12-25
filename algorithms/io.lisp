@@ -279,9 +279,16 @@ EDGE-TYPE / VERTEX-TYPE may each be a single type or a list of types."
     (format stream "}~%")
     (values)))
 
-(defun visualize (&key (graph *graph*) (file "/var/tmp/graph.dot") render
+(defun %default-dot-file ()
+  "Where VISUALIZE writes when it is not told, a native namestring."
+  #-win32 "/var/tmp/graph.dot"
+  #+win32 (uiop:native-namestring
+           (merge-pathnames "graph.dot" (uiop:temporary-directory))))
+
+(defun visualize (&key (graph *graph*) (file (%default-dot-file)) render
                        (format "svg") label-fn edge-type vertex-type)
-  "Write GRAPH to FILE as DOT.  When RENDER is non-nil, run Graphviz to produce a
+  "Write GRAPH to FILE, /var/tmp/graph.dot or on Windows graph.dot in the
+temporary folder, as DOT.  When RENDER is non-nil, run Graphviz to produce a
 FORMAT (e.g. \"svg\"/\"png\") rendering and return its path; RENDER selects the
 layout engine: :hierarchical (dot), :circular (circo), :radial (twopi), :spring
 \(fdp), or T (dot).  EDGE-TYPE / VERTEX-TYPE may each be a single type or a list
