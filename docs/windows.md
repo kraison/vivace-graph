@@ -1,14 +1,14 @@
 # vivace-graph on Windows
 
-**In progress** (#10003, on the branch `windows-port`), with SBCL only. The
-engine works there, with its queries, rules, algorithms and spacetime layer,
-and their tests pass (#10010). A store can be made, committed to, closed and
-opened again, by one process after another. A killed process loses no commit
-it had reported as done: the next open recovers them. Copies of a store,
-swaps, restore, compaction and backup work (#10009). A store can be moved to
-Linux and back. Replication works, between Windows hosts and with Linux at
-either end (#10011). Not ported yet: REST and the GUI (#10012). **Keep a
-backup elsewhere of anything that matters.**
+With SBCL only (#10003), and new: **keep a backup elsewhere of anything that
+matters.** The engine works there, with its queries, rules, algorithms and
+spacetime layer, and their tests pass (#10010). A store can be made,
+committed to, closed and opened again, by one process after another. A
+killed process loses no commit it had reported as done: the next open
+recovers them. Copies of a store, swaps, restore, compaction and backup work
+(#10009). A store can be moved to Linux and back. Replication works, between
+Windows hosts and with Linux at either end (#10011), and so do REST and the
+GUI (#10012).
 The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
@@ -138,6 +138,27 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   settings is tested there; a host that really vanished was tried on Linux
   only (`tests/slave-keepalive.sh`).
 - A slave or a device on a disk that is almost full: see "Files".
+
+## REST and the GUI
+
+- `start-rest` and `start-gui` work as on Linux, IPv6 addresses included. A
+  port that another program listens on gets `usocket:address-in-use-error`,
+  as under "Replication". A program that asks to share it may still listen
+  on every address beside a server that is on `127.0.0.1` only; the
+  server's own clients never reach that program.
+- **No HTTPS** from the server itself: see "TLS". REST takes its user's
+  password in the address of a request, so keep it on `127.0.0.1`, or put
+  a program that speaks HTTPS in front of it.
+- The firewall asks its question for a server on any other address than
+  `127.0.0.1`: see "Replication".
+- **A request for one of the GUI's files** is refused when Windows would
+  read its name otherwise than as a plain file: a drive, another host, a
+  device such as `NUL`, a stream, a name that ends in a dot.
+- A client that goes on sending after the server has answered and closed
+  holds its connection for two seconds at most, so that the answer reaches
+  it.
+- `visualize` writes `graph.dot` in the user's temporary folder unless it
+  is given a file.
 
 ## REST users
 

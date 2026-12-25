@@ -330,6 +330,22 @@ Done on 2026-12-25 (#10011). Found on the way:
 Finished when the suites pass and the workbench opens a store in a
 browser on Windows.
 
+Done on 2026-12-25 (#10012). Found on the way:
+
+- **The static files:** more names than those with a backslash or a colon
+  are no plain files: devices (`NUL`, `COM1`), wildcards, SBCL's escape
+  `^`, and names that end in a dot or a space, which Windows drops.
+- **The listener** asks for its port alone, as a master does (phase 2), and
+  can be on an IPv6 address, which usocket cannot do there.
+- **A connection that is idle** was never dropped: SBCL's streams on Windows
+  keep no time limit. The server reads the socket itself now.
+- **An answer sent before the request was read** (a 413, a 503) was lost:
+  Windows throws away what a client has not read yet when a socket closes
+  with input unread. The server reads on for two seconds at most.
+- **Password files with Windows line ends** let nobody in, on any system.
+- **The browser run** has its server on Windows and its browser on Linux:
+  node is not needed on the Windows host.
+
 ### The merge
 
 `windows-port` merges into `experiment` when all three phases are
