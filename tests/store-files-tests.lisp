@@ -213,9 +213,7 @@ Windows takes a plain name of up to 259."
 
 (defun %sf-junction (target link)
   "Make LINK a junction to TARGET, native paths: Windows' older kind."
-  (uiop:run-program (list "cmd" "/c" "mklink" "/J"
-                          (substitute #\\ #\/ link)
-                          (substitute #\\ #\/ target))))
+  (graph-db-test-scratch::%windows-junction target link))
 
 (defun %sf-plant-links (tree outside)
   "Give the directory TREE a file, a .dirty, a folder, a dangling link and

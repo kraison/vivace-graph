@@ -333,7 +333,7 @@ exercises the request-body reader the in-process tests bypass."
   (with-test-graph (g)
     (let* ((a (with-transaction () (make-g-person :name "A")))
            (b (with-transaction () (make-g-person :name "B")))
-           (e (with-transaction () (make-g-knows a b)))
+           (e (with-transaction () (make-g-knows :from a :to b)))
            (old-id (string-id a))
            (old-uuid (id a))
            (method (defmethod graph-db:resolve-moved-node
@@ -361,3 +361,539 @@ exercises the request-body reader the in-process tests bypass."
                    (declare (ignore body2))
                    (is (= 200 status2))))))
         (remove-method #'graph-db:resolve-moved-node method)))))
+
+;;; --- GH #10012: the listener's port and its connections ------------------
+
+(defun %http-hello (env)
+  (declare (ignore env))
+  '(200 (:content-type "text/plain") ("hello")))
+
+(defun %http-count (env)
+  "An app that reads the whole body, if there is one, and answers its length."
+  (let ((buffer (make-array 4096 :element-type '(unsigned-byte 8)))
+        (count 0))
+    (when (or (getf env :content-length)
+              (gethash "transfer-encoding" (getf env :headers)))
+      (loop for n = (read-sequence buffer (getf env :raw-body))
+            while (plusp n)
+            do (incf count n)))
+    (list 200 '(:content-type "text/plain") (list (format nil "~D" count)))))
+
+(defun %http-serve (app &key (port 0) (address "127.0.0.1") (idle-limit 20))
+  "A listener for APP, which ends a connection idle for IDLE-LIMIT seconds."
+  (let ((hunchentoot:*default-connection-timeout* idle-limit))
+    (graph-db::start-http-listener app :port port :address address
+                                       :silent t)))
+
+(defmacro with-listener ((var port &rest arguments) &body body)
+  "BODY with a listener in VAR, made by %HTTP-SERVE of ARGUMENTS, and its
+port in PORT."
+  `(let* ((,var (%http-serve ,@arguments))
+          (,port (hunchentoot:acceptor-port ,var)))
+     (declare (ignorable ,port))
+     (unwind-protect (progn ,@body)
+       (graph-db::stop-http-listener ,var))))
+
+(defun %http-connect (port &optional (address "127.0.0.1"))
+  (usocket:socket-connect address port :element-type '(unsigned-byte 8)))
+
+(defmacro with-http-client ((var port) &body body)
+  `(let ((,var (%http-connect ,port)))
+     (unwind-protect (progn ,@body)
+       (ignore-errors (usocket:socket-close ,var)))))
+
+(defun %http-lines (&rest lines)
+  "LINES, each with its end, and the empty one that ends a head."
+  (let ((end (coerce '(#\Return #\Newline) 'string)))
+    (with-output-to-string (out)
+      (dolist (line (append lines '("")))
+        (write-string line out)
+        (write-string end out)))))
+
+(defun %http-send (socket &rest parts)
+  "Send PARTS, strings or numbers of octets, down SOCKET."
+  (let ((stream (usocket:socket-stream socket)))
+    (dolist (part parts)
+      (write-sequence (if (integerp part)
+                          (make-array part :element-type '(unsigned-byte 8)
+                                           :initial-element 32)
+                          (map '(vector (unsigned-byte 8)) #'char-code part))
+                      stream))
+    (finish-output stream)))
+
+(defun %http-until-closed (socket seconds)
+  "What SOCKET gets within SECONDS, a string, and true when the far end
+closed it by then, or reset it."
+  (let ((end (+ (get-internal-real-time)
+                (* seconds internal-time-units-per-second)))
+        (text (make-string-output-stream)))
+    (flet ((next ()
+             ;; CCL's wait may end early.
+             (loop for left = (/ (- end (get-internal-real-time))
+                                 internal-time-units-per-second)
+                   while (plusp left)
+                   when (graph-db::wait-for-socket socket left)
+                     return (read-byte (usocket:socket-stream socket) nil)
+                   finally (return :late))))
+      (loop for octet = (handler-case (next) (error () nil))
+            while (integerp octet)
+            do (write-char (code-char octet) text)
+            finally (return (values (get-output-stream-string text)
+                                    (null octet)))))))
+
+(defun %http-status (text)
+  "The status in TEXT, an answer, or NIL."
+  (when (eql 0 (search "HTTP/1." text))
+    (parse-integer text :start 9 :end 12)))
+
+(defun %http-body (text)
+  (let ((end (search (coerce '(#\Return #\Newline #\Return #\Newline) 'string)
+                     text)))
+    (when end (subseq text (+ end 4)))))
+
+(defun %http-get (port &optional (address "127.0.0.1"))
+  "The body of a GET of PORT, on a connection of its own."
+  (let ((socket (%http-connect port address)))
+    (unwind-protect
+         (progn
+           (%http-send socket (%http-lines "GET / HTTP/1.0"))
+           (%http-body (%http-until-closed socket 10)))
+      (usocket:socket-close socket))))
+
+(defun %http-worker-p (socket)
+  "True while the server has a thread for the client SOCKET."
+  (let ((name (format nil "hunchentoot-worker-127.0.0.1:~D"
+                      (usocket:get-local-port socket))))
+    (find name (bt:all-threads) :key #'bt:thread-name :test #'equal)))
+
+(test a-taken-port-is-refused-to-a-server
+  "By any program's listener and by another server of ours, which goes on."
+  (dolist (address '("127.0.0.1" "0.0.0.0"))
+    (dolist (options '(() (:reuse-address t)))
+      (let ((holder (apply #'usocket:socket-listen address 0 options)))
+        (unwind-protect
+             (signals usocket:address-in-use-error
+               (graph-db::stop-http-listener
+                (%http-serve '%http-hello :address address
+                             :port (usocket:get-local-port holder))))
+          (usocket:socket-close holder))))
+    (with-listener (first port '%http-hello :address address)
+      (signals usocket:address-in-use-error
+        (graph-db::stop-http-listener
+         (%http-serve '%http-count :address address :port port)))
+      (is (equal "hello" (%http-get port))))))
+
+#+sbcl
+(defun %listen-on-any (port family &optional alone-p)
+  "A listener on PORT of every address, for :IPV4, :IPV6 or :BOTH, or NIL
+where the host has no IPv6.  ALONE-P asks Windows for the port alone."
+  (declare (ignorable alone-p))
+  (let ((socket (make-instance (if (eq family :ipv4)
+                                   'sb-bsd-sockets:inet-socket
+                                   'sb-bsd-sockets:inet6-socket)
+                               :type :stream :protocol :tcp)))
+    (handler-case
+        (progn
+          #+win32
+          (when alone-p
+            (graph-db::%setsockopt-int
+             (sb-bsd-sockets:socket-file-descriptor socket)
+             graph-db::+sol-socket+ graph-db::+so-exclusiveaddruse+ 1))
+          (unless (eq family :ipv4)
+            ;; IPPROTO_IPV6, and IPV6_V6ONLY.
+            (graph-db::%setsockopt-int
+             (sb-bsd-sockets:socket-file-descriptor socket)
+             41 #+win32 27 #-win32 26 (if (eq family :both) 0 1)))
+          (sb-bsd-sockets:socket-bind
+           socket
+           (make-array (if (eq family :ipv4) 4 16) :initial-element 0) port)
+          (sb-bsd-sockets:socket-listen socket 5)
+          socket)
+      (error (e)
+        (sb-bsd-sockets:socket-close socket)
+        (if (eq family :ipv4) (error e) nil)))))
+
+#+(and sbcl (not darwin))
+(test a-port-taken-on-every-address-is-refused-to-a-server
+  "One on a single address would take that program's connections.  macOS
+allows that."
+  (loop for (family alone-p . addresses)
+          in '((:ipv4 nil "127.0.0.1" "0.0.0.0")
+               (:ipv6 nil "::1" "::")
+               (:both nil "127.0.0.1" "0.0.0.0" "::1")
+               #+win32 (:ipv4 t "127.0.0.1")
+               #+win32 (:both t "127.0.0.1" "::1"))
+        for holder = (%listen-on-any 0 family alone-p)
+        when holder
+          do (flet ((start (address port)
+                      (graph-db::stop-http-listener
+                       (%http-serve '%http-hello :address address
+                                                 :port port))))
+               (let ((port (nth-value
+                            1 (sb-bsd-sockets:socket-name holder))))
+                 (unwind-protect
+                      (dolist (address addresses)
+                        (signals usocket:address-in-use-error
+                          (start address port)))
+                   (sb-bsd-sockets:socket-close holder))
+                 ;; Nothing of the refusals, or of a start, stays behind.
+                 (dotimes (i 2)
+                   (finishes (start (first addresses) port))))))
+  ;; And one of ours on every address.
+  (with-listener (server port '%http-hello :address "0.0.0.0")
+    (signals usocket:address-in-use-error
+      (graph-db::stop-http-listener
+       (%http-serve '%http-hello :address "127.0.0.1" :port port)))
+    (is (equal "hello" (%http-get port)))))
+
+#+sbcl
+(defun %http-get-ipv6 (port)
+  "The body of a GET of PORT on ::1, or NIL.  USOCKET cannot connect there on
+Windows."
+  (let ((socket (make-instance 'sb-bsd-sockets:inet6-socket
+                               :type :stream :protocol :tcp)))
+    (unwind-protect
+         (progn
+           (sb-bsd-sockets:socket-connect
+            socket (usocket:ipv6-host-to-vector "::1") port)
+           (let ((client (usocket::make-stream-socket
+                          :socket socket
+                          :stream (sb-bsd-sockets:socket-make-stream
+                                   socket :input t :output t :buffering :full
+                                          :element-type '(unsigned-byte 8)))))
+             (%http-send client (%http-lines "GET / HTTP/1.0"))
+             (%http-body (%http-until-closed client 10))))
+      (sb-bsd-sockets:socket-close socket))))
+
+#+sbcl
+(defun %ipv6-p ()
+  "True when this host has an address ::1."
+  (handler-case
+      (let ((socket (make-instance 'sb-bsd-sockets:inet6-socket
+                                   :type :stream :protocol :tcp)))
+        (unwind-protect
+             (progn (sb-bsd-sockets:socket-bind
+                     socket (usocket:ipv6-host-to-vector "::1") 0)
+                    t)
+          (sb-bsd-sockets:socket-close socket)))
+    (error () nil)))
+
+#+sbcl
+(test a-server-on-an-ipv6-address
+  "Listens there and nowhere else, and stops.  On Windows USOCKET does not
+find ::1 and listens on every IPv4 address instead."
+  (if (not (%ipv6-p))
+      (skip "This host has no ::1.")
+      (with-listener (first port '%http-hello :address "::1")
+        (is (equal "hello" (%http-get-ipv6 port)))
+        (is-false (%rest-port-accepts-p port))
+        (signals usocket:address-in-use-error
+          (graph-db::stop-http-listener
+           (%http-serve '%http-count :address "::1" :port port)))
+        (is (equal "hello" (%http-get-ipv6 port)))))
+  (when (%ipv6-p)
+    ;; Stopped at once after a request, and on every address.
+    (loop repeat 10
+          do (dolist (address '("::1" "::"))
+               (with-listener (server port '%http-hello :address address)
+                 (is (equal "hello" (%http-get-ipv6 port))))))))
+
+#+win32
+(test a-servers-port-is-not-shared
+  "With a program that asks to share it: that one is refused, or gets none of
+the connections."
+  (flet ((program (address port)
+           (usocket:socket-listen address port :reuse-address t)))
+    (with-listener (server port '%http-hello)
+      (signals error (usocket:socket-close (program "127.0.0.1" port)))
+      ;; Windows lets this one listen beside a single address.
+      (let ((other (ignore-errors (program "0.0.0.0" port))))
+        (unwind-protect
+             (loop repeat 5
+                   do (is (equal "hello" (%http-get port))))
+          (when other (usocket:socket-close other)))))
+    (with-listener (server port '%http-hello :address "0.0.0.0")
+      (dolist (address '("127.0.0.1" "0.0.0.0"))
+        (signals error (usocket:socket-close (program address port))))
+      (is (equal "hello" (%http-get port))))))
+
+(test a-server-on-a-named-address
+  "And with no address, on every one."
+  (dolist (address '("localhost" nil #(127 0 0 1)))
+    (with-listener (server port '%http-hello :address address)
+      (is (equal "hello" (%http-get port "127.0.0.1"))))))
+
+(test a-stopped-servers-port-is-free
+  "At once, with a connection that said nothing and one between requests."
+  (let* ((server (%http-serve '%http-hello))
+         (port (hunchentoot:acceptor-port server)))
+    (with-http-client (silent port)
+      (with-http-client (kept port)
+        (%http-send kept (%http-lines "GET / HTTP/1.1" "Host: x"))
+        (is-true (graph-db::wait-for-socket kept 10))
+        (let ((start (get-internal-real-time)))
+          (graph-db::stop-http-listener server)
+          (is (> (* 5 internal-time-units-per-second)
+                 (- (get-internal-real-time) start))))
+        (with-listener (next port '%http-hello :port port)
+          (is (equal "hello" (%http-get port))))))))
+
+(test an-idle-connection-is-ended
+  "At the limit, and its thread with it."
+  (with-listener (server port '%http-count :idle-limit 1)
+    (flet ((ended-p (&rest parts)
+             (with-http-client (client port)
+               (apply #'%http-send client parts)
+               (is-true (%rest-wait-until
+                         (lambda () (%http-worker-p client))))
+               (multiple-value-bind (text closed-p)
+                   (%http-until-closed client 5)
+                 (is-true closed-p "still open after ~S" parts)
+                 (is-true (%rest-wait-until
+                           (lambda () (not (%http-worker-p client)))))
+                 (%http-status text)))))
+      (is (null (ended-p)))
+      (is (null (ended-p "GET / HT")))
+      ;; An idle keep-alive, after its answer.
+      (is (eql 200 (ended-p (%http-lines "GET / HTTP/1.1" "Host: x"))))
+      ;; Half a body, and one in chunks, which Hunchentoot reads past.
+      (is (eql 500 (ended-p (%http-lines "POST / HTTP/1.1" "Host: x"
+                                         "Content-Length: 1000")
+                            500)))
+      (is (eql 500 (ended-p (%http-lines "POST / HTTP/1.1" "Host: x"
+                                         "Transfer-Encoding: chunked")
+                            "2"))))))
+
+(test a-slow-request-is-answered
+  "The limit is for each wait, not for a whole request, nor for its handler."
+  ;; HTTP/1.0: an answer that is not in chunks, and the end of it closes.
+  (let ((head (%http-lines "GET / HTTP/1.0" "Host: x")))
+    (with-listener (server port '%http-count :idle-limit 1)
+      (with-http-client (client port)
+        (sleep 0.5)
+        (%http-send client head)
+        (is (equal "0" (%http-body (%http-until-closed client 5)))))
+      (with-http-client (client port)
+        (loop for (start end) in '((0 3) (3 20) (20 nil))
+              do (%http-send client (subseq head start end))
+                 (sleep 0.5))
+        (is (equal "0" (%http-body (%http-until-closed client 5)))))
+      (with-http-client (client port)
+        (%http-send client (%http-lines "POST / HTTP/1.0"
+                                        "Content-Length: 200000"))
+        (loop repeat 10
+              do (sleep 0.3)
+                 (%http-send client 20000))
+        (is (equal "200000" (%http-body (%http-until-closed client 5))))))
+    (with-listener (server port (lambda (env) (sleep 2) (%http-hello env))
+                           :idle-limit 1)
+      (is (equal "hello" (%http-get port))))))
+
+(defun %http-refuse (env)
+  "An app that reads nothing of a body and answers 413."
+  (declare (ignore env))
+  '(413 (:content-type "text/plain") ("too large")))
+
+(test a-refusal-arrives
+  "At a client that sends its whole body before it reads.  Windows would
+throw the answer away."
+  #-win32 (skip "A reset while it sends is accepted here (#309, #446).")
+  #+win32
+  (with-listener (server port '%http-refuse)
+    (dolist (size '(65537 200000 2000000))
+      (loop repeat 10
+            do (with-http-client (client port)
+                 (%http-send client (%http-lines
+                                     "POST / HTTP/1.0"
+                                     (format nil "Content-Length: ~D" size))
+                             size)
+                 (is (eql 413 (%http-status (%http-until-closed client 5)))
+                     "~D octets" size))))))
+
+(test an-answer-ends-at-once
+  "The server does not wait for a client that has nothing more to send."
+  (with-listener (server port '%http-hello)
+    (is (> internal-time-units-per-second
+           (loop repeat 5
+                 minimize (let ((start (get-internal-real-time)))
+                            (%http-get port)
+                            (- (get-internal-real-time) start)))))))
+
+(test a-server-stops-at-once
+  "After a request too.  Windows takes 2 s to say that a connection is
+refused."
+  (let ((start (get-internal-real-time)))
+    (loop repeat 5
+          do (with-listener (server port '%http-hello)
+               (%http-get port)))
+    (is (> (* 5 internal-time-units-per-second)
+           (- (get-internal-real-time) start)))))
+
+(test a-lost-connection-is-an-error
+  "To an app that reads the body: not the end of it."
+  #+ecl
+  (skip "The read of the lost connection seldom returns here.")
+  #-ecl
+  (let ((seen nil))
+    (flet ((app (env)
+             (lambda (responder)
+               (funcall (funcall responder '(200 (:content-type "text/plain")))
+                        "first")
+               (setf seen (handler-case
+                              (loop with buffer
+                                      = (make-array
+                                         100 :element-type '(unsigned-byte 8))
+                                    for n = (read-sequence
+                                             buffer (getf env :raw-body))
+                                    while (plusp n)
+                                    sum n)
+                            (error () :lost))))))
+      (with-listener (server port #'app)
+        (with-http-client (client port)
+          (%http-send client (%http-lines "POST / HTTP/1.0"
+                                          "Content-Length: 1000")
+                      500)
+          (is-true (graph-db::wait-for-socket client 10)))
+        ;; Closed with an answer unread, that is a reset.
+        (is-true (%rest-wait-until (lambda () seen)))
+        (is (eq :lost seen))))))
+
+#+win32
+(test a-timed-streams-operations
+  "Each, over a pair of sockets."
+  (let* ((listener (graph-db::listen-on-port 0))
+         (client (%http-connect (usocket:get-local-port listener)))
+         (server (usocket:socket-accept listener
+                                        :element-type '(unsigned-byte 8)))
+         (stream (make-instance 'graph-db::%timed-stream
+                                :socket-stream (usocket:socket-stream server)
+                                :seconds 0.2))
+         (octets (make-array 6 :initial-element 0))
+         (many (make-array 40000 :element-type '(unsigned-byte 8))))
+    (unwind-protect
+         (progn
+           (is-false (listen stream))
+           (is-false (eql :late (handler-case (sb-ext:with-timeout 0.5
+                                                (listen stream))
+                                  (sb-ext:timeout () :late))))
+           (signals sb-sys:io-timeout (read-byte stream))
+           (%http-send client "abcdefg")
+           (is-true (%rest-wait-until (lambda () (listen stream))))
+           (is (eql 97 (read-byte stream)))
+           (is-true (listen stream))
+           (is (eql 5 (read-sequence octets stream :start 2 :end 5)))
+           (is (equalp #(0 0 98 99 100 0) octets))
+           (is (eql 3 (handler-case (read-sequence octets stream :end 3)
+                        (sb-sys:io-timeout () :late))))
+           (is (equalp #(101 102 103 99 100 0) octets))
+           ;; More than it holds at a time.
+           (%http-send client 40000)
+           (is (eql 40000 (read-sequence many stream)))
+           (write-byte 65 stream)
+           (write-sequence #(1 66 67 1) stream :start 1 :end 3)
+           (force-output stream)
+           (write-byte 68 stream)
+           (finish-output stream)
+           (usocket:socket-shutdown client :output)
+           (is (null (read-byte stream nil)))
+           (is-false (listen stream))
+           (close stream)
+           (is-true (close stream))
+           (is-false (open-stream-p (usocket:socket-stream server)))
+           (is (equal "ABCD" (%http-until-closed client 5))))
+      (dolist (socket (list client server listener))
+        (usocket:socket-close socket)))))
+
+#+win32
+(test a-client-that-never-stops
+  "Sending, though it was refused, is cut off, and its thread ends."
+  (with-listener (server port '%http-refuse)
+    (with-http-client (client port)
+      (%http-send client (%http-lines "POST / HTTP/1.0"
+                                      "Content-Length: 1000000000000"))
+      (let ((start (get-internal-real-time)))
+        (signals error
+          (loop while (> (* 10 internal-time-units-per-second)
+                         (- (get-internal-real-time) start))
+                do (%http-send client 100000)))
+        (is (> (* 5 internal-time-units-per-second)
+               (- (get-internal-real-time) start))))
+      (is-true (%rest-wait-until
+                (lambda () (not (%http-worker-p client))))))))
+
+(test a-full-server-says-so
+  "One connection too many gets a 503.  Hunchentoot sends it before it reads
+the request, or sets up anything else."
+  (with-listener (server port '%http-hello)
+    (let ((taskmaster (hunchentoot::acceptor-taskmaster server)))
+      (setf (slot-value taskmaster 'hunchentoot::max-thread-count) 1
+            (slot-value taskmaster 'hunchentoot::max-accept-count) 2)
+      (with-http-client (first port)
+        (is-true (%rest-wait-until (lambda () (%http-worker-p first))))
+        (loop repeat 10
+              do (with-http-client (second port)
+                   ;; Closed unread, it takes the answer with it (#446).
+                   #-darwin
+                   (%http-send second (%http-lines "GET / HTTP/1.0"))
+                   (sleep 0.05)
+                   (is (eql 503 (%http-status
+                                 (%http-until-closed second 5))))))))))
+
+(defun %call-with-server-output (function)
+  "Call FUNCTION; return what any thread wrote to the error output, and what
+it logged, by then."
+  (let* ((text (make-string-output-stream))
+         (errors *error-output*)
+         (root log4cl:*root-logger*)
+         (appender (make-instance 'log4cl:fixed-stream-appender
+                                  :stream text
+                                  :layout (make-instance
+                                           'log4cl:simple-layout))))
+    (log4cl:add-appender root appender)
+    ;; Set, not bound: the server's threads see the global value.
+    (setf *error-output* text)
+    (unwind-protect (funcall function)
+      (setf *error-output* errors)
+      (log4cl:remove-appender root appender))
+    (get-output-stream-string text)))
+
+(test rest-login-that-cannot-be-checked
+  "Answers 500: the server cannot tell, so it neither lets in nor refuses.
+What it says of that has neither the password nor the hash."
+  (let ((*http-test-port* (free-tcp-port))
+        (openssl graph-db::*openssl-bin*)
+        (file graph-db::*rest-passwd-file*))
+    (with-temp-directory (dir)
+      (with-open-file (s (merge-pathnames "rpasswd" dir) :direction :output)
+        (write-line "alice:$apr1$saltsalt$64vPg1.FPS6FtcYJ7Ti1V." s))
+      (setf graph-db::*rest-passwd-file* (merge-pathnames "rpasswd" dir))
+      (unwind-protect
+           (flet ((status (password)
+                    (nth-value 1 (drakma:http-request
+                                  (http-url "/graph/none")
+                                  :parameters
+                                  `(("username" . "alice")
+                                    ("password" . ,password)))))
+                  (says (text)
+                    (dolist (secret '("s3cret" "64vPg1" "QUERY-STRING"))
+                      (is-false (search secret text)))))
+             (graph-db:start-rest *http-test-port*)
+             (dolist (openssl '("no-such-program"
+                                ("sh" "-c" "exec no-such-program")
+                                ("sh" "-c" "echo no good >&2; exit 3")))
+               (setf graph-db::*openssl-bin* openssl)
+               (let ((text (%call-with-server-output
+                            (lambda ()
+                              (is (eql 500 (status "s3cret")))
+                              (is (eql 500 (status "wrong")))))))
+                 (says text)
+                 (is-true (search "*OPENSSL-BIN*" text))))
+             (setf graph-db::*openssl-bin* openssl)
+             (is (eql 401 (status "wrong")))
+             ;; Nor is a password file that is not there a wrong password.
+             (setf graph-db::*rest-passwd-file* (merge-pathnames "none" dir))
+             (says (%call-with-server-output
+                    (lambda () (is (eql 500 (status "s3cret")))))))
+        (graph-db:stop-rest)
+        (setf graph-db::*openssl-bin* openssl
+              graph-db::*rest-passwd-file* file)))))

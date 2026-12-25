@@ -766,16 +766,20 @@ delete DIR."
            ,@body)))))
 
 (defun %fake-htpasswd (dir)
-  "Write DIR/htpasswd, an executable standing in for htpasswd that writes
-its arguments, one per line, to DIR/argv and its stdin to DIR/stdin, and
-exits 0.  Returns its native namestring."
+  "Write DIR/htpasswd, a script standing in for htpasswd that writes its
+arguments, one per line, to DIR/argv and its stdin to DIR/stdin, and
+exits 0.  Returns what runs it, a value for *HTPASSWD-BIN*."
   (let ((script (merge-pathnames "htpasswd" dir)))
     (with-open-file (s script :direction :output :if-exists :supersede)
       (format s "#!/bin/sh~%d=$(dirname \"$0\")~%~
                  printf '%s\\n' \"$@\" > \"$d/argv\"~%~
                  cat > \"$d/stdin\"~%"))
-    (uiop:run-program (list "chmod" "+x" (uiop:native-namestring script)))
-    (uiop:native-namestring script)))
+    #+win32
+    (list "sh" (uiop:native-namestring script))
+    #-win32
+    (progn
+      (uiop:run-program (list "chmod" "+x" (uiop:native-namestring script)))
+      (uiop:native-namestring script))))
 
 (test rest-auth-verifies-an-apr1-entry-exactly
   "The right password passes and a wrong one fails; the hashes compare
@@ -879,3 +883,121 @@ in the username is part of it, not a command."
                        username)
                  (uiop:read-file-lines (merge-pathnames "argv" dir))))
       (is-false (probe-file marker)))))
+
+;;; --- GH #10012: Windows line ends, and the two programs' settings ---------
+
+(defun %write-octet-lines (file end &rest lines)
+  "Write LINES to FILE, each with the characters of END after it."
+  (with-open-file (s file :direction :output :if-exists :supersede
+                          :element-type '(unsigned-byte 8))
+    (dolist (line lines)
+      (write-sequence (map 'vector #'char-code line) s)
+      (write-sequence (map 'vector #'char-code end) s))))
+
+(test rest-auth-reads-windows-line-ends
+  "Such a file comes with every tool of Windows, and may be used elsewhere."
+  (if (not (%rest-openssl-p))
+      (skip "no openssl on PATH")
+      (let ((alice "alice:$apr1$saltsalt$64vPg1.FPS6FtcYJ7Ti1V.")
+            (bob "bob:$apr1$saltsalt$64vPg1.FPS6FtcYJ7Ti1V."))
+        (dolist (ends '((#\Return #\Newline) (#\Newline)))
+          (with-rest-passwd (dir)
+            (%write-octet-lines graph-db::*rest-passwd-file* ends alice bob)
+            (dolist (name '("alice" "bob"))
+              (is-true (graph-db::auth-rest-user name "s3cret"))
+              (is-false (graph-db::auth-rest-user name "s3cre"))
+              (is-false (graph-db::auth-rest-user
+                         name (format nil "s3cret~C" #\Return))))))
+        ;; Both kinds in one file, and none at its end.
+        (with-rest-passwd (dir)
+          (%write-octet-lines graph-db::*rest-passwd-file* ""
+                              (format nil "~A~C~%~A" alice #\Return bob))
+          (is-true (graph-db::auth-rest-user "alice" "s3cret"))
+          (is-true (graph-db::auth-rest-user "bob" "s3cret"))))))
+
+(test rest-auth-an-accented-password
+  "Reaches openssl as the octets that made the entry, on Linux."
+  (if (not (%rest-openssl-p))
+      (skip "no openssl on PATH")
+      (with-rest-passwd (dir "alice:$apr1$saltsalt$cll32w9GJ4QLrImIWCQ2r.")
+        (is-true (graph-db::auth-rest-user
+                  "alice" (map 'string #'code-char '(#x70 #xE4 #x436))))
+        (is-false (graph-db::auth-rest-user
+                   "alice" (map 'string #'code-char '(#x70 #x61 #x436)))))))
+
+(test a-missing-program-is-named
+  "With the setting that names it, by each function that runs it."
+  #-sbcl
+  (skip "Elsewhere a program that is not there only exits with a code.")
+  #+sbcl
+  (with-rest-passwd (dir "alice:$apr1$saltsalt$64vPg1.FPS6FtcYJ7Ti1V.")
+    (flet ((says (setting function &rest args)
+             (let ((text (handler-case
+                             (progn (apply function args) "no error")
+                           (error (e) (princ-to-string e)))))
+               (is-true (search "no-such-program" text) "~A" text)
+               (is-true (search setting text) "~A" text))))
+      (dolist (missing '("no-such-program" ("no-such-program" "first")))
+        (let ((graph-db::*htpasswd-bin* missing)
+              (graph-db::*openssl-bin* missing))
+          (says "*HTPASSWD-BIN*" 'graph-db::add-rest-user "bob" "pw")
+          (says "*HTPASSWD-BIN*" 'graph-db::delete-rest-user "alice")
+          (says "*OPENSSL-BIN*" 'graph-db::auth-rest-user
+                "alice" "s3cret"))))))
+
+(test a-failing-htpasswd-is-an-error
+  "Of the kind it was, with what it said."
+  (with-rest-passwd (dir)
+    (let ((graph-db::*htpasswd-bin* '("sh" "-c" "echo no good >&2; exit 3")))
+      (signals uiop:subprocess-error (graph-db::delete-rest-user "alice"))
+      (handler-case (progn (graph-db::add-rest-user "alice" "pw")
+                           (fail "no error"))
+        (error (e)
+          (is-true (search "exited 3" (princ-to-string e))))))))
+
+(test a-program-that-ends-early-says-why
+  "Before it has read the password: its code and its words are the error, not
+that of the pipe."
+  (with-rest-passwd (dir "alice:$apr1$saltsalt$64vPg1.FPS6FtcYJ7Ti1V.")
+    (let* ((program '("sh" "-c" "exec <&-; echo no good >&2; exit 3"))
+           (graph-db::*htpasswd-bin* program)
+           (graph-db::*openssl-bin* program)
+           ;; More than a pipe holds, so writing it cannot win the race.
+           (password (make-string 300000 :initial-element #\p)))
+      (dolist (call '((graph-db::add-rest-user "bob")
+                      (graph-db::auth-rest-user "alice")))
+        (let ((text (handler-case
+                        (progn (apply (first call) (second call)
+                                      (list password))
+                               "no error")
+                      (error (e) (princ-to-string e)))))
+          (is-true (search "exited 3" text) "~A" text)
+          #-ecl (is-true (search "no good" text) "~A" text)
+          (is-false (search "ppp" text)))))))
+
+(test a-password-that-is-not-sent-whole-is-an-error
+  "Though the program is content with what it got."
+  (with-rest-passwd (dir)
+    (let ((graph-db::*htpasswd-bin* '("sh" "-c" "exec <&-; exit 0")))
+      (signals error
+        (graph-db::add-rest-user
+         "bob" (make-string 300000 :initial-element #\p))))))
+
+(test htpasswd-may-be-a-list
+  "Of a program and its first arguments, which come before ours."
+  (with-rest-passwd (dir)
+    (let ((graph-db::*htpasswd-bin*
+            (append (uiop:ensure-list (%fake-htpasswd dir)) '("one" "two")))
+          (path (uiop:native-namestring graph-db::*rest-passwd-file*)))
+      (flet ((arguments ()
+               (uiop:read-file-lines (merge-pathnames "argv" dir))))
+        (graph-db::add-rest-user "alice" "pw")
+        (is (equal (list "one" "two" "-i" "-c" path "alice") (arguments)))
+        (graph-db::delete-rest-user "alice")
+        (is (equal (list "one" "two" "-D" path "alice") (arguments))))))
+  (when (%rest-openssl-p)
+    (with-rest-passwd (dir "alice:$apr1$saltsalt$64vPg1.FPS6FtcYJ7Ti1V.")
+      (let ((graph-db::*openssl-bin*
+              '("sh" "-c" "exec openssl \"$@\"" "sh")))
+        (is-true (graph-db::auth-rest-user "alice" "s3cret"))
+        (is-false (graph-db::auth-rest-user "alice" "s3cre"))))))

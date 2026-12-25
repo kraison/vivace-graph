@@ -746,6 +746,9 @@ export async function nodeChecks(h, ctx) {
   await click(`${rosterRow("drive-annex")} button`);
   await until(async () => (await badge("drive-annex")) === "open");
   await h.pick("drive-annex");
+  // Its types come after its stats.
+  await until(
+    `document.getElementById("find-type").value === "folder"`);
   await h.search({ type: "folder" });
   await click("#find-rows li.find-row");
   await until(

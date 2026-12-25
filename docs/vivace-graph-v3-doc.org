@@ -2731,7 +2731,7 @@ The REST API is protected by a username and password authentication system. It u
 *Important:* Authentication credentials are *not* sent via standard HTTP Basic Auth headers. Instead, they must be included as `username` and `password` fields in the JSON body of *every single request*.
 
 **** What runs, and which entries are accepted
-~add-rest-user~ and ~delete-rest-user~ run ~*htpasswd-bin*~ (default ~/usr/bin/htpasswd~; it must be Apache httpd 2.4's, whose ~-i~ flag reads the password from stdin), and every login runs ~openssl passwd~ from ~PATH~. Both run from argument lists, never through a shell, and the password reaches them on stdin, so it never appears on a command line where ~ps~ would show it (#461).
+~add-rest-user~ and ~delete-rest-user~ run ~*htpasswd-bin*~ (default ~/usr/bin/htpasswd~; it must be Apache httpd 2.4's, whose ~-i~ flag reads the password from stdin), and every login runs ~openssl passwd~, with the ~openssl~ of ~PATH~ unless ~*openssl-bin*~ names another. Either variable holds a program, or a list of one and the first arguments it always gets; a program that cannot be started, or fails, is an error that names it and its variable. A login that cannot be checked for such a reason answers 500, not 401, and the log says why, without the password (#10012). Both run from argument lists, never through a shell, and the password reaches them on stdin, so it never appears on a command line where ~ps~ would show it (#461).
 
 A login checks entries of the form ~$alg$salt$hash~ for the algorithms ~openssl passwd~ takes as a flag: ~apr1~ (htpasswd's default), ~1~, ~5~ and ~6~. Any other entry, including a bcrypt one written by ~htpasswd -B~, refuses every password. The computed and stored hashes are compared exactly, case included, and the comparison takes the same time wherever they differ. A missing password, or one containing a newline, carriage return or NUL, is refused. ~add-rest-user~ signals an error for such a password, for a username that is empty or contains a colon or a line break, and when htpasswd exits non-zero.
 
@@ -2882,7 +2882,10 @@ listing every known store (open/closed badge, recorded location) with
 per-graph Open/Close buttons and a manual Refresh — engine errors,
 including the dirty-store 409 report, surface verbatim in a
 dismissible error strip — and a stats pane for the selected graph
-(totals, per-type counts, views, indexes, on-disk size, schema).
+(totals, per-type counts, views, indexes, on-disk size, schema). Where a
+store lies is known from the system clock's journal: a store that was
+never open in an image with a clock (~open-system-clock~, Chapter 17) is
+listed, and Open answers that it has no recorded location.
 Nothing polls; the panes re-render from each server response. The
 counts are of stored nodes, read from the type index with no node
 read: a deleted node is counted, in its type and in the total, until
@@ -4736,7 +4739,9 @@ Import from standard graph file formats and export to Graphviz live in a *separa
                                       (make-road :from from :to to :weight weight)))
   (import-pajek "graph.net" :vertex-constructor #'... :edge-constructor #'...)
 
-  ;; write a DOT file and render it (needs Graphviz's `dot` on PATH):
+  ;; write a DOT file and render it (needs Graphviz's `dot` on PATH).  Without
+  ;; :file it writes /var/tmp/graph.dot, on Windows graph.dot in the temporary
+  ;; folder:
   (visualize :file "/tmp/g.dot" :render :hierarchical :format "svg"
              :label-fn (lambda (v) (slot-value v 'name)))
   ;; or just emit DOT to a stream:

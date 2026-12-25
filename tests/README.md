@@ -332,10 +332,28 @@ headless shell. Its checks are in `checks-sidebar.mjs`,
 `DRIVE_ONLY=node,address` runs the named groups alone (`sidebar`,
 `explorer`, `node`, `frame`, `find`, `address`), for a loop on one
 file; the checks of the whole run are then left out, and the run says
-so. It exits 0 when every check passed, 1 when one failed or the
-page logged an error, and 2 when node, SBCL or the browser is missing.
-`CHROME` names the browser; the default is the newest headless shell
-in Playwright's cache.
+so. It exits 0 when every check passed, 1 when one failed, the page
+logged an error or the run was stopped, and 2 when node, SBCL, the
+browser or the other host is missing. `CHROME` names the browser, which
+opens no window, a whole Chrome included; the default is the newest
+headless shell in Playwright's cache, and on Windows the installed Chrome
+or Edge.
+
+The server and the browser may be on two hosts (#10012), as on Windows
+without node. With these set, the server runs here, and node and the
+browser on the other host, which reaches the server's two ports through
+an ssh tunnel under the same numbers:
+
+```sh
+export ON_HOST=me@linux ON_HOST_TREE=/path/to/the/same/commit
+tests/gui/run-page-drive.sh [SHOT-DIR]    # the pictures come back here
+```
+
+It needs an ssh key that works without a password, and there node 22 on
+the `PATH` of a login shell, a headless shell, and a checkout of the same
+commit. `CHROME` then names the browser there. `DRIVE_AT="PORT PORT"`
+drives a server of `page/server.lisp` that is running already, at `/` and
+at `/gui/`; it is what the far end uses.
 
 - **A check's name begins with what it covers:** the function numbers
   of `docs/gui-explorer-functions.md` (`R2`, `C7`) or a section of the
@@ -348,6 +366,8 @@ in Playwright's cache.
 - **A wait is a condition with a time limit.** A check that reads the
   page before an answer has come passes on a broken page: the pick's
   survival of a refresh did, until it waited for the roster's answer.
+  And it fails on a sound page when the server is far: three did, 190 ms
+  away (#10012). A run with `ON_HOST` finds such a check.
 - **Each check was seen to fail** with the line it protects broken.
   When adding one, break the page and watch it fail before trusting
   it.

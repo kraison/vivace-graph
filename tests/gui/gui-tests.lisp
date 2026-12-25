@@ -48,6 +48,16 @@ interface: the GUI is unauthenticated (GH #614)."
                         (hunchentoot::acceptor-listen-socket handle)))))
       (ignore-errors (stop-gui)))))
 
+(test start-gui-twice-on-one-port
+  "A second GUI, another program's for instance, is refused the port, and
+the first goes on (GH #10012)."
+  (with-gui-server ()
+    (signals usocket:address-in-use-error
+      (graph-db::stop-http-listener
+       (graph-db::start-http-listener (graph-db.gui:make-gui-app)
+                                      :port *gui-test-port* :silent t)))
+    (is (eql 200 (gui-status-at-once "/")))))
+
 (test start-gui-on-a-taken-port-signals-and-stays-stopped
   "START-GUI on a port another socket holds signals in the caller and
 leaves the GUI stopped, so a later START-GUI starts (GH #614)."
@@ -177,13 +187,127 @@ screen cannot catch (GH #269)."
            (target (asdf:system-relative-pathname :graph-db
                                                   "CHANGELOG.md")))
       (ignore-errors (delete-file link))
-      (sb-posix:symlink (namestring target) (namestring link))
-      (unwind-protect
-           (multiple-value-bind (json status)
-               (gui-request "/esc-test.css")
-             (declare (ignore json))
-             (is (= 404 status)))
-        (ignore-errors (delete-file link))))))
+      (if (not (graph-db-test-scratch:make-symlink target link))
+          (skip "No links to a file without Developer Mode.")
+          (unwind-protect
+               (multiple-value-bind (json status)
+                   (gui-request "/esc-test.css")
+                 (declare (ignore json))
+                 (is (= 404 status)))
+            (ignore-errors (delete-file link)))))))
+
+#+win32
+(defparameter *windows-paths*
+  (list* "/\\\\127.0.0.1\\nosuch\\x"    ; another machine's share
+         "/\\\\.\\pipe\\x" "/\\\\?\\C:\\x"
+         "/C:/Windows/win.ini" "/C:\\Windows\\win.ini" "/c:index.html"
+         "/\\Windows\\win.ini" "/..\\server.lisp" "/css\\gui.css"
+         "/index.html::$DATA"             ; the file's own stream
+         "/css/gui.css." "/css/gui.css "  ; the end is dropped
+         (format nil "/css/gui.css~C" (code-char 9))
+         (format nil "/com~C" (code-char 178)) ; a small raised 2
+         "/co^n"                          ; SBCL reads ^ as an escape
+         (loop for device in '("con" "CON.js" "css/nul" "prn" "Aux.a.b"
+                               "com1.txt" "LPT9" "conin$" "CONOUT$"
+                               "con .js")
+               collect (concatenate 'string "/" device)))
+  "Request paths that Windows, or SBCL there, does not read as a file's name
+under the folder they are merged with.")
+
+#+win32
+(test static-paths-windows-reads-otherwise-are-never-looked-up
+  "Asking is enough to do harm: for //HOST/ Windows logs in at HOST as the
+user who runs the server (GH #10012)."
+  (let ((asked '())
+        (old #'graph-db.gui::%static-truename)
+        (root (graph-db.gui:gui-static-root)))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db.gui::%static-truename)
+                 (lambda (pathname)
+                   (push pathname asked)
+                   nil))
+           (dolist (path *windows-paths*)
+             (setf asked '())
+             (is-false (graph-db.gui::%safe-static-path path root))
+             (is (null asked) "~S was looked up as ~S" path asked))
+           ;; The table is refused for its names, not by the swapped function.
+           (dolist (path '("/css/gui.css" "/./index.html" "/console.js"
+                           "/com10" "/nul-1.css" "/a.con" "/lpt.js"))
+             (setf asked '())
+             (graph-db.gui::%safe-static-path path root)
+             (is (= 1 (length asked)) "~S was not looked up" path)))
+      (setf (fdefinition 'graph-db.gui::%static-truename) old))))
+
+(test static-odd-paths-over-http
+  "A backslash, a drive and another machine's name answer 404."
+  (with-gui-server ()
+    (dolist (path '("/css%5Cgui.css" "/C%3A/Windows/win.ini"
+                    "/%5C%5C127.0.0.1%5Cnosuch%5Cx"))
+      (is (= 404 (nth-value 1 (gui-request path :preserve-uri t)))
+          "~A was served" path))))
+
+(defun %write-text (path text)
+  (ensure-directories-exist path)
+  (with-open-file (out path :direction :output :if-exists :supersede
+                            :external-format :utf-8)
+    (write-string text out))
+  path)
+
+(defmacro with-scratch-folder ((var) &body body)
+  `(let ((,var (graph-db-test-scratch:make-scratch-directory
+                "graph-db-gui-static")))
+     (unwind-protect (progn ,@body)
+       (graph-db-test-scratch:delete-scratch-tree ,var))))
+
+(test static-a-junction-leads-nowhere
+  "A file behind a link to a folder outside the root is not served, and one
+behind a link that stays inside is."
+  (with-scratch-folder (dir)
+    (let ((root (merge-pathnames "root/" dir)))
+      (%write-text (merge-pathnames "outside/secret.css" dir) "secret")
+      ;; A name that starts as the root's does is outside it, too.
+      (%write-text (merge-pathnames "root-2/secret.css" dir) "secret")
+      (%write-text (merge-pathnames "own/a.css" root) "own")
+      (loop for (target link) in '(("outside/" "out") ("root-2/" "out2")
+                                   ("root/own/" "in"))
+            do (graph-db-test-scratch:make-symlink
+                (merge-pathnames target dir) (merge-pathnames link root)
+                :junction t))
+      (with-static-root (root)
+        (is (= 200 (nth-value 1 (gui-request "/own/a.css"))))
+        (is (= 200 (nth-value 1 (gui-request "/in/a.css"))))
+        (is (= 404 (nth-value 1 (gui-request "/out/secret.css"))))
+        (is (= 404 (nth-value 1 (gui-request "/out2/secret.css"))))))))
+
+(test static-a-root-behind-a-link-is-served
+  "The root's own name may be a link, and on Windows in other letters."
+  (with-scratch-folder (dir)
+    (let ((link (merge-pathnames "link" dir))
+          (name (format nil "caf~C b.css" (code-char 233))))
+      (%write-text (merge-pathnames "root/a.css" dir) "plain")
+      (%write-text (merge-pathnames (concatenate 'string "root/css/" name)
+                                    dir)
+                   "accent")
+      (graph-db-test-scratch:make-symlink (merge-pathnames "root/" dir) link
+                                          :junction t)
+      (dolist (root (list (merge-pathnames "link/" dir)
+                          #+win32 (pathname
+                                   (string-upcase
+                                    (namestring
+                                     (merge-pathnames "root/" dir))))))
+        (with-static-root (root)
+          (is (equal '(200 "plain")
+                     (multiple-value-bind (json status type body)
+                         (gui-request "/a.css")
+                       (declare (ignore json type))
+                       (list status body))))
+          (is (equal '(200 "accent")
+                     (multiple-value-bind (json status type body)
+                         (gui-request "/css/caf%C3%A9%20b.css"
+                                      :preserve-uri t)
+                       (declare (ignore json type))
+                       (list status body)))))))))
 
 ;;; ---------------------------------------------------------------------
 ;;; Roster

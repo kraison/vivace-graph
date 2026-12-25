@@ -131,6 +131,24 @@ between releases; cutting a release renames it to the new version and dates it.
   (#10043): a commit refused because of what one of your functions did, or
   a key it gave. Manual, Chapter 5, "A time limit round a transaction".
 
+- **An HTTP server on Windows has its port alone and ends its
+  connections** (#10012), for `start-gui` and `start-rest`. Windows let two
+  programs listen on one port, and gave the connections to one of them: a
+  second server is now refused, as on Linux, also when the other program
+  listens on every address and the server on one. A connection that says nothing
+  is ended at Hunchentoot's 20 s, where SBCL on Windows kept no limit and
+  the thread waited for good. An answer sent before the request was read,
+  such as the GUI's 413 for a body too large, arrives: Windows throws away
+  what a client has not read yet when a server closes with input unread, so
+  the server first ends its own side and drops what still comes, for 2 s at
+  most. An IPv6 address works; USOCKET listened on every IPv4 address
+  instead.
+
+- **REST users on Windows** (#10012). `graph-db::*openssl-bin*` names the
+  `openssl` that checks a login, as `*htpasswd-bin*` names what writes the
+  password file; either may be a list of a program and its first arguments.
+  `docs/windows.md`, "REST users", says how to do without `htpasswd`.
+
 ### Changed
 
 - **Commits slow down far less as writers are added, on SBCL**
@@ -480,6 +498,26 @@ between releases; cutting a release renames it to the new version and dates it.
   and one whose elements need coercing; an id value that is not an id;
   a record without an `:id`; and a slave made with `:replay-txn-dir`,
   which restores before its transaction manager exists.
+
+- **REST reads a password file with Windows line ends** (#10012), on every
+  system: a carriage return at the end of a line was taken for a part of
+  the hash, and refused every password. A missing `htpasswd` or `openssl`
+  is an error that names the program and the variable to set.
+
+- **A REST login that cannot be checked answers 500** (#10012), on every
+  system, and the log says why: no `openssl`, one that fails, or no
+  password file. One that fails was taken for a wrong password, and
+  the others let the server print the request, with the password in it and
+  the user's hash, on its error output.
+
+- **`visualize` without a file** writes `graph.dot` in the user's temporary
+  folder on Windows (#10012), which has no `/var/tmp`.
+
+- **The GUI's browser run can have its server and its browser on two
+  hosts** (#10012), so it runs from Windows: `ON_HOST` and `ON_HOST_TREE`
+  for `tests/gui/run-page-drive.sh`. Three of its checks now wait for the
+  answer they look at. A run that is stopped halfway leaves no program
+  behind.
 
 ### Fixed
 
@@ -1108,6 +1146,17 @@ between releases; cutting a release renames it to the new version and dates it.
   pool, and nothing has called it since the initial import: the engine
   takes buffers with `get-buffer` and never gives them back. It was not
   exported.
+
+### Security
+
+- **The GUI on Windows asks for no file but its own** (#10012). A request
+  path went into a file name as it came, and Windows reads some names in
+  another way: for `/%5C%5CHOST%5Cshare%5Cx` it logs in at HOST as the user
+  who runs the server, before the GUI could refuse the path. Drives, pipes,
+  devices, a file's hidden streams and names whose end Windows drops are now
+  refused before anything is looked up. A link under the static folder that
+  leads out of it was followed there, as SBCL's `truename` on Windows does
+  not see links; the GUI now asks Windows where the file is.
 
 ## [5.3.1] - 2026-12-11
 

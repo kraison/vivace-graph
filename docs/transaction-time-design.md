@@ -179,7 +179,7 @@ implying otherwise.** Writing the raw slot,
 `(setf (claim-transaction-extent-sexp claim) ...)`, bypasses the guard
 entirely — nothing checks it, nothing refuses it. This is reachable by
 more than an abstract "any code with a handle on the claim object":
-`rest-put-vertex` (`rest.lisp:666-681`) copies the node inside a
+`rest-put-vertex` (`rest.lisp:678-693`) copies the node inside a
 transaction and writes **every** named data slot through `slot-value`, so
 an authenticated REST client can clear or rewrite any claim's stamp over
 the wire, no Lisp access required. Contrast `standing` on that same

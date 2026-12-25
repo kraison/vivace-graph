@@ -54,7 +54,11 @@ the rename, and then only stores them, in the commit figure), and against
 the #10011 branch, 2026-12-25 (replication on Windows; a device's writer asks
 for disk room; no figure changes; the lines cited in
 `transaction-streaming.lisp` and `peer-streaming.lisp` are as of that
-branch).
+branch), and against the #10012 branch, 2026-12-25 (REST and the GUI on
+Windows, where the listener has a stream and an acceptor of its own; no
+figure changes; the lines cited in `rest.lisp`, `gui/server.lisp`,
+`http-listener.lisp`, `algorithms/io.lisp` and `transaction-streaming.lisp`
+are as of that branch).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -126,11 +130,11 @@ embedded mode in which `make-gui-app` mounts the cockpit under a host
 application's own listener, and the shared libraries loaded in-process
 (libc through CFFI, `libgeos_c` for the GEOS add-on).
 
-*Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
-`gui/server.lisp:10, 280-346`; `gui/static/js/api.js:22`;
-`transaction-streaming.lisp:19-23, 101-135, 367-395, 522-551, 594-700`;
+*Drawn from:* `rest.lisp:3, 117-176, 190-303, 783-842`;
+`gui/server.lisp:10, 319-385`; `gui/static/js/api.js:22`;
+`transaction-streaming.lisp:19-23, 101-135, 416-444, 571-600, 643-749`;
 `peer-streaming.lisp:18-44, 1076-1079, 2092-2222, 2231-2272`;
-`algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
+`algorithms/io.lisp:288-317`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
 311-325`; the manual, Chapters 8 (REST) and 9 (replication).
 
@@ -320,11 +324,12 @@ is recursive (`utilities.lisp:602-612`,
 `rw-lock.lisp:257-264`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
-`transaction-streaming.lisp:224-240, 269-395, 429-463, 554-700`;
+`transaction-streaming.lisp:224-240, 269-444, 478-512, 603-749`;
 `peer-streaming.lisp:980, 1052, 1076-1079, 1476, 1592, 1850-1972,
 2092-2221, 2231-2272`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
-`rest.lisp:760-764`; `gui/server.lisp:330-346`; `http-listener.lisp:6-35`;
+`rest.lisp:838-842`; `gui/server.lisp:369-385`;
+`http-listener.lisp:164-199`;
 `gui/api.lisp:210-282`;
 `transactions.lisp:908-949, 1029-1047, 1246, 2063-2099, 2810-2815,
 3277-3280, 3393, 3458-3460, 3576, 3624-3627, 3656, 3910-3974,
