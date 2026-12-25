@@ -2,6 +2,17 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status:** approved by Kevin on 2026-12-25 with choice 1 (the stamp
+with this unit), and built the same day on `commit-log-10077`. How it
+came out differs in places; `docs/commit-steps.md` describes the code,
+and the handoff on #10077 lists each decision taken on the way. The
+largest: a store also stops when a commit's apply fails after its
+append (found by the review; spec, section 14, point 10); old versions
+are still removed inside `apply-transaction`, after the mark; a
+segment's number only orders the segments; and the numbers of task 8
+were not taken on the development machine, whose disk's flush time
+moved between 1 ms and seconds that day (#10090).
+
 **Goal:** A plain store on disk records each commit in one append-only
 log, flushed before the commit returns, and an open replays the records
 above the applied-through mark and nothing else (GH #10077, unit 2 of
