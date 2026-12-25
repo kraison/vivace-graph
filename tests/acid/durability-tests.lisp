@@ -91,8 +91,8 @@
 ;;; and calls remove-transaction instead of mark-as-committed.
 ;;;
 ;;; The graph is then closed cleanly (flushing on-disk structures, removing
-;;; .dirty).  open-graph automatically calls recover-transactions, which replays
-;;; the .txn file: apply-tx-writes is idempotent (duplicate-key-error handled),
+;;; .dirty).  open-graph automatically replays the commit log's record above
+;;; the mark (a store with files: the .txn file): apply-tx-writes is idempotent (duplicate-key-error handled),
 ;;; and apply-tx-writes-to-views finally updates the view.
 ;;;
 ;;; After recovery the vertex must be in the lhash AND the view must be
@@ -113,7 +113,7 @@
                (setf *after-apply-tx-writes-hook*
                      (lambda () (error "simulated crash after lhash write")))
                ;; The transaction will succeed at the lhash level but error at the view level.
-               ;; The error propagates to the caller; the .txn file is NOT deleted.
+               ;; The error propagates to the caller; the record stays.
                (handler-case
                    (with-transaction ()
                      (let ((v (make-ac-item :value 77 :label "durable")))
@@ -122,20 +122,15 @@
                ;; Verify the hook self-cleared
                (is (null *after-apply-tx-writes-hook*)
                    "Hook must have self-cleared after firing")
-               ;; The crash fired inside the lock, after the rename: the
-               ;; file a killed process leaves carries its id (#537).
-               (let ((files (directory (merge-pathnames "tx/*.txn" path))))
-                 (is (= 1 (length files)) "one .txn file left behind")
-                 (when files
-                   (let ((header-id (graph-db::transaction-id
-                                     (graph-db::load-tx-file
-                                      (first files)))))
-                     (is (plusp header-id)
-                         "a crash inside the lock leaves a header id")
-                     (is (= header-id
-                            (parse-integer (pathname-name (first files))
-                                           :radix 16))
-                         "and it is the filename's id (#537)")))))
+               ;; The crash fired inside the lock, after the append: the
+               ;; record is in the store's commit log, above the highest
+               ;; id applied, for the next open to apply (#10077).
+               (let ((log (graph-db::commit-log g)))
+                 (is (null (directory (merge-pathnames "tx/*.txn" path)))
+                     "a plain store keeps no .txn file")
+                 (is (> (graph-db::commit-log-highest-id log)
+                        (graph-db::load-highest-transaction-id g))
+                     "its record is above the mark")))
           ;; Close the graph cleanly: flushes on-disk structures, removes .dirty
           ;; The .txn file in tx/ is NOT affected by close-graph.
           (ignore-errors (close-graph g :snapshot-p nil))
@@ -255,13 +250,20 @@ replaying it under the filename's id (#422)."
         (is-true signalled
                  "open-graph must refuse the mismatched file (#422)")))))
 
+(defun %make-acid-master (path)
+  "A master at PATH: it keeps a .txn file for each commit, where a plain
+store has a commit log (#10077)."
+  (make-graph *acid-graph-name* path :buffer-pool-size 1000
+                                     :master-p t :replication-port 0
+                                     :replication-key "k"))
+
 (test a-committed-transaction-file-carries-its-id
   "After commit the .txn file's header id equals its filename's id,
 written before the rename that commits (#422, #537)."
   (with-temp-directory (dir)
     (let ((graph-db::*delete-committed-transaction-files* nil)
           (path (namestring dir)))
-      (let ((g (make-graph *acid-graph-name* path :buffer-pool-size 1000)))
+      (let ((g (%make-acid-master path)))
         (unwind-protect
              (let ((*graph* g))
                (define-acid-views)
@@ -366,7 +368,7 @@ no file, no node and no open descriptor, and the next commit is whole."
           (path (namestring dir))
           (vid nil)
           (tx nil))
-      (let ((g (make-graph *acid-graph-name* path :buffer-pool-size 1000)))
+      (let ((g (%make-acid-master path)))
         (unwind-protect
              (let ((*graph* g))
                ;; Two commits first: whatever a first commit opens for
@@ -419,7 +421,7 @@ commit's file is its own bytes and nothing of the old file (#537)."
     (let ((graph-db::*delete-committed-transaction-files* nil)
           (path (namestring dir))
           (tx nil))
-      (let ((g (make-graph *acid-graph-name* path :buffer-pool-size 1000)))
+      (let ((g (%make-acid-master path)))
         (unwind-protect
              (let ((*graph* g))
                (with-transaction ()
