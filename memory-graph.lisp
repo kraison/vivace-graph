@@ -395,6 +395,11 @@ Registers the graph and returns it."
   (declare (ignore graph))
   t)
 
+;; Its journal is the .txn files until unit 4 (GH #10079).
+(defmethod uses-commit-log-p ((graph memory-graph-mixin))
+  (declare (ignore graph))
+  nil)
+
 (defun memory-image-file (location)
   (format nil "~A/graph.img" location))
 

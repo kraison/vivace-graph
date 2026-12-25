@@ -230,7 +230,9 @@ at the call: past it may lie the end of the file (GH #661)."
       byte)))
 
 (defun open-memory (location &key (extent-size (* 1024 1024 100))
-                               (accept-versions (list +storage-version+)))
+                               (accept-versions
+                                (list +storage-version+
+                                      +log-storage-version+)))
   "Open the memory-mapped region at LOCATION.  ACCEPT-VERSIONS is the list of
 on-disk storage-format versions this open will tolerate (default: only the
 current build's version).  MIGRATE-GRAPH passes the older version(s) so it can

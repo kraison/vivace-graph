@@ -329,3 +329,30 @@ descriptor's position are as they were."
         (with-open-file (out file :direction :output) (write-line "x" out))
         (graph-db::%delete-file name)
         (is (null (probe-file file)))))))
+
+(test posix-pread-at-offset-and-eof
+  (with-temp-directory (dir)
+    (let* ((data (%octets 1 2 3 4 5 6 7 8))
+           (buf (make-array 8 :element-type '(unsigned-byte 8)))
+           (fd (%open-rw (merge-pathnames "pread.bin" dir))))
+      (unwind-protect
+           (progn
+             (graph-db::%posix-pwrite-octets fd data 100)
+             (is (= 8 (graph-db::%posix-pread-octets fd buf 100)))
+             (is (equalp data buf))
+             (is (= 3 (graph-db::%posix-pread-octets fd buf 105 8)))
+             (is (equalp (%octets 6 7 8) (subseq buf 0 3)))
+             (is (= 0 (graph-db::%posix-pread-octets fd buf 108)))
+             (is (= 2 (graph-db::%posix-pread-octets fd buf 100 2)))
+             (is (equalp (%octets 1 2 8) (subseq buf 0 3)))
+             (signals error (graph-db::%posix-pread-octets fd buf 100 9)))
+        (graph-db::%posix-close fd))
+      (signals error (graph-db::%posix-pread-octets fd buf 100)))))
+
+(test posix-fdatasync-open-and-closed
+  (with-temp-directory (dir)
+    (let ((fd (%open-rw (merge-pathnames "sync.bin" dir))))
+      (unwind-protect
+           (finishes (graph-db::%posix-fdatasync fd))
+        (graph-db::%posix-close fd))
+      (signals error (graph-db::%posix-fdatasync fd)))))

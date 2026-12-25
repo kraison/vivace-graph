@@ -427,3 +427,51 @@ transaction path\" this used to claim is not true of every case:
              (format s "Store migration step ~A failed: ~A"
                      (store-migration-failed-step c)
                      (store-migration-failed-cause c)))))
+
+(define-condition commit-log-damaged-error (error)
+  ;; OPEN-COMMIT-LOG: a segment that is not the last (GH #10077).
+  ((file :initarg :file :reader commit-log-damaged-file)
+   (offset :initarg :offset :reader commit-log-damaged-offset)
+   (detail :initarg :detail :initform nil
+           :reader commit-log-damaged-detail))
+  (:report (lambda (c s)
+             (format s "The commit log's segment ~A is damaged at octet ~
+~D~@[: ~A~].  It is not the last, so nothing was cut.  Restore the store ~
+from a backup."
+                     (commit-log-damaged-file c)
+                     (commit-log-damaged-offset c)
+                     (commit-log-damaged-detail c)))))
+
+(define-condition log-behind-data-error (error)
+  ;; OPEN-COMMIT-LOG: the note of a flush that failed is there (GH #10077).
+  ((location :initarg :location :reader log-behind-data-location))
+  (:report (lambda (c s)
+             (format s "The commit log in ~A may be behind the store's ~
+data: a flush of it failed, and what it had not flushed could not be ~
+written again.  Restore the store from a backup; its slaves and devices ~
+have to be synced whole."
+                     (log-behind-data-location c)))))
+
+(define-condition log-append-error (error)
+  ;; COMMIT-LOG-APPEND: nothing was appended; the commit is refused (GH
+  ;; #10077).
+  ((cause :initarg :cause :reader log-append-cause))
+  (:report (lambda (c s)
+             (format s "Nothing was committed: the transaction's record ~
+could not be appended to the commit log (~A)."
+                     (log-append-cause c)))))
+
+(define-condition commit-not-durable (error)
+  ;; A flush of the commit log failed, or a record could not be cut off
+  ;; again (GH #10077; spec, section 5).  The store has stopped.
+  ((transaction-id :initarg :transaction-id :initform nil
+                   :accessor commit-not-durable-transaction-id)
+   (store :initarg :store :initform nil :accessor commit-not-durable-store)
+   (cause :initarg :cause :reader commit-not-durable-cause))
+  (:report (lambda (c s)
+             (format s "Whether transaction ~:[~;~:*~D ~]~@[of ~A ~]stands ~
+is not known until the store is open again: its commit log failed (~A).  ~
+The store takes no more transactions; close it and open it."
+                     (commit-not-durable-transaction-id c)
+                     (commit-not-durable-store c)
+                     (commit-not-durable-cause c)))))

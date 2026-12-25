@@ -41,7 +41,7 @@ CORE = [  # top row first: title, then up to three file lines, then exports
       "prolog-graph-predicates · spatial-query · prolog-explain"],
      "select, select-flat, do-query; <-; table-functor; explain-goals"),
     ("6  Transactions, durability, recovery",
-     ["transactions · tx-overlay · transaction-restore",
+     ["commit-log · transactions · tx-overlay · transaction-restore",
       "transaction-log-streaming · shadow-store · system-restore",
       "backup · replication · txn-log"],
      "with-transaction, update-node, delete-node; snapshot, replay"),
@@ -275,7 +275,7 @@ def fig_system():
     # under the image: files and subprocesses
     f.cyl(44, 450, 270, 86, "graph directories",
           ["one per open store (figure 3);",
-           "a .dirty file while open, the journal in tx/"], "store")
+           "a .dirty file while open, the commit log in tx/"], "store")
     f.cyl(340, 450, 220, 86, "the system directory",
           ["type-registry.log, store-registry.log",
            "edge-occupancy.dat, schema-manifest.dat",
@@ -327,23 +327,23 @@ def fig_disk():
           ["the same four files; key: node id",
            "value: the 73-byte edge head",
            "(the head + from, to, weight)"], "store")
-    f.cyl(C0, 320, W0, 112, "tx/  the write-ahead log",
-          ["prep-<seq>.txn-tmp, renamed to",
-           "<id>.txn at commit; deleted (or",
-           ".committed) once applied; recovery",
-           "replays the rest. replication-<id>.log"], "store")
+    f.cyl(C0, 320, W0, 112, "tx/  the commit log",
+          ["log-<number>.vgl: a plain store's",
+           "commits, appended and flushed; an open",
+           "replays those above the mark. Other",
+           "roles: <id>.txn, replication-<id>.log"], "store")
     f.cyl(C0, 462, W0, 96, "txn-log/  snapshots",
           ["snap-<time>-<uuid>: a plist per node,",
            "written under in-progress/, renamed",
            "close-graph takes one; :keep prunes"], "store")
     f.box(C0, 590, W0, 100, "small sidecars",
           [".dirty  while open; refuses a 2nd opener",
-           "transaction-id.dat  the highest id",
+           "transaction-id.dat  the mark: highest id",
            "policy.dat  with :recovery-policy only",
            "migrations.sexp  migration steps had"])
     # the two allocator regions
     f.cyl(C1, 60, W1, 156, "heap.dat",
-          ["the binned allocator: magic, version 3,",
+          ["the binned allocator: magic; version 4,",
            "128 free bins, data from byte 1034",
            "node data at each head's data-pointer",
            "archived heads along prev-pointer (MVCC)",
@@ -578,15 +578,16 @@ def fig_claims():
 CALLER = [
     ("A COMMIT  (figure 6)", [
         ("the body", "reads record a read-set; writes a write-set"),
-        ("prepare", "serialize to tx/prep-<seq>.txn-tmp"),
+        ("prepare", "serialize the writes; sum the record"),
         ("validate", "under the TM lock; retry on conflict"),
-        ("rename", "tx/<id>.txn: the durability point"),
+        ("append", "the record to tx/log-*.vgl: in effect"),
         ("apply", "heads, cache, views, spatial, vectors"),
-        ("indexes", "unique, secondary, count"),
+        ("indexes", "unique, secondary, count; the mark"),
         ("reap", "old versions above the floor"),
+        ("flush", "after the lock: wait for the log's"),
         ("hooks", "*after-commit-hooks*: forward-step")]),
     ("AT OPEN", [
-        ("recover", "replay the tx/*.txn left behind"),
+        ("recover", "replay the log above the mark"),
         ("gc-heap", "sweep heap.dat, if recovering or asked"),
         ("rebuild", "counts, spatial, a B+ tree a kill marked")]),
     ("ON DEMAND", [
@@ -602,6 +603,10 @@ THREADS = [
         "one per process: the first open with :buffer-pool-p",
         "loop: monitor-buffer-pool, then sleep 1; tops up free lists",
         "close-graph never stops it; stop-buffer-pool joins"]),
+    ("commit log flush", "A :RELAXED COMMIT", "live", [
+        "one per store, started by its first :relaxed commit;",
+        "woken by each, waits *log-flush-interval* (5 ms) and",
+        "flushes the log; the close cuts the wait and joins it"]),
     ("server listener for <name>", "MASTER", "live", [
         "start-replication; wait-for-input 1 s, then accept",
         "stop-replication sets the flag and joins it"]),
@@ -634,7 +639,9 @@ LOCKS = [
     ("TM lock", "a recursive mutex per store: create-transaction,",
      "all of %commit; the retry fallback holds it for the body"),
     ("under it, in order", "system-clock lock (tm-next-epoch) ·",
-     "replication-log-lock · lamport-lock · the per-tx rw-lock ·",
+     "the commit log's lock (a moment; the wait for a flush",
+     "holds no other) · replication-log-lock · lamport-lock ·",
+     "the per-tx rw-lock ·",
      "lhash split lock then bucket · type-index stripes · view-group",
      "write locks (try-lock + sleep) · read-pins-lock · watermark-lock"),
     ("txn-lock", "snapshot and spatial rebuilds only; not on the",
@@ -715,6 +722,11 @@ def fig_threads():
     f.edge([(PX + PW, rows["the body"]), (GAP + 12, rows["the body"]),
             (GAP + 12, t[0] + 30), (TX, t[0] + 30)], start=True)
     f.label(GAP + 6, t[0] + 24, "get-buffer", "end")
+    # past the tx's lane: it passes over
+    t = tops["commit log flush"]
+    f.edge([(PX + PW, rows["flush"]), (GAP + 24, rows["flush"]),
+            (GAP + 24, t[0] + 30), (TX, t[0] + 30)], halo=True)
+    f.label(PX + PW + 5, rows["flush"] - 5, "a wake", "start")
     t = tops["slave session  (one per slave)"]
     f.edge([(PX + PW, rows["apply"]), (GAP, rows["apply"]),
             (GAP, t[0] + 30), (TX, t[0] + 30)])
@@ -732,8 +744,9 @@ def fig_threads():
     f.label(TX + TW - 36, t2[0] - 5, "accept, spawn", "end")
     bottom = max(col_bottom, yy) + 30
     f.text(24, bottom, "Teal: a thread of this process. Threads exist by "
-           "role: a plain graph starts only the buffer pool; shadow opens "
-           "start no replication thread. The arrows say what passes",
+           "role: a plain graph starts only the buffer pool, and its log's "
+           "flusher at a :relaxed commit; shadow opens start no "
+           "replication thread. The arrows say what passes",
            "t3")
     f.text(24, bottom + 14, "between the caller and a thread. Not drawn: "
            "CCL's per-poll \"Timed Process\" threads under receive-message, "
@@ -757,12 +770,10 @@ COMMIT = [
                       "read-set by node id, unless *record-reads* is nil"]),
         ("writes", ["creates to create-set; updates and deletes to",
                     "write-set; nothing touches the store yet"]),
-        ("%commit: prepare", ["state :committing; prepare-tx-persistence",
-                              "writes tx/prep-<seq>.txn-tmp with id 0 and",
-                              "keeps its descriptor"])]),
+        ("%commit: prepare", ["state :committing; assemble-tx-bytes",
+                              "serializes the writes; the CRC-32C of the",
+                              "record's body. No file is written"])]),
     ("UNDER THE TM LOCK  (a recursive mutex, one per store)", [
-        ("older files", ["settle-unmarked-files: a log file that still",
-                         "says it is to be applied is marked or deleted"]),
         ("finish-tx-id", ["= the current epoch"]),
         ("validate", ["an empty write-set passes; else every committed",
                       "tx between start and finish: a write/write or",
@@ -777,22 +788,26 @@ COMMIT = [
         ("the epoch", ["transaction-id.dat is opened; transaction-id =",
                        "tm-next-epoch: the shadow lease, else the system",
                        "clock, else the store's counter"]),
-        ("limits held off", ["from here to the mark no time limit, interrupt",
-                             "or end of the thread cuts the commit (not ECL)"]),
-        ("finalize", ["the id into the file's header, then rename to",
-                      "tx/<hex id>.txn: the durability point; masters",
-                      "and peers append replication-<id>.log"]),
+        ("limits held off", ["from here to the release no time limit,",
+                             "interrupt or end of the thread cuts the commit",
+                             "(not ECL)"]),
+        ("append", ["commit-log-append: the record, with its length",
+                    "and CRC, at the log's known end: the commit takes",
+                    "effect. :strict flushes the log here"]),
         ("apply", ["what was planned, stored: the counts to",
                    "count-journal.dat; the old head archived on",
                    "prev-pointer; cache; views; spatial; vectors; unique",
-                   "and secondary indexes; counts; reap; watermark"]),
-        ("broadcast", ["a master: the tx into each slave session's mailbox"]),
-        ("mark", ["the .txn's header says it is applied; state",
-                  ":committed; the limits are let through"])]),
+                   "and secondary indexes; counts"]),
+        ("the mark", ["transaction-id.dat: the highest id applied, the",
+                      "last write; then old versions are reaped; state",
+                      ":committed; the limits are let through"])]),
     ("AFTER", [
-        ("cleanup", ["close the descriptor; delete the .txn, or rename",
-                     "it .committed; the tx stays in the TM table for",
-                     "OCC until pruned"]),
+        ("flush", ["await-durable: until the log is flushed past the",
+                   "record. The first commit that needs a flush makes",
+                   "it for all that wait; :relaxed leaves it to the",
+                   "log's own thread, within 5 ms"]),
+        ("cleanup", ["the tx stays in the TM table for OCC until",
+                     "pruned"]),
         ("hooks", ["*after-commit-hooks* on this thread, no lock:",
                    "the forward-rules drain"]),
         ("warnings", ["those of the commit, kept until now"])]),
@@ -806,7 +821,7 @@ def fig_commit():
             "retry loop and the side effects")
     PX, PW = 70, 560
     NAME_W = 140
-    FX, FW = 680, 220          # the files and threads a step reaches
+    FX, FW = 700, 220          # the files and threads a step reaches
     SX, SW = 940, 276          # the side notes
     LANE = 655
     y = 40
@@ -837,40 +852,37 @@ def fig_commit():
             (44, b[0] + b[1] / 2), (PX, b[0] + b[1] / 2)])
     f.label(38, (r[0] + b[0]) / 2 + 30, "validation-conflict: retry",
             "middle", rotate=-90)
-    # what the steps reach, in the column beside the pipeline
-    f.cyl(FX, 380, FW, 96, "tx/",
-          ["prep-<seq>.txn-tmp, then",
-           "<hex id>.txn; replication-<id>.log",
-           "for masters and peers"], "store")
-    f.cyl(FX, 727, FW, 90, "heap.dat",
+    # what the steps reach, in the column beside the pipeline: each
+    # box sits beside the step that reaches it
+    a, ap, fl, hk = (rows["append"], rows["apply"], rows["flush"],
+                     rows["hooks"])
+    tx_y = a[0] - 78
+    f.cyl(FX, tx_y, FW, 96, "tx/log-<number>.vgl",
+          ["the commit log: a record is",
+           "appended under the lock, and",
+           "flushed before the commit returns"], "store")
+    heap_y = ap[0] - 2
+    f.cyl(FX, heap_y, FW, 90, "heap.dat",
           ["the archived head and its",
            "prev-pointer; the new data;",
            "reaped chains cut"], "store")
-    f.box(FX, 857, FW, 108, "slave sessions · forward timer",
-          ["the broadcast fills each session's",
-           "mailbox while the lock is held; the",
-           "hooks drain the forward queue on",
-           "this thread, or schedule a timer",
+    timer_y = hk[0] - 8
+    f.box(FX, timer_y, FW, 78, "forward timer",
+          ["the hooks drain the forward queue",
+           "on this thread, or schedule a timer",
            "(figure 5)"], "live")
-    r = rows["%commit: prepare"]
-    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 410),
-            (FX, 410)])
-    f.label(LANE - 6, r[0] + 6, "write", "end")
-    r = rows["finalize"]
-    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 450),
-            (FX, 450)])
-    f.label(LANE - 6, r[0] + 6, "rename", "end")
-    r = rows["apply"]
-    f.edge([(PX + PW, r[0] + 14), (FX, r[0] + 14)])
-    f.label(LANE, r[0] + 8, "write", "middle")
-    r = rows["broadcast"]
-    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 879),
-            (FX, 879)])
-    f.label(LANE - 6, r[0] + 6, "mailbox", "end")
-    r = rows["hooks"]
-    f.edge([(PX + PW, r[0] + 12), (LANE, r[0] + 12), (LANE, 947),
-            (FX, 947)])
-    f.label(LANE - 6, r[0] + 6, "drain", "end")
+    # two lanes: the append's the inner, the flush's the outer, so
+    # that they do not cross; the flush passes over the apply's write
+    f.edge([(PX + PW, a[0] + 12), (LANE + 23, a[0] + 12),
+            (LANE + 23, tx_y + 44), (FX, tx_y + 44)])
+    f.label(PX + PW + 6, a[0] + 6, "append")
+    f.edge([(PX + PW, ap[0] + 14), (FX, ap[0] + 14)])
+    f.label(PX + PW + 6, ap[0] + 8, "write")
+    f.edge([(PX + PW, fl[0] + 12), (LANE + 35, fl[0] + 12),
+            (LANE + 35, tx_y + 72), (FX, tx_y + 72)], halo=True)
+    f.label(PX + PW + 6, fl[0] + 6, "flush")
+    f.edge([(PX + PW, hk[0] + 12), (FX, hk[0] + 12)])
+    f.label(PX + PW + 6, hk[0] + 6, "drain")
     # side notes
     f.box(SX, 40, SW, 124, "the retry and the fallback",
           ["each validation-conflict runs the body",
@@ -892,24 +904,28 @@ def fig_commit():
            "epoch, :read-write-transaction,",
            ":untyped-scan. Never validated; unpinned",
            "on exit"])
-    f.box(SX, 450, SW, 94, "recovery at open",
-          ["recover-transactions replays the",
-           "tx/*.txn left behind, in hex order,",
+    f.box(SX, 450, SW, 124, "recovery at open",
+          ["replay-commit-log applies the records",
+           "above transaction-id.dat's id, in order,",
            "with no locking, before the store is",
-           "handed out"])
-    f.box(SX, 580, SW, 124, "a slave or a device",
-          ["what they are sent is not validated",
-           "again. Both settle older files first and",
-           "hold the limits off while they write. A",
-           "slave marks its log file; a device's",
-           "pull has none, and writes under the TM",
-           "lock"])
+           "handed out; the .txn files of an older",
+           "engine first. A torn last record is cut",
+           "off; the log is flushed before the replay"])
+    f.box(SX, 610, SW, 154, "the roles that keep files",
+          ["a master, a slave, a peer and a memory",
+           "graph write a .txn for each commit: a",
+           "temporary file before the lock, renamed",
+           "under it (the commit takes effect",
+           "there), logged for the slaves or the",
+           "hub, marked once applied, and deleted",
+           "after the lock. A master's broadcast",
+           "fills each slave session's mailbox"])
     f.text(24, bottom + 28, "The teal band is held under the "
            "transaction-manager lock; everything else runs on the "
            "committing thread without it. A read-only with-transaction "
            "takes the same path:", "t3")
-    f.text(24, bottom + 42, "it writes and renames a .txn, takes the lock "
-           "and consumes an epoch.", "t3")
+    f.text(24, bottom + 42, "it takes the lock and consumes an epoch, "
+           "but appends no record and waits for no flush.", "t3")
     f.h = max(bottom + 60, 820)
     return f.svg()
 

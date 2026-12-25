@@ -7,6 +7,8 @@
 ;;;; LOCK_TRIES=0 for nobody trying, LOCK_TRIERS=N for N threads trying,
 ;;;; LOCK_PATIENCE=N and LOCK_FLOOR=N for a sleeper's patience,
 ;;;; LOCK_KEEP=SECONDS for how long the lock is kept for a sleeper,
+;;;; DURABILITY=strict, flushed or relaxed for the store's level (GH
+;;;; #10077; unset, or an engine without levels: the store's own),
 ;;;; SECONDS_=N for the length (4), SETTING=NAME for the line's
 ;;;; label.  WRITERS threads each edit a node of their own; one more
 ;;;; only begins and ends transactions, as a reader does.  A wait is the
@@ -72,8 +74,12 @@
   ;; A small buffer pool, as WITH-PERF-GRAPH's: the default one is still
   ;; being filled seconds after the open, and its collections stop every
   ;; thread.  And a collection before the clock starts.
-  (let* ((g (make-graph :tg (concatenate 'string dir "g/")
-                        :buffer-pool-size 4000))
+  (let* ((level (and (env "DURABILITY")
+                     (find-symbol "GRAPH-DURABILITY" :graph-db)
+                     (intern (string-upcase (env "DURABILITY")) :keyword)))
+         (g (apply #'make-graph :tg (concatenate 'string dir "g/")
+                   :buffer-pool-size 4000
+                   (and level (list :durability level))))
          (*graph* g)
          (ids (loop repeat writers
                     collect (id (with-transaction () (funcall 'make-it :n 0)))))
@@ -109,10 +115,11 @@
              (n (length w))
              (reader (aref waits writers))
              (per (loop for i below writers collect (aref counts i))))
-        (format t "~&W ~9A writers ~2D: ~6D commits/s; one writer ~D to ~D; ~
+        (format t "~&W ~9A ~@[~(~A~) ~]writers ~2D: ~6D commits/s; ~
+one writer ~D to ~D; ~
 wait ms median ~,2F p99 ~,2F p99.9 ~,1F longest ~,1F; reader p99 ~,1F ~
 longest ~,1F of ~D; handed ~D; lapsed ~D; gc ~D ms~%"
-                name writers (round (reduce #'+ per) seconds)
+                name level writers (round (reduce #'+ per) seconds)
                 (reduce #'min per) (reduce #'max per)
                 (if (plusp n) (ms (aref w (floor n 2))) 0)
                 (if (plusp n) (ms (aref w (floor (* n 99) 100))) 0)

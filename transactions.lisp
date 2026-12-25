@@ -500,6 +500,11 @@ forms of SPEC:
   (with-transaction (TM) ...)            an explicit transaction manager
   (with-transaction (:graph G) ...)      G's manager, with *GRAPH* bound
                                          to G for BODY (GH #175)
+  (with-transaction (:durability L) ...) this transaction's level, with
+                                         :GRAPH or without: :STRICT,
+                                         :FLUSHED or :RELAXED in place of
+                                         its store's (GH #10077);
+                                         NIL: its store's
 
 The :GRAPH form is the multi-store idiom: it selects the store's manager
 AND binds *GRAPH*, because a body committing to one store while its
@@ -516,19 +521,34 @@ inside the transaction, mutate the copy, then SAVE it."
   (cond ((null spec)
          `(call-with-transaction (lambda () ,@body)
                                  (transaction-manager *graph*)))
-        ((eq (first spec) :graph)
-         (unless (and (= (length spec) 2) (second spec))
+        ((keywordp (first spec))
+         (unless (and (evenp (length spec))
+                      (loop for (key form) on spec by #'cddr
+                            always (and form
+                                        (member key '(:graph :durability))))
+                      (= (length spec)
+                         (* 2 (length (remove-duplicates
+                                       (loop for key in spec by #'cddr
+                                             collect key))))))
            (error "WITH-TRANSACTION: (:GRAPH G) takes exactly one graph ~
-                   form, got ~S." spec))
-         (let ((g (gensym "GRAPH")))
-           `(let* ((,g ,(second spec))
-                   (*graph* ,g))
-              (call-with-transaction (lambda () ,@body)
-                                     (transaction-manager ,g)))))
+                   form, and (:DURABILITY LEVEL) one level, got ~S." spec))
+         (let ((g (gensym "GRAPH"))
+               (level (gensym "LEVEL"))
+               (graph-p (member :graph spec)))
+           `(let* (,@(when graph-p
+                       `((,g ,(getf spec :graph))
+                         (*graph* ,g)))
+                   ,@(when (member :durability spec)
+                       `((*durability*
+                          (let ((,level ,(getf spec :durability)))
+                            (and ,level (check-durability ,level)))))))
+              (call-with-transaction
+               (lambda () ,@body)
+               (transaction-manager ,(if graph-p g '*graph*))))))
         ((= (length spec) 1)
          `(call-with-transaction (lambda () ,@body) ,(first spec)))
-        (t (error "WITH-TRANSACTION: SPEC is (), (TM) or (:GRAPH G), ~
-                   got ~S." spec))))
+        (t (error "WITH-TRANSACTION: SPEC is (), (TM), or :GRAPH G and ~
+                   :DURABILITY LEVEL, got ~S." spec))))
 
 (defclass tx ()
   ((read-set
@@ -627,7 +647,18 @@ inside the transaction, mutate the copy, then SAVE it."
     :initarg :bytes
     :accessor bytes
     :documentation "BYTES has a serialization of the transaction after
-    it has been committed."))
+    it has been committed.")
+   (durability
+    :initarg :durability
+    :initform nil
+    :reader tx-durability
+    :documentation "The level WITH-TRANSACTION asked for, or NIL: its
+    store's (GH #10077).")
+   (log-position
+    :initform nil
+    :accessor log-position
+    :documentation "Where this transaction's record ends in its store's
+    commit log, once it is appended; NIL when it has none (GH #10077)."))
   (:default-initargs
    :read-set (make-object-set nil)
     :create-set (make-object-set nil)
@@ -1062,7 +1093,8 @@ safety: NODE's node-type :keep-revisions if set, else the graph DEFAULT."
   "Post-commit: reclaim archived versions of every updated/deleted node that no
 active reader/transaction can still observe, keeping each node's configured
 :KEEP-REVISIONS window.  Runs inside the transaction-manager lock (via
-APPLY-TRANSACTION)."
+APPLY-TRANSACTION), after the id of the transaction is written: a failure
+is logged there, and the transaction stands."
   ;; During crash recovery OPEN-GRAPH replays transactions BEFORE it installs the
   ;; transaction-manager, so the slot may be unbound here.  No readers can be
   ;; active during recovery, so a NIL floor (reap-everything-safe) is correct.
@@ -2144,8 +2176,15 @@ write (GH #10046).")
                (apply-tx-writes-to-unique-indexes writes graph) ; issue #6
                (apply-tx-writes-to-secondary-indexes writes graph)))
         (finish-count-pass count-pass writes graph) ; GH #361, #521
-        (reap-old-versions writes graph)
-        (persist-highest-transaction-id (transaction-id transaction) graph)))))
+        (persist-highest-transaction-id (transaction-id transaction) graph)
+        ;; After the mark: the transaction is whole without it, and no
+        ;; replay comes back for it.  The next change of a node removes
+        ;; what stays (GH #10043, its plan's task 7; GH #10077).
+        (handler-case (reap-old-versions writes graph)
+          (error (c)
+            (log:error "Transaction ~D is applied, but old versions of ~
+its nodes could not be removed (~A)"
+                       (transaction-id transaction) c)))))))
 
 (defmethod apply-transaction :after (transaction (graph master-graph))
   (replicate-transaction transaction graph))
@@ -2590,6 +2629,8 @@ GH #206)"
     (setf (bytes-components tx) nil)
     (setf (bytes tx) bytes)))
 
+;; A test swaps it; ECL would compile a same-file call directly.
+(declaim (notinline assemble-tx-bytes))
 (defun assemble-tx-bytes (tx)
   "Serialize TX into its BYTES slot with header id 0: the bytes of its
 .txn file as PREPARE-TX-PERSISTENCE writes it.  Returns them."
@@ -3500,18 +3541,25 @@ that cannot be cut back takes no entry until it can."
 (defun %log-skipped-hooks (tx)
   "Log that TX has taken effect and its thread leaves before the hooks."
   (when (and *after-commit-hooks* (transaction-committed-p tx))
-    (log:error "Transaction ~D is committed, but its thread was told to ~
-leave meanwhile: none of the after-commit hooks is called for it"
+    (log:error "Transaction ~D is committed, but its thread leaves before ~
+the after-commit hooks, told to or because its record is not known to be on ~
+the disk: none of them is called for it"
                (transaction-id tx))))
 
 (defmethod call-with-transaction (fun transaction-manager)
-  (let ((committed-tx nil)
-        (last-tx nil)
-        (hooks-due-p t)
-        (attempt-count 0))
+  (let* ((committed-tx nil)
+         (last-tx nil)
+         (hooks-due-p t)
+         (attempt-count 0)
+         ;; This transaction's alone: not its body's, nor its hooks'.
+         (level *durability*)
+         (*durability* nil))
     (flet ((call-transaction-fun ()
-             (let ((*transaction* (setf last-tx (create-transaction
-                                                 transaction-manager)))
+             (let ((*transaction* (setf last-tx
+                                        (create-transaction
+                                         transaction-manager
+                                         :initargs
+                                         (list :durability level))))
                    ;; This attempt's: one before it may have ended (GH #563).
                    (completed nil))
                (unwind-protect
@@ -3547,6 +3595,11 @@ leave meanwhile: none of the after-commit hooks is called for it"
                      (return (call-transaction-fun))
                    (validation-conflict ()
                      (incf attempt-count))))
+             ;; Step 10, after every lock: the record is on the disk
+             ;; before the commit returns.  COMMIT-NOT-DURABLE leaves
+             ;; from here, before the hooks (GH #10077).
+             (when committed-tx
+               (await-durable committed-tx))
              ;; *AFTER-COMMIT-HOOKS*: here, after the loop, so the
              ;; retry-exhausted path's manager lock is released too.
              (setf hooks-due-p nil)
@@ -3751,6 +3804,10 @@ longer open (GH #171, spec R6)."
         (error 'store-not-accepting-error
                :name (graph-name (graph transaction-manager))
                :reason (if (eq state :read-only) :shadow-load state))))
+    ;; A stopped store begins no transaction; a read snapshot, which
+    ;; is never committed, it does (GH #10077).
+    (unless allow-read-only
+      (check-store-not-stopped (graph transaction-manager)))
     (let* ((graph (graph transaction-manager))
            (cache (cache graph))
            (current (tm-current-epoch transaction-manager))
@@ -4109,6 +4166,9 @@ the log would come before those of the commit around it."
              (not (%inside-commit-p tx)))
     (let ((tm (transaction-manager tx))
           (*committing* (cons tx *committing*))
+          ;; The store's commit log, or NIL: then a .txn file.
+          (log (transaction-log tx))
+          (crc nil)
           (tmp nil)
           (fd nil)
           (renamed nil))
@@ -4121,9 +4181,19 @@ the log would come before those of the commit around it."
              ;; commit-lock convoy on CCL/ECL).  Under the lock,
              ;; FINALIZE-TX-PERSISTENCE only writes its id and renames it
              ;; to its durable, recovery-visible, id-keyed name.
-             (multiple-value-setq (tmp fd) (prepare-tx-persistence tx))
+             (cond ((null log)
+                    (multiple-value-setq (tmp fd)
+                      (prepare-tx-persistence tx)))
+                   ;; One that only read has no record.  The record's
+                   ;; size is known from here: CHECK-DISK-ROOM's place
+                   ;; at the Windows port's merge (GH #10077).
+                   ((writes tx)
+                    (setf crc (crc32c (assemble-tx-bytes tx)))))
              (with-commit-lock (tx)
-               (when (writes tx)
+               ;; One that began before the stop: it would put the
+               ;; mark past the record the stop is about.
+               (check-store-not-stopped (graph tx))
+               (when (and (writes tx) (null log))
                  (settle-unmarked-files tm))
                ;; finish-tx-id is read under the manager lock so no commit of
                ;; THIS store can allocate an epoch between the read and VALIDATE
@@ -4188,7 +4258,16 @@ the log would come before those of the commit around it."
                  (with-storing-epoch (tm)
                    (setf (transaction-id tx) (tm-next-epoch tm))
                    (holding-off-interrupts
-                     (finalize-tx-persistence tx tmp fd)
+                     ;; With a log the commit takes effect at the
+                     ;; append (docs/commit-steps.md, step 7).
+                     (if log
+                         (when crc
+                           (append-log-record tx log crc)
+                           ;; On the disk before anybody can read it.
+                           (when (eq :strict (tx-level tx))
+                             (%call-naming-commit
+                              tx (lambda () (commit-log-flush log)))))
+                         (finalize-tx-persistence tx tmp fd))
                      (setf renamed t)
                      ;; Inside the manager lock so that:
                      ;; (a) applies happen in tx-id order (no lower-tx-id apply
@@ -4225,7 +4304,12 @@ cannot be marked (~A): killed before it is deleted, an open applies it again"
         (when (and tmp (not renamed))
           (ignore-errors (%delete-file tmp)))
         (when (and (write-plan tx) (not renamed))
-          (withdraw-plan (shiftf (write-plan tx) nil)))))))
+          (withdraw-plan (shiftf (write-plan tx) nil)))
+        ;; Its record is in the log and it is not applied whole: no
+        ;; commit may put the mark past it (GH #10077; the rest of a
+        ;; stop is GH #10045's).
+        (when (and (log-position tx) (not (eql (state tx) :committed)))
+          (stop-store (graph tx) "a commit was not applied whole"))))))
 
 (defun transaction-committed-p (tx)
   "True once TX, a transaction, has taken effect.  Whatever its thread is
@@ -4250,6 +4334,7 @@ image / snapshot at each clean close) is its only durable record.")
         (progn
           (delete-left-files transaction-manager)
           (unless (or (wal-suppressed-p (graph tx))
+                      (commit-log (graph tx))
                       (retain-committed-transaction-p (graph tx)))
             (discard-transaction-file (transaction-pathname tx)
                                       transaction-manager)))
@@ -4270,6 +4355,163 @@ Signals NO-TRANSACTION-IN-PROGRESS if none is active."
   (unless *transaction*
     (error 'no-transaction-in-progress))
   (%rollback transaction))
+
+
+;;; The store's commit log (commit-log.lisp; GH #10077).  The steps are
+;;; docs/commit-steps.md's, the rules docs/tla/Commit.tla's.
+
+(defun transaction-log (tx)
+  "The commit log that TX's record goes to, or NIL: then its store keeps
+a .txn file for each commit, or nothing at all."
+  (let ((graph (graph tx)))
+    (and (not (wal-suppressed-p graph))
+         (commit-log graph))))
+
+(defun %call-naming-commit (tx function)
+  "Call FUNCTION; a COMMIT-NOT-DURABLE from it says which commit."
+  (handler-bind ((commit-not-durable
+                   (lambda (c)
+                     (setf (commit-not-durable-transaction-id c)
+                           (transaction-id tx)
+                           (commit-not-durable-store c)
+                           (graph-name (graph tx))))))
+    (funcall function)))
+
+(defun append-log-record (tx log crc)
+  "Append TX's record to LOG: step 7.  CRC is the CRC-32C of its BYTES.
+Signals LOG-APPEND-ERROR when the commit is to be refused."
+  (%call-naming-commit
+   tx (lambda ()
+        (setf (log-position tx)
+              (commit-log-append log (transaction-id tx) (bytes tx)
+                                 crc)))))
+
+(defun tx-level (tx)
+  "TX's level: the one it was given, or its store's."
+  (or (tx-durability tx) (graph-durability (graph tx))))
+
+;; Tests swap it; ECL would compile a same-file call directly.
+(declaim (notinline await-durable))
+(defun await-durable (tx)
+  "Return once TX's record is flushed: step 10; a :RELAXED one's will be
+within *LOG-FLUSH-INTERVAL*.  Signals COMMIT-NOT-DURABLE when that is
+not known; the store has stopped then."
+  (let ((log (commit-log (graph tx)))
+        (position (log-position tx)))
+    (when (and log position)
+      (if (eq :relaxed (tx-level tx))
+          (commit-log-flush-soon log)
+          (%call-naming-commit
+           tx (lambda () (commit-log-await log position)))))))
+
+(defun stop-store (graph cause)
+  "Have GRAPH begin and commit no transaction until it is closed and
+opened, because of CAUSE: its commit log failed, or a commit that is in
+the log was not applied whole.  Reads outside a transaction go on.  The
+rest of a stop is GH #10045's."
+  (unless (store-stopped graph)
+    (setf (store-stopped graph) (or cause t))
+    (log:error "~A commits nothing more until it is closed and opened: ~A"
+               (graph-name graph) cause)))
+
+(defun check-store-not-stopped (graph)
+  "Signal STORE-NOT-ACCEPTING-ERROR, reason :STOPPED, when GRAPH has
+stopped."
+  (when (store-stopped graph)
+    (error 'store-not-accepting-error :name (graph-name graph)
+                                      :reason :stopped)))
+
+(defun open-store-log (graph)
+  "Open GRAPH's commit log: when it keeps one, and then its heap says so;
+or when one is there, for REPLAY-COMMIT-LOG alone.  A store of an older
+format, which MIGRATE-GRAPH opens to read, gets neither (GH #543)."
+  (let* ((directory (persistent-transaction-directory graph))
+         (tm (transaction-manager graph))
+         (heap (memory-mmap (heap graph)))
+         (found (get-byte heap +memory-storage-version-offset+))
+         (keeps-p (and (uses-commit-log-p graph)
+                       (member found (list +storage-version+
+                                           +log-storage-version+)))))
+    (when (and keeps-p (/= found +log-storage-version+))
+      (set-byte heap +memory-storage-version-offset+
+                +log-storage-version+))
+    (when (or keeps-p
+              (and (probe-file directory) (%segment-files directory)))
+      (setf (commit-log graph)
+            (open-commit-log
+             directory
+             :mark (load-highest-transaction-id graph)
+             :with-lock (lambda (function)
+                          (with-transaction-manager-lock (tm)
+                            (funcall function)))
+             :on-stop (lambda (cause) (stop-store graph cause)))))))
+
+(defun close-store-log (graph)
+  "Flush and close GRAPH's commit log, if it has one open.  Its segments
+at or below the last id this session applied go, but the last."
+  (when (commit-log graph)
+    ;; Not the id file: a close must not fail on it (GH #168).
+    (close-commit-log (shiftf (commit-log graph) nil)
+                      :mark (or (watermark-cache graph) 0))))
+
+(defun commit-log-replay-due-p (graph)
+  "True when GRAPH's commit log holds a record above the highest id
+applied: one that an open is to apply."
+  (let ((log (commit-log graph)))
+    (and log
+         (> (commit-log-highest-id log)
+            (load-highest-transaction-id graph)))))
+
+(defun load-tx-octets (octets)
+  "The TX-HEADER, with its writes, of a transaction's OCTETS as
+ASSEMBLE-TX-BYTES makes them: a record's body."
+  (let ((offset 0) (end (length octets)))
+    (flet ((packet ()
+             (let* ((size (and (<= (+ offset 8) end)
+                               (deserialize-uint64 octets offset)))
+                    (next (and size (+ offset size))))
+               (unless (and next (<= 8 size) (<= next end))
+                 (error "A transaction's record ends inside a packet, at ~
+octet ~D of ~D" offset end))
+               (prog1 (subseq octets offset next)
+                 (setf offset next)))))
+      (let ((header (deserialize-tx-header-vector (packet))))
+        (setf (writes header)
+              (loop repeat (write-count header)
+                    collect (deserialize-tx-write-vector (packet))))
+        header))))
+
+(defun %replay-record (graph id body newest-p)
+  "Apply the transaction ID of GRAPH's log, whose record's body is BODY.
+Only the newest's count work can be in doubt (GH #521)."
+  (let* ((transaction (make-instance
+                       'recovery-transaction
+                       :transaction-id id
+                       :writes (writes (load-tx-octets body))))
+         (*peer-rehome-op* nil)
+         (*add-to-indexes-unless-present-p* t)
+         (*skip-list-sole-writer-p* t)
+         (*count-replay* (count-replay-mode graph id newest-p)))
+    (with-warnings-after
+      (with-id-file (graph)
+        (holding-off-interrupts
+          (apply-transaction transaction graph))))))
+
+(defun replay-commit-log (graph)
+  "Apply the records of GRAPH's commit log above the highest id applied,
+in order, and nothing else (GH #10077; spec, section 6).  At most the
+first of them was applied in part."
+  (let ((log (commit-log graph)))
+    (when log
+      (let ((records '()))
+        (map-commit-log (lambda (id kind body)
+                          (when (= kind +log-transaction+)
+                            (push (cons id body) records)))
+                        log :above (load-highest-transaction-id graph))
+        ;; Their octets are known here: CHECK-DISK-ROOM's place at the
+        ;; Windows port's merge (GH #10077).
+        (loop for ((id . body) . more) on (nreverse records)
+              do (%replay-record graph id body (null more)))))))
 
 
 ;;; Recovering/restoring transactions

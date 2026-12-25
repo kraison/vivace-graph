@@ -27,10 +27,19 @@
 not depend on the host having one."
   `(%cj-call-with-boot ,identity (lambda () ,@body)))
 
-(defun %cj-open (path)
+(defparameter *cj-master*
+  '(:master-p t :replication-port 0 :replication-key "k")
+  "For a store that keeps a log file for each commit: a plain one has a
+commit log (GH #10077).")
+
+(defun %cj-open (path &rest args)
   "Open the store at PATH, recovering if it was not closed."
-  (open-graph *ix-graph-name* path :buffer-pool-size 1000
-                                   :if-not-closed :recover))
+  (apply #'open-graph *ix-graph-name* path :buffer-pool-size 1000
+                                           :if-not-closed :recover
+                                           args))
+
+(defun %cj-open-master (path)
+  (apply #'%cj-open path *cj-master*))
 
 (defun %cj-seed ()
   "Three claims in one committed transaction.  => the ids of the two
@@ -89,12 +98,13 @@ NIL just runs THUNK.  => true when THUNK was stopped."
                                        (name *ix-graph-name*)
                                        make-args after-stop)
   "A closed store at PATH whose last transaction, %CJ-DOUBTFUL-WRITES,
-was stopped at POINT with its log file left for the next open; NIL as
-POINT commits it.  With OLDER-FILE a finished transaction's file is
-left beside it.  AFTER-STOP is called with the graph before it is
-closed.  => true when the transaction was stopped."
+was stopped at POINT with its log file, or its record in the commit
+log, left for the next open; NIL as POINT commits it.  With OLDER-FILE
+the store is a master, and a finished transaction's file is left beside
+the other.  AFTER-STOP is called with the graph before it is closed.
+=> true when the transaction was stopped."
   (let ((g (apply #'make-graph name path :buffer-pool-size 1000
-                  make-args))
+                  (append make-args (and older-file *cj-master*))))
         stopped)
     (unwind-protect
          (let ((*graph* g))
@@ -164,15 +174,20 @@ committed: the answer every recovery below must reach."
       (%cj-stopped-store path nil :older-file older-file)
       (when older-file
         ;; Its file was a finished transaction's all along.
-        (let ((g (%cj-open path)))
+        (let ((g (%cj-open-master path)))
           (close-graph g :snapshot-p nil)))
-      (nth-value 1 (%cj-recover path)))))
+      (nth-value 1 (%cj-recover path
+                                :open (if older-file
+                                          #'%cj-open-master
+                                          #'%cj-open))))))
 
-(defun %cj-is-settled (path expected what &key (scans 0))
+(defun %cj-is-settled (path expected what &key (scans 0)
+                                              (open #'%cj-open))
   "The checks every recovery ends in: the maps hold EXPECTED, which is
-what a scan builds, and the open built SCANS maps by scan (:SOME for
-one or more)."
-  (multiple-value-bind (dump truth builds stale) (%cj-recover path)
+what a scan builds, and the open, by OPEN, built SCANS maps by scan
+(:SOME for one or more)."
+  (multiple-value-bind (dump truth builds stale)
+      (%cj-recover path :open open)
     (is (equal truth dump) "~A: the maps are what a scan builds" what)
     (is (equal expected dump) "~A: every write is counted once" what)
     (is-false stale "~A: the maps are not left stale" what)
@@ -242,7 +257,8 @@ beside the one in doubt.  Only the newest can be in doubt."
           (let ((path (namestring dir)))
             (%cj-stopped-store path point :older-file t)
             (%cj-is-settled path expected
-                            (format nil "two files, ~S" point))))))))
+                            (format nil "two files, ~S" point)
+                            :open #'%cj-open-master)))))))
 
 (test a-finished-file-older-than-the-record-is-not-counted-again
   "Design C3: the only log file is a finished transaction's, and the
@@ -252,7 +268,8 @@ journal records a later one, whose own file is gone."
       (with-temp-directory (dir)
         (let ((path (namestring dir)))
           (%cj-stopped-store path nil :older-file t)
-          (%cj-is-settled path expected "an older file alone"))))))
+          (%cj-is-settled path expected "an older file alone"
+                          :open #'%cj-open-master))))))
 
 (defun %cj-journal-file (path)
   (merge-pathnames "count-journal.dat" (pathname path)))

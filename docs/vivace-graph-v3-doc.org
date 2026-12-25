@@ -593,6 +593,10 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
 
+*A plain store on disk keeps one commit log instead* (#10077): ~tx/log-<number>.vgl~, in segments of 64 MiB, to which each commit's record is appended. No file is written, renamed, marked or deleted for a commit, so what the paragraph above says of ~tx/*.txn~ files holds for a master, a slave, a peer and a memory graph only, which keep them for now (#10085). An open of a plain store cuts the log at its first record that is not whole, flushes it, and applies the records above the highest transaction id applied (~transaction-id.dat~), in order, and nothing else: an older record is never applied over a newer one. A fault in a segment that is not the last signals ~commit-log-damaged-error~. Chapter 5, "When a commit is on the disk", has the rest.
+
+*Such a store is at storage version 4*, written into ~heap.dat~ at its first open by an engine with the log, after the ~.txn~ files an older engine left are settled once. Nothing else is rewritten. An older engine refuses the store from then on: after a kill it would apply part of the last commit. *There is no way back* but a snapshot and ~replay~.
+
 A program that must come back by itself after a crash can skip the manual step: ~(open-graph name location :if-not-closed :recover)~ proceeds over the marker and recovers, and ~(store-closed-cleanly-p location)~ says beforehand whether it will have to. The default, ~:error~, is the refusal above. *The caller vouches for exclusion:* the marker cannot tell a crashed process from a live one, and two processes holding one store corrupt it. A program can know: for instance, it holds the system clock's directory lock for the directory the store lives beside, and opens its stores only after the clock. An open that aborts before it has changed anything leaves the marker it found (GH #518).
 
 *What an open does with the log and the index roots.* An open reopens
@@ -827,13 +831,13 @@ The transaction manager is the central orchestrator responsible for:
 
 - *Creating and Tracking Transactions:* When you start a new transaction, the manager creates a ~tx~ object to represent that unit of work and tracks its state (~:active~, ~:committing~, ~:committed~, or ~:aborted~).
 - *Assigning Transaction IDs:* Once a transaction is ready to be committed, the manager assigns it a unique, monotonically increasing transaction ID. This ID is crucial for the replication system and for validation.
-- *Managing the Commit Log:* The manager is responsible for writing committed transactions to the on-disk replication log, ensuring that changes are durable.
+- *Managing the Commit Log:* The manager appends each committed transaction to the store's commit log (a master and a peer: to a file of its own and to the replication log), under its lock and in the order of the ids. "When a commit is on the disk", below, says what that guarantees.
 
 Every operation that modifies the graph occurs within the context of the currently active transaction, which is bound to the special variable ~*transaction*~.
 
 Once ~with-transaction~ has committed, it calls each function on ~*after-commit-hooks*~ with the committed transaction, on the committing thread, after its retry loop has returned and outside every lock and the ~*transaction*~ binding, so a hook may open a transaction of its own; a body that unwound or a commit that was refused calls none. This is the seam the forward evaluation of rules plugs into (~docs/rules.md~, "Forward evaluation").
 
-*A time limit round a transaction.* A limit such as ~bt:with-timeout~, an interrupt from another thread, or the end of the thread can stop a transaction in its body, while it waits for the commit lock and while it is validated: then nothing is committed. A transaction stopped in the wait for that lock still needs it to clean up, so its caller is told only when the lock is free; on Clozure CL the wait itself takes no notice of a limit until then. Once its log file has its name, all of these wait until the commit is written (#10029). So a limit can come a little late, and the caller can be told of it although the transaction took effect. ~transaction-committed-p~ tells the two apart:
+*A time limit round a transaction.* A limit such as ~bt:with-timeout~, an interrupt from another thread, or the end of the thread can stop a transaction in its body, while it waits for the commit lock and while it is validated: then nothing is committed. A transaction stopped in the wait for that lock still needs it to clean up, so its caller is told only when the lock is free; on Clozure CL the wait itself takes no notice of a limit until then. Once its log file has its name, or its record is appended to the commit log, all of these wait until the commit is written (#10029). So a limit can come a little late, and the caller can be told of it although the transaction took effect. ~transaction-committed-p~ tells the two apart:
 
 #+BEGIN_SRC lisp
   (let ((tx nil))
@@ -860,7 +864,7 @@ A warning signalled during the commit, by a view's map function for instance, is
 
 *Nothing cuts the writing itself*, which comes after them. A lock that another thread keeps for long while the commit writes holds up a limit (~docs/commit-steps.md~ lists the locks). On ECL a limit can still cut a commit (#10047). When an open applies the log files that a kill left, and in a slave's apply, a restore and a device's pull, your functions still run during the writing (#10046): an error there leaves part of a transaction, and a limit does not go off.
 
-~transaction-committed-p~ tells a late limit from an early one. *After an error in the writing itself* (a full disk) it is NIL too, although part of the transaction is in the store and the next open applies all of it: close the store and open it again before another commit (#10045).
+~transaction-committed-p~ tells a late limit from an early one. *After an error in the writing itself* (a full disk) it is NIL too, although part of the transaction is in the store and the next open applies all of it: close the store and open it again before another commit (#10045). A plain store on disk sees to that itself: it stops, and commits nothing more until it is closed and opened (#10077).
 
 *** The ~with-transaction~ Macro
 
@@ -898,6 +902,14 @@ Here is the canonical example of updating a node, which demonstrates the use of 
                                                   ; bound to g for the body
 #+END_SRC
 
+~:durability~ chooses the level of this one transaction, with ~:graph~
+or without (see "When a commit is on the disk", below):
+
+#+BEGIN_SRC lisp
+  (with-transaction (:durability :relaxed) ...)
+  (with-transaction (:graph g :durability :strict) ...)
+#+END_SRC
+
 In an image holding several stores the third form is the one to reach
 for (vivace-graph#175): it both routes the commit to ~g~ and binds
 ~*graph*~ to ~g~, so the body's reads and writes agree on the store — a
@@ -906,6 +918,68 @@ node-escape class Chapter 17 describes. The explicit-manager form binds
 nothing and is unchanged.
 
 If any error had occurred within the body of the ~with-transaction~ block (e.g., a failed validation, a network error, or a simple Lisp error), the transaction would be automatically *rolled back*. The changes to Alice's username would be discarded, and the database would be left in the state it was in before the transaction began.
+
+*** When a commit is on the disk (GH #10077)
+
+A plain store on disk appends each commit's record to its commit log
+(Chapter 3, "Durability and the Dirty File"). The record is in the
+log, and the commit has taken effect, before a write reaches the
+store's files; a killed process loses nothing that was appended, since
+the operating system still has it. What a *power loss* can take depends
+on the commit's level:
+
+| Level | When the commit returns | Another thread can read it | A power loss can lose its record |
+|---+---+---+---|
+| ~:strict~ | its record is on the disk, then it was applied | only once it is on the disk | no |
+| ~:flushed~ (default) | it was applied, and its record is on the disk | from the apply, a moment before | not once the commit has returned |
+| ~:relaxed~ | it was applied | from the apply | yes: the commits of the last ~*log-flush-interval*~ (5 ms) |
+
+A store has a level, ~:flushed~ unless ~make-graph~ or ~open-graph~ is
+given ~:durability~; it is an option of the open, and the store does
+not record it. ~with-transaction~ takes ~:durability~ for one
+transaction. A ~:strict~ commit flushes under the commit lock, and
+every record before its own with it. The ~:flushed~ ones flush after
+the lock, and share: the first that needs a flush makes it, and every
+commit whose record it covers returns with it. For the ~:relaxed~ ones
+a thread of the store flushes.
+
+*What it costs.* A flush takes 0.1 ms on a server disk with a protected
+write cache and 1 to 3 ms on an ordinary SSD, and a lone writer pays
+one for each commit. A bulk load of many small transactions is the
+case for ~:relaxed~, or for fewer and larger transactions.
+~docs/perf-baselines.md~ has the numbers.
+
+*A transaction that only read* has no record and waits for nothing.
+
+*What is not promised yet.* The record of every commit is on the disk;
+nothing yet brings a store back from those records after a power loss.
+The store's own files are memory-mapped and can be torn by one, as
+before. Until checkpoints are built (#10082), a power loss is answered
+as it always was: from the last snapshot or backup.
+
+*When the log fails.* A record that cannot be appended (a full disk) is
+cut off again, and the commit is refused with ~log-append-error~:
+nothing happened, and the next commit can go through. If the log cannot
+be flushed, or the record cannot be cut off, the store *stops*: it
+takes no new transaction (~store-not-accepting-error~, reason
+~:stopped~) until it is closed and opened, and reads go on. A commit
+that was not on the disk by then signals ~commit-not-durable~
+(~commit-not-durable-transaction-id~, ~-store~, ~-cause~). That is a
+third outcome beside "nothing happened" and "done": whether the commit
+stands is known once the store is open again. Its after-commit hooks
+are not called. The stopped store writes what it had not flushed to a
+new segment; while it cannot, the file ~tx/log-in-doubt~ stays, and an
+open refuses the store with ~log-behind-data-error~: its log may be
+behind its data, and it is to be restored from a backup.
+
+*When the writing after the append fails* (a full disk under the
+store's own files), the store stops in the same way: the commit's
+record is in the log, and nothing may be committed after it before it
+is applied whole. The caller gets the error; the next open applies the
+commit. A transaction that was under way when a store stopped is
+refused when it commits, one that only read too. A time limit that
+ends a commit's wait for its flush leaves the commit standing, and the
+store's thread flushes its record.
 
 *** Read/Write Sets and Validation
 
