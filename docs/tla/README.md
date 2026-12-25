@@ -103,7 +103,7 @@ without a plain answer (`AlwaysSure`); and a commit that waits for its
 flush, returns (`Returns`).
 
 ```
-TLA2TOOLS=... docs/tla/check-commit.sh              # every case: 40 minutes
+WORKERS=8 TLA2TOOLS=... docs/tla/check-commit.sh   # every case: 20 minutes
 TLA2TOOLS=... docs/tla/check-commit.sh 2            # 6 minutes
 TLA2TOOLS=... docs/tla/check-commit.sh 3 designed   # by label
 SLAVE=FALSE TLA2TOOLS=... docs/tla/check-commit.sh 4 'every cause'
