@@ -118,6 +118,7 @@ tracer-explain-suite
 transaction-restore-suite
 transactions-paths-suite
 traverse-suite
+tried-lock-suite
 type-id-seeding-suite
 type-id-width-suite
 type-index-suite

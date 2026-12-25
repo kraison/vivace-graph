@@ -658,3 +658,10 @@ on it fails with 10035 when nothing is there yet."
              (bordeaux-threads:join-thread writer)))
       (dolist (socket (list client server listener))
         (when socket (usocket:socket-close socket))))))
+
+(test the-managers-lock-sees-every-processor
+  "With one seen nobody tries for the lock, and writers get in each
+other's way as before GH #10056."
+  (let ((graph-db::*processors-online* nil))
+    (is (eql (parse-integer (sb-posix:getenv "NUMBER_OF_PROCESSORS"))
+             (graph-db::processors-online)))))

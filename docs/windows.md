@@ -183,6 +183,9 @@ ratio of the two columns is no measure of the port.** How they were taken: `docs
   3.4 ms on the laptop, most of it in calls to Windows about the commit's
   files (#10026), and several graphs at once hardly do better. Put many
   changes in one commit where the program allows it.
+- **Several writers to one graph** make about a fifth more commits a second
+  than with the lock as it was before #10056, with 4 or with 16 of them
+  (on `windows-1`, two rounds of 3 s each).
 - **Lookups by id** differ by the heap, which was 2 GB on the laptop and 16
   GB on the server. A garbage collection lets go of the nodes that the
   engine keeps in memory, and a small heap is collected more often. The
