@@ -427,3 +427,27 @@ transaction path\" this used to claim is not true of every case:
              (format s "Store migration step ~A failed: ~A"
                      (store-migration-failed-step c)
                      (store-migration-failed-cause c)))))
+
+(define-condition commit-log-damaged-error (error)
+  ;; OPEN-COMMIT-LOG: a segment that is not the last (GH #10077).
+  ((file :initarg :file :reader commit-log-damaged-file)
+   (offset :initarg :offset :reader commit-log-damaged-offset)
+   (detail :initarg :detail :initform nil
+           :reader commit-log-damaged-detail))
+  (:report (lambda (c s)
+             (format s "The commit log's segment ~A is damaged at octet ~
+~D~@[: ~A~].  It is not the last, so nothing was cut.  Restore the store ~
+from a backup."
+                     (commit-log-damaged-file c)
+                     (commit-log-damaged-offset c)
+                     (commit-log-damaged-detail c)))))
+
+(define-condition log-behind-data-error (error)
+  ;; OPEN-COMMIT-LOG: the note of a flush that failed is there (GH #10077).
+  ((location :initarg :location :reader log-behind-data-location))
+  (:report (lambda (c s)
+             (format s "The commit log in ~A may be behind the store's ~
+data: a flush of it failed, and what it had not flushed could not be ~
+written again.  Restore the store from a backup; its slaves and devices ~
+have to be synced whole."
+                     (log-behind-data-location c)))))

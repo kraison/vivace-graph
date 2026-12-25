@@ -161,6 +161,10 @@ are not checked against the registry.")
 ;; OPEN-GRAPH, not silently misread.
 (alexandria:define-constant +storage-version+     #x03)
 
+(defvar *log-segment-size* (* 64 1024 1024)
+  "A commit log's segment is not appended to once it holds this many
+octets (GH #10077).")
+
 ;; The memory-graph native image ("VGMI") carries its own format version,
 ;; independent of +STORAGE-VERSION+.  v8 (#187) widens type-id from 2 to 4
 ;; bytes; v5/v6/v7 stay readable, because a cleanly-closed memory graph's

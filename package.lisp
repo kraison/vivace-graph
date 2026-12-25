@@ -149,6 +149,8 @@
            #:write-during-commit-error-node
            #:write-during-commit-error-slot
            #:older-transaction-unsettled-error
+           #:commit-log-damaged-error
+           #:log-behind-data-error
            #:older-transaction-file
            #:older-transaction-cause
            ;; edge store-occupancy sidecar (GH #167)
