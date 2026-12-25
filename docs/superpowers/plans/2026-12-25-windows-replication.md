@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** waiting for Kevin's approval.
+**Status:** approved by Kevin on 2026-12-25, to be built in one session.
 
 **Goal:** A master and its slaves, and a hub and its devices, work on
 Windows and between Windows and Linux, and a slave whose master goes away
