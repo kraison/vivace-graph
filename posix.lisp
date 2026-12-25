@@ -214,13 +214,45 @@ signals."
 ;; A commit writes its .txn file and its log entry through these (GH
 ;; #537, #556); tests swap them, so NOTINLINE as in mmap.lisp.
 (declaim (notinline %posix-write %posix-write-octets
-                   %posix-pwrite-octets %posix-ftruncate))
+                   %posix-pwrite-octets %posix-ftruncate
+                   %posix-fdatasync %posix-pread-octets))
 
 (defun %posix-ftruncate (fd length)
   "ftruncate(2): make the file of FD LENGTH bytes long, or signal."
   (unless (zerop (cffi:foreign-funcall "ftruncate" :int fd :long length
                                        :int))
     (error "posix ftruncate failed for fd ~D (length ~D)" fd length)))
+
+(defun %posix-fdatasync (fd)
+  "Flush FD's data to disk or signal an error."
+  (when (minusp
+         #+graph-db-posix-linux
+         (cffi:foreign-funcall "fdatasync" :int fd :int)
+         #-graph-db-posix-linux
+         (cffi:foreign-funcall "fcntl" :int fd :int 51 :int)) ; F_FULLFSYNC
+    (error "posix fdatasync failed for fd ~D (errno ~A)" fd (%errno))))
+
+(defun %posix-pread-octets (fd octets offset
+                            &optional (count (length octets)))
+  "Read at OFFSET of FD into OCTETS. Return COUNT or fewer bytes at EOF."
+  (check-type octets (simple-array (unsigned-byte 8) (*)))
+  (check-type count (integer 0 *))
+  (when (> count (length octets))
+    (error "Cannot read ~D bytes into ~D octets" count (length octets)))
+  (let ((done 0))
+    (cffi:with-pointer-to-vector-data (ptr octets)
+      (loop while (< done count) do
+        (let ((n (cffi:foreign-funcall "pread"
+                                       :int fd
+                                       :pointer (cffi:inc-pointer ptr done)
+                                       :unsigned-long (- count done)
+                                       :long (+ offset done)
+                                       :long)))
+          (when (minusp n)
+            (error "posix pread failed for fd ~D (errno ~A)" fd (%errno)))
+          (when (zerop n) (return))
+          (incf done n))))
+    done))
 
 (defun %posix-write-octets (fd octets)
   "Write the whole of the simple octet vector OCTETS to FD at its file

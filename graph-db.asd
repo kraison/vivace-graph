@@ -48,6 +48,7 @@
                ;; GETTIMEOFDAY (GH #100).
                (:file "utilities" :depends-on ("globals" "posix"))
                (:file "tried-lock" :depends-on ("utilities")) ; GH #10056
+               (:file "crc32c" :depends-on ("utilities")) ; GH #10077
                (:file "queue" :depends-on ("utilities"))
                (:file "mailbox" :depends-on ("queue"))
                #+(or sbcl lispworks ecl) (:file "rw-lock" :depends-on ("queue"))
@@ -752,6 +753,7 @@ cl-temporal-extent."
                (:file "linear-hash-paths-tests") ; GH #604
                (:file "skip-list-tests")
                (:file "tried-lock-tests")      ; GH #10056
+               (:file "crc32c-tests")          ; GH #10077
                (:file "skip-list-paths-tests") ; GH #604
                (:file "buffer-pool-tests")   ; GH #604
                (:file "primitive-node-paths-tests") ; GH #604
