@@ -143,6 +143,11 @@ between releases; cutting a release renames it to the new version and dates it.
   most. An IPv6 address works; USOCKET listened on every IPv4 address
   instead.
 
+- **REST users on Windows** (#10012). `graph-db::*openssl-bin*` names the
+  `openssl` that checks a login, as `*htpasswd-bin*` names what writes the
+  password file; either may be a list of a program and its first arguments.
+  `docs/windows.md`, "REST users", says how to do without `htpasswd`.
+
 ### Changed
 
 - **Commits slow down far less as writers are added, on SBCL**
@@ -492,6 +497,11 @@ between releases; cutting a release renames it to the new version and dates it.
   and one whose elements need coercing; an id value that is not an id;
   a record without an `:id`; and a slave made with `:replay-txn-dir`,
   which restores before its transaction manager exists.
+
+- **REST reads a password file with Windows line ends** (#10012), on every
+  system: a carriage return at the end of a line was taken for a part of
+  the hash, and refused every password. A missing `htpasswd` or `openssl`
+  is an error that names the program and the variable to set.
 
 ### Fixed
 

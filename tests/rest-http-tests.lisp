@@ -771,3 +771,32 @@ the request, or sets up anything else."
                    (sleep 0.05)
                    (is (eql 503 (%http-status
                                  (%http-until-closed second 5))))))))))
+
+#+sbcl
+(test rest-login-without-openssl
+  "Answers 500: the server cannot tell, so it neither lets in nor refuses."
+  (let ((*http-test-port* (free-tcp-port))
+        (openssl graph-db::*openssl-bin*))
+    (with-temp-directory (dir)
+      (let ((file graph-db::*rest-passwd-file*))
+        (with-open-file (s (merge-pathnames "rpasswd" dir)
+                           :direction :output)
+          (write-line "alice:$apr1$saltsalt$64vPg1.FPS6FtcYJ7Ti1V." s))
+        ;; Set, not bound: the server's threads see the global values.
+        (setf graph-db::*rest-passwd-file* (merge-pathnames "rpasswd" dir))
+        (unwind-protect
+             (flet ((status (password)
+                      (nth-value 1 (drakma:http-request
+                                    (http-url "/graph/none")
+                                    :parameters
+                                    `(("username" . "alice")
+                                      ("password" . ,password))))))
+               (graph-db:start-rest *http-test-port*)
+               (setf graph-db::*openssl-bin* "no-such-program")
+               (is (eql 500 (status "s3cret")))
+               (is (eql 500 (status "wrong")))
+               (setf graph-db::*openssl-bin* openssl)
+               (is (eql 401 (status "wrong"))))
+          (graph-db:stop-rest)
+          (setf graph-db::*openssl-bin* openssl
+                graph-db::*rest-passwd-file* file))))))

@@ -11,7 +11,11 @@
                           #+graph-db-ecl-sync-hash :synchronized
                           #+graph-db-ecl-sync-hash t))
 (defvar *rest-passwd-file* "rpasswd")
-(defvar *htpasswd-bin* "/usr/bin/htpasswd")
+(defvar *htpasswd-bin* #-win32 "/usr/bin/htpasswd" #+win32 "htpasswd"
+  "The program that writes *REST-PASSWD-FILE*: its name or path, or a list
+of one and the first arguments it always gets.")
+(defvar *openssl-bin* "openssl"
+  "The program that checks a password, in the same form.")
 
 ;;; ---------------------------------------------------------------------------
 ;;; Named parameterized queries (#44).
@@ -110,17 +114,32 @@ return or NUL, each of which would split or cut it on the way."
                  (member c (list #\Newline #\Return (code-char 0))))
                string)))
 
-(defun %run-with-secret (command secret)
-  "Run COMMAND, a program and its arguments as a list of strings, with
+(defun %call-with-command (function setting arguments)
+  "Call FUNCTION with the command, a list of strings, of the program in
+SETTING, *HTPASSWD-BIN* or *OPENSSL-BIN*, and ARGUMENTS.  An error that it
+cannot be started names both."
+  (let ((program (uiop:ensure-list (symbol-value setting))))
+    (handler-bind
+        ((error (lambda (e)
+                  (unless (typep e 'uiop:subprocess-error)
+                    (error "Cannot run ~A, the program in ~S: ~A"
+                           (first program) setting e)))))
+      (funcall function (append program arguments)))))
+
+(defun %run-with-secret (setting arguments secret)
+  "Run the program in SETTING (%CALL-WITH-COMMAND) with ARGUMENTS, and
 SECRET and a newline on its stdin; return (values STDOUT STDERR
-EXIT-CODE).  No shell reads COMMAND, so nothing in it is interpreted,
+EXIT-CODE).  No shell reads the command, so nothing in it is interpreted,
 and SECRET goes by pipe: not on a command line, where ps shows it, nor
 through the temporary file UIOP:RUN-PROGRAM spools a stream input to
 on most Lisps.  The outputs are read once stdin is closed, which suits
 the short replies of htpasswd and openssl, not a chatty program."
-  (let ((process (uiop:launch-program command :input :stream
-                                              :output :stream
-                                              :error-output :stream)))
+  (let ((process (%call-with-command
+                  (lambda (command)
+                    (uiop:launch-program command :input :stream
+                                                 :output :stream
+                                                 :error-output :stream))
+                  setting arguments)))
     (unwind-protect
          (let ((in (uiop:process-info-input process)))
            (write-string secret in)
@@ -175,7 +194,8 @@ its (values STDOUT STDERR EXIT-CODE)."
     (error "ADD-REST-USER: the password must be a string with no newline, ~
 carriage return or NUL."))
   (multiple-value-bind (out err exit-code)
-      (%run-with-secret (append (list *htpasswd-bin* "-i")
+      (%run-with-secret '*htpasswd-bin*
+                        (append (list "-i")
                                 (unless (probe-file *rest-passwd-file*)
                                   (list "-c"))
                                 (list (%rest-passwd-path) username))
@@ -188,8 +208,10 @@ carriage return or NUL."))
   "Remove USERNAME from *REST-PASSWD-FILE* with `htpasswd -D`.  Signals
 UIOP:SUBPROCESS-ERROR if htpasswd fails; otherwise returns its
 (values STDOUT STDERR EXIT-CODE)."
-  (uiop:run-program (list *htpasswd-bin* "-D" (%rest-passwd-path) username)
-                    :output :string :error-output :string))
+  (%call-with-command
+   (lambda (command)
+     (uiop:run-program command :output :string :error-output :string))
+   '*htpasswd-bin* (list "-D" (%rest-passwd-path) username)))
 
 (defun %password-matches-p (password stored)
   "True when PASSWORD hashes to STORED, an htpasswd entry of the form
@@ -202,7 +224,8 @@ matters in them -- and in constant time."
                (member (second fields) '("apr1" "1" "5" "6")
                        :test #'string=))
       (multiple-value-bind (out err exit-code)
-          (%run-with-secret (list "openssl" "passwd"
+          (%run-with-secret '*openssl-bin*
+                            (list "passwd"
                                   (format nil "-~A" (second fields))
                                   "-salt" (third fields) "-stdin")
                             password)
@@ -216,7 +239,8 @@ matters in them -- and in constant time."
   "True when PASSWORD is USERNAME's in *REST-PASSWD-FILE*; the first
 entry whose name matches decides.  A non-string USERNAME, a PASSWORD
 that is not a one-line string (a missing request parameter arrives as
-NIL) or an entry %PASSWORD-MATCHES-P cannot read is a refusal.
+NIL) or an entry %PASSWORD-MATCHES-P cannot read is a refusal.  The file's
+lines may end as on Windows.
 The password was once spliced into a shell command run before any
 comparison, so anyone who knew a username could run commands as the
 server with a ; in it (GH #461); now it reaches openssl on stdin."
@@ -225,7 +249,8 @@ server with a ; in it (GH #461); now it reaches openssl on stdin."
       (do ((line (read-line stream nil :eof)
                  (read-line stream nil :eof)))
           ((eql line :eof))
-        (let ((pair (cl-ppcre:split "\\:" line)))
+        (let ((pair (cl-ppcre:split
+                     "\\:" (string-right-trim '(#\Return) line))))
           (when (equalp (first pair) username)
             (return-from auth-rest-user
               (%password-matches-p password (second pair)))))))))
@@ -234,8 +259,8 @@ server with a ; in it (GH #461); now it reaches openssl on stdin."
   ;; Alternative to %PASSWORD-MATCHES-P that also verifies bcrypt entries,
   ;; but needs htpasswd >= 2.4.5 for -v:
   (eql 0 (nth-value 2 (%run-with-secret
-                       (list *htpasswd-bin* "-v" "-i" (%rest-passwd-path)
-                             username)
+                       '*htpasswd-bin*
+                       (list "-v" "-i" (%rest-passwd-path) username)
                        password)))
 |#
 

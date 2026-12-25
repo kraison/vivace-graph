@@ -1,9 +1,6 @@
 # What passes on Windows, one a line, run by tests/windows.sh (#10003):
 # children of graph-db-suite and, at the end, whole test systems.  A change
 # that makes another one pass adds it.
-#
-# Not here yet, each with the unit that will bring it:
-#   rest-suite                               #10012
 
 aggregation-suite
 allocator-suite
@@ -85,6 +82,7 @@ recovered-log-suite
 reopen-suite
 replicated-apply-suite
 rest-http-suite
+rest-suite
 runtime-schema-suite
 schema-retraction-suite
 scratch-cleanup-suite

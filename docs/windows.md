@@ -139,6 +139,37 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   only (`tests/slave-keepalive.sh`).
 - A slave or a device on a disk that is almost full: see "Files".
 
+## REST users
+
+- **Each login runs `openssl`**, on every system. Windows has none of its
+  own. Git for Windows brings one, though not on the `PATH`; name it, or
+  another, before the first login. Without one a login answers 500, and the
+  server's error output says which program it could not run.
+
+  ```
+  (setf graph-db::*openssl-bin* "C:/Program Files/Git/usr/bin/openssl.exe")
+  ```
+
+- **To add a user without `htpasswd`**, which Git does not bring, have
+  `openssl` make the entry and add it to the password file: `rpasswd` in the
+  folder the server was started in, or what `graph-db::*rest-passwd-file*`
+  says. In PowerShell:
+
+  ```
+  $OutputEncoding = New-Object Text.UTF8Encoding $false
+  $h = Read-Host "Password" |
+    & "C:\Program Files\Git\usr\bin\openssl.exe" passwd -apr1 -stdin
+  Add-Content rpasswd "alice:$h"
+  ```
+
+  The password shows as it is typed. Use `Add-Content`, not `>>`, which may
+  write UTF-16 or a mark at the start of the file: neither is read. To
+  remove a user, delete the line.
+- `add-rest-user` and `delete-rest-user` need `htpasswd` from Apache httpd
+  2.4: by its name from the `PATH`, or where `graph-db::*htpasswd-bin*`
+  says. They have been tried on Windows with a stand-in only.
+- The file may have Windows line ends or others, on any system.
+
 ## TLS
 
 Windows has no OpenSSL, so loading `graph-db` there sets
