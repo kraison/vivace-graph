@@ -617,7 +617,12 @@ the function FDS gives, and counts those calls in its second value."
               (lambda () (graph-db::commit-log-await log position))))))
       (is (= 1 (length stops)))
       (is (probe-file (merge-pathnames "log-in-doubt" dir)))
-      (graph-db::close-commit-log log)
+      ;; No flush is tried again, by the store's thread or by a close.
+      (is (zerop (%lg-call-with-flushes
+                  #'identity
+                  (lambda ()
+                    (graph-db::commit-log-flush-due log)
+                    (graph-db::close-commit-log log)))))
       (signals graph-db:log-behind-data-error
         (graph-db::open-commit-log dir)))))
 
