@@ -254,6 +254,8 @@ export async function explorerChecks(h, ctx) {
         { closest, anchorMoved, wide: span(1), tall: span(2), moved });
 
   // --- removing ----------------------------------------------------------
+  // The double click asked for its node's panel too.
+  await panelOn("Volume 001");
   const e3 = await edgeTo(v[2]);
   await h.rightTap(e3);
   await until(async () => (await h.edgesDrawn()) === 3);

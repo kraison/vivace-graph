@@ -258,6 +258,11 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
   devices, as processes of their own, in about three minutes. With a Linux
   host at hand it runs either end there (`tests/README.md`). Run all three
   ways after a change to replication.
+- `tests/gui/run-page-drive.sh` clicks through the GUI's page in a
+  browser. With `ON_HOST` the browser is on a Linux host and the server
+  here (`tests/README.md`), in about four minutes. Run it after a change
+  under `gui/` or to `http-listener.lisp`. A run with node on Windows
+  itself has not been tried.
 - The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
 - Each has a temporary folder of its own, deleted after it, and is
   stopped when less than 20 GB of the disk is free

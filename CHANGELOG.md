@@ -506,6 +506,12 @@ between releases; cutting a release renames it to the new version and dates it.
 - **`visualize` without a file** writes `graph.dot` in the user's temporary
   folder on Windows (#10012), which has no `/var/tmp`.
 
+- **The GUI's browser run can have its server and its browser on two
+  hosts** (#10012), so it runs from Windows: `ON_HOST` and `ON_HOST_TREE`
+  for `tests/gui/run-page-drive.sh`. Three of its checks now wait for the
+  answer they look at. A run that is stopped halfway leaves no program
+  behind.
+
 ### Fixed
 
 - **A view's totals could be wrong for good.** After a kill the next open
