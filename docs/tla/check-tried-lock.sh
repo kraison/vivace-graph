@@ -27,6 +27,7 @@ check() {
         LookBeforeTake=TRUE \
         JoinThenTry=TRUE LeaverDropsReservation=TRUE \
         LeaverPassesWake=TRUE LeaverAlwaysWakes=TRUE Patience=2 \
+        Stoppers='{}' Resume=TRUE Lapse=TRUE LapseAnyone=FALSE \
         check='' r
   for r in "$@"; do local "$r"; done
   local dir="$work/$RANDOM$RANDOM"; mkdir "$dir"
@@ -47,14 +48,20 @@ CONSTANTS
   LeaverDropsReservation = $LeaverDropsReservation
   LeaverPassesWake = $LeaverPassesWake
   LeaverAlwaysWakes = $LeaverAlwaysWakes
+  Stoppers = $Stoppers
+  Resume = $Resume
+  Lapse = $Lapse
+  LapseAnyone = $LapseAnyone
 CFG
     if [ "$check" = live ]; then
       echo 'PROPERTY EveryoneGetsIt'
       echo 'CHECK_DEADLOCK FALSE'
-    elif [ "$Leavers" != '{}' ]; then
-      echo 'INVARIANTS OneHolder ReservedIsQueued OnlyTheReserved'
+    elif [ "$Leavers$Stoppers$LapseAnyone" != '{}{}FALSE' ]; then
+      echo 'INVARIANTS OneHolder ReservedIsQueued OnlyTheReserved' \
+           'LapsedIsQueued'
     else
-      echo 'INVARIANTS OneHolder ReservedIsQueued OnlyTheReserved Bounded'
+      echo 'INVARIANTS OneHolder ReservedIsQueued OnlyTheReserved' \
+           'LapsedIsQueued Bounded'
     fi
   } > "$dir/TriedLock.cfg"
   local out found
@@ -100,4 +107,16 @@ check 'a leaver swallows its wake'             deadlock "$some" \
       LeaverPassesWake=FALSE
 check 'a leaver wakes only when it was woken'  deadlock "$some" \
       LeaverAlwaysWakes=FALSE
+# A thread that stops while it waits, and the reservation that lapses.
+stops='Stoppers={t3}'
+check 'the design, one may stop for a while'   holds    "$stops"
+check 'the design, one stops, one may leave'   holds    "$stops" \
+      'Leavers={t2}'
+check 'the design: two beside one stopped for good' holds check=live \
+      MayStop=FALSE "$stops" Resume=FALSE
+check 'no lapse: one stopped holds up the rest' liveness check=live \
+      MayStop=FALSE "$stops" Resume=FALSE Lapse=FALSE
+check 'a slow thread lapses too: no rule breaks' holds  LapseAnyone=TRUE
+check 'a slow thread that lapses every time'   liveness check=live \
+      MayStop=FALSE LapseAnyone=TRUE
 exit $failed

@@ -31,6 +31,11 @@ lock's.")
   "Seconds after which a sleeper that was not woken tries again by itself:
 a guard, and what covers code that takes the mutex in the plain way.")
 
+(defvar *lock-keep* 0.01
+  "Seconds a TRIED-LOCK is kept for the sleeper it was handed to.  After
+that a thread that looks withdraws the reservation: a sleeper stopped in
+the debugger holds nobody up (GH #10063).  NIL: no limit.")
+
 (defvar *processors-online* nil
   "When a number, what PROCESSORS-ONLINE answers: for tests.")
 
@@ -57,29 +62,32 @@ image may start on another machine."
 (defstruct (lock-wait (:constructor make-lock-wait (thread joined patience)))
   "One take asleep on a TRIED-LOCK: its THREAD, the lock's turn count when
 it JOINED, how often it may be passed (PATIENCE), what it sleeps on,
-whether it was WOKEN and has not looked since, and whether it is still
-QUEUED."
+whether it was WOKEN and has not looked since, whether it is still
+QUEUED, and whether its reservation LAPSED and it has not looked since."
   thread
   joined
   patience
   (semaphore #+sbcl (sb-thread:make-semaphore) #-sbcl nil)
   (woken nil)
-  (queued t))
+  (queued t)
+  (lapsed nil))
 
 (defstruct (tried-lock (:constructor %make-tried-lock (mutex)))
   "A recursive lock, MUTEX; in the car of TRYING how many threads are
 trying for it now; in COUNTS how often it was got by trying and by
-sleeping, when it was not free, and how often it was kept for a sleeper.
-META guards QUEUE (the takes asleep, oldest first), RESERVED and the car
-of SLEEPING, the queue's length; the car of TURN-CELL is the holder's."
+sleeping, when it was not free, how often it was kept for a sleeper, and
+how often that lapsed.  META guards QUEUE (the takes asleep, oldest
+first), RESERVED with its time RESERVED-AT, and the car of SLEEPING, the
+queue's length; the car of TURN-CELL is the holder's."
   mutex
   (trying (list 0))
-  (counts (list 0 0 0))
+  (counts (list 0 0 0 0))
   (meta #+sbcl (sb-thread:make-mutex :name "tried lock queue") #-sbcl nil)
   (turn-cell (list 0))
   (queue '())
   (sleeping (list 0))
-  (reserved nil))
+  (reserved nil)
+  (reserved-at 0))
 
 (defun make-tried-lock (name)
   (%make-tried-lock (make-recursive-lock name)))
@@ -98,6 +106,11 @@ tries: the plain lock does not say."
 than its patience."
   (third (tried-lock-counts lock)))
 
+(defun tried-lock-lapsed (lock)
+  "How many times LOCK, kept for a sleeper, was not taken by it within
+*LOCK-KEEP*."
+  (fourth (tried-lock-counts lock)))
+
 (defun tried-lock-turns (lock)
   "How many times LOCK was taken by a thread that did not hold it."
   (car (tried-lock-turn-cell lock)))
@@ -114,17 +127,49 @@ and took LOCK would find META its own thread's (GH #10063, the review)."
 
 (declaim (notinline %reserved-for-another-p)) ; a test swaps it
 (defun %reserved-for-another-p (lock)
-  "Is LOCK kept for a take of another thread?"
+  "Is LOCK kept for a take of another thread?  A reservation older than
+*LOCK-KEEP* is withdrawn by this look, and the answer is no."
   (let ((wait (tried-lock-reserved lock)))
-    (and wait (not (eq (lock-wait-thread wait) sb-thread:*current-thread*)))))
+    (and wait
+         (not (eq (lock-wait-thread wait) sb-thread:*current-thread*))
+         (not (%lapse-if-due lock wait)))))
+
+(defun %oldest (lock)
+  "The oldest take asleep on LOCK that a release looks at: not one whose
+reservation lapsed.  The caller holds META."
+  (find-if-not #'lock-wait-lapsed (tried-lock-queue lock)))
+
+(defun %wake (wait)
+  "Wake WAIT's thread to look, unless it is awake to look already.  The
+caller holds META."
+  (unless (lock-wait-woken wait)
+    (setf (lock-wait-woken wait) t)
+    (sb-thread:signal-semaphore (lock-wait-semaphore wait))))
 
 (defun %wake-oldest (lock)
-  "Wake the oldest sleeper on LOCK, unless it is awake to look already.
-The caller holds META."
-  (let ((head (first (tried-lock-queue lock))))
-    (when (and head (not (lock-wait-woken head)))
-      (setf (lock-wait-woken head) t)
-      (sb-thread:signal-semaphore (lock-wait-semaphore head)))))
+  "Wake the oldest sleeper on LOCK that a release looks at.  The caller
+holds META."
+  (let ((head (%oldest lock)))
+    (when head (%wake head))))
+
+(defun %lapse-if-due (lock wait)
+  "LOCK is kept for WAIT.  If that is older than *LOCK-KEEP*, withdraw it:
+WAIT is woken, to look when its thread goes on, and until it has looked a
+release passes it over (the spec's section 13).  => whether it lapsed."
+  (flet ((due ()
+           (let ((keep *lock-keep*))
+             (and keep
+                  (> (- (get-internal-real-time)
+                        (tried-lock-reserved-at lock))
+                     (* keep internal-time-units-per-second))))))
+    (when (due)
+      (with-lock-meta (lock)
+        (when (and (eq wait (tried-lock-reserved lock)) (due))
+          (setf (lock-wait-lapsed wait) t
+                (tried-lock-reserved lock) nil)
+          (incf (fourth (tried-lock-counts lock)))
+          (%wake wait)
+          t)))))
 
 ;; Tests swap these two: see mmap.lisp for ECL.
 (declaim (notinline %join-lock-queue %leave-lock-queue))
@@ -174,13 +219,14 @@ to a sleeper that joins meanwhile (the spec's section 3)."
   (unwind-protect
        (when (plusp (car (tried-lock-sleeping lock)))
          (with-lock-meta (lock)
-           (let ((head (first (tried-lock-queue lock))))
+           (let ((head (%oldest lock)))
              (when (and head
                         (null (tried-lock-reserved lock))
                         (> (- (tried-lock-turns lock)
                               (lock-wait-joined head))
                            (lock-wait-patience head)))
-               (setf (tried-lock-reserved lock) head)
+               (setf (tried-lock-reserved-at lock) (get-internal-real-time)
+                     (tried-lock-reserved lock) head)
                (incf (third (tried-lock-counts lock)))))))
     (sb-thread:release-mutex mutex))
   ;; This look must see a sleeper that joined and did not see the release.
@@ -264,17 +310,28 @@ already goes straight on.  => FUNCTION's values."
                 (setf wait (%join-lock-queue lock))
                 (sb-sys:with-local-interrupts
                   (loop
+                    ;; This look makes a lapsed take a sleeper again.
+                    (when (lock-wait-lapsed wait)
+                      (with-lock-meta (lock)
+                        (setf (lock-wait-lapsed wait) nil)))
                     (grab nil)
-                    (when (eq wait (tried-lock-reserved lock))
-                      ;; It is kept for this take: wait in the mutex.
-                      (sb-sys:without-interrupts
-                        (when (sb-sys:allow-with-interrupts
-                                (sb-thread:grab-mutex mutex))
-                          (run))))
-                    (sb-thread:wait-on-semaphore (lock-wait-semaphore wait)
-                                                 :timeout *lock-look*)
-                    (with-lock-meta (lock)
-                      (setf (lock-wait-woken wait) nil)))))
+                    (cond
+                      ((eq wait (tried-lock-reserved lock))
+                       ;; It is kept for this take: wait in the mutex,
+                       ;; for as long as it is kept.  Got late, the lock
+                       ;; may be kept for another by now.
+                       (sb-sys:without-interrupts
+                         (when (sb-sys:allow-with-interrupts
+                                 (sb-thread:grab-mutex
+                                  mutex :timeout *lock-keep*))
+                           (if (%reserved-for-another-p lock)
+                               (sb-thread:release-mutex mutex)
+                               (run)))))
+                      (t
+                       (sb-thread:wait-on-semaphore
+                        (lock-wait-semaphore wait) :timeout *lock-look*)
+                       (with-lock-meta (lock)
+                         (setf (lock-wait-woken wait) nil)))))))
            (when (and wait (lock-wait-queued wait))
              (%leave-lock-queue lock wait))))))))
 

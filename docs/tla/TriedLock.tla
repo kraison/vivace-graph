@@ -13,12 +13,17 @@
 (* wakes the oldest sleeper.  The threads of Leavers                       *)
 (* may leave while they wait (a time limit), and when they have been woken *)
 (* and have not looked yet; the others show what a leaver does to a thread *)
-(* that stays.  A thread may stop wanting the lock.                        *)
+(* that stays.  A thread may stop wanting the lock.  The threads of        *)
+(* Stoppers may stop while they wait (a debugger, a slow interrupt         *)
+(* handler), for a while or for good; a thread that looks withdraws the    *)
+(* reservation of a stopped thread (it lapses), and the others go on.      *)
 (*                                                                         *)
 (* Each rule of the design is a constant, TRUE in the design; with one     *)
 (* FALSE the checker must find what the rule is for (check-tried-lock.sh). *)
 (*                                                                         *)
-(* Not modelled: a sleeper's own look after 50 ms, a take from an          *)
+(* Not modelled: a sleeper's own look after 50 ms, but where the lock is   *)
+(* kept for a stopped thread (every other thread may be asleep, and the    *)
+(* lapse needs one that looks); a take from an                             *)
 (* interrupt handler of a sleeping thread, code that takes the mutex in    *)
 (* the plain way, a thread that holds the lock and takes it again, and how *)
 (* many threads may try at a time.                                         *)
@@ -34,7 +39,11 @@ CONSTANTS Threads, None, Patience,
           JoinThenTry,             \* a sleeper tries again once it joined
           LeaverDropsReservation,  \* a leaver's reservation goes with it
           LeaverPassesWake,        \* a leaver wakes the next in its place
-          LeaverAlwaysWakes        \* whether or not it was woken itself
+          LeaverAlwaysWakes,       \* whether or not it was woken itself
+          Stoppers,                \* the threads that may stop in a wait
+          Resume,                  \* a stopped thread goes on again
+          Lapse,                   \* a reservation not taken up is withdrawn
+          LapseAnyone              \* even that of a thread that is only slow
 
 MaxPassed == Patience + Cardinality(Threads) + 2
 
@@ -44,12 +53,35 @@ variables holder = None,
           reserved = None,
           woken = [t \in Threads |-> FALSE],
           passed = [t \in Threads |-> 0],
-          ahead = [t \in Threads |-> 0];
+          ahead = [t \in Threads |-> 0],
+          lapsed = [t \in Threads |-> FALSE],
+          stopped = [t \in Threads |-> FALSE];
 
 define {
   InQueue(t) == \E i \in 1..Len(queue) : queue[i] = t
   Without(q, t) == SelectSeq(q, LAMBDA x : x # t)
   Cap(n) == IF n < MaxPassed THEN n + 1 ELSE n
+  \* The sleepers a release looks at: not those whose reservation lapsed.
+  Awake(q, l) == SelectSeq(q, LAMBDA x : ~l[x])
+}
+
+\* A thread that looks finds the lock kept for a sleeper that has not come
+\* for it within the limit.  Time is not modelled: a stopped thread is
+\* over the limit, and with LapseAnyone any thread may be.  The lapsed
+\* sleeper is woken: it looks, when it goes on, and is a sleeper again.
+\* Nobody else is: the thread that looked goes on to take the lock, or
+\* another has it, and a release wakes.
+macro MaybeLapse() {
+  if (Lapse /\ reserved \notin {None, self}
+      /\ (stopped[reserved] \/ LapseAnyone)) {
+    either {
+      with (r = reserved) {
+        lapsed[r] := TRUE;
+        woken[r] := TRUE;
+        reserved := None
+      }
+    } or { await ~stopped[reserved] }
+  }
 }
 
 fair process (thread \in Threads)
@@ -57,7 +89,8 @@ fair process (thread \in Threads)
 {
  want:   while (TRUE) {
            either { await MayStop; goto Done } or { skip };
- peek:     saw := IF LookBeforeTake THEN reserved ELSE None;
+ peek:     MaybeLapse();
+           saw := IF LookBeforeTake THEN reserved ELSE None;
  take1:    if (holder = None /\ saw \in {None, self}) {
              holder := self; saw := None;
  look1:      if (LookAfterTake /\ reserved \notin {None, self}) {
@@ -71,7 +104,8 @@ fair process (thread \in Threads)
            passed[self] := 0;
            woken[self] := FALSE;
            if (~JoinThenTry) { goto wait };
- peek2:    either { saw := IF LookBeforeTake THEN reserved ELSE None }
+ peek2:    either { MaybeLapse();
+                    saw := IF LookBeforeTake THEN reserved ELSE None }
            or { await self \in Leavers; goto leave };
  take2:    if (holder = None /\ saw \in {None, self}) {
              holder := self; saw := None;
@@ -80,6 +114,7 @@ fair process (thread \in Threads)
              } else {
                queue := Without(queue, self);
                passed[self] := 0; ahead[self] := 0; woken[self] := FALSE;
+               lapsed[self] := FALSE;
                if (reserved = self) { reserved := None };
                goto cs
              }
@@ -87,54 +122,81 @@ fair process (thread \in Threads)
  wait:     either {
              await woken[self] \/ reserved = self;
              if (reserved = self) { goto mine }
-             else { woken[self] := FALSE; goto peek2 }
-           } or { await self \in Leavers; goto leave };
+             else { woken[self] := FALSE; lapsed[self] := FALSE;
+                    goto peek2 }
+           } or { await self \in Leavers; goto leave }
+             or { await self \in Stoppers; stopped[self] := TRUE;
+                  goto paused }
+             \* Its own look after a while: modelled where a lapse is due,
+             \* which nobody else may be awake to see.
+             or { await Lapse /\ reserved \notin {None, self}
+                        /\ stopped[reserved];
+                  goto peek2 };
  mine:     either {
-             await holder = None;
+             \* In the mutex.  After a lapse the lock may be free of any
+             \* reservation, or kept for another: then it is not taken.
+             await holder = None /\ reserved \in {None, self};
              holder := self;
-             reserved := None;
+             if (reserved = self) { reserved := None };
              queue := Without(queue, self);
              passed[self] := 0; ahead[self] := 0; woken[self] := FALSE;
+             lapsed[self] := FALSE;
              goto cs
-           } or { await self \in Leavers; goto leave };
+           } or { await reserved # self; lapsed[self] := FALSE; goto peek2 }
+             or { await self \in Leavers; goto leave }
+             or { await self \in Stoppers; stopped[self] := TRUE;
+                  goto pausedm };
  leave:    with (owed = LeaverAlwaysWakes \/ woken[self]
                         \/ reserved = self,
-                 rest = Without(queue, self)) {
+                 rest = Without(queue, self),
+                 aw = Awake(Without(queue, self), lapsed)) {
              queue := rest;
              passed[self] := 0; ahead[self] := 0;
+             lapsed[self] := FALSE;
              if (reserved = self /\ LeaverDropsReservation) {
                reserved := None
              };
              woken := [t \in Threads |->
                          IF t = self THEN FALSE
-                         ELSE IF owed /\ LeaverPassesWake /\ rest # << >>
-                                 /\ t = Head(rest) THEN TRUE
+                         ELSE IF owed /\ LeaverPassesWake /\ aw # << >>
+                                 /\ t = Head(aw) THEN TRUE
                          ELSE woken[t]]
            };
            goto want;
+ paused:   either { goto paused }
+           or { await Resume; stopped[self] := FALSE; goto wait };
+ pausedm:  either { goto pausedm }
+           or { await Resume; stopped[self] := FALSE; goto mine };
  cs:       passed := [t \in Threads |->
                         IF InQueue(t) /\ t # self THEN Cap(passed[t])
                         ELSE passed[t]];
- rel1:     if (Reserve /\ queue # << >> /\ reserved = None
-               /\ passed[Head(queue)] > Patience) {
-             reserved := Head(queue)
+ rel1:     with (aw = Awake(queue, lapsed)) {
+             if (Reserve /\ aw # << >> /\ reserved = None
+                 /\ passed[Head(aw)] > Patience) {
+               reserved := Head(aw)
+             }
            };
  rel2:     holder := None;
- rel3:     if (queue # << >>) { woken[Head(queue)] := TRUE }
+ rel3:     with (aw = Awake(queue, lapsed)) {
+             if (aw # << >>) { woken[Head(aw)] := TRUE }
+           }
          }
 }
 } *)
 \* BEGIN TRANSLATION
-VARIABLES holder, queue, reserved, woken, passed, ahead, pc
+VARIABLES holder, queue, reserved, woken, passed, ahead, lapsed, stopped, pc
 
 (* define statement *)
 InQueue(t) == \E i \in 1..Len(queue) : queue[i] = t
 Without(q, t) == SelectSeq(q, LAMBDA x : x # t)
 Cap(n) == IF n < MaxPassed THEN n + 1 ELSE n
 
+Awake(q, l) == SelectSeq(q, LAMBDA x : ~l[x])
+
 VARIABLE saw
 
-vars == << holder, queue, reserved, woken, passed, ahead, pc, saw >>
+vars == << holder, queue, reserved, woken, passed, ahead, lapsed, stopped, pc, 
+           saw >>
 
 ProcSet == (Threads)
 
@@ -145,6 +207,8 @@ Init == (* Global variables *)
         /\ woken = [t \in Threads |-> FALSE]
         /\ passed = [t \in Threads |-> 0]
         /\ ahead = [t \in Threads |-> 0]
+        /\ lapsed = [t \in Threads |-> FALSE]
+        /\ stopped = [t \in Threads |-> FALSE]
         (* Process thread *)
         /\ saw = [self \in Threads |-> None]
         /\ pc = [self \in ProcSet |-> "want"]
@@ -155,12 +219,22 @@ want(self) == /\ pc[self] = "want"
                  \/ /\ TRUE
                     /\ pc' = [pc EXCEPT ![self] = "peek"]
               /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead, 
-                              saw >>
+                              lapsed, stopped, saw >>
 
 peek(self) == /\ pc[self] = "peek"
-              /\ saw' = [saw EXCEPT ![self] = IF LookBeforeTake THEN reserved ELSE None]
+              /\ IF Lapse /\ reserved \notin {None, self}
+                    /\ (stopped[reserved] \/ LapseAnyone)
+                    THEN /\ \/ /\ LET r == reserved IN
+                                    /\ lapsed' = [lapsed EXCEPT ![r] = TRUE]
+                                    /\ woken' = [woken EXCEPT ![r] = TRUE]
+                                    /\ reserved' = None
+                            \/ /\ ~stopped[reserved]
+                               /\ UNCHANGED <<reserved, woken, lapsed>>
+                    ELSE /\ TRUE
+                         /\ UNCHANGED << reserved, woken, lapsed >>
+              /\ saw' = [saw EXCEPT ![self] = IF LookBeforeTake THEN reserved' ELSE None]
               /\ pc' = [pc EXCEPT ![self] = "take1"]
-              /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead >>
+              /\ UNCHANGED << holder, queue, passed, ahead, stopped >>
 
 take1(self) == /\ pc[self] = "take1"
                /\ IF holder = None /\ saw[self] \in {None, self}
@@ -169,7 +243,8 @@ take1(self) == /\ pc[self] = "take1"
                           /\ pc' = [pc EXCEPT ![self] = "look1"]
                      ELSE /\ pc' = [pc EXCEPT ![self] = "decide"]
                           /\ UNCHANGED << holder, saw >>
-               /\ UNCHANGED << queue, reserved, woken, passed, ahead >>
+               /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed, 
+                               stopped >>
 
 look1(self) == /\ pc[self] = "look1"
                /\ IF LookAfterTake /\ reserved \notin {None, self}
@@ -177,14 +252,16 @@ look1(self) == /\ pc[self] = "look1"
                           /\ pc' = [pc EXCEPT ![self] = "decide"]
                      ELSE /\ pc' = [pc EXCEPT ![self] = "cs"]
                           /\ UNCHANGED holder
-               /\ UNCHANGED << queue, reserved, woken, passed, ahead, saw >>
+               /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed, 
+                               stopped, saw >>
 
 decide(self) == /\ pc[self] = "decide"
                 /\ saw' = [saw EXCEPT ![self] = None]
                 /\ \/ /\ pc' = [pc EXCEPT ![self] = "peek"]
                    \/ /\ TRUE
                       /\ pc' = [pc EXCEPT ![self] = "join"]
-                /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead >>
+                /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead, 
+                                lapsed, stopped >>
 
 join(self) == /\ pc[self] = "join"
               /\ ahead' = [ahead EXCEPT ![self] = Len(queue)]
@@ -194,15 +271,25 @@ join(self) == /\ pc[self] = "join"
               /\ IF ~JoinThenTry
                     THEN /\ pc' = [pc EXCEPT ![self] = "wait"]
                     ELSE /\ pc' = [pc EXCEPT ![self] = "peek2"]
-              /\ UNCHANGED << holder, reserved, saw >>
+              /\ UNCHANGED << holder, reserved, lapsed, stopped, saw >>
 
 peek2(self) == /\ pc[self] = "peek2"
-               /\ \/ /\ saw' = [saw EXCEPT ![self] = IF LookBeforeTake THEN reserved ELSE None]
+               /\ \/ /\ IF Lapse /\ reserved \notin {None, self}
+                           /\ (stopped[reserved] \/ LapseAnyone)
+                           THEN /\ \/ /\ LET r == reserved IN
+                                           /\ lapsed' = [lapsed EXCEPT ![r] = TRUE]
+                                           /\ woken' = [woken EXCEPT ![r] = TRUE]
+                                           /\ reserved' = None
+                                   \/ /\ ~stopped[reserved]
+                                      /\ UNCHANGED <<reserved, woken, lapsed>>
+                           ELSE /\ TRUE
+                                /\ UNCHANGED << reserved, woken, lapsed >>
+                     /\ saw' = [saw EXCEPT ![self] = IF LookBeforeTake THEN reserved' ELSE None]
                      /\ pc' = [pc EXCEPT ![self] = "take2"]
                   \/ /\ self \in Leavers
                      /\ pc' = [pc EXCEPT ![self] = "leave"]
-                     /\ saw' = saw
-               /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead >>
+                     /\ UNCHANGED <<reserved, woken, lapsed, saw>>
+               /\ UNCHANGED << holder, queue, passed, ahead, stopped >>
 
 take2(self) == /\ pc[self] = "take2"
                /\ IF holder = None /\ saw[self] \in {None, self}
@@ -212,105 +299,157 @@ take2(self) == /\ pc[self] = "take2"
                      ELSE /\ saw' = [saw EXCEPT ![self] = None]
                           /\ pc' = [pc EXCEPT ![self] = "wait"]
                           /\ UNCHANGED holder
-               /\ UNCHANGED << queue, reserved, woken, passed, ahead >>
+               /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed, 
+                               stopped >>
 
 look2(self) == /\ pc[self] = "look2"
                /\ IF LookAfterTake /\ reserved \notin {None, self}
                      THEN /\ holder' = None
                           /\ pc' = [pc EXCEPT ![self] = "wait"]
                           /\ UNCHANGED << queue, reserved, woken, passed, 
-                                          ahead >>
+                                          ahead, lapsed >>
                      ELSE /\ queue' = Without(queue, self)
                           /\ passed' = [passed EXCEPT ![self] = 0]
                           /\ ahead' = [ahead EXCEPT ![self] = 0]
                           /\ woken' = [woken EXCEPT ![self] = FALSE]
+                          /\ lapsed' = [lapsed EXCEPT ![self] = FALSE]
                           /\ IF reserved = self
                                 THEN /\ reserved' = None
                                 ELSE /\ TRUE
                                      /\ UNCHANGED reserved
                           /\ pc' = [pc EXCEPT ![self] = "cs"]
                           /\ UNCHANGED holder
-               /\ saw' = saw
+               /\ UNCHANGED << stopped, saw >>
 
 wait(self) == /\ pc[self] = "wait"
               /\ \/ /\ woken[self] \/ reserved = self
                     /\ IF reserved = self
                           THEN /\ pc' = [pc EXCEPT ![self] = "mine"]
-                               /\ woken' = woken
+                               /\ UNCHANGED << woken, lapsed >>
                           ELSE /\ woken' = [woken EXCEPT ![self] = FALSE]
+                               /\ lapsed' = [lapsed EXCEPT ![self] = FALSE]
                                /\ pc' = [pc EXCEPT ![self] = "peek2"]
+                    /\ UNCHANGED stopped
                  \/ /\ self \in Leavers
                     /\ pc' = [pc EXCEPT ![self] = "leave"]
-                    /\ woken' = woken
+                    /\ UNCHANGED <<woken, lapsed, stopped>>
+                 \/ /\ self \in Stoppers
+                    /\ stopped' = [stopped EXCEPT ![self] = TRUE]
+                    /\ pc' = [pc EXCEPT ![self] = "paused"]
+                    /\ UNCHANGED <<woken, lapsed>>
+                 \/ /\ Lapse /\ reserved \notin {None, self}
+                       /\ stopped[reserved]
+                    /\ pc' = [pc EXCEPT ![self] = "peek2"]
+                    /\ UNCHANGED <<woken, lapsed, stopped>>
               /\ UNCHANGED << holder, queue, reserved, passed, ahead, saw >>
 
 mine(self) == /\ pc[self] = "mine"
-              /\ \/ /\ holder = None
+              /\ \/ /\ holder = None /\ reserved \in {None, self}
                     /\ holder' = self
-                    /\ reserved' = None
+                    /\ IF reserved = self
+                          THEN /\ reserved' = None
+                          ELSE /\ TRUE
+                               /\ UNCHANGED reserved
                     /\ queue' = Without(queue, self)
                     /\ passed' = [passed EXCEPT ![self] = 0]
                     /\ ahead' = [ahead EXCEPT ![self] = 0]
                     /\ woken' = [woken EXCEPT ![self] = FALSE]
+                    /\ lapsed' = [lapsed EXCEPT ![self] = FALSE]
                     /\ pc' = [pc EXCEPT ![self] = "cs"]
+                    /\ UNCHANGED stopped
+                 \/ /\ reserved # self
+                    /\ lapsed' = [lapsed EXCEPT ![self] = FALSE]
+                    /\ pc' = [pc EXCEPT ![self] = "peek2"]
+                    /\ UNCHANGED <<holder, queue, reserved, woken, passed, ahead, stopped>>
                  \/ /\ self \in Leavers
                     /\ pc' = [pc EXCEPT ![self] = "leave"]
-                    /\ UNCHANGED <<holder, queue, reserved, woken, passed, ahead>>
+                    /\ UNCHANGED <<holder, queue, reserved, woken, passed, ahead, lapsed, stopped>>
+                 \/ /\ self \in Stoppers
+                    /\ stopped' = [stopped EXCEPT ![self] = TRUE]
+                    /\ pc' = [pc EXCEPT ![self] = "pausedm"]
+                    /\ UNCHANGED <<holder, queue, reserved, woken, passed, ahead, lapsed>>
               /\ saw' = saw
 
 leave(self) == /\ pc[self] = "leave"
                /\ LET owed == LeaverAlwaysWakes \/ woken[self]
                               \/ reserved = self IN
                     LET rest == Without(queue, self) IN
-                      /\ queue' = rest
-                      /\ passed' = [passed EXCEPT ![self] = 0]
-                      /\ ahead' = [ahead EXCEPT ![self] = 0]
-                      /\ IF reserved = self /\ LeaverDropsReservation
-                            THEN /\ reserved' = None
-                            ELSE /\ TRUE
-                                 /\ UNCHANGED reserved
-                      /\ woken' = [t \in Threads |->
-                                     IF t = self THEN FALSE
-                                     ELSE IF owed /\ LeaverPassesWake /\ rest # << >>
-                                             /\ t = Head(rest) THEN TRUE
-                                     ELSE woken[t]]
+                      LET aw == Awake(Without(queue, self), lapsed) IN
+                        /\ queue' = rest
+                        /\ passed' = [passed EXCEPT ![self] = 0]
+                        /\ ahead' = [ahead EXCEPT ![self] = 0]
+                        /\ lapsed' = [lapsed EXCEPT ![self] = FALSE]
+                        /\ IF reserved = self /\ LeaverDropsReservation
+                              THEN /\ reserved' = None
+                              ELSE /\ TRUE
+                                   /\ UNCHANGED reserved
+                        /\ woken' = [t \in Threads |->
+                                       IF t = self THEN FALSE
+                                       ELSE IF owed /\ LeaverPassesWake /\ aw # << >>
+                                               /\ t = Head(aw) THEN TRUE
+                                       ELSE woken[t]]
                /\ pc' = [pc EXCEPT ![self] = "want"]
-               /\ UNCHANGED << holder, saw >>
+               /\ UNCHANGED << holder, stopped, saw >>
+
+paused(self) == /\ pc[self] = "paused"
+                /\ \/ /\ pc' = [pc EXCEPT ![self] = "paused"]
+                      /\ UNCHANGED stopped
+                   \/ /\ Resume
+                      /\ stopped' = [stopped EXCEPT ![self] = FALSE]
+                      /\ pc' = [pc EXCEPT ![self] = "wait"]
+                /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead, 
+                                lapsed, saw >>
+
+pausedm(self) == /\ pc[self] = "pausedm"
+                 /\ \/ /\ pc' = [pc EXCEPT ![self] = "pausedm"]
+                       /\ UNCHANGED stopped
+                    \/ /\ Resume
+                       /\ stopped' = [stopped EXCEPT ![self] = FALSE]
+                       /\ pc' = [pc EXCEPT ![self] = "mine"]
+                 /\ UNCHANGED << holder, queue, reserved, woken, passed, ahead, 
+                                 lapsed, saw >>
 
 cs(self) == /\ pc[self] = "cs"
             /\ passed' = [t \in Threads |->
                             IF InQueue(t) /\ t # self THEN Cap(passed[t])
                             ELSE passed[t]]
             /\ pc' = [pc EXCEPT ![self] = "rel1"]
-            /\ UNCHANGED << holder, queue, reserved, woken, ahead, saw >>
+            /\ UNCHANGED << holder, queue, reserved, woken, ahead, lapsed, 
+                            stopped, saw >>
 
 rel1(self) == /\ pc[self] = "rel1"
-              /\ IF Reserve /\ queue # << >> /\ reserved = None
-                    /\ passed[Head(queue)] > Patience
-                    THEN /\ reserved' = Head(queue)
-                    ELSE /\ TRUE
-                         /\ UNCHANGED reserved
+              /\ LET aw == Awake(queue, lapsed) IN
+                   IF Reserve /\ aw # << >> /\ reserved = None
+                      /\ passed[Head(aw)] > Patience
+                      THEN /\ reserved' = Head(aw)
+                      ELSE /\ TRUE
+                           /\ UNCHANGED reserved
               /\ pc' = [pc EXCEPT ![self] = "rel2"]
-              /\ UNCHANGED << holder, queue, woken, passed, ahead, saw >>
+              /\ UNCHANGED << holder, queue, woken, passed, ahead, lapsed, 
+                              stopped, saw >>
 
 rel2(self) == /\ pc[self] = "rel2"
               /\ holder' = None
               /\ pc' = [pc EXCEPT ![self] = "rel3"]
-              /\ UNCHANGED << queue, reserved, woken, passed, ahead, saw >>
+              /\ UNCHANGED << queue, reserved, woken, passed, ahead, lapsed, 
+                              stopped, saw >>
 
 rel3(self) == /\ pc[self] = "rel3"
-              /\ IF queue # << >>
-                    THEN /\ woken' = [woken EXCEPT ![Head(queue)] = TRUE]
-                    ELSE /\ TRUE
-                         /\ woken' = woken
+              /\ LET aw == Awake(queue, lapsed) IN
+                   IF aw # << >>
+                      THEN /\ woken' = [woken EXCEPT ![Head(aw)] = TRUE]
+                      ELSE /\ TRUE
+                           /\ woken' = woken
               /\ pc' = [pc EXCEPT ![self] = "want"]
-              /\ UNCHANGED << holder, queue, reserved, passed, ahead, saw >>
+              /\ UNCHANGED << holder, queue, reserved, passed, ahead, lapsed, 
+                              stopped, saw >>
 
 thread(self) == want(self) \/ peek(self) \/ take1(self) \/ look1(self)
                    \/ decide(self) \/ join(self) \/ peek2(self)
                    \/ take2(self) \/ look2(self) \/ wait(self)
-                   \/ mine(self) \/ leave(self) \/ cs(self) \/ rel1(self)
-                   \/ rel2(self) \/ rel3(self)
+                   \/ mine(self) \/ leave(self) \/ paused(self)
+                   \/ pausedm(self) \/ cs(self) \/ rel1(self) \/ rel2(self)
+                   \/ rel3(self)
 
 (* Allow infinite stuttering to prevent deadlock on termination. *)
 Terminating == /\ \A self \in ProcSet: pc[self] = "Done"
@@ -334,8 +473,13 @@ Holding == {"look1", "look2", "cs", "rel1", "rel2"}
 \* Whoever is at a step that holds the mutex is its holder: one at a time.
 OneHolder == \A t \in Threads : pc[t] \in Holding => holder = t
 
-\* A reservation is for a thread that sleeps on the lock.
-ReservedIsQueued == reserved # None => InQueue(reserved)
+\* A reservation is for a thread that sleeps on the lock, and whose last
+\* reservation did not lapse without its looking since.
+ReservedIsQueued == reserved # None =>
+                      InQueue(reserved) /\ ~lapsed[reserved]
+
+\* Only a sleeper's reservation lapses.
+LapsedIsQueued == \A t \in Threads : lapsed[t] => InQueue(t)
 
 \* No thread runs under a lock that is kept for a sleeper.
 OnlyTheReserved == \A t \in Threads : pc[t] = "cs" => reserved = None
@@ -346,8 +490,8 @@ OnlyTheReserved == \A t \in Threads : pc[t] = "cs" => reserved = None
 Bounded == \A t \in Threads :
              InQueue(t) => passed[t] <= Patience + 1 + ahead[t]
 
-\* A thread that sleeps on the lock, and does not leave, gets it.
-EveryoneGetsIt == \A t \in Threads \ Leavers :
+\* A thread that sleeps on the lock, and does not leave or stop, gets it.
+EveryoneGetsIt == \A t \in Threads \ (Leavers \cup Stoppers) :
                     (pc[t] = "wait") ~> (pc[t] = "cs")
 
 \* A lost wake shows as a deadlock: a sleeper, a free lock, and nobody left

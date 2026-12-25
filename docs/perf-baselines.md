@@ -1051,6 +1051,20 @@ GH #255.)
   is what the shorter waits cost, and the default still makes more
   commits than the lock with nobody trying on two machines of three.
 
+  How long the lock is kept for a sleeper (`LOCK_KEEP=SECONDS`; the
+  default lock, 16 writers): reservations withdrawn in 12 s
+  on `linux-i7-1`, idle, and in 8 s on `linux-xen-1` at load 27.
+
+  | `*lock-keep*` | `linux-i7-1` | `linux-xen-1` |
+  |---|---|---|
+  | 20 ms | 0 | 0 |
+  | **10 ms** | 0 | 0 |
+  | 5 ms | 0 | 10 |
+  | 2 ms | 1 | 222 |
+
+  The commits a second and the waits were the same at every limit and
+  with none.
+
 - **#10042, a commit that a time limit cannot cut** (at 88c93c2, against
   its base 57c15cf, of `windows-port`), 2026-12-24, both sides in turn.
   `bench-commit-steps`: one or 100 nodes to a commit, of a plain type or of

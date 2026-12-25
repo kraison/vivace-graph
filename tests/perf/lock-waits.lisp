@@ -6,6 +6,7 @@
 ;;;; with LOCK_PLAIN=1 for the lock as it was before #10056,
 ;;;; LOCK_TRIES=0 for nobody trying, LOCK_TRIERS=N for N threads trying,
 ;;;; LOCK_PATIENCE=N and LOCK_FLOOR=N for a sleeper's patience,
+;;;; LOCK_KEEP=SECONDS for how long the lock is kept for a sleeper,
 ;;;; SECONDS_=N for the length (4), SETTING=NAME for the line's
 ;;;; label.  WRITERS threads each edit a node of their own; one more
 ;;;; only begins and ends transactions, as a reader does.  A wait is the
@@ -14,8 +15,9 @@
 ;;;; commits a second; the fewest and most commits of one writer; the
 ;;;; median, 99th and 99.9th centile and longest wait of a writer; the
 ;;;; reader's 99th centile and longest; how often the lock was handed to a
-;;;; sleeper; and the time spent collecting garbage, which stops every
-;;;; thread and shows as a longest wait that is no lock's doing.
+;;;; sleeper, and how often that lapsed; and the time spent collecting
+;;;; garbage, which stops every thread and shows as a longest wait that
+;;;; is no lock's doing.
 (require :sb-posix)
 (asdf:load-system :graph-db/core)
 (in-package :graph-db)
@@ -54,6 +56,10 @@
     (setf *lock-patience* (parse-integer (env "LOCK_PATIENCE"))))
   (when (env "LOCK_FLOOR")
     (setf *lock-patience-floor* (parse-integer (env "LOCK_FLOOR"))))
+  ;; LOCK_KEEP: seconds, or "nil" for a lock kept without limit.
+  (when (env "LOCK_KEEP")
+    (setf *lock-keep* (let ((*read-default-float-format* 'double-float))
+                        (read-from-string (env "LOCK_KEEP")))))
   (when (env "LOCK_TRIERS")
     (setf *lock-triers* (parse-integer (env "LOCK_TRIERS"))))
   (setf *system-directory* (concatenate 'string dir "sys/"))
@@ -101,7 +107,7 @@
              (per (loop for i below writers collect (aref counts i))))
         (format t "~&W ~9A writers ~2D: ~6D commits/s; one writer ~D to ~D; ~
 wait ms median ~,2F p99 ~,2F p99.9 ~,1F longest ~,1F; reader p99 ~,1F ~
-longest ~,1F of ~D; handed ~D; gc ~D ms~%"
+longest ~,1F of ~D; handed ~D; lapsed ~D; gc ~D ms~%"
                 name writers (round (reduce #'+ per) seconds)
                 (reduce #'min per) (reduce #'max per)
                 (if (plusp n) (ms (aref w (floor n 2))) 0)
@@ -115,6 +121,7 @@ longest ~,1F of ~D; handed ~D; gc ~D ms~%"
                 (if reader (ms (reduce #'max reader)) 0)
                 (aref counts writers)
                 (tried-lock-handed (lock (transaction-manager g)))
+                (tried-lock-lapsed (lock (transaction-manager g)))
                 (round (- sb-ext:*gc-run-time* gc-before)
                        (/ internal-time-units-per-second 1000)))))
     (close-graph g :snapshot-p nil))

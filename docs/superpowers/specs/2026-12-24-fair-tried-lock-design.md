@@ -342,3 +342,71 @@ Stated, not changed: SBCL's deadlock detector no longer sees a thread
 asleep on this lock, since it waits on a semaphore and not in the
 mutex; a cycle of locks through the manager lock that used to signal
 `thread-deadlock` now hangs.
+
+## 13. A reservation that lapses
+
+Decided by Kevin on 2026-12-24, after the review: **a reservation has
+a time limit.** The details below are mine, for him to check.
+
+**The problem.** The lock is kept for a sleeper that was passed too
+often, and nobody else takes it until that sleeper has. A sleeper that
+is stopped meanwhile, in the debugger or in a slow interrupt handler
+that does not touch the lock, does not come for it, and every other
+thread waits: two threads made 11,600 takes in half a second before,
+and none during a 3 s handler in the sleeper. Before #10056 a thread
+stopped while it waited in the mutex held nobody up.
+
+**The rule.**
+
+- A reservation is made at a time. A thread that looks at the
+  reservation (section 3, step 2), finds the lock kept for another
+  take, and finds that reservation older than `*lock-keep*` (seconds;
+  NIL: no limit), withdraws it: the reservation **lapses**.
+- A take whose reservation lapsed stays in the queue, but a release
+  does not look at it: neither to wake it nor to keep the lock for it.
+  The oldest sleeper for a release is the oldest that is not lapsed.
+- The lapsed take is woken once, at the lapse. When its thread goes on
+  again it looks, as any woken sleeper, and with that look it is an
+  ordinary sleeper again, as old as it was: its patience is used up,
+  so the next release keeps the lock for it.
+- The sleeper the lock is kept for waits in the mutex for at most
+  `*lock-keep*`, and then looks again; if it gets the mutex after its
+  reservation lapsed and the lock is by then kept for another, it lets
+  go (the look after the take, as for any thread).
+
+**What it costs.** One pause of `*lock-keep*` for all, each time a
+sleeper is handed the lock and does not come. A thread stopped for
+good costs that once. A thread that is only slow (a machine with no
+free processor) loses that turn and has the next: if it were slower
+than the limit every time it would not get the lock by reservation at
+all, only by its own looks. So "no thread waits for ever" holds for a
+thread that comes for the lock within the limit; the model shows both
+halves (a thread stopped for good holds nobody up; a thread that
+lapses every time can starve).
+
+**What stays.** A thread stopped while it holds the lock holds
+everyone up, as with any lock.
+
+**Checked** in `docs/tla/TriedLock.tla` before the code: threads that
+may stop while they wait, for a while or for good, and the lapse as a
+step of a thread that looks. `graph-stats` counts the lapses
+(`:manager-lock-lapsed`).
+
+**What the model and the measurements added.**
+
+- **A lapse needs a thread that looks.** If every other thread is
+  asleep on the lock, the first to look is a sleeper at its own look:
+  the pause is then up to `*lock-look*` (50 ms) longer. That look was
+  a guard; for this it carries weight, and the model has it for this
+  case alone. Without it the model shows two threads asleep for ever
+  beside one that is stopped.
+- **A lapse wakes the lapsed take and nobody else.** The thread that
+  looked goes on to take the lock, or another has it, and a release
+  wakes the next sleeper. A wake of the next at the lapse, as first
+  written, was caught by no test and is not in the model.
+- **The limit is 10 ms.** With the default lock, 16 writers: an idle
+  machine (`linux-i7-1`) withdrew no reservation at 5, 10 or 20 ms
+  and one in twelve seconds at 2 ms; an overloaded one (`linux-xen-1`
+  at load 27) none at 10 and 20 ms, 10 in eight seconds at 5 ms and
+  over 200 at 2 ms. The commits a second and the waits were the same
+  at every limit and with none.

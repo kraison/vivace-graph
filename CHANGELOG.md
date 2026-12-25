@@ -89,9 +89,14 @@ between releases; cutting a release renames it to the new version and dates it.
   centile of the wait 3.4 ms where it was 7.1, and 9.1 where it was
   14.4, on the two machines where both were measured. The
   rules were checked with TLA+ before the code (`docs/tla/TriedLock.tla`).
+  The lock is kept for a sleeper for 10 ms at most
+  (`graph-db::*lock-keep*`): one that does not come for it, a thread
+  stopped in the debugger or in a slow interrupt handler, would
+  otherwise hold every transaction, where before a thread stopped
+  while it waited held nobody up.
   The three variables are exported, and `graph-stats`
-  reports `:manager-lock-tries`, `:manager-lock-sleeps` and
-  `:manager-lock-handed`: how the
+  reports `:manager-lock-tries`, `:manager-lock-sleeps`,
+  `:manager-lock-handed` and `:manager-lock-lapsed`: how the
   lock was got when it was not free. The manual's "Tuning the manager
   lock" says how to choose; `bench-commit-writers` measures a machine,
   and `docs/perf-baselines.md` has the tables.
