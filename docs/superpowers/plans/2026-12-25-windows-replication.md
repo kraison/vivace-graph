@@ -162,7 +162,7 @@ means what it does in `2026-12-23-windows-first-store.md`, "The Linux check".
 - `(graph-db::wait-for-socket socket seconds)`, everywhere: the same for a
   usocket, a connection or a listener. NOTINLINE.
 
-- [ ] **Step 1: The failing tests,** in `slave-connection-suite`, all on
+- [x] **Step 1: The failing tests,** in `slave-connection-suite`, all on
   every platform but the last:
 
   | Test | What it asserts |
@@ -176,24 +176,24 @@ means what it does in `2026-12-23-windows-first-store.md`, "The Linux check".
   | `a-large-transaction-arrives-in-pieces` | one transaction with a 3 MB label, sent in 7 pieces with 1.2 s after the first two: the slave reaches its id, asked `(0)`, and has the whole label |
   | `w32-a-wait-leaves-the-socket-blocking` (`w32-suite`) | after `wait-for-socket` on the listener, a `recv` with `MSG_PEEK` on the accepted socket waits for the octet sent 0.5 s later and does not fail with 10035 |
 
-- [ ] **Step 2: See them fail.** First with `wait-for-socket` defined as
+- [x] **Step 2: See them fail.** First with `wait-for-socket` defined as
   usocket's wait on every platform. Run: `slave-connection-suite`,
   `w32-suite`. Expected on Windows: the tests of the stream's buffer, the
   end, both in one write, the reset and the blocking mode fail, and the
   others pass. Expected on Linux: all pass.
-- [ ] **Step 3: `%socket-ready-p`** over `WSAPoll`: a `WSAPOLLFD` of 16
+- [x] **Step 3: `%socket-ready-p`** over `WSAPoll`: a `WSAPOLLFD` of 16
   octets (the socket at 0, 64 bits; events at 8, `#x300`; revents at 10), the
   time in milliseconds. Any answer but 0 is true, an error of the call
   included: the read that follows says what is wrong. `ws2_32.dll` is loaded
   with the other three libraries.
-- [ ] **Step 4: `wait-for-socket`:** on Windows `listen` on the stream of a
+- [x] **Step 4: `wait-for-socket`:** on Windows `listen` on the stream of a
   connection, then `%socket-ready-p`; elsewhere usocket's wait with
   `:ready-only t`. `wait-for-master` and both accept loops use it, and so do
   the four waits of the tests' stub master.
-- [ ] **Step 5: `a-slave-goes-on-past-a-stuck-file` sends both transactions
+- [x] **Step 5: `a-slave-goes-on-past-a-stuck-file` sends both transactions
   in one session without the pause between them,** as it did before the
   port, and its comment goes.
-- [ ] **Step 6: Run:** `slave-connection-suite`, `applied-flag-suite`,
+- [x] **Step 6: Run:** `slave-connection-suite`, `applied-flag-suite`,
   `w32-suite`. Expected: 0 failures; the two keep-alive tests and the one
   that needs a namespace skip. **Linux check:** the first two.
   **Commit** (`a slave on Windows sees that its master has gone`).
@@ -212,7 +212,7 @@ means what it does in `2026-12-23-windows-first-store.md`, "The Linux check".
   `(funcall make-handler graph socket)`'s function in a thread called NAME
   for each connection.
 
-- [ ] **Step 1: The failing tests:**
+- [x] **Step 1: The failing tests:**
   - `a-taken-port-is-refused`: with a listener on port P, `listen-on-port`
     signals `usocket:address-in-use-error`, and so does each of
     `server-accept-loop` and `peer-server-accept-loop`, called directly with
@@ -221,15 +221,15 @@ means what it does in `2026-12-23-windows-first-store.md`, "The Linux check".
   - `a-port-just-closed-is-taken-again`: a connection to the first listener
     is open at both ends when that is closed; `listen-on-port` succeeds at
     once, and a client reaches the new one.
-- [ ] **Step 2: See the first fail on Windows:** all three calls share the
+- [x] **Step 2: See the first fail on Windows:** all three calls share the
   port. The loops would run on, so the test gives them a graph whose
   replication is already set to stop.
-- [ ] **Step 3: The two functions.** `:reuse-address` is `t` everywhere but
+- [x] **Step 3: The two functions.** `:reuse-address` is `t` everywhere but
   on Windows, where it is `nil`, with a comment of one line that says why.
   `server-accept-loop` and `peer-server-accept-loop` keep their names and
   become one call each. The comments about CCL's element type move with the
   code.
-- [ ] **Step 4: Run:** `slave-connection-suite`. **Linux check:** the same,
+- [x] **Step 4: Run:** `slave-connection-suite`. **Linux check:** the same,
   and the four runs under SBCL, ECL and CCL on Linux, since the loops are
   every Lisp's. Expected: all pass. **Commit** (`two masters cannot share a
   port on Windows`).
@@ -241,7 +241,7 @@ means what it does in `2026-12-23-windows-first-store.md`, "The Linux check".
 **Interfaces:** `broken-pipe-error-p` and the types `broken-pipe-error` and
 `retryable-network-error` keep their names.
 
-- [ ] **Step 1: The failing tests:**
+- [x] **Step 1: The failing tests:**
   - `a-write-to-a-slave-that-left-is-known-as-one`: over a socket pair whose
     client closed, packets are written until one signals, 50 at most; the
     condition satisfies `broken-pipe-error-p`. A `simple-error` and an
@@ -250,11 +250,11 @@ means what it does in `2026-12-23-windows-first-store.md`, "The Linux check".
     `sb-bsd-sockets:socket-error` with the errno of an unreachable host
     (10065) and of a host that is down (10064) are `retryable-network-error`,
     and one with 10013 is not. Windows only.
-- [ ] **Step 2: See both fail on Windows.** The first passes on Linux.
-- [ ] **Step 3: `broken-pipe-error-p`** is also true on Windows for a
+- [x] **Step 2: See both fail on Windows.** The first passes on Linux.
+- [x] **Step 3: `broken-pipe-error-p`** is also true on Windows for a
   `stream-error` that is not an `end-of-file`. **`retryable-network-error`**
   gets, on Windows, a `satisfies` for those two numbers.
-- [ ] **Step 4: Run:** `slave-connection-suite`. **Linux check:** the same.
+- [x] **Step 4: Run:** `slave-connection-suite`. **Linux check:** the same.
   **Commit** (`lost connections are recognised on Windows`).
 
 ### Task 4: Keep-alive
@@ -262,17 +262,17 @@ means what it does in `2026-12-23-windows-first-store.md`, "The Linux check".
 **Files:** `transaction-streaming.lisp`, `tests/slave-connection-tests.lisp`,
 `tests/windows-suites.txt`.
 
-- [ ] **Step 1: The two tests skipped on Windows run there:**
+- [x] **Step 1: The two tests skipped on Windows run there:**
   `a-replication-connection-probes-a-silent-far-end` and
   `a-slave-turns-keep-alive-on-when-it-connects`. `%sv-getsockopt` clears its
   integer first and passes the socket with the engine's own foreign type.
-- [ ] **Step 2: See them fail:** the options read 0 and the system's
+- [x] **Step 2: See them fail:** the options read 0 and the system's
   defaults (7200, 1 and 10).
-- [ ] **Step 3: The numbers for Windows:** `SOL_SOCKET` `#xffff`,
+- [x] **Step 3: The numbers for Windows:** `SOL_SOCKET` `#xffff`,
   `SO_KEEPALIVE` 8, `TCP_KEEPIDLE` 3, `TCP_KEEPINTVL` 17, `TCP_KEEPCNT` 16. A
   socket is 64 bits wide there and an `:int` elsewhere: one foreign type,
   `(cffi:defctype socket-fd ...)`, for `%setsockopt-int` and the tests.
-- [ ] **Step 4: Run:** `slave-connection-suite`. Expected: 0 failures, one
+- [x] **Step 4: Run:** `slave-connection-suite`. Expected: 0 failures, one
   skip. It joins `tests/windows-suites.txt`, and its line in the header
   goes. **Linux check:** the same, and `tests/slave-keepalive.sh`.
   **Commit** (`keep-alive on Windows`).
@@ -287,7 +287,7 @@ means what it does in `2026-12-23-windows-first-store.md`, "The Linux check".
 on Linux and macOS, so nothing is refused there; the tests swap
 `%disk-room` and run everywhere.
 
-- [ ] **Step 1: The failing tests,** in `disk-room-suite`:
+- [x] **Step 1: The failing tests,** in `disk-room-suite`:
   - `a-slave-on-a-low-disk-asks-again`: the stub sends one transaction in
     each of three sessions, and the disk is full twice. The slave reaches the
     id, asked `(0 0 0)`, no error ended its loop, and no `.txn` file was
@@ -303,13 +303,13 @@ on Linux and macOS, so nothing is refused there; the tests swap
   - `a-refusal-does-not-outlive-its-pull`: the disk is full at the only node
     of a pull that ends without a barrier, as when the connection is cut. A
     second pull with room applies its node and its barrier reports it.
-- [ ] **Step 2: See them fail:** nothing is refused.
-- [ ] **Step 3: The slave** asks in `stream-transaction-to-disk`, with the
+- [x] **Step 2: See them fail:** nothing is refused.
+- [x] **Step 3: The slave** asks in `stream-transaction-to-disk`, with the
   size of the file it has written, before the file gets its permanent name.
   So a refused one is no file an open would replay, and the next attempt
   writes over it. `follow-master` already turns the error into a warning and
   a new connection.
-- [ ] **Step 4: The device.** `peer-op` gets `size`, the octets of its writes
+- [x] **Step 4: The device.** `peer-op` gets `size`, the octets of its writes
   on the wire, set by `peer-read-and-enqueue`. `peer-writer-loop` asks with it
   before a `:state-create`, an `:authored` or a `:purge`. Refused, it keeps the
   condition and passes over those kinds until the pull's `:barrier`, to which
@@ -318,7 +318,7 @@ on Linux and macOS, so nothing is refused there; the tests swap
   condition. `peer-sync-session` first sends an op of the new kind
   `:pull-start`, which forgets a refusal. A `:local-write` is never passed
   over: its commit asks for itself.
-- [ ] **Step 5: Run:** `disk-room-suite`, `slave-connection-suite`,
+- [x] **Step 5: Run:** `disk-room-suite`, `slave-connection-suite`,
   `peer-cut-pull-suite`. **Linux check:** the same, and the three peer runs
   under SBCL, ECL and CCL. **Commit** (`a slave and a device ask for disk
   room`).
@@ -348,23 +348,23 @@ on Linux and macOS, so nothing is refused there; the tests swap
   it opens one ssh tunnel back to the port, so no firewall is asked. It
   makes the folder on the other host and deletes it when every run passed.
 
-- [ ] **Step 1: See today's fault:** in a worktree with a changed
+- [x] **Step 1: See today's fault:** in a worktree with a changed
   `transaction-streaming.lisp`, the runner loads another checkout.
-- [ ] **Step 2: The runners and the three settings.** No check in a Lisp
+- [x] **Step 2: The runners and the three settings.** No check in a Lisp
   file changes.
-- [ ] **Step 3: `on-host.sh` and `replication-runs.sh`.** Try what must fail:
+- [x] **Step 3: `on-host.sh` and `replication-runs.sh`.** Try what must fail:
   a host that does not answer, a tree that is not there, and a check broken
   on purpose at each end. Each is reported as failed, with the folder kept,
   and no ssh or Lisp process stays behind on either host.
-- [ ] **Step 4: The twelve runs** from Windows: `here`, `master`, `slave`.
+- [x] **Step 4: The twelve runs** from Windows: `here`, `master`, `slave`.
   Expected: 18, 12, 21 and 44 checks each, no failures, under two minutes a
   run. Then `here` on Linux.
-- [ ] **Step 5: Docs** in the two READMEs: what each command does, and when
+- [x] **Step 5: Docs** in the two READMEs: what each command does, and when
   to run it. **Commit** (`replication runs between two systems`).
 
 ### Task 7: The whole of it
 
-- [ ] **Step 1: Docs.** `docs/windows.md`: replication works, in the first
+- [x] **Step 1: Docs.** `docs/windows.md`: replication works, in the first
   paragraph and in a section of its own: the firewall's question and what
   happens when it is dismissed, a taken port, a refused connection's 2 s, how
   fast a lost master is noticed and what was not tested, a full disk on a
@@ -372,17 +372,17 @@ on Linux and macOS, so nothing is refused there; the tests swap
   for keep-alive, and in "A disk that is almost full".
   `docs/architecture.md`, which cites lines of `transaction-streaming.lisp`.
   The design's phase 2: what was found. The CHANGELOG.
-- [ ] **Step 2: On Windows** `tests/windows.sh`, everything in the list, about
+- [x] **Step 2: On Windows** `tests/windows.sh`, everything in the list, about
   65 minutes, and `tests/check-build-warnings.sh`.
-- [ ] **Step 3: On Linux** the main suite, `tests/check-build-warnings.sh`,
+- [x] **Step 3: On Linux** the main suite, `tests/check-build-warnings.sh`,
   `tests/slave-keepalive.sh`, and `tests/replication-runs.sh` under SBCL, ECL
   and CCL.
-- [ ] **Step 4: Coverage.** `tests/coverage.sh` and
+- [x] **Step 4: Coverage.** `tests/coverage.sh` and
   `tests/coverage-report.py changed` on both systems. Each line no test ran
   gets a test or a reason. For each fix, take it out and watch its test fail.
-- [ ] **Step 5: One fresh reviewer** of the whole branch, with this plan, the
+- [x] **Step 5: One fresh reviewer** of the whole branch, with this plan, the
   spec and the review focus. One pass of fixes, each with a test that failed
   first.
-- [ ] **Step 6: Merge into `windows-port`,** close #10011, update #10003 with
+- [x] **Step 6: Merge into `windows-port`,** close #10011, update #10003 with
   what the second phase gave. Pushing waits for Kevin's word; then the arm64
   and Linux runs are started by hand.
