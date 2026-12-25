@@ -134,7 +134,8 @@ between releases; cutting a release renames it to the new version and dates it.
 - **An HTTP server on Windows has its port alone and ends its
   connections** (#10012), for `start-gui` and `start-rest`. Windows let two
   programs listen on one port, and gave the connections to one of them: a
-  second server is now refused, as on Linux. A connection that says nothing
+  second server is now refused, as on Linux, also when the other program
+  listens on every address and the server on one. A connection that says nothing
   is ended at Hunchentoot's 20 s, where SBCL on Windows kept no limit and
   the thread waited for good. An answer sent before the request was read,
   such as the GUI's 413 for a body too large, arrives: Windows throws away
@@ -502,6 +503,12 @@ between releases; cutting a release renames it to the new version and dates it.
   system: a carriage return at the end of a line was taken for a part of
   the hash, and refused every password. A missing `htpasswd` or `openssl`
   is an error that names the program and the variable to set.
+
+- **A REST login that cannot be checked answers 500** (#10012), on every
+  system, and the log says why: no `openssl`, one that fails, or no
+  password file. One that fails was taken for a wrong password, and
+  the others let the server print the request, with the password in it and
+  the user's hash, on its error output.
 
 - **`visualize` without a file** writes `graph.dot` in the user's temporary
   folder on Windows (#10012), which has no `/var/tmp`.

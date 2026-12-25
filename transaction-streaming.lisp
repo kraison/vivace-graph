@@ -319,6 +319,8 @@ is not known here."
 
 (defconstant +sol-socket+ #+(or darwin win32) #xffff #-(or darwin win32) 1)
 #+win32 (defconstant +so-exclusiveaddruse+ -5)
+#+win32 (defconstant +ipproto-ipv6+ 41)
+#+win32 (defconstant +ipv6-v6only+ 27)
 
 (defun %setsockopt-int (fd level name value)
   "setsockopt(2) of an int option.  => true when it took."
@@ -356,6 +358,36 @@ the octets.  NIL is every IPv4 address.  Signals when there is none."
         (t (usocket:get-host-by-name address))))
 
 #+win32
+(defun %check-every-address (port octets)
+  "Signal when another program listens on PORT of every address, IPv4's or,
+when addresses have 16 OCTETS, IPv6's, or of both kinds.  Windows would give a
+server on a single address that program's connections (GH #10012)."
+  (flet ((try (class octets both-p)
+           ;; An error of another kind says nothing: no IPv6 here, or a
+           ;; port that the bind to come will be refused too.
+           (let ((socket (ignore-errors
+                          (make-instance class :type :stream
+                                               :protocol :tcp))))
+             (when socket
+               (unwind-protect
+                    (handler-case
+                        (progn
+                          (when both-p
+                            (%setsockopt-int
+                             (sb-bsd-sockets:socket-file-descriptor socket)
+                             +ipproto-ipv6+ +ipv6-v6only+ 0))
+                          (sb-bsd-sockets:socket-bind
+                           socket (make-array octets :initial-element 0)
+                           port))
+                      (sb-bsd-sockets:address-in-use-error (e) (error e))
+                      (error ()))
+                 (sb-bsd-sockets:socket-close socket))))))
+    (if (= 16 octets)
+        (try 'sb-bsd-sockets:inet6-socket 16 nil)
+        (try 'sb-bsd-sockets:inet-socket 4 nil))
+    (try 'sb-bsd-sockets:inet6-socket 16 t)))
+
+#+win32
 (defun %listen-exclusively (port &key address (backlog 5))
   "A listener for octets on PORT of ADDRESS, where two programs may share a
 port, one of them on a single address, unless one asks for it alone.  USOCKET
@@ -368,6 +400,7 @@ cannot ask (GH #10011)."
          (listening-p nil))
     (unwind-protect
          (usocket:with-mapped-conditions ()
+           (%check-every-address port (length host))
            (unless (%setsockopt-int (sb-bsd-sockets:socket-file-descriptor
                                      socket)
                                     +sol-socket+ +so-exclusiveaddruse+ 1)

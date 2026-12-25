@@ -955,6 +955,34 @@ in the username is part of it, not a command."
         (error (e)
           (is-true (search "exited 3" (princ-to-string e))))))))
 
+(test a-program-that-ends-early-says-why
+  "Before it has read the password: its code and its words are the error, not
+that of the pipe."
+  (with-rest-passwd (dir "alice:$apr1$saltsalt$64vPg1.FPS6FtcYJ7Ti1V.")
+    (let* ((program '("sh" "-c" "exec <&-; echo no good >&2; exit 3"))
+           (graph-db::*htpasswd-bin* program)
+           (graph-db::*openssl-bin* program)
+           ;; More than a pipe holds, so writing it cannot win the race.
+           (password (make-string 300000 :initial-element #\p)))
+      (dolist (call '((graph-db::add-rest-user "bob")
+                      (graph-db::auth-rest-user "alice")))
+        (let ((text (handler-case
+                        (progn (apply (first call) (second call)
+                                      (list password))
+                               "no error")
+                      (error (e) (princ-to-string e)))))
+          (is-true (search "exited 3" text) "~A" text)
+          #-ecl (is-true (search "no good" text) "~A" text)
+          (is-false (search "ppp" text)))))))
+
+(test a-password-that-is-not-sent-whole-is-an-error
+  "Though the program is content with what it got."
+  (with-rest-passwd (dir)
+    (let ((graph-db::*htpasswd-bin* '("sh" "-c" "exec <&-; exit 0")))
+      (signals error
+        (graph-db::add-rest-user
+         "bob" (make-string 300000 :initial-element #\p))))))
+
 (test htpasswd-may-be-a-list
   "Of a program and its first arguments, which come before ours."
   (with-rest-passwd (dir)

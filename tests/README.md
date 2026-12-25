@@ -334,9 +334,10 @@ headless shell. Its checks are in `checks-sidebar.mjs`,
 file; the checks of the whole run are then left out, and the run says
 so. It exits 0 when every check passed, 1 when one failed, the page
 logged an error or the run was stopped, and 2 when node, SBCL, the
-browser or the other host is missing. `CHROME` names the browser; the
-default is the newest headless shell in Playwright's cache, and on
-Windows the installed Chrome or Edge, which opens no window.
+browser or the other host is missing. `CHROME` names the browser, which
+opens no window, a whole Chrome included; the default is the newest
+headless shell in Playwright's cache, and on Windows the installed Chrome
+or Edge.
 
 The server and the browser may be on two hosts (#10012), as on Windows
 without node. With these set, the server runs here, and node and the

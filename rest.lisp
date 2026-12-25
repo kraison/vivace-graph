@@ -126,6 +126,11 @@ cannot be started names both."
                            (first program) setting e)))))
       (funcall function (append program arguments)))))
 
+(defun %program-failed (setting reason said)
+  "Signal that the program in SETTING did REASON, with what it SAID."
+  (error "~A, the program in ~S, ~A: ~A"
+         (first (uiop:ensure-list (symbol-value setting))) setting reason said))
+
 (defun %run-with-secret (setting arguments secret)
   "Run the program in SETTING (%CALL-WITH-COMMAND) with ARGUMENTS, and
 SECRET and a newline on its stdin; return (values STDOUT STDERR
@@ -133,7 +138,8 @@ EXIT-CODE).  No shell reads the command, so nothing in it is interpreted,
 and SECRET goes by pipe: not on a command line, where ps shows it, nor
 through the temporary file UIOP:RUN-PROGRAM spools a stream input to
 on most Lisps.  The outputs are read once stdin is closed, which suits
-the short replies of htpasswd and openssl, not a chatty program."
+the short replies of htpasswd and openssl, not a chatty program.  Signals
+an error when the program is content with less than all of SECRET."
   (let ((process (%call-with-command
                   (lambda (command)
                     (uiop:launch-program command :input :stream
@@ -141,23 +147,32 @@ the short replies of htpasswd and openssl, not a chatty program."
                                                  :error-output :stream))
                   setting arguments)))
     (unwind-protect
-         (let ((in (uiop:process-info-input process)))
-           (write-string secret in)
-           (terpri in)
-           (finish-output in)
+         (let ((in (uiop:process-info-input process))
+               (unsent nil))
+           ;; A program that ends before it has read SECRET says why by its
+           ;; exit code and its output.
+           (handler-case (progn (write-string secret in)
+                                (terpri in)
+                                (finish-output in))
+             (stream-error (e) (setf unsent e)))
            ;; ECL hands back ONE two-way stream for both directions, and
            ;; CLOSE on a two-way stream closes neither component, so the
            ;; child never saw EOF and `openssl passwd -stdin` never
            ;; answered (GH #497).  Close the half that is its stdin.
            (close (if (typep in 'two-way-stream)
                       (two-way-stream-output-stream in)
-                      in))
-           (values (uiop:slurp-stream-string
-                    (uiop:process-info-output process))
-                   ;; No separate stderr stream on ECL: NIL here.
-                   (let ((err (uiop:process-info-error-output process)))
-                     (if err (uiop:slurp-stream-string err) ""))
-                   (uiop:wait-process process)))
+                      in)
+                  :abort (and unsent t))
+           (multiple-value-prog1
+               (values (uiop:slurp-stream-string
+                        (uiop:process-info-output process))
+                       ;; No separate stderr stream on ECL: NIL here.
+                       (let ((err (uiop:process-info-error-output process)))
+                         (if err (uiop:slurp-stream-string err) ""))
+                       (uiop:wait-process process))
+             (when (and unsent (eql 0 (uiop:wait-process process)))
+               (%program-failed setting "did not read all of its input"
+                                unsent))))
       (uiop:close-streams process))))
 
 (defun %constant-time-string= (a b)
@@ -201,7 +216,8 @@ carriage return or NUL."))
                                 (list (%rest-passwd-path) username))
                         password)
     (unless (eql exit-code 0)
-      (error "ADD-REST-USER: ~A exited ~A: ~A" *htpasswd-bin* exit-code err))
+      (%program-failed '*htpasswd-bin* (format nil "exited ~A" exit-code)
+                       err))
     (values out err exit-code)))
 
 (defun delete-rest-user (username)
@@ -218,7 +234,8 @@ UIOP:SUBPROCESS-ERROR if htpasswd fails; otherwise returns its
 $ALG$SALT$HASH whose ALG `openssl passwd` takes as a flag: apr1
 (htpasswd's default), 1, 5 or 6.  Any other entry, a bcrypt $2y$ one
 included, is a refusal.  The two hashes are compared exactly -- case
-matters in them -- and in constant time."
+matters in them -- and in constant time.  Signals an error if openssl
+fails, which it does for no password."
   (let ((fields (and (stringp stored) (cl-ppcre:split "\\$" stored))))
     (when (and (= 4 (length fields))
                (member (second fields) '("apr1" "1" "5" "6")
@@ -229,11 +246,12 @@ matters in them -- and in constant time."
                                   (format nil "-~A" (second fields))
                                   "-salt" (third fields) "-stdin")
                             password)
-        (declare (ignore err))
-        (and (eql exit-code 0)
-             (%constant-time-string=
-              (string-right-trim '(#\Space #\Tab #\Newline #\Return) out)
-              stored))))))
+        (unless (eql exit-code 0)
+          (%program-failed '*openssl-bin* (format nil "exited ~A" exit-code)
+                           err))
+        (%constant-time-string=
+         (string-right-trim '(#\Space #\Tab #\Newline #\Return) out)
+         stored)))))
 
 (defun auth-rest-user (username password)
   "True when PASSWORD is USERNAME's in *REST-PASSWD-FILE*; the first
@@ -264,15 +282,25 @@ server with a ; in it (GH #461); now it reaches openssl on stdin."
                        password)))
 |#
 
+(defun %check-rest-login (username password)
+  "=> :RIGHT or :WRONG, or :UNKNOWN when it cannot be checked.  That is logged
+here and goes no further: the server's own report of an error prints the
+password, and the hash with it (GH #10012)."
+  (handler-case (if (auth-rest-user username password) :right :wrong)
+    (error (e)
+      (log:error "REST: a login cannot be checked: ~A" e)
+      :unknown)))
+
+(defun %rest-error (status text)
+  "Answer the current request with STATUS.  => the body, TEXT as JSON."
+  (setf (lack.response:response-status ningle:*response*) status)
+  (json:encode-json-to-string (list (cons :error text))))
+
 (defmacro with-rest-auth ((username password) &body body)
-  `(if (auth-rest-user ,username ,password)
-       (progn
-         ,@body)
-       (progn
-         (setf (lack.response:response-status ningle:*response*) 401)
-         (json:encode-json-to-string
-          (list
-           (cons :error "Invalid credentials"))))))
+  `(ecase (%check-rest-login ,username ,password)
+     (:right ,@body)
+     (:wrong (%rest-error 401 "Invalid credentials"))
+     (:unknown (%rest-error 500 "The credentials cannot be checked"))))
 
 (defmacro with-rest-graph ((graph-name) &body body)
   `(let ((*graph* (lookup-graph (intern (json:camel-case-to-lisp ,graph-name) :keyword))))

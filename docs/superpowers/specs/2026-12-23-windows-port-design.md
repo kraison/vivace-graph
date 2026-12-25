@@ -336,13 +336,19 @@ Done on 2026-12-25 (#10012). Found on the way:
   are no plain files: devices (`NUL`, `COM1`), wildcards, SBCL's escape
   `^`, and names that end in a dot or a space, which Windows drops.
 - **The listener** asks for its port alone, as a master does (phase 2), and
-  can be on an IPv6 address, which usocket cannot do there.
+  can be on an IPv6 address, which usocket cannot do there. Asking is not
+  enough on a single address: Windows gives such a server the connections
+  of a program that listens on every address. So the engine first tries the
+  port on every address.
 - **A connection that is idle** was never dropped: SBCL's streams on Windows
   keep no time limit. The server reads the socket itself now.
 - **An answer sent before the request was read** (a 413, a 503) was lost:
   Windows throws away what a client has not read yet when a socket closes
   with input unread. The server reads on for two seconds at most.
 - **Password files with Windows line ends** let nobody in, on any system.
+- **A login that cannot be checked**, as on a Windows without `openssl`, had
+  the server print the user's password and hash. It is logged without them
+  now, on any system.
 - **The browser run** has its server on Windows and its browser on Linux:
   node is not needed on the Windows host.
 

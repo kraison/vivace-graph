@@ -130,9 +130,9 @@ embedded mode in which `make-gui-app` mounts the cockpit under a host
 application's own listener, and the shared libraries loaded in-process
 (libc through CFFI, `libgeos_c` for the GEOS add-on).
 
-*Drawn from:* `rest.lisp:3, 117-161, 175-268, 755-814`;
+*Drawn from:* `rest.lisp:3, 117-176, 190-303, 783-842`;
 `gui/server.lisp:10, 319-385`; `gui/static/js/api.js:22`;
-`transaction-streaming.lisp:19-23, 101-135, 383-411, 538-567, 610-716`;
+`transaction-streaming.lisp:19-23, 101-135, 416-444, 571-600, 643-749`;
 `peer-streaming.lisp:18-44, 1076-1079, 2092-2222, 2231-2272`;
 `algorithms/io.lisp:288-317`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
@@ -324,11 +324,11 @@ is recursive (`utilities.lisp:602-612`,
 `rw-lock.lisp:257-264`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
-`transaction-streaming.lisp:224-240, 269-411, 445-479, 570-716`;
+`transaction-streaming.lisp:224-240, 269-444, 478-512, 603-749`;
 `peer-streaming.lisp:980, 1052, 1076-1079, 1476, 1592, 1850-1972,
 2092-2221, 2231-2272`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
-`rest.lisp:810-814`; `gui/server.lisp:369-385`;
+`rest.lisp:838-842`; `gui/server.lisp:369-385`;
 `http-listener.lisp:164-199`;
 `gui/api.lisp:210-282`;
 `transactions.lisp:908-949, 1029-1047, 1246, 2063-2099, 2810-2815,

@@ -129,7 +129,9 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   program listens on, on every address or only on this host's own, gets
   `usocket:address-in-use-error`, and a program that comes later gets an
   error too. A port that was just closed is free at once. Only IPv6 is
-  apart: a program that listens on `[::]` can have the same port number.
+  apart: a program that comes later and listens on `[::]` can have the same
+  port number, and so can one that was there first and takes IPv6
+  connections alone.
 - Windows takes two seconds to say that nobody listens on a port, where
   Linux says so at once. So the attempts to connect are that much slower.
 - A master that is killed or closes is noticed at once. One that vanishes,
@@ -141,11 +143,16 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## REST and the GUI
 
-- `start-rest` and `start-gui` work as on Linux, IPv6 addresses included. A
-  port that another program listens on gets `usocket:address-in-use-error`,
-  as under "Replication". A program that asks to share it may still listen
-  on every address beside a server that is on `127.0.0.1` only; the
+- `start-rest` and `start-gui` work as on Linux. An IPv6 address works too,
+  but `::` is every IPv6 address and no IPv4 one, where Linux takes both.
+- A port that another program listens on, on every address or on the
+  server's own, gets `usocket:address-in-use-error`, as under
+  "Replication". A program that comes later and asks to share it may still
+  listen on every address beside a server that is on `127.0.0.1` only; the
   server's own clients never reach that program.
+- What this section says of the port and of connections holds for those two
+  functions. A program that serves `make-gui-app` through a listener of its
+  own has that listener's behaviour.
 - **No HTTPS** from the server itself: see "TLS". REST takes its user's
   password in the address of a request, so keep it on `127.0.0.1`, or put
   a program that speaks HTTPS in front of it.
@@ -165,8 +172,8 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 - **Each login runs `openssl`**, on every system. Windows has none of its
   own. Git for Windows brings one, though not on the `PATH`; name it, or
   another, before the first login (older ones have `mingw64` for `ucrt64`).
-  Without one a login answers 500, and the server's error output says which
-  program it could not run.
+  Without one a login answers 500, and the log says which program could not
+  be run and which variable names it.
 
   ```
   (setf graph-db::*openssl-bin*

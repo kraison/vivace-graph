@@ -428,12 +428,13 @@ closed it by then, or reset it."
                 (* seconds internal-time-units-per-second)))
         (text (make-string-output-stream)))
     (flet ((next ()
-             (let ((left (/ (- end (get-internal-real-time))
-                            internal-time-units-per-second)))
-               (if (and (plusp left)
-                        (graph-db::wait-for-socket socket left))
-                   (read-byte (usocket:socket-stream socket) nil)
-                   :late))))
+             ;; CCL's wait may end early.
+             (loop for left = (/ (- end (get-internal-real-time))
+                                 internal-time-units-per-second)
+                   while (plusp left)
+                   when (graph-db::wait-for-socket socket left)
+                     return (read-byte (usocket:socket-stream socket) nil)
+                   finally (return :late))))
       (loop for octet = (handler-case (next) (error () nil))
             while (integerp octet)
             do (write-char (code-char octet) text)
@@ -482,7 +483,70 @@ closed it by then, or reset it."
          (%http-serve '%http-count :address address :port port)))
       (is (equal "hello" (%http-get port))))))
 
-#+(or sbcl ecl)
+#+sbcl
+(defun %listen-on-any (port family &optional alone-p)
+  "A listener on PORT of every address, for :IPV4, :IPV6 or :BOTH, or NIL
+where the host has no IPv6.  ALONE-P asks Windows for the port alone."
+  (declare (ignorable alone-p))
+  (let ((socket (make-instance (if (eq family :ipv4)
+                                   'sb-bsd-sockets:inet-socket
+                                   'sb-bsd-sockets:inet6-socket)
+                               :type :stream :protocol :tcp)))
+    (handler-case
+        (progn
+          #+win32
+          (when alone-p
+            (graph-db::%setsockopt-int
+             (sb-bsd-sockets:socket-file-descriptor socket)
+             graph-db::+sol-socket+ graph-db::+so-exclusiveaddruse+ 1))
+          (unless (eq family :ipv4)
+            ;; IPPROTO_IPV6, and IPV6_V6ONLY.
+            (graph-db::%setsockopt-int
+             (sb-bsd-sockets:socket-file-descriptor socket)
+             41 #+win32 27 #-win32 26 (if (eq family :both) 0 1)))
+          (sb-bsd-sockets:socket-bind
+           socket
+           (make-array (if (eq family :ipv4) 4 16) :initial-element 0) port)
+          (sb-bsd-sockets:socket-listen socket 5)
+          socket)
+      (error (e)
+        (sb-bsd-sockets:socket-close socket)
+        (if (eq family :ipv4) (error e) nil)))))
+
+#+(and sbcl (not darwin))
+(test a-port-taken-on-every-address-is-refused-to-a-server
+  "One on a single address would take that program's connections.  macOS
+allows that."
+  (loop for (family alone-p . addresses)
+          in '((:ipv4 nil "127.0.0.1" "0.0.0.0")
+               (:ipv6 nil "::1" "::")
+               (:both nil "127.0.0.1" "0.0.0.0" "::1")
+               #+win32 (:ipv4 t "127.0.0.1")
+               #+win32 (:both t "127.0.0.1" "::1"))
+        for holder = (%listen-on-any 0 family alone-p)
+        when holder
+          do (flet ((start (address port)
+                      (graph-db::stop-http-listener
+                       (%http-serve '%http-hello :address address
+                                                 :port port))))
+               (let ((port (nth-value
+                            1 (sb-bsd-sockets:socket-name holder))))
+                 (unwind-protect
+                      (dolist (address addresses)
+                        (signals usocket:address-in-use-error
+                          (start address port)))
+                   (sb-bsd-sockets:socket-close holder))
+                 ;; Nothing of the refusals, or of a start, stays behind.
+                 (dotimes (i 2)
+                   (finishes (start (first addresses) port))))))
+  ;; And one of ours on every address.
+  (with-listener (server port '%http-hello :address "0.0.0.0")
+    (signals usocket:address-in-use-error
+      (graph-db::stop-http-listener
+       (%http-serve '%http-hello :address "127.0.0.1" :port port)))
+    (is (equal "hello" (%http-get port)))))
+
+#+sbcl
 (defun %http-get-ipv6 (port)
   "The body of a GET of PORT on ::1, or NIL.  USOCKET cannot connect there on
 Windows."
@@ -501,7 +565,7 @@ Windows."
              (%http-body (%http-until-closed client 10))))
       (sb-bsd-sockets:socket-close socket))))
 
-#+(or sbcl ecl)
+#+sbcl
 (defun %ipv6-p ()
   "True when this host has an address ::1."
   (handler-case
@@ -514,7 +578,7 @@ Windows."
           (sb-bsd-sockets:socket-close socket)))
     (error () nil)))
 
-#+(or sbcl ecl)
+#+sbcl
 (test a-server-on-an-ipv6-address
   "Listens there and nowhere else, and stops.  On Windows USOCKET does not
 find ::1 and listens on every IPv4 address instead."
@@ -772,31 +836,61 @@ the request, or sets up anything else."
                    (is (eql 503 (%http-status
                                  (%http-until-closed second 5))))))))))
 
-#+sbcl
-(test rest-login-without-openssl
-  "Answers 500: the server cannot tell, so it neither lets in nor refuses."
+(defun %call-with-server-output (function)
+  "Call FUNCTION; return what any thread wrote to the error output, and what
+it logged, by then."
+  (let* ((text (make-string-output-stream))
+         (errors *error-output*)
+         (root log4cl:*root-logger*)
+         (appender (make-instance 'log4cl:fixed-stream-appender
+                                  :stream text
+                                  :layout (make-instance
+                                           'log4cl:simple-layout))))
+    (log4cl:add-appender root appender)
+    ;; Set, not bound: the server's threads see the global value.
+    (setf *error-output* text)
+    (unwind-protect (funcall function)
+      (setf *error-output* errors)
+      (log4cl:remove-appender root appender))
+    (get-output-stream-string text)))
+
+(test rest-login-that-cannot-be-checked
+  "Answers 500: the server cannot tell, so it neither lets in nor refuses.
+What it says of that has neither the password nor the hash."
   (let ((*http-test-port* (free-tcp-port))
-        (openssl graph-db::*openssl-bin*))
+        (openssl graph-db::*openssl-bin*)
+        (file graph-db::*rest-passwd-file*))
     (with-temp-directory (dir)
-      (let ((file graph-db::*rest-passwd-file*))
-        (with-open-file (s (merge-pathnames "rpasswd" dir)
-                           :direction :output)
-          (write-line "alice:$apr1$saltsalt$64vPg1.FPS6FtcYJ7Ti1V." s))
-        ;; Set, not bound: the server's threads see the global values.
-        (setf graph-db::*rest-passwd-file* (merge-pathnames "rpasswd" dir))
-        (unwind-protect
-             (flet ((status (password)
-                      (nth-value 1 (drakma:http-request
-                                    (http-url "/graph/none")
-                                    :parameters
-                                    `(("username" . "alice")
-                                      ("password" . ,password))))))
-               (graph-db:start-rest *http-test-port*)
-               (setf graph-db::*openssl-bin* "no-such-program")
-               (is (eql 500 (status "s3cret")))
-               (is (eql 500 (status "wrong")))
+      (with-open-file (s (merge-pathnames "rpasswd" dir) :direction :output)
+        (write-line "alice:$apr1$saltsalt$64vPg1.FPS6FtcYJ7Ti1V." s))
+      (setf graph-db::*rest-passwd-file* (merge-pathnames "rpasswd" dir))
+      (unwind-protect
+           (flet ((status (password)
+                    (nth-value 1 (drakma:http-request
+                                  (http-url "/graph/none")
+                                  :parameters
+                                  `(("username" . "alice")
+                                    ("password" . ,password)))))
+                  (says (text)
+                    (dolist (secret '("s3cret" "64vPg1" "QUERY-STRING"))
+                      (is-false (search secret text)))))
+             (graph-db:start-rest *http-test-port*)
+             (dolist (openssl '("no-such-program"
+                                ("sh" "-c" "exec no-such-program")
+                                ("sh" "-c" "echo no good >&2; exit 3")))
                (setf graph-db::*openssl-bin* openssl)
-               (is (eql 401 (status "wrong"))))
-          (graph-db:stop-rest)
-          (setf graph-db::*openssl-bin* openssl
-                graph-db::*rest-passwd-file* file))))))
+               (let ((text (%call-with-server-output
+                            (lambda ()
+                              (is (eql 500 (status "s3cret")))
+                              (is (eql 500 (status "wrong")))))))
+                 (says text)
+                 (is-true (search "*OPENSSL-BIN*" text))))
+             (setf graph-db::*openssl-bin* openssl)
+             (is (eql 401 (status "wrong")))
+             ;; Nor is a password file that is not there a wrong password.
+             (setf graph-db::*rest-passwd-file* (merge-pathnames "none" dir))
+             (says (%call-with-server-output
+                    (lambda () (is (eql 500 (status "s3cret")))))))
+        (graph-db:stop-rest)
+        (setf graph-db::*openssl-bin* openssl
+              graph-db::*rest-passwd-file* file)))))
