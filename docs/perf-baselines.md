@@ -1009,51 +1009,64 @@ GH #255.)
 - **#10063, a sleeper on the manager lock is not passed for ever**
   (`WRITERS=16 tests/perf/run-bench.sh lock-waits`, a script of its
   own; `LOCK_PLAIN=1` for the lock as it was before #10056,
-  `LOCK_TRIES=0` for nobody trying, `LOCK_TRIERS=N`, `LOCK_PATIENCE=N`
-  and `LOCK_FLOOR=N`). 16 writers, each editing a node of its own, and
-  one thread that only begins and ends transactions, for 4 s; a wait
-  is the time a thread that does not hold the lock takes to get it.
-  SBCL 2.6.6, 2026-12-24, at b848d8d, the settings by turns, three or
-  four rounds, mean; a store with a buffer pool of 4,000 (#10070).
+  `LOCK_TRIES=0` for nobody trying, `LOCK_TRIERS=N`, `LOCK_PATIENCE=N`,
+  `LOCK_FLOOR=N` and `LOCK_KEEP=SECONDS`). 16 writers, each editing a
+  node of its own, and one thread that only begins and ends
+  transactions, for 4 s; a wait is the time a thread that does not
+  hold the lock takes to get it. SBCL 2.6.6, 2026-12-25, at 94e9e48,
+  the settings by turns, three rounds (four on `linux-i7-1`), mean; a
+  store with a buffer pool of 4,000 (#10070).
 
   | Machine | The lock | Commits a second | Median wait, ms | 99th centile | 99.9th | Longest | The reader's 99th centile | Hand-overs a second |
   |---|---|---|---|---|---|---|---|---|
-  | `linux-xeon-1`, 32 cores, idle | nobody trying | 2,015 | 3.6 | 8.3 | 9.1 | 9.9 | 8.2 | 0 |
-  | | 2 trying, patience 4 | 1,806 | 0.5 | 19.5 | 20.8 | 22.7 | 19.7 | 475 |
-  | | **2 trying, patience 2** | 1,914 | 1.2 | 11.5 | 12.5 | 14.3 | 11.6 | 1,579 |
-  | | 16 trying, patience 2 | 4,958 | 1.0 | 6.7 | 11.0 | 23.2 | 7.2 | 0 |
-  | `linux-i7-1`, 4 cores and 8 threads, idle | as before #10056 | 3,526 | 1.8 | 7.1 | 11.2 | 20.6 | 7.0 | - |
-  | | nobody trying | 4,316 | 2.5 | 3.4 | 3.9 | 12.7 | 3.4 | 6 |
-  | | **2 trying, patience 2** | 5,470 | 0.4 | 3.3 | 4.5 | 12.8 | 3.4 | 4,501 |
-  | | 16 trying, patience 2 | 3,414 | 0.4 | 7.9 | 9.5 | 14.6 | 7.8 | 2,116 |
-  | `linux-xen-1`, 30 cores, load 21 | as before #10056 | 1,527 | 4.5 | 14.4 | 22.1 | 29.4 | 13.1 | - |
-  | | nobody trying | 1,500 | 5.6 | 9.1 | 12.1 | 13.8 | 8.6 | 0 |
-  | | **2 trying, patience 2** | 1,812 | 1.2 | 11.1 | 13.6 | 16.5 | 10.7 | 1,486 |
-  | | 16 trying, patience 2 | 1,806 | 1.2 | 15.4 | 21.4 | 46.8 | 13.9 | 954 |
+  | `linux-xeon-1`, 32 cores, idle | as before #10056 | 2,863 | 2.7 | 8.0 | 14.5 | 23.1 | 7.2 | - |
+  | | nobody trying | 2,888 | 2.6 | 6.4 | 8.9 | 15.7 | 6.1 | 0 |
+  | | **the default** | 2,665 | 0.9 | 10.5 | 11.6 | 15.9 | 10.3 | 2,191 |
+  | | 16 trying | 4,421 | 1.1 | 8.2 | 14.0 | 30.9 | 8.4 | 0 |
+  | `linux-i7-1`, 4 cores and 8 threads, idle | as before #10056 | 4,164 | 1.6 | 7.7 | 11.6 | 17.6 | 7.5 | - |
+  | | nobody trying | 3,806 | 2.5 | 4.2 | 5.2 | 12.5 | 4.2 | 5 |
+  | | **the default** | 5,457 | 0.4 | 3.3 | 5.0 | 13.2 | 3.3 | 4,499 |
+  | | 16 trying | 2,976 | 0.5 | 10.4 | 12.5 | 16.2 | 10.3 | 1,813 |
+  | `linux-xen-1`, 30 cores, load 18 | as before #10056 | 1,573 | 4.4 | 13.9 | 20.5 | 28.2 | 12.0 | - |
+  | | nobody trying | 1,568 | 5.4 | 8.4 | 11.4 | 13.8 | 8.0 | 1 |
+  | | **the default** | 1,864 | 1.2 | 10.4 | 12.9 | 15.1 | 10.3 | 1,538 |
+  | | 16 trying | 1,626 | 1.4 | 17.7 | 30.4 | 46.5 | 15.9 | 656 |
 
   With 4 writers, commits a second and the 99th centile of a writer's
   wait in ms:
 
-  | Machine | As before #10056 | Nobody trying | **2 trying, patience 2** | 16 trying |
+  | Machine | As before #10056 | Nobody trying | **The default** | 16 trying |
   |---|---|---|---|---|
-  | `linux-xeon-1` | - | 2,434; 1.5 | 4,709; 0.9 | 5,771; 0.7 |
-  | `linux-i7-1` | 4,124; 1.4 | 4,014; 0.8 | 5,538; 0.8 | 6,536; 0.7 |
-  | `linux-xen-1` | 1,389; 2.9 | 1,430; 2.4 | 1,889; 2.5 | 1,992; 2.1 |
+  | `linux-xeon-1` | 2,982; 1.2 | 2,914; 1.3 | 4,554; 1.0 | 5,681; 0.8 |
+  | `linux-i7-1` | 4,036; 1.4 | 4,066; 0.8 | 5,597; 0.8 | 6,651; 0.6 |
+  | `linux-xen-1` | 1,560; 2.5 | 1,567; 2.1 | 1,923; 2.4 | 2,200; 2.1 |
 
-  The default is in bold. The 16-trying row of `linux-xeon-1` has one
-  garbage collection of 15 ms in each run, which is its longest wait;
-  the slower rows do not reach one. On `linux-xen-1` the rounds that
-  other work on the machine disturbed (a 99th centile over 40 ms in
-  any setting) are left out, and its 16-trying row is one round. The
-  lock as it was before #10056 was not run on `linux-xeon-1` in this
-  harness. A hand-over is a release that kept the lock for a sleeper:
-  with two trying there are about four to every five commits, which
-  is what the shorter waits cost, and the default still makes more
-  commits than the lock with nobody trying on two machines of three.
+  The default: two threads trying, a patience of twice the waiting
+  threads, the lock kept for a sleeper for 10 ms. No reservation was
+  withdrawn in any run. A hand-over is a release that kept the lock
+  for a sleeper: with two trying there are about four to every five
+  commits, which is what the shorter waits cost. On `linux-xeon-1`
+  one round in three of each setting with at most two trying ran at
+  about half the rate of the others (1,650 to 3,496 a second for the
+  lock as it was), so its means there are within each other's noise;
+  `bench-commit-writers`, without the reading thread, is steadier
+  (below). Most runs that make over 4,000 commits a second have one
+  garbage collection of about 15 ms in them, which is then the
+  longest wait. A patience of four times the waiting threads, the
+  first design, made the 99th centile 19.5 ms there (at b848d8d).
+
+  `bench-commit-writers` at 94e9e48, 1, 4 and 16 writers, commits a
+  second, mean of three:
+
+  | Machine | Nobody trying | **The default** | 16 trying |
+  |---|---|---|---|
+  | `linux-xeon-1` | 4,091 / 2,868 / 1,428 | 4,032 / 5,705 / 1,929 | 4,128 / 5,957 / 4,766 |
+  | `linux-i7-1` | 4,450 / 4,488 / 4,254 | 4,398 / 6,679 / 5,267 | 4,391 / 7,583 / 2,956 |
 
   How long the lock is kept for a sleeper (`LOCK_KEEP=SECONDS`; the
-  default lock, 16 writers): reservations withdrawn in 12 s
-  on `linux-i7-1`, idle, and in 8 s on `linux-xen-1` at load 27.
+  default lock otherwise, 16 writers, at 51a0d1f): reservations
+  withdrawn in 12 s on `linux-i7-1`, idle, and in 8 s on
+  `linux-xen-1` at load 27.
 
   | `*lock-keep*` | `linux-i7-1` | `linux-xen-1` |
   |---|---|---|

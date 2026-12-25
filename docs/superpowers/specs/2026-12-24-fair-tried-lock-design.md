@@ -410,3 +410,13 @@ step of a thread that looks. `graph-stats` counts the lapses
   at load 27) none at 10 and 20 ms, 10 in eight seconds at 5 ms and
   over 200 at 2 ms. The commits a second and the waits were the same
   at every limit and with none.
+
+## 14. Measured at the end
+
+On the final commit (94e9e48), against the lock as it was before
+#10056, on the three machines (`docs/perf-baselines.md`, #10063):
+with the default, 16 writers have a shorter longest wait on all three
+(16, 13 and 15 ms against 23, 18 and 28), a 99th centile of 10.5, 3.3
+and 10.4 ms against 8.0, 7.7 and 13.9, and the same commits, 1.3 times
+and 1.2 times. Section 2's measure is met on each. No reservation was
+withdrawn in any run.
