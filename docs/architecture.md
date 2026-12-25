@@ -21,8 +21,8 @@ holds the journal of the split or removal under way, in the disk
 table; no figure changed; the lines cited in `linear-hash.lisp` are
 as of that tag), and against the #549 branch, 2026-12-07 (#549: a slave
 that loses its master connects again, in the thread figure; #547 and
-#550 change no figure; the lines cited in `transaction-streaming.lisp`
-and `graph.lisp` are as of that branch), and against the #614 branch,
+#550 change no figure; the lines cited in `graph.lisp` are as of that
+branch), and against the #614 branch,
 2026-12-12 (#614: `start-rest` and `start-gui` bind in the caller, so
 the HTTP thread is Hunchentoot's own listener, in the thread figure,
 and `http-listener.lisp` joins `rest.lisp` in the layers figure; the
@@ -50,7 +50,11 @@ under the lock and signals its warnings last, in the commit figure; the
 lines cited in `transactions.lisp` are older, and `docs/commit-steps.md`
 names each step's function), and against the #10043 branch, 2026-12-24 (a
 commit calls the application's code and works out every index entry before
-the rename, and then only stores them, in the commit figure).
+the rename, and then only stores them, in the commit figure), and against
+the #10011 branch, 2026-12-25 (replication on Windows; a device's writer asks
+for disk room; no figure changes; the lines cited in
+`transaction-streaming.lisp` and `peer-streaming.lisp` are as of that
+branch).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -124,8 +128,8 @@ application's own listener, and the shared libraries loaded in-process
 
 *Drawn from:* `rest.lisp:3, 113-142, 156-215, 705-764`;
 `gui/server.lisp:10, 280-346`; `gui/static/js/api.js:22`;
-`transaction-streaming.lisp:15-19, 97-131, 304-323, 450-479, 518-623`;
-`peer-streaming.lisp:18-44, 1076-1093, 2053-2180, 2189-2230`;
+`transaction-streaming.lisp:19-23, 101-135, 322-352, 500-529, 572-678`;
+`peer-streaming.lisp:18-44, 1076-1079, 2081-2211, 2220-2261`;
 `algorithms/io.lisp:282-302`; `system-clock.lisp:36-43, 69-84`;
 `store-registry.lisp:31-35, 117-134`; `type-registry.lisp:81-82,
 311-325`; the manual, Chapters 8 (REST) and 9 (replication).
@@ -194,7 +198,7 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 354-395,
 1059-1090, 1214-1228, 1353`; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:155-158,
-224-227, 508-511`; `peer-streaming.lisp:2284-2286`;
+224-227, 508-511`; `peer-streaming.lisp:2315-2317`;
 `peer-disclosure.lisp:3-63`;
 `globals.lisp:99-117, 147-154, 312-334, 344-375, 389-422`;
 `type-occupancy.lisp:30-36`; `runtime-schema.lisp:21-27`.
@@ -314,9 +318,9 @@ is recursive (`utilities.lisp:602-612`,
 `rw-lock.lisp:257-264`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
-`transaction-streaming.lisp:220-236, 265-323, 358-382, 481-623`;
-`peer-streaming.lisp:980, 1021, 1076-1093, 1467, 1583, 1827-1938,
-2053-2179, 2189-2230`; `rules/thresholds.lisp:217-312`;
+`transaction-streaming.lisp:224-240, 269-352, 386-419, 532-678`;
+`peer-streaming.lisp:980, 1052, 1076-1079, 1471, 1587, 1834-1963,
+2081-2210, 2220-2261`; `rules/thresholds.lisp:217-312`;
 `rules/forward.lisp:38-52, 167-212, 247-258, 291-366`;
 `rest.lisp:760-764`; `gui/server.lisp:330-346`; `http-listener.lisp:6-35`;
 `gui/api.lisp:210-282`;
@@ -375,7 +379,7 @@ conflict and field-stamp steps a peer adds to the journal write.
 4054-4104`; `globals.lisp:78-88, 541-549`; `graph-class.lisp:506-516`;
 `vertex.lisp:124-131, 238-248, 263, 278-336`; `edge.lisp:158-165,
 424-426, 612-615`; `prologc.lisp:1791-1801`;
-`transaction-streaming.lisp:230-236`; `docs/time-travel.md:27-63`.
+`transaction-streaming.lisp:234-240`; `docs/time-travel.md:27-63`.
 
 Where the other docs disagreed with the code these figures were drawn
 from: #503, fixed at fc37a4e.

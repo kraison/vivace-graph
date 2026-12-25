@@ -11,7 +11,7 @@
 # ON_HOST and ON_HOST_TREE name the other host and this commit's checkout
 # there, as tests/on-host.sh says.  With "master" the ends here connect to
 # that host's ports 23000 to 24999.  With "slave" an ssh tunnel brings the
-# ends there back to this host, so nothing here listens to the network.
+# ends there back to this host, through a firewall that lets nothing in.
 #
 # Prints "ok RUN (N checks)" or "FAILED RUN (its log)".  Exits 0 when every
 # run passed; otherwise the logs stay, and the folder on ON_HOST.
