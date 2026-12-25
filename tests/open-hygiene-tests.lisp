@@ -1740,11 +1740,13 @@ leaves the store marked as not closed cleanly."
       (collect-garbage))))
 
 (defun %oh-name-in (dir path)
-  "The mapped file PATH as named from the store in DIR."
-  (let ((dir (substitute #\/ #\\ (namestring dir)))
-        (path (substitute #\/ #\\ path)))
-    (assert (eql 0 (search dir path)))
-    (string-left-trim "/" (subseq path (length dir)))))
+  "The mapped file PATH as named from the store in DIR.  On macOS PATH begins
+with /private, and DIR, named through a link, does not."
+  (let* ((dir (substitute #\/ #\\ (namestring dir)))
+         (path (substitute #\/ #\\ path))
+         (at (search dir path)))
+    (assert at)
+    (string-left-trim "/" (subseq path (+ at (length dir))))))
 
 (defun %oh-lose-one-file (name)
   "Close a new graph whose file NAME cannot be flushed.  Returns the files
