@@ -503,7 +503,8 @@ forms of SPEC:
   (with-transaction (:durability L) ...) this transaction's level, with
                                          :GRAPH or without: :STRICT,
                                          :FLUSHED or :RELAXED in place of
-                                         its store's (GH #10077)
+                                         its store's (GH #10077);
+                                         NIL: its store's
 
 The :GRAPH form is the multi-store idiom: it selects the store's manager
 AND binds *GRAPH*, because a body committing to one store while its
@@ -532,13 +533,15 @@ inside the transaction, mutate the copy, then SAVE it."
            (error "WITH-TRANSACTION: (:GRAPH G) takes exactly one graph ~
                    form, and (:DURABILITY LEVEL) one level, got ~S." spec))
          (let ((g (gensym "GRAPH"))
+               (level (gensym "LEVEL"))
                (graph-p (member :graph spec)))
            `(let* (,@(when graph-p
                        `((,g ,(getf spec :graph))
                          (*graph* ,g)))
                    ,@(when (member :durability spec)
                        `((*durability*
-                          (check-durability ,(getf spec :durability))))))
+                          (let ((,level ,(getf spec :durability)))
+                            (and ,level (check-durability ,level)))))))
               (call-with-transaction
                (lambda () ,@body)
                (transaction-manager ,(if graph-p g '*graph*))))))
@@ -951,9 +954,7 @@ admitted after DETACH-STORE had already reported success and begun
 tearing down mmaps (GH #170, fix round 1)."
   (with-recursive-lock-held ((read-pins-lock transaction-manager))
     (let ((state (accepting-p transaction-manager)))
-      ;; :STOPPED: the commit log failed; reads go on (GH #10077).
       (unless (or (eq state t) (eq state :read-only) (eq state :opening)
-                  (eq state :stopped)
                   *quiesced-store-closing-p*)
         (error 'store-not-accepting-error
                :name (graph-name (graph transaction-manager))
@@ -3799,11 +3800,14 @@ longer open (GH #171, spec R6)."
   (with-tried-lock ((lock transaction-manager))
     (let ((state (accepting-p transaction-manager)))
       (unless (or (eq state t)
-                  (and allow-read-only
-                       (member state '(:read-only :stopped))))
+                  (and allow-read-only (eq state :read-only)))
         (error 'store-not-accepting-error
                :name (graph-name (graph transaction-manager))
                :reason (if (eq state :read-only) :shadow-load state))))
+    ;; A stopped store begins no transaction; a read snapshot, which
+    ;; is never committed, it does (GH #10077).
+    (unless allow-read-only
+      (check-store-not-stopped (graph transaction-manager)))
     (let* ((graph (graph transaction-manager))
            (cache (cache graph))
            (current (tm-current-epoch transaction-manager))
@@ -4186,6 +4190,9 @@ the log would come before those of the commit around it."
                    ((writes tx)
                     (setf crc (crc32c (assemble-tx-bytes tx)))))
              (with-commit-lock (tx)
+               ;; One that began before the stop: it would put the
+               ;; mark past the record the stop is about.
+               (check-store-not-stopped (graph tx))
                (when (and (writes tx) (null log))
                  (settle-unmarked-files tm))
                ;; finish-tx-id is read under the manager lock so no commit of
@@ -4297,7 +4304,12 @@ cannot be marked (~A): killed before it is deleted, an open applies it again"
         (when (and tmp (not renamed))
           (ignore-errors (%delete-file tmp)))
         (when (and (write-plan tx) (not renamed))
-          (withdraw-plan (shiftf (write-plan tx) nil)))))))
+          (withdraw-plan (shiftf (write-plan tx) nil)))
+        ;; Its record is in the log and it is not applied whole: no
+        ;; commit may put the mark past it (GH #10077; the rest of a
+        ;; stop is GH #10045's).
+        (when (and (log-position tx) (not (eql (state tx) :committed)))
+          (stop-store (graph tx) "a commit was not applied whole"))))))
 
 (defun transaction-committed-p (tx)
   "True once TX, a transaction, has taken effect.  Whatever its thread is
@@ -4374,12 +4386,12 @@ Signals LOG-APPEND-ERROR when the commit is to be refused."
               (commit-log-append log (transaction-id tx) (bytes tx)
                                  crc)))))
 
-;; Tests swap it; ECL would compile a same-file call directly.
-(declaim (notinline await-durable))
 (defun tx-level (tx)
   "TX's level: the one it was given, or its store's."
   (or (tx-durability tx) (graph-durability (graph tx))))
 
+;; Tests swap it; ECL would compile a same-file call directly.
+(declaim (notinline await-durable))
 (defun await-durable (tx)
   "Return once TX's record is flushed: step 10; a :RELAXED one's will be
 within *LOG-FLUSH-INTERVAL*.  Signals COMMIT-NOT-DURABLE when that is
@@ -4393,13 +4405,21 @@ not known; the store has stopped then."
            tx (lambda () (commit-log-await log position)))))))
 
 (defun stop-store (graph cause)
-  "Have GRAPH take no new transaction until it is closed and opened: its
-commit log failed with CAUSE.  Reads go on.  The rest of a stop is GH
-#10045's."
-  (log:error "~A takes no more transactions until it is closed and ~
-opened: its commit log failed (~A)"
-             (graph-name graph) cause)
-  (%set-accepting-p (transaction-manager graph) :stopped))
+  "Have GRAPH begin and commit no transaction until it is closed and
+opened, because of CAUSE: its commit log failed, or a commit that is in
+the log was not applied whole.  Reads outside a transaction go on.  The
+rest of a stop is GH #10045's."
+  (unless (store-stopped graph)
+    (setf (store-stopped graph) (or cause t))
+    (log:error "~A commits nothing more until it is closed and opened: ~A"
+               (graph-name graph) cause)))
+
+(defun check-store-not-stopped (graph)
+  "Signal STORE-NOT-ACCEPTING-ERROR, reason :STOPPED, when GRAPH has
+stopped."
+  (when (store-stopped graph)
+    (error 'store-not-accepting-error :name (graph-name graph)
+                                      :reason :stopped)))
 
 (defun open-store-log (graph)
   "Open GRAPH's commit log: when it keeps one, and then its heap says so;

@@ -450,13 +450,20 @@ for the flush after the lock."
           '((graph-db::await-durable 1))))
 
 (test the-log-s-steps-at-each-level
-  "A limit and the end of the thread before each: all of the commit or
-nothing, at once and after an open."
+  "A limit and the end of the thread before each.  They are held off
+from before the append, so the commit is whole each time, at once and
+after an open."
   (dolist (level '(:strict :flushed :relaxed))
-    (let ((*cs-level* level))
+    (let* ((*cs-level* level)
+           (after (nth-value 2 (%cs-run :commit :none nil))))
       (dolist (fault '(:limit :thread-end))
-        (is (null (%cs-broken fault :steps (%cs-log-steps level)))
-            "~A ~A" level fault)))))
+        (dolist (step (%cs-log-steps level))
+          (multiple-value-bind (outcome now then)
+              (%cs-run :commit fault step)
+            (is (eq (if (eq fault :limit) :limit :thread-ended) outcome)
+                "~A ~A ~A" level fault step)
+            (is (equal after now) "~A ~A ~A" level fault step)
+            (is (equal after then) "~A ~A ~A" level fault step)))))))
 
 ;;; --- What comes from outside waits ----------------------------------------
 

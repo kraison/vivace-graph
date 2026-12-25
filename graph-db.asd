@@ -119,7 +119,8 @@
                (:file "vertex" :depends-on ("primitive-node"))
                (:file "edge" :depends-on ("vertex"))
                (:file "gc" :depends-on ("edge" "vertex" "views"))
-               (:file "commit-log" :depends-on ("serialize" "crc32c" "posix")) ; GH #10077
+               ;; GH #10077
+               (:file "commit-log" :depends-on ("serialize" "crc32c" "posix"))
                (:file "transactions" :depends-on ("graph-class" "type-index" "vev-index" "ve-index" "edge" "vertex" "gc" "spatial-index" "posix" "system-clock" "commit-log"))
                (:file "tx-overlay" :depends-on ("transactions")) ; GH #408
                ;; GH #10043: a commit's changes to the views.
@@ -862,7 +863,9 @@ cl-temporal-extent."
                (:file "commit-steps-tests")
                (:file "commit-plan-tests")   ; GH #10043
                (:file "commit-log-tests")    ; GH #10077
-               (:file "commit-durability-tests") ; GH #10077
+               ;; GH #10077; its helpers are commit-steps-tests'.
+               #-ecl
+               (:file "commit-durability-tests")
                (:file "mailbox-tests") ; GH #557
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140

@@ -280,7 +280,11 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    (commit-log :accessor commit-log :initform nil)
    ;; The level of its commits that ask for none: :STRICT, :FLUSHED or
    ;; :RELAXED.  An option of the open; the store does not record it.
-   (durability :accessor graph-durability :initform :flushed)))
+   (durability :accessor graph-durability :initform :flushed)
+   ;; NIL, or why the store commits nothing more until it is closed
+   ;; and opened (STOP-STORE).  Not ACCEPTING-P: a detach's or a
+   ;; shadow's window puts that back.
+   (store-stopped :accessor store-stopped :initform nil)))
 
 (defun check-durability (level)
   "LEVEL, or an error when it is no level of a commit."

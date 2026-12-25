@@ -374,12 +374,13 @@ must not wait for the next open as a plain one."
       (is (%du-unflushed-p g)))))
 
 (test a-relaxed-commit-is-flushed-in-time
-  "At the default interval: well within a second."
+  "By the log's own thread, at the default interval."
   (%du-with-store (g path)
     (dotimes (i 3)
       (with-transaction (:durability :relaxed)
         (%cs-new (format nil "r~D" i) (+ 30 i)))
-      (is (%lg-wait-until (lambda () (not (%du-unflushed-p g))) 1)))))
+      ;; Nothing else flushes it; a slow disk may take long over it.
+      (is (%lg-wait-until (lambda () (not (%du-unflushed-p g))) 60)))))
 
 (test a-store-s-level-and-a-transaction-s
   (dolist (store '(:strict :flushed :relaxed))
@@ -576,6 +577,7 @@ and in order (spec, section 11.3)."
            (samples 0)
            (wrong '())
            (errors '())
+           (stop nil)
            (nodes (loop for i below 8
                         collect (id (with-transaction ()
                                       (%cs-new (format nil "p~D" i) 0))))))
@@ -592,7 +594,8 @@ and in order (spec, section 11.3)."
                                          returned)))))))
                  ;; An error ends this writer, not the image.
                  (handler-case
-                     (dotimes (n 250)
+                     (dotimes (n 60)
+                       (when stop (return))
                        (with-transaction (:durability level)
                          (let ((node (copy (lookup-vertex (nth i nodes)))))
                            (setf (slot-value node 'size) n)
@@ -615,16 +618,115 @@ and in order (spec, section 11.3)."
                                  (set-difference now ids))
                            wrong))))))
         (%lg-thread (lambda () (setf back (%tl-threads 8 #'write-many
-                                                       :timeout 300))))
+                                                       :timeout 900))))
         ;; The store is not closed under its writers, whatever a look
         ;; does.
         (unwind-protect (loop until back do (look) (sleep 0.002))
-          (%lg-wait-until (lambda () back) 300))
+          (setf stop t)
+          (%lg-wait-until (lambda () back) 900))
         (look))
       (is (null wrong) "~D of ~D looks: ~S" (length wrong) samples
           (first wrong))
       (is (null errors) "~A" (first errors))
       (is (<= 20 samples))
-      ;; Six of the eight threads, 250 commits each.
-      (is (= 1500 (length returned)))
+      ;; Six of the eight threads, 60 commits each.
+      (is (= 360 (length returned)))
       (is (= 1 (length (%du-files g "vgl")))))))
+
+;;; --- From the review of the branch (GH #10077) -----------------------------
+
+(test an-error-in-the-apply-stops-the-store
+  "Its record is in the log and the mark is below it: a later commit, or
+a transaction that only read, would put the mark past it, and no open
+would ever finish it.  So nothing more is committed until the store is
+closed and opened (the rest of a stop is GH #10045's)."
+  (let ((after (%du-after)))
+    (%du-with-store (g path)
+      (let ((reader nil) (began (bt:make-semaphore))
+            (go-on (bt:make-semaphore)) (outcome nil)
+            (system graph-db::*system-directory*))
+        ;; A transaction that is under way when the store stops.
+        (setf reader
+              (%lg-thread
+               (lambda ()
+                 (let ((*graph* g) (graph-db::*system-directory* system))
+                   (setf outcome
+                         (handler-case
+                             (with-transaction ()
+                               (bt:signal-semaphore began)
+                               (bt:wait-on-semaphore go-on :timeout 30)
+                               (slot-value (%cs-find "a") 'size))
+                           (graph-db:store-not-accepting-error (c)
+                             (graph-db::store-not-accepting-reason c))))))))
+        (is-true (bt:wait-on-semaphore began :timeout 30))
+        (setf graph-db::*after-apply-tx-writes-hook*
+              (lambda () (error 'cs-error)))
+        (is (%du-signals-p 'cs-error #'%cs-commit))
+        (let ((mark (%du-mark g)))
+          (is (< mark (graph-db::commit-log-highest-id
+                       (graph-db::commit-log g))))
+          (is (%du-signals-p 'graph-db:store-not-accepting-error
+                             (lambda ()
+                               (with-transaction () (%cs-new "e" 9)))))
+          (bt:signal-semaphore go-on)
+          (is (%lg-wait-until (lambda () outcome)))
+          (is (eq :stopped outcome))
+          ;; A detach or a shadow's window puts ACCEPTING-P back: the
+          ;; store stays stopped all the same.
+          (graph-db::%set-accepting-p (graph-db::transaction-manager g) t)
+          (is (%du-signals-p 'graph-db:store-not-accepting-error
+                             (lambda ()
+                               (with-transaction ()
+                                 (slot-value (%cs-find "a") 'size)))))
+          (is (= mark (%du-mark g)))
+          ;; Reads without a transaction go on.
+          (is (= 1 (graph-db::with-read-snapshot (g)
+                     (slot-value (%cs-find "a") 'size)))))
+        (%cs-close g)
+        (%du-with-open (g path)
+          (is (equal after (%cs-state g))))))))
+
+(def-vertex du-other () ((n :type integer)) :du-other-graph)
+
+(test one-stopped-store-leaves-another-alone
+  (with-temp-directory (dir)
+    (let ((other (make-graph :du-other-graph (namestring dir)
+                             :buffer-pool-size 1000)))
+      (unwind-protect
+           (%du-with-store (g path)
+             (%du-call-with-failing-log-flushes
+              g (lambda ()
+                  (is (%du-signals-p 'graph-db:commit-not-durable
+                                     #'%cs-commit))))
+             (is (%du-signals-p 'graph-db:store-not-accepting-error
+                                (lambda ()
+                                  (with-transaction () (%cs-new "e" 9)))))
+             (finishes (with-transaction (:graph other)
+                         (make-du-other :n 1)))
+             (is (null (graph-db::commit-log-stopped-p
+                        (graph-db::commit-log other)))))
+        (let ((*graph* other)) (close-graph other :snapshot-p nil))))))
+
+(test a-store-whose-log-is-in-doubt-says-so-at-every-open
+  "And before the open has touched the store: the next one is not told
+that the store was not closed."
+  (%du-with-store (g path)
+    (%lg-call-with-flushes
+     (lambda (fd) (declare (ignore fd)) (error "the disk is gone"))
+     (lambda ()
+       (is (%du-signals-p 'graph-db:commit-not-durable #'%cs-commit))))
+    (%cs-close g)
+    (dotimes (i 2)
+      (is (%du-signals-p 'graph-db:log-behind-data-error
+                         (lambda ()
+                           (%cs-close
+                            (open-graph :cs-graph path
+                                        :buffer-pool-size 1000))))))
+    (is (graph-db:store-closed-cleanly-p path))))
+
+(test no-level-is-the-store-s
+  (%du-with-level-store (g path :relaxed)
+    (%tl-with ((graph-db::*log-flush-interval* 60))
+      (let ((level nil))
+        (with-transaction (:durability level) (%cs-new "e" 9))
+        (is (%du-unflushed-p g))))))

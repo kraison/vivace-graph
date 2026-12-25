@@ -103,6 +103,8 @@
 #+ecl
 (ffi:clines "#include <fcntl.h>")
 
+;; The commit log's tests swap these two (GH #10077).
+(declaim (notinline %posix-open %posix-fsync-directory))
 (defun %posix-open (path flags &optional (mode #o640))
   "open(2).  PATH is a Lisp pathname/string.  Returns the fd, signals on error.
 

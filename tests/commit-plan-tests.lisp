@@ -1136,11 +1136,15 @@ it wrote before.  NUMBER keeps the tags apart."
                         (set-difference others entries :test #'equalp))))
 
 (defun %cp-replay (g name octets)
-  "Apply the log file NAME of OCTETS as an open does the one a kill left."
-  (let ((place (merge-pathnames
-                name (graph-db::persistent-transaction-directory g))))
-    (%rl-write-file octets place)
-    (graph-db::%recover-transaction-file g place t)))
+  "Apply the log file NAME of OCTETS as an open does the one a kill left;
+to a store with a commit log, as its open applies a record (GH #10077)."
+  (if (graph-db::commit-log g)
+      (graph-db::%replay-record
+       g (parse-integer (pathname-name name) :radix 16) octets t)
+      (let ((place (merge-pathnames
+                    name (graph-db::persistent-transaction-directory g))))
+        (%rl-write-file octets place)
+        (graph-db::%recover-transaction-file g place t))))
 
 (test a-commit-stores-what-its-replay-stores
   "300 commits, and their log files applied to a copy of the store from

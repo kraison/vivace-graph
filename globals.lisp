@@ -174,6 +174,10 @@ a power loss can take of such commits (GH #10077).")
   "The level WITH-TRANSACTION asks for, for the transaction that
 CALL-WITH-TRANSACTION is about to begin; NIL: the store's.")
 
+(defvar *log-in-doubt-name* "log-in-doubt"
+  "The file in tx/ that says a flush of the commit log failed, and that
+the log may be behind the store's data (GH #10077).")
+
 (defvar *log-segment-size* (* 64 1024 1024)
   "A commit log's segment is not appended to once it holds this many
 octets (GH #10077).")

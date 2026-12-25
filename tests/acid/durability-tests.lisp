@@ -91,9 +91,10 @@
 ;;; and calls remove-transaction instead of mark-as-committed.
 ;;;
 ;;; The graph is then closed cleanly (flushing on-disk structures, removing
-;;; .dirty).  open-graph automatically replays the commit log's record above
-;;; the mark (a store with files: the .txn file): apply-tx-writes is idempotent (duplicate-key-error handled),
-;;; and apply-tx-writes-to-views finally updates the view.
+;;; .dirty).  open-graph automatically replays the commit log's record
+;;; above the mark (a store with files: the .txn file): apply-tx-writes is
+;;; idempotent (duplicate-key-error handled), and apply-tx-writes-to-views
+;;; finally updates the view.
 ;;;
 ;;; After recovery the vertex must be in the lhash AND the view must be
 ;;; consistent (vertex appears in the view).

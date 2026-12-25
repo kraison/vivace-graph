@@ -781,8 +781,8 @@ Keyword arguments:
                           returns), :STRICT (and before anybody can read
                           it), or :RELAXED (within *LOG-FLUSH-INTERVAL*).
                           OPEN-GRAPH takes it too; the store does not
-                          record it.  See the manual, chapter 5, "When a
-                          commit is on the disk".
+                          record it.  See the manual, chapter 5, on when
+                          a commit is on the disk.
   :BUFFER-POOL-P          whether to start the shared node buffer pool (default T).
   :BUFFER-POOL-SIZE       buffer pool size (default 100000).
   :VERTEX-BUCKETS / :EDGE-BUCKETS
@@ -989,6 +989,10 @@ policy.dat's ~S; the file wins."
         (schema-file (format nil "~A/schema.dat" location)))
     (unless (probe-file path)
       (error "Unable to open graph location ~A" path))
+    ;; Before anything is touched: the next open is told the same.
+    (when (probe-file (format nil "~A/tx/~A" location *log-in-doubt-name*))
+      (error 'log-behind-data-error
+             :location (format nil "~A/tx/" location)))
     (when (probe-file dirty-file)
       (unless (eq if-not-closed :recover)
         (error 'store-not-closed-cleanly-error :location location))
