@@ -34,7 +34,9 @@ a guard, and what covers code that takes the mutex in the plain way.")
 (defvar *lock-keep* 0.01
   "Seconds a TRIED-LOCK is kept for the sleeper it was handed to.  After
 that a thread that looks withdraws the reservation: a sleeper stopped in
-the debugger holds nobody up (GH #10063).  NIL: no limit.")
+the debugger holds nobody up (GH #10063).  NIL, or anything but a real
+number: no limit.  Read on a clock of 1 to 10 ms steps: 0 is \"at the
+next step\".")
 
 (defvar *processors-online* nil
   "When a number, what PROCESSORS-ONLINE answers: for tests.")
@@ -146,18 +148,32 @@ caller holds META."
     (setf (lock-wait-woken wait) t)
     (sb-thread:signal-semaphore (lock-wait-semaphore wait))))
 
-(defun %wake-oldest (lock)
-  "Wake the oldest sleeper on LOCK that a release looks at.  The caller
-holds META."
-  (let ((head (%oldest lock)))
-    (when head (%wake head))))
+(defun %wake-next (lock)
+  "Wake the take LOCK is kept for, which need not be the oldest once an
+older one's lapse is over; with none, the oldest that a release looks
+at.  The caller holds META."
+  (let ((wait (or (tried-lock-reserved lock) (%oldest lock))))
+    (when wait (%wake wait))))
+
+(defun %wake-after-release (lock)
+  "LOCK's mutex was freed by this thread: wake whoever is next.  This look
+must see a sleeper that joined and did not see the release."
+  (sb-thread:barrier (:memory))
+  (when (plusp (car (tried-lock-sleeping lock)))
+    (with-lock-meta (lock)
+      (%wake-next lock))))
+
+(defun %lock-keep ()
+  "*LOCK-KEEP* when it is a limit."
+  (let ((keep *lock-keep*))
+    (and (realp keep) keep)))
 
 (defun %lapse-if-due (lock wait)
   "LOCK is kept for WAIT.  If that is older than *LOCK-KEEP*, withdraw it:
 WAIT is woken, to look when its thread goes on, and until it has looked a
 release passes it over (the spec's section 13).  => whether it lapsed."
   (flet ((due ()
-           (let ((keep *lock-keep*))
+           (let ((keep (%lock-keep)))
              (and keep
                   (> (- (get-internal-real-time)
                         (tried-lock-reserved-at lock))
@@ -169,6 +185,8 @@ release passes it over (the spec's section 13).  => whether it lapsed."
                 (tried-lock-reserved lock) nil)
           (incf (fourth (tried-lock-counts lock)))
           (%wake wait)
+          ;; This thread may not go on to take the lock.
+          (%wake-next lock)
           t)))))
 
 ;; Tests swap these two: see mmap.lisp for ECL.
@@ -208,7 +226,7 @@ have been woken and not have looked yet.  The next release reserves, if
 that one is owed it."
   (with-lock-meta (lock)
     (%unqueue lock wait)
-    (%wake-oldest lock)))
+    (%wake-next lock)))
 
 (defun %let-go (lock mutex)
   "Free MUTEX, LOCK's, which this thread holds.  First the lock is kept for
@@ -229,11 +247,7 @@ to a sleeper that joins meanwhile (the spec's section 3)."
                      (tried-lock-reserved lock) head)
                (incf (third (tried-lock-counts lock)))))))
     (sb-thread:release-mutex mutex))
-  ;; This look must see a sleeper that joined and did not see the release.
-  (sb-thread:barrier (:memory))
-  (when (plusp (car (tried-lock-sleeping lock)))
-    (with-lock-meta (lock)
-      (%wake-oldest lock))))
+  (%wake-after-release lock))
 
 ) ; #+sbcl
 
@@ -271,7 +285,8 @@ already goes straight on.  => FUNCTION's values."
                   (sb-sys:without-interrupts
                     (when (sb-thread:grab-mutex mutex :waitp nil)
                       (cond ((%reserved-for-another-p lock)
-                             (sb-thread:release-mutex mutex))
+                             (sb-thread:release-mutex mutex)
+                             (%wake-after-release lock))
                             (t
                              (when by-trying
                                (sb-ext:atomic-decf (car trying))
@@ -323,10 +338,11 @@ already goes straight on.  => FUNCTION's values."
                        (sb-sys:without-interrupts
                          (when (sb-sys:allow-with-interrupts
                                  (sb-thread:grab-mutex
-                                  mutex :timeout *lock-keep*))
-                           (if (%reserved-for-another-p lock)
-                               (sb-thread:release-mutex mutex)
-                               (run)))))
+                                  mutex :timeout (%lock-keep)))
+                           (cond ((%reserved-for-another-p lock)
+                                  (sb-thread:release-mutex mutex)
+                                  (%wake-after-release lock))
+                                 (t (run))))))
                       (t
                        (sb-thread:wait-on-semaphore
                         (lock-wait-semaphore wait) :timeout *lock-look*)

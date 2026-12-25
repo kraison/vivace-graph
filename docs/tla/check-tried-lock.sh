@@ -14,7 +14,8 @@ only=("$@")
 failed=0
 
 # label, expected, then what differs from the design, as NAME=VALUE.
-# expected: holds, deadlock, liveness, or the invariant that must break.
+# expected: holds, deadlock, liveness, or the invariant that must break
+# (a lost wake breaks NoLostWake before TLC sees the deadlock).
 # check=live looks for EveryoneGetsIt and not for the invariants.
 check() {
   local label="$1" expected="$2"; shift 2
@@ -28,6 +29,7 @@ check() {
         JoinThenTry=TRUE LeaverDropsReservation=TRUE \
         LeaverPassesWake=TRUE LeaverAlwaysWakes=TRUE Patience=2 \
         Stoppers='{}' Resume=TRUE Lapse=TRUE LapseAnyone=FALSE \
+        WakeTheReserved=TRUE \
         check='' r
   for r in "$@"; do local "$r"; done
   local dir="$work/$RANDOM$RANDOM"; mkdir "$dir"
@@ -52,16 +54,17 @@ CONSTANTS
   Resume = $Resume
   Lapse = $Lapse
   LapseAnyone = $LapseAnyone
+  WakeTheReserved = $WakeTheReserved
 CFG
     if [ "$check" = live ]; then
       echo 'PROPERTY EveryoneGetsIt'
       echo 'CHECK_DEADLOCK FALSE'
     elif [ "$Leavers$Stoppers$LapseAnyone" != '{}{}FALSE' ]; then
       echo 'INVARIANTS OneHolder ReservedIsQueued OnlyTheReserved' \
-           'LapsedIsQueued'
+           'LapsedIsQueued NoLostWake'
     else
       echo 'INVARIANTS OneHolder ReservedIsQueued OnlyTheReserved' \
-           'LapsedIsQueued Bounded'
+           'LapsedIsQueued NoLostWake Bounded'
     fi
   } > "$dir/TriedLock.cfg"
   local out found
@@ -100,12 +103,12 @@ check 'no reservation: a sleeper starves'      liveness check=live \
 check 'no look before the take: kept out'      liveness check=live \
       MayStop=FALSE "$some" LookBeforeTake=FALSE
 check 'no look after the take'       OnlyTheReserved    LookAfterTake=FALSE
-check 'a sleeper that does not try again'      deadlock JoinThenTry=FALSE
+check 'a sleeper that does not try again'    NoLostWake JoinThenTry=FALSE
 check 'a leaver keeps its reservation' ReservedIsQueued "$some" \
       LeaverDropsReservation=FALSE
-check 'a leaver swallows its wake'             deadlock "$some" \
+check 'a leaver swallows its wake'           NoLostWake "$some" \
       LeaverPassesWake=FALSE
-check 'a leaver wakes only when it was woken'  deadlock "$some" \
+check 'a leaver wakes only when it was woken' NoLostWake "$some" \
       LeaverAlwaysWakes=FALSE
 # A thread that stops while it waits, and the reservation that lapses.
 stops='Stoppers={t3}'
@@ -119,4 +122,6 @@ check 'no lapse: one stopped holds up the rest' liveness check=live \
 check 'a slow thread lapses too: no rule breaks' holds  LapseAnyone=TRUE
 check 'a slow thread that lapses every time'   liveness check=live \
       MayStop=FALSE LapseAnyone=TRUE
+check 'a release wakes the oldest, not the kept' NoLostWake \
+      LapseAnyone=TRUE WakeTheReserved=FALSE
 exit $failed

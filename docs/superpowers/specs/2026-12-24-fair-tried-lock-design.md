@@ -411,6 +411,41 @@ step of a thread that looks. `graph-stats` counts the lapses
   over 200 at 2 ms. The commits a second and the waits were the same
   at every limit and with none.
 
+**What the review of the lapse changed** (a second fresh reviewer, on
+this section's code alone):
+
+- **A release wakes the take the lock is kept for**, not the oldest.
+  They were one and the same until a take could lapse: an older take
+  whose lapse ended between a release's two looks at the queue was
+  woken in place of the younger one the lock had just been kept for,
+  which then slept on a free lock that nobody might take (reproduced:
+  a stall after 15 to 118 lapses with the own look out of reach). The
+  model did not see it, because its sleeper saw a reservation without
+  being woken; it now sees one only when it looks, and finds this.
+- **A lapse wakes the next sleeper as well** as the lapsed take: the
+  thread that looked may be unwound or stopped before it takes the
+  lock. (The wake removed above for want of a test; this is its
+  test.)
+- **A mutex let go unrun is a release**: a thread that took it and
+  found the lock kept for another wakes as any release does.
+- **`*lock-keep*` that is no real number is no limit**: an error in
+  its arithmetic struck with the mutex held.
+- The model has a rule of its own for a lost wake (`NoLostWake`):
+  TLC's deadlock check cannot see a stall beside a stopped thread.
+
+**Stated, not changed:**
+
+- A stopped sleeper that was woken and is not yet owed the lock takes
+  every release's wake until its patience is used up and its
+  reservation has lapsed. Threads that try are not held up; sleepers
+  behind it wait for their own looks meanwhile (47 ms a turn,
+  measured, where nobody tries).
+- A take made by an interrupt handler of a thread that already sleeps
+  on the lock is woken by nobody but its own look: the wakes go to
+  the outer take. The engine takes the lock from no handler.
+- The limit is wall time on a clock of 1 to 10 ms steps; a garbage
+  collection longer than the limit withdraws a reservation.
+
 ## 14. Measured at the end
 
 On the final commit (94e9e48), against the lock as it was before

@@ -142,7 +142,7 @@ reservation is for a thread that sleeps on the lock
 sleeper (`OnlyTheReserved`); a sleeper is passed at most its patience
 and once more, and once for each sleeper ahead of it (`Bounded`, where
 nobody leaves); a sleeper that stays gets the lock (`EveryoneGetsIt`);
-no wake is lost, which shows as a deadlock; and a thread that stops
+no wake is lost (`NoLostWake`, and TLC's deadlock check); and a thread that stops
 while it waits, in a debugger or a slow interrupt handler, holds
 nobody up: the lock is not kept for it beyond a limit (the spec's
 section 13).
@@ -174,7 +174,8 @@ limit, and in two cases any thread may be.
 | **as designed**, one thread that may stop while it waits, and beside one that may leave | **holds** (1,221,856 and 1,461,023 states) |
 | as designed: two threads beside one that is stopped for good | both get the lock |
 | a reservation that does not lapse | one stopped thread holds up the others for ever |
-| a reservation that may lapse though its thread is only slow | no rule breaks (4 million states); a thread that lapses every time never gets the lock |
+| a reservation that may lapse though its thread is only slow | no rule breaks; a thread that lapses every time never gets the lock |
+| a release that wakes the oldest sleeper, not the one the lock is kept for | a lost wake: the lock is kept for a sleeper nobody woke |
 
 The model changed the design twice before any code was written: the
 look before the take was not in it, and a leaver was to reserve the
@@ -184,6 +185,9 @@ third time: the code let a woken sleeper be unwound before its look,
 where the model let a thread leave only while it waited. With that
 step in the model the rule "a leaver passes on what it was given" loses
 a wake, so a leaver now wakes the next sleeper whatever it was given.
+And the review of the lapse found a lost wake the model could not
+see, because its sleeper saw a reservation without being woken: a
+sleeper now sees one only when it looks.
 
 **What this is not.** Three threads and one patience; the code's
 interrupts-off sections are single steps here. Not modelled: a
