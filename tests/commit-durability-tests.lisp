@@ -575,6 +575,7 @@ and in order (spec, section 11.3)."
            (back nil)
            (samples 0)
            (wrong '())
+           (errors '())
            (nodes (loop for i below 8
                         collect (id (with-transaction ()
                                       (%cs-new (format nil "p~D" i) 0))))))
@@ -589,11 +590,15 @@ and in order (spec, section 11.3)."
                                  (bt:with-lock-held (lock)
                                    (push (graph-db::transaction-id tx)
                                          returned)))))))
-                 (dotimes (n 250)
-                   (with-transaction (:durability level)
-                     (let ((node (copy (lookup-vertex (nth i nodes)))))
-                       (setf (slot-value node 'size) n)
-                       (save node))))))
+                 ;; An error ends this writer, not the image.
+                 (handler-case
+                     (dotimes (n 250)
+                       (with-transaction (:durability level)
+                         (let ((node (copy (lookup-vertex (nth i nodes)))))
+                           (setf (slot-value node 'size) n)
+                           (save node))))
+                   (error (c)
+                     (bt:with-lock-held (lock) (push c errors))))))
              (look ()
                ;; What has returned first, then how far the log is flushed.
                (let* ((now (bt:with-lock-held (lock)
@@ -604,17 +609,21 @@ and in order (spec, section 11.3)."
                      (%du-records-to file offset)
                    (incf samples)
                    (unless (and whole-p
-                                (apply #'< ids)
+                                (or (null ids) (apply #'< ids))
                                 (subsetp now ids))
                      (push (list offset (length ids)
                                  (set-difference now ids))
                            wrong))))))
         (%lg-thread (lambda () (setf back (%tl-threads 8 #'write-many
                                                        :timeout 300))))
-        (loop until back do (look) (sleep 0.002))
+        ;; The store is not closed under its writers, whatever a look
+        ;; does.
+        (unwind-protect (loop until back do (look) (sleep 0.002))
+          (%lg-wait-until (lambda () back) 300))
         (look))
       (is (null wrong) "~D of ~D looks: ~S" (length wrong) samples
           (first wrong))
+      (is (null errors) "~A" (first errors))
       (is (<= 20 samples))
       ;; Six of the eight threads, 250 commits each.
       (is (= 1500 (length returned)))
