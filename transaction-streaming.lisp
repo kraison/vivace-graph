@@ -5,9 +5,13 @@
 ;;; Catching EPIPE: ugh. But I don't think there's a better way on
 ;;; SBCL
 (defun broken-pipe-error-p (condition)
-  (and (typep condition 'simple-condition)
-       (equalp (last (simple-condition-format-arguments condition))
-               '("Broken pipe"))))
+  "True when CONDITION comes from a write to a far end that has closed."
+  #-win32 (and (typep condition 'simple-condition)
+               (equalp (last (simple-condition-format-arguments condition))
+                       '("Broken pipe")))
+  ;; Its text is in the user's language there (GH #10011).
+  #+win32 (and (typep condition 'stream-error)
+               (not (typep condition 'end-of-file))))
 
 (deftype broken-pipe-error ()
   '(satisfies broken-pipe-error-p))
@@ -411,6 +415,15 @@ MAKE-HANDLER returns for GRAPH and the socket."
         (setf (writes transaction) (nreverse (writes transaction)))
         transaction))))
 
+#+win32
+(defun %host-unreachable-p (condition)
+  "True for the errors of a host that is down or has no route to it, which
+usocket has no conditions for on Windows (GH #10011)."
+  (and (typep condition 'sb-bsd-sockets:socket-error)
+       (member (sb-bsd-sockets::socket-error-errno condition)
+               '(10064 10065))
+       t))
+
 (deftype retryable-network-error ()
   "A network connection attempt that signals one of these errors may
   be retried."
@@ -418,7 +431,8 @@ MAKE-HANDLER returns for GRAPH and the socket."
     usocket:ns-host-not-found-error
     usocket:connection-refused-error usocket:network-unreachable-error
     usocket:host-unreachable-error usocket:network-down-error
-    usocket:host-down-error usocket:timeout-error))
+    usocket:host-down-error usocket:timeout-error
+    #+win32 (satisfies %host-unreachable-p)))
 
 ;;; A connection whose far end vanishes without a FIN or a reset -- its host
 ;;; lost power, a firewall dropped the state -- never becomes readable, so

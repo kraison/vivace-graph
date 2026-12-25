@@ -832,6 +832,39 @@ is killed: SO_LINGER, for 0 seconds."
       (dolist (socket (list client server second))
         (when socket (usocket:socket-close socket))))))
 
+;;; --- GH #10011: errors that are part of the work -------------------------
+
+(test a-write-to-a-slave-that-left-is-known-as-one
+  "So the master ends that session quietly."
+  (flet ((left-p (condition)
+           (typep condition 'graph-db::broken-pipe-error)))
+    #+ccl (skip "CCL's condition has another form (GH #10073)")
+    #-ccl
+    (%sv-with-socket-pair (client server)
+      (usocket:socket-close client)
+      (let ((condition (handler-case
+                           (loop repeat 50
+                                 do (%sv-send server (%sv-octets-of 100))
+                                    (sleep 1/50))
+                         (error (c) c))))
+        (is (left-p condition) "~S" condition)))
+    (is (not (left-p (make-condition 'end-of-file
+                                     :stream *standard-input*))))
+    (is (not (left-p (make-condition 'simple-error :format-control "x"
+                                                   :format-arguments '()))))))
+
+#+win32
+(test an-unreachable-master-is-tried-again
+  "Windows' numbers for no route to the host and for a host that is down,
+which usocket has no conditions for there.  No permission is final."
+  (flet ((retried-p (code)
+           (typep (make-condition 'sb-bsd-sockets:socket-error
+                                  :errno code :syscall "connect")
+                  'graph-db::retryable-network-error)))
+    (is-true (retried-p 10065))
+    (is-true (retried-p 10064))
+    (is-false (retried-p 10013))))
+
 ;;; --- The master's side of the handshake -----------------------------------
 
 (test a-master-survives-a-handshake-that-fails
