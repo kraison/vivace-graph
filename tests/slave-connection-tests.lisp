@@ -79,7 +79,7 @@ each count in CLAIMS-PER-TRANSACTION."
   "What the slave answers to the handshake: its highest id, :CLOSED when
 it closes the connection instead, NIL when STUB is stopped first."
   (loop until (%sv-stop stub)
-        when (usocket:wait-for-input socket :timeout 1/5 :ready-only t)
+        when (graph-db::wait-for-socket socket 1/5)
           return (handler-case
                      (getf (graph-db::read-plist-packet socket)
                            :highest-transaction-id)
@@ -90,8 +90,7 @@ it closes the connection instead, NIL when STUB is stopped first."
 slave answered, call the session on the socket and close it.  The last
 one's is held open until STUB is stopped."
   (loop until (or (%sv-stop stub) (null sessions))
-        when (usocket:wait-for-input (%sv-listener stub)
-                                     :timeout 1/5 :ready-only t)
+        when (graph-db::wait-for-socket (%sv-listener stub) 1/5)
           do (let ((socket (usocket:socket-accept
                             (%sv-listener stub)
                             :element-type '(unsigned-byte 8)))
@@ -115,8 +114,7 @@ session, until STUB is stopped: a master that vanished closes nothing
   (let ((open '()))
     (unwind-protect
          (loop until (%sv-stop stub)
-               when (usocket:wait-for-input (%sv-listener stub)
-                                            :timeout 1/5 :ready-only t)
+               when (graph-db::wait-for-socket (%sv-listener stub) 1/5)
                  do (let ((socket (usocket:socket-accept
                                    (%sv-listener stub)
                                    :element-type '(unsigned-byte 8)))
@@ -511,7 +509,7 @@ offset, in place of what writes to G's replication log."
 
 (defun %sv-read-packet (socket)
   "READ-PACKET, or an error when nothing comes in ten seconds."
-  (unless (usocket:wait-for-input socket :timeout 10 :ready-only t)
+  (unless (graph-db::wait-for-socket socket 10)
     (error "Nothing arrived"))
   (graph-db::read-packet socket))
 
@@ -651,6 +649,278 @@ inside the write."
             (close-graph g :snapshot-p nil)
             (collect-garbage)))))))
 
+;;; --- GH #10011: what a wait on a socket sees ------------------------------
+
+(defun %sv-octets-of (count)
+  (make-array count :element-type '(unsigned-byte 8) :initial-element 7))
+
+(defun %sv-read-octets (socket count)
+  "=> how many of COUNT octets SOCKET gave before its end."
+  (read-sequence (%sv-octets-of count) (usocket:socket-stream socket)))
+
+(test a-wait-sees-what-the-stream-holds
+  "The first read takes all 8 octets off the socket."
+  (%sv-with-socket-pair (client server)
+    (%sv-send server (%sv-octets-of 8))
+    (is (= 4 (%sv-read-octets client 4)))
+    (is-true (graph-db::wait-for-socket client 1))
+    (is (= 4 (%sv-read-octets client 4)))))
+
+(test a-wait-sees-the-end
+  (%sv-with-socket-pair (client server)
+    (usocket:socket-close server)
+    (is-true (graph-db::wait-for-socket client 5))
+    (signals graph-db::eof-socket-error (graph-db::read-packet client))))
+
+(test a-wait-ends-in-time
+  (%sv-with-socket-pair (client server)
+    (is-true server)
+    (let ((start (get-internal-real-time)))
+      (is (null (graph-db::wait-for-socket client 3/10)))
+      ;; A coarse clock may round it down a little.
+      (is (< 28/100
+             (/ (- (get-internal-real-time) start)
+                internal-time-units-per-second)
+             2)))))
+
+(test a-wait-sees-a-connection-to-accept
+  (let ((listener (usocket:socket-listen "127.0.0.1" 0
+                                         :element-type '(unsigned-byte 8)))
+        (client nil) (server nil))
+    (unwind-protect
+         (progn
+           (is (null (graph-db::wait-for-socket listener 1/10)))
+           (setf client (usocket:socket-connect
+                         "127.0.0.1" (usocket:get-local-port listener)
+                         :element-type '(unsigned-byte 8)))
+           (is-true (graph-db::wait-for-socket listener 5))
+           (setf server (usocket:socket-accept
+                         listener :element-type '(unsigned-byte 8)))
+           (%sv-send client (%sv-octets-of 3))
+           (is (= 3 (%sv-read-octets server 3))))
+      (dolist (socket (list client server listener))
+        (when socket (usocket:socket-close socket))))))
+
+(test two-transactions-in-one-write-both-arrive
+  "GH #10011: the second is in the stream's buffer, not at the socket."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
+    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+      (declare (ignore id1))
+      (%sv-with-slave (g stub ended-by)
+          (handshake (lambda (s)
+                       (%sv-send s (%sv-octets (append tx1 tx2)))))
+        (is-true (%sv-reaches g id2))
+        (is (null (ended-by)))
+        (is (equal '(0) (%sv-asked-ids stub)))
+        (is (equal (list 3 '(3 nil) id2) (%ra-state g)))))))
+
+(defun %sv-reset-on-close (socket)
+  "Have SOCKET's connection reset when it is closed, as when its process
+is killed: SO_LINGER, for 0 seconds.  => true"
+  (let ((type #+win32 :uint16 #-win32 :int)
+        (fd (graph-db::%socket-fd socket)))
+    (cffi:with-foreign-object (linger type 2)
+      (setf (cffi:mem-aref linger type 0) 1
+            (cffi:mem-aref linger type 1) 0)
+      (zerop (cffi:foreign-funcall
+              "setsockopt" graph-db::socket-fd fd
+              :int graph-db::+sol-socket+ :int #+linux 13 #-linux #x80
+              :pointer linger :uint32 (* 2 (cffi:foreign-type-size type))
+              :int)))))
+
+(test a-slave-reconnects-after-a-reset
+  "GH #10011: a master killed half way through sending a transaction."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
+    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+      (let ((slave nil) (reset-p nil))
+        (%sv-with-slave (g stub ended-by)
+            (handshake
+             (lambda (s)
+               (%sv-wait (lambda () slave))
+               (apply #'%sv-send s tx1)
+               ;; A reset drops what is not read yet.
+               (%sv-reaches slave id1)
+               (apply #'%sv-send s (butlast tx2))
+               (setf reset-p (%sv-reset-on-close s)))
+             (lambda (s) (apply #'%sv-send s tx2)))
+          (setf slave g)
+          (is-true (%sv-reaches g id2))
+          (is-true reset-p)
+          (is (null (ended-by)))
+          (is (equal (list 0 id1) (%sv-asked-ids stub)))
+          (is (equal (list 3 '(3 nil) id2) (%ra-state g))))))))
+
+(test a-large-transaction-arrives-in-pieces
+  "GH #10011: with pauses longer than one wait."
+  (let ((key (make-string (expt 2 20) :initial-element #\a)))
+    (multiple-value-bind (handshake txs)
+        (%sv-with-master (g)
+          (with-transaction () (make-ix-claim :ns "ops" :key key :rel "at"))
+          (values (graph-db::handshake-plist g)
+                  (%sv-log-transactions (graph-db::replication-log-file g))))
+      (destructuring-bind ((id . tx)) txs
+        (let* ((all (%sv-octets tx))
+               (size (ceiling (length all) 7)))
+          (%sv-with-slave (g stub ended-by)
+              (handshake
+               (lambda (s)
+                 (loop for start from 0 below (length all) by size
+                       for n from 1
+                       do (%sv-send s (subseq all start
+                                              (min (length all)
+                                                   (+ start size))))
+                          (when (<= n 2) (sleep 12/10)))))
+            ;; CCL took most of 15 seconds.
+            (is-true (%sv-wait (lambda () (= id (%sv-highest g))) 60))
+            (is (null (ended-by)))
+            (is (equal '(0) (%sv-asked-ids stub)))
+            (is (equal (list key)
+                       (map-vertices #'ix-key g :collect-p t
+                                     :vertex-type 'ix-claim)))))))))
+
+;;; --- GH #10011: the port a master or a hub listens on --------------------
+
+(defun %sv-reaches-listener-p (listener)
+  "True when a connection to LISTENER is accepted."
+  (let ((client (usocket:socket-connect
+                 "127.0.0.1" (usocket:get-local-port listener)
+                 :element-type '(unsigned-byte 8))))
+    (unwind-protect
+         (when (graph-db::wait-for-socket listener 5)
+           (usocket:socket-close
+            (usocket:socket-accept listener
+                                   :element-type '(unsigned-byte 8)))
+           t)
+      (usocket:socket-close client))))
+
+(test a-taken-port-is-refused
+  "By a second master, and by a hub, and the first goes on."
+  (let* ((listener (graph-db::listen-on-port 0))
+         (port (usocket:get-local-port listener)))
+    (unwind-protect
+         (progn
+           (signals usocket:address-in-use-error
+             (usocket:socket-close (graph-db::listen-on-port port)))
+           (loop for (class . function)
+                   in '((graph-db::master-graph
+                         . graph-db::server-accept-loop)
+                        (graph-db::peer-graph
+                         . graph-db::peer-server-accept-loop))
+                 ;; Stopped: a loop that does get the port ends.
+                 for graph = (make-instance class :replication-port port
+                                                  :stop-replication-p t)
+                 do (signals usocket:address-in-use-error
+                      (funcall function graph)))
+           (is-true (%sv-reaches-listener-p listener)))
+      (usocket:socket-close listener))))
+
+(test a-port-taken-on-one-address-is-refused
+  "And a program that comes later gets no address of ours: on Windows both
+would listen, and one of them get the connections."
+  #+darwin (skip "BSD lets two listeners share a port like this")
+  #-darwin
+  (flet ((program (port)
+           (usocket:socket-listen "127.0.0.1" port
+                                  :element-type '(unsigned-byte 8))))
+    (let ((other (program 0)))
+      (unwind-protect
+           (signals usocket:address-in-use-error
+             (usocket:socket-close
+              (graph-db::listen-on-port (usocket:get-local-port other))))
+        (usocket:socket-close other)))
+    (let ((ours (graph-db::listen-on-port 0)))
+      (unwind-protect
+           (progn
+             (signals error
+               (usocket:socket-close
+                (program (usocket:get-local-port ours))))
+             (is-true (%sv-reaches-listener-p ours)))
+        (usocket:socket-close ours)))))
+
+(test a-listener-hands-over-each-connection
+  "To a thread of its own, until replication stops; the port is free then."
+  (let* ((port (let ((listener (graph-db::listen-on-port 0)))
+                 (prog1 (usocket:get-local-port listener)
+                   (usocket:socket-close listener))))
+         (graph (make-instance 'graph-db::master-graph
+                               :replication-port port))
+         (got '())
+         (loop (bordeaux-threads:make-thread
+                (lambda ()
+                  (graph-db::accept-connections
+                   graph
+                   (lambda (g socket)
+                     (lambda ()
+                       (write-byte 42 (usocket:socket-stream socket))
+                       (finish-output (usocket:socket-stream socket))
+                       (usocket:socket-close socket)
+                       (push (list g (bordeaux-threads:thread-name
+                                      (bordeaux-threads:current-thread)))
+                             got)))
+                   "a session")))))
+    (unwind-protect
+         (loop repeat 2
+               for client = (graph-db::connect-slave-to-master
+                             "127.0.0.1" port)
+               do (is (= 42 (read-byte (usocket:socket-stream client))))
+                  (usocket:socket-close client))
+      (setf (graph-db::stop-replication-p graph) t)
+      (bordeaux-threads:join-thread loop))
+    (is-true (%sv-wait (lambda () (= 2 (length got)))))
+    (is (equal (list (list graph "a session") (list graph "a session"))
+               got))
+    (usocket:socket-close (graph-db::listen-on-port port))))
+
+(test a-port-just-closed-is-taken-again
+  "While a connection to the listener before is still open."
+  (let* ((first (graph-db::listen-on-port 0))
+         (port (usocket:get-local-port first))
+         (client (usocket:socket-connect "127.0.0.1" port
+                                         :element-type '(unsigned-byte 8)))
+         (server (usocket:socket-accept first
+                                        :element-type '(unsigned-byte 8)))
+         (second nil))
+    (unwind-protect
+         (progn
+           (usocket:socket-close first)
+           (setf second (graph-db::listen-on-port port))
+           (is-true (%sv-reaches-listener-p second)))
+      (dolist (socket (list client server second))
+        (when socket (usocket:socket-close socket))))))
+
+;;; --- GH #10011: errors that are part of the work -------------------------
+
+(test a-write-to-a-slave-that-left-is-known-as-one
+  "So the master ends that session quietly."
+  (flet ((left-p (condition)
+           (typep condition 'graph-db::broken-pipe-error)))
+    #+ccl (skip "CCL's condition has another form (GH #10073)")
+    #-ccl
+    (%sv-with-socket-pair (client server)
+      (usocket:socket-close client)
+      (let ((condition (handler-case
+                           (loop repeat 50
+                                 do (%sv-send server (%sv-octets-of 100))
+                                    (sleep 1/50))
+                         (error (c) c))))
+        (is (left-p condition) "~S" condition)))
+    (is (not (left-p (make-condition 'end-of-file
+                                     :stream *standard-input*))))
+    (is (not (left-p (make-condition 'simple-error :format-control "x"
+                                                   :format-arguments '()))))))
+
+#+win32
+(test an-unreachable-master-is-tried-again
+  "Windows' numbers for no route to the host and for a host that is down,
+which usocket has no conditions for there.  No permission is final."
+  (flet ((retried-p (code)
+           (typep (make-condition 'sb-bsd-sockets:socket-error
+                                  :errno code :syscall "connect")
+                  'graph-db::retryable-network-error)))
+    (is-true (retried-p 10065))
+    (is-true (retried-p 10064))
+    (is-false (retried-p 10013))))
+
 ;;; --- The master's side of the handshake -----------------------------------
 
 (test a-master-survives-a-handshake-that-fails
@@ -678,17 +948,19 @@ end a master run with --non-interactive, and closes its connection."
 (defun %sv-getsockopt (fd level name)
   "getsockopt(2) of an int option on FD."
   (cffi:with-foreign-objects ((v :int) (len :uint32))
-    (setf (cffi:mem-ref len :uint32) (cffi:foreign-type-size :int))
-    (assert (zerop (cffi:foreign-funcall "getsockopt" :int fd :int level
-                                         :int name :pointer v :pointer len
-                                         :int)))
+    ;; Windows writes one octet of a flag.
+    (setf (cffi:mem-ref v :int) 0
+          (cffi:mem-ref len :uint32) (cffi:foreign-type-size :int))
+    (assert (zerop (cffi:foreign-funcall "getsockopt" graph-db::socket-fd fd
+                                         :int level :int name :pointer v
+                                         :pointer len :int)))
     (cffi:mem-ref v :int)))
 
 (test a-replication-connection-probes-a-silent-far-end
   "TCP keep-alive is on, with the times asked for, so a far end that
 vanishes without closing is noticed (GH #552)."
-  #-(or linux darwin) (skip "keep-alive times are set on Linux and macOS")
-  #+(or linux darwin)
+  #-(or linux darwin win32) (skip "no keep-alive times on this system")
+  #+(or linux darwin win32)
   (%sv-with-socket-pair (client server)
     (is-true server)
     (graph-db::%enable-keepalive client '(:idle 7 :interval 3 :count 4))
@@ -701,6 +973,15 @@ vanishes without closing is noticed (GH #552)."
                                graph-db::+tcp-keepintvl+)))
       (is (= 4 (%sv-getsockopt fd graph-db::+ipproto-tcp+
                                graph-db::+tcp-keepcnt+))))))
+
+(test keep-alive-can-be-left-to-the-system
+  (%sv-with-socket-pair (client server)
+    (is-true server)
+    (is (eq client (graph-db::%enable-keepalive client nil)))
+    #+(or linux darwin win32)
+    (is (= 0 (%sv-getsockopt (graph-db::%socket-fd client)
+                             graph-db::+sol-socket+
+                             graph-db::+so-keepalive+)))))
 
 (test a-slave-turns-keep-alive-on-when-it-connects
   "The slave's own connection to its master gets keep-alive (GH #552)."
@@ -722,8 +1003,8 @@ vanishes without closing is noticed (GH #552)."
 (test a-device-connection-to-its-hub-probes-a-silent-far-end
   "CONNECT-SLAVE-TO-MASTER, a device's connection to its hub for a sync,
 turns keep-alive on with *REPLICATION-KEEPALIVE*'s times (GH #552)."
-  #-(or linux darwin) (skip "keep-alive times are set on Linux and macOS")
-  #+(or linux darwin)
+  #-(or linux darwin win32) (skip "no keep-alive times on this system")
+  #+(or linux darwin win32)
   (let ((listener (usocket:socket-listen "127.0.0.1" 0
                                          :element-type '(unsigned-byte 8))))
     (unwind-protect

@@ -296,13 +296,8 @@ the id it hands out must still span the full 32-bit type-id field."
 (defun extract-v2-fixture (dest)
   "Extract the committed v2 graph fixture into DEST (created if needed);
 return DEST as a string."
-  (let ((tarball (asdf:system-relative-pathname
-                  :graph-db/test "tests/fixtures/v2-graph.tar.gz")))
-    (ensure-directories-exist dest)
-    (uiop:run-program (list "tar" "xzf" (namestring tarball)
-                            "-C" (namestring dest))
-                      :output t :error-output t)
-    (namestring dest)))
+  (unpack-fixture "v2-graph.tar.gz" dest)
+  (namestring dest))
 
 (defun %data-fingerprint (dir)
   "A sorted SHA256 listing of every file under DIR's heap and node/index

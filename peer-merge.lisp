@@ -259,7 +259,7 @@ holds the lock of what FILE keeps."
       (with-standard-io-syntax
         (let ((*package* (find-package :graph-db)))
           (write form :stream s))))
-    (%posix-rename tmp file)))
+    (%rename-file tmp file)))
 
 (defgeneric field-stamps-file (graph)
   (:method (graph)

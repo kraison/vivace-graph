@@ -13,14 +13,19 @@
 # socket -- the only faithful setup (same rationale as tests/replication/).
 #
 # Usage:   tests/peer-replication-push/run-push-test.sh
-# Overrides: REPL_LISP_CMD / REPL_HUB_LISP_CMD / REPL_DEVICE_LISP_CMD / REPL_PORT
+# Overrides: REPL_LISP_CMD / REPL_HUB_LISP_CMD / REPL_DEVICE_LISP_CMD /
+#   REPL_MASTER_HOST (where the device connects) / REPL_PORT
 #   (the ship config is an SBCL hub + ECL device:
 #     REPL_HUB_LISP_CMD="sbcl --non-interactive --load" \
 #     REPL_DEVICE_LISP_CMD="ecl --load" tests/peer-replication-push/run-push-test.sh)
 
 set -u
-HERE="$(cd "$(dirname "$0")" && pwd)"
-LISP_CMD="${REPL_LISP_CMD:-sbcl --non-interactive --load}"
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+. "$HERE/../env.sh"
+# This checkout, not one that Quicklisp knows.
+export CL_SOURCE_REGISTRY="$(source_registry "$(cd "$HERE/../.." && pwd -P)")"
+SBCL="sbcl --dynamic-space-size $TEST_HEAP --non-interactive --load"
+LISP_CMD="${REPL_LISP_CMD:-$SBCL}"
 HUB_LISP_CMD="${REPL_HUB_LISP_CMD:-$LISP_CMD}"
 DEVICE_LISP_CMD="${REPL_DEVICE_LISP_CMD:-$LISP_CMD}"
 PORT="${REPL_PORT:-$(( 21000 + RANDOM % 2000 ))}"

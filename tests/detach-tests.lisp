@@ -513,13 +513,45 @@ fallback).  Probed once per image by %SHA256-COMMAND (GH #310).")
                   (t nil)))))
   *sha256-command*)
 
+(defun %file-data-sha256 (file)
+  "Hex SHA-256 of FILE's length and of each 64 KB of it that is not all
+zero, with its offset.  Reads no hole: a new store has 12 GB of them, and
+on Windows one read in a mapped file takes its room on the disk until the
+file is closed (GH #10009)."
+  (let ((digest (ironclad:make-digest :sha256))
+        (size 65536))
+    (flet ((note (octets &optional (end (length octets)))
+             (ironclad:update-digest digest octets :end end))
+           (ascii (integer)
+             (map '(simple-array (unsigned-byte 8) (*)) #'char-code
+                  (format nil "~D " integer))))
+      (multiple-value-bind (extents length supported)
+          (graph-db::%posix-data-extents (namestring file))
+        (note (ascii length))
+        (with-open-file (in file :element-type '(unsigned-byte 8))
+          (let ((buffer (make-array size :element-type '(unsigned-byte 8))))
+            (loop for (start . end) in (if supported
+                                           extents
+                                           (list (cons 0 length)))
+                  do (loop for at from (* size (floor start size)) below end
+                             by size
+                           do (file-position in at)
+                              (let ((n (read-sequence buffer in)))
+                                (unless (graph-db::%all-zero-p buffer n)
+                                  (note (ascii at))
+                                  (note buffer n)))))))))
+    (ironclad:byte-array-to-hex-string (ironclad:produce-digest digest))))
+
 (defun %file-sha256 (file)
-  "Lowercase-hex SHA-256 of FILE.  Shells out where a native tool
+  "%FILE-DATA-SHA256 of FILE; on ECL the SHA-256 of the whole of it.
+That shells out where a native tool
 exists: ironclad's ECL digest path is generic bignum arithmetic
 (~1000x slower than SBCL), and a shadow store's sparse heap.dat is
 ~1 GB APPARENT size, so one swap test digested ~6 GB through it and
 blew the ECL suite timeout (GH #310).  Same portability boundary as
 %DATA-FINGERPRINT's sha256sum shell-out (type-id-width-tests)."
+  #-ecl (%file-data-sha256 (truename file))
+  #+ecl
   (let ((path (namestring (truename file))))
     (flet ((%hash (cmd)
              (subseq (uiop:run-program cmd :output '(:string :stripped t))
@@ -544,6 +576,34 @@ keys absolute (GH #307)."
          (setf (gethash (namestring (uiop:enough-pathname file root)) table)
                (%file-sha256 file)))))
     table))
+
+(test file-data-sha256-sees-every-change
+  "One octet, wherever it is, a hole's too; and the length.  Not that a
+hole was filled with zeros."
+  (with-temp-directory (dir)
+    (let ((file (merge-pathnames "f.dat" dir))
+          (seen '()))
+      (%make-sparse-file file)
+      (%truncate-file file 1000000)
+      (flet ((put (offset octet)
+               (with-open-file (out file :direction :output
+                                         :if-exists :overwrite
+                                         :element-type '(unsigned-byte 8))
+                 (file-position out offset)
+                 (write-byte octet out)))
+             (new-p ()
+               (let ((hash (%file-data-sha256 file)))
+                 (prog1 (not (member hash seen :test #'string=))
+                   (push hash seen)))))
+        (is-true (new-p))
+        (put 700000 0)
+        (is-false (new-p) "zeros in a hole")
+        (loop for (offset octet) in '((0 1) (0 2) (65535 1) (65536 1)
+                                      (400000 9) (999999 1) (65536 0))
+              do (put offset octet)
+                 (is-true (new-p) "~D at ~D" octet offset))
+        (%truncate-file file 1000001)
+        (is-true (new-p) "one octet longer")))))
 
 (defun %directory-diff (before after)
   "(values ONLY-BEFORE ONLY-AFTER CHANGED), relative-path lists, comparing
@@ -823,7 +883,7 @@ otherwise it is a read-time package error on ECL/CCL (fold-in from Task
 3's re-review; see tests/geometry-tests.lisp for the same #+sbcl idiom).
 ECL: direct C stat, same idiom as tests/posix-tests.lisp' %STAT-MODE
 (GH #306/#307 validation)."
-  #+sbcl
+  #+(and sbcl (not win32))
   (multiple-value-bind (ok dev ino mode nlink uid gid rdev size
                         atime mtime ctime blksize blocks)
       (sb-unix:unix-stat (namestring path))
@@ -835,8 +895,9 @@ ECL: direct C stat, same idiom as tests/posix-tests.lisp' %STAT-MODE
   (* 512 (ffi:c-inline ((namestring path)) (:cstring) :long
                        "{ struct stat sb; stat(#0,&sb);
                           @(return)=(long)sb.st_blocks; }"))
-  ;; Elsewhere, the engine's own extent walk (#274), CCL included (#437).
-  #-(or sbcl ecl)
+  ;; Elsewhere, the engine's own extent walk (#274), CCL included (#437);
+  ;; Windows' stat has no blocks (#10009).
+  #-(or (and sbcl (not win32)) ecl)
   (or (graph-db::%posix-allocated-size (namestring path))
       (error "%POSIX-ALLOCATED-SIZE failed for ~A" path)))
 
@@ -986,9 +1047,8 @@ holds real copies, and the source survives at full length."
         (with-open-file (s f :direction :output
                              :element-type '(unsigned-byte 8))
           (write-sequence payload s)))
-      (uiop:run-program
-       (list "ln" "-s" (namestring (merge-pathnames "real/" dir))
-             (namestring link)))
+      (assert (%make-directory-link (namestring (merge-pathnames "real/" dir))
+                                    (namestring link)))
       (let ((dst (graph-db::%copy-directory-tree
                   (uiop:ensure-directory-pathname link)
                   (merge-pathnames "dst/" dir))))
@@ -1006,6 +1066,25 @@ holds real copies, and the source survives at full length."
                           (file-length s)))
               "source ~A must survive untruncated" rel))))))
 
+(defun %open-to-be-killed (function)
+  "Call FUNCTION, which opens a graph.  => the graph, and a function that
+lets go of its files as the death of its process does.  Elsewhere than on
+Windows an open file can be deleted, and that function does nothing."
+  #-win32 (values (funcall function) (constantly nil))
+  #+win32
+  (let ((original (fdefinition 'graph-db::mmap-file))
+        (mapped '()))
+    (setf (fdefinition 'graph-db::mmap-file)
+          (lambda (&rest arguments)
+            (let ((file (apply original arguments)))
+              (push file mapped)
+              file)))
+    (values (unwind-protect (funcall function)
+              (setf (fdefinition 'graph-db::mmap-file) original))
+            (lambda ()
+              (dolist (file mapped)
+                (graph-db::munmap-file file :save-p nil))))))
+
 (test killed-loader-leaves-live-byte-identical
   "ABANDON-SHADOW is the discard path exercised here; it must also
 restore write service.  Nearest wrong implementation: the loader writes
@@ -1021,7 +1100,8 @@ store, not asserted."
            (snap0 (%directory-file-hashes location)))
       ;; Measure: a bare round trip, no write into the shadow, so any
       ;; diff on the live dir is purely the close+reopen the live store
-      ;; itself goes through.
+      ;; itself goes through.  .dirty holds the second it was written in.
+      (sleep 1.1)
       (multiple-value-bind (shadow1 g1) (graph-db:shadow-store g)
         (graph-db:abandon-shadow g1 shadow1)
         (setq g g1))
@@ -1034,10 +1114,14 @@ store, not asserted."
         (multiple-value-bind (shadow2 g2) (graph-db:shadow-store g)
           (multiple-value-bind (start end)
               (graph-db:clock-lease-epochs clock 1000)
-            (let ((sg (graph-db:open-shadow-graph
-                       shadow2 :detach-store-1 :lease (cons start end))))
+            (multiple-value-bind (sg kill)
+                (%open-to-be-killed
+                 (lambda ()
+                   (graph-db:open-shadow-graph
+                    shadow2 :detach-store-1 :lease (cons start end))))
               (with-transaction ((graph-db::transaction-manager sg))
-                (graph-db:make-vertex :generic nil :graph sg))))
+                (graph-db:make-vertex :generic nil :graph sg))
+              (funcall kill)))
           (graph-db:abandon-shadow g2 shadow2)
           (setq g g2)
           (is (not (probe-file shadow2)))

@@ -112,6 +112,68 @@ dso-lex lexer did (no rule matched => silent NIL)."
       (is (equal '("A" "B" "C") (sort (path-names verts) #'string<)))
       (is (= 2 (gen-edge-count g))))))
 
+(defparameter +gml-lines-text+
+  "graph
+[
+  directed 1
+  node
+  [
+    id 1
+    label \"A\"
+  ]
+  node
+  [
+    id 2
+    label B
+  ]
+  node
+  [
+    id 3
+    label \"C\"
+  ]
+  edge
+  [
+    source 1
+    target 2
+    value 1
+  ]
+  edge
+  [
+    source 2
+    target 3
+    value 2.5
+  ]
+]
+"
+  "One key to a line, as other programs write GML.")
+
+(defun %crlf (text)
+  "TEXT with a carriage return at each line's end."
+  (cl-ppcre:regex-replace-all "\\n" text
+                              (coerce '(#\Return #\Newline) 'string)))
+
+(test import-reads-windows-line-ends
+  "GML and Pajek files saved on Windows read as those with bare
+newlines, down to the weight at a line's end (GH #10010)."
+  (loop for (import text ext)
+          in `((import-pajek ,+pajek-text+ "net")
+               (import-gml ,+gml-lines-text+ "gml"))
+        do (with-algo-graph (g)
+             (let* ((file (write-temp-file (%crlf text) ext))
+                    (verts (unwind-protect
+                                (funcall import file :graph g
+                                         :vertex-constructor (io-vc)
+                                         :edge-constructor (io-ec))
+                             (ignore-errors (delete-file file))))
+                    (b (find "B" verts :test #'string=
+                             :key (lambda (v) (slot-value v 'name)))))
+               (is (equal '("A" "B" "C")
+                          (sort (path-names verts) #'string<)))
+               (is (= 2 (gen-edge-count g)))
+               (is (= 2.5
+                      (cdr (first (adjacent-vertices
+                                   b :graph g :direction :out)))))))))
+
 (test graph->dot-emits-digraph
   "graph->dot emits a digraph with the edge in DOT syntax."
   (with-populated-graph (g h '("A" "B") '(("A" "B")))
@@ -150,6 +212,17 @@ line, so a directory named with a space, a quote and a ; renders (GH
                             (merge-pathnames "g.svg" odd))
                            out))
               (is-true (probe-file out))))))))
+
+#+win32
+(test visualize-without-a-file
+  "Writes graph.dot in the temporary folder: there is no /var/tmp."
+  (with-populated-graph (g h '("A" "B") '(("A" "B")))
+    (with-temp-directory (dir)
+      (let* ((uiop:*temporary-directory* dir)
+             (file (visualize :graph g)))
+        (is (equal (uiop:native-namestring (merge-pathnames "graph.dot" dir))
+                   file))
+        (is (eql 0 (search "digraph" (uiop:read-file-string file))))))))
 
 (test the-algorithms-stay-on-the-base-graph
   "GH #632: an edge that ends at an edge is no step of a walk and no

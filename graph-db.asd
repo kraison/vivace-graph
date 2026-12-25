@@ -3,6 +3,13 @@
 (defpackage :graph-db-system (:use :cl :asdf))
 (in-package :graph-db-system)
 
+;; Hunchentoot loads OpenSSL unless told not to, and Windows has none.  A
+;; program that wants TLS from Hunchentoot loads it before this file
+;; (docs/windows.md, #10003).
+#+win32
+(unless (find-package :hunchentoot)
+  (pushnew :hunchentoot-no-ssl *features*))
+
 ;; CORE: the embeddable engine -- storage (mmap), graph, spatial index, prolog
 ;; query, transactions, on-disk WAL/backup.  NO HTTP server and NO network
 ;; replication transport, so it drops :hunchentoot :ningle :clack :usocket.
@@ -43,7 +50,9 @@
                (:file "cl-store-ecl" :depends-on ("package"))
                (:file "globals" :depends-on ("package"))
                (:file "conditions" :depends-on ("package"))
-               (:file "posix" :depends-on ("package"))
+               ;; the operating system's calls: win32.lisp on Windows
+               (:file "posix" #+win32 :pathname #+win32 "win32"
+                :depends-on ("globals"))
                ;; "posix" for %POSIX-GETTIMEOFDAY, the portable fallback arm of
                ;; GETTIMEOFDAY (GH #100).
                (:file "utilities" :depends-on ("globals" "posix"))
@@ -52,7 +61,10 @@
                (:file "queue" :depends-on ("utilities"))
                (:file "mailbox" :depends-on ("queue"))
                #+(or sbcl lispworks ecl) (:file "rw-lock" :depends-on ("queue"))
-               #+(or sbcl lispworks ecl) (:file "mmap" :depends-on ("rw-lock" "posix"))
+               #+win32 (:file "win32-map" :depends-on ("posix"))
+               #+(or sbcl lispworks ecl)
+               (:file "mmap" :depends-on ("rw-lock" "posix"
+                                          #+win32 "win32-map"))
                #-(or sbcl lispworks ecl) (:file "mmap" :depends-on ("queue" "posix"))
                (:file "pcons" :depends-on ("mmap"))
                (:file "node-id" :depends-on ("package" "globals" "posix"))
@@ -389,6 +401,8 @@ and read-only neighborhood exploration."
 (defsystem graph-db/test-scratch
   :name "VivaceGraph shared test scratch-space manager"
   :description "Per-run scratch parent + stale sweep for all suites (GH #214)."
+  ;; On Windows only the engine can tell a link (GH #10010).
+  :depends-on ((:feature :win32 :graph-db/core))
   :pathname "tests/"
   :components ((:file "scratch")))
 
@@ -836,6 +850,8 @@ cl-temporal-extent."
                (:file "runtime-schema-tests")     ; GH #172
                (:file "sidecar-io-tests")         ; GH #226, #227
                (:file "posix-tests")              ; GH #182
+               #+win32
+               (:file "win32-tests")              ; GH #10003
                (:file "rest-tests")
                (:file "rest-http-tests")
                (:file "prolog-stress-tests")
@@ -861,6 +877,8 @@ cl-temporal-extent."
                ;; GH #10029; ECL lets interrupts in (GH #10047).
                #-ecl
                (:file "commit-steps-tests")
+               #-ecl
+               (:file "store-exchange-tests") ; GH #10010
                (:file "commit-plan-tests")   ; GH #10043
                (:file "commit-log-tests")    ; GH #10077
                ;; GH #10077; its helpers are commit-steps-tests'.
@@ -887,7 +905,9 @@ cl-temporal-extent."
                (:file "peer-cut-pull-tests")   ; GH #573
                (:file "peer-stamps-tests")     ; GH #10041
                (:file "peer-compact-tests")    ; GH #570
+               (:file "store-files-tests")     ; GH #10009
                (:file "open-hygiene-tests")    ; GH #222, #224
+               (:file "disk-room-tests")       ; GH #10008
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340
                (:file "codebase-notes-tests")

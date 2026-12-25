@@ -23,7 +23,7 @@ end of the thread and a warning before each step;
 
 | | Step | Done by | When it fails |
 |---|---|---|---|
-| 1 | Serialize; write the log file under a temporary name. No lock is held | `prepare-tx-persistence` | refused |
+| 1 | Ask for disk room (Windows); serialize; write the log file under a temporary name. No lock is held | `check-disk-room`, `prepare-tx-persistence` | refused |
 | | *Take the manager's lock* | `with-commit-lock` | |
 | 2 | Mark or delete an older log file that still says it is to be applied | `settle-unmarked-files` | refused, `older-transaction-unsettled-error` |
 | 3 | Validate | `validate`, `validate-live-heads`, the constraint checks, `*commit-validators*` | refused, or tried again after a conflict |

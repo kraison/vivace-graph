@@ -236,6 +236,17 @@ READ-ONLY refuses the open/close verbs (GH #384)."
             ,@body)
        (ignore-errors (stop-gui)))))
 
+(defmacro with-static-root ((root) &body body)
+  "Run BODY against a GUI on a fresh ephemeral port that serves the files
+of the folder ROOT."
+  `(let* ((*gui-test-port* (free-tcp-port))
+          (handler (graph-db::start-http-listener
+                    (graph-db.gui:make-gui-app :static-root ,root)
+                    :port *gui-test-port* :address "127.0.0.1"
+                    :debug nil :silent t)))
+     (unwind-protect (progn ,@body)
+       (ignore-errors (graph-db::stop-http-listener handler)))))
+
 (defparameter *host-body* "host application"
   "What the one-line host app under WITH-MOUNTED-GUI answers.")
 

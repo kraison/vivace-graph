@@ -45,14 +45,14 @@ the one .tmp name.")
 
 (defun %atomic-cl-store (object path)
   "CL-STORE OBJECT to PATH torn-write-safe (GH #63): write to PATH.tmp in the
-same directory, then rename(2) (%POSIX-RENAME) into place.  A crash mid-write
+same directory, then rename(2) (%RENAME-FILE) into place.  A crash mid-write
 leaves only the .tmp file behind; PATH itself is always either the previous
 complete sidecar or the new one, never a partial write.  Shared by the
 index sidecar writers, SAVE-SCHEMA and SAVE-VIEWS (GH #10036)."
   (let ((tmp (format nil "~A.tmp" (namestring path))))
     (with-recursive-lock-held (*sidecar-write-lock*)
       (cl-store:store object tmp)
-      (%posix-rename tmp path))))
+      (%rename-file tmp path))))
 
 (defun %drop-retired-roots (file records retired-p)
   "Rewrite the root sidecar FILE without those of RECORDS that RETIRED-P
@@ -881,7 +881,7 @@ snapshot's symbols are read in; ~S names none (GH #611)." package))
   ;; (make-pathname :defaults (location graph)) sidecar -- transaction-
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
-  (setq location (namestring (uiop:ensure-directory-pathname location)))
+  (setq location (namestring (%directory-pathname location)))
   (check-durability durability)
   ;; A store replacement a crash cut short (GH #570): never build over it.
   (when (eq (%recover-store-replacement location) :restored)
@@ -1363,7 +1363,7 @@ has it open and after one died with it open; the marker cannot tell
 those apart (GH #518)."
   (not (probe-file
         (merge-pathnames ".dirty"
-                         (uiop:ensure-directory-pathname location)))))
+                         (%directory-pathname location)))))
 
 (declaim (ftype (function (t) t)
                 read-store-migration-record
@@ -1472,7 +1472,7 @@ accepting, as before)."
   ;; (make-pathname :defaults (location graph)) sidecar -- transaction-
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
-  (setq location (namestring (uiop:ensure-directory-pathname location)))
+  (setq location (namestring (%directory-pathname location)))
   (check-durability durability)
   ;; A store replacement a crash cut short (GH #570).
   (%recover-store-replacement location)
@@ -1569,13 +1569,13 @@ accepting, as before)."
                      (close-graph graph :snapshot-p nil)
                      (error ":MIGRATION-BACKUP ~A exists and is not empty"
                             migration-backup)))
-                 (close-graph graph :snapshot-p nil)
+                 (%close-and-clear-marker graph :snapshot-p nil)
                  (when migration-backup
                    (%copy-directory-tree location migration-backup))
                  (setf graph (do-open if-not-closed))
                  (let ((bak-str (when migration-backup
                                   (namestring
-                                   (uiop:ensure-directory-pathname
+                                   (%directory-pathname
                                     migration-backup)))))
                    (%set-store-migration-in-progress
                     location
@@ -1586,7 +1586,7 @@ accepting, as before)."
                  (let ((rec-bak (getf in-prog :backup))
                        (arg-bak (when migration-backup
                                   (namestring
-                                   (uiop:ensure-directory-pathname
+                                   (%directory-pathname
                                     migration-backup)))))
                    (unless (equal rec-bak arg-bak)
                      (warn "Ignoring :MIGRATION-BACKUP ~A; ~
@@ -1601,6 +1601,79 @@ accepting, as before)."
           (when graph
             (ignore-errors (close-graph graph :snapshot-p nil))))))))
 
+(defvar *unflushed-files* nil
+  "The files the CLOSE-GRAPH that is running could not save.")
+
+(defun %settle-dirty-marker (graph)
+  "Delete the .dirty marker of GRAPH, which is closed, unless the close lost
+writes.  Returns the error CLOSE-GRAPH is to signal, or NIL."
+  (let ((dirty-file (format nil "~A/.dirty" (location graph))))
+    (if *unflushed-files*
+        (progn
+          ;; Someone may have deleted it (GH #246).
+          (ignore-errors
+           (unless (probe-file dirty-file) (%touch-file dirty-file)))
+          (make-condition 'close-lost-writes-error
+                          :location (location graph)
+                          :files (reverse *unflushed-files*)))
+        ;; Attempt-and-catch, not probe-then-delete, so there is no TOCTOU
+        ;; window (GH #246).
+        (handler-case (progn (%delete-file dirty-file) nil)
+          (error (c)
+            (cond ((probe-file dirty-file)
+                   (make-condition 'dirty-marker-left-error
+                                   :location (location graph) :cause c))
+                  (t
+                   (warn 'dirty-marker-already-gone-warning
+                         :location (location graph))
+                   nil)))))))
+
+(defmethod close-graph :around ((graph graph) &key)
+  "Settle the .dirty marker once every other method has run, a peer's
+:AFTER among them, and only then signal what was lost (GH #10021).  A graph
+that is closed already is left alone: its store may be open again."
+  (if (graph-open-p graph)
+      (let* ((*unflushed-files* nil)
+             (values (multiple-value-list
+                      (handler-bind
+                          ((flush-failed-warning
+                             (lambda (c)
+                               (push (namestring (flush-failed-path c))
+                                     *unflushed-files*)
+                               (muffle-warning c))))
+                        (call-next-method))))
+             (snapshot-problem (second values))
+             (problem (%settle-dirty-marker graph)))
+        ;; Warn only after the close is COMPLETE, so it cannot be mistaken
+        ;; for the close having failed -- and never swallow it silently: the
+        ;; caller asked for a snapshot and did not get one.
+        (when (and snapshot-problem (null *unflushed-files*))
+          (warn "CLOSE-GRAPH: ~A closed cleanly, but its snapshot did not ~
+                 complete: ~A.  The graph's on-disk data is intact; the next ~
+                 REPLAY will start from an older snapshot plus more journal."
+                (graph-name graph) snapshot-problem))
+        (when problem (error problem))
+        (values-list values))
+      (values graph nil)))
+
+(defun %close-and-clear-marker (graph &key (snapshot-p t))
+  "CLOSE-GRAPH, for a caller that goes on with the closed store's files: a
+marker the close could not delete is tried for up to *FOLDER-WAIT* seconds
+more, and then DIRTY-MARKER-LEFT-ERROR goes on.  Returns GRAPH (GH #10009)."
+  (handler-case (close-graph graph :snapshot-p snapshot-p)
+    (dirty-marker-left-error (problem)
+      (let ((marker (format nil "~A/.dirty" (location graph)))
+            (deadline (+ (get-internal-real-time)
+                         (* *folder-wait* internal-time-units-per-second))))
+        (loop
+          (sleep 0.1)
+          (when (handler-case (progn (%delete-file marker :wait nil) t)
+                  (error () (not (probe-file marker))))
+            (return))
+          (when (<= deadline (get-internal-real-time))
+            (error problem))))))
+  graph)
+
 (defmethod close-graph ((graph graph) &key (snapshot-p t)
                                         (snapshot-keep *snapshot-keep*))
   "Cleanly close GRAPH: stop replication, flush and unmap all on-disk
@@ -1611,6 +1684,10 @@ snapshots beyond that many newest are deleted once it is written (GH #441).
 Must be called with *GRAPH* bound to GRAPH (the snapshot path relies on
 it).  Failing to close a graph leaves its .dirty marker in place, forcing
 recovery on the next OPEN-GRAPH.
+
+Signals CLOSE-LOST-WRITES-ERROR, once GRAPH is closed, when some of it could
+not be saved; .dirty then stays.  Signals DIRTY-MARKER-LEFT-ERROR when all
+was saved and only the marker could not be deleted (GH #10021).
 
 Returns (values GRAPH SNAPSHOT-PROBLEM).  SNAPSHOT-PROBLEM is NIL on the
 ordinary path; otherwise the condition the snapshot signalled, or
@@ -1735,26 +1812,9 @@ marked nor deleted (~A)" (older-transaction-file c)
       ;; Before the marker goes: a log that cannot be flushed leaves a
       ;; note, and the next open refuses (GH #10077).
       (close-store-log graph)
-      ;; A marker already gone here means someone deleted it mid-session
-      ;; (or a bug); the close itself succeeded, so warn rather than
-      ;; signal FILE-ERROR after a completed teardown.  Attempt-and-catch,
-      ;; not probe-then-delete, so there is no TOCTOU window (GH #246).
-      (let ((dirty-file (format nil "~A/.dirty" (location graph))))
-        (handler-case (%delete-file dirty-file)
-          (file-error ()
-            (warn 'dirty-marker-already-gone-warning
-                  :location (location graph)))))
       (delete-left-files (transaction-manager graph) :wait t)
       (close-replication-log graph)
-      (setf (graph-open-p graph) nil)
-      ;; Warn only after the close is COMPLETE, so it cannot be mistaken for
-      ;; the close having failed -- and never swallow it silently: the caller
-      ;; asked for a snapshot and did not get one.
-      (when snapshot-problem
-        (warn "CLOSE-GRAPH: ~A closed cleanly, but its snapshot did not ~
-               complete: ~A.  The graph's on-disk data is intact; the next ~
-               REPLAY will start from an older snapshot plus more journal."
-              (graph-name graph) snapshot-problem)))
+      (setf (graph-open-p graph) nil))
     (values graph snapshot-problem)))
 
 ;;; ---------------------------------------------------------------------------
@@ -1767,24 +1827,30 @@ marked nor deleted (~A)" (older-transaction-file c)
 
 (defmethod close-graph :after ((graph peer-graph) &key (snapshot-p t))
   (declare (ignore snapshot-p))
-  ;; B2b: snapshot the per-field Lamport stamps (v1 substrate persists on close).
-  (ignore-errors (persist-field-stamps graph))
-  ;; #6: snapshot the :ORIGIN-scope per-node origin partitions.
-  (ignore-errors (persist-node-origins graph))
-  ;; Those two close their logs, unless they failed.
-  (ignore-errors (close-peer-logs graph))
-  ;; B3: snapshot the durable conflict records for the review surface.
-  (ignore-errors (persist-peer-conflicts graph))
-  ;; GH #151: refused pushes.
-  (ignore-errors (persist-peer-rejections graph))
-  ;; A disk device's pull is safe now, sidecars and all; a memory device's
-  ;; is with its checkpoint (GH #573).
-  (unless (memory-graph-p graph)
-    (clear-peer-pull-pending graph))
+  (flet ((save (persist file)
+           ;; One that fails must not keep the others from being saved.
+           (handler-case (funcall persist graph)
+             (error (c)
+               (log:error "~A was not saved: ~A" file c)
+               (push (namestring file) *unflushed-files*)))))
+    ;; B2b: the per-field Lamport stamps (v1 substrate persists on close).
+    (save 'persist-field-stamps (field-stamps-file graph))
+    ;; #6: the :ORIGIN-scope per-node origin partitions.
+    (save 'persist-node-origins (node-origins-file graph))
+    ;; Those two close their logs, unless they failed.
+    (ignore-errors (close-peer-logs graph))
+    ;; B3: the durable conflict records for the review surface.
+    (save 'persist-peer-conflicts (peer-conflicts-file graph))
+    ;; GH #151: refused pushes.
+    (save 'persist-peer-rejections (peer-rejections-file graph)))
   (when (and (slot-boundp graph 'applied-op-ids)
              (lhash-p (applied-op-ids graph)))
     (close-lhash (applied-op-ids graph))
-    (setf (applied-op-ids graph) nil)))
+    (setf (applied-op-ids graph) nil))
+  ;; A disk device's pull is safe now, sidecars and all, if all of it was
+  ;; saved; a memory device's is with its checkpoint (GH #573).
+  (unless (or *unflushed-files* (memory-graph-p graph))
+    (clear-peer-pull-pending graph)))
 
 (defgeneric op-applied-p (graph op-id)
   (:documentation "True if the authored op identified by OP-ID (a 16-byte uuid) has

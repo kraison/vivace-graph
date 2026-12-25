@@ -94,17 +94,65 @@ everything."
   "ftruncate(2) PATH to LENGTH: extends with a hole that owns no block
 (#434; posix-tests and detach-tests use it)."
   (let ((fd (graph-db::%posix-open path graph-db::+o-rdwr+)))
-    (unwind-protect
-         (unless (zerop (cffi:foreign-funcall "ftruncate" :int fd
-                                              :long length :int))
-           (error "ftruncate failed for ~A" path))
+    (unwind-protect (graph-db::%posix-ftruncate fd length)
       (graph-db::%posix-close fd))))
+
+(defun %make-sparse-file (path)
+  "Make PATH an empty file that may have holes: open it with :IF-EXISTS
+:OVERWRITE (GH #10003)."
+  (graph-db::%create-sparse-file path))
+
+(defun %make-directory-link (target link)
+  "Make LINK a symbolic link to the directory TARGET, native paths.
+Returns false where this user may not."
+  #-win32
+  (zerop (nth-value 2 (uiop:run-program (list "ln" "-s" target link)
+                                        :ignore-error-status t)))
+  #+win32 (graph-db-test-scratch::%windows-link target link 3))
+
+(defun %w32-occupy (address length)
+  "Take LENGTH bytes of memory at ADDRESS that are not the engine's, to
+read and write.  Returns where they landed; %W32-VACATE gives them back."
+  ;; A hint on POSIX, never MAP_FIXED: a test must not clobber anything.
+  #-win32
+  (graph-db::%posix-mmap (cffi:make-pointer address) length
+                         (logior graph-db::+prot-read+ graph-db::+prot-write+)
+                         (logior graph-db::+map-private+
+                                 graph-db::+map-anonymous+)
+                         -1 0)
+  #+win32
+  (cffi:foreign-funcall "VirtualAlloc" :uint64 address :uint64 length
+                                       :uint32 #x3000 ; reserve, commit
+                                       :uint32 4      ; read and write
+                                       :pointer))
+
+(defun %w32-vacate (pointer length)
+  #-win32 (graph-db::%posix-munmap pointer length)
+  #+win32 (progn length
+                 (cffi:foreign-funcall "VirtualFree" :pointer pointer
+                                                     :uint64 0
+                                                     :uint32 #x8000 :int)))
+
+(defun %delete-temp-directory (dir)
+  (graph-db-test-scratch:delete-scratch-tree dir))
 
 (defmacro with-temp-directory ((var) &body body)
   "Bind VAR to a fresh scratch directory, run BODY, then delete the tree."
   `(let ((,var (make-temp-directory)))
      (unwind-protect (progn ,@body)
-       (uiop:delete-directory-tree ,var :validate t :if-does-not-exist :ignore))))
+       (%delete-temp-directory ,var))))
+
+(defun unpack-fixture (name directory &rest options)
+  "Unpack tests/fixtures/NAME into DIRECTORY, made if needed; OPTIONS go to
+tar.  Neither path is an argument of its: Windows' own tar loses the letters
+outside the system's code page (GH #10010)."
+  (ensure-directories-exist directory)
+  (uiop:run-program (append '("tar") options '("-xzf" "-"))
+                    :input (asdf:system-relative-pathname
+                            :graph-db/test
+                            (concatenate 'string "tests/fixtures/" name))
+                    :directory directory
+                    :output t :error-output t))
 
 (defun leave-last-commit-to-replay (g)
   "Have the next open of G, a closed store with a commit log, apply its
@@ -246,3 +294,29 @@ clause-indexing and tabling suites predate it (GH #123)."
                   :value-deserializer 'deserialize
                   :value-equal 'equal
                   :duplicates-allowed-p duplicates-allowed-p))
+
+;;; ---------------------------------------------------------------------------
+;;; Failures put into the engine
+;;; ---------------------------------------------------------------------------
+
+(defun call-with-engine-function (name wrap thunk)
+  "Call THUNK while the engine's function NAME is (WRAP old), in every
+thread.  NAME must not be inline."
+  (let ((old (fdefinition name)))
+    (unwind-protect
+         (progn (setf (fdefinition name) (funcall wrap old))
+                (funcall thunk))
+      (setf (fdefinition name) old))))
+
+(defmacro with-lost-flushes ((path test) &body body)
+  "Run BODY while the flush of a mapped file fails when TEST, a form over
+its PATH, is true."
+  (let ((old (gensym "OLD")) (file (gensym "FILE")) (args (gensym "ARGS")))
+    `(call-with-engine-function
+      'graph-db::sync-region
+      (lambda (,old)
+        (lambda (,file &rest ,args)
+          (if (let ((,path (namestring (graph-db::m-path ,file)))) ,test)
+              -1
+              (apply ,old ,file ,args))))
+      (lambda () ,@body))))

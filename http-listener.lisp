@@ -3,6 +3,164 @@
 
 (in-package :graph-db)
 
+;; SBCL's streams on Windows keep no time limit, and what a client has not
+;; read yet is thrown away when a server closes with input unread (GH #10012).
+#+win32
+(progn
+  (defvar *linger-seconds* 2
+    "How long a connection that the server closes still takes what the client
+sends, and drops it.")
+
+  (defclass %timed-stream (sb-gray:fundamental-binary-input-stream
+                           sb-gray:fundamental-binary-output-stream)
+    ((socket-stream :initarg :socket-stream :reader %socket-stream)
+     (seconds :initarg :seconds :reader %idle-limit)
+     (buffer :initform (make-array 16384 :element-type '(unsigned-byte 8))
+             :reader %input)
+     (start :initform 0 :accessor %input-start)
+     (end :initform 0 :accessor %input-end))
+    (:documentation "Octets both ways over SOCKET-STREAM, an SBCL socket's
+stream that nothing else reads.  A wait for input longer than SECONDS signals
+SB-SYS:IO-TIMEOUT, as SBCL's stream does elsewhere; NIL waits for ever."))
+
+  (defun %receive (stream seconds)
+    "Fill STREAM's input, which is used up, with what comes within SECONDS.
+Returns true, NIL at the end, and :TIMEOUT."
+    (let ((handle (sb-sys:fd-stream-fd (%socket-stream stream)))
+          (buffer (%input stream)))
+      (if (and seconds (not (%socket-ready-p handle seconds)))
+          :timeout
+          (let ((n (cffi:with-pointer-to-vector-data (pointer buffer)
+                     (cffi:foreign-funcall
+                      "recv" socket-fd handle :pointer pointer
+                      :int (length buffer) :int 0 :int))))
+            (when (minusp n)
+              (error 'sb-int:simple-stream-error
+                     :stream (%socket-stream stream)
+                     :format-control "The connection was lost (error ~D)."
+                     :format-arguments
+                     (list (cffi:foreign-funcall "WSAGetLastError" :int))))
+            (setf (%input-start stream) 0
+                  (%input-end stream) n)
+            (plusp n)))))
+
+  (defun %input-p (stream)
+    "Wait for input.  NIL at its end."
+    (or (< (%input-start stream) (%input-end stream))
+        (case (%receive stream (%idle-limit stream))
+          ((nil) nil)
+          (:timeout (error 'sb-sys:io-timeout
+                           :stream (%socket-stream stream) :direction :input
+                           :seconds (%idle-limit stream)))
+          (t t))))
+
+  (defmethod sb-gray:stream-read-byte ((stream %timed-stream))
+    (if (%input-p stream)
+        (prog1 (aref (%input stream) (%input-start stream))
+          (incf (%input-start stream)))
+        :eof))
+
+  (defmethod sb-gray:stream-read-sequence ((stream %timed-stream) sequence
+                                           &optional (start 0) end)
+    (let ((end (or end (length sequence))))
+      (loop while (and (< start end) (%input-p stream))
+            do (let* ((from (%input-start stream))
+                      (n (min (- end start) (- (%input-end stream) from))))
+                 (replace sequence (%input stream)
+                          :start1 start :end1 end
+                          :start2 from :end2 (+ from n))
+                 (incf (%input-start stream) n)
+                 (incf start n)))
+      start))
+
+  (defmethod sb-gray:stream-listen ((stream %timed-stream))
+    (or (< (%input-start stream) (%input-end stream))
+        (eq t (%receive stream 0))))
+
+  (defmethod sb-gray:stream-write-byte ((stream %timed-stream) octet)
+    (write-byte octet (%socket-stream stream)))
+
+  (defmethod sb-gray:stream-write-sequence ((stream %timed-stream) sequence
+                                            &optional (start 0) end)
+    (write-sequence sequence (%socket-stream stream) :start start :end end))
+
+  (defmethod sb-gray:stream-force-output ((stream %timed-stream))
+    (force-output (%socket-stream stream)))
+
+  (defmethod sb-gray:stream-finish-output ((stream %timed-stream))
+    (finish-output (%socket-stream stream)))
+
+  (defun %linger (stream)
+    "Say that no more comes, then drop what the client sends until it closes,
+for *LINGER-SECONDS* at most.  Not only when input waits: some can be on its
+way."
+    (cffi:foreign-funcall "shutdown"
+                          socket-fd (sb-sys:fd-stream-fd
+                                     (%socket-stream stream))
+                          :int 1        ; SD_SEND
+                          :int)
+    (loop with end = (+ (get-internal-real-time)
+                        (* *linger-seconds* internal-time-units-per-second))
+          for left = (/ (- end (get-internal-real-time))
+                        internal-time-units-per-second)
+          while (and (plusp left) (eq t (%receive stream left)))))
+
+  (defmethod close ((stream %timed-stream) &key abort)
+    (ignore-errors (%linger stream))
+    (close (%socket-stream stream) :abort abort)
+    (call-next-method))
+
+  (defclass %windows-acceptor (clack.handler.hunchentoot::clack-acceptor)
+    ()
+    (:documentation "Has its port alone, and %TIMED-STREAMs."))
+
+  (defmethod hunchentoot:start-listening ((acceptor %windows-acceptor))
+    (setf (hunchentoot::acceptor-listen-socket acceptor)
+          (%listen-exclusively
+           (hunchentoot:acceptor-port acceptor)
+           :address (hunchentoot:acceptor-address acceptor)
+           :backlog (hunchentoot:acceptor-listen-backlog acceptor)))
+    (values))
+
+  (defmethod hunchentoot:initialize-connection-stream
+      ((acceptor %windows-acceptor) stream)
+    ;; Set here for its 503 too, which closes the stream bound outside.
+    (setf hunchentoot::*hunchentoot-stream*
+          (make-instance '%timed-stream
+                         :socket-stream stream
+                         :seconds (hunchentoot:acceptor-read-timeout
+                                   acceptor))))
+
+  (defmethod hunchentoot:stop :before ((acceptor %windows-acceptor) &key soft)
+    "Hunchentoot connects to wake the thread that accepts.  Refused, when that
+thread has seen the flag and left, this takes Windows 2 s; and USOCKET cannot
+connect to an IPv6 address here, so that thread would wait for ever."
+    (declare (ignore soft))
+    (let ((thread (hunchentoot::acceptor-process
+                   (hunchentoot::acceptor-taskmaster acceptor))))
+      (multiple-value-bind (address port)
+          (usocket:get-local-name
+           (hunchentoot::acceptor-listen-socket acceptor))
+        (bordeaux-threads:with-lock-held
+            ((hunchentoot::acceptor-shutdown-lock acceptor))
+          (setf (hunchentoot::acceptor-shutdown-p acceptor) t))
+        (loop repeat 3
+              while (bordeaux-threads:thread-alive-p thread)
+              do (sleep 0.01))
+        (when (and (= 16 (length address))
+                   (bordeaux-threads:thread-alive-p thread))
+          (let ((socket (make-instance 'sb-bsd-sockets:inet6-socket
+                                       :type :stream :protocol :tcp)))
+            (unwind-protect
+                 (ignore-errors
+                  (sb-bsd-sockets:socket-connect
+                   socket
+                   (if (every #'zerop address)
+                       (usocket:ipv6-host-to-vector "::1")
+                       address)
+                   port))
+              (sb-bsd-sockets:socket-close socket))))))))
+
 (defun start-http-listener (app &key (port 5000) (address "127.0.0.1")
                                   debug silent)
   "Serve the clack APP through Hunchentoot on ADDRESS:PORT as
@@ -14,7 +172,8 @@ answers 500 instead of entering the debugger in its worker thread (GH
 #618).  Stop it with STOP-HTTP-LISTENER."
   (clack.handler.hunchentoot::initialize)
   (let ((acceptor
-          (make-instance 'clack.handler.hunchentoot::clack-acceptor
+          (make-instance #+win32 '%windows-acceptor
+                         #-win32 'clack.handler.hunchentoot::clack-acceptor
                          :app (lack:builder :backtrace app)
                          :debug debug
                          :address address

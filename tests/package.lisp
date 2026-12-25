@@ -236,12 +236,26 @@
                 #:store-closed-cleanly-p
                 #:dirty-marker-already-gone-warning
                 #:dirty-marker-already-gone-location
+                ;; a close that lost something (GH #10021)
+                #:close-lost-writes-error
+                #:close-lost-writes-location
+                #:close-lost-writes-files
+                #:dirty-marker-left-error
+                #:dirty-marker-left-warning
+                #:dirty-marker-left-location
+                #:dirty-marker-left-cause
+                ;; a disk that is almost full (GH #10008)
+                #:*minimum-disk-room*
                 #:index-entry-error
                 #:index-entry-error-key
                 #:index-entry-error-place
                 #:index-entry-error-reason
                 #:write-during-commit-error
                 #:write-during-commit-error-operation
+                #:disk-room-low-error
+                #:disk-room-low-location
+                #:disk-room-low-room
+                #:disk-room-low-needed
                 #:older-transaction-unsettled-error
                 #:older-transaction-file
                 #:older-transaction-cause

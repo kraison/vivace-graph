@@ -12,6 +12,9 @@
 # reads a report: `summary DIR` for the table, `changed DIR BASE` for
 # the forms no test ran in what a branch changed since BASE.
 #
+# COVER_SUITES, a space-separated list, runs only those suites of the main
+# suite: for a platform where the whole does not pass (docs/windows.md).
+#
 # The instrumented FASLs live in a cache of their own ($COVER_CACHE,
 # default ~/.cache/graph-db-coverage), kept between runs, so a checkout's
 # ordinary build never loads them.  As with that build, never run two
@@ -23,9 +26,12 @@
 set -u
 
 HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
-# COVER_EXTRA_REGISTRY: more source-registry entries, colon-ended, for
-# a dependency Quicklisp does not hold (CI's cl-temporal-extent).
-export CL_SOURCE_REGISTRY="$HERE//:${COVER_EXTRA_REGISTRY:-}"
+. "$HERE/tests/env.sh"
+# COVER_EXTRA_REGISTRY: more source-registry entries, each ended by a
+# colon (a semicolon on Windows), for a dependency Quicklisp does not
+# hold (CI's cl-temporal-extent).
+export CL_SOURCE_REGISTRY="$(source_registry "$HERE" \
+  "${COVER_EXTRA_REGISTRY:-}")"
 export XDG_CACHE_HOME="${COVER_CACHE:-$HOME/.cache/graph-db-coverage}"
 OUT="${COVER_DIR:-${TMPDIR:-/tmp}/graph-db-coverage}"
 
@@ -37,7 +43,8 @@ for system in "$@"; do
   rm -rf "$dir"
   echo "=== $system -> $dir"
   COVER_SYSTEM="$system" COVER_OUT="$dir/" \
-    sbcl --dynamic-space-size 16384 --non-interactive \
+    sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive \
+      --load "$HERE/tests/features.lisp" \
       --load "$HERE/tests/coverage.lisp" || status=1
   if [ -f "$dir/cover-index.html" ]; then
     python3 "$HERE/tests/coverage-report.py" summary "$dir"

@@ -16,16 +16,17 @@
 set -u
 
 HERE="$(cd "$(dirname "$0")/../.." && pwd -P)"
+. "$HERE/tests/env.sh"
 # This checkout's systems, unless the caller named a registry (CI adds
 # its dependency checkouts).
-export CL_SOURCE_REGISTRY="${CL_SOURCE_REGISTRY:-$HERE//:}"
+export CL_SOURCE_REGISTRY="${CL_SOURCE_REGISTRY:-$(source_registry "$HERE")}"
 
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-adopt-links-XXXXXX")"
 trap 'rm -rf "$ROOT"' EXIT
-export ADOPT_ROOT="$ROOT"
+export ADOPT_ROOT="$(native_path "$ROOT")"
 
 run() {
-  sbcl --dynamic-space-size 4096 --non-interactive --no-userinit \
+  sbcl --dynamic-space-size "$TEST_HEAP" --non-interactive --no-userinit \
     --load "$HERE/tests/spacetime/adopt/$1" 2>&1 |
     grep -E '^(ok  |FAIL|adopt-links:|  error:)'
   return "${PIPESTATUS[0]}"

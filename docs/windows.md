@@ -1,0 +1,307 @@
+# vivace-graph on Windows
+
+With SBCL only (#10003), and new: **keep a backup elsewhere of anything that
+matters.** The engine works there, with its queries, rules, algorithms and
+spacetime layer, and their tests pass (#10010). A store can be made,
+committed to, closed and opened again, by one process after another. A
+killed process loses no commit it had reported as done: the next open
+recovers them. Copies of a store, swaps, restore, compaction and backup work
+(#10009). A store can be moved to Linux and back. Replication works, between
+Windows hosts and with Linux at either end (#10011), and so do REST and the
+GUI (#10012).
+The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
+
+## What it needs
+
+- 64-bit Windows 10 version 1803 or later, or a Server version with the
+  same calls, and SBCL. No other Lisp is supported there.
+- Quicklisp. No C compiler and no OpenSSL.
+- For `graph-db/algorithms-io`, which reads GML and Pajek files, two more
+  small libraries from Quicklisp, as on any system: `cl-yacc` and
+  `parse-number`. It reads files with Windows line ends too. Drawing a
+  graph with Graphviz has not been tried there.
+- **A local NTFS disk for the store.** A new store is about 12 GB long
+  and holds almost nothing, which only works where files can be sparse.
+  Network drives are not supported. `make-graph` refuses a disk without
+  sparse files.
+- Paths may be longer than 260 characters.
+- The optional `graph-db/geos` has not been tried there. Without it a test
+  of two shapes is coarser, or signals `geos-required-for-operation`, as
+  on any system.
+
+## Moving a store
+
+- To move a store from or to another system, copy its folder and its system
+  directory while no process has it open, with a tool that keeps holes.
+  Most do not on Windows, and the copy then takes the store's whole 12 GB;
+  it still works. In Git Bash, `tar -S` packs the holes, and its `tar` and
+  Windows' own both leave them when they unpack such an archive. Windows'
+  own spoils a path with letters outside the system's code page: start it in
+  the folder, with the archive on its standard input.
+- It need not have been closed. Open a store whose process ended with it
+  open with `:if-not-closed :recover`, as on one system. A commit that was
+  half way through its writes is then finished.
+- A snapshot replays on the other system too.
+- Tested in both directions between Linux and Windows on x86-64
+  (`store-exchange-suite`).
+
+## Files
+
+- Files take the permissions of their folder; there is no file mode.
+- Windows refuses to rename or delete a file that a program holds
+  without sharing deletes, as virus scanners and backup tools may for a
+  moment. A rename or a delete waits for up to a second, then signals
+  a `win32-error` with code 32.
+- A directory cannot be renamed while any file in it is open. Swapping a
+  shadow in, restoring and replacing a store rename directories: each
+  waits up to `graph-db::*folder-wait*` seconds, 10, then signals a
+  `win32-error` with code 5. The store is then as it was; only a
+  compaction stopped between its two renames is finished by the next
+  open.
+- What closes a store and goes on with its files (a shadow, a swap, a
+  restore, a migration, a compaction) waits as long for a held `.dirty`
+  marker, then signals `dirty-marker-left-error`; `detach-store` warns and
+  returns its handle. Delete the marker by hand and go on.
+- A copy of a store, a shadow or `:migration-backup`, needs an NTFS disk
+  too: one without sparse files is refused.
+- **Keep the store's folder out of virus scans and file backups while it
+  is open.** A program that reads its files whole makes them take their
+  full 12 GB until the store is closed. Back up a copy made with
+  `shadow-store`, or a snapshot.
+- A commit does not wait for a program that holds its log file, a virus
+  scanner for instance: it marks the file as applied, logs a warning and
+  goes on. Nothing replays a marked file, and a later commit, the close or
+  the next open deletes it (#10027). If it can neither mark nor delete it,
+  the next commit is refused with `older-transaction-unsettled-error`
+  until the file is free (#10029).
+- An open that has transactions to replay must be able to mark them. One
+  whose file a program lets nobody write to, for longer than a second,
+  is not applied: the open signals a `win32-error` with code 32 that names
+  the file, and the next open replays it. A slave connects again instead.
+- A mapped file cannot be deleted or replaced by an ordinary delete, nor
+  cut shorter. Close the graph first.
+- A flush hands a mapped file over in pieces of 64 MB. While Windows is
+  writing the same pages, or NTFS's own journal is full, it tries again
+  for up to a second.
+- A junction counts as a link, as a symbolic link does: what deletes a
+  directory of the store's removes it and leaves its target alone.
+- A commit is refused with `disk-room-low-error`, with nothing changed,
+  while the store's disk has less free than 256 MB
+  (`*minimum-disk-room*`; NIL turns the check off) and twice the
+  transaction's size. So is an open that has transactions to replay.
+  Reading goes on. Free some space and try again: nothing needs repair. A
+  bulk load that writes no log is asked for the 256 MB alone, so keep its
+  transactions under 100 MB, or more room free.
+- A slave asks the same before it applies a transaction, and a device
+  before each thing it pulls. The slave writes nothing, waits and asks its
+  master again, so it needs only the room. The device's `peer-sync` signals the error;
+  sync again once there is room.
+- **Still, do not let the disk fill.** A store's holes take no room until
+  they are written, so another program can fill the disk under a commit.
+  Tried on a full 3 GB disk, 2026-12-24:
+  - A commit that finds no room for its log file signals error 112 and
+    changes nothing.
+  - One that has its log and finds no room for its data signals
+    `EXCEPTION_IN_PAGE_ERROR` in the thread that commits. The open graph
+    then shows part of it, and the log file stays. **Commit nothing more:
+    close the store, free some space and open it.** The open applies the
+    whole transaction, and would do so over anything committed since
+    (#10029).
+  - No commit that was reported as done was lost, and no close hid a
+    failure. Data written into a hole has its room from then on.
+  - With no space at all a store does not open: error 112.
+- A close that could not save everything signals
+  `close-lost-writes-error` and leaves the store marked as not closed
+  cleanly (#10021). Recovery does not bring such writes back; a backup
+  does.
+
+## Replication
+
+- A master and its slaves, and a hub and its devices, work as on Linux,
+  and the two systems can be mixed.
+- **The firewall.** The first time a program listens, Windows asks whether
+  the network may reach it. A question that is dismissed leaves rules that
+  block the program, `sbcl.exe` for instance: slaves and devices on other
+  hosts then get no answer, and go on trying. Change the inbound rules, or
+  bring them in through a tunnel. Two programs on one host reach each other
+  whatever the rules say.
+- One port, one master or hub. One that asks for a port that another
+  program listens on, on every address or only on this host's own, gets
+  `usocket:address-in-use-error`, and a program that comes later gets an
+  error too. A port that was just closed is free at once. Only IPv6 is
+  apart: a program that comes later and listens on `[::]` can have the same
+  port number, and so can one that was there first and takes IPv6
+  connections alone.
+- Windows takes two seconds to say that nobody listens on a port, where
+  Linux says so at once. So the attempts to connect are that much slower.
+- A master that is killed or closes is noticed at once. One that vanishes,
+  its host without power for instance, is noticed in about two minutes, by
+  TCP keep-alive (`*replication-keepalive*`). That Windows takes the
+  settings is tested there; a host that really vanished was tried on Linux
+  only (`tests/slave-keepalive.sh`).
+- A slave or a device on a disk that is almost full: see "Files".
+
+## REST and the GUI
+
+- `start-rest` and `start-gui` work as on Linux. An IPv6 address works too,
+  but `::` is every IPv6 address and no IPv4 one, where Linux takes both.
+- A port that another program listens on, on every address or on the
+  server's own, gets `usocket:address-in-use-error`, as under
+  "Replication". A program that comes later and asks to share it may still
+  listen on every address beside a server that is on `127.0.0.1` only; the
+  server's own clients never reach that program.
+- What this section says of the port and of connections holds for those two
+  functions. A program that serves `make-gui-app` through a listener of its
+  own has that listener's behaviour.
+- **No HTTPS** from the server itself: see "TLS". REST takes its user's
+  password in the address of a request, so keep it on `127.0.0.1`, or put
+  a program that speaks HTTPS in front of it.
+- The firewall asks its question for a server on any other address than
+  `127.0.0.1`: see "Replication".
+- **A request for one of the GUI's files** is refused when Windows would
+  read its name otherwise than as a plain file: a drive, another host, a
+  device such as `NUL`, a stream, a name that ends in a dot.
+- A client that goes on sending after the server has answered and closed
+  holds its connection for two seconds at most, so that the answer reaches
+  it.
+- `visualize` writes `graph.dot` in the user's temporary folder unless it
+  is given a file.
+
+## REST users
+
+- **Each login runs `openssl`**, on every system. Windows has none of its
+  own. Git for Windows brings one, though not on the `PATH`; name it, or
+  another, before the first login (older ones have `mingw64` for `ucrt64`).
+  Without one a login answers 500, and the log says which program could not
+  be run and which variable names it.
+
+  ```
+  (setf graph-db::*openssl-bin*
+        "C:/Program Files/Git/ucrt64/bin/openssl.exe")
+  ```
+
+- **To add a user without `htpasswd`**, which Git does not bring, have
+  `openssl` make the entry and add it to the password file: `rpasswd` in the
+  folder the server was started in, or what `graph-db::*rest-passwd-file*`
+  says. In PowerShell:
+
+  ```
+  $OutputEncoding = New-Object Text.UTF8Encoding $false
+  $h = Read-Host "Password" |
+    & "C:\Program Files\Git\ucrt64\bin\openssl.exe" passwd -apr1 -stdin
+  Add-Content rpasswd "alice:$h"
+  ```
+
+  The password shows as it is typed. Git's other `openssl`, in `usr\bin`,
+  will not do here: it takes the line end that PowerShell adds for a part of
+  the password. Use `Add-Content`, not `>>`, which may write UTF-16 or a mark
+  at the start of the file: neither is read. To remove a user, delete the
+  line.
+- `add-rest-user` and `delete-rest-user` need `htpasswd` from Apache httpd
+  2.4: by its name from the `PATH`, or where `graph-db::*htpasswd-bin*`
+  says. They have been tried on Windows with a stand-in only.
+- The file may have Windows line ends or others, on any system.
+
+## TLS
+
+Windows has no OpenSSL, so loading `graph-db` there sets
+`:hunchentoot-no-ssl` before Hunchentoot loads. A program that wants TLS
+from Hunchentoot itself installs OpenSSL and loads Hunchentoot first.
+
+## Memory
+
+- A heap filled by many objects kills the process, as on Linux. One
+  allocation larger than what is left signals `heap-exhausted-error`.
+- Windows counts every page of heap in use against RAM plus the page
+  file. When that runs out SBCL dies, however far its own heap is from
+  its limit. Give the machine a page file that covers the heap limit
+  (`--dynamic-space-size`) of every Lisp on it.
+- The engine's mapped files are not counted against it.
+- A file that grows is not mapped again: each growth adds a view behind
+  the last, in address space reserved when the file was opened. So
+  readers take no lock, as elsewhere. `win32-map.lisp` has the calls.
+
+## Speed
+
+Operations a second unless the row says otherwise, from one full run of the
+speed suite on each machine (2026-12-25). `windows-1` is a laptop with two
+cores; `linux-xen-1` is a virtual server that was busy with other work.
+**The machines differ, and so do their SBCLs (2.6.11 and 2.6.6), so the
+ratio of the two columns is no measure of the port.** How they were taken: `docs/perf-baselines.md`.
+
+| | `windows-1` | `linux-xen-1` |
+|---|---|---|
+| nodes inserted, many to a commit | 10,801 | 5,873 |
+| nodes with an indexed slot inserted | 8,582 | 4,294 |
+| nodes looked up by id | 58,069 | 263,148 |
+| lookups in an ordered index | 23,220 | 17,376 |
+| two-hop walks between claims | 1,066 | 608 |
+| nearest ten of 20,000 vectors | 50 | 27 |
+| close and open again, in seconds | 1.9 s | 3.2 s |
+| reads and writes of several threads | 992 | 3,164 |
+| commits of one node each | 294 | 1,514 |
+| commits to eight graphs at once | 418 | 10,869 |
+
+- **Commits.** What to plan for is the last two rows. A commit takes about
+  3.4 ms on the laptop, most of it in calls to Windows about the commit's
+  files (#10026), and several graphs at once hardly do better. Put many
+  changes in one commit where the program allows it.
+- **Several writers to one graph** make about a fifth more commits a second
+  than with the lock as it was before #10056, with 4 or with 16 of them
+  (on `windows-1`, two rounds of 3 s each).
+- **Lookups by id** differ by the heap, which was 2 GB on the laptop and 16
+  GB on the server. A garbage collection lets go of the nodes that the
+  engine keeps in memory, and a small heap is collected more often. The
+  server with a 2 GB heap made 59,000 to 70,000 a second in four tries.
+
+## Running the tests
+
+In Git Bash, from the checkout:
+
+```
+tests/windows.sh             # the suites and systems that pass there
+tests/windows.sh NAME...     # these; graph-db/rules-test is a system
+tests/windows.sh --rest      # the main suite's others: what fails yet
+tests/run-suite.sh SUITE     # one suite, loaded from scratch
+```
+
+- What passes is listed in `tests/windows-suites.txt`: suites of
+  `graph-db/test`, and whole test systems, whose names have a `/`. A
+  change that makes one pass adds it.
+- The whole list takes about 67 minutes on the laptop of "Speed", the
+  nine systems about 20 of them.
+- `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
+- CI has no Windows host. Run `tests/windows.sh` after every merge into
+  the branch, and after one that touches commits or recovery also these,
+  one at a time:
+
+  ```
+  tests/count-journal-kill.sh
+  KJ_BACKEND=bplus-tree tests/count-journal-kill.sh
+  tests/lhash-split-kill.sh
+  tests/commit-kill.sh
+  ```
+
+- `tests/replication-runs.sh` runs a master and a slave, and a hub and its
+  devices, as processes of their own, in about three minutes. With a Linux
+  host at hand it runs either end there (`tests/README.md`). Run all three
+  ways after a change to replication.
+- `tests/gui/run-page-drive.sh` clicks through the GUI's page in a
+  browser. With `ON_HOST` the browser is on a Linux host and the server
+  here (`tests/README.md`), in about four minutes. Run it after a change
+  under `gui/` or to `http-listener.lisp`. A run with node on Windows
+  itself has not been tried.
+- The heap is 2048 MB; `GRAPH_DB_TEST_HEAP` sets another.
+- Each has a temporary folder of its own, deleted after it, and is
+  stopped when less than 20 GB of the disk is free
+  (`SUITE_MIN_FREE_GB`), or after 900 seconds (`SUITE_TIMEOUT`).
+- One suite runs at a time; `SUITE_JOBS` sets another number, for the
+  suites only: the systems never run two at once. Five images
+  flushing mapped files at once ended in a blue screen in Windows' own
+  `ntfs.sys` (Windows 10 22H2, 2026-12-23), and each may take the whole
+  heap.
+- FiveAM and Drakma come from Quicklisp. The runners load
+  `tests/features.lisp` first, which has Drakma leave OpenSSL out; do the
+  same before loading a test system by hand.
+- The tests of symbolic links need Developer Mode, or skip; those of
+  `peer-compact-suite` fail without it.

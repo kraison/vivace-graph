@@ -92,6 +92,7 @@ read (GH #636 review C2)."
                    (is (= 1 (length at25)))
                    (is (= 20 (claim-commit-epoch (first at25)))))))
           (ignore-errors (close-graph g))
+          (graph-db:close-system-clock clock)
           (collect-garbage))))))
 
 (test mg-exemption-admits-the-first-edge
@@ -522,6 +523,7 @@ all."
                        (is (= ep1 (claim-commit-epoch
                                    (car (second hist))))))))))
           (ignore-errors (close-graph g))
+          (graph-db:close-system-clock clock)
           (collect-garbage))))))
 
 (test mg-old-id-resolves
@@ -603,6 +605,7 @@ edge (Review focus 2)."
                                 :system-clock ,clock)))
            (unwind-protect (let ((graph-db:*graph* ,g)) ,@body)
              (ignore-errors (close-graph ,g))
+             (graph-db:close-system-clock ,clock)
              (collect-garbage)))))))
 
 (test mg-native-write-after-a-move-has-its-own-epoch

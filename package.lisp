@@ -81,6 +81,7 @@
            #:shadow-recovery-failed
            #:shadow-recovery-failed-original
            #:shadow-recovery-failed-recovery
+           #:shadow-recovery-failed-retired
            #:graph-shadow-p
            #:graph-epoch-lease
            #:epoch-lease
@@ -139,7 +140,19 @@
            #:store-already-exists-error                  ; GH #587
            #:store-already-exists-location
            #:dirty-marker-already-gone-location
-           ;; a key that no index can hold (GH #10043)
+           ;; a close that lost something (GH #10021)
+           #:flush-failed-warning
+           #:flush-failed-path
+           #:close-lost-writes-error
+           #:close-lost-writes-location
+           #:close-lost-writes-files
+           #:dirty-marker-left-error
+           #:dirty-marker-left-warning
+           #:dirty-marker-left-location
+           #:dirty-marker-left-cause
+           ;; a disk that is almost full (GH #10008)
+           #:*minimum-disk-room*
+           #:disk-room-low-error
            #:index-entry-error
            #:index-entry-error-key
            #:index-entry-error-place
@@ -148,6 +161,9 @@
            #:write-during-commit-error-operation
            #:write-during-commit-error-node
            #:write-during-commit-error-slot
+           #:disk-room-low-location
+           #:disk-room-low-room
+           #:disk-room-low-needed
            #:older-transaction-unsettled-error
            #:commit-log-damaged-error
            #:log-behind-data-error

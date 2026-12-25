@@ -61,9 +61,7 @@
 
 ;; MAP_FIXED_NOREPLACE (Linux 4.17+).  "Place the mapping at exactly ADDR, or
 ;; fail with EEXIST" -- the opposite of MAP_FIXED, which places it there by
-;; EVICTING whatever was already mapped.  Used by
-;; EXTEND-RESERVATION-IN-PLACE (mmap.lisp) to claim the range immediately after
-;; a reservation.
+;; EVICTING whatever was already mapped.  Used by %MAP-CLAIM.
 ;;
 ;; Darwin has no equivalent, so it contributes NO BIT there (0).  That is
 ;; deliberate and it is SAFE.  Do NOT be tempted to substitute +MAP-FIXED+ as a
@@ -288,16 +286,31 @@ Signals an error if lseek or write fails (e.g. ENOSPC)."
         (error "posix write failed to extend file fd ~D to ~D bytes (wrote ~D bytes)"
                fd new-length written)))))
 
+(defun %mark-sparse (fd)
+  "Let the file of FD have holes.  Returns T: every file here may.  On
+Windows (win32.lisp) one must be asked."
+  (declare (ignore fd))
+  t)
+
+(defun %create-sparse-file (path)
+  "Make the file PATH, a pathname, empty, replacing what is there.  Returns
+PATH.  Any file here can have holes; on Windows (win32.lisp) one is made to."
+  (with-open-file (out path :direction :output :if-exists :supersede
+                            :element-type '(unsigned-byte 8))
+    (declare (ignorable out)))
+  path)
+
 (defun %posix-fchmod (fd mode)
   (cffi:foreign-funcall "fchmod" :int fd :unsigned-int mode :int))
 
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline %posix-rename))
 (defun %posix-rename (old new)
-  "rename(2): atomic, overwrites an existing target (POSIX).  Used for txn files."
+  "rename(2): atomic, overwrites an existing target.  Native names, as
+%NATIVE-PATH reads them: see %RENAME-FILE and %RENAME-DIRECTORY."
   (let ((r (cffi:foreign-funcall "rename"
-                                 :string (namestring old)
-                                 :string (namestring new)
+                                 :string (%native-path old)
+                                 :string (%native-path new)
                                  :int)))
     (when (minusp r)
       (error "posix rename failed: ~A -> ~A" old new))
@@ -307,6 +320,11 @@ Signals an error if lseek or write fails (e.g. ENOSPC)."
   "PATH as the OS reads it: a string as it is, a pathname natively, so that
 a * or [ in a name is a character, not a wildcard."
   (if (stringp path) path (uiop:native-namestring path)))
+
+(defun %file-name-part (string)
+  "STRING as part of a file's name: as it is.  Windows' differs
+(win32.lisp)."
+  string)
 
 (defun %posix-readlink (path)
   "The target of the symbolic link at PATH, a string, or NIL when PATH is no
@@ -341,14 +359,13 @@ points to."
 ;; Tests swap them with (SETF FDEFINITION).
 (declaim (notinline %posix-reopen %delete-file))
 (defun %posix-reopen (path flags)
-  "%POSIX-OPEN of the file PATH, which exists.  By this name for the port
-to Windows, where another program can hold the file (GH #10003)."
+  "%POSIX-OPEN of the file PATH, which exists.  On Windows (win32.lisp) it
+waits up to a second for a program that holds the file."
   (%posix-open path flags))
 
 (defun %delete-file (path &key (wait t))
   "Delete the file at PATH, a pathname or a namestring; signals when it
-cannot, a missing file included.  WAIT does nothing here: it is for the
-port to Windows (GH #10003)."
+cannot, a missing file included.  WAIT is Windows' alone (win32.lisp)."
   (declare (ignore wait))
   (delete-file path))
 
@@ -415,6 +432,59 @@ pointer, signals on MAP_FAILED."
 
 (defun %posix-msync (addr length flags)
   (cffi:foreign-funcall "msync" :pointer addr :unsigned-long length :int flags :int))
+
+;;; The six operations mmap.lisp maps files with; win32-map.lisp has
+;;; Windows' (GH #10003).  The first four signal on failure and leave what
+;;; was mapped as it was.  NOTINLINE: tests swap them.
+(declaim (notinline %map-reserve %map-file %map-grow %map-claim %map-flush
+                    %map-release))
+
+(defun %map-reserve (length)
+  "Reserve LENGTH bytes of address space, without access or backing.
+Returns the window's base."
+  (%posix-mmap (cffi:null-pointer) length +prot-none+
+               (logior +map-private+ +map-anonymous+ +map-noreserve+)
+               -1 0))
+
+(defun %map-file (base length fd)
+  "Map the first LENGTH bytes of the file of FD at BASE, the head of a
+reserved window.  Returns BASE."
+  ;; MAP_FIXED replaces the window's pages there and keeps the address.
+  (%posix-mmap base length
+               (logior +prot-read+ +prot-write+)
+               (logior +map-shared+ +map-fixed+)
+               fd 0))
+
+(defun %map-grow (base old-length new-length fd)
+  "Map the file of FD, mapped at BASE for OLD-LENGTH bytes, for NEW-LENGTH.
+Readers of the old bytes are not disturbed.  Returns BASE."
+  (declare (ignore old-length))
+  ;; Again from offset 0: MAP_FIXED's replacement is atomic, so no reader
+  ;; sees an unmapped address (docs/mmap-remap-race-plan.md).
+  (%map-file base new-length fd))
+
+(defun %map-claim (address length)
+  "Reserve LENGTH bytes at ADDRESS, page-aligned, for a window that ends
+there.  Returns where the range landed.  Trap: that may be elsewhere, so
+compare, and release it if so."
+  ;; Never plain MAP_FIXED, which would silently replace whatever is there:
+  ;; another graph's file, the Lisp heap, a shared library.  See
+  ;; +MAP-FIXED-NOREPLACE+ for the platforms that only take a hint.
+  (%posix-mmap (cffi:make-pointer address) length +prot-none+
+               (logior +map-private+ +map-anonymous+ +map-noreserve+
+                       +map-fixed-noreplace+)
+               -1 0))
+
+(defun %map-flush (base length fd)
+  "Put what was written to the LENGTH bytes mapped at BASE from the file of
+FD on disk.  Returns 0, or -1 on failure."
+  (declare (ignore fd))
+  (%posix-msync base length +ms-sync+))
+
+(defun %map-release (base length)
+  "Unmap the LENGTH bytes at BASE and give the range back.  Returns 0, or
+-1 on failure."
+  (%posix-munmap base length))
 
 (defun %posix-page-size ()
   "getpagesize(3): the mapping granularity, in bytes.  Present on glibc, Bionic
@@ -541,6 +611,14 @@ fails."
                   :int))
       (cffi:foreign-string-to-lisp buffer)))
   #-darwin
+  nil)
+
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %disk-room))
+(defun %disk-room (path)
+  "The octets free on the disk of the directory PATH, or NIL: not known
+here.  win32.lisp asks."
+  (declare (ignore path))
   nil)
 
 ;; Tests swap it with (SETF FDEFINITION).

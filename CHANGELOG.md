@@ -69,6 +69,78 @@ between releases; cutting a release renames it to the new version and dates it.
   value of a slot a class no longer declares. Manual, "Moving a store
   written before"; the porting guide, section 8.
 
+- **The test runners work in Git Bash on Windows** (#10003, the port's
+  first step). They share `tests/env.sh` for the source registry and the
+  heap, which `GRAPH_DB_TEST_HEAP` sets (in MB; 16384 without it, 2048
+  on Windows). On Windows `graph-db.asd` has Hunchentoot leave out
+  OpenSSL, unless Hunchentoot is already loaded. `tests/windows.sh` runs
+  the suites that pass there; `docs/windows.md` says what Windows needs.
+  `win32.lisp` stands in for `posix.lisp` there: files, locks, renames,
+  links, sparse files, random bytes and the boot identity so far. A
+  rename waits up to a second for a program that holds the file.
+
+- **Files are mapped, grown and flushed on Windows** (#10003,
+  `win32-map.lisp`). `mmap.lisp` reaches the operating system through six
+  operations, which `posix.lisp` has for Linux and macOS and
+  `win32-map.lisp` for Windows. Nothing changes on Linux and macOS.
+
+- **A store can be made, committed to, closed and opened again on
+  Windows** (#10003), and moved to Linux and back while closed. The next
+  open recovers what a killed process had committed (#10008). Shadows,
+  swaps, restore, compaction and backup work there too (#10009). What is
+  still to come: `docs/windows.md`.
+
+- **Replication on Windows** (#10011). A slave there applies every
+  transaction it is sent, also two that arrive together, and notices that
+  its master has gone and connects again. It waits on the socket itself
+  (`wait-for-socket`), since usocket's wait there misses what the stream
+  has already read and never reports the end of a connection. A master
+  or hub on a port that is taken is refused there, as on Linux, also when
+  the other program listens on one address only.
+  A slave that has left ends its session quietly, and a device tries again
+  when its hub cannot be reached, as on Linux. TCP keep-alive is on there
+  too, with the same times (`*replication-keepalive*`). On a disk that is
+  almost full a slave writes nothing and asks its master again, and a
+  device's `peer-sync` signals `disk-room-low-error`.
+  `tests/replication-runs.sh` runs the four cross-process replication runs,
+  also with one end on another host.
+
+- **A copy of a store keeps its holes on Windows** (#10009): a shadow
+  and a migration's backup of a new store take about 2 MB there, not its
+  whole 12 GB. A copy to a disk without sparse files, a USB stick with
+  exFAT for instance, is refused.
+- **A commit is refused while the disk is almost full, on Windows**
+  (#10008): `disk-room-low-error`, with less free than
+  `*minimum-disk-room*` (256 MB) and twice the transaction's size; and an
+  open that has transactions to replay. Nothing is changed. There a
+  store's files have holes, and a write into one that the disk cannot
+  take would stop a commit half applied. Linux and macOS do not check yet
+  (#10031).
+
+- **A flush on Windows goes in pieces of 64 MB** and is tried again while
+  NTFS's own journal is full, error 1502 (#10008). A guess at what keeps
+  clear of the crash of 2026-12-23, when five images flushed at once.
+
+- **The rest of the engine's suites run on Windows**, with the algorithms
+  (#10010). What failed there was the tests' own: fixtures that left their
+  system clock open, and an old store's archive with a file Windows cannot
+  delete. The clean-up of old test folders went through a
+  link or a junction there and deleted what it led to; now it stops at one.
+  `tests/windows.sh` takes whole test systems too (`graph-db/rules-test`),
+  and works in a folder whose name has letters outside ASCII, as do the kill
+  checks. `tests/run-system-tests.sh` and `tests/run-suite.sh` fail what
+  runs no checks, and `tests/windows.sh` and `tests/commit-kill.sh` fail
+  what they never came to. On Linux the clean-up of a test folder that is
+  itself a link no longer empties what it leads to.
+
+- **A store made on Linux opens on Windows, and the other way round**
+  (#10010): closed, left open, or killed half way through a commit; a
+  snapshot replays too. `store-exchange-suite` opens one of each from each
+  system, which `tests/store-exchange.sh` makes.
+
+- **`COVER_SUITES` limits `tests/coverage.sh` to the named suites** of
+  the main suite (#10003).
+
 - **`transaction-committed-p`** (#10029): whether a transaction took
   effect, for a caller whose time limit went off round it. Manual,
   Chapter 5, "A time limit round a transaction".
@@ -80,6 +152,24 @@ between releases; cutting a release renames it to the new version and dates it.
 - **`write-during-commit-error`** (#10053) and **`index-entry-error`**
   (#10043): a commit refused because of what one of your functions did, or
   a key it gave. Manual, Chapter 5, "A time limit round a transaction".
+
+- **An HTTP server on Windows has its port alone and ends its
+  connections** (#10012), for `start-gui` and `start-rest`. Windows let two
+  programs listen on one port, and gave the connections to one of them: a
+  second server is now refused, as on Linux, also when the other program
+  listens on every address and the server on one. A connection that says nothing
+  is ended at Hunchentoot's 20 s, where SBCL on Windows kept no limit and
+  the thread waited for good. An answer sent before the request was read,
+  such as the GUI's 413 for a body too large, arrives: Windows throws away
+  what a client has not read yet when a server closes with input unread, so
+  the server first ends its own side and drops what still comes, for 2 s at
+  most. An IPv6 address works; USOCKET listened on every IPv4 address
+  instead.
+
+- **REST users on Windows** (#10012). `graph-db::*openssl-bin*` names the
+  `openssl` that checks a login, as `*htpasswd-bin*` names what writes the
+  password file; either may be a list of a program and its first arguments.
+  `docs/windows.md`, "REST users", says how to do without `htpasswd`.
 
 ### Changed
 
@@ -452,6 +542,26 @@ between releases; cutting a release renames it to the new version and dates it.
   a record without an `:id`; and a slave made with `:replay-txn-dir`,
   which restores before its transaction manager exists.
 
+- **REST reads a password file with Windows line ends** (#10012), on every
+  system: a carriage return at the end of a line was taken for a part of
+  the hash, and refused every password. A missing `htpasswd` or `openssl`
+  is an error that names the program and the variable to set.
+
+- **A REST login that cannot be checked answers 500** (#10012), on every
+  system, and the log says why: no `openssl`, one that fails, or no
+  password file. One that fails was taken for a wrong password, and
+  the others let the server print the request, with the password in it and
+  the user's hash, on its error output.
+
+- **`visualize` without a file** writes `graph.dot` in the user's temporary
+  folder on Windows (#10012), which has no `/var/tmp`.
+
+- **The GUI's browser run can have its server and its browser on two
+  hosts** (#10012), so it runs from Windows: `ON_HOST` and `ON_HOST_TREE`
+  for `tests/gui/run-page-drive.sh`. Three of its checks now wait for the
+  answer they look at. A run that is stopped halfway leaves no program
+  behind.
+
 ### Fixed
 
 - **A view's totals could be wrong for good.** After a kill the next open
@@ -520,6 +630,20 @@ between releases; cutting a release renames it to the new version and dates it.
 - **`tests/count-journal-kill.sh` could stop with "the writer did not
   start"** on a busy machine: it read the log of the round before.
 
+- **A close that could not save everything says so** (#10021).
+  `close-graph` ignored a failed flush, as on a full or failing disk,
+  and marked the store as closed cleanly. The close is still completed,
+  but then signals `close-lost-writes-error`, which names the files, and
+  `.dirty` stays: the next open refuses the store, unless given
+  `:if-not-closed :recover`. **That does not bring the lost writes
+  back**; restore a backup if they matter. A peer's sidecars that could
+  not be written count too; they were skipped silently. `detach-store`,
+  `migrate-graph` and `compact-device` stop at such a close and replace
+  nothing. A marker that cannot be deleted is `dirty-marker-left-error`;
+  it was reported as already gone. **Closing a graph a second time does
+  nothing now:** on a peer it wrote the old sidecars over the store's.
+  Vector segments are not flushed at close and are not covered.
+
 - **A process killed between two commits could bring an older value
   back** (#10027). A commit deletes its log file after it lets the
   manager lock go. A thread that had not come to it yet left an old file
@@ -530,11 +654,12 @@ between releases; cutting a release renames it to the new version and dates it.
   first. A commit whose apply is interrupted is #10029, above.
 
 - **A log file that cannot be deleted no longer fails its commit**
-  (#10008). The commit succeeds and logs a warning; a later commit, the
-  close or the next open deletes the file. A commit refused because it
-  could not be logged marks its file too, so that no open applies it. A
-  memory graph's checkpoint deletes its journal from the oldest file on,
-  and stops at one that stays.
+  (#10008), as when another program holds it on Windows. The commit
+  succeeds and logs a warning; a later commit, the close or the next open
+  deletes the file. A commit refused because it could not be logged
+  marks its file too, so that no open applies it. A memory graph's
+  checkpoint deletes its journal from the oldest file on, and stops at
+  one that stays.
 
 - **A transaction is replayed only when its file can be marked** (#10027).
   An open, and a slave, open the file for writing first. One that cannot
@@ -550,10 +675,54 @@ between releases; cutting a release renames it to the new version and dates it.
   longer replays it over newer ones** (#10035). The copy is marked as
   applied before it gets its name.
 
+- **Compacting or migrating a peer store no longer writes 2 GB of zeros**
+  (#10066). The index of applied operations was copied without its holes,
+  on every platform; a nearly empty device took 17 seconds to compact.
+- **A close that left only its `.dirty` marker strands nothing** (#10009).
+  `shadow-store`, `swap-in-shadow`, `restore-system`, `migrate-graph`,
+  `open-graph`'s `:migrate` and `compact-device` stopped when another
+  program held the marker for a moment. They try for ten seconds more
+  (`graph-db::*folder-wait*`) before they signal
+  `dirty-marker-left-error`; `detach-store` then returns its handle with
+  the new `dirty-marker-left-warning`, as the store is closed and saved.
+- **A store's folder may have any name Windows allows** (#10009). In one
+  with a `^` in its name no store could be made on Windows, as every
+  rename dropped the `^`. A shadow, a swap and a restore of a store whose
+  folder has a `^` or a `[` made a second folder with an escape in its
+  name. (`[`, `*` and `?` on Linux and macOS: #10020.)
+- **A class may have any name on Windows** (#10009). A class or slot with
+  a `<`, `:` or another character that Windows refuses in a file's name
+  could not have a vector index: its first commit failed. The segment
+  file's name has such a character as `%` and two hex digits there; a
+  store from Linux or macOS makes the file again at its first open.
+- **A swap that cannot finish puts the old store back** (#10009). When
+  `swap-in-shadow` could not rename the shadow into place, the store was
+  left closed under its `-retired-` name, and the reopen that followed
+  made an empty directory that `repair-interrupted-swap` took for the
+  store. The old store now gets its name back and serves again, and the
+  error is the rename's own. If that fails too, `shadow-recovery-failed`
+  names the directory (`shadow-recovery-failed-retired`) and the repair.
+  `restore-system` did put the old store back, but hid a failure to, with
+  the same empty directory: it signals the same error now.
+- **Discarding a shadow, or pruning a retired generation, stops at links**
+  (#10009). `discard-shadow` and `prune-retired-generations` removed a
+  link or junction in the directory together with what it led to on
+  Windows; and a shadow's path that is itself a link lost its target's
+  files. Only the link goes now, on every platform. A directory that
+  cannot be read is an error, and not journaled as deleted.
+- **The system journal is mended on Windows too** (#10008). Its torn last
+  record was cut off while the journal was still open for reading, which
+  Windows refuses. It is cut off after the read now, on every platform.
+
 - **A store's second migration record on CCL** (#10014): its
   `rename-file` refuses a target that exists. The record, a slave's
   received transaction and a kept `.committed` file are now renamed by
   `rename(2)`, as the engine's other files are.
+
+- **A delete waits for a program that holds the file, on Windows**
+  (#10008), up to a second, as a rename does. The engine deletes a
+  store's files through `%delete-file`, which is `cl:delete-file` on
+  Linux and macOS. Copies, restore and backup follow with #10009.
 
 - **A killed peer forgot who had last edited what** (#10041). The stamp
   of each field, which says which of two edits is the later, was written
@@ -1020,6 +1189,17 @@ between releases; cutting a release renames it to the new version and dates it.
   pool, and nothing has called it since the initial import: the engine
   takes buffers with `get-buffer` and never gives them back. It was not
   exported.
+
+### Security
+
+- **The GUI on Windows asks for no file but its own** (#10012). A request
+  path went into a file name as it came, and Windows reads some names in
+  another way: for `/%5C%5CHOST%5Cshare%5Cx` it logs in at HOST as the user
+  who runs the server, before the GUI could refuse the path. Drives, pipes,
+  devices, a file's hidden streams and names whose end Windows drops are now
+  refused before anything is looked up. A link under the static folder that
+  leads out of it was followed there, as SBCL's `truename` on Windows does
+  not see links; the GUI now asks Windows where the file is.
 
 ## [5.3.1] - 2026-12-11
 

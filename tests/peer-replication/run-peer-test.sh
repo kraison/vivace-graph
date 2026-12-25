@@ -16,6 +16,7 @@
 #                       (default: "sbcl --non-interactive --load"; e.g. "ecl --load")
 #   REPL_HUB_LISP_CMD   override just the hub  (default: REPL_LISP_CMD)
 #   REPL_DEVICE_LISP_CMD override just the device (default: REPL_LISP_CMD)
+#   REPL_MASTER_HOST    where the device connects (default: localhost)
 #   REPL_PORT           TCP port for the hub listener (default: random high port)
 #
 # The ship-to-Android configuration is an SBCL hub and an ECL device:
@@ -26,8 +27,12 @@
 # check (seed + purge + schema-compat), else 1.
 
 set -u
-HERE="$(cd "$(dirname "$0")" && pwd)"
-LISP_CMD="${REPL_LISP_CMD:-sbcl --non-interactive --load}"
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+. "$HERE/../env.sh"
+# This checkout, not one that Quicklisp knows.
+export CL_SOURCE_REGISTRY="$(source_registry "$(cd "$HERE/../.." && pwd -P)")"
+SBCL="sbcl --dynamic-space-size $TEST_HEAP --non-interactive --load"
+LISP_CMD="${REPL_LISP_CMD:-$SBCL}"
 HUB_LISP_CMD="${REPL_HUB_LISP_CMD:-$LISP_CMD}"
 DEVICE_LISP_CMD="${REPL_DEVICE_LISP_CMD:-$LISP_CMD}"
 PORT="${REPL_PORT:-$(( 19000 + RANDOM % 2000 ))}"

@@ -86,13 +86,14 @@
       (unless (wait-flag "ready")
         (format t "~&DEVICE[~A]: hub never became ready~%" *id*) (dexit 1))
       (let* ((dir    (uiop:getenv "REPL_DEVICE_DIR"))
+             (host (or (uiop:getenv "REPL_MASTER_HOST") "localhost"))
              (port   (parse-integer (uiop:getenv "REPL_PORT")))
              (a-p    (string= *id* "a"))
              (origin (if a-p *device-a-origin* *device-b-origin*))
              (g (make-graph :peer-multi-app dir
                             :peer-role :device
                             :origin-id origin
-                            :peer-host "localhost"
+                            :peer-host host
                             :replication-port port
                             :replication-key "multi-secret"
                             :buffer-pool-size 1000)))

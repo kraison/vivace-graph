@@ -112,6 +112,19 @@ sidecars, and the open after it repairs nothing."
     (setf g (pv-open #'open-graph dir))
     (is (equal '(("a" . 1)) (ppk-counts g)))))
 
+(test a-device-close-that-lost-writes-keeps-its-pull-pending
+  "GH #10021: what was pulled is not safe, whichever file was lost, and
+closing the device again does not make it so."
+  (dolist (name '("heap.dat" "applied-ops"))
+    (with-ppk-device (g dir)
+      (pv-ship g (gen-id) (pv-data "a" 0.5 0.5))
+      (signals close-lost-writes-error
+        (with-lost-flushes (path (search name path))
+          (close-graph g :snapshot-p nil)))
+      (is-true (ppk-pending-p dir) "~A" name)
+      (close-graph g :snapshot-p nil)
+      (is-true (ppk-pending-p dir) "~A, closed again" name))))
+
 (defun ppk-memory-device (opener dir)
   (funcall opener *pv-graph-name* dir
            :peer-role :device :origin-id (id16 3)
