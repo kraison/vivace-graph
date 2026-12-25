@@ -397,24 +397,24 @@ merged without this task, and #10010 stays open for it.
   `tests/README.md`: the exchange suite and its maker, systems in
   `tests/windows.sh`. The list's header: only #10011 and #10012 are left.
   The design's section 6: no larger page file was needed. The CHANGELOG.
-- [ ] **Step 2: On Windows** `tests/windows.sh`: everything in the list.
-- [ ] **Step 3: The scripts CI runs, and the kills,** one at a time on
+- [x] **Step 2: On Windows** `tests/windows.sh`: everything in the list.
+- [x] **Step 3: The scripts CI runs, and the kills,** one at a time on
   Windows: `tests/check-build-warnings.sh`, `tests/load-examples.sh`,
   `tests/saved-image-ids.sh`, `tests/spacetime/adopt-links.sh`,
   `tests/commit-kill.sh`, `tests/count-journal-kill.sh` (both backends),
   `tests/lhash-split-kill.sh`. Before Task 5 the first is given its systems
   by name, without `graph-db/algorithms-io`.
-- [ ] **Step 4: Linux check:** `store-exchange-suite`,
+- [x] **Step 4: Linux check:** `store-exchange-suite`,
   `scratch-cleanup-suite`, `mvcc-suite`, `type-id-width-suite`,
   `commit-steps-suite`, every test system in the list,
   `tests/check-build-warnings.sh`, `tests/run-suite-test.sh`.
   `type-id-width-suite` checksums whole sparse stores: on a loaded host it
   ran past 95 seconds, so it gets ten minutes.
-- [ ] **Step 5: Coverage.** If a file of the engine changed:
+- [x] **Step 5: Coverage.** If a file of the engine changed:
   `tests/coverage.sh` and `tests/coverage-report.py changed` on both
   systems, and each line no test ran gets a test or a reason. For each fix,
   take it out and watch its test fail.
-- [ ] **Step 6: One fresh reviewer** of the whole branch, with this plan,
+- [x] **Step 6: One fresh reviewer** of the whole branch, with this plan,
   the spec and the review focus. One pass of fixes, each with a test that
   failed first.
 - [ ] **Step 7: Merge into `windows-port`,** close #10010, update #10003

@@ -170,6 +170,8 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
 - What passes is listed in `tests/windows-suites.txt`: suites of
   `graph-db/test`, and whole test systems, whose names have a `/`. A
   change that makes one pass adds it.
+- The whole list takes about 65 minutes on the laptop of "Speed", the
+  seven systems about 20 of them.
 - `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
 - CI has no Windows host. Run `tests/windows.sh` after every merge into
   the branch, and after one that touches commits or recovery also these,
