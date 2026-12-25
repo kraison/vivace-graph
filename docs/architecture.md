@@ -50,7 +50,14 @@ under the lock and signals its warnings last, in the commit figure; the
 lines cited in `transactions.lisp` are older, and `docs/commit-steps.md`
 names each step's function), and against the #10043 branch, 2026-12-24 (a
 commit calls the application's code and works out every index entry before
-the rename, and then only stores them, in the commit figure).
+the rename, and then only stores them, in the commit figure), and against
+the #10077 branch, 2026-12-25 (#10077: a plain store's commit appends its
+record to one commit log, where it takes effect, and waits after the lock
+for the log's flush: the commit figure is redrawn for it, with the roles
+that keep a file for each commit in a side note; the caller's steps, the
+log's own thread and its lock in the threads figure; `tx/` in the disk
+figure and its table; `commit-log` in the core's row 6. #10056 and #10063,
+the manager lock that is tried before a sleep, changed no figure).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -179,7 +186,10 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `graph.lisp:537-709, 974-1281, 1442-1584`;
+*Drawn from:* `commit-log.lisp` (its head, `open-commit-log`,
+`%retire-segments`) and `transactions.lisp` (`open-store-log`,
+`close-store-log`) at the #10077 branch;
+`graph.lisp:537-709, 974-1281, 1442-1584`;
 `allocator.lisp:3-8, 211-224`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
@@ -315,7 +325,9 @@ application's appender), and the per-implementation differences in what
 is recursive (`utilities.lisp:602-612`,
 `rw-lock.lisp:257-264`, `linear-hash.lisp:337-340`).
 
-*Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
+*Drawn from:* `commit-log.lisp` (`%flusher-loop`,
+`commit-log-flush-soon`, `%end-flusher`, the struct's `lock`) at the
+#10077 branch; `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:220-236, 265-323, 358-382, 481-623`;
 `peer-streaming.lisp:980, 1021, 1076-1093, 1467, 1583, 1827-1938,
 2053-2179, 2189-2230`; `rules/thresholds.lisp:217-312`;
@@ -378,7 +390,15 @@ drawn: `tx-overlay`, the `:committing` count that keeps the lagging
 version a concurrent committer may still need, and the Lamport,
 conflict and field-stamp steps a peer adds to the journal write.
 
-*Drawn from:* `transactions.lisp:19-48, 148-152, 266-285, 335-412,
+*Drawn from:* for a commit on the log, at the #10077 branch:
+`transactions.lisp` (`with-transaction`, `call-with-transaction`,
+`%commit`, `transaction-log`, `append-log-record`, `tx-level`,
+`await-durable`, `apply-transaction`, `persist-highest-transaction-id`,
+`reap-old-versions`, `replay-commit-log`, `stop-store`) and
+`commit-log.lisp` (`commit-log-append`, `%undo-append`,
+`commit-log-await`, `%flush-once`, `%flush-turn`,
+`commit-log-flush-soon`, `open-commit-log`); `docs/commit-steps.md`.
+The rest, older: `transactions.lisp:19-48, 148-152, 266-285, 335-412,
 440-477, 487-523, 610-620, 689-788, 890-949, 986-1047, 1096-1147,
 2061-2099, 2543-2550, 2626-2635, 2933-3033, 3076-3082, 3213-3248, 3277-3280,
 3432-3480, 3510-3545, 3560-3578, 3639-3685, 3704-3846, 3850-4002,
