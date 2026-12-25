@@ -3546,12 +3546,13 @@ the disk: none of them is called for it"
                (transaction-id tx))))
 
 (defmethod call-with-transaction (fun transaction-manager)
-  (let ((committed-tx nil)
-        (last-tx nil)
-        (hooks-due-p t)
-        (attempt-count 0)
-        ;; This transaction's alone: not its body's, nor its hooks'.
-        (level (shiftf *durability* nil)))
+  (let* ((committed-tx nil)
+         (last-tx nil)
+         (hooks-due-p t)
+         (attempt-count 0)
+         ;; This transaction's alone: not its body's, nor its hooks'.
+         (level *durability*)
+         (*durability* nil))
     (flet ((call-transaction-fun ()
              (let ((*transaction* (setf last-tx
                                         (create-transaction

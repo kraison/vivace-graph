@@ -781,7 +781,8 @@ Keyword arguments:
                           returns), :STRICT (and before anybody can read
                           it), or :RELAXED (within *LOG-FLUSH-INTERVAL*).
                           OPEN-GRAPH takes it too; the store does not
-                          record it.  See the manual, "Durability".
+                          record it.  See the manual, chapter 5, "When a
+                          commit is on the disk".
   :BUFFER-POOL-P          whether to start the shared node buffer pool (default T).
   :BUFFER-POOL-SIZE       buffer pool size (default 100000).
   :VERTEX-BUCKETS / :EDGE-BUCKETS

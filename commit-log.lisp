@@ -347,9 +347,9 @@ says that the commit log may be behind the store's data"
 
 (defun %flush-turn (log goal fd)
   "Flush LOG through FD, its flushing descriptor when this thread set
-FLUSHING-P, and count it to the position GOAL.  => true unless it failed: then LOG is in doubt and
-stopped, and what it had not flushed is written to a new segment.
-Interrupts are held off."
+FLUSHING-P, and count it to the position GOAL.  => true unless it
+failed: then LOG is in doubt and stopped, and what it had not flushed is
+written to a new segment.  Interrupts are held off."
   (let ((failure nil) (first nil))
     (handler-case (%posix-fdatasync fd)
       (error (c) (setf failure c)))
@@ -464,7 +464,8 @@ its own, which the first call starts and the close ends."
     (when thread
       (bt:signal-semaphore (commit-log-flusher-quit log))
       (bt:signal-semaphore (commit-log-flusher-wake log))
-      (bt:join-thread thread))))
+      ;; One that was ended from outside is no reason not to close.
+      (ignore-errors (bt:join-thread thread)))))
 
 ;;; --- Open, append, read, close --------------------------------------------
 
