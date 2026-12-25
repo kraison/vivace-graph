@@ -3,7 +3,7 @@
 # that makes another one pass adds it.
 #
 # Not here yet, each with the unit that will bring it:
-#   rest-suite, rest-http-suite              #10012
+#   rest-suite                               #10012
 
 aggregation-suite
 allocator-suite
@@ -84,6 +84,7 @@ read-your-own-writes-suite
 recovered-log-suite
 reopen-suite
 replicated-apply-suite
+rest-http-suite
 runtime-schema-suite
 schema-retraction-suite
 scratch-cleanup-suite
@@ -212,3 +213,4 @@ graph-db/acid-test
 graph-db/spacetime-test
 graph-db/rules-test
 graph-db/algorithms-test
+graph-db/gui-test

@@ -48,6 +48,16 @@ interface: the GUI is unauthenticated (GH #614)."
                         (hunchentoot::acceptor-listen-socket handle)))))
       (ignore-errors (stop-gui)))))
 
+(test start-gui-twice-on-one-port
+  "A second GUI, another program's for instance, is refused the port, and
+the first goes on (GH #10012)."
+  (with-gui-server ()
+    (signals usocket:address-in-use-error
+      (graph-db::stop-http-listener
+       (graph-db::start-http-listener (graph-db.gui:make-gui-app)
+                                      :port *gui-test-port* :silent t)))
+    (is (eql 200 (gui-status-at-once "/")))))
+
 (test start-gui-on-a-taken-port-signals-and-stays-stopped
   "START-GUI on a port another socket holds signals in the caller and
 leaves the GUI stopped, so a later START-GUI starts (GH #614)."

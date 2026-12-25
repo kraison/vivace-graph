@@ -344,20 +344,36 @@ NIL."
               (%socket-ready-p (%socket-fd socket) seconds)))
 
 #+win32
-(defun %listen-exclusively (port)
-  "LISTEN-ON-PORT where two programs may share a port, one of them on a single
-address, unless one asks for it alone.  USOCKET cannot ask (GH #10011)."
-  (let ((socket (make-instance 'sb-bsd-sockets:inet-socket
-                               :type :stream :protocol :tcp))
-        (listening-p nil))
+(defun %address-octets (address)
+  "The octets of ADDRESS, as USOCKET:SOCKET-LISTEN takes it: a name, digits, or
+the octets.  NIL is every IPv4 address.  Signals when there is none."
+  (cond ((null address) #(0 0 0 0))
+        ((not (stringp address)) address)
+        ;; USOCKET finds no IPv6 digits here, and then listens everywhere
+        ;; (GH #10012).
+        ((string= address "::") (make-array 16 :initial-element 0))
+        ((find #\: address) (usocket:ipv6-host-to-vector address))
+        (t (usocket:get-host-by-name address))))
+
+#+win32
+(defun %listen-exclusively (port &key address (backlog 5))
+  "A listener for octets on PORT of ADDRESS, where two programs may share a
+port, one of them on a single address, unless one asks for it alone.  USOCKET
+cannot ask (GH #10011)."
+  (let* ((host (%address-octets address))
+         (socket (make-instance (if (= 16 (length host))
+                                    'sb-bsd-sockets:inet6-socket
+                                    'sb-bsd-sockets:inet-socket)
+                                :type :stream :protocol :tcp))
+         (listening-p nil))
     (unwind-protect
          (usocket:with-mapped-conditions ()
            (unless (%setsockopt-int (sb-bsd-sockets:socket-file-descriptor
                                      socket)
                                     +sol-socket+ +so-exclusiveaddruse+ 1)
              (error "Port ~D cannot be had alone: setsockopt failed." port))
-           (sb-bsd-sockets:socket-bind socket #(0 0 0 0) port)
-           (sb-bsd-sockets:socket-listen socket 5)
+           (sb-bsd-sockets:socket-bind socket host port)
+           (sb-bsd-sockets:socket-listen socket backlog)
            (prog1 (usocket::make-stream-server-socket
                    socket :element-type '(unsigned-byte 8))
              (setf listening-p t)))

@@ -131,6 +131,18 @@ between releases; cutting a release renames it to the new version and dates it.
   (#10043): a commit refused because of what one of your functions did, or
   a key it gave. Manual, Chapter 5, "A time limit round a transaction".
 
+- **An HTTP server on Windows has its port alone and ends its
+  connections** (#10012), for `start-gui` and `start-rest`. Windows let two
+  programs listen on one port, and gave the connections to one of them: a
+  second server is now refused, as on Linux. A connection that says nothing
+  is ended at Hunchentoot's 20 s, where SBCL on Windows kept no limit and
+  the thread waited for good. An answer sent before the request was read,
+  such as the GUI's 413 for a body too large, arrives: Windows throws away
+  what a client has not read yet when a server closes with input unread, so
+  the server first ends its own side and drops what still comes, for 2 s at
+  most. An IPv6 address works; USOCKET listened on every IPv4 address
+  instead.
+
 ### Changed
 
 - **Commits slow down far less as writers are added, on SBCL**
