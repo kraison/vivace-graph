@@ -1,14 +1,13 @@
 # vivace-graph on Windows
 
 **In progress** (#10003, on the branch `windows-port`), with SBCL only. The
-engine works there, with its queries, rules and spacetime layer, and their
-tests pass (#10010). A store can be made, committed to, closed and opened
-again, by one process after another. A killed process loses no commit it had
-reported as done: the next open recovers them. Copies of a store, swaps,
-restore, compaction and backup work (#10009). A store can be moved to Linux
-and back. Not ported yet: replication (#10011), REST and the GUI (#10012).
-Not tried as a whole yet: `graph-db/algorithms`, whose tests need two more
-libraries (#10010). **Keep a backup elsewhere of anything that matters.**
+engine works there, with its queries, rules, algorithms and spacetime layer,
+and their tests pass (#10010). A store can be made, committed to, closed and
+opened again, by one process after another. A killed process loses no commit
+it had reported as done: the next open recovers them. Copies of a store,
+swaps, restore, compaction and backup work (#10009). A store can be moved to
+Linux and back. Not ported yet: replication (#10011), REST and the GUI
+(#10012). **Keep a backup elsewhere of anything that matters.**
 The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 ## What it needs
@@ -16,6 +15,10 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 - 64-bit Windows 10 version 1803 or later, or a Server version with the
   same calls, and SBCL. No other Lisp is supported there.
 - Quicklisp. No C compiler and no OpenSSL.
+- For `graph-db/algorithms-io`, which reads GML and Pajek files, two more
+  small libraries from Quicklisp, as on any system: `cl-yacc` and
+  `parse-number`. It reads files with Windows line ends too. Drawing a
+  graph with Graphviz has not been tried there.
 - **A local NTFS disk for the store.** A new store is about 12 GB long
   and holds almost nothing, which only works where files can be sparse.
   Network drives are not supported. `make-graph` refuses a disk without
@@ -171,7 +174,7 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
   `graph-db/test`, and whole test systems, whose names have a `/`. A
   change that makes one pass adds it.
 - The whole list takes about 65 minutes on the laptop of "Speed", the
-  seven systems about 20 of them.
+  eight systems about 20 of them.
 - `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
 - CI has no Windows host. Run `tests/windows.sh` after every merge into
   the branch, and after one that touches commits or recovery also these,
