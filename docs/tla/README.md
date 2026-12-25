@@ -162,7 +162,7 @@ limit, and in two cases any thread may be.
 
 | The design | TLC |
 |---|---|
-| **as designed**, nobody leaving, and two of three leaving | **holds** (164,165 and 266,959 states) |
+| **as designed**, nobody leaving, and two of three leaving | **holds** (320,597 and 484,539 states) |
 | as designed: a sleeper that stays gets the lock, beside two that leave | holds |
 | without the reservation | passed without bound; a sleeper starves |
 | without the look at the reservation before the mutex is taken | a sleeper the lock is kept for is kept out for ever |
@@ -171,7 +171,7 @@ limit, and in two cases any thread may be.
 | a leaver that keeps its reservation | a reservation for a thread that is gone |
 | a leaver that swallows its wake | a lost wake |
 | a leaver that wakes the next only when it was woken or reserved itself | a lost wake: it was woken, and left before its look |
-| **as designed**, one thread that may stop while it waits, and beside one that may leave | **holds** (1,221,856 and 1,461,023 states) |
+| **as designed**, one thread that may stop while it waits, and beside one that may leave | **holds** (1,998,334 and 2,353,229 states) |
 | as designed: two threads beside one that is stopped for good | both get the lock |
 | a reservation that does not lapse | one stopped thread holds up the others for ever |
 | a reservation that may lapse though its thread is only slow | no rule breaks; a thread that lapses every time never gets the lock |

@@ -183,8 +183,8 @@ bookkeeping and on while the thread waits.
 `docs/tla/TriedLock.tla`, before the code: three threads that take and
 release the lock for ever, each of which may try, sleep and be woken;
 two of them may leave at any step while they wait, and each may stop
-wanting the lock. `docs/tla/check-tried-lock.sh` runs it: 164,000 to
-295,000 states a case. Checked:
+wanting the lock. `docs/tla/check-tried-lock.sh` runs it: 19 cases by
+the end (sections 12 and 13), up to 7 million states. Checked:
 
 - two threads never hold the lock together;
 - a reservation is always for a thread in the queue, and is gone once
