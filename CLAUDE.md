@@ -176,6 +176,15 @@ Scratch locations differ between the two generations of tests:
   `#+ecl` arms. ECL's default GC heap cap (4 GB) is below what the suites
   need (`STORAGE-EXHAUSTED`); raise it early with
   `(ext:set-limit 'ext:heap-size 0)`.
+- **The engine runs on Windows too (SBCL), and no CI host sees a break
+  there** (#10003). A function added to `posix.lisp` needs its twin of the
+  same name in `win32.lisp` or `win32-map.lisp`. Windows refuses to rename
+  or delete a file that a Lisp stream has open: close it first, and delete
+  a store's files with `%delete-file`. usocket's wait misses input there:
+  use `wait-for-socket`. After a change to files, locks, mapping or
+  sockets run the suites it touches with `tests/windows.sh` on a Windows
+  host; without one at hand, say so in the handoff. `docs/windows.md` has
+  the rest.
 - **Engine traps:**
   - a special variable that an earlier-compiled file binds must be
     `defvar`ed in `globals.lisp` or earlier in `graph-db.asd`'s chain; a
