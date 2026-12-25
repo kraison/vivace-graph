@@ -143,11 +143,13 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 
 - **Each login runs `openssl`**, on every system. Windows has none of its
   own. Git for Windows brings one, though not on the `PATH`; name it, or
-  another, before the first login. Without one a login answers 500, and the
-  server's error output says which program it could not run.
+  another, before the first login (older ones have `mingw64` for `ucrt64`).
+  Without one a login answers 500, and the server's error output says which
+  program it could not run.
 
   ```
-  (setf graph-db::*openssl-bin* "C:/Program Files/Git/usr/bin/openssl.exe")
+  (setf graph-db::*openssl-bin*
+        "C:/Program Files/Git/ucrt64/bin/openssl.exe")
   ```
 
 - **To add a user without `htpasswd`**, which Git does not bring, have
@@ -158,13 +160,15 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   ```
   $OutputEncoding = New-Object Text.UTF8Encoding $false
   $h = Read-Host "Password" |
-    & "C:\Program Files\Git\usr\bin\openssl.exe" passwd -apr1 -stdin
+    & "C:\Program Files\Git\ucrt64\bin\openssl.exe" passwd -apr1 -stdin
   Add-Content rpasswd "alice:$h"
   ```
 
-  The password shows as it is typed. Use `Add-Content`, not `>>`, which may
-  write UTF-16 or a mark at the start of the file: neither is read. To
-  remove a user, delete the line.
+  The password shows as it is typed. Git's other `openssl`, in `usr\bin`,
+  will not do here: it takes the line end that PowerShell adds for a part of
+  the password. Use `Add-Content`, not `>>`, which may write UTF-16 or a mark
+  at the start of the file: neither is read. To remove a user, delete the
+  line.
 - `add-rest-user` and `delete-rest-user` need `htpasswd` from Apache httpd
   2.4: by its name from the `PATH`, or where `graph-db::*htpasswd-bin*`
   says. They have been tried on Windows with a stand-in only.
