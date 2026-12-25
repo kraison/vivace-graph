@@ -345,13 +345,13 @@ waiter is told and before anything else (GH #10077; spec, section 5)."
 says that the commit log may be behind the store's data"
                  (%note-file log) c))))
 
-(defun %flush-turn (log goal)
-  "Flush LOG, whose FLUSHING-P this thread has set, and count it to the
-position GOAL.  => true unless it failed: then LOG is in doubt and
+(defun %flush-turn (log goal fd)
+  "Flush LOG through FD, its flushing descriptor when this thread set
+FLUSHING-P, and count it to the position GOAL.  => true unless it failed: then LOG is in doubt and
 stopped, and what it had not flushed is written to a new segment.
 Interrupts are held off."
   (let ((failure nil) (first nil))
-    (handler-case (%posix-fdatasync (commit-log-flush-fd log))
+    (handler-case (%posix-fdatasync fd)
       (error (c) (setf failure c)))
     (bt:with-lock-held ((commit-log-lock log))
       (cond ((not failure)
@@ -382,17 +382,19 @@ data: what it had not flushed could not be written again (~A)"
   "Make a flush of LOG, unless another thread is in one; with ALWAYS, once
 that one has ended.  => NIL when it failed or the log is in doubt."
   (holding-off-interrupts
-    (let ((goal nil))
+    (let ((goal nil) (fd nil))
       (loop
         (bt:with-lock-held ((commit-log-lock log))
           (cond ((commit-log-in-doubt log) (return))
                 ((not (commit-log-flushing-p log))
+                 ;; The descriptor too: a new segment changes it.
                  (setf (commit-log-flushing-p log) t
-                       goal (commit-log-appended log))
+                       goal (commit-log-appended log)
+                       fd (commit-log-flush-fd log))
                  (return))
                 (always (%log-wait log))
                 (t (return)))))
-      (cond (goal (%flush-turn log goal))
+      (cond (goal (%flush-turn log goal fd))
             (t (not (commit-log-in-doubt log)))))))
 
 (defun %not-durable (log)
