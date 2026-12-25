@@ -2,7 +2,10 @@
 
 GH #10051 (the audit this came out of), #10056 (the lock). Designed
 2026-12-24 with Kevin; the decisions in section 1 are his, with their
-dates on #10051. Not yet approved. Nothing here is built: the numbers
+dates on #10051. Approved by him on 2026-12-24 with the choices of
+section 14; the tracker is #10085. The model of 2026-12-25 changed
+sections 4 and 5 in six places, listed in section 14 for him to
+confirm. Of the units of section 15 the lock is built; the numbers
 come from a throwaway prototype (section 3).
 
 This is the first of three designs. The second is checkpoints and
@@ -134,10 +137,16 @@ A record:
   the wire does not change, and neither does `*peer-protocol-version*`.
   The stamps are not sent, as now.
 - **A new segment** begins when the last is 64 MiB, and at each open.
-  The directory is flushed when one is made.
+  The directory is flushed when one is made. **Its header says where
+  the segment before it ends**, and nothing beyond that is read there.
 - **Reading stops at the first record that is not whole** (short, or
   its CRC wrong) in the last segment, and the segment is cut there. In
-  an earlier segment that is damage: the open refuses, and names it.
+  an earlier segment, before the end its successor names, that is
+  damage: the open refuses, and names it.
+- **An open flushes the log it found**, after the cut and before the
+  new segment, the replay and the feed. A killed process leaves records
+  that were never flushed; a later flush is of the new segment only,
+  and would leave a commit on the disk without the ones before it.
 - **Segments are retired in the background**, never by a commit: one
   whose last id is at or below the applied-through mark (section 6;
   for a memory graph, its image's position, section 8), below what
@@ -163,14 +172,20 @@ with the file's steps replaced:
 | 10 | `:flushed`: wait until the log is flushed past this record. Hooks | delete the file |
 
 - **An append that fails** truncates the log back to where the record
-  began, and the commit is refused. If the truncate fails too, the
-  record may be whole on disk, so it counts as committed and the store
-  stops and recovers (#10045), as the other design has it for a name
-  that cannot be taken back.
+  began, **flushes that**, and the commit is refused. Without the
+  flush a power loss can bring back a record the system had already
+  written, of a commit that was refused. If the truncate fails, the
+  record may be whole or not, so the store stops, and the commit
+  signals `commit-not-durable`: the next open applies it if it is
+  whole, and cuts it off if not. If the flush of the cut fails, that
+  is a flush that fails.
 - **The flush** (step 10) is shared: the first thread that needs one
   flushes up to what is appended by then, and every thread whose
   record that covers returns with it. A thread waits only while
-  another is flushing.
+  another is flushing. **A flush counts up to the end of the last
+  record that was appended whole when it began**: not to the size of
+  the file, which can hold a record whose append failed, and not to
+  what is appended when it ends.
 - **`:relaxed`** skips step 10. A thread of the store flushes every
   `*log-flush-interval*`, when something is unflushed.
 - **A flush that fails stops the store**, at once and for every
@@ -179,17 +194,20 @@ with the file's steps replaced:
   This is one more cause for #10045, with a step of its own, because
   those commits are applied, and the mark is past them:
   - **The octets of every record stay in memory until it is flushed.**
-  - The stopped store writes the unflushed records to a new segment
-    and flushes that. Then the log has them, and the store recovers
-    as in the other design.
-  - If that fails too, the store stays stopped, and says that its log
-    is behind its data: its slaves and devices have to be synced whole
-    once it is back, and a checkpoint (the second design) is what
-    restores it.
+  - **The store first says on the disk that its log is in doubt**
+    (`tx/log-in-doubt`), then writes the unflushed records to a new
+    segment and flushes that, and takes the note away. Then the log
+    has them, and the store recovers as in the other design.
+  - If that fails too, or the process ends before it, the note stays
+    and the store stays shut, through a restart too: an open refuses
+    it and says that its log may be behind its data. Its slaves and
+    devices have to be synced whole once it is back, and a checkpoint
+    (the second design) is what restores it.
   - **A commit that was waiting for that flush signals
-    `commit-not-durable`**: it took effect, and whether it is on disk
-    is not known. That is a third outcome beside "nothing happened"
-    and "done", and only this failure gives it.
+    `commit-not-durable`**: whether it stands is not known until the
+    store is open again. That is a third outcome beside "nothing
+    happened" and "done". Only a failure of the log gives it: this
+    one, or a record that cannot be cut off again.
 - **The call that flushes:** `fdatasync` on Linux; `fcntl
   F_FULLFSYNC` on macOS, where `fsync` does not reach the disk;
   `FlushFileBuffers` on Windows.
@@ -348,6 +366,15 @@ Mine, for Kevin to confirm or change:
 4. The lock is tried first on SBCL only, until measured elsewhere.
 6. A failed flush gives a waiting commit a third outcome,
    `commit-not-durable` (section 5).
+9. (2026-12-25, from the model; `docs/tla/README.md` has the case
+   that fails without each.) The cut after a failed append is flushed
+   before the commit is refused. A cut that fails gives
+   `commit-not-durable`, where section 5 said that the commit counts
+   as made: its record may not be whole. A flush counts up to what was
+   appended whole when it began. An open flushes the log it found. A
+   segment's header says where the one before it ends. A store whose
+   flush failed says so in a file, so that it stays shut through a
+   restart.
 7. The storage version changes, stamped in place: a major release
    (section 9).
 8. No release claims that a store survives a power loss until the
