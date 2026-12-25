@@ -16,6 +16,7 @@
            #:cleanup-scratch-run
            #:delete-scratch-tree
            #:sweep-stale-scratch
+           #:make-symlink
            #:*scratch-prefixes*))
 
 (in-package #:graph-db-test-scratch)
@@ -169,3 +170,43 @@ Trap: everything under the parent dies -- close mmaps first."
     (setf *scratch-run-directory* nil)
     (when dir
       (delete-scratch-tree dir))))
+
+(defun %bare (path)
+  "PATH's native name without its last slash."
+  (string-right-trim "/" #-win32 (namestring path)
+                         #+win32 (graph-db::%native-path path)))
+
+#+win32
+(defun %windows-link (target link flags)
+  "CreateSymbolicLinkW with FLAGS, native paths.  Returns false where this
+user may not: without administrator's rights, only Developer Mode allows it."
+  (cffi:with-foreign-string (to (substitute #\\ #\/ target)
+                                :encoding :utf-16le)
+    (cffi:with-foreign-string (from link :encoding :utf-16le)
+      (not (zerop (logand 255 (cffi:foreign-funcall
+                               "CreateSymbolicLinkW" :pointer from
+                               :pointer to :uint32 flags :uint32)))))))
+
+#+win32
+(defun %windows-junction (target link)
+  "Make LINK a junction to the folder TARGET, native paths: Windows' older
+kind of link, which every user may make."
+  (uiop:run-program (list "cmd" "/c" "mklink" "/J"
+                          (substitute #\\ #\/ link)
+                          (substitute #\\ #\/ target)))
+  t)
+
+(defun make-symlink (target link &key junction)
+  "Symlink LINK -> TARGET; NIL where that isn't possible.  With JUNCTION a
+folder's link is a junction on Windows."
+  #-win32
+  (progn junction
+         (ignore-errors
+           (uiop:run-program (list "ln" "-s" (%bare target) (%bare link)))
+           t))
+  ;; Not ln: Git's makes a copy (GH #10010).
+  #+win32
+  (cond ((not (uiop:directory-exists-p target))
+         (%windows-link (%bare target) (%bare link) 2))
+        (junction (%windows-junction (%bare target) (%bare link)))
+        (t (%windows-link (%bare target) (%bare link) 3))))

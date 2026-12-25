@@ -1109,6 +1109,17 @@ between releases; cutting a release renames it to the new version and dates it.
   takes buffers with `get-buffer` and never gives them back. It was not
   exported.
 
+### Security
+
+- **The GUI on Windows asks for no file but its own** (#10012). A request
+  path went into a file name as it came, and Windows reads some names in
+  another way: for `/%5C%5CHOST%5Cshare%5Cx` it logs in at HOST as the user
+  who runs the server, before the GUI could refuse the path. Drives, pipes,
+  devices, a file's hidden streams and names whose end Windows drops are now
+  refused before anything is looked up. A link under the static folder that
+  leads out of it was followed there, as SBCL's `truename` on Windows does
+  not see links; the GUI now asks Windows where the file is.
+
 ## [5.3.1] - 2026-12-11
 
 ### Added

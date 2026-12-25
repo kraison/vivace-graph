@@ -58,29 +58,6 @@ and never touches non-matching names."
       (is (not (null (probe-file other-file))))
       (is (not (null (uiop:directory-exists-p near-miss)))))))
 
-(defun make-symlink (target link)
-  "Symlink LINK -> TARGET; NIL where that isn't possible."
-  #-win32
-  (ignore-errors
-    (uiop:run-program
-     (list "ln" "-s"
-           (string-right-trim "/" (namestring target))
-           (string-right-trim "/" (namestring link))))
-    t)
-  ;; Not ln: Git's makes a copy (GH #10010).
-  #+win32
-  (let ((to (%w32-bare target))
-        (from (%w32-bare link)))
-    (if (uiop:directory-exists-p target)
-        (%make-directory-link to from)
-        (cffi:with-foreign-string (to (substitute #\\ #\/ to)
-                                      :encoding :utf-16le)
-          (cffi:with-foreign-string (from from :encoding :utf-16le)
-            ;; 2: without administrator's rights.
-            (not (zerop (logand 255 (cffi:foreign-funcall
-                                     "CreateSymbolicLinkW" :pointer from
-                                     :pointer to :uint32 2 :uint32)))))))))
-
 (test sweep-skips-symlinks
   "Symlinks with matching names are SKIPPED, never followed: deleting
 through a dir link would empty its target (GH #214).  Pinned behavior:
@@ -94,8 +71,8 @@ the link itself survives too."
       (with-open-file (s victim-file :direction :output
                                      :if-does-not-exist :create)
         (write-string "keep" s))
-      (if (not (and (make-symlink victim dir-link)
-                    (make-symlink victim-file file-link)))
+      (if (not (and (graph-db-test-scratch:make-symlink victim dir-link)
+                    (graph-db-test-scratch:make-symlink victim-file file-link)))
           (skip "no symlink support on this host")
           (progn
             (is (= 0 (graph-db-test-scratch:sweep-stale-scratch

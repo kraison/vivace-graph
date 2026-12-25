@@ -37,17 +37,51 @@ The binary future swaps this serving strategy, not the layout."
 
 (defun %pathname-under-p (path root)
   "True when truename PATH sits inside truename directory ROOT."
+  ;; SBCL's truename on Windows follows no link and may name another drive.
+  #+win32
+  (let ((path (graph-db::%posix-realpath path))
+        (root (graph-db::%posix-realpath root)))
+    (and path root
+         (uiop:string-prefix-p
+          (concatenate 'string (string-right-trim "/" root) "/") path)))
+  #-win32
   (let ((pd (pathname-directory path))
         (rd (pathname-directory root)))
     (and (>= (length pd) (length rd))
          (equal (subseq pd 0 (length rd)) rd))))
 
+#+win32
+(defun %windows-reads-otherwise-p (name)
+  "True when NAME, one part of a request path, is no plain file name to
+Windows, or to SBCL there: a drive, a stream, a device, a wildcard, an
+escape, or an end that is dropped (GH #10012)."
+  (let ((base (string-upcase
+               (string-right-trim " " (subseq name 0 (position #\. name))))))
+    (or (some (lambda (char)
+                (or (find char "\\:*?\"<>|^") (< (char-code char) 32)))
+              name)
+        (find (char name (1- (length name))) ". ")
+        (member base '("CON" "PRN" "AUX" "NUL" "CONIN$" "CONOUT$")
+                :test #'string=)
+        ;; COM0 to COM9 and LPT0 to LPT9; raised 1, 2 and 3 count, too.
+        (and (= 4 (length base))
+             (member (subseq base 0 3) '("COM" "LPT") :test #'string=)
+             (or (digit-char-p (char base 3))
+                 (member (char-code (char base 3)) '(#xB9 #xB2 #xB3)))))))
+
+;; NOTINLINE: a test swaps it, to see what is looked up.
+(declaim (notinline %static-truename))
+(defun %static-truename (pathname)
+  "The truename of the file at PATHNAME, or NIL."
+  (ignore-errors (probe-file pathname)))
+
 (defun %safe-static-path (path-info root)
   "PATH-INFO resolved to an existing file strictly under ROOT, or NIL.
-Component screen (.., empty, leading ~) plus a TRUENAME containment
-check: PROBE-FILE resolves ~ to the home directory and follows
-symlinks, so the request string alone proves nothing -- only the
-resolved truename's prefix against ROOT's does (GH #269)."
+Component screen (.., empty, leading ~, and on Windows a name that is no
+plain file's) plus a TRUENAME containment check: PROBE-FILE resolves ~ to
+the home directory and follows symlinks, so the request string alone
+proves nothing -- only the resolved truename's prefix against ROOT's does
+(GH #269)."
   (let* ((rel (string-left-trim "/" (if (string= path-info "/")
                                         "index.html"
                                         path-info)))
@@ -55,12 +89,17 @@ resolved truename's prefix against ROOT's does (GH #269)."
     (when (and (plusp (length rel))
                (notany (lambda (p)
                          (or (string= p "..") (string= p "")
-                             (char= (char p 0) #\~)))
+                             (char= (char p 0) #\~)
+                             ;; Before the lookup: asking for //HOST/ makes
+                             ;; Windows log in there.
+                             #+win32
+                             (and (string/= p ".")
+                                  (%windows-reads-otherwise-p p))))
                        parts))
       (let* ((merged (ignore-errors (merge-pathnames rel root)))
              (file (and merged
                         (not (wild-pathname-p merged))
-                        (ignore-errors (probe-file merged))))
+                        (%static-truename merged)))
              (true-root (ignore-errors (truename root))))
         (when (and file true-root (%pathname-under-p file true-root))
           file)))))
