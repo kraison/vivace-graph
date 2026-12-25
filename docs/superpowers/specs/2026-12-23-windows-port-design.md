@@ -386,7 +386,7 @@ Needed from him during the work, each asked for when it comes up:
   GB virtual disk that can be filled.
 - **At unit 6:** perhaps a larger page file. Not needed: every suite and
   test system in `tests/windows-suites.txt` passes with a 2 GB heap on the
-  laptop's 8 GB of RAM (2026-12-25). The algorithms are not tried yet.
+  laptop's 8 GB of RAM (2026-12-25).
 - **At the end of each phase:** pushing `windows-port`, so that CI checks
   Linux and arm64. Of this repository's branches only `experiment` and
   `master` are published.

@@ -353,14 +353,14 @@ laptop: `cl-yacc` (18,616 bytes) and `parse-number` (6,214 bytes). Without
 them only `algorithms-io`, the reader of GML and Pajek files, cannot be
 loaded.
 
-- [ ] **Step 1: Fetch the two,** and nothing else: first the dry run of what
+- [x] **Step 1: Fetch the two,** and nothing else: first the dry run of what
   `ql:quickload :graph-db/algorithms-test` would take.
-- [ ] **Step 2: Run: `graph-db/algorithms-test`.** Expected: 160 checks, one
+- [x] **Step 2: Run: `graph-db/algorithms-test`.** Expected: 160 checks, one
   skip (no Graphviz on the laptop). The 128 that need no reader pass today.
-- [ ] **Step 3:** What fails in `io-tests` is the tests' or the reader's: a
+- [x] **Step 3:** What fails in `io-tests` is the tests' or the reader's: a
   line's end or a path. Each fix has a test that failed first. The default
   path of `visualize` stays for #10012.
-- [ ] **Step 4: Add it to the list; `docs/windows.md` names the two
+- [x] **Step 4: Add it to the list; `docs/windows.md` names the two
   libraries. Commit** (`the algorithms on Windows`).
 
 If the answer is no, or has not come, the rest of the unit is built and
@@ -417,5 +417,5 @@ merged without this task, and #10010 stays open for it.
 - [x] **Step 6: One fresh reviewer** of the whole branch, with this plan,
   the spec and the review focus. One pass of fixes, each with a test that
   failed first.
-- [ ] **Step 7: Merge into `windows-port`,** close #10010, update #10003
+- [x] **Step 7: Merge into `windows-port`,** close #10010, update #10003
   with what the first phase gave. Pushing waits for Kevin's word.
