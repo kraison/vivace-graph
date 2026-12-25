@@ -12,7 +12,8 @@
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (cffi:load-foreign-library "kernel32.dll")
   (cffi:load-foreign-library "advapi32.dll")  ; the registry
-  (cffi:load-foreign-library "bcrypt.dll"))   ; random bytes
+  (cffi:load-foreign-library "bcrypt.dll")    ; random bytes
+  (cffi:load-foreign-library "ws2_32.dll"))   ; sockets
 
 ;;; ---------------------------------------------------------------------------
 ;;; Constants.  The first group is this engine's own, passed only to the
@@ -723,3 +724,14 @@ Never signals; a caller treats NIL as matching nothing."
                (coerce (md5:md5sum-string
                         (format nil "~A ~D" machine (%boot-number)))
                        'list))))))
+
+(defun %socket-ready-p (handle seconds)
+  "Wait up to SECONDS for the socket HANDLE to have something to read, its
+end or an error included, or a connection to accept.  => true then, and
+when the call fails: the read that follows says why."
+  (cffi:with-foreign-object (poll :uint8 16) ; a WSAPOLLFD
+    (setf (cffi:mem-ref poll :uint64) handle
+          (cffi:mem-ref poll :int16 8) #x300 ; POLLRDNORM and POLLRDBAND
+          (cffi:mem-ref poll :int16 10) 0)
+    (/= 0 (cffi:foreign-funcall "WSAPoll" :pointer poll :uint32 1
+                                :int (ceiling (* 1000 seconds)) :int))))

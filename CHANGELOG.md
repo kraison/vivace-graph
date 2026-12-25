@@ -68,6 +68,12 @@ between releases; cutting a release renames it to the new version and dates it.
   swaps, restore, compaction and backup work there too (#10009). What is
   still to come: `docs/windows.md`.
 
+- **Replication on Windows** (#10011). A slave there applies every
+  transaction it is sent, also two that arrive together, and notices that
+  its master has gone and connects again. It waits on the socket itself
+  (`wait-for-socket`), since usocket's wait there misses what the stream
+  has already read and never reports the end of a connection.
+
 - **A copy of a store keeps its holes on Windows** (#10009): a shadow
   and a migration's backup of a new store take about 2 MB there, not its
   whole 12 GB. A copy to a disk without sparse files, a USB stick with

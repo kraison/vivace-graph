@@ -1084,7 +1084,7 @@ on the listener so accepted sockets are binary on CCL)."
       (loop
         (when (stop-replication-p graph)
           (return))
-        (when (usocket:wait-for-input listener :timeout 1 :ready-only t)
+        (when (wait-for-socket listener 1)
           (let ((socket (usocket:socket-accept listener
                                                :element-type '(unsigned-byte 8))))
             (log:debug "Peer hub got a connection: ~A" socket)

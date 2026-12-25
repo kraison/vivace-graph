@@ -79,7 +79,7 @@ each count in CLAIMS-PER-TRANSACTION."
   "What the slave answers to the handshake: its highest id, :CLOSED when
 it closes the connection instead, NIL when STUB is stopped first."
   (loop until (%sv-stop stub)
-        when (usocket:wait-for-input socket :timeout 1/5 :ready-only t)
+        when (graph-db::wait-for-socket socket 1/5)
           return (handler-case
                      (getf (graph-db::read-plist-packet socket)
                            :highest-transaction-id)
@@ -90,8 +90,7 @@ it closes the connection instead, NIL when STUB is stopped first."
 slave answered, call the session on the socket and close it.  The last
 one's is held open until STUB is stopped."
   (loop until (or (%sv-stop stub) (null sessions))
-        when (usocket:wait-for-input (%sv-listener stub)
-                                     :timeout 1/5 :ready-only t)
+        when (graph-db::wait-for-socket (%sv-listener stub) 1/5)
           do (let ((socket (usocket:socket-accept
                             (%sv-listener stub)
                             :element-type '(unsigned-byte 8)))
@@ -115,8 +114,7 @@ session, until STUB is stopped: a master that vanished closes nothing
   (let ((open '()))
     (unwind-protect
          (loop until (%sv-stop stub)
-               when (usocket:wait-for-input (%sv-listener stub)
-                                            :timeout 1/5 :ready-only t)
+               when (graph-db::wait-for-socket (%sv-listener stub) 1/5)
                  do (let ((socket (usocket:socket-accept
                                    (%sv-listener stub)
                                    :element-type '(unsigned-byte 8)))
@@ -511,7 +509,7 @@ offset, in place of what writes to G's replication log."
 
 (defun %sv-read-packet (socket)
   "READ-PACKET, or an error when nothing comes in ten seconds."
-  (unless (usocket:wait-for-input socket :timeout 10 :ready-only t)
+  (unless (graph-db::wait-for-socket socket 10)
     (error "Nothing arrived"))
   (graph-db::read-packet socket))
 
@@ -650,6 +648,136 @@ inside the write."
                        "~D octets in: the first transaction alone" cut)))
             (close-graph g :snapshot-p nil)
             (collect-garbage)))))))
+
+;;; --- GH #10011: what a wait on a socket sees ------------------------------
+
+(defun %sv-octets-of (count)
+  (make-array count :element-type '(unsigned-byte 8) :initial-element 7))
+
+(defun %sv-read-octets (socket count)
+  "=> how many of COUNT octets SOCKET gave before its end."
+  (read-sequence (%sv-octets-of count) (usocket:socket-stream socket)))
+
+(test a-wait-sees-what-the-stream-holds
+  "The first read takes all 8 octets off the socket."
+  (%sv-with-socket-pair (client server)
+    (%sv-send server (%sv-octets-of 8))
+    (is (= 4 (%sv-read-octets client 4)))
+    (is-true (graph-db::wait-for-socket client 1))
+    (is (= 4 (%sv-read-octets client 4)))))
+
+(test a-wait-sees-the-end
+  (%sv-with-socket-pair (client server)
+    (usocket:socket-close server)
+    (is-true (graph-db::wait-for-socket client 5))
+    (signals graph-db::eof-socket-error (graph-db::read-packet client))))
+
+(test a-wait-ends-in-time
+  (%sv-with-socket-pair (client server)
+    (is-true server)
+    (let ((start (get-internal-real-time)))
+      (is (null (graph-db::wait-for-socket client 3/10)))
+      ;; A coarse clock may round it down a little.
+      (is (< 28/100
+             (/ (- (get-internal-real-time) start)
+                internal-time-units-per-second)
+             2)))))
+
+(test a-wait-sees-a-connection-to-accept
+  (let ((listener (usocket:socket-listen "127.0.0.1" 0
+                                         :element-type '(unsigned-byte 8)))
+        (client nil) (server nil))
+    (unwind-protect
+         (progn
+           (is (null (graph-db::wait-for-socket listener 1/10)))
+           (setf client (usocket:socket-connect
+                         "127.0.0.1" (usocket:get-local-port listener)
+                         :element-type '(unsigned-byte 8)))
+           (is-true (graph-db::wait-for-socket listener 5))
+           (setf server (usocket:socket-accept
+                         listener :element-type '(unsigned-byte 8)))
+           (%sv-send client (%sv-octets-of 3))
+           (is (= 3 (%sv-read-octets server 3))))
+      (dolist (socket (list client server listener))
+        (when socket (usocket:socket-close socket))))))
+
+(test two-transactions-in-one-write-both-arrive
+  "GH #10011: the second is in the stream's buffer, not at the socket."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
+    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+      (declare (ignore id1))
+      (%sv-with-slave (g stub ended-by)
+          (handshake (lambda (s)
+                       (%sv-send s (%sv-octets (append tx1 tx2)))))
+        (is-true (%sv-reaches g id2))
+        (is (null (ended-by)))
+        (is (equal '(0) (%sv-asked-ids stub)))
+        (is (equal (list 3 '(3 nil) id2) (%ra-state g)))))))
+
+(defun %sv-reset-on-close (socket)
+  "Have SOCKET's connection reset when it is closed, as when its process
+is killed: SO_LINGER, for 0 seconds."
+  (let ((type #+win32 :uint16 #-win32 :int)
+        (fd (graph-db::%socket-fd socket)))
+    (cffi:with-foreign-object (linger type 2)
+      (setf (cffi:mem-aref linger type 0) 1
+            (cffi:mem-aref linger type 1) 0)
+      (assert (zerop (cffi:foreign-funcall
+                      "setsockopt"
+                      #+win32 :uint64 #-win32 :int fd
+                      :int graph-db::+sol-socket+
+                      :int #+linux 13 #-linux #x80
+                      :pointer linger
+                      :uint32 (* 2 (cffi:foreign-type-size type))
+                      :int))))))
+
+(test a-slave-reconnects-after-a-reset
+  "GH #10011: a master killed half way through sending a transaction."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
+    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+      (let ((slave nil))
+        (%sv-with-slave (g stub ended-by)
+            (handshake
+             (lambda (s)
+               (%sv-wait (lambda () slave))
+               (apply #'%sv-send s tx1)
+               ;; A reset drops what is not read yet.
+               (%sv-reaches slave id1)
+               (apply #'%sv-send s (butlast tx2))
+               (%sv-reset-on-close s))
+             (lambda (s) (apply #'%sv-send s tx2)))
+          (setf slave g)
+          (is-true (%sv-reaches g id2))
+          (is (null (ended-by)))
+          (is (equal (list 0 id1) (%sv-asked-ids stub)))
+          (is (equal (list 3 '(3 nil) id2) (%ra-state g))))))))
+
+(test a-large-transaction-arrives-in-pieces
+  "GH #10011: with pauses longer than one wait."
+  (let ((key (make-string (* 3 (expt 2 20)) :initial-element #\a)))
+    (multiple-value-bind (handshake txs)
+        (%sv-with-master (g)
+          (with-transaction () (make-ix-claim :ns "ops" :key key :rel "at"))
+          (values (graph-db::handshake-plist g)
+                  (%sv-log-transactions (graph-db::replication-log-file g))))
+      (destructuring-bind ((id . tx)) txs
+        (let* ((all (%sv-octets tx))
+               (size (ceiling (length all) 7)))
+          (%sv-with-slave (g stub ended-by)
+              (handshake
+               (lambda (s)
+                 (loop for start from 0 below (length all) by size
+                       for n from 1
+                       do (%sv-send s (subseq all start
+                                              (min (length all)
+                                                   (+ start size))))
+                          (when (<= n 2) (sleep 12/10)))))
+            (is-true (%sv-reaches g id))
+            (is (null (ended-by)))
+            (is (equal '(0) (%sv-asked-ids stub)))
+            (is (equal (list key)
+                       (map-vertices #'ix-key g :collect-p t
+                                     :vertex-type 'ix-claim)))))))))
 
 ;;; --- The master's side of the handshake -----------------------------------
 

@@ -621,3 +621,40 @@ left as it is."
     (is (equal '(:done 3) (tries 33 '(33))))
     (is (equal '(:done 3) (tries 1502 '(33 1502))))
     (is (equal '(:refused 1) (tries 32 '(33 1502))))))
+
+(defun %w32-peek (socket)
+  "recv one octet of SOCKET without taking it.  => how many came, and the
+error's number."
+  (cffi:with-foreign-object (octet :uint8)
+    (values (cffi:foreign-funcall "recv"
+                                  :uint64 (graph-db::%socket-fd socket)
+                                  :pointer octet :int 1
+                                  :int 2 ; MSG_PEEK
+                                  :int)
+            (cffi:foreign-funcall "WSAGetLastError" :int))))
+
+(test w32-a-wait-leaves-the-socket-blocking
+  "GH #10011: a socket accepted after usocket's wait is not, and a read
+on it fails with 10035 when nothing is there yet."
+  (let ((listener (usocket:socket-listen "127.0.0.1" 0
+                                         :element-type '(unsigned-byte 8)))
+        (client nil) (server nil))
+    (unwind-protect
+         (progn
+           (setf client (usocket:socket-connect
+                         "127.0.0.1" (usocket:get-local-port listener)
+                         :element-type '(unsigned-byte 8)))
+           (is-true (graph-db::wait-for-socket listener 5))
+           (setf server (usocket:socket-accept
+                         listener :element-type '(unsigned-byte 8)))
+           (let ((writer (bordeaux-threads:make-thread
+                          (lambda ()
+                            (sleep 1/2)
+                            (graph-db::write-packet
+                             (make-array 1 :element-type '(unsigned-byte 8))
+                             client)))))
+             (multiple-value-bind (count code) (%w32-peek server)
+               (is (= 1 count) "error ~D" code))
+             (bordeaux-threads:join-thread writer)))
+      (dolist (socket (list client server listener))
+        (when socket (usocket:socket-close socket))))))

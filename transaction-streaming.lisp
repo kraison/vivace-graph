@@ -301,6 +301,20 @@ included: whatever connects to the port decides those (GH #549)."
           (log:error "~:[A slave's handshake~;~:*~A~] erred: ~A"
                      session c))))))
 
+;; NOTINLINE: tests swap it (CLAUDE.md engine traps).
+(declaim (notinline wait-for-socket))
+(defun wait-for-socket (socket seconds)
+  "Wait up to SECONDS for the usocket SOCKET to have something to read, its
+end or an error included, or a connection to accept.  => true then, else
+NIL."
+  #-win32 (and (usocket:wait-for-input socket :timeout seconds :ready-only t)
+               t)
+  ;; usocket's misses what the stream holds, and the far end's closing
+  ;; (GH #10011).
+  #+win32 (or (and (typep socket 'usocket:stream-usocket)
+                   (listen (usocket:socket-stream socket)))
+              (%socket-ready-p (%socket-fd socket) seconds)))
+
 (defun server-accept-loop (graph)
   (let ((port (replication-port graph))
         (address usocket:*wildcard-host*))
@@ -313,7 +327,7 @@ included: whatever connects to the port decides those (GH #549)."
       (loop
          (when (stop-replication-p graph)
            (return))
-         (when (usocket:wait-for-input listener :timeout 1 :ready-only t)
+         (when (wait-for-socket listener 1)
            (let ((socket (usocket:socket-accept listener
                                                 :element-type '(unsigned-byte 8))))
              (log:debug "Got a connection: ~A" socket)
@@ -512,7 +526,7 @@ brings no transaction.  Set it globally: the slave has its own thread.")
   "Wait until there is something to read from SOCKET, its end included.
 => true then, NIL when GRAPH's replication is stopped first."
   (loop until (stop-replication-p graph)
-        thereis (usocket:wait-for-input socket :timeout 1 :ready-only t)))
+        thereis (wait-for-socket socket 1)))
 
 (defun receive-transaction (socket graph)
   "Read a transaction from SOCKET and save it to GRAPH's disk.  => the
