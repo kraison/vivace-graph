@@ -188,7 +188,9 @@ between releases; cutting a release renames it to the new version and dates it.
   SSD, for a lone writer; several writers share one. A bulk load of
   many small transactions is slower unless it asks for `:durability
   :relaxed`. A transaction that only read writes nothing and waits for
-  nothing, where it wrote, renamed and deleted a file before.
+  nothing, where it wrote, renamed and deleted a file before. On
+  Windows a lone writer keeps its speed within a tenth, and sixteen make
+  more than twice as many commits a second (#10091).
   `docs/perf-baselines.md`.
 - **Old versions that cannot be removed no longer fail a commit**
   (#10043, #10077): they are removed after the commit's id is written,

@@ -257,13 +257,24 @@ ratio of the two columns is no measure of the port.** How they were taken: `docs
 | commits of one node each | 294 | 1,514 |
 | commits to eight graphs at once | 418 | 10,869 |
 
-- **Commits.** What to plan for is the last two rows. A commit takes about
-  3.4 ms on the laptop, most of it in calls to Windows about the commit's
-  files (#10026), and several graphs at once hardly do better. Put many
-  changes in one commit where the program allows it.
-- **Several writers to one graph** make about a fifth more commits a second
-  than with the lock as it was before #10056, with 4 or with 16 of them
-  (on `windows-1`, two rounds of 3 s each).
+- **Commits.** What to plan for is the last three rows. They were taken
+  before the commit log (#10077), which changed them. On `windows-1`,
+  before and after it, the middle one of three rounds (2026-12-26):
+
+  | | Before | After |
+  |---|---|---|
+  | one writer, one node to a commit | 323 | 330 |
+  | the same with `:durability :relaxed` | | 1,424 |
+  | one writer, one edit to a commit | 357 | 321 |
+  | 4 writers | 671 | 834 |
+  | 16 writers | 611 | 1,501 |
+  | reads and writes of eight threads | 1,264 | 2,542 |
+  | commits to eight graphs at once | 628 | 1,262 |
+
+  A lone commit still takes about 3 ms, now about three quarters of it the
+  flush of the disk, which it did not make before. Commits that wait at the same
+  time share one. Put many changes in one commit where the program allows
+  it.
 - **Lookups by id** differ by the heap, which was 2 GB on the laptop and 16
   GB on the server. A garbage collection lets go of the nodes that the
   engine keeps in memory, and a small heap is collected more often. The

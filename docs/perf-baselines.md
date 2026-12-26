@@ -1164,3 +1164,23 @@ GH #255.)
   total costs about 40% less. The likely reason, not profiled: a total is
   now stored once a commit, not once a row. Reports:
   `tests/perf/results/commit-plan-*`, which hold the wall times.
+
+- **#10091, the commit log on Windows** (at bc7433b, against dd1e827, the
+  engine before #10077), 2026-12-26, on `windows-1`, SBCL 2.6.11, both sides
+  in turn, three rounds. Short runs of about 30 s a side: 1,500 commits by
+  one writer, 800 for each number of writers, 3,200 reads and writes, 300
+  commits to each of eight graphs. In operations a second.
+
+  | | Before | After |
+  |---|---|---|
+  | one node to a commit | 323, 323, 314 | 328, 332, 330 |
+  | the same, `:relaxed` | | 1446, 1389, 1424 |
+  | `commit-writers-1` | 364, 343, 357 | 322, 320, 321 |
+  | `commit-writers-4` | 671, 645, 685 | 787, 842, 834 |
+  | `commit-writers-16` | 608, 650, 611 | 1559, 1501, 1497 |
+  | `concurrent-rw` | 1264, 1271, 1238 | 2542, 2494, 2570 |
+  | eight graphs | 664, 628, 529 | 1262, 1271, 1245 |
+
+  The flush that a commit now waits for costs about what the calls about
+  its own file did. A lone writer's edits are about a tenth slower.
+  Reports: `tests/perf/results/commit-log-*`.
