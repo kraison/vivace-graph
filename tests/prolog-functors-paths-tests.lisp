@@ -109,6 +109,32 @@ fails for one in it."
         (is (equal '(:ok) (select-flat (?r) (param ?c :c) (param ?l :l)
                                        (not-in-list ?c ?l) (= ?r :ok))))))))
 
+(test not-in-list-compares-any-value
+  "not-in-list/2 compares items that are no nodes as ==/2 does, and reads
+through a variable in the list (GH #628)."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (flet ((holds-p (item list)
+             (with-pfp-params (:i item :l list)
+               (and (select-flat (?r) (param ?i :i) (param ?l :l)
+                                 (not-in-list ?i ?l) (= ?r :ok))
+                    t))))
+      (loop for (item list) in '((2 (1 2)) (2.0 (1 2)) ("a" ("b" "a"))
+                                 (foo (bar foo)) ((1 "x") ((1 "x")))
+                                 (nil (1 nil)) (2 #(1 2)))
+            do (is (not (holds-p item list)) "~S is in ~S" item list))
+      (loop for (item list) in '((3 (1 2)) ("A" ("b" "a")) (baz (bar foo))
+                                 ((1 "y") ((1 "x"))) (nil (1 2)) (1 ()))
+            do (is-true (holds-p item list) "~S is not in ~S" item list)))
+    (multiple-value-bind (a b) (pfp-people)
+      (with-pfp-params (:a a :b b)
+        (is (null (select-flat (?r) (param ?a :a) (param ?b :b)
+                               (= ?x ?a) (not-in-list ?a (?b ?x))
+                               (= ?r :ok))))
+        (is (equal '(:ok) (select-flat (?r) (param ?a :a) (param ?b :b)
+                                       (not-in-list ?a (?b 1 "a"))
+                                       (= ?r :ok))))))))
+
 (test lisp-escapes-take-each-kind-of-form
   "lisp/2 on a form, a special variable and a constant, failing when
 ?RESULT does not unify; lispp/1 on each, the value discarded."

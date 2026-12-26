@@ -521,6 +521,10 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`not-in-list/2` held of any item that is not a node, even one in the
+  list** (#628). It now compares as `==/2` does; a list of nodes answers
+  as before.
+
 - **A view's totals could be wrong for good.** After a kill the next open
   counted a transaction twice (#10039). A view kept a total when its last
   row had gone, and counted a key twice that a node yields twice (#10040).
