@@ -277,6 +277,77 @@ records."
       (graph-db::close-commit-log log :mark 7))
     (is (equal '(8) (mapcar #'car (%lg-read dir))))))
 
+;;; Another program with a segment open, a virus scanner or a backup: only
+;;; Windows refuses what the log does then (GH #10091).
+
+#+win32
+(defun %lg-hold-for-a-moment (file share)
+  "Hold FILE, as %W32-HOLD does with SHARE, for 0.3 s.  => the thread that
+lets it go."
+  (let ((handle (%w32-hold file share)))
+    (assert (/= -1 handle))
+    (bt:make-thread (lambda ()
+                      (sleep 0.3)
+                      (graph-db::%posix-close handle)))))
+
+#+win32
+(test w32-an-open-waits-for-a-segment-in-use
+  (%lg-with-directory (dir)
+    (let ((records (%lg-some '(1 2 3))))
+      (%lg-fill dir (subseq records 0 2))
+      (%lg-fill dir (subseq records 2))
+      (dolist (file (%lg-files dir))
+        (let ((thread (%lg-hold-for-a-moment file 0)))
+          (is (%lg-same records (%lg-read dir)) "~A" file)
+          (bt:join-thread thread))))))
+
+#+win32
+(test w32-a-new-segment-in-use-is-waited-for
+  "Held as soon as it is written, before the log opens it to go on there."
+  (%lg-with-directory (dir)
+    (let* ((graph-db::*log-segment-size* 100)
+           (records (%lg-some '(1 2 3)))
+           (log (graph-db::open-commit-log dir))
+           (threads '()))
+      (unwind-protect
+           (%af-call-swapping
+            'graph-db::%posix-fsync-directory
+            (lambda (old)
+              (lambda (path)
+                (push (%lg-hold-for-a-moment
+                       (first (last (%lg-files dir))) 1)
+                      threads)
+                (funcall old path)))
+            (lambda ()
+              (loop for (id . body) in records
+                    do (finishes (%lg-append log id body)))))
+        (mapc #'bt:join-thread threads)
+        (graph-db::close-commit-log log))
+      (is (plusp (length threads)))
+      (is (%lg-same records (%lg-read dir))))))
+
+#+win32
+(test w32-an-old-segment-in-use-goes-later
+  "Neither an open nor a close fails on it, and what follows it stays too.
+One whose holder lets others delete it is gone at once: the next open does
+not meet it."
+  (loop for (share files ids) in '((3 3 (1 2 3 4)) (7 1 ()))
+        do (%lg-with-directory (dir)
+             (%lg-fill dir (%lg-some '(1 2)))
+             (%lg-fill dir (%lg-some '(3 4)))
+             (%lg-read dir)             ; the last one is always kept
+             (let ((handle (%w32-hold (first (%lg-files dir)) share)))
+               (is (/= -1 handle))
+               (unwind-protect
+                    (dotimes (i 2)
+                      (is (equal ids (mapcar #'car (%lg-read dir :mark 4))))
+                      (is (= files (length (%lg-files dir)))
+                          "~D segments, share ~D"
+                          (length (%lg-files dir)) share))
+                 (graph-db::%posix-close handle)))
+             (is (null (%lg-read dir :mark 4)))
+             (is (= 1 (length (%lg-files dir))) "share ~D" share))))
+
 (test a-log-in-doubt-does-not-open
   (%lg-with-directory (dir)
     (%lg-fill dir (%lg-some '(1)))
