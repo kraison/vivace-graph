@@ -99,6 +99,17 @@ what others may: 1 is to read, 2 to write."
         (waits folder (lambda () (graph-db::%posix-rmdir folder)))
         (is (null (uiop:directory-exists-p folder)))))))
 
+(test w32-a-read-that-is-refused-signals
+  "It is not taken for the end of the file."
+  (with-temp-directory (dir)
+    (let ((file (merge-pathnames "read.bin" dir)))
+      (%w32-octet-file file 1 2 3)
+      (let ((fd (graph-db::%posix-open file graph-db::+o-wronly+)))
+        (unwind-protect
+             (signals graph-db::win32-error
+               (graph-db::%posix-pread-octets fd (%octets 0 0 0) 0))
+          (graph-db::%posix-close fd))))))
+
 (test w32-a-flush-of-a-folder-in-use-waits
   (with-temp-directory (dir)
     (let* ((handle (%w32-hold dir 1))
