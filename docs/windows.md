@@ -297,9 +297,9 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
 - The whole list takes about 67 minutes on the laptop of "Speed", the
   nine systems about 20 of them.
 - `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
-- CI has no Windows host. Run `tests/windows.sh` after every merge into
-  the branch, and after one that touches commits or recovery also these,
-  one at a time:
+- CI has no Windows host. Run `tests/windows.sh` on one after a change
+  that can matter there and before a release, and after one that touches
+  commits or recovery also these, one at a time:
 
   ```
   tests/count-journal-kill.sh
