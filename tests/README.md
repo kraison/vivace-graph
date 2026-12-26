@@ -161,15 +161,19 @@ Windows (GH #10010): `tests/fixtures/store-from-linux.tar.gz` and
 `store-from-windows.tar.gz`. Each holds one that was closed, one that was
 left open, one whose process ended half way through a commit, and a
 snapshot. The tests read each in every way `%cs-state` knows, commit to
-it, and compare it with a store that never moved.
+it, and compare it with a store that never moved. The two archives whose
+names end in `-v3` are the same from storage version 3, before the commit
+log, which the engine still opens (GH #10091).
 
 The fixtures are made by `tests/store-exchange.sh FILE DIR`, each on its
-own system; the script's header has the two commands. **Make both again
-after a change to the storage format,** in the same commit, as a store of
-the old format is refused by then, and after a change to `%cs-fill`,
-`%cs-commit` or `%sx-turn`. The archives are public and a store holds the
-path it was made in: the script refuses one with the user's or the
-machine's name in it, and what else it holds is worth a look.
+own system; the script's header has the two commands. **Make the first two
+again after a change to the storage format,** in the same commit, and keep
+the old ones for as long as the engine opens their version. After a change
+to `%cs-fill`, `%cs-commit` or `%sx-turn` all have to be made again, the
+old ones with an engine that writes their version (dd1e827 for `-v3`). The
+archives are public and a store holds the path it was made in: the script
+refuses one with the user's or the machine's name in it, and what else it
+holds is worth a look.
 
 ## Coverage
 
