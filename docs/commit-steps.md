@@ -45,7 +45,7 @@ rest. The rules are checked by `docs/tla/Commit.tla`.
 
 | | Step | Done by | When it fails |
 |---|---|---|---|
-| 1 | Serialize, and sum the record's body. No file is written; no lock is held | `assemble-tx-bytes`, `crc32c` | refused |
+| 1 | Ask for disk room (Windows), with the record's size; serialize, and sum the record's body. No file is written; no lock is held | `check-disk-room`, `assemble-tx-bytes`, `crc32c` | refused |
 | 2 | Nothing: there is no older file to settle | | |
 | 7 | **Append the record** to the log: the commit takes effect here. A `:strict` commit then flushes the log, with every record before it | `append-log-record` (`commit-log-append`), `commit-log-flush` | the record is cut off again and the cut flushed: refused, `log-append-error`. A cut that fails, or a flush that fails: the store stops, and the commit signals `commit-not-durable` |
 | 8 | Write what was planned, as above | `apply-transaction` | **the store stops**: its record is in the log and the mark is below it, so no commit may come after it. The caller gets the error; the next open applies all of it (#10045 is to answer "done", and to recover without a close) |

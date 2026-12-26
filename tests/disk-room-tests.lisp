@@ -356,3 +356,66 @@ would move the cursor past the one that was refused."
       (is (null (lookup-vertex (first ids))))
       (is (equalp ids (getf (%dr-sync g ids) :created)))
       (is-true (lookup-vertex (first ids))))))
+
+;;; --- A plain store, whose commits go to its log (GH #10077) ---------------
+
+(defun %dr-log-last (g)
+  (graph-db::commit-log-highest-id (graph-db::commit-log g)))
+
+(test a-commit-to-a-log-on-a-low-disk-is-refused
+  "Before its record is appended; with room again the store goes on."
+  (let ((after (%du-after)))            ; makes a store of the same name
+    (%du-with-store (g path)
+      (let ((before (%cs-state g))
+            (last (%dr-log-last g))
+            (low (1- *minimum-disk-room*)))
+        (handler-case
+            (progn (with-disk-room (low) (%cs-commit))
+                   (fail "the commit was not refused"))
+          (disk-room-low-error (c)
+            (is (eql low (disk-room-low-room c)))
+            (is (equal path (namestring (disk-room-low-location c))))))
+        (is (eql last (%dr-log-last g)))
+        (is (equal before (%cs-state g)))
+        (is (null (graph-db::store-stopped g)))
+        (with-disk-room (*dr-enough*) (%cs-commit))
+        (is (eql (1+ last) (%dr-log-last g)))
+        (is (equal after (%cs-state g)))))))
+
+(test a-commit-to-a-log-asks-for-room-by-its-record
+  (%du-with-store (g path)
+    (let ((last (%dr-log-last g))
+          (label (make-string (expt 2 20) :initial-element #\a)))
+      (flet ((add ()
+               (with-transaction ()
+                 (make-cs-item :tag "big" :size 9 :label label))))
+        (handler-case
+            (progn (with-disk-room (*dr-enough*) (add))
+                   (fail "the commit was not refused"))
+          (disk-room-low-error (c)
+            (is (equal path (namestring (disk-room-low-location c))))
+            (is (< (* 2 (expt 2 20))
+                   (- (disk-room-low-needed c) *minimum-disk-room*)
+                   (* 2.1 (expt 2 20))))))
+        (is (eql last (%dr-log-last g)))
+        (is (null (%cs-find "big")))
+        (with-disk-room ((+ *dr-enough* (* 2 (expt 2 20)))) (add))
+        (is (equal label (slot-value (%cs-find "big") 'label)))))))
+
+(test a-log-s-replay-on-a-low-disk-waits
+  "The open is refused with the record still above the mark; one with
+room applies it."
+  (%du-with-store (g path)
+    (%cs-commit)
+    (let ((after (%cs-state g)))
+      (%cs-close g)
+      (leave-last-commit-to-replay g)
+      (dolist (room (list 0 *minimum-disk-room*))
+        (signals disk-room-low-error
+          (with-disk-room (room) (%cs-close (%cs-open :commit path)))))
+      (%du-with-open (again path)
+        (is (equal after (%cs-state again))))
+      ;; Nothing to replay: it opens.
+      (with-disk-room (0)
+        (%du-with-open (again path)
+          (is (equal after (%cs-state again))))))))
