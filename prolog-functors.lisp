@@ -190,7 +190,10 @@ spelling: \"2.50\" and \"2.5\" (GH #609).")
     (funcall cont)))
 
 (def-global-prolog-functor not-in-list/2 (item list cont)
-  (when (null (find (var-deref item) (var-deref list) :test 'node-equal))
+  "Holds when ITEM equals no element of LIST, by the equality of ==/2:
+ two nodes are equal when their ids are."
+  ;; POSITION, not FIND: FIND answers NIL for a NIL it found.
+  (when (null (position (var-deref item) (var-deref list) :test 'deref-equal))
     (funcall cont)))
 
 (def-global-prolog-functor lisp/2 (?result exp cont)
