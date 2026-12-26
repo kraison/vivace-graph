@@ -113,17 +113,20 @@ stores. `LK_TREE` names another checkout to load: on a release
 before 5.2.1 every round loses entries. Run it after a change to
 `linear-hash.lisp`.
 
-`tests/commit-kill.sh` kills a process before each step of a commit,
-32 of them, and looks in a new process at the nodes, the edges and every
-index (#10029). Killed before the log file has its name, the transaction
-must not be there at all; after any later step, all of it must be.
-One round runs a commit to its end, to compare with. `CK_JOBS` sets how
-many rounds run at once. It takes 80 seconds with six on Linux, and
-three minutes one at a time on Windows. Run it after a change to the
-commit's steps, which `docs/commit-steps.md` lists. `commit-steps-suite`
-asks the same of an error, a time limit, the end of the thread and a
-warning. It is not loaded on ECL, where a time limit can still cut a
-commit (#10047).
+`tests/commit-kill.sh` kills a process before each step of a commit to
+a plain store, 31 of them (32 for a `:strict` commit, which flushes its
+log under the lock), and looks in a new process at the nodes, the edges,
+every index and the commit log (#10029, #10077). Killed before its
+record is appended, the transaction must not be there at all, nor its
+record; after any later step, all of it must be, and the log's last id
+is the highest applied. One round runs a commit to its end, to compare
+with. `CK_LEVEL` is the store's level (`strict`, `flushed`, `relaxed`);
+`CK_JOBS` sets how many rounds run at once. Before the log it took 80
+seconds with six on Linux, and three minutes one at a time on Windows.
+Run it for each level after a change to the commit's steps, which
+`docs/commit-steps.md` lists. `commit-steps-suite` asks the same of an
+error, a time limit, the end of the thread and a warning. It is not
+loaded on ECL, where a time limit can still cut a commit (#10047).
 
 `tests/saved-image-ids.sh` saves an SBCL image with the engine in it,
 starts it three times on one store, and checks that every start's nodes
@@ -158,15 +161,19 @@ Windows (GH #10010): `tests/fixtures/store-from-linux.tar.gz` and
 `store-from-windows.tar.gz`. Each holds one that was closed, one that was
 left open, one whose process ended half way through a commit, and a
 snapshot. The tests read each in every way `%cs-state` knows, commit to
-it, and compare it with a store that never moved.
+it, and compare it with a store that never moved. The two archives whose
+names end in `-v3` are the same from storage version 3, before the commit
+log, which the engine still opens (GH #10091).
 
 The fixtures are made by `tests/store-exchange.sh FILE DIR`, each on its
-own system; the script's header has the two commands. **Make both again
-after a change to the storage format,** in the same commit, as a store of
-the old format is refused by then, and after a change to `%cs-fill`,
-`%cs-commit` or `%sx-turn`. The archives are public and a store holds the
-path it was made in: the script refuses one with the user's or the
-machine's name in it, and what else it holds is worth a look.
+own system; the script's header has the two commands. **Make the first two
+again after a change to the storage format,** in the same commit, and keep
+the old ones for as long as the engine opens their version. After a change
+to `%cs-fill`, `%cs-commit` or `%sx-turn` all have to be made again, the
+old ones with an engine that writes their version (dd1e827 for `-v3`). The
+archives are public and a store holds the path it was made in: the script
+refuses one with the user's or the machine's name in it, and what else it
+holds is worth a look.
 
 ## Coverage
 

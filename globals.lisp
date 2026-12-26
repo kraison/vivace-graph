@@ -160,6 +160,27 @@ are not checked against the registry.")
 ;; MIGRATE-GRAPH (snapshot + replay); a v1 or v2 graph is refused at
 ;; OPEN-GRAPH, not silently misread.
 (alexandria:define-constant +storage-version+     #x03)
+;; A store whose commits are in a commit log (commit-log.lisp) says so in
+;; its heap, so that an engine without the log refuses it: after a kill
+;; that engine would apply part of the last commit.  The nodes are as in
+;; +STORAGE-VERSION+ (GH #10077; spec, section 9).
+(alexandria:define-constant +log-storage-version+ #x04)
+
+(defvar *log-flush-interval* 0.005
+  "Seconds within which the record of a :RELAXED commit is flushed: what
+a power loss can take of such commits (GH #10077).")
+
+(defvar *durability* nil
+  "The level WITH-TRANSACTION asks for, for the transaction that
+CALL-WITH-TRANSACTION is about to begin; NIL: the store's.")
+
+(defvar *log-in-doubt-name* "log-in-doubt"
+  "The file in tx/ that says a flush of the commit log failed, and that
+the log may be behind the store's data (GH #10077).")
+
+(defvar *log-segment-size* (* 64 1024 1024)
+  "A commit log's segment is not appended to once it holds this many
+octets (GH #10077).")
 
 ;; The memory-graph native image ("VGMI") carries its own format version,
 ;; independent of +STORAGE-VERSION+.  v8 (#187) widens type-id from 2 to 4

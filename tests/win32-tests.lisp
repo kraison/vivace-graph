@@ -99,6 +99,57 @@ what others may: 1 is to read, 2 to write."
         (waits folder (lambda () (graph-db::%posix-rmdir folder)))
         (is (null (uiop:directory-exists-p folder)))))))
 
+(test w32-a-read-that-is-refused-signals
+  "It is not taken for the end of the file."
+  (with-temp-directory (dir)
+    (let ((file (merge-pathnames "read.bin" dir)))
+      (%w32-octet-file file 1 2 3)
+      (let ((fd (graph-db::%posix-open file graph-db::+o-wronly+)))
+        (unwind-protect
+             (signals graph-db::win32-error
+               (graph-db::%posix-pread-octets fd (%octets 0 0 0) 0))
+          (graph-db::%posix-close fd))))))
+
+(test w32-a-flush-of-a-folder-in-use-waits
+  (with-temp-directory (dir)
+    (let* ((handle (%w32-hold dir 1))
+           (thread (bordeaux-threads:make-thread
+                    (lambda ()
+                      (sleep 0.3)
+                      (graph-db::%posix-close handle)))))
+      (is (/= -1 handle))
+      (multiple-value-bind (seconds e)
+          (%w32-seconds (lambda () (graph-db::%posix-fsync-directory dir)))
+        (bordeaux-threads:join-thread thread)
+        (is (null e) "refused: ~A" e)
+        (is (<= 0.2 seconds) "did not wait: ~A s" seconds)))))
+
+(test w32-a-cut-of-a-mapped-file-waits
+  "Windows refuses it with error 1224 while a program has the file mapped,
+as a virus scanner may (GH #10091)."
+  (with-temp-directory (dir)
+    (let ((file (merge-pathnames "mapped.bin" dir)))
+      (%w32-octet-file file 1 2 3)
+      (let* ((fd (graph-db::%posix-open file graph-db::+o-rdwr+))
+             (section (cffi:foreign-funcall
+                       "CreateFileMappingW"
+                       :int64 fd :pointer (cffi:null-pointer)
+                       :uint32 2        ; to read
+                       :uint32 0 :uint32 0 :pointer (cffi:null-pointer)
+                       :int64))
+             (thread (bordeaux-threads:make-thread
+                      (lambda ()
+                        (sleep 0.3)
+                        (graph-db::%posix-close section)))))
+        (is (/= 0 section))
+        (multiple-value-bind (seconds e)
+            (%w32-seconds (lambda () (graph-db::%posix-ftruncate fd 1)))
+          (bordeaux-threads:join-thread thread)
+          (graph-db::%posix-close fd)
+          (is (null e) "refused: ~A" e)
+          (is (<= 0.2 seconds) "did not wait: ~A s" seconds)))
+      (is (equalp (%octets 1) (%file-octets file))))))
+
 (test w32-a-folder-rename-waits-for-a-file-in-use
   "Windows refuses it with error 5 while any file in the folder is open,
 which a virus scanner may do to a store just copied (GH #10009)."

@@ -165,6 +165,19 @@
            #:disk-room-low-room
            #:disk-room-low-needed
            #:older-transaction-unsettled-error
+           #:commit-log-damaged-error
+           #:log-behind-data-error
+           #:commit-not-durable
+           #:commit-not-durable-transaction-id
+           #:commit-not-durable-store
+           #:commit-not-durable-cause
+           #:log-append-error
+           #:log-append-cause
+           #:commit-log-damaged-file
+           #:commit-log-damaged-offset
+           #:log-behind-data-location
+           #:graph-durability
+           #:*log-flush-interval*
            #:older-transaction-file
            #:older-transaction-cause
            ;; edge store-occupancy sidecar (GH #167)

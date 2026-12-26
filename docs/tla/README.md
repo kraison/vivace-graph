@@ -69,66 +69,124 @@ overlap, the peer feed, the slave's own transaction files.
 ## Commit: what a transaction leaves when something stops it
 
 The design of #10029: a commit fails only before it takes effect
-(`docs/superpowers/specs/2026-12-24-atomic-commit-design.md`). Bad
-data, a time limit, a lack of room, a fault of the disk and a kill may
-strike at any step, any number of times. The rules: whoever is let in
-finds every transaction whole (`Whole`); a plain read comes only upon
-what took effect (`SeenIsDone`); an error means that nothing happened
+(`docs/superpowers/specs/2026-12-24-atomic-commit-design.md`); on the
+log of #10085: one log for a store, flushed before a commit returns,
+and a replay that goes by the highest id applied
+(`docs/superpowers/specs/2026-12-24-durable-commit-log-design.md`). Bad
+data, a time limit, a lack of room, a fault of the store's files or of
+the log, a kill and a power loss may strike at any step, any number of
+times.
+
+The log is in the model three times: as the system has it, which a
+kill leaves; as the disk has it, which a power loss leaves; and how far
+the engine takes it to be on the disk, which is what a waiting commit
+and the feed go by. The rules are about the first two.
+
+The rules of #10029: whoever is let in finds every transaction whole
+(`Whole`); a plain read comes only upon what took effect
+(`SeenIsDone`); an error means that nothing happened
 (`ErrorMeansNothing`) and a return that it did (`OkMeansDone`); a
 slave has every transaction up to its highest, and no other
 (`SlaveWhole`); an id is given again only when nothing has it
 (`FreshIds`); without a fault of the machine the store never stops
 (`NeverStuck`); and a store that is not open, opens (`ComesBack`).
 
+The log's: it holds the transactions that took effect, in order, and
+no other record (`LogWhole`); a commit that returned at `:strict` or
+`:flushed` is on the disk (`Durable`); the disk never has a commit
+without the ones before it, and neither has what a power loss leaves
+(`NoGaps`); a commit that was refused is not on the disk either
+(`RefusedStaysOut`); a `:strict` commit is on the disk before anybody
+can read it (`StrictUnseen`); nothing is sent to a slave before it is
+on the disk (`NotSent`); only a fault of the log leaves a caller
+without a plain answer (`AlwaysSure`); and a commit that waits for its
+flush, returns (`Returns`).
+
 ```
-TLA2TOOLS=... docs/tla/check-commit.sh 2            # every case
+WORKERS=8 TLA2TOOLS=... docs/tla/check-commit.sh   # every case: 20 minutes
+TLA2TOOLS=... docs/tla/check-commit.sh 2            # 6 minutes
 TLA2TOOLS=... docs/tla/check-commit.sh 3 designed   # by label
 SLAVE=FALSE TLA2TOOLS=... docs/tla/check-commit.sh 4 'every cause'
-TRACE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'now: a kill'
+TRACE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'without flushing a cut'
 COVERAGE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'every cause'
 ```
 
 | Version of the design | TLC, 3 transactions |
 |---|---|
-| **the code now**, with bad data, a time limit, no room or a fault | part of a transaction is seen |
-| the code now, with a kill | a view's total counts it twice (#10039) |
-| repaired, with an error for the caller | the error is for a commit that takes effect |
-| done again in the open store | a connected slave misses it |
-| **as designed, every cause** | passes, in 1,033,904 states |
-| as designed, and it opens again | passes, with 2 transactions and at most two faults or kills |
+| **as designed, every cause** | passes, in 4,739,874 states |
+| as designed, every commit `:strict`; every commit `:relaxed` | passes (2,876,384 and 2,936,584 states) |
+| as designed, the three levels mixed | passes, with 2 transactions |
+| as designed, and it opens again, and a waiting commit returns | passes, with 2 transactions and at most two faults, kills or power losses |
+| **the log under the commit as it is built today** (without #10044, #10045, #10046): bad data, a time limit, a fault of the log, a kill, a power loss | passes |
+| the same, with no room, or a fault of the store's files | part of a transaction is seen (#10044, #10045) |
+| the same, with other code at the next open | the store never opens again (#10046) |
+| an apply that fails repaired, with an error for the caller | the error is for a commit that takes effect |
+| an apply that fails done again in the open store | passes: the slave is sent it from the log now |
 | without the plan, the room first, or holding stops off | the store stops |
-| without finishing a name that cannot be withdrawn | an error for a commit that takes effect |
-| without keeping the log file of a commit that is not whole | part of it is left |
-| without settling an older file first | an older value over a newer one |
 | without setting totals | a total counts a transaction twice |
 | without setting a failing view aside | the store never opens again |
 | without a mark on the disk for such a view | rows are missing from it |
+| a record that cannot be cut off again: an error, and the store goes on | the record, or a piece of one, stays in the log of a commit that was refused |
+| the same, counted as a commit | a return for a commit whose record is not whole |
+| a cut that is not flushed before its commit is refused | a power loss brings the refused commit back |
+| a flush that counts the file's size, a failed record too | that record is on the disk, and counted as flushed |
+| a flush that counts what is appended when it ends | a record is sent to the slave before it is on the disk |
+| an open that does not flush the log it found | the same |
 
-The cases named "broken" change the model and not the design: the
-rules that hold in every case above are seen to fail there.
-`COVERAGE` prints how often each step was taken. In the designed case
-every step is, but `ApplyStopped`, which holding stops off removes, and
-`DropOwed`, `Redo` and `RedoFails`, which belong to the other versions.
+**What the model changed in the design** (2026-12-25, before any code;
+the spec's section 14, point 9): the last six rows. The design had
+none of: the flush of a cut, an answer of its own for a cut that
+fails, where a flush counts to, the flush at an open. Two more came
+from writing the steps down: a new segment's header says where the one
+before it ends, or the records a stopped store writes again could not
+be told from damage; and a store whose flush failed says so in a file,
+or a restart would open it as if nothing were wrong.
 
-| Step | Code, now or as designed |
+The cases named "broken" change the model and not the design: each
+rule is seen to fail there. `COVERAGE` prints how often each step was
+taken. In the designed case every step is, but `ApplyStopped`, which
+holding stops off removes, `Redo` and `RedoFails`, which belong to
+other versions, and `Sync` and `SyncFails`, which the `:strict` case
+takes.
+
+| Step | Code (a plain store on disk, #10077) |
 |---|---|
-| `TakeLock`, `Refuse` | `%commit`: the manager lock, then all it does before `finalize-tx-persistence` |
-| `Name`, `Send` | `finalize-tx-persistence`: the rename, and `log-transaction` |
-| `Withdraw`, `WithdrawFails` | `withdraw-transaction-file` |
-| `Apply` 1 to 4 | `apply-transaction`: the nodes, a view's rows, its totals, `persist-highest-transaction-id` |
-| `Cast` | `replicate-transaction` |
-| `Mark`, `MarkOlder`, `Tidy` | `%flag-transaction-file`; as designed; `delete-left-files` and `discard-transaction-file` |
-| `Recover` | as designed |
-| `Open` to `Opened` | `%open-graph-1`: `recover-transactions` |
-| `Connect`, `Deliver` | `SlaveCatchup.tla`, in one step; `apply-replicated-transaction` |
+| `TakeLock`, `Refuse` | `%commit`: the manager lock, then all it does before the append |
+| `Record`, `RecordFails`, `Truncate`, `Seal` | `append-log-record`: `commit-log-append`, `%undo-append` |
+| `Sync` | `commit-log-flush`, for `:strict` |
+| `Apply` 1 to 4 | `apply-transaction`: the nodes, a view's rows, its totals, `persist-highest-transaction-id`, the mark |
+| `Unlock`, `Return` | the lock released; `await-durable`: `commit-log-await` |
+| `FlushStart`, `FlushDone` | `%flush-once`, `%flush-turn`, by a waiting commit or by `%flusher-loop` for `:relaxed` |
+| `FlushFails`, `Rewrite`, `RewriteFails` | `%note-doubt`, `stop-store`, `%rewrite-unflushed` |
+| `Recover` | as designed (#10045); now the application closes the store and opens it |
+| `Open` to `Opened` | `open-store-log` (`open-commit-log`), `replay-commit-log` |
+| `Connect`, `Feed`, `Deliver` | as designed, unit 3 (#10078); `SlaveCatchup.tla` |
+
+Where the code is narrower than the model: after a flush that failed,
+every commit that was not flushed before it gets `commit-not-durable`,
+also once the new segment holds its record, where the model lets such
+a commit return. And a strict commit whose flush fails has withdrawn
+its plan: nothing of it is applied until the next open.
+
+Where it is neither row of the table: after an error in the apply the
+store stops and stays so until the application closes it (the model's
+"stop" without `Recover`), and the caller is told of the error (as in
+"go on"). So nobody is let in to see part of a transaction, and the
+error is still for a commit that the next open finishes: #10045.
 
 Each step is atomic here and is not in the code: a kill inside one
 hash-table split or one page is for the structures' own tests (#543,
-#528). The model draws the id with the lock; the code draws it after the
-plan (#10059), so a transaction that is refused before then has none.
-`HasRoom` is taken to come in the end, and `Recover` waits for
-nobody. Not modelled: a power loss, the old versions of a node, what a
-slave or a peer does inside its own apply, a store with no log file.
+#528), and the note of a failed flush is written in the step of the
+failure. The model draws the id with the lock; the code draws it after
+the plan (#10059). `HasRoom` is taken to come in the end. A power loss
+ends the run: the store's own files after one are the second design's
+(#10082), and so is a store that stays shut. Not modelled: segments
+that are retired, a memory graph, a peer, the old versions of a node,
+what a slave does inside its own apply.
+
+The model as it was for the `.txn` files alone, with the cases of
+#10029's design that the log has no use for (settling an older file,
+keeping the file of a commit that is not whole), is at 2ec8636.
 
 ## TriedLock: a lock that hands itself to a starved sleeper
 

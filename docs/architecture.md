@@ -58,7 +58,14 @@ branch), and against the #10012 branch, 2026-12-25 (REST and the GUI on
 Windows, where the listener has a stream and an acceptor of its own; no
 figure changes; the lines cited in `rest.lisp`, `gui/server.lisp`,
 `http-listener.lisp`, `algorithms/io.lisp` and `transaction-streaming.lisp`
-are as of that branch).
+are as of that branch), and against
+the #10077 branch, 2026-12-25 (#10077: a plain store's commit appends its
+record to one commit log, where it takes effect, and waits after the lock
+for the log's flush: the commit figure is redrawn for it, with the roles
+that keep a file for each commit in a side note; the caller's steps, the
+log's own thread and its lock in the threads figure; `tx/` in the disk
+figure and its table; `commit-log` in the core's row 6. #10056 and #10063,
+the manager lock that is tried before a sleep, changed no figure).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -172,9 +179,9 @@ migration signal.
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520); a plain graph in a peer's store removes `unique-indexes.dat` instead (#583) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
-| `tx/` | `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | every commit, which marks its `.txn` as applied and then deletes it, so that a kill leaves one to replay at most (#10027); masters and peers log, and a killed one's next open completes its last log |
+| `tx/` | a plain store: `log-<number>.vgl`, the commit log's segments, and `log-in-doubt` while a flush of it has failed. A master, a slave, a peer, a memory graph: `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | a plain store's commit appends its record and flushes the log before it returns; an open applies the records above `transaction-id.dat`'s id, and an open and a close delete the segments below it but the last (#10077). The others' commits mark their `.txn` as applied and then delete it, so that a kill leaves one to replay at most (#10027); masters and peers log, and a killed one's next open completes its last log |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
-| `transaction-id.dat` | the highest committed id | commits |
+| `transaction-id.dat` | the highest id applied whole: the mark a plain store's replay goes by | commits, as the last write of each |
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` as the last thing it does, unless some of the store could not be saved (#10021) |
 | `policy.dat` | the recovery policy | only with `:recovery-policy` |
 | `migrations.sexp` | the store migration steps the store has had, each at its fingerprint, and a run under way with the copy that is its way back (#636) | `make-graph` (every declared step done); `open-graph :if-migration-pending :migrate` and `migrate-store`, via `.tmp` and rename; a plain open never writes it |
@@ -187,7 +194,10 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `graph.lisp:537-709, 974-1281, 1442-1584`;
+*Drawn from:* `commit-log.lisp` (its head, `open-commit-log`,
+`%retire-segments`) and `transactions.lisp` (`open-store-log`,
+`close-store-log`) at the #10077 branch;
+`graph.lisp:537-709, 974-1281, 1442-1584`;
 `allocator.lisp:3-8, 211-224`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
 `type-index.lisp:59-82`; `primitive-node.lisp:3-14, 64-79`;
@@ -323,7 +333,9 @@ application's appender), and the per-implementation differences in what
 is recursive (`utilities.lisp:602-612`,
 `rw-lock.lisp:257-264`, `linear-hash.lisp:337-340`).
 
-*Drawn from:* `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
+*Drawn from:* `commit-log.lisp` (`%flusher-loop`,
+`commit-log-flush-soon`, `%end-flusher`, the struct's `lock`) at the
+#10077 branch; `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:224-240, 269-444, 478-512, 603-749`;
 `peer-streaming.lisp:980, 1052, 1076-1079, 1476, 1592, 1850-1972,
 2092-2221, 2231-2272`; `rules/thresholds.lisp:217-312`;
@@ -348,19 +360,27 @@ is recursive (`utilities.lisp:602-612`,
 Every write passes through one path, and the manual's Chapter 5 tells
 it in prose; this is the same path with its lock boundary drawn. Off
 the lock, a transaction registers, runs its body against the versions
-visible at its start epoch, and serializes its writes to a temporary
-journal file. Under the transaction-manager lock it is validated
-against every transaction committed since it started, and planned: the
-application's functions are called and every index entry is worked out,
-and an error there refuses the commit (#10043). Then it is given its
-epoch, which is written into the journal file's header, one rename makes
-it durable, and it is applied, handed to the slave sessions, and marked as
-applied. A master or a peer logs it after the rename; if it cannot, it
-undoes the rename, and the commit fails. From the rename to the mark no time limit,
+visible at its start epoch, and serializes its writes. Under the
+transaction-manager lock it is validated against every transaction
+committed since it started, and planned: the application's functions
+are called and every index entry is worked out, and an error there
+refuses the commit (#10043). Then it is given its epoch, and its record
+is appended to the store's commit log: the commit takes effect there
+(#10077). It is applied, and the last write of the apply is the mark,
+the highest id applied. From the append to the mark no time limit,
 interrupt or end of the thread cuts it (#10029; on ECL they still can,
-#10047).
-After the lock come the bookkeeping, the after-commit hooks, which is
-where forward rules run, and the warnings the commit kept.
+#10047). After the lock it waits until the log is flushed past its
+record, by a flush that the commits waiting then share; a `:strict`
+commit has flushed under the lock, before its apply, and a `:relaxed`
+one leaves the flush to the store's thread. Then come the after-commit
+hooks, which is where forward rules run, and the warnings the commit
+kept.
+
+A master, a slave, a peer and a memory graph are not on the log yet
+(#10078, #10079): their commit writes a temporary journal file before
+the lock, gives it its name by one rename, which is where it takes
+effect, logs it for the slaves or the hub, applies it, marks the file
+as applied and deletes it after the lock.
 `docs/commit-steps.md` lists the steps with their functions, what a
 failure of each does, and the locks the apply takes.
 
@@ -379,7 +399,15 @@ drawn: `tx-overlay`, the `:committing` count that keeps the lagging
 version a concurrent committer may still need, and the Lamport,
 conflict and field-stamp steps a peer adds to the journal write.
 
-*Drawn from:* `transactions.lisp:19-48, 148-152, 266-285, 335-412,
+*Drawn from:* for a commit on the log, at the #10077 branch:
+`transactions.lisp` (`with-transaction`, `call-with-transaction`,
+`%commit`, `transaction-log`, `append-log-record`, `tx-level`,
+`await-durable`, `apply-transaction`, `persist-highest-transaction-id`,
+`reap-old-versions`, `replay-commit-log`, `stop-store`) and
+`commit-log.lisp` (`commit-log-append`, `%undo-append`,
+`commit-log-await`, `%flush-once`, `%flush-turn`,
+`commit-log-flush-soon`, `open-commit-log`); `docs/commit-steps.md`.
+The rest, older: `transactions.lisp:19-48, 148-152, 266-285, 335-412,
 440-477, 487-523, 610-620, 689-788, 890-949, 986-1047, 1096-1147,
 2061-2099, 2543-2550, 2626-2635, 2933-3033, 3076-3082, 3213-3248, 3277-3280,
 3432-3480, 3510-3545, 3560-3578, 3639-3685, 3704-3846, 3850-4002,

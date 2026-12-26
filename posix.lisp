@@ -101,8 +101,11 @@
 #+ecl
 (ffi:clines "#include <fcntl.h>")
 
+;; The commit log's tests swap these two (GH #10077).
+(declaim (notinline %posix-open %posix-fsync-directory))
 (defun %posix-open (path flags &optional (mode #o640))
-  "open(2).  PATH is a Lisp pathname/string.  Returns the fd, signals on error.
+  "open(2).  PATH is as %NATIVE-PATH reads it: a string goes as it is.
+Returns the fd, signals on error.
 
 MODE rides CFFI's VARARGS path, not a plain FOREIGN-FUNCALL.  open(2) is
 `int open(const char *, int, ...)`, and Apple arm64 passes a variadic argument
@@ -116,12 +119,12 @@ the system clock (#182) both create their files here.  GH #218.
 ECL cannot use the varargs form: CFFI's ECL backend drops the variadic MODE
 on Darwin/arm64 too (files created mode 000), so ECL compiles a direct C call
 instead -- correct ABI by construction.  GH #306."
-  (let ((fd #+ecl (ffi:c-inline ((namestring path) flags mode)
+  (let ((fd #+ecl (ffi:c-inline ((%native-path path) flags mode)
                                 (:cstring :int :int) :int
                                 "open(#0,#1,#2)" :one-liner t)
             #-ecl (cffi:foreign-funcall-varargs
                    "open"
-                   (:string (namestring path) :int flags)
+                   (:string (%native-path path) :int flags)
                    :unsigned-int mode
                    :int)))
     (when (minusp fd)
@@ -212,13 +215,45 @@ signals."
 ;; A commit writes its .txn file and its log entry through these (GH
 ;; #537, #556); tests swap them, so NOTINLINE as in mmap.lisp.
 (declaim (notinline %posix-write %posix-write-octets
-                   %posix-pwrite-octets %posix-ftruncate))
+                   %posix-pwrite-octets %posix-ftruncate
+                   %posix-fdatasync %posix-pread-octets))
 
 (defun %posix-ftruncate (fd length)
   "ftruncate(2): make the file of FD LENGTH bytes long, or signal."
   (unless (zerop (cffi:foreign-funcall "ftruncate" :int fd :long length
                                        :int))
     (error "posix ftruncate failed for fd ~D (length ~D)" fd length)))
+
+(defun %posix-fdatasync (fd)
+  "Flush FD's data to disk or signal an error."
+  (when (minusp
+         #+graph-db-posix-linux
+         (cffi:foreign-funcall "fdatasync" :int fd :int)
+         #-graph-db-posix-linux
+         (cffi:foreign-funcall "fcntl" :int fd :int 51 :int)) ; F_FULLFSYNC
+    (error "posix fdatasync failed for fd ~D (errno ~A)" fd (%errno))))
+
+(defun %posix-pread-octets (fd octets offset
+                            &optional (count (length octets)))
+  "Read at OFFSET of FD into OCTETS. Return COUNT or fewer bytes at EOF."
+  (check-type octets (simple-array (unsigned-byte 8) (*)))
+  (check-type count (integer 0 *))
+  (when (> count (length octets))
+    (error "Cannot read ~D bytes into ~D octets" count (length octets)))
+  (let ((done 0))
+    (cffi:with-pointer-to-vector-data (ptr octets)
+      (loop while (< done count) do
+        (let ((n (cffi:foreign-funcall "pread"
+                                       :int fd
+                                       :pointer (cffi:inc-pointer ptr done)
+                                       :unsigned-long (- count done)
+                                       :long (+ offset done)
+                                       :long)))
+          (when (minusp n)
+            (error "posix pread failed for fd ~D (errno ~A)" fd (%errno)))
+          (when (zerop n) (return))
+          (incf done n))))
+    done))
 
 (defun %posix-write-octets (fd octets)
   "Write the whole of the simple octet vector OCTETS to FD at its file
@@ -325,8 +360,8 @@ points to."
 ;; Tests swap them with (SETF FDEFINITION).
 (declaim (notinline %posix-reopen %delete-file))
 (defun %posix-reopen (path flags)
-  "%POSIX-OPEN of the file PATH, which exists.  On Windows (win32.lisp) it
-waits up to a second for a program that holds the file."
+  "%POSIX-OPEN of a file that may be there already.  On Windows
+(win32.lisp) it waits up to a second for a program that holds the file."
   (%posix-open path flags))
 
 (defun %delete-file (path &key (wait t))

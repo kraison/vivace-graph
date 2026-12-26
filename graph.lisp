@@ -515,6 +515,7 @@ condition unchanged."
       (ignore-errors (%close-open-resource (indexes graph)))
       (ignore-errors (%close-open-resource (heap graph)))
       (ignore-errors (close-replication-log graph))
+      (ignore-errors (close-store-log graph))
       (ignore-errors
         (when (and (slot-exists-p graph 'applied-op-ids)
                    (slot-boundp graph 'applied-op-ids)
@@ -538,7 +539,7 @@ condition unchanged."
                               device-registry merge-policy reference-classes
                               peer-schema-version index-backend
                               spatial-index-backend system-clock
-                              recovery-policy)
+                              recovery-policy durability)
   ;; Private body of MAKE-GRAPH (GH #224): everything that opens an fd
   ;; or registers the graph lives here, wrapped by MAKE-GRAPH's
   ;; UNWIND-PROTECT.  STATE is a (RAW . GRAPH) cons this function
@@ -693,11 +694,13 @@ condition unchanged."
       ;; acceptable pre-#170 behaviour (GH #170).
       (setf (transaction-manager graph)
             (make-instance 'transaction-manager
-                           :graph graph))
+                           :graph graph)
+            (graph-durability graph) durability)
       (when system-clock
         (attach-to-system-clock graph system-clock))
       (ensure-directories-exist (persistent-transaction-directory graph))
       (init-replication-log graph)
+      (open-store-log graph)
       ;; Build the DEF-UNIQUE constraints registered for this graph, as
       ;; OPEN-GRAPH does.  A fresh graph has no nodes, so this registers empty
       ;; indexes rather than scanning -- but registration is what lets an
@@ -758,7 +761,8 @@ wrote them.  A retried make then runs (GH #587)."
                                    (index-backend *index-backend*)
                                    spatial-index-backend
                                    (system-clock *system-clock*)
-                                   recovery-policy)
+                                   recovery-policy
+                                   (durability :flushed))
   "Create a brand-new graph named NAME with its on-disk files under the
 directory LOCATION, register it (so LOOKUP-GRAPH and *GRAPH* can find it), and
 return it.  The directory is created if necessary and must not already contain
@@ -772,6 +776,13 @@ Keyword arguments:
                           manual).
   :PACKAGE                with :REPLAY-TXN-DIR, required: the package the
                           snapshot's symbols are read in.
+  :DURABILITY             the level of a commit that asks for none: :FLUSHED
+                          (default; its record is on the disk when it
+                          returns), :STRICT (and before anybody can read
+                          it), or :RELAXED (within *LOG-FLUSH-INTERVAL*).
+                          OPEN-GRAPH takes it too; the store does not
+                          record it.  See the manual, chapter 5, on when
+                          a commit is on the disk.
   :BUFFER-POOL-P          whether to start the shared node buffer pool (default T).
   :BUFFER-POOL-SIZE       buffer pool size (default 100000).
   :VERTEX-BUCKETS / :EDGE-BUCKETS
@@ -871,6 +882,7 @@ snapshot's symbols are read in; ~S names none (GH #611)." package))
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (%directory-pathname location)))
+  (check-durability durability)
   ;; A store replacement a crash cut short (GH #570): never build over it.
   (when (eq (%recover-store-replacement location) :restored)
     (error "MAKE-GRAPH: ~A holds a store again, put back after a crash; ~
@@ -921,7 +933,8 @@ remove it, or make the graph elsewhere." location))
                                     :index-backend index-backend
                                     :spatial-index-backend spatial-index-backend
                                     :system-clock system-clock
-                                    :recovery-policy recovery-policy)))
+                                    :recovery-policy recovery-policy
+                                    :durability durability)))
               ;; A slave, or a store replayed from a log, holds what its
               ;; source wrote: not stamped as today's (#636 spec 4.5).
               (unless (or slave-p replay-txn-dir)
@@ -964,7 +977,7 @@ policy.dat's ~S; the file wins."
                               spatial-index-backend spatial-precision
                               spatial-max-cells system-clock shadow-p
                               recovery-policy initial-accepting-state
-                              if-not-closed)
+                              if-not-closed durability)
   ;; Private body of OPEN-GRAPH (GH #224): everything that opens an fd
   ;; or registers the graph lives here, wrapped by OPEN-GRAPH's
   ;; UNWIND-PROTECT.  STATE is a (RAW . GRAPH) cons this function
@@ -976,6 +989,10 @@ policy.dat's ~S; the file wins."
         (schema-file (format nil "~A/schema.dat" location)))
     (unless (probe-file path)
       (error "Unable to open graph location ~A" path))
+    ;; Before anything is touched: the next open is told the same.
+    (when (probe-file (format nil "~A/tx/~A" location *log-in-doubt-name*))
+      (error 'log-behind-data-error
+             :location (format nil "~A/tx/" location)))
     (when (probe-file dirty-file)
       (unless (eq if-not-closed :recover)
         (error 'store-not-closed-cleanly-error :location location))
@@ -1163,7 +1180,8 @@ policy.dat's ~S; the file wins."
               (make-instance 'transaction-manager
                              :graph graph
                              :accepting-p :opening))
-        (setf (graph-shadow-p graph) shadow-p)
+        (setf (graph-shadow-p graph) shadow-p
+              (graph-durability graph) durability)
         (if shadow-p
             ;; Unregistered: STORE-ID still comes from the registry (v8 ids
             ;; minted here must carry the live store's tag) but never
@@ -1242,9 +1260,14 @@ policy.dat's ~S; the file wins."
         ;; applied.  Capture that BEFORE the replay marks/consumes them.
         ;; A flagged file is one of a kill's traces only where the store
         ;; was not closed (GH #10027).
-        (let ((crash-recovery-p (and (if (%gos-inherited-marker state)
-                                         (transaction-files graph)
-                                         (recovery-transaction-files graph))
+        ;; The log is opened by any role: a store that was a plain one
+        ;; may hold a record that is not applied (GH #10077).
+        (open-store-log graph)
+        (let ((crash-recovery-p (and (or (if (%gos-inherited-marker state)
+                                             (transaction-files graph)
+                                             (recovery-transaction-files
+                                              graph))
+                                         (commit-log-replay-due-p graph))
                                      t))
               (count-scan-p nil))
           ;; The count roots are reopened before the replay too, and
@@ -1253,7 +1276,11 @@ policy.dat's ~S; the file wins."
           (setf count-scan-p
                 (prepare-count-recovery graph crash-recovery-p))
           (delete-left-files (transaction-manager graph) :wait t)
+          ;; The .txn files first: where both are, the files are older.
           (recover-transactions graph)
+          (replay-commit-log graph)
+          (unless (uses-commit-log-p graph)
+            (close-store-log graph))
           ;; The heap is collected where a leak can be: on a recovering
           ;; open, or when the caller asks.  GC-HEAP walks every node,
           ;; so a clean open leaves it out (GH #510).  After the
@@ -1354,7 +1381,8 @@ those apart (GH #518)."
                    replication-key package (buffer-pool-p t)
                    (gc-heap-p :recovery)
                    (buffer-pool-size 100000)
-                   (accept-versions (list +storage-version+))
+                   (accept-versions (list +storage-version+
+                                          +log-storage-version+))
                    keep-revisions regenerate-views
                    peer-role origin-id peer-host
                    export-predicate device-registry merge-policy
@@ -1373,7 +1401,8 @@ those apart (GH #518)."
                    (initial-accepting-state t)
                    (if-not-closed :error)
                    (if-migration-pending :error)
-                   (migration-backup nil migration-backup-p))
+                   (migration-backup nil migration-backup-p)
+                   (durability :flushed))
   "Open the existing graph named NAME whose files live under directory
 LOCATION, register it, and return it.  Use this to reopen a graph created
 earlier with MAKE-GRAPH; the keyword arguments mirror MAKE-GRAPH's, including
@@ -1444,6 +1473,7 @@ accepting, as before)."
   ;; id.dat above all -- lands in the store's PARENT directory instead
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (%directory-pathname location)))
+  (check-durability durability)
   ;; A store replacement a crash cut short (GH #570).
   (%recover-store-replacement location)
   (check-type if-not-closed (member :error :recover))
@@ -1481,7 +1511,8 @@ accepting, as before)."
                         :shadow-p shadow-p
                         :recovery-policy recovery-policy
                         :initial-accepting-state initial-accepting-state
-                        :if-not-closed inc)
+                        :if-not-closed inc
+                        :durability durability)
                      (setf done t))
                  (unless done (%abort-graph-open state))))))
     ;; Step 1: :SLAVE-P or :SHADOW-P skips the migration check (#636).
@@ -1778,6 +1809,9 @@ a snapshot failure does NOT abort the close (GH #120)."
           (log:error "The next open applies ~A again: it can be neither ~
 marked nor deleted (~A)" (older-transaction-file c)
                          (older-transaction-cause c))))
+      ;; Before the marker goes: a log that cannot be flushed leaves a
+      ;; note, and the next open refuses (GH #10077).
+      (close-store-log graph)
       (delete-left-files (transaction-manager graph) :wait t)
       (close-replication-log graph)
       (setf (graph-open-p graph) nil))

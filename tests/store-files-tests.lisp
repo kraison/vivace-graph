@@ -642,6 +642,27 @@ device in memory, at native names that begin with STORE."
     (with-temp-directory (dir)
       (%sf-compact-a-device (%sf-odd-folder dir name)))))
 
+(test a-peer-log-works-in-an-oddly-named-folder
+  "A failure to write one is only logged, so no store shows it (GH
+#10091)."
+  (dolist (name '("a^b" "c^d [1]"))
+    (with-temp-directory (dir)
+      (let* ((folder (graph-db::%native-directory (%sf-odd-folder dir name)))
+             (file (merge-pathnames "field-stamps.log" folder))
+             (log (graph-db::make-peer-log file))
+             (record (graph-db::peer-record '(1 2)))
+             (read '()))
+        (ensure-directories-exist folder)
+        (unwind-protect
+             (progn
+               (graph-db::append-to-peer-log log record)
+               ;; And a part of one, as a kill leaves it.
+               (graph-db::append-to-peer-log log (subseq record 0 3)))
+          (graph-db::close-peer-log log))
+        (graph-db::map-peer-log (lambda (list) (push list read)) file)
+        (is (equal '((1 2)) read))
+        (is (= (length record) (graph-db::peer-file-size file)))))))
+
 #+win32
 (test w32-every-move-of-a-store-works-past-the-limit
   "Names of more than Windows' 259 characters."

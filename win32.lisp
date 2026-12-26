@@ -65,7 +65,9 @@
 (defconstant +error-no-more-files+     18)
 (defconstant +error-sharing-violation+ 32)
 (defconstant +error-lock-violation+    33)
+(defconstant +error-handle-eof+        38)
 (defconstant +error-more-data+        234)
+(defconstant +error-user-mapped-file+ 1224)
 (defconstant +error-log-file-full+   1502) ; NTFS's own journal
 
 ;;; ---------------------------------------------------------------------------
@@ -299,17 +301,63 @@ position moves meanwhile: two threads may not share FD."
            (%write-file fd ptr count overlapped))
       (%posix-lseek fd position +seek-set+))))
 
+(defun %read-file (fd ptr count offset)
+  "ReadFile at OFFSET, of at most 1 GiB.  Returns the bytes read, 0 at the
+end of the file, or signals."
+  (%with-overlapped (overlapped offset)
+    (cffi:with-foreign-object (read :uint32)
+      (multiple-value-bind (done code)
+          (%win32 "ReadFile"
+                  :int64 fd :pointer ptr :uint32 (min count (ash 1 30))
+                  :pointer read :pointer overlapped :int)
+        (cond ((not (zerop done)) (cffi:mem-ref read :uint32))
+              ((= code +error-handle-eof+) 0)
+              (t (error 'win32-error :call "ReadFile" :code code)))))))
+
 ;; NOTINLINE for the same reasons as in posix.lisp: tests swap them.
-(declaim (notinline %posix-write %posix-write-octets
-                    %posix-pwrite-octets %posix-ftruncate %posix-rename))
+(declaim (notinline %posix-open %posix-fsync-directory
+                    %posix-write %posix-write-octets
+                    %posix-pwrite-octets %posix-ftruncate %posix-rename
+                    %posix-fdatasync %posix-pread-octets))
+
+(defun %posix-fdatasync (fd)
+  "Flush FD's data to disk or signal an error.  FD must be open for
+writing."
+  ;; Not tried again, whatever the error: the commit log takes a flush
+  ;; that failed for data that may be gone (its spec, section 5).
+  (%win32-checked ("FlushFileBuffers") :int64 fd :int))
+
+(defun %posix-pread-octets (fd octets offset
+                            &optional (count (length octets)))
+  "Read at OFFSET of FD into OCTETS. Return COUNT or fewer bytes at EOF.
+The file position moves meanwhile: two threads may not share FD."
+  (check-type octets (simple-array (unsigned-byte 8) (*)))
+  (check-type count (integer 0 *))
+  (when (> count (length octets))
+    (error "Cannot read ~D bytes into ~D octets" count (length octets)))
+  (let ((done 0)
+        (position (%posix-lseek fd 0 1))) ; FILE_CURRENT
+    (unwind-protect
+         (cffi:with-pointer-to-vector-data (ptr octets)
+           (loop while (< done count)
+                 do (let ((n (%read-file fd (cffi:inc-pointer ptr done)
+                                         (- count done) (+ offset done))))
+                      (when (zerop n) (return))
+                      (incf done n))))
+      (%posix-lseek fd position +seek-set+))
+    done))
 
 (defun %posix-ftruncate (fd length)
   "Make the file of FD LENGTH bytes long, or signal.  Its position stays."
   (cffi:with-foreign-object (end :int64)
     (setf (cffi:mem-ref end :int64) length)
-    (%win32-checked ("SetFileInformationByHandle")
-                    :int64 fd :int +file-end-of-file-info+
-                    :pointer end :uint32 8 :int)))
+    ;; Refused while another program has the file mapped.
+    (%call-retrying
+     (lambda ()
+       (%win32-checked ("SetFileInformationByHandle")
+                       :int64 fd :int +file-end-of-file-info+
+                       :pointer end :uint32 8 :int))
+     :codes (list +error-user-mapped-file+))))
 
 (defun %posix-write-octets (fd octets)
   "Write the whole of the simple octet vector OCTETS to FD at its file
@@ -444,7 +492,8 @@ are smaller, 4096."
 
 (defun %flush-path (path)
   (let* ((name (%native-path path))
-         (fd (%open-existing name +generic-write+)))
+         (fd (%call-retrying
+              (lambda () (%open-existing name +generic-write+)))))
     (unwind-protect
          (%win32-checked ("FlushFileBuffers" :path name) :int64 fd :int)
       (%posix-close fd))))
@@ -537,8 +586,8 @@ Waits up to a second for a program that holds it, if WAIT, then signals."
 ;; Tests swap them with (SETF FDEFINITION).
 (declaim (notinline %posix-reopen %delete-file))
 (defun %posix-reopen (path flags)
-  "%POSIX-OPEN of the file PATH, which exists.  Waits up to a second for a
-program that holds it, then signals."
+  "%POSIX-OPEN of a file that may be there already.  Waits up to a second
+for a program that holds it, then signals."
   (%call-retrying (lambda () (%posix-open path flags))))
 
 (defun %delete-file (path &key (wait t))

@@ -779,8 +779,8 @@ says what a replayed transaction had counted -- here the journal file
 is removed, a store an older engine wrote -- the replay counts nothing
 and OPEN-GRAPH rebuilds by scan.  With the journal the replay settles
 the counts itself: count-journal-tests.  The crash shape is
-CRASH-RECOVERY-RESEEDS-THE-TX-ID-WATERMARK's (detach-tests): a
-.committed file renamed back to .txn.  The probe is the assertion; the
+CRASH-RECOVERY-RESEEDS-THE-TX-ID-WATERMARK's (detach-tests): the last
+commit's record is left above the mark.  The probe is the assertion; the
 count alone would be vacuous, the pre-crash sidecar holding the same
 value."
   (with-temp-directory (dir)
@@ -790,20 +790,12 @@ value."
              (let ((*graph* g))
                (with-transaction ()
                  (make-ix-claim :ns "ops" :key "e1" :rel "at"))
-               (let ((graph-db::*delete-committed-transaction-files*
-                       nil))
-                 (with-transaction ()
-                   (make-ix-claim :ns "ops" :key "e2" :rel "at"))))
+               (with-transaction ()
+                 (make-ix-claim :ns "ops" :key "e2" :rel "at")))
           (close-graph g :snapshot-p nil))
-        ;; Fabricate the WAL tail: the survived .committed becomes a
-        ;; .txn RECOVER-TRANSACTIONS will replay at the next open.
-        (let* ((tx-dir (graph-db::persistent-transaction-directory g))
-               (files (directory (merge-pathnames "*.committed" tx-dir))))
-          (is (= 1 (length files))
-              "sanity: exactly one committed file survived")
-          (rename-file (first files)
-                       (make-pathname :type "txn"
-                                      :defaults (first files))))
+        ;; Fabricate the log's tail: the second commit's record is one
+        ;; REPLAY-COMMIT-LOG will apply at the next open (GH #10077).
+        (leave-last-commit-to-replay g)
         (delete-file (merge-pathnames "count-journal.dat"
                                       (pathname path))))
       (let (g)

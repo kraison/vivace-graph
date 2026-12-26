@@ -265,6 +265,18 @@ use here is -- there it is a failure, not a skip (#438)."
   (make-array (length values) :element-type '(unsigned-byte 8)
                               :initial-contents values))
 
+(test an-open-takes-a-pathname-as-the-system-reads-it
+  "Not as Lisp writes it, with an escape before the [ (GH #10091)."
+  (with-temp-directory (dir)
+    (let ((file (uiop:parse-native-namestring
+                 (concatenate 'string (graph-db::%native-path dir)
+                              "x[1]"))))
+      (graph-db::%posix-close
+       (graph-db::%posix-open file (logior graph-db::+o-creat+
+                                           graph-db::+o-wronly+)))
+      (is (equal '("x[1]") (graph-db::%posix-directory-names
+                            (graph-db::%native-path dir)))))))
+
 (test write-octets-writes-the-whole-vector
   "Three mebibytes go out whole and in order, after what the
 descriptor's position had passed."
@@ -330,6 +342,27 @@ descriptor's position are as they were."
 ;;; ---------------------------------------------------------------------------
 ;;; GH #10003.  What a port must keep, asked of every platform.
 ;;; ---------------------------------------------------------------------------
+
+(test w32-pread-past-four-gigabytes-moves-nothing
+  "Read from past 4 GiB, and across the end there; the descriptor's
+position is as it was (GH #10091)."
+  (with-temp-directory (dir)
+    (let* ((path (merge-pathnames "far.bin" dir))
+           (at (+ (ash 1 32) 5))
+           (buf (%octets 0 0 0 0))
+           (fd (%open-rw path)))
+      (unwind-protect
+           (progn
+             (graph-db::%mark-sparse fd)
+             (graph-db::%posix-pwrite-octets fd (%octets 1 2 3) at)
+             (is (= 3 (graph-db::%posix-pread-octets fd buf at)))
+             (is (equalp (%octets 1 2 3 0) buf))
+             (is (= 0 (graph-db::%posix-pread-octets fd buf (+ at 9))))
+             ;; Written at the position, which is still 0.
+             (graph-db::%posix-write-octets fd (%octets 9))
+             (is (= 2 (graph-db::%posix-pread-octets fd buf 0 2)))
+             (is (equalp (%octets 9 0 3 0) buf)))
+        (graph-db::%posix-close fd)))))
 
 (test w32-pwrite-past-four-gigabytes
   "A file offset is 64 bits wide: octets written past 4 GiB land there,
@@ -571,3 +604,30 @@ renames by the Lisp's or UIOP's own function."
         (with-open-file (out file :direction :output) (write-line "x" out))
         (graph-db::%delete-file name)
         (is (null (probe-file file)))))))
+
+(test posix-pread-at-offset-and-eof
+  (with-temp-directory (dir)
+    (let* ((data (%octets 1 2 3 4 5 6 7 8))
+           (buf (make-array 8 :element-type '(unsigned-byte 8)))
+           (fd (%open-rw (merge-pathnames "pread.bin" dir))))
+      (unwind-protect
+           (progn
+             (graph-db::%posix-pwrite-octets fd data 100)
+             (is (= 8 (graph-db::%posix-pread-octets fd buf 100)))
+             (is (equalp data buf))
+             (is (= 3 (graph-db::%posix-pread-octets fd buf 105 8)))
+             (is (equalp (%octets 6 7 8) (subseq buf 0 3)))
+             (is (= 0 (graph-db::%posix-pread-octets fd buf 108)))
+             (is (= 2 (graph-db::%posix-pread-octets fd buf 100 2)))
+             (is (equalp (%octets 1 2 8) (subseq buf 0 3)))
+             (signals error (graph-db::%posix-pread-octets fd buf 100 9)))
+        (graph-db::%posix-close fd))
+      (signals error (graph-db::%posix-pread-octets fd buf 100)))))
+
+(test posix-fdatasync-open-and-closed
+  (with-temp-directory (dir)
+    (let ((fd (%open-rw (merge-pathnames "sync.bin" dir))))
+      (unwind-protect
+           (finishes (graph-db::%posix-fdatasync fd))
+        (graph-db::%posix-close fd))
+      (signals error (graph-db::%posix-fdatasync fd)))))

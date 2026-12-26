@@ -338,7 +338,8 @@ OPEN-GRAPH's gate would refuse an old graph outright."
 (defun %migration-source-version-reader (found)
   "The *NODE-HEAD-READER* to bind while OPEN-GRAPH reads a graph whose heap.dat
 is stamped FOUND, or an error naming FOUND if this build cannot migrate it."
-  (cond ((= found +storage-version+) 'deserialize-node-head)
+  (cond ((member found (list +storage-version+ +log-storage-version+))
+         'deserialize-node-head)
         ((cdr (assoc found *migration-head-readers*)))
         (t (error "MIGRATE-GRAPH: storage format v~D has no known migration ~
 path in this build (understands v1, v2, and the current v~D)."
@@ -500,7 +501,8 @@ an explicit path if you want a predictable one."
              (let ((old (open-graph name old-location
                                     ;; tolerate FOUND so a re-run is harmless
                                     :accept-versions
-                                    (list found +storage-version+)
+                                    (list found +storage-version+
+                                          +log-storage-version+)
                                     :gc-heap-p nil :buffer-pool-p t
                                     :if-migration-pending :open)))
                (unwind-protect

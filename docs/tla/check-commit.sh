@@ -4,7 +4,9 @@
 # find; exits 1 when one finds anything else.
 #
 # Usage: TLA2TOOLS=/path/to/tla2tools.jar ./check-commit.sh [N] [CASE...]
-# N transactions (3); only the cases whose label holds a CASE.
+# N transactions (3); only the cases whose label holds a CASE.  The cases
+# that check that the store opens again, and the one with every level,
+# have 2 whatever N is.
 set -u
 jar="${TLA2TOOLS:?set TLA2TOOLS to tla2tools.jar}"
 n="${1:-3}"; [ $# -gt 0 ] && shift
@@ -14,11 +16,13 @@ trap 'rm -rf "$work"' EXIT
 failed=0
 
 # label, expected, causes, then the rules that differ from the design's,
-# as NAME=VALUE.  Also: live=1 checks ComesBack, with at most LIMIT faults
-# and kills; slave=FALSE; break=SED-SCRIPT breaks the model itself, to
-# see that a rule can fail.
-now='PlanFirst=FALSE RoomFirst=FALSE HoldStops=FALSE UndoOrFinish=FALSE
-MarkedFirst=FALSE SetTotals=FALSE SetAside="no" KeepFile=FALSE'
+# as NAME=VALUE.  Also: live=1 checks ComesBack and Returns, with at most
+# LIMIT faults, kills and power losses; slave=FALSE; levels, a TLA+ set;
+# n, the transactions of this case; break=SED-SCRIPT breaks the model
+# itself, to see that a rule can fail.
+# What is built today, with the log in place of the files (#10077):
+# without #10044, #10045 and #10046.
+built='RoomFirst=FALSE SetAside="no"'; goon='"go on"'
 check() {
   local label="$1" expected="$2" causes="$3"; shift 3
   if [ "${#only[@]}" -gt 0 ]; then
@@ -27,9 +31,10 @@ check() {
     [ -n "$hit" ] || return 0
   fi
   local PlanFirst=TRUE RoomFirst=TRUE HoldStops=TRUE OnFailure='"stop"' \
-        UndoOrFinish=TRUE MarkedFirst=TRUE SetTotals=TRUE \
-        SetAside='"disk"' KeepFile=TRUE live='' slave="${SLAVE:-TRUE}" \
-        break='' set='' c r
+        SetTotals=TRUE SetAside='"disk"' UndoFails='"unsure"' \
+        SealUndo=TRUE FlushTo='"appended"' FlushAtOpen=TRUE \
+        levels="${LEVELS:-{\"flushed\"\}}" live='' \
+        slave="${SLAVE:-TRUE}" n="$n" break='' set='' c r
   for r in "$@"; do local "$r"; done
   for c in $causes; do set="$set${set:+, }\"$c\""; done
   local dir="$work/$RANDOM$RANDOM"; mkdir "$dir"
@@ -48,18 +53,21 @@ CONSTANTS
   PlanFirst = $PlanFirst
   RoomFirst = $RoomFirst
   HoldStops = $HoldStops
+  Levels = $levels
   OnFailure = $OnFailure
-  KeepFile = $KeepFile
-  UndoOrFinish = $UndoOrFinish
-  MarkedFirst = $MarkedFirst
   SetTotals = $SetTotals
   SetAside = $SetAside
-INVARIANTS Whole SeenIsDone ErrorMeansNothing OkMeansDone SlaveWhole
-  FreshIds
+  UndoFails = $UndoFails
+  SealUndo = $SealUndo
+  FlushTo = $FlushTo
+  FlushAtOpen = $FlushAtOpen
+INVARIANTS Whole LogWhole SeenIsDone StrictUnseen ErrorMeansNothing
+  OkMeansDone RefusedStaysOut Durable NoGaps NotSent SlaveWhole FreshIds
 CFG
-    [[ "$causes" == *fault* ]] || [ "$OnFailure" = '"go on"' ] ||
-      echo 'INVARIANT NeverStuck'
-    [ -n "$live" ] && echo 'PROPERTY ComesBack' || echo 'SYMMETRY Same'
+    [[ "$causes" == *fault* || "$causes" == *log* ]] ||
+      echo 'INVARIANTS NeverStuck AlwaysSure'
+    [ -n "$live" ] && echo 'PROPERTIES ComesBack Returns' ||
+      echo 'SYMMETRY Same'
   } > "$dir/case.cfg"
   sed "$break" "$here/Commit.tla" > "$dir/Commit.tla"
   if [ -n "$break" ] && cmp -s "$here/Commit.tla" "$dir/Commit.tla"; then
@@ -76,7 +84,7 @@ CFG
   elif grep -q 'Invariant .* is violated' "$dir/out"; then
     got="$(sed -n 's/.*Invariant \(.*\) is violated.*/\1/p' "$dir/out")"
   elif grep -q 'Temporal properties were violated' "$dir/out"; then
-    got=ComesBack
+    got="$(grep -q 'Returns' "$dir/out" && echo Returns || echo ComesBack)"
   else
     got=ERROR; cat "$dir/out"
   fi
@@ -84,7 +92,7 @@ CFG
             "$dir/out" | tail -1)"
   steps="$(grep -c '^State [0-9]*: <' "$dir/out")"
   [ "$got" = "$expected" ] && mark=ok || { mark=UNEXPECTED; failed=1; }
-  printf '%-10s %-50s %-18s %11s states' "$mark" "$label" "$got" "$states"
+  printf '%-10s %-46s %-17s %11s states' "$mark" "$label" "$got" "$states"
   [ "$steps" -gt 0 ] && printf ', %s steps' "$((steps - 1))"
   printf '\n'
   if [ -n "${TRACE:-}" ]; then grep -A600 '^State 1:' "$dir/out"; fi
@@ -94,31 +102,53 @@ CFG
 }
 only=("$@")
 
-all='data code stop room fault kill'
-check 'now: data'                Whole             data  $now OnFailure='"go on"'
-check 'now: a time limit'        Whole             stop  $now OnFailure='"go on"'
-check 'now: no room'             Whole             room  $now OnFailure='"go on"'
-check 'now: a fault'             Whole             fault $now OnFailure='"go on"'
-check 'now: a kill'              Whole             kill  $now OnFailure='"go on"'
-check 'repaired, with an error'  ErrorMeansNothing fault $now OnFailure='"repair"' KeepFile=TRUE
-check 'redone in the open store' SlaveWhole        fault OnFailure='"again"'
-check 'designed: every cause'    passes            "$all"
-check 'designed: no fault'       passes 'data code stop room kill'
-check 'designed: it opens again' passes            "$all" live=1
-check 'without the plan'         NeverStuck        data   PlanFirst=FALSE
-check 'without room first'       NeverStuck        room   RoomFirst=FALSE
-check 'without holding stops'    NeverStuck        stop   HoldStops=FALSE
-check 'without undo or finish'   ErrorMeansNothing 'fault kill' UndoOrFinish=FALSE
-check 'without keeping the file' Whole             fault  KeepFile=FALSE
-check 'without marked first'     Whole             'fault kill' MarkedFirst=FALSE
-check 'without set totals'       Whole             kill   SetTotals=FALSE
-check 'without set aside'        ComesBack 'code kill' SetAside='"no"' live=1
+all='data code stop room fault log kill power'
+every='{"strict", "flushed", "relaxed"}'
+check 'built: the log under the commit of today' passes \
+  'data stop log kill power' $built OnFailure="$goon"
+check 'built: no room'           Whole     room  $built OnFailure="$goon"
+check 'built: a fault'           Whole     fault $built OnFailure="$goon"
+check 'built: other code at the open' ComesBack 'code kill' $built \
+  OnFailure="$goon" live=1 n=2
+check 'designed: every cause'    passes    "$all"
+check 'designed: no fault'       passes    'data code stop room kill power'
+check 'designed: strict'         passes    "$all" levels='{"strict"}'
+check 'designed: relaxed'        passes    "$all" levels='{"relaxed"}'
+check 'designed: every level'    passes    "$all" levels="$every" n=2
+check 'designed: it opens again' passes    "$all" live=1 n=2
+check 'repaired, with an error'  ErrorMeansNothing fault OnFailure='"repair"'
+check 'redone in the open store' passes    fault OnFailure='"again"'
+check 'without the plan'         NeverStuck data PlanFirst=FALSE
+check 'without room first'       NeverStuck room RoomFirst=FALSE
+check 'without holding stops'    NeverStuck stop HoldStops=FALSE
+check 'without set totals'       Whole     kill  SetTotals=FALSE
+check 'without set aside'        ComesBack 'code kill' SetAside='"no"' live=1 \
+  n=2
 check 'without a lasting mark'   Whole     'code kill' SetAside='"memory"'
+check 'a cut that fails: an error, and on' LogWhole 'log kill' \
+  UndoFails="$goon"
+check 'a cut that fails: a commit' OkMeansDone log UndoFails='"ok"'
+check 'without flushing a cut'   RefusedStaysOut 'log power' SealUndo=FALSE
+check 'a flush counts what was written' RefusedStaysOut log FlushTo='"written"'
+check 'a flush counts what is appended at its end' NotSent '' \
+  FlushTo='"ended"'
+check 'without a flush at the open' NotSent kill FlushAtOpen=FALSE
 # The model itself broken, one line each: every rule can fail.
-check 'broken: written early'    SeenIsDone  kill \
-  break='/^Name(c) ==/,/^$/{s/UNCHANGED <<places, sent/node'"'"' = cur[c] \/\\ UNCHANGED <<row, times, highest, aside, sent/}'
-check 'broken: ok, and withdrawn' OkMeansDone fault \
-  break='/^Withdraw(c) ==/,/^$/s/Answer(c, "error")/Answer(c, "ok")/'
+check 'broken: the mark first'   Whole       kill \
+  break='/^Write(i, t) ==/,/^$/{s/IF i = 1 THEN t ELSE node/IF i = 4 THEN t ELSE node/;s/IF i = 4 \/\\ t > highest/IF i = 1 \/\\ t > highest/}'
+check 'broken: written early'    SeenIsDone  log \
+  break='/^RecordFails(c) ==/,/^$/{s/UNCHANGED <<places, disk/node'"'"' = cur[c] \/\\ UNCHANGED <<row, times, highest, aside, disk/}'
+check 'broken: ok, and cut off'  OkMeansDone log \
+  break='/^Seal(c) ==/,/^$/s/Tell({c}, "error")/Tell({c}, "ok")/'
 check 'broken: ids from one'     FreshIds    kill \
   break="s/next' = 1 + Max({highest}.*/next' = 1/"
+check 'broken: back before its flush' Durable '' \
+  break='/^Return(c) ==/,/^$/s/ \/\\ Flushed(cur\[c\])//'
+check 'broken: sent before it is flushed' NotSent '' \
+  break='/^Feed ==/,/^$/s/i <= flushed \/\\ log\[i\] > sent/log[i] > sent/'
+check 'broken: a strict commit applied first' StrictUnseen '' \
+  levels='{"strict"}' \
+  break='/^Record(c) ==/,/^$/s/IF lvl\[cur\[c\]\] = "strict"/IF FALSE/'
+check 'broken: opened as usual after a kill in doubt' Whole 'log kill' \
+  break='s/End("halted") \/\\ UNCHANGED disk/End("dead") \/\\ UNCHANGED disk/'
 exit "$failed"

@@ -11,7 +11,9 @@
 
 (in-suite store-exchange-suite)
 
-(defparameter *sx-systems* '("linux" "windows"))
+(defparameter *sx-systems* '("linux" "windows" "linux-v3" "windows-v3")
+  "The fixtures.  The last two are of storage version 3, before the commit
+log: their commits are .txn files, which the first open settles.")
 
 ;;; --- What is written -------------------------------------------------------
 
@@ -135,7 +137,7 @@ that never moved, and so it does after the next visit."
   (%sx-check "open/" 0))
 
 (test a-moved-store-killed-in-a-commit-recovers
-  "The commit had its log file, so all of it is there."
+  "The commit had its record or its .txn file, so all of it is there."
   (%sx-check "killed/" 1))
 
 (test a-moved-snapshot-replays

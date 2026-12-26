@@ -758,27 +758,21 @@ ABORTED-OPEN-GRAPH-STOPS-REPLICATION-BEFORE-OTHER-TEARDOWN."
 (defun %oh-leaky-store (path &key crash)
   "A closed store at PATH with one node and one heap block nothing
 refers to; => that block's address.  With CRASH, a committed
-transaction's file is left as a .txn for the next open to recover, the
-shape of A-CRASH-RECOVERY-OPEN-REBUILDS-THE-COUNTERS.  The block is
-larger than any node here, so a replay cannot be handed it."
+transaction's record is left above the mark for the next open to
+replay, the shape of A-CRASH-RECOVERY-OPEN-REBUILDS-THE-COUNTERS (GH
+#10077).  The block is larger than any node here, so a replay cannot be
+handed it."
   (let ((g (make-graph :oh-graph path :buffer-pool-size 1000))
         address)
     (unwind-protect
          (let ((*graph* g))
            (with-transaction () (make-oh-thing :label "kept"))
            (when crash
-             (let ((graph-db::*delete-committed-transaction-files* nil))
-               (with-transaction () (make-oh-thing :label "replayed"))))
+             (with-transaction () (make-oh-thing :label "replayed")))
            (setf address (graph-db::allocate (graph-db::heap g) 5000)))
       (close-graph g :snapshot-p nil))
     (when crash
-      (let ((files (directory
-                    (merge-pathnames
-                     "*.committed"
-                     (graph-db::persistent-transaction-directory g)))))
-        (assert (= 1 (length files)))
-        (rename-file (first files)
-                     (make-pathname :type "txn" :defaults (first files)))))
+      (leave-last-commit-to-replay g))
     address))
 
 (defun %oh-free-after-open (path address &rest open-args)
@@ -1119,24 +1113,17 @@ link's note read as they were, and the leak is gone."
 
 (defun %oh-store-with-a-log-tail (name path write &key crash)
   "A closed store of graph NAME at PATH after one transaction that
-calls WRITE.  With CRASH a second one is left as a .txn for the next
-open to replay, and the marker with it."
+calls WRITE.  With CRASH a second one's record is left above the mark
+for the next open to replay (GH #10077), and the marker with it."
   (let ((g (make-graph name path :buffer-pool-size 1000)))
     (unwind-protect
          (let ((*graph* g))
            (with-transaction () (funcall write))
            (when crash
-             (let ((graph-db::*delete-committed-transaction-files* nil))
-               (with-transaction () (funcall write)))))
+             (with-transaction () (funcall write))))
       (close-graph g :snapshot-p nil))
     (when crash
-      (let ((files (directory
-                    (merge-pathnames
-                     "*.committed"
-                     (graph-db::persistent-transaction-directory g)))))
-        (assert (= 1 (length files)))
-        (rename-file (first files)
-                     (make-pathname :type "txn" :defaults (first files))))
+      (leave-last-commit-to-replay g)
       (%oh-leave-marker path))))
 
 (defun %oh-spatial-rebuilds-at-open (name write &key crash)
@@ -1324,7 +1311,8 @@ told to collect, and the store holds what the transaction committed."
 transaction is whole, so after the replay, not before."
   (let ((order '())
         (gc (fdefinition 'graph-db::gc-heap))
-        (replay (fdefinition 'graph-db::recover-transactions)))
+        ;; A plain store's replay is of its commit log (GH #10077).
+        (replay (fdefinition 'graph-db::replay-commit-log)))
     (with-temp-directory (dir)
       (let ((path (namestring dir)))
         (%oh-leaky-store path :crash t)
@@ -1334,7 +1322,7 @@ transaction is whole, so after the replay, not before."
                      (lambda (graph)
                        (push :collect order)
                        (funcall gc graph))
-                     (fdefinition 'graph-db::recover-transactions)
+                     (fdefinition 'graph-db::replay-commit-log)
                      (lambda (graph)
                        (push :replay order)
                        (funcall replay graph)))
@@ -1342,7 +1330,7 @@ transaction is whole, so after the replay, not before."
                                         :buffer-pool-size 1000)
                             :snapshot-p nil))
           (setf (fdefinition 'graph-db::gc-heap) gc
-                (fdefinition 'graph-db::recover-transactions) replay))
+                (fdefinition 'graph-db::replay-commit-log) replay))
         (collect-garbage)))
     (is (equal '(:replay :collect) (reverse order)))))
 

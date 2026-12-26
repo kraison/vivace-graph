@@ -1,0 +1,18 @@
+;;;; graph-db perf report
+;;;; tag=perf impl=SBCL 2.6.11 scale=NORMAL generation=5 host=windows-1
+
+;; lone                                   OPS 1500  SECONDS 4.649  OPS/S 323  
+;; commit-writers-1                       OPS 800  SECONDS 2.332  OPS/S 343  
+;; commit-writers-4                       OPS 800  SECONDS 1.24  OPS/S 645  
+;; commit-writers-16                      OPS 800  SECONDS 1.232  OPS/S 650  
+;; concurrent-rw                          OPS 3200  SECONDS 2.518  OPS/S 1271  
+;; eight-graphs                           OPS 2400  SECONDS 3.821  OPS/S 628  US/COMMIT 12737.566  
+
+(:PERF-REPORT :TAG "perf" :IMPL "SBCL 2.6.11" :SCALE :NORMAL :GENERATION 5
+ :HOST "windows-1" :ENTRIES
+ (("lone" :OPS 1500 :SECONDS 4.649 :OPS/S 323)
+  ("commit-writers-1" :OPS 800 :SECONDS 2.332 :OPS/S 343)
+  ("commit-writers-4" :OPS 800 :SECONDS 1.24 :OPS/S 645)
+  ("commit-writers-16" :OPS 800 :SECONDS 1.232 :OPS/S 650)
+  ("concurrent-rw" :OPS 3200 :SECONDS 2.518 :OPS/S 1271)
+  ("eight-graphs" :OPS 2400 :SECONDS 3.821 :OPS/S 628 :US/COMMIT 12737.566)))
