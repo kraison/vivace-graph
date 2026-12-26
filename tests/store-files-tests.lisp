@@ -645,7 +645,7 @@ device in memory, at native names that begin with STORE."
 (test a-peer-log-works-in-an-oddly-named-folder
   "A failure to write one is only logged, so no store shows it (GH
 #10091)."
-  (dolist (name *sf-odd-names*)
+  (dolist (name '("a^b" "c^d [1]"))
     (with-temp-directory (dir)
       (let* ((folder (graph-db::%native-directory (%sf-odd-folder dir name)))
              (file (merge-pathnames "field-stamps.log" folder))

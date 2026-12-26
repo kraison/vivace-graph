@@ -104,7 +104,8 @@
 ;; The commit log's tests swap these two (GH #10077).
 (declaim (notinline %posix-open %posix-fsync-directory))
 (defun %posix-open (path flags &optional (mode #o640))
-  "open(2).  PATH is a Lisp pathname/string.  Returns the fd, signals on error.
+  "open(2).  PATH is as %NATIVE-PATH reads it: a string goes as it is.
+Returns the fd, signals on error.
 
 MODE rides CFFI's VARARGS path, not a plain FOREIGN-FUNCALL.  open(2) is
 `int open(const char *, int, ...)`, and Apple arm64 passes a variadic argument
@@ -118,12 +119,12 @@ the system clock (#182) both create their files here.  GH #218.
 ECL cannot use the varargs form: CFFI's ECL backend drops the variadic MODE
 on Darwin/arm64 too (files created mode 000), so ECL compiles a direct C call
 instead -- correct ABI by construction.  GH #306."
-  (let ((fd #+ecl (ffi:c-inline ((namestring path) flags mode)
+  (let ((fd #+ecl (ffi:c-inline ((%native-path path) flags mode)
                                 (:cstring :int :int) :int
                                 "open(#0,#1,#2)" :one-liner t)
             #-ecl (cffi:foreign-funcall-varargs
                    "open"
-                   (:string (namestring path) :int flags)
+                   (:string (%native-path path) :int flags)
                    :unsigned-int mode
                    :int)))
     (when (minusp fd)

@@ -696,6 +696,10 @@ between releases; cutting a release renames it to the new version and dates it.
   one with a `^` in its name `field-stamps.log` and `node-origins.log`
   could not be written, which was only logged: a kill then lost the
   stamps since the last close.
+- **A pathname opens the file it names on Linux and macOS** (#10091). One
+  with a `[`, `*` or `?` was opened with an escape before that character,
+  so another file was made, or none was found. A store in such a folder
+  is still refused there: #10020.
 - **A class may have any name on Windows** (#10009). A class or slot with
   a `<`, `:` or another character that Windows refuses in a file's name
   could not have a vector index: its first commit failed. The segment

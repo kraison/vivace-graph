@@ -767,6 +767,47 @@ make the store one whose log is behind (GH #10091)."
       (graph-db::close-commit-log log)
       (is (equal '("log-in-doubt") flushed)))))
 
+(test the-note-s-directory-is-flushed-whatever-the-note-s-flush-did
+  "On POSIX that is what makes the note's name last."
+  (%lg-with-directory (dir)
+    (let* ((log (graph-db::open-commit-log dir))
+           (position (%lg-append log 1 (%lg-body 30)))
+           (calls '()))
+      (%af-call-swapping
+       'graph-db::%posix-fsync-directory
+       (lambda (old)
+         (lambda (path) (push :directory calls) (funcall old path)))
+       (lambda ()
+         (%af-call-swapping
+          'graph-db::%posix-fsync-file
+          (lambda (old)
+            (declare (ignore old))
+            (lambda (path)
+              (declare (ignore path))
+              (push :note calls)
+              (error "the disk is gone")))
+          (lambda () (%lg-fail-the-first-flush log position)))))
+      (graph-db::close-commit-log log)
+      ;; Then the new segment's directory, and the note's again.
+      (is (equal '(:note :directory :directory :directory)
+                 (reverse calls))))))
+
+(test a-log-works-in-an-oddly-named-folder
+  "A [ is a wildcard to Lisp and a ^ an escape on Windows (GH #10091)."
+  (%lg-with-directory (top)
+    (let* ((dir (graph-db::%native-directory
+                 (concatenate 'string (graph-db::%native-path top)
+                              "a^b [1]")))
+           (graph-db::*log-segment-size* 100)
+           (records (loop for id from 1 to 3
+                          collect (cons id (%lg-body 40)))))
+      (ensure-directories-exist dir)
+      (let ((log (graph-db::open-commit-log dir)))
+        (loop for (id . body) in records do (%lg-append log id body))
+        (graph-db::close-commit-log log))
+      (is (< 1 (length (%lg-files dir))))
+      (is (%lg-same records (%lg-read dir))))))
+
 (test a-waiter-that-leaves-holds-nobody-up
   "One thread is in the flush; another, waiting for it, is told to
 leave.  The flush itself is not cut: it ends with the disk's answer."

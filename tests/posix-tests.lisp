@@ -265,6 +265,18 @@ use here is -- there it is a failure, not a skip (#438)."
   (make-array (length values) :element-type '(unsigned-byte 8)
                               :initial-contents values))
 
+(test an-open-takes-a-pathname-as-the-system-reads-it
+  "Not as Lisp writes it, with an escape before the [ (GH #10091)."
+  (with-temp-directory (dir)
+    (let ((file (uiop:parse-native-namestring
+                 (concatenate 'string (graph-db::%native-path dir)
+                              "x[1]"))))
+      (graph-db::%posix-close
+       (graph-db::%posix-open file (logior graph-db::+o-creat+
+                                           graph-db::+o-wronly+)))
+      (is (equal '("x[1]") (graph-db::%posix-directory-names
+                            (graph-db::%native-path dir)))))))
+
 (test write-octets-writes-the-whole-vector
   "Three mebibytes go out whole and in order, after what the
 descriptor's position had passed."

@@ -143,8 +143,8 @@ their number."
         (incf count)))))
 
 (defun %call-with-segment-fd (file flags function)
-  ;; The pathname as it is: on Windows %POSIX-OPEN would read a native
-  ;; string's ^ as an escape (GH #10091).
+  ;; The pathname, not a native string: on Windows %POSIX-OPEN would
+  ;; read a ^ in one as an escape (GH #10091).
   (let ((fd (%posix-reopen file flags)))
     (unwind-protect (funcall function fd)
       (%posix-close fd))))
@@ -314,17 +314,21 @@ one ends at BEFORE-END.  LOG is not changed.  => its LOG-SEGMENT."
   "Say in DIRECTORY that its log is in doubt.  An error is logged: then
 nothing says so after a restart."
   (let ((note (merge-pathnames *log-in-doubt-name* directory)))
-    (handler-case
-        (progn (%posix-close (%posix-open note
-                                          (logior +o-creat+ +o-wronly+)))
-               ;; Windows does not say that a flush of the directory
-               ;; is enough (GH #10091).
-               (%posix-fsync-file note)
-               (%posix-fsync-directory directory))
-      (error (c)
-        (log:error "~A cannot be written (~A): after a restart nothing ~
-says that the commit log may be behind the store's data"
-                   note c)))))
+    (flet ((try (function path)
+             (handler-case (funcall function path)
+               (error (c)
+                 (log:error "~A may not be on the disk (~A): then nothing ~
+says after a restart that the commit log may be behind the store's data"
+                            note c)))))
+      (try (lambda (note)
+             (%posix-close (%posix-open note
+                                        (logior +o-creat+ +o-wronly+))))
+           note)
+      ;; Both, whatever the first did: POSIX keeps a name by its
+      ;; directory's flush, and Windows does not say that it does
+      ;; (GH #10091).
+      (try '%posix-fsync-file note)
+      (try '%posix-fsync-directory directory))))
 
 (defun %rewrite-unflushed (log)
   "Write LOG's unflushed records to a new segment that says where the
