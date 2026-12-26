@@ -690,6 +690,10 @@ between releases; cutting a release renames it to the new version and dates it.
   rename dropped the `^`. A shadow, a swap and a restore of a store whose
   folder has a `^` or a `[` made a second folder with an escape in its
   name. (`[`, `*` and `?` on Linux and macOS: #10020.)
+- **A peer's stamps are logged in any folder on Windows** (#10091). In
+  one with a `^` in its name `field-stamps.log` and `node-origins.log`
+  could not be written, which was only logged: a kill then lost the
+  stamps since the last close.
 - **A class may have any name on Windows** (#10009). A class or slot with
   a `<`, `:` or another character that Windows refuses in a file's name
   could not have a vector index: its first commit failed. The segment

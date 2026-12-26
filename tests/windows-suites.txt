@@ -12,11 +12,14 @@ buffer-pool-suite
 ci-tiering-suite
 clause-indexing-suite
 codebase-notes-suite
+commit-durability-suite
+commit-log-suite
 commit-plan-suite
 commit-steps-suite
 count-index-suite
 count-journal-suite
 count-rebuild-suite
+crc32c-suite
 detach-suite
 disk-room-suite
 edge-ends-suite

@@ -65,6 +65,7 @@
 (defconstant +error-no-more-files+     18)
 (defconstant +error-sharing-violation+ 32)
 (defconstant +error-lock-violation+    33)
+(defconstant +error-handle-eof+        38)
 (defconstant +error-more-data+        234)
 (defconstant +error-log-file-full+   1502) ; NTFS's own journal
 
@@ -299,9 +300,51 @@ position moves meanwhile: two threads may not share FD."
            (%write-file fd ptr count overlapped))
       (%posix-lseek fd position +seek-set+))))
 
+(defun %read-file (fd ptr count offset)
+  "ReadFile at OFFSET, of at most 1 GiB.  Returns the bytes read, 0 at the
+end of the file, or signals."
+  (%with-overlapped (overlapped offset)
+    (cffi:with-foreign-object (read :uint32)
+      (multiple-value-bind (done code)
+          (%win32 "ReadFile"
+                  :int64 fd :pointer ptr :uint32 (min count (ash 1 30))
+                  :pointer read :pointer overlapped :int)
+        (cond ((not (zerop done)) (cffi:mem-ref read :uint32))
+              ((= code +error-handle-eof+) 0)
+              (t (error 'win32-error :call "ReadFile" :code code)))))))
+
 ;; NOTINLINE for the same reasons as in posix.lisp: tests swap them.
-(declaim (notinline %posix-write %posix-write-octets
-                    %posix-pwrite-octets %posix-ftruncate %posix-rename))
+(declaim (notinline %posix-open %posix-fsync-directory
+                    %posix-write %posix-write-octets
+                    %posix-pwrite-octets %posix-ftruncate %posix-rename
+                    %posix-fdatasync %posix-pread-octets))
+
+(defun %posix-fdatasync (fd)
+  "Flush FD's data to disk or signal an error.  FD must be open for
+writing."
+  ;; Not tried again, whatever the error: the commit log takes a flush
+  ;; that failed for data that may be gone (its spec, section 5).
+  (%win32-checked ("FlushFileBuffers") :int64 fd :int))
+
+(defun %posix-pread-octets (fd octets offset
+                            &optional (count (length octets)))
+  "Read at OFFSET of FD into OCTETS. Return COUNT or fewer bytes at EOF.
+The file position moves meanwhile: two threads may not share FD."
+  (check-type octets (simple-array (unsigned-byte 8) (*)))
+  (check-type count (integer 0 *))
+  (when (> count (length octets))
+    (error "Cannot read ~D bytes into ~D octets" count (length octets)))
+  (let ((done 0)
+        (position (%posix-lseek fd 0 1))) ; FILE_CURRENT
+    (unwind-protect
+         (cffi:with-pointer-to-vector-data (ptr octets)
+           (loop while (< done count)
+                 do (let ((n (%read-file fd (cffi:inc-pointer ptr done)
+                                         (- count done) (+ offset done))))
+                      (when (zerop n) (return))
+                      (incf done n))))
+      (%posix-lseek fd position +seek-set+))
+    done))
 
 (defun %posix-ftruncate (fd length)
   "Make the file of FD LENGTH bytes long, or signal.  Its position stays."

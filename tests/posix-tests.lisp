@@ -331,6 +331,27 @@ descriptor's position are as they were."
 ;;; GH #10003.  What a port must keep, asked of every platform.
 ;;; ---------------------------------------------------------------------------
 
+(test w32-pread-past-four-gigabytes-moves-nothing
+  "Read from past 4 GiB, and across the end there; the descriptor's
+position is as it was (GH #10091)."
+  (with-temp-directory (dir)
+    (let* ((path (merge-pathnames "far.bin" dir))
+           (at (+ (ash 1 32) 5))
+           (buf (%octets 0 0 0 0))
+           (fd (%open-rw path)))
+      (unwind-protect
+           (progn
+             (graph-db::%mark-sparse fd)
+             (graph-db::%posix-pwrite-octets fd (%octets 1 2 3) at)
+             (is (= 3 (graph-db::%posix-pread-octets fd buf at)))
+             (is (equalp (%octets 1 2 3 0) buf))
+             (is (= 0 (graph-db::%posix-pread-octets fd buf (+ at 9))))
+             ;; Written at the position, which is still 0.
+             (graph-db::%posix-write-octets fd (%octets 9))
+             (is (= 2 (graph-db::%posix-pread-octets fd buf 0 2)))
+             (is (equalp (%octets 9 0 3 0) buf)))
+        (graph-db::%posix-close fd)))))
+
 (test w32-pwrite-past-four-gigabytes
   "A file offset is 64 bits wide: octets written past 4 GiB land there,
 and not at the offset's low half."

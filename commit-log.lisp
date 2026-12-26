@@ -143,7 +143,9 @@ their number."
         (incf count)))))
 
 (defun %call-with-segment-fd (file flags function)
-  (let ((fd (%posix-open (%native-path file) flags)))
+  ;; The pathname as it is: on Windows %POSIX-OPEN would read a native
+  ;; string's ^ as an escape (GH #10091).
+  (let ((fd (%posix-open file flags)))
     (unwind-protect (funcall function fd)
       (%posix-close fd))))
 
@@ -225,7 +227,7 @@ its first record that is not whole, a fault in another signalled."
 (defun %open-segment (log segment)
   "Have LOG append to SEGMENT, and let go of the descriptors it had.  LOG
 is as it was when SEGMENT cannot be opened."
-  (let* ((file (%native-path (log-segment-file segment)))
+  (let* ((file (log-segment-file segment))
          (fd (%posix-open file +o-rdwr+))
          (flush-fd (handler-case (%posix-open file +o-wronly+)
                      (error (c)
@@ -313,7 +315,7 @@ one ends at BEFORE-END.  LOG is not changed.  => its LOG-SEGMENT."
 nothing says so after a restart."
   (let ((note (merge-pathnames *log-in-doubt-name* directory)))
     (handler-case
-        (progn (%posix-close (%posix-open (%native-path note)
+        (progn (%posix-close (%posix-open note
                                           (logior +o-creat+ +o-wronly+)))
                (%posix-fsync-directory directory))
       (error (c)

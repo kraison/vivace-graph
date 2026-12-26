@@ -111,7 +111,7 @@ folded into its .dat file, once it is also the larger of the two.")
 what follows a part of one is never read."
   (let* ((fd (or (peer-log-fd log)
                  (setf (peer-log-fd log)
-                       (%posix-open (%native-path (peer-log-file log))
+                       (%posix-open (peer-log-file log)
                                     (logior +o-creat+ +o-wronly+)))))
          (end (%posix-lseek fd 0 2))
          (written nil))
@@ -135,7 +135,7 @@ its end, which a kill left, is cut off."
             (funcall fn list)
             (setf end (file-position s)))))
       (when (< end size)
-        (let ((fd (%posix-open (%native-path file) +o-wronly+)))
+        (let ((fd (%posix-open file +o-wronly+)))
           (unwind-protect (%posix-ftruncate fd end)
             (%posix-close fd)))))))
 
