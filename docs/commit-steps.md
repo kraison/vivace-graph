@@ -165,7 +165,8 @@ application code or waits for something other than a lock further down:
 
 With a commit log, step 7 takes the log's own lock for a moment, after
 the manager's, and for the time of a flush and of making a file when a
-segment is full; step 10 waits on it with no other lock held; and a log
+segment is full (on Windows also up to two seconds for a program that has
+the new file open); step 10 waits on it with no other lock held; and a log
 whose flush failed takes the manager's, then its own, to write its new
 segment. The thread whose flush failed waits for the manager's lock
 with time limits held off. Step 7 takes the replication log's lock.

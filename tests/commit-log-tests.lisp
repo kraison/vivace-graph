@@ -306,7 +306,9 @@ lets it go."
   "Held as soon as it is written, before the log opens it to go on there."
   (%lg-with-directory (dir)
     (let* ((graph-db::*log-segment-size* 100)
-           (records (%lg-some '(1 2 3)))
+           ;; Of 61 octets each: the third begins a segment.
+           (records (loop for id from 1 to 3
+                          collect (cons id (%lg-body 40))))
            (log (graph-db::open-commit-log dir))
            (threads '()))
       (unwind-protect
@@ -327,6 +329,21 @@ lets it go."
       (is (%lg-same records (%lg-read dir))))))
 
 #+win32
+(test w32-a-segment-made-again-while-in-use-is-waited-for
+  "One of its name is there, from a commit that was refused."
+  (%lg-with-directory (dir)
+    (let* ((graph-db::*log-segment-size* 100)
+           (log (graph-db::open-commit-log dir))
+           (file (graph-db::%log-segment-path dir 2)))
+      (%lg-append log 1 (%lg-body 100))
+      (%lg-write (%lg-body 40) file)
+      (let ((thread (%lg-hold-for-a-moment file 1)))
+        (finishes (%lg-append log 2 (%lg-body 10)))
+        (bt:join-thread thread))
+      (graph-db::close-commit-log log)
+      (is (equal '(1 2) (mapcar #'car (%lg-read dir)))))))
+
+#+win32
 (test w32-an-old-segment-in-use-goes-later
   "Neither an open nor a close fails on it, and what follows it stays too.
 One whose holder lets others delete it is gone at once: the next open does
@@ -339,10 +356,15 @@ not meet it."
              (let ((handle (%w32-hold (first (%lg-files dir)) share)))
                (is (/= -1 handle))
                (unwind-protect
-                    (dotimes (i 2)
+                    (progn
+                      (graph-db::close-commit-log
+                       (graph-db::open-commit-log dir) :mark 4)
+                      (is (= files (length (%lg-files dir)))
+                          "~D segments after a close, share ~D"
+                          (length (%lg-files dir)) share)
                       (is (equal ids (mapcar #'car (%lg-read dir :mark 4))))
                       (is (= files (length (%lg-files dir)))
-                          "~D segments, share ~D"
+                          "~D segments after an open, share ~D"
                           (length (%lg-files dir)) share))
                  (graph-db::%posix-close handle)))
              (is (null (%lg-read dir :mark 4)))
@@ -701,6 +723,50 @@ the function FDS gives, and counts those calls in its second value."
       (signals graph-db:log-behind-data-error
         (graph-db::open-commit-log dir)))))
 
+(defun %lg-fail-the-first-flush (log position)
+  "Wait for LOG to be flushed to POSITION, and have that flush alone fail."
+  (let ((flushes 0))
+    (%lg-call-with-flushes
+     (lambda (fd)
+       (declare (ignore fd))
+       (when (= 1 (incf flushes)) (error "the flush failed")))
+     (lambda ()
+       (is (%lg-not-durable-p
+            (lambda () (graph-db::commit-log-await log position))))))))
+
+(test a-segment-that-is-written-needs-no-note
+  "The unflushed records are on the disk again; that the stopped log cannot
+open their segment, which a virus scanner has open on Windows, does not
+make the store one whose log is behind (GH #10091)."
+  (%lg-with-directory (dir)
+    (let* ((log (graph-db::open-commit-log dir))
+           (position (%lg-append log 1 (%lg-body 30))))
+      (is-true
+       (%lg-call-failing-once
+        'graph-db::%posix-reopen
+        (lambda (path flags)
+          (declare (ignore path))
+          (= flags graph-db::+o-rdwr+))
+        (lambda () (%lg-fail-the-first-flush log position))))
+      (is (not (probe-file (merge-pathnames "log-in-doubt" dir))))
+      (graph-db::close-commit-log log)
+      (is (equal '(1) (mapcar #'car (%lg-read dir)))))))
+
+(test the-note-of-a-failed-flush-is-flushed-itself
+  (%lg-with-directory (dir)
+    (let* ((log (graph-db::open-commit-log dir))
+           (position (%lg-append log 1 (%lg-body 30)))
+           (flushed '()))
+      (%af-call-swapping
+       'graph-db::%posix-fsync-file
+       (lambda (old)
+         (lambda (path)
+           (push (file-namestring path) flushed)
+           (funcall old path)))
+       (lambda () (%lg-fail-the-first-flush log position)))
+      (graph-db::close-commit-log log)
+      (is (equal '("log-in-doubt") flushed)))))
+
 (test a-waiter-that-leaves-holds-nobody-up
   "One thread is in the flush; another, waiting for it, is told to
 leave.  The flush itself is not cut: it ends with the disk's answer."
@@ -791,9 +857,17 @@ FAILING-P, given its arguments, is true signals.  => true when one did."
   "A full disk where the log was to go on in a new segment: the commit
 is refused, the log goes on in the old one's place the next time, and no
 store is left that will not open."
-  (dolist (name '(graph-db::%posix-fsync-directory
-                  graph-db::%posix-pwrite-octets
-                  graph-db::%posix-open))
+  (loop
+    for (name failing-p)
+      in `((graph-db::%posix-fsync-directory ,(constantly t))
+           (graph-db::%posix-pwrite-octets ,(constantly t))
+           (graph-db::%posix-open ,(constantly t))
+           ;; It is made, and cannot be opened to go on there.
+           (graph-db::%posix-reopen
+            ,(lambda (path flags)
+               (declare (ignore path))
+               (= flags graph-db::+o-rdwr+))))
+    do
     (%lg-with-directory (dir)
       (let* ((graph-db::*log-segment-size* 200)
              (stops '())
@@ -802,7 +876,7 @@ store is left that will not open."
         (%lg-append log 1 (%lg-body 300))
         (is-true
          (%lg-call-failing-once
-          name (constantly t)
+          name failing-p
           (lambda ()
             (signals graph-db:log-append-error
               (%lg-append log 2 (%lg-body 10)))))

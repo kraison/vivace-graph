@@ -67,6 +67,7 @@
 (defconstant +error-lock-violation+    33)
 (defconstant +error-handle-eof+        38)
 (defconstant +error-more-data+        234)
+(defconstant +error-user-mapped-file+ 1224)
 (defconstant +error-log-file-full+   1502) ; NTFS's own journal
 
 ;;; ---------------------------------------------------------------------------
@@ -350,9 +351,13 @@ The file position moves meanwhile: two threads may not share FD."
   "Make the file of FD LENGTH bytes long, or signal.  Its position stays."
   (cffi:with-foreign-object (end :int64)
     (setf (cffi:mem-ref end :int64) length)
-    (%win32-checked ("SetFileInformationByHandle")
-                    :int64 fd :int +file-end-of-file-info+
-                    :pointer end :uint32 8 :int)))
+    ;; Refused while another program has the file mapped.
+    (%call-retrying
+     (lambda ()
+       (%win32-checked ("SetFileInformationByHandle")
+                       :int64 fd :int +file-end-of-file-info+
+                       :pointer end :uint32 8 :int))
+     :codes (list +error-user-mapped-file+))))
 
 (defun %posix-write-octets (fd octets)
   "Write the whole of the simple octet vector OCTETS to FD at its file
@@ -487,7 +492,8 @@ are smaller, 4096."
 
 (defun %flush-path (path)
   (let* ((name (%native-path path))
-         (fd (%open-existing name +generic-write+)))
+         (fd (%call-retrying
+              (lambda () (%open-existing name +generic-write+)))))
     (unwind-protect
          (%win32-checked ("FlushFileBuffers" :path name) :int64 fd :int)
       (%posix-close fd))))
@@ -580,8 +586,8 @@ Waits up to a second for a program that holds it, if WAIT, then signals."
 ;; Tests swap them with (SETF FDEFINITION).
 (declaim (notinline %posix-reopen %delete-file))
 (defun %posix-reopen (path flags)
-  "%POSIX-OPEN of the file PATH, which exists.  Waits up to a second for a
-program that holds it, then signals."
+  "%POSIX-OPEN of a file that may be there already.  Waits up to a second
+for a program that holds it, then signals."
   (%call-retrying (lambda () (%posix-open path flags))))
 
 (defun %delete-file (path &key (wait t))

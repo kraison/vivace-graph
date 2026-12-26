@@ -145,9 +145,7 @@ their number."
 (defun %call-with-segment-fd (file flags function)
   ;; The pathname as it is: on Windows %POSIX-OPEN would read a native
   ;; string's ^ as an escape (GH #10091).
-  (let ((fd (if (logtest flags +o-creat+)
-                (%posix-open file flags)
-                (%posix-reopen file flags))))
+  (let ((fd (%posix-reopen file flags)))
     (unwind-protect (funcall function fd)
       (%posix-close fd))))
 
@@ -319,6 +317,9 @@ nothing says so after a restart."
     (handler-case
         (progn (%posix-close (%posix-open note
                                           (logior +o-creat+ +o-wronly+)))
+               ;; Windows does not say that a flush of the directory
+               ;; is enough (GH #10091).
+               (%posix-fsync-file note)
                (%posix-fsync-directory directory))
       (error (c)
         (log:error "~A cannot be written (~A): after a restart nothing ~
@@ -335,14 +336,20 @@ flushed ones end, and take the note away.  Nobody appends meanwhile."
            (records (sort (copy-list (commit-log-kept log)) #'<
                           :key #'first))
            (segment (%write-segment log end records)))
-      (setf (log-segment-end old) end)
-      (%adopt-segment log segment)
-      ;; IN-DOUBT stays: what was not flushed before is not known to
-      ;; its commits to be, and nothing more is appended.
-      (setf (commit-log-kept log) '())
+      (setf (log-segment-end old) end
+            (commit-log-kept log) '())
+      ;; The log is whole again: the note goes before anything else can
+      ;; fail.
       (%delete-file (merge-pathnames *log-in-doubt-name*
                                      (commit-log-directory log)))
-      (%posix-fsync-directory (commit-log-directory log)))))
+      (%posix-fsync-directory (commit-log-directory log))
+      ;; IN-DOUBT stays: what was not flushed before is not known to
+      ;; its commits to be.  Nothing more is appended, so SEGMENT need
+      ;; not open; another program may have it, on Windows.
+      (handler-case (%adopt-segment log segment)
+        (error (c)
+          (log:warn "~A is written, and cannot be opened: ~A"
+                    (log-segment-file segment) c))))))
 
 (defun %mark-stopped (log cause)
   "Have LOG take no more records.  With its lock held.  => true the

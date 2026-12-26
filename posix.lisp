@@ -359,8 +359,8 @@ points to."
 ;; Tests swap them with (SETF FDEFINITION).
 (declaim (notinline %posix-reopen %delete-file))
 (defun %posix-reopen (path flags)
-  "%POSIX-OPEN of the file PATH, which exists.  On Windows (win32.lisp) it
-waits up to a second for a program that holds the file."
+  "%POSIX-OPEN of a file that may be there already.  On Windows
+(win32.lisp) it waits up to a second for a program that holds the file."
   (%posix-open path flags))
 
 (defun %delete-file (path &key (wait t))

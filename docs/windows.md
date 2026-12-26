@@ -69,22 +69,25 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   full 12 GB until the store is closed. Back up a copy made with
   `shadow-store`, or a snapshot.
 - **The commit log of a plain store** (`tx/log-*.vgl`, #10077) is flushed
-  with `FlushFileBuffers`, which also has the disk empty its write cache.
-  A flush that fails is not tried again: the store stops, as on Linux.
-  With `:durability :relaxed` a record is flushed within about 16 ms, not
-  `*log-flush-interval*`'s 5: that is how finely Windows measures a wait. A
-  log file that another program holds is waited for, up to a second, by an
-  open and by the commit that begins a new file; that commit is then
-  refused with `log-append-error`, and the next one tries again. An old
-  log file that is held stays, and a later open or close deletes it
-  (#10091).
+  with `FlushFileBuffers`, which also has the disk empty its write cache:
+  leave "Turn off Windows write-cache buffer flushing" in the disk's
+  properties unticked. A flush that fails is not tried again: the store
+  stops, as on Linux. With `:durability :relaxed` the store's thread
+  flushes about every 16 ms, not every `*log-flush-interval*` of 5: that
+  is how finely Windows measures a wait. A log file that another program
+  holds is waited for, up to a second for each time it is opened, by an
+  open of the store and by the commit that begins a new file. That commit
+  is then refused with `log-append-error`, and the next one tries again;
+  other commits wait meanwhile. An old log file that is held stays, and a
+  later open or close deletes it (#10091). A transaction whose record is
+  longer than 1 GiB is refused with `log-append-error`.
 - A master, a slave, a hub, a device and a memory graph have a file for
   each commit instead. A commit does not wait for a program that holds its
   file, a virus scanner for instance: it marks the file as applied, logs a
-  warning and goes on. Nothing replays a marked file, and a later commit, the close or
-  the next open deletes it (#10027). If it can neither mark nor delete it,
-  the next commit is refused with `older-transaction-unsettled-error`
-  until the file is free (#10029).
+  warning and goes on. Nothing replays a marked file, and a later commit,
+  the close or the next open deletes it (#10027). If it can neither mark
+  nor delete it, the next commit is refused with
+  `older-transaction-unsettled-error` until the file is free (#10029).
 - An open that has transactions to replay must be able to mark them. One
   whose file a program lets nobody write to, for longer than a second,
   is not applied: the open signals a `win32-error` with code 32 that names
