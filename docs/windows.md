@@ -68,9 +68,20 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   is open.** A program that reads its files whole makes them take their
   full 12 GB until the store is closed. Back up a copy made with
   `shadow-store`, or a snapshot.
-- A commit does not wait for a program that holds its log file, a virus
-  scanner for instance: it marks the file as applied, logs a warning and
-  goes on. Nothing replays a marked file, and a later commit, the close or
+- **The commit log of a plain store** (`tx/log-*.vgl`, #10077) is flushed
+  with `FlushFileBuffers`, which also has the disk empty its write cache.
+  A flush that fails is not tried again: the store stops, as on Linux.
+  With `:durability :relaxed` a record is flushed within about 16 ms, not
+  `*log-flush-interval*`'s 5: that is how finely Windows measures a wait. A
+  log file that another program holds is waited for, up to a second, by an
+  open and by the commit that begins a new file; that commit is then
+  refused with `log-append-error`, and the next one tries again. An old
+  log file that is held stays, and a later open or close deletes it
+  (#10091).
+- A master, a slave, a hub, a device and a memory graph have a file for
+  each commit instead. A commit does not wait for a program that holds its
+  file, a virus scanner for instance: it marks the file as applied, logs a
+  warning and goes on. Nothing replays a marked file, and a later commit, the close or
   the next open deletes it (#10027). If it can neither mark nor delete it,
   the next commit is refused with `older-transaction-unsettled-error`
   until the file is free (#10029).
@@ -98,15 +109,16 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   sync again once there is room.
 - **Still, do not let the disk fill.** A store's holes take no room until
   they are written, so another program can fill the disk under a commit.
-  Tried on a full 3 GB disk, 2026-12-24:
+  Tried on a full 3 GB disk, 2026-12-24, before the commit log:
   - A commit that finds no room for its log file signals error 112 and
-    changes nothing.
+    changes nothing. With the commit log that is a `log-append-error`.
   - One that has its log and finds no room for its data signals
     `EXCEPTION_IN_PAGE_ERROR` in the thread that commits. The open graph
-    then shows part of it, and the log file stays. **Commit nothing more:
-    close the store, free some space and open it.** The open applies the
-    whole transaction, and would do so over anything committed since
-    (#10029).
+    then shows part of it. **Close the store, free some space and open
+    it:** the open applies the whole transaction. A plain store takes no
+    other commit until then (`store-not-accepting-error`, #10077). The
+    others do, so commit nothing more there: the open would apply the
+    transaction over anything committed since (#10029).
   - No commit that was reported as done was lost, and no close hid a
     failure. Data written into a hole has its room from then on.
   - With no space at all a store does not open: error 112.
