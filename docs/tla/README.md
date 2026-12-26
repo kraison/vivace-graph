@@ -75,7 +75,9 @@ and a replay that goes by the highest id applied
 (`docs/superpowers/specs/2026-12-24-durable-commit-log-design.md`). Bad
 data, a time limit, a lack of room, a fault of the store's files or of
 the log, a kill and a power loss may strike at any step, any number of
-times.
+times. Beside the store is what it feeds (#10078): a slave with a log
+and a mark of its own, or a device that pulls the store's state and is
+told when an op it pushed was taken.
 
 The log is in the model three times: as the system has it, which a
 kill leaves; as the disk has it, which a power loss leaves; and how far
@@ -97,26 +99,34 @@ no other record (`LogWhole`); a commit that returned at `:strict` or
 without the ones before it, and neither has what a power loss leaves
 (`NoGaps`); a commit that was refused is not on the disk either
 (`RefusedStaysOut`); a `:strict` commit is on the disk before anybody
-can read it (`StrictUnseen`); nothing is sent to a slave before it is
-on the disk (`NotSent`); only a fault of the log leaves a caller
+can read it (`StrictUnseen`); only a fault of the log leaves a caller
 without a plain answer (`AlwaysSure`); and a commit that waits for its
 flush, returns (`Returns`).
 
+The feed's: nothing leaves the process before it is on the disk, no
+record for a slave, no state that a pull ships and no word that a
+pushed op was taken (`NotSent`); a slave's log holds every transaction
+up to its last, once and in order (`SlaveLogWhole`), and the slave
+every one up to its mark (`SlaveWhole`); every commit reaches the
+slave in the end (`CaughtUp`); and a pull is answered (`Answered`).
+
 ```
-WORKERS=8 TLA2TOOLS=... docs/tla/check-commit.sh   # every case: 20 minutes
-TLA2TOOLS=... docs/tla/check-commit.sh 2            # 6 minutes
+WORKERS=16 TLA2TOOLS=... docs/tla/check-commit.sh  # every case: 27 minutes
+TLA2TOOLS=... docs/tla/check-commit.sh 2            # 16 minutes
 TLA2TOOLS=... docs/tla/check-commit.sh 3 designed   # by label
-SLAVE=FALSE TLA2TOOLS=... docs/tla/check-commit.sh 4 'every cause'
+SLAVE=none TLA2TOOLS=... docs/tla/check-commit.sh 4 'every cause'
+SLAVE=device TLA2TOOLS=... docs/tla/check-commit.sh 3 'no fault'
 TRACE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'without flushing a cut'
 COVERAGE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'every cause'
 ```
 
 | Version of the design | TLC, 3 transactions |
 |---|---|
-| **as designed, every cause** | passes, in 4,739,874 states |
-| as designed, every commit `:strict`; every commit `:relaxed` | passes (2,876,384 and 2,936,584 states) |
+| **as designed, every cause**, beside a slave | passes, in 12,467,536 states |
+| as designed, every commit `:strict`; every commit `:relaxed` | passes (7,662,632 and 7,745,804 states) |
 | as designed, the three levels mixed | passes, with 2 transactions |
-| as designed, and it opens again, and a waiting commit returns | passes, with 2 transactions and at most two faults, kills or power losses |
+| as designed, and it opens again, a waiting commit returns, and every commit reaches the slave | passes, with 2 transactions and at most two faults, kills, power losses or closes |
+| **as designed, every cause**, beside a device | passes, in 6,326,162 states; with the three levels mixed, and that a pull is answered, with 2 transactions |
 | **the log under the commit as it is built today** (without #10044, #10045, #10046): bad data, a time limit, a fault of the log, a kill, a power loss | passes |
 | the same, with no room, or a fault of the store's files | part of a transaction is seen (#10044, #10045) |
 | the same, with other code at the next open | the store never opens again (#10046) |
@@ -132,6 +142,9 @@ COVERAGE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'every cause'
 | a flush that counts the file's size, a failed record too | that record is on the disk, and counted as flushed |
 | a flush that counts what is appended when it ends | a record is sent to the slave before it is on the disk |
 | an open that does not flush the log it found | the same |
+| a slave that goes on after an apply of its own failed | its mark is past a transaction that it does not have |
+| a pull that is answered before the log is flushed to its frontier | a device has state that is not on the disk |
+| an op that is acknowledged when its commit has returned, on a `:relaxed` store | a device is told of an op that is not on the disk |
 
 **What the model changed in the design** (2026-12-25, before any code;
 the spec's section 14, point 9): the last six rows. The design had
@@ -142,12 +155,21 @@ before it ends, or the records a stopped store writes again could not
 be told from damage; and a store whose flush failed says so in a file,
 or a restart would open it as if nothing were wrong.
 
+**What the feed's model changed** (2026-12-26, before any code; the
+spec's section 14, point 11): one thing. The last three rows are the
+feed's rules, and the design had the last two. It had no word on a
+slave whose own apply fails: such a slave has a record in its log
+above its mark, and the next record's apply would put the mark past
+it, so it takes nothing more until it is opened again. The rest
+passed as section 7 had it.
+
 The cases named "broken" change the model and not the design: each
 rule is seen to fail there. `COVERAGE` prints how often each step was
 taken. In the designed case every step is, but `ApplyStopped`, which
 holding stops off removes, `Redo` and `RedoFails`, which belong to
-other versions, and `Sync` and `SyncFails`, which the `:strict` case
-takes.
+other versions, `Sync` and `SyncFails`, which the `:strict` case
+takes, and `Pull`, `PullAnswer` and `Ack`, which the device's case
+takes in place of the slave's steps.
 
 | Step | Code (a plain store on disk, #10077) |
 |---|---|
@@ -160,12 +182,19 @@ takes.
 | `FlushFails`, `Rewrite`, `RewriteFails` | `%note-doubt`, `stop-store`, `%rewrite-unflushed` |
 | `Recover` | as designed (#10045); now the application closes the store and opens it |
 | `Open` to `Opened` | `open-store-log` (`open-commit-log`), `replay-commit-log` |
-| `Connect`, `Feed`, `Deliver` | as designed, unit 3 (#10078); `SlaveCatchup.tla` |
+| `Connect`, `Feed` | as designed, unit 3 (#10078): `make-slave-session-handler` reading the log up to its flushed id. Until it is built: `SlaveCatchup.tla` |
+| `Take`, `SApply`, `SApplyFails`, `SReplay` | as designed: `apply-received-record`; `replay-commit-log` at a slave's open |
+| `Drop` | the connection ends, or the slave's process |
+| `Pull`, `PullAnswer` | as designed: `serve-pull`, with a flush of the log once it has its frontier |
+| `Ack` | as designed: `peer-receive-push`, with a flush before the acknowledgement |
 
 Where the code is narrower than the model: after a flush that failed,
 every commit that was not flushed before it gets `commit-not-durable`,
 also once the new segment holds its record, where the model lets such
-a commit return. And a strict commit whose flush fails has withdrawn
+a commit return. The feed is to be narrower in the same way: the
+flushed position of a log in doubt does not move, so what was written
+again is sent, shipped or acknowledged after the next open, where the
+model sends it from the stopped store. And a strict commit whose flush fails has withdrawn
 its plan: nothing of it is applied until the next open.
 
 Where it is neither row of the table: after an error in the apply the
@@ -180,9 +209,14 @@ hash-table split or one page is for the structures' own tests (#543,
 failure. The model draws the id with the lock; the code draws it after
 the plan (#10059). `HasRoom` is taken to come in the end. A power loss
 ends the run: the store's own files after one are the second design's
-(#10082), and so is a store that stays shut. Not modelled: segments
-that are retired, a memory graph, a peer, the old versions of a node,
-what a slave does inside its own apply.
+(#10082), and so is a store that stays shut. In the cases that check
+that something happens in the end, a close counts among the two faults:
+a store that is closed for ever feeds nobody. Not modelled: segments
+that are retired, a memory graph, the old versions of a node; a
+slave's or a device's own disk, the steps inside a slave's apply, a
+device's merge and its push from its own log (that log is this one,
+and its push the feed of it), a reader beside an append (one step
+here), and more than one slave or device.
 
 The model as it was for the `.txn` files alone, with the cases of
 #10029's design that the log has no use for (settling an older file,
