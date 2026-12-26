@@ -5,8 +5,10 @@ GH #10051 (the audit this came out of), #10056 (the lock). Designed
 dates on #10051. Approved by him on 2026-12-24 with the choices of
 section 14; the tracker is #10085. The model of 2026-12-25 changed
 sections 4 and 5 in six places, listed in section 14 for him to
-confirm. Of the units of section 15 the lock is built; the numbers
-come from a throwaway prototype (section 3).
+confirm, and the feed's model of 2026-12-26 sections 4 and 7 (section
+14, point 11). Of the units of section 15 the lock and the log's
+writer are built; the numbers come from a throwaway prototype
+(section 3).
 
 This is the first of three designs. The second is checkpoints and
 recovery after a power loss; the third is what a reader can see while
@@ -132,13 +134,19 @@ A record:
 |---|---|
 | 8 | length of what follows |
 | 4 | CRC-32C of what follows |
-| 1 | kind: a transaction; later, a checkpoint's mark |
+| 1 | kind: a transaction; a peer's op; later, a checkpoint's mark |
 | 8 | transaction id |
-| n | the body: for a peer the op's identity packet, then the header and the writes as they are sent now, then the op's field stamps (#10041) |
+| n | the body: the header and the writes as they are sent now; for a peer's op, then the op's identity packet and the op's field stamps (#10041), as its `.txn` file had them |
 
 - The body's packets are today's, octet for octet, so what goes over
   the wire does not change, and neither does `*peer-protocol-version*`.
   The stamps are not sent, as now.
+- **A peer's op has a kind of its own**, and its identity comes after
+  the writes (changed 2026-12-26, section 14, point 11). The identity
+  is drawn under the lock, so with it in front the whole body would be
+  summed there. And a store can hold records that are no ops: a device
+  that was compacted, a store that was plain before. The feed sends a
+  peer's ops and nothing else.
 - **A new segment** begins when the last is 64 MiB, and at each open.
   The directory is flushed when one is made. **Its header says where
   the segment before it ends**, and nothing beyond that is read there.
@@ -236,16 +244,30 @@ replay goes by:
 ## 7. The feed
 
 - **A master or a hub sends from its log**, through a second
-  descriptor, up to the flushed position and no further.
+  descriptor, up to the flushed position and no further. A log whose
+  flush failed does not move that position: what it wrote again is
+  sent after the next open.
 - **A hub's pull ships the store's state as well as the log.** Before
   it answers one, it flushes the log up to that pull's frontier, at
   every level. **An op it re-homes is flushed before the device is
   told that it was taken**, on a `:relaxed` store too.
-- **A slave appends what it receives to its own log**, flushes
-  according to its own level, applies, and advances its mark. It asks
-  its master for what follows its log's last id, as now.
+- **A slave appends what it receives to its own log**, applies, and
+  advances its mark. A `:strict` slave flushes each record before it
+  applies it. At the other levels the log's thread flushes within
+  `*log-flush-interval*`: no caller waits for a slave's record, and a
+  wait for each would hold a slave to 700 records a second on an
+  ordinary SSD (section 3's flush times), below what its master
+  commits. It asks its master for what follows its mark, as now: after
+  the replay of its open that is its log's last id.
+- **A slave whose apply fails takes nothing more** until it is opened
+  again, as a store whose commit was not applied whole (section 14,
+  point 10): the next record's apply would put the mark past it.
 - **A device** pushes from its log above its push-ack, as now from
-  its feed. What it pulls is applied without a record, as now.
+  its feed, and only what is flushed: it flushes before it pushes.
+  What it pulls is applied without a record, as now.
+- **A store that an older engine wrote** keeps its
+  `replication-*.log` files, and the feed reads them first, for a
+  slave or a device still behind them (section 9).
 
 ## 8. A memory graph
 
@@ -383,6 +405,15 @@ Mine, for Kevin to confirm or change:
     already: with the replay by the mark, a later commit would put the
     mark past it and no open would finish it. #10045 still has the
     answer "done" for that commit and the recovery without a close.
+11. (2026-12-26, with the feed's model and plan, unit 3;
+    `docs/tla/README.md` has the cases.) From the model: a slave whose
+    apply fails takes nothing more until it is opened again. The others
+    come from reading the code for the plan: a peer's op has a record
+    kind of its own, with the identity after the writes; a slave waits
+    for no flush but a `:strict` one; a device flushes before it
+    pushes; the feed of a log in doubt stays at the flushed position;
+    an older store's replication logs are read from unit 3 on, not
+    from unit 5; a master and a peer retire no segment until unit 5.
 7. The storage version changes, stamped in place: a major release
    (section 9).
 8. No release claims that a store survives a power loss until the
