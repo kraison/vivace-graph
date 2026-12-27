@@ -1031,6 +1031,9 @@ replayed onto the device."
 
 (defun serve-pull (graph socket device pull full-resync-p min-cursor)
   "PEER-PULL-PHASE, between the two ends of PULL."
+  ;; A store that has stopped holds part of a commit: nothing of it is
+  ;; shipped (GH #10078; the rest of a stop is GH #10045's).
+  (check-store-not-stopped graph)
   (let ((frontier 0)
         (origin (peer-device-origin-id device)))
     (with-read-snapshot (graph)
@@ -1619,6 +1622,7 @@ An op the hub refuses DETERMINISTICALLY (a CONSTRAINT-VIOLATION) is not
 dropped: it is recorded as a rejection, PUSH-ACK advances past it, and the
 ack carries it under :REJECTED so the device records it too -- otherwise the
 device re-streamed it forever and every later op queued behind it (GH #151)."
+  (check-store-not-stopped graph)
   (let ((*graph* graph)
         (high (peer-device-push-ack device))
         (rejected '()))
@@ -1892,15 +1896,20 @@ manager lock, which the caller holds."
                (gethash id ids)))))))
 
 (defun %peer-op-refused (graph op)
-  "=> the DISK-ROOM-LOW-ERROR of the pull that brought OP, or NIL.  The first
-op there is no room for ends its pull, whatever comes after: an edit applied
-would move the cursor past those that were not (GH #10011)."
+  "=> the error that ends the pull that brought OP, or NIL: no room for OP
+\(DISK-ROOM-LOW-ERROR, GH #10011), or a store that has stopped
+\(STORE-NOT-ACCEPTING-ERROR, GH #10078).  The first op that is refused ends
+its pull, whatever comes after: an edit applied would move the cursor past
+those that were not."
   (let ((pull (peer-op-pull op)))
     (when pull
       (or (peer-pull-refused pull)
           (unless (eq :barrier (peer-op-kind op))
-            (handler-case (progn (check-disk-room graph (peer-op-size op)) nil)
-              (disk-room-low-error (c) (setf (peer-pull-refused pull) c))))))))
+            (handler-case (progn (check-store-not-stopped graph)
+                                 (check-disk-room graph (peer-op-size op))
+                                 nil)
+              ((or disk-room-low-error store-not-accepting-error) (c)
+                (setf (peer-pull-refused pull) c))))))))
 
 (defun peer-writer-loop (graph)
   "The device's single writer (WP-8): drain the mailbox and apply each op.  All
@@ -1911,8 +1920,9 @@ reports + resets that accumulator, a :shutdown op ends the thread.
 A shipped node that has an edit to push is DEFERRED: it is not acknowledged, and
 PEER-SYNC pulls again once it has pushed (APPLY-PEER-CREATE-WRITES, GH #564).
 
-On a disk that is almost full it applies nothing more of that PEER-PULL, and
-its answer to the :barrier is the DISK-ROOM-LOW-ERROR (GH #10011)."
+On a disk that is almost full, or once the store has stopped, it applies
+nothing more of that PEER-PULL, and its answer to the :barrier is the error
+\(GH #10011, #10078)."
   (let ((*graph* graph)
         (mailbox (peer-writer-mailbox graph))
         (unpushed-p (make-unpushed-test graph))

@@ -1217,6 +1217,7 @@ is not known, so the commit is not told that nothing happened."
                              :from place))))
            (more 5)
            (is (equal '(5 2) ids))
+           (is (plusp reads) "the reads are counted")
            (setf reads 0)
            (more 9)
            (is (equal '(9 5 2) ids))
@@ -1260,6 +1261,55 @@ is not known, so the commit is not told that nothing happened."
       (is (null bad))
       (graph-db::commit-log-flush log)
       (is (= count (length (%lg-kinds log :upto count)))))))
+
+(test a-reader-keeps-its-place-beside-a-writer-that-rolls
+  "As a master's session does: it goes on from the place its last read
+gave, while the writer fills one segment after another."
+  (let ((size graph-db::*log-segment-size*))
+    (unwind-protect
+         (progn
+           ;; For the writer's thread too.
+           (setf graph-db::*log-segment-size* 16384)
+           (%lg-with-log (log dir)
+             (let* ((count 1500)
+                    (done nil)
+                    (bad '())
+                    (place nil)
+                    (last 0)
+                    (writer
+                      (%lg-thread
+                       (lambda ()
+                         (unwind-protect
+                              (loop for id from 1 to count
+                                    do (%lg-append-locked log id
+                                                          (%lg-pattern id))
+                                       (when (zerop (mod id 7))
+                                         (graph-db::commit-log-flush log)))
+                           (setf done t))))))
+               (setf *lg-thread-error* nil)
+               (flet ((more ()
+                        (setf place
+                              (graph-db::map-commit-log
+                               (lambda (id kind body)
+                                 (declare (ignore kind))
+                                 (unless (and (= id (1+ last))
+                                              (equalp body (%lg-pattern id)))
+                                   (push (list last id) bad))
+                                 (setf last id))
+                               log :above last
+                                   :upto (graph-db::commit-log-flushed-id log)
+                                   :from place))))
+                 (loop for finished = done
+                       do (more)
+                       until (or finished bad))
+                 (bt:join-thread writer)
+                 (graph-db::commit-log-flush log)
+                 (more))
+               (is (null *lg-thread-error*))
+               (is (null bad) "~S" (first bad))
+               (is (= count last))
+               (is (< 20 (length (%lg-files dir)))))))
+      (setf graph-db::*log-segment-size* size))))
 
 (test a-reader-goes-across-segments
   (let ((graph-db::*log-segment-size* 4096))

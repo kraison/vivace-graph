@@ -65,8 +65,13 @@ STAMPS); the last four are NIL for a record that is no peer's op."
         (%pk-commit "one")
         (%pk-commit "two")
         (let ((names (%fd-tx-names g)) (ops (%pf-ops g)))
+          ;; Its segments, and the note that the log is a feed.
+          (is (member graph-db::*log-feed-name* names :test #'string=)
+              "~A" role)
           (is (every (lambda (name)
-                       (cl-ppcre:scan "^log-[0-9A-F]{16}\\.vgl$" name))
+                       (or (string= name graph-db::*log-feed-name*)
+                           (cl-ppcre:scan "^log-[0-9A-F]{16}\\.vgl$"
+                                          name)))
                      names)
               "~A: ~S" role names)
           (is (= 2 (length ops)) "~A" role)
@@ -356,6 +361,8 @@ no packet leaves, and the frontier the device is given is flushed."
            (declare (ignore authored))
            (is (= 1 (length shipped)))
            (is (plusp frontier))
+           ;; Every commit here wrote, so the frontier is a record's
+           ;; id; one that only read would draw an id with no record.
            (is (<= frontier (graph-db::commit-log-flushed-id log)))))))))
 
 (defun %pf-push (hub op seq before-ack)
@@ -453,6 +460,41 @@ again once the hub has been opened; the hub has it once."
         (is (eql 7 (%pf-push hub op 7 nil)))
         (is (= ops (length (%pk-feed hub))) "it is known, and taken once")
         (is (eql 30 (second (toy-shows id))))))))
+
+(test a-hub-in-doubt-answers-no-pull
+  "Its flush fails: no packet of the pull leaves, and the session ends
+with the error."
+  (with-ds-hub (hub restart)
+    (setf (graph-db::graph-durability hub) :relaxed)
+    (toy-person "p")
+    (graph-db::commit-log-flush (graph-db::commit-log hub))
+    (%du-call-with-failing-log-flushes
+     hub (lambda ()
+           (toy-person "q")
+           (%sv-with-socket-pair (near far)
+             (let ((session (%pf-serve hub far)))
+               (is (typep (bt:join-thread session)
+                          'graph-db:commit-not-durable))
+               (is (null (ignore-errors (graph-db::read-packet near))))))))
+    (is (not (null (graph-db::store-stopped hub))))))
+
+(test a-stopped-hub-answers-no-pull-and-takes-no-push
+  "A commit of its own was not applied whole: its state is not to be
+shipped, nor another device's op put on top of it."
+  (with-ds-hub (hub restart)
+    (let* ((id (toy-person "p"))
+           (op (%pf-edit-op id 30 50))
+           (device (graph-db::find-peer-device hub *ds-origin*)))
+      (graph-db::stop-store hub "a test stopped it")
+      (%sv-with-socket-pair (near far)
+        (let ((session (%pf-serve hub far)))
+          (is (typep (bt:join-thread session)
+                     'graph-db:store-not-accepting-error))
+          (is (null (ignore-errors (graph-db::read-packet near))))))
+      (is (typep (%pf-push hub op 7 nil)
+                 'graph-db:store-not-accepting-error))
+      (is (= 0 (graph-db::peer-device-push-ack device)))
+      (is (eql 1 (second (toy-shows id)))))))
 
 (test a-held-node-s-edits-come-from-the-log
   (with-ds-hub (hub restart)
@@ -649,6 +691,51 @@ them there."
                  (mapcar #'second (%pf-ops g))))
       (is (equal (list (graph-db::load-highest-transaction-id g))
                  (%pf-unpushed g))))))
+
+(test a-device-opened-plain-keeps-its-unpushed-ops
+  "Its feed is a fact of the store, not of the open: opened as a plain
+store between two syncs, with a commit there, it retires no segment,
+and every op it has yet to push is still in its log."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%pf-make path :device))
+      (%pk-commit "one"))
+    (%rl-with-graph (g (%pf-open path :device))
+      (%pk-commit "two"))
+    (dotimes (i 2)
+      (%rl-with-graph (g (open-graph *pu-graph-name* path
+                                     :buffer-pool-size 1000))
+        (when (zerop i) (%pk-commit "three"))))
+    (%rl-with-graph (g (%pf-open path :device))
+      (is (= 2 (length (%pf-unpushed g :upto :appended))))
+      (is (equal '("one" "three" "two") (%pk-codes g))))))
+
+(test a-stopped-device-s-writer-passes-a-pull-over
+  "Through the device's single writer, as a sync brings it: the pull's
+barrier is answered with the refusal, nothing of the pull is applied,
+its cursor stays, and the writer lives."
+  (with-pv-device (g dir)
+    (let ((edited (gen-id)))
+      (pv-ship g edited (pv-data "old" 0.5 0.5))
+      (graph-db::stop-store g "a test stopped it")
+      (let* ((pull (graph-db::make-peer-pull))
+             (edit (graph-db::make-peer-op
+                    :kind :authored :pull pull
+                    :op-id (graph-db::gen-op-id) :origin *pv-hub-origin*
+                    :lamport (incf *pv-epoch*) :tx-id *pv-epoch*
+                    :writes (list (pv-update g edited
+                                             (pv-data "old" 0.5 0.5)
+                                             (pv-data "new" 0.5 0.5)))))
+             (barrier (graph-db::make-peer-op
+                       :kind :barrier :pull pull :tx-id (incf *pv-epoch*)
+                       :reply (graph-db::make-mailbox))))
+        (dolist (op (list edit barrier))
+          (graph-db::send-message (graph-db::peer-writer-mailbox g) op))
+        (is (typep (graph-db::receive-message
+                    (graph-db::peer-op-reply barrier) :timeout 30)
+                   'graph-db:store-not-accepting-error))
+        (is (equal "old" (title (lookup-vertex edited))))
+        (is (= 0 (graph-db::load-peer-pull-cursor g)))
+        (is (bt:thread-alive-p (graph-db::peer-writer-thread g)))))))
 
 (test a-stopped-device-refuses-a-pull
   "What a hub sends is not applied over a commit that was not applied

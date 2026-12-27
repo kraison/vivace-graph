@@ -118,9 +118,11 @@ through: until it is called, each waits.  => how many waited."
   (%fd-with-master (g dir)
     (dotimes (i 3) (%sv-commit (format nil "a~D" i)))
     (let ((names (%fd-tx-names g)))
-      (is (not (null names)))
+      ;; Its segments, and the note that the log is a feed.
+      (is (member graph-db::*log-feed-name* names :test #'string=))
       (is (every (lambda (name)
-                   (cl-ppcre:scan "^log-[0-9A-F]{16}\\.vgl$" name))
+                   (or (string= name graph-db::*log-feed-name*)
+                       (cl-ppcre:scan "^log-[0-9A-F]{16}\\.vgl$" name)))
                  names)
           "~S" names))
     (is (not (null (graph-db::commit-log g))))
@@ -159,14 +161,19 @@ whose flush is held, is sent once the flush is through."
          g 0
          (lambda (client session)
            (declare (ignore session))
-           (is (equal due (%fd-take client 200)))
-           ;; Each once.
-           (is (null (%fd-next client 1/2)))
-           ;; Idle, it waits for a flush: it does not read the disk.
            (let ((reads 0))
-             (%lg-call-with-reads (lambda () (incf reads))
-                                  (lambda () (sleep 1.2)))
-             (is (zerop reads)))))))))
+             (%lg-call-with-reads
+              (lambda () (incf reads))
+              (lambda ()
+                (is (equal due (%fd-take client 200)))
+                ;; Each once.
+                (is (null (%fd-next client 1/2)))
+                (is (plusp reads) "the reads are counted")
+                ;; Idle, it waits for a flush: it does not read the
+                ;; disk.
+                (setf reads 0)
+                (sleep 1.2)
+                (is (zerop reads)))))))))))
 
 (test a-slave-gets-what-a-killed-master-left
   "A record above the mark at an open is applied, and sent."
@@ -326,6 +333,110 @@ as a plain store leaves one, is not sent after them: no feed held it."
                               (fifth ids) new)
                         (%fd-take client 5)))
              (is (null (%fd-next client 1/2))))))))))
+
+(test a-master-opened-plain-keeps-its-feed
+  "A store that has fed is a feed whatever opens it: an open as a plain
+store, by a script or by MIGRATE-GRAPH's read of its source, and a
+commit there, retire none of its segments."
+  (with-temp-directory (dir)
+    (%fd-with-opened (g (%fd-make-master dir))
+      (%sv-commit "m0"))
+    (%fd-with-opened (g (%fd-open-master dir))
+      (%sv-commit "m1"))
+    (%fd-with-opened (g (open-graph *ix-graph-name* (namestring dir)
+                                    :buffer-pool-size 1000))
+      (%sv-commit "p0"))
+    (%fd-with-opened (g (open-graph *ix-graph-name* (namestring dir)
+                                    :buffer-pool-size 1000))
+      nil)
+    (%fd-with-opened (g (%fd-open-master dir))
+      (let ((ids (%fd-log-ids g)))
+        (is (= 3 (length ids)))
+        (%fd-call-with-session
+         g 0
+         (lambda (client session)
+           (declare (ignore session))
+           (is (equal ids (%fd-take client 3)))))))))
+
+(test a-commit-that-leaves-before-its-wait-is-flushed-soon
+  "A time limit that was held off leaves from the commit itself, before
+the wait for the flush: the commit stands, and nobody would flush it on
+an idle master, so no slave would be sent it."
+  (%fd-with-master (g dir)
+    (%sv-commit "before")
+    (%fd-call-with-session
+     g (%fd-mark g)
+     (lambda (client session)
+       (declare (ignore session))
+       (%af-call-swapping
+        'graph-db::await-durable
+        (lambda (old)
+          (declare (ignore old))
+          (lambda (tx)
+            (declare (ignore tx))
+            (error 'cs-time-limit)))
+        (lambda ()
+          (is (%du-signals-p 'cs-time-limit
+                             (lambda () (%sv-commit "late"))))))
+       (is (eql (%fd-mark g) (%fd-next client 5)))
+       (is (= (%fd-mark g)
+              (graph-db::commit-log-flushed-id
+               (graph-db::commit-log g))))))))
+
+(test a-session-stops-between-two-records
+  "It looks at the flag before each record of a backlog, not only once
+the backlog is sent."
+  (%fd-with-master (g dir :durability :relaxed)
+    ;; 24 MiB: more than the socket takes while nobody reads.
+    (dotimes (i 12)
+      (with-transaction ()
+        (make-ix-claim :ns "ops" :rel "at"
+                       :key (format nil "~D~A" i
+                                    (make-string (expt 2 20)
+                                                 :initial-element #\a)))))
+    (graph-db::commit-log-flush (graph-db::commit-log g))
+    (%fd-call-with-session
+     g 0
+     (lambda (client session)
+       (is (not (null (%fd-next client 30))))
+       (sleep 1/2)
+       (setf (graph-db::stop-replication-p g) t)
+       (let ((more (loop for id = (ignore-errors (%fd-next client 3))
+                         while id count id)))
+         (is (< more 11) "~D more arrived after the stop" more))
+       (is (%lg-wait-until (lambda () (not (bt:thread-alive-p session)))
+                           5))))))
+
+(test a-session-ends-at-a-record-it-cannot-read
+  "A flushed record that is damaged where it lies: the session sends
+what is before it, says so, and ends, where it would look again a
+thousand times a second."
+  (%fd-with-master (g dir)
+    (dotimes (i 3) (%sv-commit (format nil "x~D" i)))
+    (let* ((log (graph-db::commit-log g))
+           (records (%lg-kinds log))
+           (file (graph-db::log-segment-file
+                  (first (last (graph-db::commit-log-segments log)))))
+           ;; Inside the second record's body, past its header.
+           (offset (+ graph-db::+log-header-size+
+                      graph-db::+log-record-head+
+                      (length (third (first records)))
+                      graph-db::+log-record-head+ 40)))
+      (with-open-file (out file :direction :output :if-exists :overwrite
+                                :element-type '(unsigned-byte 8))
+        (file-position out offset)
+        (write-sequence (make-array 4 :element-type '(unsigned-byte 8)
+                                      :initial-element 255)
+                        out))
+      (%fd-call-with-session
+       g 0
+       (lambda (client session)
+         ;; The session closes the connection when it ends.
+         (is (equal (list (first (first records)))
+                    (loop for id = (ignore-errors (%fd-next client 2))
+                          while id collect id)))
+         (is (%lg-wait-until (lambda () (not (bt:thread-alive-p session)))
+                             5)))))))
 
 (test a-plain-store-s-records-feed-its-slaves
   (with-temp-directory (dir)

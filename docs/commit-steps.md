@@ -67,6 +67,10 @@ rest. The rules are checked by `docs/tla/Commit.tla`.
   flushes the log before a pull's first packet and before it
   acknowledges a push, and a device before it pushes (`flush-feed`), at
   every level. A peer's feed is the ops of its log (`map-peer-ops`).
+  A store that a master, a hub or a device has opened says so in
+  `tx/log-feeds`, and no open or close retires a segment of it from
+  then on, in whatever role (#10080 is to retire what every slave and
+  device has).
 - **A slave** reads a transaction whole, then does steps 6 to 9 for it
   with no plan: it appends the record, a `:strict` one flushes, it
   applies, and the mark is the apply's last write
@@ -115,7 +119,9 @@ An open that applies the log files an older engine's kill left does
 steps 2, 6, 8 and 9 in the same way (`apply-transaction-file`). So do a
 device's pulls, under the manager's lock (`with-pull-lock` in
 `peer-streaming.lisp`), but they have no record: one that was cut is sent
-again, and none is applied to a store that has stopped. `replay`, which restores a snapshot into a new store, does
+again, and none is applied to a store that has stopped: the device's
+writer passes the pull over and answers its end with the refusal. A hub
+that has stopped answers no pull and takes no push. `replay`, which restores a snapshot into a new store, does
 not hold limits off. Planning all of these is #10046.
 
 **ECL lets time limits in all the same** (#10047): its

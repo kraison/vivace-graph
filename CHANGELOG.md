@@ -46,8 +46,11 @@ between releases; cutting a release renames it to the new version and dates it.
   first. A peer's commit is one record, with the op's identity and its
   field stamps: a peer that cannot record its own op stops, and its open
   finishes the commit, where later commits went ahead before and the
-  next open applied the op over them (#10045). `open-graph` takes
-  `:replication-filter`. The rules are checked by `docs/tla/Commit.tla`;
+  next open applied the op over them (#10045). A store that has stopped
+  ships nothing and takes nothing from a device. A store that a master,
+  a hub or a device has opened keeps every segment of its log, in
+  whatever role it is opened later (`tx/log-feeds`), until #10080.
+  `open-graph` takes `:replication-filter`. The rules are checked by `docs/tla/Commit.tla`;
   the manual, chapters 5, 10 and 16.
 
 - **A rule can make the thing it concludes about** (#649). `(thing-key

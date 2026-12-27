@@ -183,6 +183,11 @@ store stays so until it is closed.  Not for an application (GH #10078).")
   "The file in tx/ that says a flush of the commit log failed, and that
 the log may be behind the store's data (GH #10077).")
 
+(defvar *log-feed-name* "log-feeds"
+  "The file in tx/ that says slaves or devices are sent from the store's
+commit log: none of its segments is retired, whatever role opens the
+store, until GH #10080 retires what all of them have (GH #10078).")
+
 (defvar *log-segment-size* (* 64 1024 1024)
   "A commit log's segment is not appended to once it holds this many
 octets (GH #10077).")

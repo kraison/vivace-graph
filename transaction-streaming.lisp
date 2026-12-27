@@ -160,12 +160,13 @@
 ;;; and highest transaction id it has. This is the last communication
 ;;; from the slave to the master.
 ;;;
-;;; If the master accepts the replication key, it first instantly
-;;; streams every transaction in its replication logs higher than the
-;;; slave highest transaction id.
+;;; If the master accepts the replication key, it sends every
+;;; transaction above the slave's highest id: what an older engine left
+;;; in replication logs, then the commit log's records, each once it is
+;;; flushed (GH #10078).
 ;;;
-;;; Then the master waits for new transactions and sends them as they
-;;; happen to the slave.
+;;; Then the master waits for the log's next flush and sends what that
+;;; brought.
 ;;;
 ;;; The master and slave may disconnect from each other without
 ;;; communication at any time. Each communication loop only continues
@@ -279,24 +280,28 @@ header: the log's own header has 0."
 
 (defun stream-log-records (graph session)
   "Send SESSION's slave each transaction of GRAPH's commit log above the
-last id it was sent, up to the flushed one.  => how many."
-  (let ((log (commit-log graph))
-        (count 0))
-    (when (and log
-               (< (highest-transaction-id session)
-                  (commit-log-flushed-id log)))
+last id it was sent, up to the flushed one, or until GRAPH's replication
+is stopped.  => how many, and the id it was to reach, or NIL."
+  (let* ((log (commit-log graph))
+         (upto (and log (commit-log-flushed-id log)))
+         (count 0))
+    (when (and upto (< (highest-transaction-id session) upto))
       (setf (session-place session)
             (map-commit-log
              (lambda (id kind body)
+               ;; A backlog can be long: the stop is seen between two
+               ;; records, and the segment is let go of.
+               (when (stop-replication-p graph)
+                 (return-from stream-log-records (values count nil)))
                (when (or (= kind +log-transaction+) (= kind +log-peer-op+))
                  (send-log-record (socket session) id body)
                  (incf count))
                (setf (highest-transaction-id session) id))
              log
              :above (highest-transaction-id session)
-             :upto (commit-log-flushed-id log)
+             :upto upto
              :from (session-place session))))
-    count))
+    (values count upto)))
 
 (defun older-feed-end (graph)
   "The last id in the replication logs that an older engine left GRAPH,
@@ -336,13 +341,26 @@ included: whatever connects to the port decides those (GH #549)."
                  (loop
                    (when (stop-replication-p graph)
                      (return))
-                   ;; SBCL's mailbox takes no wait of 0.
-                   (when (eq :shutdown (receive-message (mailbox session)
-                                                        :timeout 1/1000))
-                     (log:info "Shutting down slave ~A" session)
-                     (return))
-                   (handler-case (stream-log-records graph session)
-                     (broken-pipe-error ()
+                   (multiple-value-bind (sent upto)
+                       (handler-case (stream-log-records graph session)
+                         (broken-pipe-error ()
+                           (return)))
+                     ;; A flushed record that cannot be read: looking
+                     ;; again would find the same.
+                     (when (and upto
+                                (< (highest-transaction-id session) upto))
+                       (log:error "The commit log of ~A cannot be read ~
+past transaction ~D, and holds ~D: this slave is sent no more"
+                                  (graph-name graph)
+                                  (highest-transaction-id session) upto)
+                       (return))
+                     ;; Only when idle: the wait would hold a record
+                     ;; up (SBCL's mailbox takes no wait of 0).
+                     (when (and (zerop sent)
+                                (eq :shutdown
+                                    (receive-message (mailbox session)
+                                                     :timeout 1/1000)))
+                       (log:info "Shutting down slave ~A" session)
                        (return)))
                    (await-feed graph session)))
             (log:info "Cleaning up slave session ~A" session)
@@ -615,11 +633,10 @@ retryable network error, retries with an exponential retry timeout."
 (declaim (notinline apply-replicated-transaction)) ; a test swaps it
 (defun apply-replicated-transaction (transaction graph)
   "Apply TRANSACTION, which the master sent, to the slave GRAPH, unless
-GRAPH has applied it already.  => true when it was applied.  A master
-that commits while a slave catches up sends that transaction twice,
-from its log and from the session's mailbox, and an apply is not
-idempotent (GH #504).  The master sends in id order, so one at or
-below the highest id applied is a second copy."
+GRAPH has applied it already.  => true when it was applied.  An apply
+is not idempotent, and a master of the files' engine sent a transaction
+twice while a slave caught up (GH #504).  The master sends in id order,
+so one at or below the highest id applied is a second copy."
   (let ((id (transaction-id transaction)))
     (cond ((<= id (load-highest-transaction-id graph))
            (log:info "Dropping transaction ~D from the master: at or ~

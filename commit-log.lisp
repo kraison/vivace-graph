@@ -339,6 +339,18 @@ says after a restart that the commit log may be behind the store's data"
       (try '%posix-fsync-file note)
       (try '%posix-fsync-directory directory))))
 
+(defun commit-log-feed-p (directory)
+  "True when the commit log in DIRECTORY is a feed (*LOG-FEED-NAME*)."
+  (and (probe-file (merge-pathnames *log-feed-name* directory)) t))
+
+(defun note-commit-log-feed (directory)
+  "Say in DIRECTORY that its commit log is a feed, for every later open."
+  (unless (commit-log-feed-p directory)
+    (let ((note (merge-pathnames *log-feed-name* directory)))
+      (%posix-close (%posix-open note (logior +o-creat+ +o-wronly+)))
+      (%posix-fsync-file note)
+      (%posix-fsync-directory directory))))
+
 (defun %rewrite-unflushed (log)
   "Write LOG's unflushed records to a new segment that says where the
 flushed ones end, and take the note away.  Nobody appends meanwhile."

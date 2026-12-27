@@ -162,8 +162,6 @@ apply's count work: :BEFORE-JOURNAL, :JOURNAL-CLEARED,
              (funcall fun object))
            (table set)))
 
-;;; Replication - the bulk is in transaction-streaming.lisp
-
 
 ;;; Transaction conditions
 (define-condition validation-conflict (error)
@@ -3614,6 +3612,7 @@ the disk: none of them is called for it"
                (mapc #'warn (kept-warnings committed-tx))))
         ;; A late limit leaves from the commit itself (GH #10029).
         (when (and hooks-due-p last-tx)
+          (flush-left-commit last-tx)
           (%log-skipped-hooks last-tx))))))
 
 (defgeneric add-transaction (transaction transaction-manager)
@@ -4457,6 +4456,14 @@ not known; the store has stopped then."
           (%call-naming-commit
            tx (lambda () (commit-log-await log position)))))))
 
+(defun flush-left-commit (tx)
+  "Have the log flushed soon when TX took effect and its thread leaves
+before the wait of step 10: on an idle store nobody else would, and no
+slave is sent what is not flushed (GH #10078)."
+  (let ((log (commit-log (graph tx))))
+    (when (and log (log-position tx) (transaction-committed-p tx))
+      (commit-log-flush-soon log))))
+
 (defun stop-store (graph cause)
   "Have GRAPH begin and commit no transaction until it is closed and
 opened, because of CAUSE: its commit log failed, or a commit that is in
@@ -4488,13 +4495,18 @@ format, which MIGRATE-GRAPH opens to read, gets neither (GH #543)."
     (when (and keeps-p (/= found +log-storage-version+))
       (set-byte heap +memory-storage-version-offset+
                 +log-storage-version+))
+    ;; A store that feeds says so in its files: an open in another
+    ;; role must not retire what a slave or a device has yet to get.
+    (when (and keeps-p (journals-own-feed-p graph))
+      (ensure-directories-exist directory)
+      (note-commit-log-feed directory))
     (when (or keeps-p
               (and (probe-file directory) (%segment-files directory)))
       (setf (commit-log graph)
             (open-commit-log
              directory
              ;; A feed's segments stay until GH #10080.
-             :mark (if (journals-own-feed-p graph)
+             :mark (if (commit-log-feed-p directory)
                        0
                        (load-highest-transaction-id graph))
              :with-lock (lambda (function)
@@ -4503,9 +4515,11 @@ format, which MIGRATE-GRAPH opens to read, gets neither (GH #543)."
              :on-stop (lambda (cause) (stop-store graph cause)))))))
 
 (defun feeds-from-log-p (graph)
-  "True when GRAPH's commit log is what its slaves or its devices are
-sent from: none of its segments goes until GH #10080."
-  (and (commit-log graph) (journals-own-feed-p graph) t))
+  "True when GRAPH's commit log is one that slaves or devices are sent
+from, by this role or an earlier one: none of its segments goes until
+GH #10080."
+  (and (commit-log graph)
+       (commit-log-feed-p (commit-log-directory (commit-log graph)))))
 
 (defun close-store-log (graph)
   "Flush and close GRAPH's commit log, if it has one open.  Its segments
