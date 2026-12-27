@@ -25,6 +25,13 @@ algorithm in a spec's comment, translate it again:
 
 ## SlaveCatchup: a slave catching up with its master
 
+The feed as it was in the files: a `.txn` file for each commit, a
+replication log appended to after it, and a session's mailbox. No store
+on disk feeds that way since #10078; `Commit.tla` has the feed from the
+commit log. This spec stays as the record of #504 to #551, whose cases
+`tests/recovered-log-tests.lisp` still runs on a store made as that
+engine made it.
+
 Four rules: every transaction is applied once and in order
 (`OnceInOrder`), the slave holds nothing its master has not committed
 (`NotAhead`), the slave's receiving thread never ends (`SlaveAlive`),
@@ -182,19 +189,21 @@ takes in place of the slave's steps.
 | `FlushFails`, `Rewrite`, `RewriteFails` | `%note-doubt`, `stop-store`, `%rewrite-unflushed` |
 | `Recover` | as designed (#10045); now the application closes the store and opens it |
 | `Open` to `Opened` | `open-store-log` (`open-commit-log`), `replay-commit-log` |
-| `Connect`, `Feed` | as designed, unit 3 (#10078): `make-slave-session-handler` reading the log up to its flushed id. Until it is built: `SlaveCatchup.tla` |
-| `Take`, `SApply`, `SApplyFails`, `SReplay` | as designed: `apply-received-record`; `replay-commit-log` at a slave's open |
+| `Connect`, `Feed` | `make-slave-session-handler`: `stream-log-records` up to the log's flushed id, `await-feed` (#10078) |
+| `Take`, `SApply`, `SApplyFails`, `SReplay` | `receive-record`, `apply-received-record`; `replay-commit-log` at a slave's open |
 | `Drop` | the connection ends, or the slave's process |
-| `Pull`, `PullAnswer` | as designed: `serve-pull`, with a flush of the log once it has its frontier |
-| `Ack` | as designed: `peer-receive-push`, with a flush before the acknowledgement |
+| `Pull`, `PullAnswer` | `serve-pull`, with `flush-feed` once it has its frontier |
+| `Ack` | `peer-receive-push`, with `flush-feed` before the acknowledgement |
 
 Where the code is narrower than the model: after a flush that failed,
 every commit that was not flushed before it gets `commit-not-durable`,
 also once the new segment holds its record, where the model lets such
-a commit return. The feed is to be narrower in the same way: the
-flushed position of a log in doubt does not move, so what was written
-again is sent, shipped or acknowledged after the next open, where the
-model sends it from the stopped store. And a strict commit whose flush fails has withdrawn
+a commit return. The feed is narrower in the same way: the flushed id
+of a log in doubt does not move, so what was written again is sent,
+shipped or acknowledged after the next open, where the model sends it
+from the stopped store. And a slave whose apply failed is not opened
+again by itself: its thread ends, and it stays stopped until its
+application closes and opens it. And a strict commit whose flush fails has withdrawn
 its plan: nothing of it is applied until the next open.
 
 Where it is neither row of the table: after an error in the apply the

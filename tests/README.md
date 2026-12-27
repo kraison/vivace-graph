@@ -116,15 +116,21 @@ before 5.2.1 every round loses entries. Run it after a change to
 `tests/commit-kill.sh` kills a process before each step of a commit to
 a plain store, 31 of them (32 for a `:strict` commit, which flushes its
 log under the lock), and looks in a new process at the nodes, the edges,
-every index and the commit log (#10029, #10077). Killed before its
+every index and the commit log (#10029, #10077). `CK_ROLE` makes the
+store a `master`, a `hub`, a `device` or a `slave` instead (#10078): a
+peer has one step more, the record of its op, and the check asks that
+every op of its log is known as applied; a slave's commit is a record
+from its master, which the writer plays, with ten steps (eleven when
+`:strict`). Killed before its
 record is appended, the transaction must not be there at all, nor its
 record; after any later step, all of it must be, and the log's last id
 is the highest applied. One round runs a commit to its end, to compare
 with. `CK_LEVEL` is the store's level (`strict`, `flushed`, `relaxed`);
 `CK_JOBS` sets how many rounds run at once. Before the log it took 80
 seconds with six on Linux, and three minutes one at a time on Windows.
-Run it for each level after a change to the commit's steps, which
-`docs/commit-steps.md` lists. `commit-steps-suite` asks the same of an
+Run it for each level, and for each role after a change to the feed,
+after a change to the commit's steps, which `docs/commit-steps.md`
+lists. `commit-steps-suite` asks the same of an
 error, a time limit, the end of the thread and a warning. It is not
 loaded on ECL, where a time limit can still cut a commit (#10047).
 

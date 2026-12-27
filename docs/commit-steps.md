@@ -7,12 +7,15 @@ Of that design, #10042 and #10043 are built: steps 2, 4, 6, 9 and 10.
 Step 5 is planned (#10044), and so is the store that stops and recovers
 when step 8 fails (#10045).
 
-**A plain store on disk has a commit log** (#10077; the design is
+**Every store on disk has a commit log** (#10077, and #10078 for a
+master, a slave, a hub and a device; the design is
 `docs/superpowers/specs/2026-12-24-durable-commit-log-design.md`): one
 append-only log in `tx/` in place of a file for each commit. Its steps
-1, 2, 7, 9 and 10 are others, in the second table below. A master, a
-slave, a peer and a memory graph keep a file for each commit, and the
-first table is theirs, until units 3 and 4 of #10085.
+1, 2, 7, 9 and 10 are others, in the second table below. A memory graph
+keeps a file for each commit, and the first table is its own, until
+unit 4 of #10085 (#10079). The tests make a store on disk that way too,
+as an engine before the log did (`*commits-to-files-p*`), for what such
+an engine leaves behind.
 
 All is in `transactions.lisp`, called from `%commit`, unless it says
 otherwise. `tests/commit-steps-tests.lisp` puts a fault, a time limit, the
@@ -47,13 +50,31 @@ rest. The rules are checked by `docs/tla/Commit.tla`.
 |---|---|---|---|
 | 1 | Ask for disk room (Windows), with the record's size; serialize, and sum the record's body. No file is written; no lock is held | `check-disk-room`, `assemble-tx-bytes`, `crc32c` | refused |
 | 2 | Nothing: there is no older file to settle | | |
-| 7 | **Append the record** to the log: the commit takes effect here. A `:strict` commit then flushes the log, with every record before it | `append-log-record` (`commit-log-append`), `commit-log-flush` | the record is cut off again and the cut flushed: refused, `log-append-error`. A cut that fails, or a flush that fails: the store stops, and the commit signals `commit-not-durable` |
-| 8 | Write what was planned, as above | `apply-transaction` | **the store stops**: its record is in the log and the mark is below it, so no commit may come after it. The caller gets the error; the next open applies all of it (#10045 is to answer "done", and to recover without a close) |
+| 7 | **Append the record** to the log: the commit takes effect here. A `:strict` commit then flushes the log, with every record before it. A peer's record is of a kind of its own: the op's identity and its field stamps follow the writes. Its conflicts are recorded before the append, and the op is recorded as applied, with its stamps, after it | `append-log-record` (`commit-log-append`), `commit-log-flush`; `commit-peer-op`, `record-committed-op` | the record is cut off again and the cut flushed: refused, `log-append-error`. A cut that fails, or a flush that fails: the store stops, and the commit signals `commit-not-durable`. A peer that cannot record its op stops as in step 8: its open finishes the commit from the record |
+| 8 | Write what was planned, as above, and hand nothing to a slave: a master's sessions read the log | `apply-transaction` | **the store stops**: its record is in the log and the mark is below it, so no commit may come after it. The caller gets the error; the next open applies all of it (#10045 is to answer "done", and to recover without a close) |
 | 9 | The mark is the last write of step 8: `transaction-id.dat`, the highest id applied. Old versions are removed after it. Let the limits through; release the lock | `persist-highest-transaction-id`, `reap-old-versions` | old versions that cannot be removed are logged, and the commit stands |
 | 10 | Wait until the log is flushed past the record, by a flush that the waiting commits share; a `:relaxed` commit has the store's thread flush within `*log-flush-interval*` instead. Then the hooks and the kept warnings | `await-durable` (`commit-log-await`, `commit-log-flush-soon`) | `commit-not-durable`: no hook is called, and the log says so. A limit may end the wait: the commit stands |
 
 - **A transaction that only read** has no record, and waits for no flush.
-  Its id and its hooks are as before.
+  Its id and its hooks are as before. On a peer it makes no op. An op
+  that a hub re-homes has a record though the merge left it nothing to
+  write: its conflicts are recorded, and it is known when it is pushed
+  again.
+- **Nothing leaves the store before it is on the disk** (#10078). A
+  master's session sends from the log, up to its flushed id, and waits
+  for the next flush (`stream-log-records`, `commit-log-wait-flushed`);
+  what an older engine left in `replication-*.log` is sent first. A hub
+  flushes the log before a pull's first packet and before it
+  acknowledges a push, and a device before it pushes (`flush-feed`), at
+  every level. A peer's feed is the ops of its log (`map-peer-ops`).
+- **A slave** reads a transaction whole, then does steps 6 to 9 for it
+  with no plan: it appends the record, a `:strict` one flushes, it
+  applies, and the mark is the apply's last write
+  (`receive-record`, `apply-received-record`). It waits for no flush
+  otherwise: the log's thread flushes within `*log-flush-interval*`. A
+  record its log or its mark has is dropped. An error after the append
+  stops the slave and ends its thread; what its log refused comes again
+  with the next connection.
 - **The levels** (`:durability` of `make-graph`, `open-graph` and
   `with-transaction`): `:strict`, on the disk before anybody can read
   it; `:flushed`, the default, on the disk when the commit returns;
@@ -90,11 +111,11 @@ nodes.
 The commit takes effect with the name in step 7, or with the append of
 its record. `transaction-committed-p` says, from step 9 on, that it did.
 
-A slave's apply and an open that applies the log files a kill left do
+An open that applies the log files an older engine's kill left does
 steps 2, 6, 8 and 9 in the same way (`apply-transaction-file`). So do a
 device's pulls, under the manager's lock (`with-pull-lock` in
-`peer-streaming.lisp`), but they have no log file to mark: one that was cut
-is sent again. `replay`, which restores a snapshot into a new store, does
+`peer-streaming.lisp`), but they have no record: one that was cut is sent
+again, and none is applied to a store that has stopped. `replay`, which restores a snapshot into a new store, does
 not hold limits off. Planning all of these is #10046.
 
 **ECL lets time limits in all the same** (#10047): its
@@ -112,8 +133,8 @@ of a commit to another store. A transaction that only reads is let through:
 it is not committed, so it has no id, no log file and no hooks.
 
 **In step 8 it still runs for writes that are not planned** (#10046): the
-log files that an open applies, a slave's apply, a restore and a device's
-pull. There an error leaves part of the transaction, and limits are held
+records and the log files that an open applies, a slave's apply, a restore
+and a device's pull. There an error leaves part of the transaction, and limits are held
 off, except in a restore. `apply-transaction` without a plan does each pass
 as it goes; views are planned and stored one after the other in both cases.
 **An entry's order and size are checked in a plan only**: the others store
@@ -160,8 +181,7 @@ application code or waits for something other than a lock further down:
 - the table locks of the graph's tables of views, indexes and segments, and
   of its node cache;
 - **the buffer pool's, which all stores of the process share**. Its own
-  thread refills the pools under it;
-- a slave's mailbox, for one message.
+  thread refills the pools under it.
 
 With a commit log, step 7 takes the log's own lock for a moment, after
 the manager's, and for the time of a flush and of making a file when a
@@ -169,7 +189,11 @@ segment is full (on Windows also up to two seconds for a program that has
 the new file open); step 10 waits on it with no other lock held; and a log
 whose flush failed takes the manager's, then its own, to write its new
 segment. The thread whose flush failed waits for the manager's lock
-with time limits held off. Step 7 takes the replication log's lock.
+with time limits held off. A master's session takes the log's lock for a
+moment, to see its segments and to wait for a flush; it holds no other.
+A slave holds the manager's lock from its append to its mark, through a
+`:strict` flush too. Step 7 of a store without a commit log takes the
+replication log's lock.
 Step 5 takes the system clock's,
 when the store has one, and lets go of it before the name.
 

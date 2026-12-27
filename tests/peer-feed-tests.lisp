@@ -225,7 +225,15 @@ on in a commit log, with the older feed before it."
              (declare (ignore meta writes))
              (push (graph-db::transaction-id (%sv-header header)) ids))
            g :upto :appended)
-          (is (equal '(1 2 3) (reverse ids))))))
+          (is (equal '(1 2 3) (reverse ids))))
+        ;; And up to an id inside the older engine's part.
+        (let ((ids '()))
+          (graph-db::map-peer-ops
+           (lambda (meta header writes)
+             (declare (ignore meta writes))
+             (push (graph-db::transaction-id (%sv-header header)) ids))
+           g :upto 1)
+          (is (equal '(1) ids)))))
     (is (= graph-db::+log-storage-version+ (%du-version path)))))
 
 ;;; --- The feed is read from the log ----------------------------------------
@@ -586,6 +594,46 @@ the device's next op and no other."
       (%pk-commit "four")
       (is (equal (list (graph-db::load-highest-transaction-id g))
                  (%pf-unpushed g))))))
+
+(test a-memory-device-knows-what-it-has-to-push
+  "Its feed is a replication log until GH #10079: the test of what is
+unpushed goes by that log's size."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%pk-make path :device t))
+      (let ((unpushed-p (graph-db::make-unpushed-test g)))
+        (%pk-commit "one")
+        (let ((one (id (%pf-user "one"))))
+          (is-true (funcall unpushed-p one))
+          (%pk-commit "two")
+          (is-true (funcall unpushed-p (id (%pf-user "two"))))
+          (graph-db::persist-peer-push-ack
+           (graph-db::load-highest-transaction-id g) g)
+          (funcall unpushed-p)
+          (is-false (funcall unpushed-p one)))))))
+
+(test a-master-sends-a-peer-s-op-without-its-identity
+  "A store that was a device, opened as a master: a slave is sent the
+header and the writes of the op's record, and nothing of what follows
+them there."
+  (%rl-with-store (path)
+    (let ((id nil))
+      (%rl-with-graph (g (%pf-make path :device))
+        (%pk-commit "one")
+        (setf id (graph-db::load-highest-transaction-id g)))
+      (%rl-with-graph (g (open-graph *pu-graph-name* path
+                                     :buffer-pool-size 1000
+                                     :master-p t :replication-port 0
+                                     :replication-key "k"))
+        (is (= graph-db::+log-peer-op+ (second (first (%pf-ops g)))))
+        (%pk-commit "two")
+        (%fd-call-with-session
+         g 0
+         (lambda (client session)
+           (declare (ignore session))
+           ;; Each read whole: a stray packet would be no header.
+           (is (equal (list id (graph-db::load-highest-transaction-id g))
+                      (%fd-take client 2)))
+           (is (null (%fd-next client 1/2)))))))))
 
 (test a-store-that-was-plain-pushes-its-ops-only
   (%rl-with-store (path)

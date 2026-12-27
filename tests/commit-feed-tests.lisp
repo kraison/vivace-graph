@@ -222,6 +222,13 @@ that is still to be applied, and no segment.  => the ids of all those."
     (dolist (file (uiop:directory-files tx))
       (when (equal "vgl" (pathname-type file))
         (delete-file file)))
+    ;; Such an engine made a replication log at each open, and its last
+    ;; one may hold nothing.
+    (unless left
+      (%sv-write-file
+       (graph-db::replication-log-pathname
+        g (1+ (first (first (last old)))))
+       (graph-db::make-byte-vector 0)))
     (mapcar #'first (if left (append old (list left)) old))))
 
 (test an-older-store-s-replication-logs-are-sent-first
@@ -237,8 +244,9 @@ that is still to be applied, and no segment.  => the ids of all those."
         (%sv-commit "n1")
         (let ((new (%fd-log-ids g)))
           (is (= 2 (length new)))
-          ;; No new replication log is made, and none is written.
-          (is (= 1 (count-if (lambda (name) (search "replication-" name))
+          ;; No new replication log is made, and none is written: the
+          ;; two are the older engine's, the last of them empty.
+          (is (= 2 (count-if (lambda (name) (search "replication-" name))
                              (%fd-tx-names g))))
           (%fd-call-with-session
            g 0
@@ -394,6 +402,22 @@ seen: on Linux.  => their names, and whether it could be seen."
                         (lambda (name) (search (namestring dir) name))
                         open)))
              (skip "This system does not show a process's open files")))))))
+
+(test a-session-ends-when-its-slave-has-left
+  "Nobody tells it to: its next writes find the connection gone."
+  (%fd-with-master (g dir)
+    (%sv-commit "l0")
+    (%fd-call-with-session
+     g 0
+     (lambda (client session)
+       (is (= 1 (length (%fd-take client 1))))
+       (usocket:socket-close client)
+       (loop repeat 20
+             while (bt:thread-alive-p session)
+             for i from 0
+             do (%sv-commit (format nil "gone~D" i))
+                (sleep 1/4))
+       (is (not (bt:thread-alive-p session)))))))
 
 (test a-commit-reaches-a-slave-at-each-level
   (dolist (level '(:strict :flushed :relaxed))
@@ -638,6 +662,21 @@ so no open can apply it over what came after."
                (is (equal (list id1 id2) (%fd-log-ids g)))
                (is (equal (list 3 '(3 nil) id2) (%ra-state g)))
                (is (null (ended-by)))))))))))
+
+(test a-slave-without-a-commit-log-takes-nothing
+  "One made as an engine before the log made it: this engine has no
+other way to keep what it is sent."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1))
+    (destructuring-bind (tx) txs
+      (with-temp-directory (dir)
+        (let ((graph-db::*commits-to-files-p* t))
+          (%fd-with-slave (g stub ended-by dir)
+              (handshake)
+            (is (null (graph-db::commit-log g)))
+            (signals error
+              (graph-db::apply-received-record g (first tx)
+                                               (%fd-body tx)))
+            (is (= 0 (%fd-mark g)))))))))
 
 (test a-strict-slave-flushes-before-it-applies
   (multiple-value-bind (handshake txs) (%sv-recording '(1))
