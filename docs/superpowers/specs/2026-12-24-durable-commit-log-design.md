@@ -6,9 +6,9 @@ dates on #10051. Approved by him on 2026-12-24 with the choices of
 section 14; the tracker is #10085. The model of 2026-12-25 changed
 sections 4 and 5 in six places, listed in section 14 for him to
 confirm, and the feed's model of 2026-12-26 sections 4 and 7 (section
-14, point 11). Of the units of section 15 the lock and the log's
-writer are built; the numbers come from a throwaway prototype
-(section 3).
+14, points 11 and 12). Of the units of section 15 the lock, the log's
+writer and the feed are built; the numbers come from a throwaway
+prototype (section 3).
 
 This is the first of three designs. The second is checkpoints and
 recovery after a power loss; the third is what a reader can see while
@@ -414,6 +414,15 @@ Mine, for Kevin to confirm or change:
     pushes; the feed of a log in doubt stays at the flushed position;
     an older store's replication logs are read from unit 3 on, not
     from unit 5; a master and a peer retire no segment until unit 5.
+12. (2026-12-27, from building unit 3 and its review.) A store that
+    has fed says so in its files (`tx/log-feeds`), so that an open in
+    another role retires none of its segments. A slave's apply records
+    its count plan, as a commit's does: its log is replayed now. An op
+    that a hub re-homes has a record though it writes nothing. A store
+    that has stopped ships nothing and takes nothing from a device. A
+    commit whose thread leaves before the wait for its flush is flushed
+    soon. `open-graph` takes a slave's filter, since its replay applies
+    records.
 7. The storage version changes, stamped in place: a major release
    (section 9).
 8. No release claims that a store survives a power loss until the

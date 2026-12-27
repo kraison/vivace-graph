@@ -2,8 +2,16 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by Kevin on 2026-12-27 with its ten choices, to be
-built in the session.
+**Status:** approved by Kevin on 2026-12-27 with its ten choices, and
+built in the session on `commit-log-feed-10078` on 2026-12-27.
+How it came out differs in places: `docs/commit-steps.md` describes the
+code, and the handoff on #10078 lists each decision taken on the way.
+The largest: a store that has fed says so in `tx/log-feeds`, and keeps
+its segments whatever role opens it (found by the review); a slave's
+apply records its count plan (found by the kill tests); the tests make
+an older engine's store with `*commits-to-files-p*`; the reader of the
+feed (`map-peer-ops`) came with task 5, not task 6; and the before and
+after were taken with the replication benches the repository had.
 
 **Goal:** A master, a slave and a peer on disk record each commit in
 the store's one log, and everything that leaves the process (a record
