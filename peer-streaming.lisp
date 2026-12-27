@@ -1249,6 +1249,9 @@ warnings come once the lock is released, and the pull is whole by then
 (GH #10029)."
   `(with-warnings-after
      (with-transaction-manager-lock ((transaction-manager ,graph))
+       ;; Not over a commit that is in the log and was not applied
+       ;; whole (GH #10078).
+       (check-store-not-stopped ,graph)
        (settle-unmarked-files (transaction-manager ,graph))
        ,@body)))
 
@@ -1760,14 +1763,13 @@ SHIPPED and that UNPUSHED-P says have no op to push."
         (map-edges #'note graph :include-deleted-p t)))
     ids))
 
-(defun map-unpushed-ops (fn graph)
+(defun map-unpushed-ops (fn graph &key upto)
   "Call FN on each op in the device GRAPH's feed past its PUSH-ACK, in order:
 the packet of its identity, that of its header, and a list of those of its
 writes.  A device journals only what it authored, so its whole feed is
-pushable.  The feed may be growing: an op that is being appended is left
-for the next call."
-  (map-peer-ops fn graph :above (load-peer-push-ack graph)
-                         :upto :appended))
+pushable.  UPTO is MAP-PEER-OPS's: by itself what is flushed, which is
+what may be pushed; :APPENDED for every op the device has yet to push."
+  (map-peer-ops fn graph :above (load-peer-push-ack graph) :upto upto))
 
 (defun unpushed-node-ids (graph)
   "An id table of the nodes the device GRAPH's unpushed ops write."
@@ -1776,7 +1778,7 @@ for the next call."
                         (declare (ignore meta header))
                         (dolist (w writes)
                           (setf (gethash (peer-tx-write-node-id w) ids) t)))
-                      graph)
+                      graph :upto :appended)
     ids))
 
 ;;; ---------------------------------------------------------------------------
@@ -1816,7 +1818,7 @@ refused ops, rejections.dat, is kept: CLEAR-PEER-REJECTIONS."
       (map-unpushed-ops (lambda (&rest packets)
                           (declare (ignore packets))
                           (incf ops))
-                        graph)
+                        graph :upto :appended)
       (when (plusp ops)
         (refuse (format nil "it has ~D op~:P to push; sync first" ops))))
     (unless (memory-graph-p graph)
@@ -2088,6 +2090,9 @@ reply and persist it so the next push resumes after it.  Returns the acked
 feed-seq."
   (let* ((*graph* graph)
          (from (load-peer-push-ack graph)))
+    ;; Nothing leaves that the device's disk lacks: a power loss would
+    ;; take an op that the hub has, and give its number to another.
+    (flush-feed graph)
     (map-unpushed-ops (lambda (meta header writes)
                         (write-packet meta socket)
                         (write-packet header socket)

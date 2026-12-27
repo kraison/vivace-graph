@@ -491,3 +491,124 @@ them in order."
                    (is (apply #'< authored)))))
           (close-graph new :snapshot-p nil)
           (collect-garbage))))))
+
+;;; --- A device pushes what is flushed --------------------------------------
+
+(defun %pf-unpushed (g &rest keys)
+  "The ids of the ops the device G has to push, by MAP-UNPUSHED-OPS's
+KEYS."
+  (let ((ids '()))
+    (apply #'graph-db::map-unpushed-ops
+           (lambda (meta header writes)
+             (declare (ignore meta writes))
+             (push (graph-db::transaction-id (%sv-header header)) ids))
+           g keys)
+    (nreverse ids)))
+
+(defun %pf-read-push (socket)
+  "Read a device's push from SOCKET, to its end.  => the ids of its ops."
+  (let ((ids '()))
+    (loop
+      (let* ((packet (graph-db::read-packet socket))
+             (type (aref packet 9)))
+        (cond ((= type graph-db::+plist-packet-type-code+)
+               (return (nreverse ids)))
+              (t
+               (let ((header (graph-db::deserialize-tx-header-vector
+                              (graph-db::read-packet socket))))
+                 (push (graph-db::transaction-id header) ids)
+                 (loop repeat (graph-db::write-count header)
+                       do (graph-db::read-packet socket)))))))))
+
+(test a-device-pushes-nothing-its-disk-lacks
+  "A relaxed device whose flush is held: its op has returned, and no
+packet of it leaves until the flush is through."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%pf-make path :device :durability :relaxed))
+      (let ((log (graph-db::commit-log g)))
+        (%sv-with-socket-pair (hub device)
+          (%fd-call-with-held-flushes
+           g (lambda (let-through)
+               (%pk-commit "one")
+               (let* ((seq (graph-db::load-highest-transaction-id g))
+                      (push (bt:make-thread
+                             (lambda ()
+                               (handler-case
+                                   (graph-db::peer-push-phase g device)
+                                 (error (c) c)))
+                             :name "feed test push")))
+                 (is (null (graph-db::wait-for-socket hub 1)))
+                 (is (= 0 (graph-db::commit-log-flushed-id log)))
+                 (funcall let-through)
+                 (is (equal (list seq) (%pf-read-push hub)))
+                 (is (= seq (graph-db::commit-log-flushed-id log)))
+                 (graph-db::peer-write-plist
+                  (list :peer-control :push-ack :push-ack seq) hub)
+                 (is (eql seq (bt:join-thread push)))
+                 (is (= seq (graph-db::load-peer-push-ack g)))))))))))
+
+(test an-unflushed-op-is-still-unpushed
+  "A purge and a compaction go by all that is appended."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%pf-make path :device :durability :relaxed))
+      (%fd-call-with-held-flushes
+       g (lambda (let-through)
+           (declare (ignore let-through))
+           (%pk-commit "one")
+           (let ((seq (graph-db::load-highest-transaction-id g))
+                 (id (id (%pf-user "one"))))
+             (is (null (%pf-unpushed g)) "by itself: what is flushed")
+             (is (equal (list seq) (%pf-unpushed g :upto :appended)))
+             (is-true (gethash id (graph-db::unpushed-node-ids g)))
+             (is-true (funcall (graph-db::make-unpushed-test g) id))
+             (signals graph-db::device-not-compactable
+               (graph-db::compact-device g))))))))
+
+(test a-compacted-device-pushes-nothing
+  "A device that has pulled and pushed nothing: the new store's log
+holds no op, whatever the compaction left in it, and the next push has
+the device's next op and no other."
+  (%rl-with-store (path)
+    (let ((g (%pf-make path :device)))
+      (let ((*graph* g))
+        (dolist (code '("one" "two" "three"))
+          (graph-db::apply-peer-authored-op g (%pk-rehomed g code)))
+        (is (= 0 (graph-db::load-peer-push-ack g)))
+        (is (null (%pf-unpushed g :upto :appended))))
+      (graph-db::compact-device g))
+    (%rl-with-graph (g (%pf-open path :device))
+      (is (equal '("one" "three" "two") (%pk-codes g)))
+      ;; Today the compaction leaves no record at all: it loads the
+      ;; new store without a log.
+      (is (every (lambda (op) (= graph-db::+log-transaction+ (second op)))
+                 (%pf-ops g)))
+      (is (null (%pf-unpushed g :upto :appended)))
+      (%pk-commit "four")
+      (is (equal (list (graph-db::load-highest-transaction-id g))
+                 (%pf-unpushed g))))))
+
+(test a-store-that-was-plain-pushes-its-ops-only
+  (%rl-with-store (path)
+    (%rl-with-graph (g (make-graph *pu-graph-name* path
+                                   :buffer-pool-size 1000))
+      (%pk-commit "one")
+      (%pk-commit "two"))
+    (%rl-with-graph (g (%pf-open path :device))
+      (is (null (%pf-unpushed g :upto :appended)))
+      (%pk-commit "three")
+      (is (equal (list graph-db::+log-transaction+
+                       graph-db::+log-transaction+ graph-db::+log-peer-op+)
+                 (mapcar #'second (%pf-ops g))))
+      (is (equal (list (graph-db::load-highest-transaction-id g))
+                 (%pf-unpushed g))))))
+
+(test a-stopped-device-refuses-a-pull
+  "What a hub sends is not applied over a commit that was not applied
+whole."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%pf-make path :device))
+      (%pk-commit "one")
+      (graph-db::stop-store g "a test stopped it")
+      (signals graph-db:store-not-accepting-error
+        (graph-db::apply-peer-authored-op g (%pk-rehomed g "pulled")))
+      (is (equal '("one") (%pk-codes g))))))
