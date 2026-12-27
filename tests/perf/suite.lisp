@@ -128,6 +128,10 @@ neither names one.  Never the machine's host name."
 
 (defparameter *perf-graph-name* :graph-db-perf-test)
 
+(defvar *perf-durability* nil
+  "The level of WITH-PERF-GRAPH's stores, or nil for the engine's own
+(GH #10081).")
+
 (eval-when (:load-toplevel :execute)
   (setf (gethash *perf-graph-name* *schema-node-metadata*) nil))
 
@@ -173,7 +177,10 @@ write-path benchmarks measure the node path WITHOUT view-maintenance cost (the
 MVCC-relevant signal).  If :DIR is given, bind it to the graph's temp dir."
   (let ((d (gensym "DIR")))
     `(with-temp-directory (,d)
-       (let ((,g (make-graph *perf-graph-name* (namestring ,d) :buffer-pool-size 4000))
+       (let ((,g (apply #'make-graph *perf-graph-name* (namestring ,d)
+                        :buffer-pool-size 4000
+                        (and *perf-durability*
+                             (list :durability *perf-durability*))))
              ,@(when dir-supplied `((,dir (namestring ,d)))))
          (declare (ignorable ,g ,@(when dir-supplied (list dir))))
          (unwind-protect
