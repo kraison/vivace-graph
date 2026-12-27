@@ -671,7 +671,7 @@ appended; an open applies such a file as one an older engine left."
   (%af-call-swapping
    'graph-db::commit-log-append
    (lambda (old)
-     (lambda (log id body crc)
+     (lambda (log id body crc &rest keys)
        (let ((octets (copy-seq body)))
          (graph-db::serialize-uint64 octets id
                                      graph-db::+tx-header-id-offset+)
@@ -679,7 +679,7 @@ appended; an open applies such a file as one an older engine left."
                   (merge-pathnames
                    (format nil "~16,'0X.txn" id)
                    (graph-db::commit-log-directory log))))
-       (funcall old log id body crc)))
+       (apply old log id body crc keys)))
    (lambda ()
      (%af-call-swapping
       'graph-db::%posix-rename
@@ -1134,7 +1134,8 @@ it wrote before.  NUMBER keeps the tags apart."
 to a store with a commit log, as its open applies a record (GH #10077)."
   (if (graph-db::commit-log g)
       (graph-db::%replay-record
-       g (parse-integer (pathname-name name) :radix 16) octets t)
+       g (parse-integer (pathname-name name) :radix 16)
+       graph-db::+log-transaction+ octets t)
       (let ((place (merge-pathnames
                     name (graph-db::persistent-transaction-directory g))))
         (%rl-write-file octets place)

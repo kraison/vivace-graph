@@ -832,6 +832,70 @@ the packet size are unchanged."
     (serialize-uint64 v write-size 26)
     v))
 
+;;; A peer's feed: the ops of its commit log, and before them what an
+;;; older engine left in replication logs.  A store without a commit log,
+;;; a memory peer until GH #10079, feeds from its replication logs alone
+;;; (GH #10078; the spec's section 7).
+
+(defun %map-replication-log-ops (function graph above upto)
+  "MAP-PEER-OPS over GRAPH's replication logs; UPTO is an id or NIL.  A
+log may be growing: part of an op at its end is left."
+  (flet ((next-packet (in)
+           (handler-case (read-stream-packet in) (error () nil))))
+    (dolist (log (applicable-replication-logs (1+ above) graph))
+      (with-open-file (in log :element-type '(unsigned-byte 8))
+        (loop
+          (let* ((meta (next-packet in))
+                 (header (and meta (next-packet in))))
+            (unless header (return))
+            (let* ((txh (deserialize-tx-header-vector header))
+                   (id (transaction-id txh))
+                   (writes (loop repeat (write-count txh)
+                                 for w = (next-packet in)
+                                 while w collect w)))
+              (when (and upto (> id upto))
+                (return-from %map-replication-log-ops))
+              (when (and (> id above)
+                         (= (length writes) (write-count txh)))
+                (funcall function meta header writes)))))))))
+
+(defun %record-write-packets (body end)
+  "The write packets of BODY, a record's, up to END."
+  (loop with offset = +tx-header-size+
+        while (< offset end)
+        collect (let ((size (deserialize-uint64 body offset)))
+                  (prog1 (subseq body offset (+ offset size))
+                    (incf offset size)))))
+
+(defun map-peer-ops (function graph &key (above 0) upto)
+  "Call FUNCTION with the identity packet, the header packet with its id
+in it, and the list of write packets of each op of GRAPH's feed with
+ABOVE < id <= UPTO, in order.  UPTO NIL is the commit log's flushed id:
+what may leave the process; :APPENDED is all that is appended."
+  (let* ((log (commit-log graph))
+         (bound (cond ((integerp upto) upto)
+                      ((null log) nil)
+                      ((eq upto :appended) (commit-log-appended-id log))
+                      (t (commit-log-flushed-id log)))))
+    ;; An older engine's logs are below the commit log, whose flushed
+    ;; id says nothing of them.
+    (%map-replication-log-ops function graph above
+                              (if log (and (integerp upto) upto) bound))
+    (when log
+      (map-commit-log
+       (lambda (id kind body)
+         (when (= kind +log-peer-op+)
+           (let ((end (record-packets-end body))
+                 (header (subseq body 0 +tx-header-size+)))
+             (serialize-uint64 header id +tx-header-id-offset+)
+             (funcall function
+                      (subseq body end (+ end +peer-meta-packet-size+))
+                      header
+                      (%record-write-packets body end)))))
+       log
+       :above above
+       :upto (min bound (commit-log-appended-id log))))))
+
 (defun stream-peer-authored-ops (socket graph held min-tx-id max-tx-id)
   "Forward the hub's in-scope authored ops with tx-id in [MIN-TX-ID, MAX-TX-ID]
 to SOCKET.  HELD is an id-table of the node-ids the device holds AND still has in
@@ -839,45 +903,27 @@ scope; only writes touching those are forwarded (write-level disclosure filter).
 Each surviving op is re-framed (peer-meta + patched tx-header + kept writes).
 Ops with no in-scope write are skipped.
 
-Reads the replication log tail concurrently with the hub appending to it; entries
-with tx-id <= MAX-TX-ID were committed before the pull snapshot and are complete,
-so any short/torn read is necessarily a later (tx-id > MAX) commit -- treated as
-end-of-stream.  The log is strictly tx-id-ordered (FINALIZE-TX-PERSISTENCE assigns
-the id and appends under the same manager lock), so we stop at the first tx-id >
-MAX."
-  (when (zerop (hash-table-count held))
-    (return-from stream-peer-authored-ops))    ; nothing held -> nothing to stream
-  (flet ((safe-read (in) (handler-case (read-stream-packet in) (error () nil))))
-    (dolist (log (applicable-replication-logs min-tx-id graph))
-      (with-open-file (in log :element-type '(unsigned-byte 8))
-        (loop
-          (let ((meta (safe-read in)))
-            (unless meta (return))                 ; EOF / torn -> next log
-            (let ((txh-vec (safe-read in)))
-              (unless txh-vec (return))
-              (let* ((txh (deserialize-tx-header-vector txh-vec))
-                     (tx-id (transaction-id txh)))
-                (when (> tx-id max-tx-id)
-                  (return-from stream-peer-authored-ops))
-                (let ((wpkts (loop repeat (write-count txh)
-                                   for w = (safe-read in)
-                                   while w collect w)))
-                  (when (and (>= tx-id min-tx-id)
-                             (= (length wpkts) (write-count txh)))
-                    (multiple-value-bind (origin op-id lamport op-class)
-                        (deserialize-peer-meta meta)
-                      (declare (ignore origin op-id lamport))
-                      (when (= op-class +peer-op-authored+)
-                        (let ((keep (remove-if-not
-                                     (lambda (w) (gethash (peer-tx-write-node-id w) held))
-                                     wpkts)))
-                          (when keep
-                            (write-packet meta socket)
-                            (write-packet (patch-tx-header-vector
-                                           txh-vec (length keep)
-                                           (reduce #'+ keep :key #'length))
-                                          socket)
-                            (dolist (w keep) (write-packet w socket))))))))))))))))
+The ops are read by MAP-PEER-OPS, from the commit log while the hub
+appends to it: those up to MAX-TX-ID were appended whole before the
+pull's snapshot."
+  (unless (zerop (hash-table-count held)) ; nothing held: nothing to send
+    (map-peer-ops
+     (lambda (meta header writes)
+       (multiple-value-bind (origin op-id lamport op-class)
+           (deserialize-peer-meta meta)
+         (declare (ignore origin op-id lamport))
+         (when (= op-class +peer-op-authored+)
+           (let ((keep (remove-if-not
+                        (lambda (w) (gethash (peer-tx-write-node-id w) held))
+                        writes)))
+             (when keep
+               (write-packet meta socket)
+               (write-packet (patch-tx-header-vector
+                              header (length keep)
+                              (reduce #'+ keep :key #'length))
+                             socket)
+               (dolist (w keep) (write-packet w socket)))))))
+     graph :above (1- min-tx-id) :upto max-tx-id)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Hub: handshake + authority-scoped pull.
@@ -1702,24 +1748,10 @@ SHIPPED and that UNPUSHED-P says have no op to push."
   "Call FN on each op in the device GRAPH's feed past its PUSH-ACK, in order:
 the packet of its identity, that of its header, and a list of those of its
 writes.  A device journals only what it authored, so its whole feed is
-pushable.  The feed may be growing: part of an op at its end is left for the
-next call."
-  (let ((from (load-peer-push-ack graph)))
-    (flet ((next-packet (in)
-             (handler-case (read-stream-packet in) (error () nil))))
-      (dolist (log (applicable-replication-logs (1+ from) graph))
-        (with-open-file (in log :element-type '(unsigned-byte 8))
-          (loop
-            (let* ((meta (next-packet in))
-                   (header (and meta (next-packet in))))
-              (unless header (return))
-              (let* ((txh (deserialize-tx-header-vector header))
-                     (writes (loop repeat (write-count txh)
-                                   for w = (next-packet in)
-                                   while w collect w)))
-                (when (and (> (transaction-id txh) from)
-                           (= (length writes) (write-count txh)))
-                  (funcall fn meta header writes))))))))))
+pushable.  The feed may be growing: an op that is being appended is left
+for the next call."
+  (map-peer-ops fn graph :above (load-peer-push-ack graph)
+                         :upto :appended))
 
 (defun unpushed-node-ids (graph)
   "An id table of the nodes the device GRAPH's unpushed ops write."
@@ -1827,14 +1859,19 @@ manager lock, which the caller holds."
   (let ((tm (transaction-manager graph))
         (size nil)
         (ids nil))
-    (lambda (&optional id)
-      (cond ((null id)
-             (setf size nil))
-            (t
-             (unless (eql size (replication-log-size tm))
-               (setf size (replication-log-size tm)
-                     ids (unpushed-node-ids graph)))
-             (gethash id ids))))))
+    (flet ((feed-size ()
+             (let ((log (commit-log graph)))
+               (if log
+                   (commit-log-position log)
+                   (replication-log-size tm)))))
+      (lambda (&optional id)
+        (cond ((null id)
+               (setf size nil))
+              (t
+               (unless (eql size (feed-size))
+                 (setf size (feed-size)
+                       ids (unpushed-node-ids graph)))
+               (gethash id ids)))))))
 
 (defun %peer-op-refused (graph op)
   "=> the DISK-ROOM-LOW-ERROR of the pull that brought OP, or NIL.  The first

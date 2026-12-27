@@ -907,6 +907,8 @@ cl-temporal-extent."
                (:file "peer-cut-pull-tests")   ; GH #573
                (:file "peer-stamps-tests")     ; GH #10041
                (:file "peer-compact-tests")    ; GH #570
+               #-ecl
+               (:file "peer-feed-tests")       ; GH #10078
                (:file "store-files-tests")     ; GH #10009
                (:file "open-hygiene-tests")    ; GH #222, #224
                (:file "disk-room-tests")       ; GH #10008

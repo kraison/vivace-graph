@@ -755,14 +755,15 @@ that the store was not closed."
 
 (test which-stores-keep-a-commit-log
   (with-temp-directory (dir)
-    (dolist (role '(:commit :peer :memory))
+    (dolist (role '(:commit :peer :files :memory))
       (let ((g (%cs-make role (format nil "~A~(~A~)/" dir role))))
         (unwind-protect
              (progn
-               (is (eq (eq role :commit)
+               ;; Every store on disk; a memory graph from GH #10079.
+               (is (eq (not (member role '(:memory :files)))
                        (not (null (graph-db::uses-commit-log-p g))))
                    "~A" role)
-               (is (eq (eq role :commit)
+               (is (eq (not (member role '(:memory :files)))
                        (not (null (graph-db::commit-log g))))
                    "~A" role))
           (%cs-close g))))))

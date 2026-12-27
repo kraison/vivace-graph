@@ -121,7 +121,10 @@ condition's type."
 
 (defvar *cs-origin* (id16 7) "The author of what a device pulls.")
 
-(defun %cs-peer-p (role) (member role '(:peer :pull :ship :purge)))
+;; :FILES is a device of the files' engine, with a .txn file for each
+;; commit (GRAPH-DB::*COMMITS-TO-FILES-P*); a :PEER has a commit log
+;; since GH #10078.
+(defun %cs-peer-p (role) (member role '(:peer :pull :ship :purge :files)))
 
 (defvar *cs-level* nil
   "The level of a store that %CS-MAKE and %CS-OPEN make or open without
@@ -135,9 +138,11 @@ a role of its own; NIL: the default (GH #10077).")
   (let* ((g (cond ((eq role :memory)
                    (graph-db::make-memory-graph :cs-graph path))
                   ((%cs-peer-p role)
-                   (make-graph :cs-graph path :buffer-pool-size 1000
-                               :peer-role :device :origin-id (id16 3)
-                               :peer-host "localhost" :replication-port 0))
+                   (let ((graph-db::*commits-to-files-p* (eq role :files)))
+                     (make-graph :cs-graph path :buffer-pool-size 1000
+                                 :peer-role :device :origin-id (id16 3)
+                                 :peer-host "localhost"
+                                 :replication-port 0)))
                   (t (apply #'make-graph :cs-graph path
                             :buffer-pool-size 1000 (%cs-level-args)))))
          (*graph* g))
@@ -147,11 +152,12 @@ a role of its own; NIL: the default (GH #10077).")
 (defun %cs-open (role path)
   (cond ((eq role :memory) (graph-db::open-memory-graph :cs-graph path))
         ((%cs-peer-p role)
-         (open-graph :cs-graph path :buffer-pool-size 1000
-                                    :if-not-closed :recover
-                                    :peer-role :device :origin-id (id16 3)
-                                    :peer-host "localhost"
-                                    :replication-port 0))
+         (let ((graph-db::*commits-to-files-p* (eq role :files)))
+           (open-graph :cs-graph path :buffer-pool-size 1000
+                                      :if-not-closed :recover
+                                      :peer-role :device :origin-id (id16 3)
+                                      :peer-host "localhost"
+                                      :replication-port 0)))
         (t (apply #'open-graph :cs-graph path :buffer-pool-size 1000
                   :if-not-closed :recover (%cs-level-args)))))
 
@@ -168,8 +174,8 @@ id in its header, and where; the third value is that id."
          'graph-db::commit-log-append
          (lambda (old)
            (declare (ignore old))
-           (lambda (log record-id body crc)
-             (declare (ignore log crc))
+           (lambda (log record-id body crc &rest keys)
+             (declare (ignore log crc keys))
              (setf octets (copy-seq body)
                    id record-id
                    place (make-pathname
@@ -579,10 +585,12 @@ after an open."
       (is (equal '(1 7 nil 4) (getf (%cs-state g) :unique))))))
 
 (test a-limit-in-the-clean-up-leaves-no-log-file
-  "A device's clean-up deletes its log file; a store with a commit log
-waits there for its flush (GH #10077)."
-  (loop for (role step) in '((:peer graph-db::discard-transaction-file)
-                             (:commit graph-db::await-durable))
+  "The clean-up of a device of the files' engine deletes its log file;
+a store with a commit log waits there for its flush (GH #10077), a
+device too (GH #10078)."
+  (loop for (role step) in '((:files graph-db::discard-transaction-file)
+                             (:commit graph-db::await-durable)
+                             (:peer graph-db::await-durable))
         do (with-cs-store (g before role)
              (is (eq :limit
                      (%af-call-swapping
@@ -808,14 +816,18 @@ ended, whether the hook was called, and what was logged."
       (values outcome called text))))
 
 (test a-late-limit-skips-the-hooks-and-the-log-says-so
-  "In the writing, and after it: while a device's log file is deleted, or
-a commit waits for its flush (GH #10077)."
+  "In the writing, and after it: while the log file of a device of the
+files' engine is deleted, or a commit waits for its flush (GH #10077,
+#10078)."
   (loop for (role step) in '((:commit graph-db::apply-tx-write)
                              (:commit graph-db::await-durable)
                              (:commit nil)
                              (:peer graph-db::apply-tx-write)
-                             (:peer graph-db::discard-transaction-file)
-                             (:peer nil))
+                             (:peer graph-db::await-durable)
+                             (:peer nil)
+                             (:files graph-db::apply-tx-write)
+                             (:files graph-db::discard-transaction-file)
+                             (:files nil))
         do (with-cs-store (g before role)
              (multiple-value-bind (outcome called text)
                  (%cs-late-limit step)
@@ -1073,22 +1085,25 @@ does not open."
       (%cs-close g))))
 
 (test a-commit-that-only-read-leaves-nothing-to-settle
-  "A device's file cannot be marked either, and an open that applies it
-again changes nothing.  A store with a commit log has no record of it
-(GH #10077)."
-  (with-cs-store (g before :peer)
+  "The file of a device of the files' engine cannot be marked either,
+and an open that applies it again changes nothing.  A store with a
+commit log has no record of it (GH #10077), a device's neither: it makes
+no op of what only read (GH #10078)."
+  (with-cs-store (g before :files)
     (with-stuck-files (nil nil)
       (with-transaction () (lookup-vertex (id (%cs-find "a"))))
       (is (= 1 (length (%rl-files g "txn"))))
       (is (null (graph-db::unmarked-files
                  (graph-db::transaction-manager g))))))
-  (with-cs-store (g before)
-    (let ((position (graph-db::commit-log-position
-                     (graph-db::commit-log g))))
-      (with-transaction () (lookup-vertex (id (%cs-find "a"))))
-      (is (null (%rl-files g "txn")))
-      (is (= position (graph-db::commit-log-position
-                       (graph-db::commit-log g)))))))
+  (dolist (role '(:commit :peer))
+    (with-cs-store (g before role)
+      (let ((position (graph-db::commit-log-position
+                       (graph-db::commit-log g))))
+        (with-transaction () (lookup-vertex (id (%cs-find "a"))))
+        (is (null (%rl-files g "txn")) "~A" role)
+        (is (= position (graph-db::commit-log-position
+                         (graph-db::commit-log g)))
+            "~A" role)))))
 
 (test a-file-that-cannot-go-is-listed-once
   (with-cs-store (g before)
