@@ -38,6 +38,28 @@
                                  collect (graph-db::read-stream-packet
                                           in)))))))
 
+(defun %sv-packets (octets)
+  "OCTETS, packets end to end, as a list of packets."
+  (loop with offset = 0
+        while (< offset (length octets))
+        collect (let ((size (graph-db::deserialize-uint64 octets offset)))
+                  (prog1 (subseq octets offset (+ offset size))
+                    (incf offset size)))))
+
+(defun %sv-logged (g)
+  "The transactions in the commit log of the master G, each (ID .
+PACKETS) as a slave is sent them: with the id in the header."
+  (let ((txs '()))
+    (graph-db::map-commit-log
+     (lambda (id kind body)
+       (declare (ignore kind))
+       (let ((packets (subseq body 0 (graph-db::record-packets-end body))))
+         (graph-db::serialize-uint64 packets id
+                                     graph-db::+tx-header-id-offset+)
+         (push (cons id (%sv-packets packets)) txs)))
+     (graph-db::commit-log g))
+    (nreverse txs)))
+
 (defmacro %sv-with-master ((g) &body body)
   "Run BODY with G and *GRAPH* a master in a scratch directory."
   (let ((dir (gensym "DIR")))
@@ -58,8 +80,7 @@ each count in CLAIMS-PER-TRANSACTION."
     (loop for n in claims-per-transaction
           for k from 0
           do (%sv-commit (format nil "t~D" k) n))
-    (values (graph-db::handshake-plist g)
-            (%sv-log-transactions (graph-db::replication-log-file g)))))
+    (values (graph-db::handshake-plist g) (%sv-logged g))))
 
 (defun %sv-send (socket &rest packets)
   (dolist (packet packets)
@@ -487,9 +508,13 @@ first is sent and nothing of the second, until it is all there."
 
 (defun %sv-call-with-append (g append fun)
   "Call FUN with APPEND, a function of a descriptor, octets and an
-offset, in place of what writes to G's replication log."
+offset, in place of what writes to G's commit log, or to the replication
+log of a store without one."
   (let ((write #'graph-db::%posix-pwrite-octets)
-        (log (graph-db::replication-log (graph-db::transaction-manager g))))
+        (log (if (graph-db::commit-log g)
+                 (graph-db::commit-log-fd (graph-db::commit-log g))
+                 (graph-db::replication-log
+                  (graph-db::transaction-manager g)))))
     (unwind-protect
          (progn
            (setf (fdefinition 'graph-db::%posix-pwrite-octets)
@@ -582,8 +607,9 @@ header, and the error that stopped them, if one did."
                  (bordeaux-threads:join-thread session))))))))))
 
 (test a-slave-that-connects-during-an-append-is-sent-it-once-and-whole
-  "The append paused before its first octet, inside its header, between
-its header and its first write, inside a write, and between two."
+  "The append to the commit log paused before the record's first octet,
+inside its head and after it, with the body still to come (GH #547 for
+the replication log, #10078)."
   ;; Two writes of one length: a claim differs from the next in one digit.
   (let* ((tx (rest (second (nth-value 1 (%sv-recording '(1 2))))))
          (header (length (first tx)))
@@ -756,8 +782,7 @@ is killed: SO_LINGER, for 0 seconds.  => true"
     (multiple-value-bind (handshake txs)
         (%sv-with-master (g)
           (with-transaction () (make-ix-claim :ns "ops" :key key :rel "at"))
-          (values (graph-db::handshake-plist g)
-                  (%sv-log-transactions (graph-db::replication-log-file g))))
+          (values (graph-db::handshake-plist g) (%sv-logged g)))
       (destructuring-bind ((id . tx)) txs
         (let* ((all (%sv-octets tx))
                (size (ceiling (length all) 7)))

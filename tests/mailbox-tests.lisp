@@ -86,8 +86,9 @@ engine's loops do.  => them, when joined."
                          when (= from s) collect i)))))))
 
 (test a-commit-does-not-wait-for-a-slave-that-has-nothing-to-read
-  "A master hands each commit to the thread that serves the slave, with
-the transaction manager's lock held."
+  "A commit hands nothing to the thread that serves a slave: that
+thread sends from the commit log (GH #10078).  Until then a commit put
+the transaction in its mailbox, with the manager's lock held."
   (%sv-with-master (g)
     (%sv-with-socket-pair (client server)
       (graph-db::write-plist-packet

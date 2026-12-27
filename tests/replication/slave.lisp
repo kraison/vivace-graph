@@ -12,8 +12,9 @@
 ;;;;   RECONNECT: the master closes its graph and opens it again; what it
 ;;;;             committed meanwhile and after arrives, with no restart of
 ;;;;             the slave (GH #549).
-;;;;   KILLED:   the master is killed half way through logging a commit; it
-;;;;             recovers, and that commit and the next arrive (GH #551).
+;;;;   KILLED:   the master is killed with a commit's record in its log
+;;;;             and nothing of it applied; it recovers, and that commit
+;;;;             and the next arrive (GH #551, #10078).
 ;;;;
 ;;;; Exits 0 on success, 1 on any failed check or timeout.
 

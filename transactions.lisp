@@ -164,7 +164,6 @@ apply's count work: :BEFORE-JOURNAL, :JOURNAL-CLEARED,
 
 ;;; Replication - the bulk is in transaction-streaming.lisp
 
-(defgeneric replicate-transaction (transaction graph))
 
 ;;; Transaction conditions
 (define-condition validation-conflict (error)
@@ -2188,9 +2187,6 @@ write (GH #10046).")
 its nodes could not be removed (~A)"
                        (transaction-id transaction) c)))))))
 
-(defmethod apply-transaction :after (transaction (graph master-graph))
-  (replicate-transaction transaction graph))
-
 ;;;
 ;;; Serializing a transaction
 ;;;
@@ -3476,18 +3472,21 @@ applied, and every one that still has a file.  A refused one may (GH
 
 (defgeneric init-replication-log (graph)
   (:method (graph)
-    (let* ((tm (transaction-manager graph))
-           (file (replication-log-file tm)))
-      (setf (replication-log tm)
-            (%posix-open file (logior +o-creat+ +o-wronly+)))
-      ;; An open finds a log of this name only when nothing was committed
-      ;; since one started it.  Part of a transaction in it was refused,
-      ;; and could not be removed then (GH #556).
-      (with-open-file (stream file :element-type '(unsigned-byte 8))
-        (let ((size (replication-log-end stream)))
-          (setf (replication-log-size tm) size)
-          (when (< size (file-length stream))
-            (mend-replication-log tm)))))))
+    ;; A store with a commit log feeds from that, and makes no file
+    ;; here (GH #10078).
+    (unless (uses-commit-log-p graph)
+      (let* ((tm (transaction-manager graph))
+             (file (replication-log-file tm)))
+        (setf (replication-log tm)
+              (%posix-open file (logior +o-creat+ +o-wronly+)))
+        ;; An open finds a log of this name only when nothing was
+        ;; committed since one started it.  Part of a transaction in it
+        ;; was refused, and could not be removed then (GH #556).
+        (with-open-file (stream file :element-type '(unsigned-byte 8))
+          (let ((size (replication-log-end stream)))
+            (setf (replication-log-size tm) size)
+            (when (< size (file-length stream))
+              (mend-replication-log tm))))))))
 
 (defun mend-replication-log (tm)
   "Cut the part of a transaction off the end of TM's replication log."
@@ -4460,19 +4459,30 @@ format, which MIGRATE-GRAPH opens to read, gets neither (GH #543)."
       (setf (commit-log graph)
             (open-commit-log
              directory
-             :mark (load-highest-transaction-id graph)
+             ;; A feed's segments stay until GH #10080.
+             :mark (if (journals-own-feed-p graph)
+                       0
+                       (load-highest-transaction-id graph))
              :with-lock (lambda (function)
                           (with-transaction-manager-lock (tm)
                             (funcall function)))
              :on-stop (lambda (cause) (stop-store graph cause)))))))
 
+(defun feeds-from-log-p (graph)
+  "True when GRAPH's commit log is what its slaves or its devices are
+sent from: none of its segments goes until GH #10080."
+  (and (commit-log graph) (journals-own-feed-p graph) t))
+
 (defun close-store-log (graph)
   "Flush and close GRAPH's commit log, if it has one open.  Its segments
-at or below the last id this session applied go, but the last."
+at or below the last id this session applied go, but the last, unless
+the log is a feed."
   (when (commit-log graph)
     ;; Not the id file: a close must not fail on it (GH #168).
-    (close-commit-log (shiftf (commit-log graph) nil)
-                      :mark (or (watermark-cache graph) 0))))
+    (let ((mark (if (feeds-from-log-p graph)
+                    0
+                    (or (watermark-cache graph) 0))))
+      (close-commit-log (shiftf (commit-log graph) nil) :mark mark))))
 
 (defun commit-log-replay-due-p (graph)
   "True when GRAPH's commit log holds a record above the highest id
@@ -4481,6 +4491,12 @@ applied: one that an open is to apply."
     (and log
          (> (commit-log-highest-id log)
             (load-highest-transaction-id graph)))))
+
+(defun record-packets-end (body)
+  "Where the header and the writes end in BODY, a record's: what is
+sent.  A peer's op goes on from there (+LOG-PEER-OP+)."
+  (+ +tx-header-size+
+     (write-size (deserialize-tx-header-vector body))))
 
 (defun load-tx-octets (octets)
   "The TX-HEADER, with its writes, of a transaction's OCTETS as

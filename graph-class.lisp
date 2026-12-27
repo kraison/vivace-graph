@@ -278,6 +278,9 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    (wal-suppressed-p :accessor wal-suppressed-p :initform nil)
    ;; The open COMMIT-LOG of a store that keeps one, or NIL (GH #10077).
    (commit-log :accessor commit-log :initform nil)
+   ;; True of a store that a test made as an older engine would have
+   ;; (*COMMITS-TO-FILES-P*).
+   (files-engine-p :reader files-engine-p :initform *commits-to-files-p*)
    ;; The level of its commits that ask for none: :STRICT, :FLUSHED or
    ;; :RELAXED.  An option of the open; the store does not record it.
    (durability :accessor graph-durability :initform :flushed)
@@ -563,11 +566,10 @@ peer that has them open."
 
 (defgeneric uses-commit-log-p (graph)
   (:documentation "True if GRAPH's commits go to a commit log
-(commit-log.lisp): a plain store on disk.  A master, a slave, a peer and
-a memory graph keep a .txn file for each until units 3 and 4 of GH
-#10085.")
-  (:method ((graph graph)) t)
-  (:method ((graph master-graph)) nil)
+(commit-log.lisp): a plain store and a master on disk.  A slave, a peer
+and a memory graph keep a .txn file for each until GH #10078 and #10079
+move them, and so does a store made under *COMMITS-TO-FILES-P*.")
+  (:method ((graph graph)) (not (files-engine-p graph)))
   (:method ((graph slave-graph)) nil)
   (:method ((graph peer-graph)) nil))
 

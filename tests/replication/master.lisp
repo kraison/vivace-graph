@@ -69,20 +69,17 @@
 
 (load (merge-pathnames "schema.lisp" *load-pathname*))
 
-(defun die-in-the-next-append (g)
-  "End the process, with no unwinding and no exit hooks, half way through
-the next append to G's replication log."
-  (let ((write #'%posix-pwrite-octets)
-        (log (replication-log (transaction-manager g))))
-    (setf (fdefinition '%posix-pwrite-octets)
-          (lambda (fd octets offset)
-            (cond ((eql fd log)
-                   (funcall write fd (subseq octets 0 (floor (length octets)
-                                                             2))
-                            offset)
-                   (format t "~&MASTER: killed in TX6~%") (finish-output)
-                   (cffi:foreign-funcall "_exit" :int 9 :void))
-                  (t (funcall write fd octets offset)))))))
+(defun die-after-the-next-append ()
+  "End the process, with no unwinding and no exit hooks, once the next
+commit's record is in the commit log, unflushed, and nothing of it is
+applied.  The commit takes effect with its record (GH #10078); half a
+record is no commit, and tests/commit-log-tests.lisp cuts those."
+  (let ((append #'commit-log-append))
+    (setf (fdefinition 'commit-log-append)
+          (lambda (&rest arguments)
+            (apply append arguments)
+            (format t "~&MASTER: killed in TX6~%") (finish-output)
+            (cffi:foreign-funcall "_exit" :int 9 :void)))))
 
 (defun recover-and-finish ()
   (let* ((g (open-graph :repl-test-app (uiop:getenv "REPL_MASTER_DIR")
@@ -211,7 +208,7 @@ the next append to G's replication log."
         (format t "~&MASTER: timed out waiting for the reconnect checks~%")
         (mexit 1))
       (let ((*graph* g))
-        (die-in-the-next-append g)
+        (die-after-the-next-append)
         (with-transaction () (make-r-person :name "Erin" :age 42)))
       (format t "~&MASTER: survived TX6~%") (finish-output)
       (mexit 1))

@@ -884,6 +884,8 @@ cl-temporal-extent."
                ;; GH #10077; its helpers are commit-steps-tests'.
                #-ecl
                (:file "commit-durability-tests")
+               #-ecl
+               (:file "commit-feed-tests")   ; GH #10078
                (:file "mailbox-tests") ; GH #557
                (:file "read-your-own-writes-tests") ; GH #408
                (:file "schema-retraction-tests")   ; GH #139, #140

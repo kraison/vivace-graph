@@ -215,7 +215,13 @@
     :reader mailbox)
    (highest-transaction-id
     :initarg :highest-transaction-id
-    :accessor highest-transaction-id))
+    :accessor highest-transaction-id
+    :documentation "The slave's highest id, then the last id it was
+    sent.")
+   (place
+    :accessor session-place
+    :initform nil
+    :documentation "Where MAP-COMMIT-LOG goes on for this session."))
   (:default-initargs
    :socket nil
     :mailbox (make-mailbox)
@@ -235,9 +241,6 @@
   (:method (object graph)
     (dolist (session (slaves graph))
       (send-message (mailbox session) object))))
-
-(defmethod replicate-transaction (tx graph)
-  (broadcast-to-slaves tx graph))
 
 (defgeneric end-all-sessions (tx graph)
   (:method (tx graph)
@@ -261,10 +264,56 @@
                      :highest-transaction-id
                      (getf auth-plist :highest-transaction-id)))))
 
-(defgeneric stream-transaction-to-slave (tx session)
-  (:method (tx session)
-    (log:debug "Writing ~D bytes to slave" (length (bytes tx)))
-    (write-packet (bytes tx) (socket session))))
+;;; A master sends from its commit log, up to the flushed id: nothing
+;;; leaves the process before it is on the disk (GH #10078; the spec's
+;;; section 7; docs/tla/Commit.tla, "NotSent").
+
+(defun send-log-record (socket id body)
+  "Write the packets of BODY, a record's, to SOCKET with ID in the
+header: the log's own header has 0."
+  (let ((header (subseq body 0 +tx-header-size+)))
+    (serialize-uint64 header id +tx-header-id-offset+)
+    (write-sequence header (usocket:socket-stream socket))
+    (write-packet body socket :start +tx-header-size+
+                              :end (record-packets-end body))))
+
+(defun stream-log-records (graph session)
+  "Send SESSION's slave each transaction of GRAPH's commit log above the
+last id it was sent, up to the flushed one.  => how many."
+  (let ((log (commit-log graph))
+        (count 0))
+    (when (and log
+               (< (highest-transaction-id session)
+                  (commit-log-flushed-id log)))
+      (setf (session-place session)
+            (map-commit-log
+             (lambda (id kind body)
+               (when (or (= kind +log-transaction+) (= kind +log-peer-op+))
+                 (send-log-record (socket session) id body)
+                 (incf count))
+               (setf (highest-transaction-id session) id))
+             log
+             :above (highest-transaction-id session)
+             :upto (commit-log-flushed-id log)
+             :from (session-place session))))
+    count))
+
+(defun older-feed-end (graph)
+  "The last id in the replication logs that an older engine left GRAPH,
+or 0.  The commit log goes on above it."
+  (or (loop for log in (reverse (all-replication-logs graph))
+            thereis (with-open-file (stream log
+                                            :element-type '(unsigned-byte 8))
+                      (nth-value 1 (replication-log-end stream))))
+      0))
+
+(defun await-feed (graph session)
+  "Wait until GRAPH's log is flushed past what SESSION was sent, for a
+second at most.  A log that has stopped is looked at now and then."
+  (let ((log (commit-log graph)))
+    (if (and log (not (commit-log-stopped-p log)))
+        (commit-log-wait-flushed log (highest-transaction-id session) 1)
+        (sleep 1/4))))
 
 (defun make-slave-session-handler (graph socket)
   "Returns a function that can be called to handle a new slave session
@@ -279,24 +328,23 @@ included: whatever connects to the port decides those (GH #549)."
                  (setf session (initiate-slave-session graph socket))
                  (log:info "Slave session ~A initiated" session)
                  (add-slave-session session graph)
+                 ;; What an older engine logged, then the commit log.
                  (stream-logged-transactions graph session)
+                 (setf (highest-transaction-id session)
+                       (max (highest-transaction-id session)
+                            (older-feed-end graph)))
                  (loop
-                    (when (stop-replication-p graph)
-                      (return))
-                    (let ((tx (receive-message (mailbox session)
-                                               :timeout 1)))
-                      (case tx
-                        ((nil)
-                         ;; Hit timeout, do nothing
-                         )
-                        ((:shutdown)
-                         (log:info "Shutting down slave ~A" session)
-                         (return))
-                        (t
-                         (handler-case
-                             (stream-transaction-to-slave tx session)
-                           (broken-pipe-error ()
-                             (return))))))))
+                   (when (stop-replication-p graph)
+                     (return))
+                   ;; SBCL's mailbox takes no wait of 0.
+                   (when (eq :shutdown (receive-message (mailbox session)
+                                                        :timeout 1/1000))
+                     (log:info "Shutting down slave ~A" session)
+                     (return))
+                   (handler-case (stream-log-records graph session)
+                     (broken-pipe-error ()
+                       (return)))
+                   (await-feed graph session)))
             (log:info "Cleaning up slave session ~A" session)
             (when session
               (remove-slave-session session graph))

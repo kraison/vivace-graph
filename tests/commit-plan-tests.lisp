@@ -604,8 +604,11 @@ then passed the outer commit by, as older."
       (flet ((ids () (loop for log in (%rl-logged-ids g) append log)))
         (unwind-protect
              (progn
-               (setf g (apply #'make-graph :cp-graph path
-                              :buffer-pool-size 1000 *rl-master*))
+               ;; A master of the files' engine: its replication
+               ;; log is what is read here.
+               (setf g (let ((graph-db::*commits-to-files-p* t))
+                         (apply #'make-graph :cp-graph path
+                                :buffer-pool-size 1000 *rl-master*)))
                (let* ((*graph* g) (committed '()) (before nil)
                       (graph-db:*after-commit-hooks*
                         (cons (lambda (tx)

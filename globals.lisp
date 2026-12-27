@@ -174,6 +174,11 @@ a power loss can take of such commits (GH #10077).")
   "The level WITH-TRANSACTION asks for, for the transaction that
 CALL-WITH-TRANSACTION is about to begin; NIL: the store's.")
 
+(defvar *commits-to-files-p* nil
+  "True while a test makes or opens a store as an engine before the
+commit log did: a .txn file for each commit, and replication logs.  The
+store stays so until it is closed.  Not for an application (GH #10078).")
+
 (defvar *log-in-doubt-name* "log-in-doubt"
   "The file in tx/ that says a flush of the commit log failed, and that
 the log may be behind the store's data (GH #10077).")

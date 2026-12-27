@@ -29,8 +29,9 @@ not depend on the host having one."
 
 (defparameter *cj-master*
   '(:master-p t :replication-port 0 :replication-key "k")
-  "For a store that keeps a log file for each commit: a plain one has a
-commit log (GH #10077).")
+  "For a store that keeps a log file for each commit, as an engine
+before the commit log made a master (GH #10077, #10078): made and opened
+under GRAPH-DB::*COMMITS-TO-FILES-P*.")
 
 (defun %cj-open (path &rest args)
   "Open the store at PATH, recovering if it was not closed."
@@ -39,7 +40,8 @@ commit log (GH #10077).")
                                            args))
 
 (defun %cj-open-master (path)
-  (apply #'%cj-open path *cj-master*))
+  (let ((graph-db::*commits-to-files-p* t))
+    (apply #'%cj-open path *cj-master*)))
 
 (defun %cj-seed ()
   "Three claims in one committed transaction.  => the ids of the two
@@ -103,8 +105,9 @@ log, left for the next open; NIL as POINT commits it.  With OLDER-FILE
 the store is a master, and a finished transaction's file is left beside
 the other.  AFTER-STOP is called with the graph before it is closed.
 => true when the transaction was stopped."
-  (let ((g (apply #'make-graph name path :buffer-pool-size 1000
-                  (append make-args (and older-file *cj-master*))))
+  (let ((g (let ((graph-db::*commits-to-files-p* (and older-file t)))
+             (apply #'make-graph name path :buffer-pool-size 1000
+                    (append make-args (and older-file *cj-master*)))))
         stopped)
     (unwind-protect
          (let ((*graph* g))

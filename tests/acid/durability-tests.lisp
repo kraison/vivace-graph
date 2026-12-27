@@ -252,11 +252,12 @@ replaying it under the filename's id (#422)."
                  "open-graph must refuse the mismatched file (#422)")))))
 
 (defun %make-acid-master (path)
-  "A master at PATH: it keeps a .txn file for each commit, where a plain
-store has a commit log (#10077)."
-  (make-graph *acid-graph-name* path :buffer-pool-size 1000
-                                     :master-p t :replication-port 0
-                                     :replication-key "k"))
+  "A master at PATH as an engine before the commit log made it: it
+keeps a .txn file for each commit (#10077, #10078)."
+  (let ((graph-db::*commits-to-files-p* t))
+    (make-graph *acid-graph-name* path :buffer-pool-size 1000
+                                       :master-p t :replication-port 0
+                                       :replication-key "k")))
 
 (test a-committed-transaction-file-carries-its-id
   "After commit the .txn file's header id equals its filename's id,

@@ -254,7 +254,9 @@ goes on with the same one."
     (%rl-with-graph (g (apply #'open-graph *pu-graph-name* path
                               :buffer-pool-size 1000
                               :if-not-closed :recover *rl-master*))
-      (is (equal '((1) ()) (%rl-logged-ids g))))))
+      ;; The peer's log alone: a master's open makes no replication log
+      ;; of its own since GH #10078.
+      (is (equal '((1)) (%rl-logged-ids g))))))
 
 ;;; --- A conflict a re-homed op surfaces (GH #558) ---------------------------
 

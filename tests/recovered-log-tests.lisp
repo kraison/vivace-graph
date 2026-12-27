@@ -44,6 +44,20 @@
 (defparameter *rl-master*
   '(:master-p t :replication-port 0 :replication-key "k"))
 
+;;; A master as an engine before the commit log made it, with a .txn file
+;;; for each commit and a replication log: what this file is about.  The
+;;; engine opens such a store, and keeps the path for a memory graph (GH
+;;; #10078; a master of today is tests/commit-feed-tests.lisp's).
+
+(defun %rl-make-master (path)
+  (let ((graph-db::*commits-to-files-p* t))
+    (apply #'make-graph *ix-graph-name* path :buffer-pool-size 1000
+           *rl-master*)))
+
+(defun %rl-open-master (path)
+  (let ((graph-db::*commits-to-files-p* t))
+    (apply #'%rl-open path *rl-master*)))
+
 (defmacro %rl-with-graph ((g form) &body body)
   `(let* ((,g ,form) (*graph* ,g))
      (unwind-protect (progn ,@body)
@@ -98,11 +112,10 @@ removed."
 was closed and opened, so that it has a second log, and was killed
 in claim four, which KILL makes, called on the master.  => the octets
 each log should hold."
-  (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                            :buffer-pool-size 1000 *rl-master*))
+  (%rl-with-graph (g (%rl-make-master path))
     (%sv-commit "one")
     (%sv-commit "two"))
-  (prog1 (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+  (prog1 (%rl-with-graph (g (%rl-open-master path))
            (%sv-commit "three")
            (destructuring-bind (older last)
                (mapcar #'%rl-octets (%rl-files g "log"))
@@ -137,7 +150,7 @@ each log should hold."
 logged, and a slave is sent each transaction once."
   (%rl-with-store (path)
     (let ((due (%rl-killed-master path kill)))
-      (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+      (%rl-with-graph (g (%rl-open-master path))
         (is (equalp due (butlast (%rl-logs g))))
         (%sv-commit "after")
         (is (equal '((1 2) (3 4) (5)) (%rl-logged-ids g)))
@@ -168,7 +181,7 @@ other: the log is whole when the replay applies the first write."
            (progn
              (setf graph-db::*after-apply-tx-writes-hook*
                    (lambda () (setf found (%rl-logs *graph*))))
-             (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+             (%rl-with-graph (g (%rl-open-master path))
                (is (equalp due found))
                (is (null (%rl-files g "txn")))))
         (setf graph-db::*after-apply-tx-writes-hook* nil)))))
@@ -178,15 +191,14 @@ other: the log is whole when the replay applies the first write."
 second."
   (%rl-with-store (path)
     (let ((due nil))
-      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                                :buffer-pool-size 1000 *rl-master*))
+      (%rl-with-graph (g (%rl-make-master path))
         (mapc #'%rl-commit-uncleaned '("one" "two" "three"))
         (setf due (first (%rl-logs g)))
         (is (= 3 (length (%rl-files g "txn")))))
       (%sv-write-file (first (%rl-log-files path))
                       (subseq due 0 (floor (length due) 2)))
       (%oh-leave-marker path)
-      (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+      (%rl-with-graph (g (%rl-open-master path))
         (is (equalp due (first (%rl-logs g))))
         (is (equalp due (%rl-sent g 0)))))))
 
@@ -195,7 +207,7 @@ second."
   (%rl-with-store (path)
     (%rl-killed-master path (lambda (g) (%rl-commit-cut g 0)))
     (mapc #'delete-file (%rl-log-files path))
-    (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+    (%rl-with-graph (g (%rl-open-master path))
       (is (equal '((4) ()) (%rl-logged-ids g)))
       (is (equalp (%sv-octets (%rl-logs g)) (%rl-sent g 3))))))
 
@@ -317,8 +329,7 @@ and calls LEAVE."
 the error, the transaction is nowhere, and the master goes on."
   (dolist (cut (list 0 60 +rl-whole+))
     (%rl-with-store (path)
-      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                                :buffer-pool-size 1000 *rl-master*))
+      (%rl-with-graph (g (%rl-make-master path))
         (%sv-commit "one")
         (let ((one (%rl-logs g)))
           (signals %rl-disk-full
@@ -329,7 +340,7 @@ the error, the transaction is nowhere, and the master goes on."
         (%sv-commit "three")
         (is (equal '((1 3)) (%rl-logged-ids g)))
         (is (equalp (%sv-octets (%rl-logs g)) (%rl-sent g 0))))
-      (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+      (%rl-with-graph (g (%rl-open-master path))
         (is (equal (list 2 '(2 nil) 3) (%ra-state g))
             "the next open does not bring it back")))))
 
@@ -338,8 +349,7 @@ the error, the transaction is nowhere, and the master goes on."
 withdrawn: the removal that fails is logged, and the caller still gets
 the append's error, not the removal's (GH #604)."
   (%rl-with-store (path)
-    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                              :buffer-pool-size 1000 *rl-master*))
+    (%rl-with-graph (g (%rl-make-master path))
       (%sv-commit "one")
       (signals %rl-disk-full
         (%rl-fail-at g 0 (lambda () (%sv-commit "two"))
@@ -352,8 +362,7 @@ the append's error, not the removal's (GH #604)."
 (test a-commit-left-during-its-append-is-not-committed
   "By a throw, as a timeout leaves it, not an error."
   (%rl-with-store (path)
-    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                              :buffer-pool-size 1000 *rl-master*))
+    (%rl-with-graph (g (%rl-make-master path))
       (catch '%rl-left
         (%rl-fail-at g 60 (lambda () (%sv-commit "one"))
                      :leave (lambda () (throw '%rl-left nil))))
@@ -376,8 +385,7 @@ the append's error, not the removal's (GH #604)."
   "The log could not be cut back either.  A commit is refused until it
 can, and then goes where the part was."
   (%rl-with-store (path)
-    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                              :buffer-pool-size 1000 *rl-master*))
+    (%rl-with-graph (g (%rl-make-master path))
       (%sv-commit "one")
       (%rl-with-failing-truncate
        (lambda ()
@@ -393,8 +401,7 @@ can, and then goes where the part was."
   "Left in an older log, it would stop every slave that catches up."
   (%rl-with-store (path)
     (let ((one nil))
-      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                                :buffer-pool-size 1000 *rl-master*))
+      (%rl-with-graph (g (%rl-make-master path))
         (%sv-commit "one")
         (setf one (%rl-logs g))
         (%rl-with-failing-truncate
@@ -409,12 +416,11 @@ the next open has a log of the same name."
   (%rl-with-store (path)
     (%rl-with-failing-truncate
      (lambda ()
-       (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                                 :buffer-pool-size 1000 *rl-master*))
+       (%rl-with-graph (g (%rl-make-master path))
          (signals %rl-disk-full
            (%rl-fail-at g -1 (lambda () (%sv-commit "longer" 3)))))))
     (is (plusp (length (%rl-octets (first (%rl-log-files path))))))
-    (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+    (%rl-with-graph (g (%rl-open-master path))
       (is (equalp '(#()) (%rl-logs g)))
       (%sv-commit "one")
       (is (equal '((1)) (%rl-logged-ids g))))))
@@ -423,15 +429,14 @@ the next open has a log of the same name."
   "No commit and open in turn make a log that the next open finds with
 something in it; a store put back from a copy can."
   (%rl-with-store (path)
-    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                              :buffer-pool-size 1000 *rl-master*))
+    (%rl-with-graph (g (%rl-make-master path))
       (%sv-commit "one"))
     (let* ((log (first (%rl-log-files path)))
            (one (%rl-octets log)))
       (%sv-write-file (make-pathname :name "replication-0000000000000002"
                                      :defaults log)
                       one)
-      (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+      (%rl-with-graph (g (%rl-open-master path))
         (%sv-commit "two")
         (is (equal '((1) (1 2)) (%rl-logged-ids g)))
         (is (equalp one (subseq (second (%rl-logs g)) 0 (length one))))))))

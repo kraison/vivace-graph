@@ -17,10 +17,12 @@
 (defun %ra-logged-writes (path)
   "Commit one IX-CLAIM in a store at PATH, keep its log file, close
 the store.  => the file."
-  ;; A master: it keeps a log file for each commit (GH #10077).
-  (let ((g (make-graph *ix-graph-name* path :buffer-pool-size 1000
-                       :master-p t :replication-port 0
-                       :replication-key "k")))
+  ;; A master of the files' engine: it keeps a log file for each
+  ;; commit (GH #10077, #10078).
+  (let ((g (let ((graph-db::*commits-to-files-p* t))
+             (make-graph *ix-graph-name* path :buffer-pool-size 1000
+                         :master-p t :replication-port 0
+                         :replication-key "k"))))
     (unwind-protect
          (let ((*graph* g)
                (graph-db::*delete-committed-transaction-files* nil))
