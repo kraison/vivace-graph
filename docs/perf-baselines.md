@@ -1184,3 +1184,86 @@ GH #255.)
   The flush that a commit now waits for costs about what the calls about
   its own file did. A lone writer's edits are about a tenth slower.
   Reports: `tests/perf/results/commit-log-*`.
+
+- **#10081, the commit log against the engine before it**
+  (`bench-commit-writers`, with `DURABILITY=strict`, `flushed` or
+  `relaxed` for the store's level; `bench-slave-replication` and
+  `bench-peer-sync` with `BENCH_SCALE=:normal`). SBCL 2.6.6, 2026-12-27,
+  every side by turns, three rounds, mean. Before the log: c06161b,
+  with the lock of #10056 and #10063. The log: 2edbba1, with the feed
+  of #10078 in it. A flush is the median of 500 appends of 400 octets,
+  each followed by `fdatasync`, on the disk the stores were on, that
+  hour.
+
+  | Machine | A flush |
+  |---|---|
+  | `linux-xeon-1`, 32 cores, load 1 to 2.5 | 0.12 ms |
+  | `linux-i7-1`, 4 cores and 8 threads, load 0.7 | 0.9 ms |
+  | `linux-xen-1`, 30 cores, load 18 to 28 | 0.5 ms, a hundredth over 1.9 ms |
+
+  1, 4 and 16 writers, each editing a node of its own, 8,000 commits
+  in all; commits a second:
+
+  | Machine | Engine | Two threads trying, the default | Sixteen trying |
+  |---|---|---|---|
+  | `linux-xeon-1` | before the log | 4,161 / 5,384 / 2,680 | 4,185 / 5,920 / 4,300 |
+  | | `:relaxed` | 7,814 / 7,195 / 1,996 | 7,024 / 8,211 / 6,264 |
+  | | **`:flushed`** | 3,187 / 5,611 / 1,988 | 3,494 / 6,393 / 5,292 |
+  | | `:strict` | 3,570 / 2,606 / 1,246 | 3,403 / 3,602 / 2,882 |
+  | `linux-i7-1` | before the log | 5,004 / 6,591 / 5,235 | 4,853 / 6,882 / 2,436 |
+  | | `:relaxed` | 8,370 / 8,515 / 6,713 | 8,506 / 10,057 / 3,110 |
+  | | **`:flushed`** | 700 / 1,756 / 5,470 | 801 / 1,954 / 4,061 |
+  | | `:strict` | 768 / 952 / 939 | 731 / 981 / 902 |
+  | `linux-xen-1` | before the log | 1,938 / 2,432 / 2,097 | 1,966 / 2,557 / 1,880 |
+  | | `:relaxed` | 3,559 / 3,127 / 2,542 | 3,543 / 3,302 / 2,142 |
+  | | **`:flushed`** | 982 / 2,218 / 2,185 | 934 / 2,146 / 2,214 |
+  | | `:strict` | 948 / 794 / 740 | 910 / 735 / 438 |
+
+  On `linux-xeon-1`, the machine that decides, a lone writer makes 17
+  to 23% fewer commits at the default level than before the log, and
+  4 writers 4 to 8% more. 16 writers make as many with the default
+  lock, where the lock and not the flush limits them: about 2,000 at
+  every level but `:strict`, and before the log in two rounds of three
+  (4,276, 2,025 and 1,740, the two rates #10063 saw there). With
+  sixteen trying they make 1.2 times the rate before. A lone writer at
+  `:strict` and at `:flushed` cannot be told apart: 3,187 to 3,570 over
+  the two passes. `:relaxed` is 1.7 to 1.9 times the engine before for
+  a lone writer. The design's prototype, which had every waiter trying
+  and no recovery, made 3,750 / 7,740 / 6,296 with the flush after the
+  lock: the built log is 7 to 17% under it.
+
+  Where a flush takes 0.5 to 0.9 ms a lone writer makes about one
+  commit to a flush: 700 to 980 a second, against 1,940 and 5,000
+  before. 4 writers make 0.27 times the rate before on `linux-i7-1` and
+  0.84 to 0.91 times on `linux-xen-1`; 16 writers as many as before or
+  more on both.
+
+  The log for a plain store alone, without the feed (cb488aa), at
+  `:flushed` with the default lock: 3,387 / 5,657 / 2,032 on
+  `linux-xeon-1`, 609 / 1,961 / 5,584 on `linux-i7-1`, 958 / 2,298 /
+  2,201 on `linux-xen-1`: within the rounds' spread of the log with
+  the feed.
+
+  The feed from the log (#10078), cb488aa against 2edbba1, operations
+  a second. A master's commit and a hub's commit of a pushed op now
+  each wait for a flush; before, neither did.
+
+  | | `linux-xeon-1` | `linux-i7-1` | `linux-xen-1` |
+  |---|---|---|---|
+  | `slave-live` | 1,323 to 1,120, -15% | 1,534 to 570, -63% | 532 to 456, -14% |
+  | `peer-push-edit` | 2,037 to 1,624, -20% | 2,348 to 554, -76% | 973 to 583, -40% |
+  | `peer-push-conflict` | 1,565 to 1,356, -13% | 2,112 to 555, -74% | 866 to 521, -40% |
+  | `peer-push-new` | 1,104 to 1,202 | 1,709 to 584, -66% | 713 to 408, -43% |
+
+  `peer-push-new` before the feed had one round of three at half the
+  others' rate on `linux-xeon-1` (657, 1,326, 1,330); against the two
+  it is -9%. `slave-catchup`, `peer-sync-first`, `peer-sync-idle` and
+  `peer-sync-changed` moved by 8% at most on every machine but
+  `slave-catchup` on `linux-xen-1` (+16%), and `peer-sync-purge` by 5%
+  at most but on `linux-i7-1` (720 to 507, in two rounds of three).
+
+  The replication benches' master and hub listened on loopback for
+  these runs. Not measured: more writers than 16, `:strict` and
+  `:relaxed` for the feed, a store with views or indexes. The raw
+  lines are on the local branch `spike-durable-commit`,
+  `spike/results-2026-12-27-*`.
