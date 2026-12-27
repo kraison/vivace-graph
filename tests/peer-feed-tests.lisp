@@ -448,10 +448,12 @@ again once the hub has been opened; the hub has it once."
            (op (%pf-edit-op id 30 50))
            (device (graph-db::find-peer-device hub *ds-origin*)))
       (graph-db::commit-log-flush (graph-db::commit-log hub))
-      (%du-call-with-failing-log-flushes
-       hub (lambda ()
-             (is (typep (%pf-push hub op 7 nil)
-                        'graph-db:commit-not-durable))))
+      ;; The flush that fails is the push's own, not the log's thread's.
+      (%tl-with ((graph-db::*log-flush-interval* 60))
+        (%du-call-with-failing-log-flushes
+         hub (lambda ()
+               (is (typep (%pf-push hub op 7 nil)
+                          'graph-db:commit-not-durable)))))
       (is (= 0 (graph-db::peer-device-push-ack device)))
       (is (not (null (graph-db::store-stopped hub))))
       (restart)
@@ -468,14 +470,18 @@ with the error."
     (setf (graph-db::graph-durability hub) :relaxed)
     (toy-person "p")
     (graph-db::commit-log-flush (graph-db::commit-log hub))
-    (%du-call-with-failing-log-flushes
-     hub (lambda ()
-           (toy-person "q")
-           (%sv-with-socket-pair (near far)
-             (let ((session (%pf-serve hub far)))
-               (is (typep (bt:join-thread session)
-                          'graph-db:commit-not-durable))
-               (is (null (ignore-errors (graph-db::read-packet near))))))))
+    ;; The flush that fails is the pull's own, not the log's thread's:
+    ;; that one would stop the store first, and the pull be refused.
+    (%tl-with ((graph-db::*log-flush-interval* 60))
+      (%du-call-with-failing-log-flushes
+       hub (lambda ()
+             (toy-person "q")
+             (%sv-with-socket-pair (near far)
+               (let ((session (%pf-serve hub far)))
+                 (is (typep (bt:join-thread session)
+                            'graph-db:commit-not-durable))
+                 (is (null (ignore-errors
+                            (graph-db::read-packet near)))))))))
     (is (not (null (graph-db::store-stopped hub))))))
 
 (test a-stopped-hub-answers-no-pull-and-takes-no-push
