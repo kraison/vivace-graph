@@ -266,3 +266,228 @@ on in a commit log, with the older feed before it."
                (%pk-commit "four")
                (is (= 3 (length (feed))))
                (is (= 4 (length (feed :upto :appended)))))))))))
+
+;;; --- A hub answers after a flush ------------------------------------------
+;;; The hub is peer-disclosure-tests', the device a script on a socket.
+
+(defun %pf-read-pull (socket)
+  "Read a pull from SOCKET.  => the ids of the nodes shipped, the ids of
+the authored ops streamed, as their headers have them, and the cursor."
+  (let ((shipped '()) (authored '()))
+    (loop
+      (let* ((packet (graph-db::read-packet socket))
+             (type (aref packet 9)))
+        (cond ((= type graph-db::+plist-packet-type-code+)
+               (return (values (nreverse shipped) (nreverse authored)
+                               (getf (graph-db::deserialize-plist-packet
+                                      packet)
+                                     :cursor))))
+              ((= type graph-db::+peer-purge-type-code+))
+              (t
+               (multiple-value-bind (origin op-id lamport op-class)
+                   (graph-db::deserialize-peer-meta packet)
+                 (declare (ignore origin lamport))
+                 (let ((header (graph-db::deserialize-tx-header-vector
+                                (graph-db::read-packet socket))))
+                   (if (= op-class graph-db::+peer-op-state-create+)
+                       (push op-id shipped)
+                       (push (graph-db::transaction-id header) authored))
+                   (loop repeat (graph-db::write-count header)
+                         do (graph-db::read-packet socket))))))))))
+
+(defun %pf-serve (hub socket &optional (cursor 0))
+  "Serve the device a pull from CURSOR on a thread.  => the thread, whose
+value is the error it ended with, or NIL."
+  (let ((device (graph-db::find-peer-device hub *ds-origin*)))
+    (bt:make-thread
+     (lambda ()
+       (let ((*graph* hub))
+         (unwind-protect
+              (handler-case
+                  (progn (graph-db::peer-pull-phase hub socket device
+                                                    :min-cursor cursor)
+                         nil)
+                (error (c) c))
+           (ignore-errors (usocket:socket-close socket)))))
+     :name "feed test pull")))
+
+(defun %pf-pull (hub &optional (cursor 0) before-answer)
+  "Pull from the hub as the device, and acknowledge.  => what
+%PF-READ-PULL gives.  BEFORE-ANSWER is called, with the socket, once the
+pull is under way."
+  (%sv-with-socket-pair (near far)
+    (let ((session (%pf-serve hub far cursor)))
+      (when before-answer (funcall before-answer near))
+      (multiple-value-bind (shipped authored frontier)
+          (handler-case (%pf-read-pull near)
+            (error (c)
+              (error "~A; the hub: ~A" c (bt:join-thread session))))
+        (graph-db::peer-write-plist
+         (list :created (graph-db::peer-ids->string shipped)
+               :purged "" :pull-cursor frontier)
+         near)
+        (bt:join-thread session)
+        (values shipped authored frontier)))))
+
+(test a-pull-waits-for-the-log-s-flush
+  "A pull ships the store's state: on a relaxed hub whose flush is held,
+no packet leaves, and the frontier the device is given is flushed."
+  (with-ds-hub (hub restart)
+    (setf (graph-db::graph-durability hub) :relaxed)
+    (let ((log (graph-db::commit-log hub)))
+      (%fd-call-with-held-flushes
+       hub
+       (lambda (let-through)
+         (toy-person "p")
+         (multiple-value-bind (shipped authored frontier)
+             (%pf-pull hub 0
+                       (lambda (near)
+                         (is (null (graph-db::wait-for-socket near 1)))
+                         (is (= 0 (graph-db::commit-log-flushed-id log)))
+                         (funcall let-through)))
+           (declare (ignore authored))
+           (is (= 1 (length shipped)))
+           (is (plusp frontier))
+           (is (<= frontier (graph-db::commit-log-flushed-id log)))))))))
+
+(defun %pf-push (hub op seq before-ack)
+  "Push OP, an update, to the hub as the device's op SEQ.  BEFORE-ACK is
+called with the socket once the op is sent.  => the push-ack, or the
+error that ended the hub's session."
+  (let ((write (first (graph-db::peer-op-writes op))))
+    (dolist (node (list (graph-db::node write) (graph-db::old-node write)))
+      (setf (graph-db::bytes node)
+            (graph-db::serialize (graph-db::data node))))
+    (%sv-with-socket-pair (near far)
+      (let ((session
+              (bt:make-thread
+               (lambda ()
+                 (let ((*graph* hub))
+                   (unwind-protect
+                        (handler-case
+                            (progn
+                              (graph-db::peer-receive-push
+                               hub far
+                               (graph-db::find-peer-device hub *ds-origin*))
+                              nil)
+                          (error (c) c))
+                     (ignore-errors (usocket:socket-close far)))))
+               :name "feed test push")))
+        (graph-db::write-packet
+         (graph-db::serialize-peer-meta
+          *ds-origin* (graph-db::peer-op-op-id op)
+          (graph-db::peer-op-lamport op) graph-db::+peer-op-authored+)
+         near)
+        (graph-db::write-packet
+         (graph-db::tx-header-vector
+          (make-instance 'graph-db::tx-header
+                         :transaction-id seq :writes (list write)
+                         :graph hub))
+         near)
+        (graph-db::write-packet (graph-db::tx-write-vector write) near)
+        (graph-db::peer-write-plist (list :peer-control :push-end) near)
+        (when before-ack (funcall before-ack near))
+        (let ((ack (handler-case
+                       (getf (graph-db::read-plist-packet near) :push-ack)
+                     (error () nil))))
+          (or ack (bt:join-thread session)))))))
+
+(defun %pf-edit-op (id age lamport)
+  "An op of the device's that sets the age of the person ID."
+  (let ((person (lookup-vertex id)))
+    (make-authored-op person
+                      `((:name . ,(slot-value person 'name))
+                        (:age . ,(slot-value person 'age)))
+                      `((:name . ,(slot-value person 'name)) (:age . ,age))
+                      lamport *ds-origin*)))
+
+(test an-op-is-flushed-before-it-is-acknowledged
+  "On a relaxed hub too: a device that was told its op was taken does
+not push it again, so the hub's disk must have it by then."
+  (with-ds-hub (hub restart)
+    (setf (graph-db::graph-durability hub) :relaxed)
+    (let* ((id (toy-person "p"))
+           (log (graph-db::commit-log hub)))
+      (graph-db::commit-log-flush log)
+      (let ((flushed (graph-db::commit-log-flushed-id log)))
+        (%fd-call-with-held-flushes
+         hub
+         (lambda (let-through)
+           (is (eql 7
+                    (%pf-push
+                     hub (%pf-edit-op id 30 50) 7
+                     (lambda (near)
+                       (is (null (graph-db::wait-for-socket near 1)))
+                       ;; Taken, and not on the disk.
+                       (is (eql 30 (second (toy-shows id))))
+                       (is (= flushed (graph-db::commit-log-flushed-id log)))
+                       (funcall let-through)))))
+           (is (< flushed (graph-db::commit-log-flushed-id log)))))))))
+
+(test a-hub-in-doubt-acknowledges-nothing
+  "Its flush fails: the device gets no word, keeps its op, and pushes it
+again once the hub has been opened; the hub has it once."
+  (with-ds-hub (hub restart)
+    (setf (graph-db::graph-durability hub) :relaxed)
+    (let* ((id (toy-person "p"))
+           (op (%pf-edit-op id 30 50))
+           (device (graph-db::find-peer-device hub *ds-origin*)))
+      (graph-db::commit-log-flush (graph-db::commit-log hub))
+      (%du-call-with-failing-log-flushes
+       hub (lambda ()
+             (is (typep (%pf-push hub op 7 nil)
+                        'graph-db:commit-not-durable))))
+      (is (= 0 (graph-db::peer-device-push-ack device)))
+      (is (not (null (graph-db::store-stopped hub))))
+      (restart)
+      (is (eql 30 (second (toy-shows id))))
+      (let ((ops (length (%pk-feed hub))))
+        (is (eql 7 (%pf-push hub op 7 nil)))
+        (is (= ops (length (%pk-feed hub))) "it is known, and taken once")
+        (is (eql 30 (second (toy-shows id))))))))
+
+(test a-held-node-s-edits-come-from-the-log
+  (with-ds-hub (hub restart)
+    (let ((id (toy-person "p")))
+      (multiple-value-bind (shipped authored cursor) (%pf-pull hub)
+        (is (= 1 (length shipped)))
+        (is (null authored))
+        (dolist (age '(2 3 4)) (toy-set id 'age age))
+        (let ((due (mapcar #'first (last (%pk-feed hub) 3))))
+          (multiple-value-bind (shipped authored frontier)
+              (%pf-pull hub cursor)
+            (is (null shipped) "it is held, and not shipped again")
+            (is (equal due authored))
+            (is (= frontier (first (last due))))))))))
+
+(test an-older-hub-s-feed-is-read-first
+  "Two edits in the replication log of a hub of the files' engine, a
+third in this engine's commit log: a device behind all three is sent
+them in order."
+  (let ((id nil) (cursor nil))
+    (with-temp-directory (dir)
+      (let ((old (let ((graph-db::*commits-to-files-p* t))
+                   (ds-open #'make-graph dir))))
+        (unwind-protect
+             (let ((*graph* old))
+               (ds-register old)
+               (setf id (toy-person "p")
+                     cursor (nth-value 2 (%pf-pull old)))
+               (toy-set id 'age 2)
+               (toy-set id 'age 3))
+          (close-graph old :snapshot-p nil)
+          (collect-garbage)))
+      (let ((new (ds-open #'open-graph dir)))
+        (unwind-protect
+             (let ((*graph* new))
+               (ds-register new :manifest (list id))
+               (is (not (null (graph-db::commit-log new))))
+               (toy-set id 'age 4)
+               (let ((due (mapcar #'first (last (%pk-feed new) 3))))
+                 (multiple-value-bind (shipped authored)
+                     (%pf-pull new cursor)
+                   (is (null shipped))
+                   (is (equal due authored))
+                   (is (apply #'< authored)))))
+          (close-graph new :snapshot-p nil)
+          (collect-garbage))))))

@@ -896,6 +896,16 @@ what may leave the process; :APPENDED is all that is appended."
        :above above
        :upto (min bound (commit-log-appended-id log))))))
 
+(defun flush-feed (graph)
+  "Flush GRAPH's commit log to all that is appended, when it has one:
+before a hub answers a pull or acknowledges a push, and before a device
+pushes, at every level.  Nothing leaves the process before it is on the
+disk (GH #10078; docs/tla/Commit.tla, \"NotSent\").  Signals
+COMMIT-NOT-DURABLE when the flush fails."
+  (let ((log (commit-log graph)))
+    (when log
+      (commit-log-flush log))))
+
 (defun stream-peer-authored-ops (socket graph held min-tx-id max-tx-id)
   "Forward the hub's in-scope authored ops with tx-id in [MIN-TX-ID, MAX-TX-ID]
 to SOCKET.  HELD is an id-table of the node-ids the device holds AND still has in
@@ -1028,6 +1038,9 @@ replayed onto the device."
       ;; snapshot's frontier -- the highest tx-id it reflects -- is S-1.  The
       ;; snapshot lives in *READ-SNAPSHOTS*, not *TRANSACTION* (GH #53).
       (setf frontier (1- (start-tx-id (read-transaction graph))))
+      ;; The pull ships the store's state up to FRONTIER: every commit
+      ;; up to it is in the log by now, and on the disk after this.
+      (flush-feed graph)
       (multiple-value-bind (vset eset)
           (scope-node-set graph (peer-device-roots device) (peer-device-scope device)
                           :edge-types (peer-device-edge-types device))
@@ -1635,6 +1648,9 @@ device re-streamed it forever and every later op queued behind it (GH #151)."
              (when (eq (getf pl :peer-control) :push-end)
                (return))))
           (t (error "Unknown peer push packet type ~A" type)))))
+    ;; Told that its ops were taken, the device does not push them
+    ;; again: they are on the disk first, on a relaxed hub too.
+    (flush-feed graph)
     (with-recursive-lock-held ((peer-device-lock device))
       (setf (peer-device-push-ack device) high))
     ;; The plist channel admits scalars only (CHECK-PACKET-PLIST), so the
