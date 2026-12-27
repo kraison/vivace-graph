@@ -13,6 +13,7 @@ ci-tiering-suite
 clause-indexing-suite
 codebase-notes-suite
 commit-durability-suite
+commit-feed-suite
 commit-log-suite
 commit-plan-suite
 commit-steps-suite
@@ -56,6 +57,7 @@ peer-conflict-suite
 peer-cut-pull-suite
 peer-default-merge-suite
 peer-disclosure-suite
+peer-feed-suite
 peer-index-suite
 peer-lamport-suite
 peer-merge-apply-suite

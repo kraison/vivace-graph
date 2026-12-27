@@ -388,19 +388,29 @@ error that ended the hub's session."
                           (error (c) c))
                      (ignore-errors (usocket:socket-close far)))))
                :name "feed test push")))
-        (graph-db::write-packet
-         (graph-db::serialize-peer-meta
-          *ds-origin* (graph-db::peer-op-op-id op)
-          (graph-db::peer-op-lamport op) graph-db::+peer-op-authored+)
-         near)
-        (graph-db::write-packet
-         (graph-db::tx-header-vector
-          (make-instance 'graph-db::tx-header
-                         :transaction-id seq :writes (list write)
-                         :graph hub))
-         near)
-        (graph-db::write-packet (graph-db::tx-write-vector write) near)
-        (graph-db::peer-write-plist (list :peer-control :push-end) near)
+        ;; A hub that refuses the push hangs up before it has read it:
+        ;; its error is the answer then, not the write's.
+        (handler-case
+            (progn
+              (graph-db::write-packet
+               (graph-db::serialize-peer-meta
+                *ds-origin* (graph-db::peer-op-op-id op)
+                (graph-db::peer-op-lamport op)
+                graph-db::+peer-op-authored+)
+               near)
+              (graph-db::write-packet
+               (graph-db::tx-header-vector
+                (make-instance 'graph-db::tx-header
+                               :transaction-id seq :writes (list write)
+                               :graph hub))
+               near)
+              (graph-db::write-packet (graph-db::tx-write-vector write)
+                                      near)
+              (graph-db::peer-write-plist (list :peer-control :push-end)
+                                          near))
+          ((or stream-error usocket:socket-error) (c)
+            (return-from %pf-push (or (bt:join-thread session)
+                                      (error c)))))
         (when before-ack (funcall before-ack near))
         (let ((ack (handler-case
                        (getf (graph-db::read-plist-packet near) :push-ack)
@@ -442,37 +452,40 @@ not push it again, so the hub's disk must have it by then."
 (test a-hub-in-doubt-acknowledges-nothing
   "Its flush fails: the device gets no word, keeps its op, and pushes it
 again once the hub has been opened; the hub has it once."
-  (with-ds-hub (hub restart)
-    (setf (graph-db::graph-durability hub) :relaxed)
-    (let* ((id (toy-person "p"))
-           (op (%pf-edit-op id 30 50))
-           (device (graph-db::find-peer-device hub *ds-origin*)))
-      (graph-db::commit-log-flush (graph-db::commit-log hub))
-      ;; The flush that fails is the push's own, not the log's thread's.
-      (%tl-with ((graph-db::*log-flush-interval* 60))
+  ;; The flush that fails is the push's own, not the log's thread's.
+  ;; From before the first commit: that one wakes the thread too.
+  (%tl-with ((graph-db::*log-flush-interval* 60))
+    (with-ds-hub (hub restart)
+      (setf (graph-db::graph-durability hub) :relaxed)
+      (let* ((id (toy-person "p"))
+             (op (%pf-edit-op id 30 50))
+             (device (graph-db::find-peer-device hub *ds-origin*)))
+        (graph-db::commit-log-flush (graph-db::commit-log hub))
         (%du-call-with-failing-log-flushes
          hub (lambda ()
                (is (typep (%pf-push hub op 7 nil)
-                          'graph-db:commit-not-durable)))))
-      (is (= 0 (graph-db::peer-device-push-ack device)))
-      (is (not (null (graph-db::store-stopped hub))))
-      (restart)
-      (is (eql 30 (second (toy-shows id))))
-      (let ((ops (length (%pk-feed hub))))
-        (is (eql 7 (%pf-push hub op 7 nil)))
-        (is (= ops (length (%pk-feed hub))) "it is known, and taken once")
-        (is (eql 30 (second (toy-shows id))))))))
+                          'graph-db:commit-not-durable))))
+        (is (= 0 (graph-db::peer-device-push-ack device)))
+        (is (not (null (graph-db::store-stopped hub))))
+        (restart)
+        (is (eql 30 (second (toy-shows id))))
+        (let ((ops (length (%pk-feed hub))))
+          (is (eql 7 (%pf-push hub op 7 nil)))
+          (is (= ops (length (%pk-feed hub)))
+              "it is known, and taken once")
+          (is (eql 30 (second (toy-shows id)))))))))
 
 (test a-hub-in-doubt-answers-no-pull
   "Its flush fails: no packet of the pull leaves, and the session ends
 with the error."
-  (with-ds-hub (hub restart)
-    (setf (graph-db::graph-durability hub) :relaxed)
-    (toy-person "p")
-    (graph-db::commit-log-flush (graph-db::commit-log hub))
-    ;; The flush that fails is the pull's own, not the log's thread's:
-    ;; that one would stop the store first, and the pull be refused.
-    (%tl-with ((graph-db::*log-flush-interval* 60))
+  ;; The flush that fails is the pull's own, not the log's thread's:
+  ;; that one would stop the store first, and the pull be refused.
+  ;; From before the first commit: that one wakes the thread too.
+  (%tl-with ((graph-db::*log-flush-interval* 60))
+    (with-ds-hub (hub restart)
+      (setf (graph-db::graph-durability hub) :relaxed)
+      (toy-person "p")
+      (graph-db::commit-log-flush (graph-db::commit-log hub))
       (%du-call-with-failing-log-flushes
        hub (lambda ()
              (toy-person "q")
@@ -481,8 +494,8 @@ with the error."
                  (is (typep (bt:join-thread session)
                             'graph-db:commit-not-durable))
                  (is (null (ignore-errors
-                            (graph-db::read-packet near)))))))))
-    (is (not (null (graph-db::store-stopped hub))))))
+                            (graph-db::read-packet near))))))))
+      (is (not (null (graph-db::store-stopped hub)))))))
 
 (test a-stopped-hub-answers-no-pull-and-takes-no-push
   "A commit of its own was not applied whole: its state is not to be
