@@ -566,11 +566,10 @@ peer that has them open."
 
 (defgeneric uses-commit-log-p (graph)
   (:documentation "True if GRAPH's commits go to a commit log
-(commit-log.lisp): a plain store and a master on disk.  A slave, a peer
-and a memory graph keep a .txn file for each until GH #10078 and #10079
-move them, and so does a store made under *COMMITS-TO-FILES-P*.")
+(commit-log.lisp): a plain store, a master and a slave on disk.  A
+peer and a memory graph keep a .txn file for each until GH #10078 and
+#10079 move them, and so does a store made under *COMMITS-TO-FILES-P*.")
   (:method ((graph graph)) (not (files-engine-p graph)))
-  (:method ((graph slave-graph)) nil)
   (:method ((graph peer-graph)) nil))
 
 (defgeneric journals-own-feed-p (graph)

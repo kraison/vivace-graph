@@ -463,87 +463,14 @@ commit's file as an older release writes it."
       (is (equal "one" (%af-label "x")))
       (is (null (%rl-files g "txn"))))))
 
-(test a-slave-goes-on-past-a-stuck-file
-  (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
-    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
-      (declare (ignore id1))
-      (let ((slave nil))
-        (with-kept-files ()
-          (%sv-with-slave (g stub ended-by)
-              (handshake
-               (lambda (s)
-                 (%sv-wait (lambda () slave))
-                 (apply #'%sv-send s (append tx1 tx2))))
-            (setf slave g)
-            (is-true (%sv-reaches g id2))
-            (is (equal (list 3 '(3 nil) id2) (%ra-state g)))
-            (is-true (%sv-wait
-                      (lambda ()
-                        (let ((files (%rl-files g "txn")))
-                          (and (= 2 (length files))
-                               (null (graph-db::recovery-transaction-files
-                                      g))))))
-                     "an open would replay ~A"
-                     (graph-db::recovery-transaction-files g))
-            (is (null (ended-by)))))))))
-
-(test a-slave-asks-again-for-what-it-cannot-mark
-  "It applies nothing it could not keep from being applied twice."
-  (multiple-value-bind (handshake txs) (%sv-recording '(1))
-    (destructuring-bind ((id . tx)) txs
-      (let ((refused 0) (applied-then nil))
-        (flet ((session (s) (apply #'%sv-send s tx)))
-          (%af-call-swapping
-           'graph-db::%posix-reopen
-           (lambda (old)
-             (lambda (&rest args)
-               (when (= 1 (incf refused))
-                 (setf applied-then
-                       (graph-db::load-highest-transaction-id *graph*))
-                 (error "held"))
-               (apply old args)))
-           (lambda ()
-             (%sv-with-reconnect-delay (1/10)
-               (%sv-with-slave (g stub ended-by)
-                   (handshake #'session #'session)
-                 (is-true (%sv-reaches g id))
-                 (is (eql 0 applied-then))
-                 (is (equal '(0 0) (%sv-asked-ids stub)))
-                 (is (equal (list 1 '(1 nil) id) (%ra-state g)))
-                 (is (null (ended-by))))))))))))
-
-(test a-slave-marks-a-second-copy-before-it-has-its-name
-  "GH #504's: killed before it drops that copy, the slave would replay it
-at the next open, over what came after."
-  (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
-    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
-      (let ((slave nil) (seen '()))
-        (%af-call-swapping
-         'graph-db::apply-replicated-transaction
-         (lambda (old)
-           (lambda (transaction graph)
-             (push (list (graph-db::transaction-id transaction)
-                         (graph-db::transaction-file-flagged-p
-                          (graph-db::transaction-pathname transaction)))
-                   seen)
-             (funcall old transaction graph)))
-         (lambda ()
-           (%sv-with-slave (g stub ended-by)
-               (handshake
-                (lambda (s)
-                  (%sv-wait (lambda () slave))
-                  (apply #'%sv-send s tx1)
-                  (%sv-reaches slave id1)
-                  (apply #'%sv-send s tx2)
-                  (%sv-reaches slave id2)
-                  (apply #'%sv-send s tx1)))
-             (setf slave g)
-             (is-true (%sv-wait (lambda () (= 3 (length seen)))))
-             (is (equal (list (list id1 nil) (list id2 nil) (list id1 t))
-                        (reverse seen)))
-             (is-true (%sv-wait (lambda () (null (%rl-files g "txn")))))
-             (is (equal (list 3 '(3 nil) id2) (%ra-state g)))
-             (is (null (ended-by))))))))))
+;;; A slave keeps no file for a transaction since GH #10078: it appends
+;;; what it is sent to its commit log.  The three tests that were here
+;;; are tests/commit-feed-tests.lisp's now: a record that cannot be
+;;; appended is not applied and comes again
+;;; (a-slave-whose-append-is-refused-connects-again), a second copy is
+;;; kept out of the log (a-slave-keeps-a-second-copy-out-of-its-log), and
+;;; a segment that cannot be deleted stays for the next time
+;;; (tests/commit-log-tests.lisp).
 
 (test a-commit-beside-a-memory-checkpoint-is-kept
   "It was written after the image and its file was deleted with the rest."

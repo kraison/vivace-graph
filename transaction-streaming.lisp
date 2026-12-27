@@ -523,41 +523,6 @@ MAKE-HANDLER returns for GRAPH and the socket."
       (check-handshake-plist handshake-plist graph)
       (write-plist-packet (auth-plist graph) socket))))
 
-(defgeneric stream-transaction-to-disk (tx-header-vector socket graph)
-  (:method (tx-header-vector socket graph)
-    (let* ((tx-header (deserialize-tx-header-vector tx-header-vector))
-           (transaction (make-instance 'replicated-transaction
-                                       :graph graph
-                                       :transaction-id
-                                       (transaction-id tx-header))))
-      (let* ((permanent-name (transaction-pathname transaction))
-             (temporary-name (make-pathname :type "txn-replica-tmp"
-                                            :defaults permanent-name)))
-        (log:debug "Saving ~A to ~A" tx-header permanent-name)
-        ;; Before anything is written (GH #10011).
-        (check-disk-room graph (+ (length tx-header-vector)
-                                  (write-size tx-header)))
-        ;; One that exists was left by a slave killed while it received
-        ;; this transaction (GH #549).
-        (with-open-file (stream temporary-name
-                                :direction :output
-                                :if-exists :supersede
-                                :element-type '(unsigned-byte 8))
-          (write-sequence tx-header-vector stream)
-          (dotimes (i (write-count tx-header))
-            (let ((packet (read-packet socket)))
-              (write-sequence packet stream)
-              (push (deserialize-tx-write-vector packet)
-                    (writes transaction)))))
-        ;; A second copy (GH #504) is dropped.  Flagged first: killed
-        ;; before that, an open would replay it over what is newer.
-        (when (<= (transaction-id transaction)
-                  (load-highest-transaction-id graph))
-          (%flag-transaction-file-at temporary-name))
-        (%rename-file temporary-name permanent-name)
-        (setf (writes transaction) (nreverse (writes transaction)))
-        transaction))))
-
 #+win32
 (defun %host-unreachable-p (condition)
   "True for the errors of a host that is down or has no route to it, which
@@ -664,6 +629,63 @@ below the highest applied" id)
            (apply-transaction transaction graph)
            t))))
 
+;;; A slave appends what it is sent to its own commit log, then applies
+;;; it and advances its mark; its open applies the records above the
+;;; mark (GH #10078; the spec's section 7; docs/tla/Commit.tla, "Take",
+;;; "SApply", "SReplay").
+
+(defun apply-received-record (graph id body
+                              &optional (writes
+                                         (writes (load-tx-octets body))))
+  "Append the transaction ID, whose header and writes are BODY, to the
+slave GRAPH's commit log, and apply it; WRITES are BODY's, decoded.  =>
+true; NIL, with nothing done, when the log or the mark has ID already.
+A :STRICT slave flushes before the apply; otherwise the log's thread
+does, soon.  An error after the append stops GRAPH: its mark is below a
+record of its log, and no later record may pass it.  Signals
+STORE-NOT-ACCEPTING-ERROR for a store that has stopped, LOG-APPEND-ERROR
+when nothing was appended."
+  (let ((log (commit-log graph))
+        (crc (crc32c body))
+        (strict-p (eq :strict (graph-durability graph)))
+        (transaction (make-instance 'replicated-transaction
+                                    :graph graph
+                                    :transaction-id id
+                                    :writes writes))
+        (applied-p nil))
+    (unless log
+      (error "~A is a slave without a commit log: it takes nothing"
+             (graph-name graph)))
+    (with-warnings-after
+      ;; The lock keeps the append out of what a failed flush writes
+      ;; again (commit-log.lisp, %REWRITE-UNFLUSHED).
+      (with-transaction-manager-lock ((transaction-manager graph))
+        (check-store-not-stopped graph)
+        (cond ((<= id (max (load-highest-transaction-id graph)
+                           (commit-log-highest-id log)))
+               (log:info "Dropping transaction ~D from the master: the ~
+log or the mark has it" id))
+              (t
+               (with-id-file (graph)
+                 (holding-off-interrupts
+                   (let ((appended-p nil))
+                     (unwind-protect
+                          (progn
+                            (commit-log-append log id body crc)
+                            (setf appended-p t)
+                            (when strict-p
+                              (commit-log-flush log))
+                            (apply-replicated-transaction transaction
+                                                          graph)
+                            (setf applied-p t))
+                       (when (and appended-p (not applied-p))
+                         (stop-store
+                          graph
+                          "its master's record was not applied whole")))))))))
+      (when (and applied-p (not strict-p))
+        (commit-log-flush-soon log)))
+    applied-p))
+
 (defparameter *slave-reconnect-delay* 1
   "Seconds a slave waits before it connects to its master again.  The
 wait doubles, up to *SLAVE-RECONNECT-MAX-DELAY*, each time a connection
@@ -678,23 +700,30 @@ brings no transaction.  Set it globally: the slave has its own thread.")
   (loop until (stop-replication-p graph)
         thereis (wait-for-socket socket 1)))
 
-(defun receive-transaction (socket graph)
-  "Read a transaction from SOCKET and save it to GRAPH's disk.  => the
-transaction, and a descriptor to write to its file."
+(defun receive-record (socket graph)
+  "Read a transaction from SOCKET.  => its id; its header and writes as
+they came, joined: its record's body; and its writes, decoded here, so
+that what cannot be decoded ends the connection and no more (GH #549).
+Nothing is written.  Signals DISK-ROOM-LOW-ERROR before the writes are
+read when GRAPH's disk has no room for them (GH #10011)."
   (let ((packet (read-packet socket)))
     (check-packet-type packet +tx-header-type-code+)
-    (let ((transaction (stream-transaction-to-disk packet socket graph)))
-      (values transaction
-              (%posix-reopen (transaction-pathname transaction)
-                             +o-wronly+)))))
+    (let ((header (deserialize-tx-header-vector packet)))
+      (check-disk-room graph (+ (length packet) (write-size header)))
+      (let ((packets (loop repeat (write-count header)
+                           collect (read-packet socket))))
+        (values (transaction-id header)
+                (apply #'join-octets packet packets)
+                (mapcar #'deserialize-tx-write-vector packets))))))
 
 (defun follow-master (graph)
   "Connect the slave GRAPH to its master and apply what it sends, until
 the connection ends or replication is stopped.  => how many transactions
-arrived.  An error in connecting, or in reading, decoding or saving what
-it sends, ends the connection.  One that connecting again would only
-repeat is signalled: a handshake that does not match, or a failed apply
-\(GH #549)."
+arrived.  An error in connecting, or in reading or decoding what it
+sends, ends the connection, and so does a record that GRAPH's log
+refused.  One that connecting again would only repeat is signalled: a
+handshake that does not match, a failed apply, a store that has stopped
+\(GH #549, #10078)."
   (let ((socket nil) (received 0))
     (flet ((from-master (function)
              (handler-case (funcall function)
@@ -715,15 +744,16 @@ repeat is signalled: a handshake that does not match, or a failed apply
                   (log:info "Master session initiated"))))
              (loop while (from-master
                           (lambda () (wait-for-master socket graph)))
-                   do (multiple-value-bind (transaction fd)
+                   do (multiple-value-bind (id body writes)
                           (from-master
-                           (lambda () (receive-transaction socket graph)))
-                        (incf received)
-                        (apply-transaction-file
-                         (lambda ()
-                           (apply-replicated-transaction transaction graph))
-                         (transaction-pathname transaction) fd
-                         (transaction-manager graph))))
+                           (lambda () (receive-record socket graph)))
+                        ;; Refused, with nothing appended: it comes
+                        ;; again with the next connection.
+                        (handler-case
+                            (apply-received-record graph id body writes)
+                          (log-append-error (c)
+                            (from-master (lambda () (error c)))))
+                        (incf received)))
              received)
         (when socket
           (ignore-errors (usocket:socket-close socket)))))))

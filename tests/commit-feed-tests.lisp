@@ -405,3 +405,326 @@ seen: on Linux.  => their names, and whether it could be seen."
          (declare (ignore session))
          (%sv-commit "after")
          (is (eql (%fd-mark g) (%fd-next client 5)) "~S" level))))))
+
+;;; --- A slave, beside a stub master ----------------------------------------
+
+(defun %fd-slave (dir port &rest keys)
+  "The slave in DIR, made if it is not there, of a master on PORT."
+  (apply (if (probe-file (merge-pathnames "heap.dat" dir))
+             #'open-graph
+             #'make-graph)
+         *ix-graph-name* (namestring dir)
+         :slave-p t :master-host "127.0.0.1" :replication-port port
+         :replication-key "k" :buffer-pool-size 1000 keys))
+
+(defmacro %fd-with-slave ((g stub ended-by dir &rest keys)
+                          (handshake &rest sessions) &body body)
+  "BODY with G and *GRAPH* the slave in DIR, of STUB, which serves
+SESSIONS; closed after it, with the store kept."
+  `(%sv-catching (,ended-by)
+     (let* ((,stub (%sv-start-stub ,handshake (list ,@sessions)))
+            (,g (%fd-slave ,dir (%sv-port ,stub) ,@keys))
+            (*graph* ,g))
+       (unwind-protect (progn ,@body)
+         (%sv-stop-stub ,stub)
+         (when (graph-db::graph-open-p ,g)
+           (close-graph ,g :snapshot-p nil))
+         (collect-garbage)))))
+
+(defun %fd-send (socket &rest txs)
+  "Send SOCKET each of TXS, (ID . PACKETS)."
+  (dolist (tx txs)
+    (apply #'%sv-send socket (rest tx))))
+
+(defun %fd-body (tx)
+  "The record's body of TX, (ID . PACKETS), as a slave keeps it."
+  (%sv-octets (rest tx)))
+
+(test a-slave-has-one-log-with-its-master-s-ids
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 2 1))
+    (with-temp-directory (dir)
+      (%fd-with-slave (g stub ended-by dir)
+          (handshake (lambda (s) (apply #'%fd-send s txs)))
+        (is-true (%sv-reaches g (first (third txs))))
+        (is (null (ended-by)))
+        (let ((names (%fd-tx-names g)))
+          (is (every (lambda (name)
+                       (cl-ppcre:scan "^log-[0-9A-F]{16}\\.vgl$" name))
+                     names)
+              "~S" names))
+        (is (equal (mapcar #'first txs) (%fd-log-ids g)))
+        (is (equal (list 4 '(4 nil) (first (third txs))) (%ra-state g))))
+      (is (= graph-db::+log-storage-version+
+             (%du-version (namestring dir)))))))
+
+(test a-slave-killed-before-its-mark-finishes-at-its-open
+  "A record of its log above its mark is applied by its open, before it
+asks its master for more."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 1))
+    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+      (declare (ignore tx1 tx2))
+      (with-temp-directory (dir)
+        (let ((slave nil))
+          (%fd-with-slave (g stub ended-by dir)
+              (handshake (lambda (s) (apply #'%fd-send s txs)))
+            (is-true (%sv-reaches g id2))
+            (setf slave g))
+          (is (= id2 (leave-last-commit-to-replay slave)))
+          (%fd-with-slave (g stub ended-by dir)
+              (handshake #'identity)
+            (is (= id2 (%fd-mark g)))
+            (is-true (%sv-wait (lambda () (%sv-asked-ids stub))))
+            (is (equal (list id2) (%sv-asked-ids stub)))
+            (is (equal (list 2 '(2 nil) id2) (%ra-state g)))
+            (is (null (ended-by)))
+            (is (not (= id1 id2)))))))))
+
+(test a-slave-whose-apply-fails-takes-no-more
+  "The model's rule (docs/tla/Commit.tla, SlaveStops): its mark is below
+a record of its log, and the next record's apply would put the mark past
+it.  Not after its replication is started again either."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 1 1))
+    (destructuring-bind ((id1 . tx1) (id2 . tx2) (id3 . tx3)) txs
+      (declare (ignore tx1 tx2 tx3))
+      (with-temp-directory (dir)
+        (let ((fail t))
+          (%af-call-swapping
+           'graph-db::apply-replicated-transaction
+           (lambda (old)
+             (lambda (transaction graph)
+               (when (and fail
+                          (= id2 (graph-db::transaction-id transaction)))
+                 (error '%sv-apply-failed))
+               (funcall old transaction graph)))
+           (lambda ()
+             (%fd-with-slave (g stub ended-by dir)
+                 (handshake (lambda (s) (apply #'%fd-send s txs))
+                            (lambda (s) (apply #'%fd-send s (rest txs))))
+               (is-true (%sv-wait #'ended-by))
+               (is (typep (ended-by) '%sv-apply-failed))
+               (is (not (null (graph-db::store-stopped g))))
+               (is (= id1 (%fd-mark g)))
+               (is (equal (list id1 id2) (%fd-log-ids g)))
+               ;; Started again without an open, by its application.
+               (setf fail nil)
+               (%sv-catching (ended-again)
+                 (graph-db::start-replication g)
+                 (is-true (%sv-wait #'ended-again))
+                 (is (typep (ended-again)
+                            'graph-db:store-not-accepting-error)))
+               (is (= id1 (%fd-mark g)))
+               (is (equal (list id1 id2) (%fd-log-ids g))))
+             ;; Closed and opened, it finishes the record and goes on.
+             (%fd-with-slave (g stub ended-by dir)
+                 (handshake (lambda (s) (%fd-send s (third txs))))
+               (is-true (%sv-reaches g id3))
+               (is (equal (list id2) (%sv-asked-ids stub)))
+               (is (equal (list 3 '(3 nil) id3) (%ra-state g)))
+               (is (null (ended-by)))))))))))
+
+(test a-stopped-slave-takes-no-record
+  (multiple-value-bind (handshake txs) (%sv-recording '(1))
+    (with-temp-directory (dir)
+      (let ((slave nil))
+        (%fd-with-slave (g stub ended-by dir)
+            (handshake (lambda (s)
+                         (%sv-wait (lambda () slave))
+                         (apply #'%fd-send s txs)))
+          (graph-db::stop-store g "a test stopped it")
+          (setf slave g)
+          (is-true (%sv-wait #'ended-by))
+          (is (typep (ended-by) 'graph-db:store-not-accepting-error))
+          (is (= 0 (%fd-mark g)))
+          (is (null (%fd-log-ids g))))))))
+
+(test a-slave-drops-a-record-it-has
+  "By its log, not only by its mark: a record that is appended and not
+applied is in the log, and a second copy cannot follow it."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 1))
+    (destructuring-bind (tx1 tx2) txs
+      (with-temp-directory (dir)
+        (%fd-with-slave (g stub ended-by dir)
+            (handshake)
+          (is-true (graph-db::apply-received-record g (first tx1)
+                                                    (%fd-body tx1)))
+          (is (null (graph-db::apply-received-record g (first tx1)
+                                                     (%fd-body tx1))))
+          (is (equal (list (first tx1)) (%fd-log-ids g)))
+          (is (equal (list 1 '(1 nil) (first tx1)) (%ra-state g)))
+          ;; Appended, and the apply left out: above the mark.
+          (%af-call-swapping
+           'graph-db::apply-replicated-transaction
+           (lambda (old) (declare (ignore old)) (constantly nil))
+           (lambda ()
+             (graph-db::apply-received-record g (first tx2)
+                                              (%fd-body tx2))))
+          (is (= (first tx1) (%fd-mark g)))
+          (is (null (graph-db::apply-received-record g (first tx2)
+                                                     (%fd-body tx2))))
+          (is (equal (list (first tx1) (first tx2)) (%fd-log-ids g))))))))
+
+(test a-slave-keeps-a-second-copy-out-of-its-log
+  "GH #504's, which a master that sends from one log no longer makes: a
+transaction that comes twice is applied once.  In the files' engine the
+second copy was a file, marked before it had its name
+\(tests/applied-flag-tests.lisp, until GH #10078); here it is no record,
+so no open can apply it over what came after."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
+    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+      (with-temp-directory (dir)
+        (let ((slave nil) (seen '()))
+          (%af-call-swapping
+           'graph-db::apply-replicated-transaction
+           (lambda (old)
+             (lambda (transaction graph)
+               (push (graph-db::transaction-id transaction) seen)
+               (funcall old transaction graph)))
+           (lambda ()
+             (%fd-with-slave (g stub ended-by dir)
+                 (handshake
+                  (lambda (s)
+                    (%sv-wait (lambda () slave))
+                    (apply #'%sv-send s tx1)
+                    (%sv-reaches slave id1)
+                    (apply #'%sv-send s tx2)
+                    (%sv-reaches slave id2)
+                    (apply #'%sv-send s tx1)
+                    ;; And one more, so that the copy is past.
+                    (apply #'%sv-send s tx2)))
+               (setf slave g)
+               (is-true (%sv-reaches g id2))
+               (sleep 1/2)
+               (is (equal (list id1 id2) (reverse seen)))
+               (is (equal (list id1 id2) (%fd-log-ids g)))
+               (is (equal (list 3 '(3 nil) id2) (%ra-state g)))
+               (is (null (ended-by)))))))))))
+
+(test a-strict-slave-flushes-before-it-applies
+  (multiple-value-bind (handshake txs) (%sv-recording '(1))
+    (destructuring-bind ((id . tx)) txs
+      (declare (ignore tx))
+      (with-temp-directory (dir)
+        (let ((slave nil))
+          (%fd-with-slave (g stub ended-by dir :durability :strict)
+              (handshake (lambda (s)
+                           (%sv-wait (lambda () slave))
+                           (apply #'%fd-send s txs)))
+            (let ((held
+                    (%fd-call-with-held-flushes
+                     g (lambda (let-through)
+                         (setf slave g)
+                         (is-true
+                          (%sv-wait
+                           (lambda ()
+                             (= id (graph-db::commit-log-appended-id
+                                    (graph-db::commit-log g))))))
+                         (sleep 1/2)
+                         ;; In its log, and nobody reads it.
+                         (is (= 0 (%fd-mark g)))
+                         (is (= 0 (first (%ra-state g))))
+                         (funcall let-through)
+                         (is-true (%sv-reaches g id))))))
+              (is (plusp held)))
+            (is (equal (list 1 '(1 nil) id) (%ra-state g)))
+            (is (null (ended-by)))))))))
+
+(test a-slave-that-is-not-strict-waits-for-no-flush
+  "Nothing returns to a caller on a slave: at the other levels the log's
+own thread flushes, within its interval."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1))
+    (destructuring-bind ((id . tx)) txs
+      (declare (ignore tx))
+      (dolist (level '(:flushed :relaxed))
+        (with-temp-directory (dir)
+          (let ((slave nil))
+            (%fd-with-slave (g stub ended-by dir :durability level)
+                (handshake (lambda (s)
+                             (%sv-wait (lambda () slave))
+                             (apply #'%fd-send s txs)))
+              (%fd-call-with-held-flushes
+               g (lambda (let-through)
+                   (setf slave g)
+                   ;; Applied with its flush still held.
+                   (is-true (%sv-reaches g id) "~S" level)
+                   (is (= 0 (graph-db::commit-log-flushed-id
+                             (graph-db::commit-log g))))
+                   (funcall let-through)
+                   (is-true
+                    (%sv-wait
+                     (lambda ()
+                       (= id (graph-db::commit-log-flushed-id
+                              (graph-db::commit-log g)))))
+                    "~S" level))))))))))
+
+(test a-slave-s-filter-holds-at-its-replay
+  (multiple-value-bind (handshake txs) (%sv-recording '(1 1))
+    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
+      (declare (ignore tx1 tx2))
+      (flet ((first-only (node)
+               (string= "t0-0" (slot-value node 'key))))
+        (with-temp-directory (dir)
+          (let ((slave nil))
+            (%fd-with-slave (g stub ended-by dir
+                               :replication-filter #'first-only)
+                (handshake (lambda (s) (apply #'%fd-send s txs)))
+              (is-true (%sv-reaches g id2))
+              (is (equal (list 1 '(1 nil) id2) (%ra-state g)))
+              (setf slave g))
+            (leave-last-commit-to-replay slave)
+            (%fd-with-slave (g stub ended-by dir
+                               :replication-filter #'first-only)
+                (handshake #'identity)
+              (is (equal (list 1 '(1 nil) id2) (%ra-state g)))
+              (is (not (= id1 id2))))))))))
+
+(test a-slave-whose-append-is-refused-connects-again
+  "Nothing is appended and nothing applied: the connection ends, and the
+record comes with the next."
+  (multiple-value-bind (handshake txs) (%sv-recording '(1))
+    (destructuring-bind ((id . tx)) txs
+      (declare (ignore tx))
+      (with-temp-directory (dir)
+        (let ((slave nil) (failed 0))
+          (flet ((session (s)
+                   (%sv-wait (lambda () slave))
+                   (apply #'%fd-send s txs)))
+            (%sv-with-reconnect-delay (1/10)
+              (%fd-with-slave (g stub ended-by dir)
+                  (handshake #'session #'session)
+                (let ((fd (graph-db::commit-log-fd
+                           (graph-db::commit-log g))))
+                  (%lg-call-with-writes
+                   (lambda (old descriptor octets offset)
+                     (when (and (= fd descriptor) (= 1 (incf failed)))
+                       (error "no room"))
+                     (funcall old descriptor octets offset))
+                   (lambda ()
+                     (setf slave g)
+                     (is-true (%sv-reaches g id)))))
+                (is (<= 1 failed))
+                (is (equal (list 0 0) (%sv-asked-ids stub)))
+                (is (equal (list id) (%fd-log-ids g)))
+                (is (equal (list 1 '(1 nil) id) (%ra-state g)))
+                (is (null (ended-by)))))))))))
+
+(test a-slave-retires-its-segments
+  "As a plain store does: it feeds nobody."
+  (multiple-value-bind (handshake txs)
+      (%sv-recording (make-list 40 :initial-element 3))
+    (let ((size graph-db::*log-segment-size*)
+          (last (first (first (last txs)))))
+      (with-temp-directory (dir)
+        (unwind-protect
+             (progn
+               ;; For the slave's thread too.
+               (setf graph-db::*log-segment-size* 4096)
+               (%fd-with-slave (g stub ended-by dir)
+                   (handshake (lambda (s) (apply #'%fd-send s txs)))
+                 (is-true (%sv-reaches g last))
+                 (is (< 2 (length (%fd-tx-names g)))))
+               (%fd-with-slave (g stub ended-by dir)
+                   (handshake #'identity)
+                 (is (= last (%fd-mark g)))
+                 (is (>= 2 (length (%fd-tx-names g))))
+                 (is (= 120 (first (%ra-state g))))))
+          (setf graph-db::*log-segment-size* size))))))

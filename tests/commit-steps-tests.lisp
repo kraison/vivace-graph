@@ -194,23 +194,10 @@ id in its header, and where; the third value is that id."
 (defun %cs-receive (g &optional (around #'funcall))
   "Apply %CS-COMMIT to the slave G as FOLLOW-MASTER does what it reads.
 AROUND is called with a function that does the apply alone."
-  (multiple-value-bind (octets place) (%cs-log-file g)
-    (%rl-write-file octets place)
-    (let ((file (graph-db::load-tx-file place)))
-      (funcall
-       around
-       (lambda ()
-         (graph-db::apply-transaction-file
-          (lambda ()
-            (graph-db::apply-replicated-transaction
-             (make-instance 'graph-db::replicated-transaction
-                            :graph g
-                            :transaction-id (graph-db::transaction-id file)
-                            :writes (graph-db::writes file))
-             g))
-          place
-          (graph-db::%posix-reopen place graph-db::+o-wronly+)
-          (graph-db::transaction-manager g)))))))
+  (multiple-value-bind (octets place id) (%cs-log-file g)
+    (declare (ignore place))
+    (funcall around
+             (lambda () (graph-db::apply-received-record g id octets)))))
 
 (defun %cs-loaded (g)
   "%CS-COMMIT on G, which is refused, as its log file reads."
@@ -933,9 +920,10 @@ in its place."
           (is (null (%rl-files g "txn"))))
         (%cs-close g)
         (setf g (%cs-open role path))
-        ;; What a slave received is its master's: the open applies it.
-        (is (eq (eq role :slave) (not (equal before (%cs-state g))))
-            "~A" role)
+        ;; A slave too: what it could not append to its log it does not
+        ;; have, and its master sends it again (GH #10078).  A slave of
+        ;; the files' engine kept the file, and its open applied it.
+        (is (equal before (%cs-state g)) "~A" role)
         (%cs-close g)))))
 
 (test an-id-file-that-will-not-open-once-is-not-written-again
@@ -1002,9 +990,11 @@ in its place."
 ;;; --- An older log file first ----------------------------------------------
 
 (test nothing-sent-is-applied-over-an-unsettled-file
-  "Of a master, or of a device's hub: refused as a commit is.  Applied
-once the file can be marked, which then goes."
-  (dolist (role '(:slave :pull :ship :purge))
+  "Of a device's hub: refused as a commit is.  Applied once the file can
+be marked, which then goes.  A slave has a commit log since GH #10078,
+and no file to settle: its open settles what an older engine left, or
+does not open."
+  (dolist (role '(:pull :ship :purge))
     (with-temp-directory (dir)
       (let* ((path (namestring dir)) (g (%cs-make role path)) (*graph* g)
              (before (%cs-state g)) (stuck-p nil)
@@ -1031,23 +1021,17 @@ once the file can be marked, which then goes."
                  (is (null (probe-file old)) "~A" role)))
           (with-stuck-files ((not stuck-p) (not stuck-p))
             (ecase role
-              (:slave (%cs-receive g #'check))
               (:pull (%cs-pull g #'check))
               (:ship (%cs-ship g #'check))
               (:purge (check (lambda () (%cs-purge g)))))))
         (%cs-close g)))))
 
-(test a-received-file-that-cannot-be-marked-stops-the-next
-  "The slave has applied it, and could neither mark nor delete it."
-  (with-cs-store (g before)
-    (let ((stuck-p t) (tm (graph-db::transaction-manager g)))
-      (with-stuck-files ((not stuck-p) (not stuck-p))
-        (is (not (eq :ok (%cs-outcome (lambda () (%cs-receive g))))))
-        (is (= 1 (length (graph-db::unmarked-files tm))))
-        (setf stuck-p nil)
-        (graph-db::settle-unmarked-files tm)
-        (is (null (graph-db::unmarked-files tm)))
-        (is (null (%rl-files g "txn")))))))
+;;; A slave receives no file since GH #10078: it appends a record to its
+;;; commit log.  a-received-file-that-cannot-be-marked-stops-the-next and
+;;; a-limit-does-not-hide-a-received-file-that-cannot-be-marked were
+;;; here; what a slave's log refuses is tests/commit-feed-tests.lisp's
+;;; (a-slave-whose-append-is-refused-connects-again), and a limit during
+;;; its apply is among the roles of the tests above.
 
 (test an-unsettled-file-that-somebody-else-deletes-is-settled
   "It goes after the mark failed and before the engine has deleted it."
@@ -1087,25 +1071,6 @@ once the file can be marked, which then goes."
       (is (equal before (%cs-state g)))
       (is (null (probe-file (graph-db::peer-purge-pending-file g))))
       (%cs-close g))))
-
-(test a-limit-does-not-hide-a-received-file-that-cannot-be-marked
-  "Both at once: the slave's thread leaves, and the file is still settled
-before anything newer."
-  (with-cs-store (g before)
-    (let ((fault (%cs-once (lambda () (%cs-fault :limit))))
-          (tm (graph-db::transaction-manager g)))
-      (with-stuck-files (nil nil)
-        (is (eq :limit
-                (%cs-outcome
-                 (lambda ()
-                   (%af-call-swapping
-                    'graph-db::apply-tx-write
-                    (lambda (old)
-                      (lambda (&rest arguments)
-                        (funcall fault)
-                        (apply old arguments)))
-                    (lambda () (%cs-receive g))))))))
-      (is (= 1 (length (graph-db::unmarked-files tm)))))))
 
 (test a-commit-that-only-read-leaves-nothing-to-settle
   "A device's file cannot be marked either, and an open that applies it

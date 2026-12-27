@@ -977,7 +977,7 @@ policy.dat's ~S; the file wins."
                               spatial-index-backend spatial-precision
                               spatial-max-cells system-clock shadow-p
                               recovery-policy initial-accepting-state
-                              if-not-closed durability)
+                              if-not-closed durability replication-filter)
   ;; Private body of OPEN-GRAPH (GH #224): everything that opens an fd
   ;; or registers the graph lives here, wrapped by OPEN-GRAPH's
   ;; UNWIND-PROTECT.  STATE is a (RAW . GRAPH) cons this function
@@ -1199,6 +1199,11 @@ policy.dat's ~S; the file wins."
         ;; From here to a clean close the spatial sidecar is not
         ;; settled, whatever becomes of .dirty (GH #10030).
         (save-spatial-index-roots graph)
+        ;; A slave's filter, before the replay: that applies what its
+        ;; log holds above its mark, and a record without the filter
+        ;; would bring what the slave is not to hold (GH #10078).
+        (when (and slave-p replication-filter)
+          (setf (replication-filter graph) replication-filter))
         ;; A peer's state, before the replay: that puts an op the feed
         ;; lacks in the feed, records it as applied, and gives a node it
         ;; creates to its author (GH #555).
@@ -1402,7 +1407,8 @@ those apart (GH #518)."
                    (if-not-closed :error)
                    (if-migration-pending :error)
                    (migration-backup nil migration-backup-p)
-                   (durability :flushed))
+                   (durability :flushed)
+                   replication-filter)
   "Open the existing graph named NAME whose files live under directory
 LOCATION, register it, and return it.  Use this to reopen a graph created
 earlier with MAKE-GRAPH; the keyword arguments mirror MAKE-GRAPH's, including
@@ -1459,7 +1465,11 @@ external writer with STORE-NOT-ACCEPTING-ERROR reason :OPENING while
 still admitting the read pins those internal steps themselves take.
 Only once GRAPH-OPEN-P is T, at the very end, does ACCEPTING-P flip to
 INITIAL-ACCEPTING-STATE.  Defaults to T (ordinary opens end up fully
-accepting, as before)."
+accepting, as before).
+
+:REPLICATION-FILTER is a slave's, as MAKE-GRAPH takes it.  Give it here
+and not after the open: the open applies what the slave's log holds
+above its mark, and would apply it unfiltered (GH #10078)."
   (unless *system-directory*
     (error 'system-directory-required :operation 'open-graph))
   (when (and peer-role (or master-p slave-p))
@@ -1509,6 +1519,7 @@ accepting, as before)."
                         :spatial-max-cells spatial-max-cells
                         :system-clock system-clock
                         :shadow-p shadow-p
+                        :replication-filter replication-filter
                         :recovery-policy recovery-policy
                         :initial-accepting-state initial-accepting-state
                         :if-not-closed inc

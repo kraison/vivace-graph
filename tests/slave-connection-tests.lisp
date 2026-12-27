@@ -285,8 +285,9 @@ a header is due."
           (is (equal (list 2 '(2 nil) id) (%ra-state g))))))))
 
 (test a-file-a-killed-slave-left-does-not-stop-it
-  "A slave killed while it received a transaction leaves that
-transaction's temporary file, and is sent the same one again."
+  "A slave of an engine before GH #10078, killed while it received a
+transaction, left that transaction's temporary file.  This engine writes
+none, and takes the same transaction beside one."
   (multiple-value-bind (handshake txs) (%sv-recording '(1))
     (destructuring-bind ((id . tx)) txs
       (let ((slave nil))

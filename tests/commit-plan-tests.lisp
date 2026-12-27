@@ -386,19 +386,10 @@ refused once the file is written."
       (is (= 5 (length (getf (%cp-state g) :rows)))))))
 
 (defun %cp-receive (g octets place)
-  "Apply the log file OCTETS as a slave does what its master sends."
-  (%rl-write-file octets place)
-  (let ((file (graph-db::load-tx-file place)))
-    (graph-db::apply-transaction-file
-     (lambda ()
-       (graph-db::apply-replicated-transaction
-        (make-instance 'graph-db::replicated-transaction
-                       :graph g
-                       :transaction-id (graph-db::transaction-id file)
-                       :writes (graph-db::writes file))
-        g))
-     place (graph-db::%posix-reopen place graph-db::+o-wronly+)
-     (graph-db::transaction-manager g))))
+  "Apply the log file OCTETS, of PLACE, as a slave does what its master
+sends."
+  (graph-db::apply-received-record
+   g (parse-integer (pathname-name place) :radix 16) octets))
 
 (test a-slave-takes-a-long-key
   "Its master may keep its indexes in skip lists, which take any."
