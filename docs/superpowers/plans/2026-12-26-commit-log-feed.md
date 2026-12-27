@@ -2,8 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written 2026-12-26; waits for Kevin's review. No engine code
-is changed yet.
+**Status:** approved by Kevin on 2026-12-27 with its ten choices, to be
+built in the session.
 
 **Goal:** A master, a slave and a peer on disk record each commit in
 the store's one log, and everything that leaves the process (a record

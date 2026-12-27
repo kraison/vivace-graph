@@ -8,7 +8,8 @@
 #   tests/perf/run-bench.sh run-prolog-bench          # all five cases
 #   tests/perf/run-bench.sh bench-clause-assert       # one case
 #
-# bench-commit-steps takes BENCH_SCALE=:normal for numbers to keep.
+# bench-commit-steps and the replication benches take BENCH_SCALE=:normal
+# for numbers to keep.
 #
 # Exits 0 when the call returns, 1 on an unhandled error or a failed load,
 # 2 without an argument or with a FUNCTION this script does not know.
@@ -78,10 +79,11 @@ ${LOCK_TRIERS:+(setf graph-db::*lock-triers* $LOCK_TRIERS)} \
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::$1 :scale :small)" ;;
   run-replication-bench)
-    CALL="(graph-db/perf-test::run-replication-bench :scale :small)" ;;
+    CALL="(graph-db/perf-test::run-replication-bench \
+:scale ${BENCH_SCALE:-:small})" ;;
   bench-slave-replication | bench-peer-sync | bench-view-walk)
-    CALL="(graph-db/perf-test::run-replication-bench :scale :small \
-:only '(graph-db/perf-test::$1))" ;;
+    CALL="(graph-db/perf-test::run-replication-bench \
+:scale ${BENCH_SCALE:-:small} :only '(graph-db/perf-test::$1))" ;;
   *)
     echo "unknown FUNCTION: $1" >&2
     exit 2 ;;
