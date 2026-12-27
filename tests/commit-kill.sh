@@ -19,6 +19,12 @@
 # the commit when the commit took effect, and no other, and its last id
 # is the highest applied (GH #10077).
 #
+# CK_ROLE, plain, master, slave, hub or device, is the store's role
+# (default plain).  A master, a hub and a device commit as a plain store
+# does, a peer with one step more, the record of its op; a slave's
+# commit is a record that its master sends, which the writer plays (GH
+# #10078).
+#
 # CK_JOBS sets how many rounds run at once (default 1; on Windows leave it,
 # see docs/windows.md).  The scratch stores go under
 # ${TMPDIR:-/tmp}/graph-db-commit-kill-* and are removed at the end, unless

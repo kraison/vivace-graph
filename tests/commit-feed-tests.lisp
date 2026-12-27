@@ -479,6 +479,46 @@ asks its master for more."
             (is (null (ended-by)))
             (is (not (= id1 id2)))))))))
 
+(test a-slave-killed-before-its-mark-counts-the-record-once
+  "The counts of a record are made and its mark is not: the slave's open
+applies the record again, and must not count an update or a delete
+twice.  So a slave records its count plan before it writes, as a commit
+does.  The count journal's design took a slave to have no log of its own
+to replay (docs/superpowers/specs/2026-12-03-count-replay-design.md,
+section 3); tests/commit-kill.sh with CK_ROLE=slave found it.  The
+store is commit-steps-tests', copied where the kill would come."
+  (let ((after (%du-after)))
+    (with-temp-directory (dir)
+      (with-temp-directory (copy)
+        (let* ((g (%cs-make :slave (namestring dir)))
+               (*graph* g)
+               (receiving nil))
+          (unwind-protect
+               (progn
+                 (%af-call-swapping
+                  'graph-db::persist-highest-transaction-id
+                  (lambda (old)
+                    (lambda (id graph)
+                      ;; What a kill here would leave.
+                      (when receiving
+                        (graph-db::%copy-directory-tree (namestring dir)
+                                                        (namestring copy)))
+                      (funcall old id graph)))
+                  (lambda ()
+                    (%cs-receive g (lambda (apply)
+                                     (setf receiving t)
+                                     (unwind-protect (funcall apply)
+                                       (setf receiving nil))))))
+                 (is (equal after (%cs-state g))))
+            (%cs-close g)))
+        (let* ((g (%cs-open :slave (namestring copy)))
+               (*graph* g))
+          (unwind-protect
+               (let ((state (%cs-state g)))
+                 (is (equal (getf after :counts) (getf state :counts)))
+                 (is (equal after state)))
+            (%cs-close g)))))))
+
 (test a-slave-whose-apply-fails-takes-no-more
   "The model's rule (docs/tla/Commit.tla, SlaveStops): its mark is below
 a record of its log, and the next record's apply would put the mark past
@@ -728,3 +768,42 @@ record comes with the next."
                  (is (>= 2 (length (%fd-tx-names g))))
                  (is (= 120 (first (%ra-state g))))))
           (setf graph-db::*log-segment-size* size))))))
+
+(test nothing-was-sent-that-a-power-loss-takes
+  "The spec's test 3, for the feed: four threads commit to a relaxed
+master while a slave reads.  Whatever has arrived is at or below the
+log's flushed id, which is what a power loss leaves."
+  (%fd-with-master (g dir :durability :relaxed)
+    (let ((log (graph-db::commit-log g))
+          (system graph-db::*system-directory*)
+          (registry graph-db::*type-registry*)
+          (ids '()) (ahead '()))
+      (%fd-call-with-session
+       g 0
+       (lambda (client session)
+         (declare (ignore session))
+         (let ((writers
+                 (loop for w below 4
+                       collect (let ((w w))
+                                 (bt:make-thread
+                                  (lambda ()
+                                    (let ((*graph* g)
+                                          (graph-db::*system-directory*
+                                            system)
+                                          (graph-db::*type-registry*
+                                            registry))
+                                      (dotimes (i 50)
+                                        (%sv-commit
+                                         (format nil "w~D-~D" w i)))))
+                                  :name "feed test writer")))))
+           (loop repeat 200
+                 for id = (%fd-next client 30)
+                 while id
+                 do (push id ids)
+                    (unless (<= id (graph-db::commit-log-flushed-id log))
+                      (push id ahead)))
+           (mapc #'bt:join-thread writers))))
+      (is (= 200 (length ids)))
+      (is (apply #'> ids) "they arrive in the log's order")
+      (is (null ahead) "~D arrived before the log had them on the disk"
+          (length ahead)))))

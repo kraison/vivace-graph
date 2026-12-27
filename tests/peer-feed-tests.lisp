@@ -612,3 +612,48 @@ whole."
       (signals graph-db:store-not-accepting-error
         (graph-db::apply-peer-authored-op g (%pk-rehomed g "pulled")))
       (is (equal '("one") (%pk-codes g))))))
+
+;;; --- A power loss, as far as the feed goes --------------------------------
+
+(test no-pull-is-ahead-of-the-hub-s-disk
+  "The spec's test 3, for a hub: four threads commit to a relaxed hub
+while a device pulls again and again.  Each frontier it is given is at
+or below the log's flushed id, which is what a power loss leaves.  The
+log's own thread is slowed to two seconds, so that a pull's flush is the
+one that counts."
+  (with-ds-hub (hub restart)
+    (setf (graph-db::graph-durability hub) :relaxed)
+    (let ((log (graph-db::commit-log hub))
+          (system graph-db::*system-directory*)
+          (registry graph-db::*type-registry*)
+          (interval graph-db::*log-flush-interval*)
+          (frontiers '()) (ahead '()))
+      ;; For the log's thread too.
+      (setf graph-db::*log-flush-interval* 2)
+      (unwind-protect
+       (let ((writers
+              (loop for w below 4
+                    collect (let ((w w))
+                              (bt:make-thread
+                               (lambda ()
+                                 (let ((*graph* hub)
+                                       (graph-db::*system-directory* system)
+                                       (graph-db::*type-registry* registry))
+                                   (dotimes (i 25)
+                                     (toy-person (format nil "w~D-~D" w i)))))
+                               :name "feed test writer")))))
+        (loop with cursor = 0
+              while (some #'bt:thread-alive-p writers)
+              do (multiple-value-bind (shipped authored frontier)
+                     (%pf-pull hub cursor)
+                   (declare (ignore shipped authored))
+                   (push frontier frontiers)
+                   (unless (<= frontier
+                               (graph-db::commit-log-flushed-id log))
+                     (push frontier ahead))
+                   (setf cursor frontier)))
+        (mapc #'bt:join-thread writers))
+        (setf graph-db::*log-flush-interval* interval))
+      (is (< 1 (length frontiers)))
+      (is (apply #'>= frontiers))
+      (is (null ahead) "~D pulls were ahead of the disk" (length ahead)))))

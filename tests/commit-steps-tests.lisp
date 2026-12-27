@@ -133,33 +133,41 @@ a role of its own; NIL: the default (GH #10077).")
 (defun %cs-level-args ()
   (and *cs-level* (list :durability *cs-level*)))
 
+(defun %cs-role-args (role)
+  "What MAKE-GRAPH and OPEN-GRAPH take for ROLE beside the store.  A
+:SLAVE's master is nowhere: its thread tries, and the test is its
+master (%CS-RECEIVE)."
+  (append
+   (cond ((%cs-peer-p role)
+          (list :peer-role :device :origin-id (id16 3)
+                :peer-host "localhost" :replication-port 0))
+         ((eq role :hub)
+          (list :peer-role :hub :origin-id (id16 3)
+                :replication-port 0 :replication-key "k"))
+         ((eq role :master)
+          (list :master-p t :replication-port 0 :replication-key "k"))
+         ((eq role :slave)
+          (list :slave-p t :master-host "127.0.0.1" :replication-port 1
+                :replication-key "k")))
+   (%cs-level-args)))
+
 (defun %cs-make (role path)
   "A new store for ROLE at PATH, filled."
-  (let* ((g (cond ((eq role :memory)
-                   (graph-db::make-memory-graph :cs-graph path))
-                  ((%cs-peer-p role)
-                   (let ((graph-db::*commits-to-files-p* (eq role :files)))
-                     (make-graph :cs-graph path :buffer-pool-size 1000
-                                 :peer-role :device :origin-id (id16 3)
-                                 :peer-host "localhost"
-                                 :replication-port 0)))
-                  (t (apply #'make-graph :cs-graph path
-                            :buffer-pool-size 1000 (%cs-level-args)))))
+  (let* ((g (if (eq role :memory)
+                (graph-db::make-memory-graph :cs-graph path)
+                (let ((graph-db::*commits-to-files-p* (eq role :files)))
+                  (apply #'make-graph :cs-graph path
+                         :buffer-pool-size 1000 (%cs-role-args role)))))
          (*graph* g))
     (%cs-fill)
     g))
 
 (defun %cs-open (role path)
-  (cond ((eq role :memory) (graph-db::open-memory-graph :cs-graph path))
-        ((%cs-peer-p role)
-         (let ((graph-db::*commits-to-files-p* (eq role :files)))
-           (open-graph :cs-graph path :buffer-pool-size 1000
-                                      :if-not-closed :recover
-                                      :peer-role :device :origin-id (id16 3)
-                                      :peer-host "localhost"
-                                      :replication-port 0)))
-        (t (apply #'open-graph :cs-graph path :buffer-pool-size 1000
-                  :if-not-closed :recover (%cs-level-args)))))
+  (if (eq role :memory)
+      (graph-db::open-memory-graph :cs-graph path)
+      (let ((graph-db::*commits-to-files-p* (eq role :files)))
+        (apply #'open-graph :cs-graph path :buffer-pool-size 1000
+               :if-not-closed :recover (%cs-role-args role)))))
 
 (defun %cs-close (g)
   (let ((*graph* g)) (close-graph g :snapshot-p nil)))
@@ -356,7 +364,8 @@ what before all of it."
            (before (%cs-state g)) (calls 0) (reached (null step)))
       (flet ((work ()
                (ecase role
-                 ((:commit :memory :peer) (%cs-commit) g)
+                 ((:commit :memory :peer :files :master :hub)
+                  (%cs-commit) g)
                  (:slave (%cs-receive g) g)
                  (:pull (%cs-pull g) g)
                  (:ship (%cs-ship g) g)
@@ -470,8 +479,10 @@ after an open."
     (graph-db::persist-highest-transaction-id 1))
   "Steps for the ways in and the faults that need not go through all.")
 
+;; A master, a slave, a hub and a device keep the commit log since GH
+;; #10078; :FILES is a device of the files' engine.
 (defparameter *cs-other-roles*
-  '(:memory :peer :replay :slave :pull :ship :purge))
+  '(:memory :peer :files :master :hub :replay :slave :pull :ship :purge))
 
 (defun %cs-few (role)
   "*CS-FEW*, or what ROLE does instead."
@@ -485,7 +496,8 @@ after an open."
 
 (defmacro with-cs-store ((g before &optional (role :commit)) &body body)
   "BODY with G a new store for ROLE, *GRAPH* too, and BEFORE its state.
-:COMMIT's has a commit log; :PEER's keeps a log file for each commit."
+Every role's on disk has a commit log; :FILES' keeps a log file for each
+commit."
   (let ((dir (gensym "DIR")))
     `(with-temp-directory (,dir)
        (let* ((,g (%cs-make ,role (namestring ,dir)))

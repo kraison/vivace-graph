@@ -253,12 +253,15 @@ is unlinked by the skip list itself, the replay being its sole writer
 (defun %count-pass-mode (transaction graph)
   "How an apply of TRANSACTION settles GRAPH's counts: NIL (none
 declared), :SKIP, :SET-AGAIN or :PLAN on a replay's word (C3), :STALE
-for any other re-apply (R8), :PLAN for a commit of a journalled graph,
-else :DIRECT."
+for any other re-apply (R8), :PLAN for a commit of a journalled graph
+and for what a slave receives, else :DIRECT."
   (cond ((not (%count-declared-p graph)) nil)
         (*count-replay*)
         (*add-to-indexes-unless-present-p* :stale)
-        ((and (typep transaction 'tx) (%count-journal-graph-p graph))
+        ;; A slave's record is replayed from its log too (GH #10078):
+        ;; its plan is recorded before its writes, as a commit's.
+        ((and (typep transaction '(or tx replicated-transaction))
+              (%count-journal-graph-p graph))
          :plan)
         (t :direct)))
 
