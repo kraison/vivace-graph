@@ -205,6 +205,30 @@ package nor IS-A/2 from the schema's."
     (signals graph-db.query:prolog-guard-error
       (graph-db.query:guard-query-text "(is-a ?p graph-db::vertex)" g))))
 
+;; GH #10094: a store written when a claim family's parent was a
+;; vertex type names it in its schema still; declared with links, the
+;; parent is a bare mix-in that nothing has finalized.
+(test a-type-whose-class-nothing-finalized-is-guarded
+  (with-query-graph (g)
+    (let* ((name (intern (format nil "QT-BARE-~36R" (random (expt 36 8)))
+                         :graph-db/query-test.schema))
+           (text (format nil "(is-a ?x ~(~a~))" name)))
+      (eval `(def-vertex ,name () ((label :type string))
+               :query-test-graph))
+      (let ((was (find-class name)))
+        (unwind-protect
+             (progn
+               ;; The name now denotes a class of its own, as it does
+               ;; in an image that declares the mix-in.
+               (setf (find-class name) nil)
+               (eval `(defclass ,name () ((label :initarg :label))
+                        (:metaclass graph-db::node-class)))
+               (is (not (eq was (find-class name))))
+               (is (= 1 (length (nth-value
+                                 1 (graph-db.query:guard-query-text
+                                    text g))))))
+          (setf (find-class name) was))))))
+
 (test a-keyword-slot-is-filtered-by-a-string
   "GH #351: RANK is untyped, so an item can hold a keyword there; the
 guard refuses every keyword spelling, and a string now unifies."

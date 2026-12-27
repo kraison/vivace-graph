@@ -234,6 +234,18 @@ all, so a slot added at runtime never got a vector segment."
         "a :VECTOR-INDEX slot added at runtime must be seen, got ~a"
         (graph-db::node-vector-index-slots (find-class name)))))
 
+(test the-slots-of-a-class-nothing-finalized-are-read
+  "A mix-in from a bare DEFCLASS is finalized by nothing until something
+asks, and the slot categories are something: a store's schema can name
+such a class as a type (GH #10094).  ECL finalizes eagerly, so there
+this only checks the answer."
+  (let ((name (%nc-fresh-name "rt-bare")))
+    (eval `(defclass ,name () ((label :initarg :label))
+             (:metaclass graph-db::node-class)))
+    (is (equal '(label) (graph-db::data-slots (find-class name))))
+    (is (member 'label
+                (graph-db::persistent-slot-names (find-class name))))))
+
 (test unfinalized-class-does-not-poison-the-slot-caches
   "Asking before the class is finalized must not CACHE the empty answer.
 CLASS-SLOTS is unavailable then, and storing the resulting NIL made it permanent

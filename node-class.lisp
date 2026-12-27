@@ -114,7 +114,11 @@
 (defun %compute-node-slot-info (class)
   "Build CLASS's NODE-SLOT-INFO.  Each list is filtered independently, exactly
 as the separate walks it replaces did, so a slot carrying more than one flag
-still appears in each list it qualifies for."
+still appears in each list it qualifies for.  A class nothing has
+finalized is finalized first (GH #10094)."
+  ;; A mix-in from a bare DEFCLASS; a schema may name one (GH #10094).
+  (unless (class-finalized-p class)
+    (finalize-inheritance class))
   (let ((keywords (make-hash-table :test 'eq))
         (persistent '()) (ephemeral '()) (meta '()) (data '())
         (checks '()))
