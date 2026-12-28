@@ -240,9 +240,9 @@ def fig_system():
         f.box(DX, y - 4, DW, DH - 6, t, ls, "live")
     # engine <-> doors
     f.edge([(364, 120), (DX, 120)])
-    f.label(482, 114, "each commit, via a mailbox", "middle")
+    f.label(482, 114, "tx/ records, once flushed", "middle")
     f.edge([(DX, 200), (364, 200)])
-    f.label(482, 194, "apply-transaction, no OCC", "middle")
+    f.label(482, 194, "append, then apply; no OCC", "middle")
     f.edge([(DX, 280), (364, 280)], start=True)
     f.label(482, 274, "open-graph, select, stats", "middle")
     f.edge([(DX, 360), (364, 360)], start=True)
@@ -328,10 +328,10 @@ def fig_disk():
            "value: the 73-byte edge head",
            "(the head + from, to, weight)"], "store")
     f.cyl(C0, 320, W0, 112, "tx/  the commit log",
-          ["log-<number>.vgl: a plain store's",
-           "commits, appended and flushed; an open",
-           "replays those above the mark. Other",
-           "roles: <id>.txn, replication-<id>.log"], "store")
+          ["log-<number>.vgl: a store's commits,",
+           "appended and flushed; an open replays",
+           "those above the mark; slaves and devices",
+           "are sent from it. Memory graph: <id>.txn"], "store")
     f.cyl(C0, 462, W0, 96, "txn-log/  snapshots",
           ["snap-<time>-<uuid>: a plist per node,",
            "written under in-progress/, renamed",
@@ -593,7 +593,7 @@ CALLER = [
     ("ON DEMAND", [
         ("snapshot", "txn-log/snap-*; close-graph's default"),
         ("replay", "a snapshot into a fresh store"),
-        ("peer-sync", "a device pulls, then pushes"),
+        ("peer-sync", "a device pulls, flushes, then pushes"),
         ("link sweep", "claim endpoints, under a graph lock"),
         ("forward-step", "with :drain :caller, on this thread")]),
 ]
@@ -604,23 +604,24 @@ THREADS = [
         "loop: monitor-buffer-pool, then sleep 1; tops up free lists",
         "close-graph never stops it; stop-buffer-pool joins"]),
     ("commit log flush", "A :RELAXED COMMIT", "live", [
-        "one per store, started by its first :relaxed commit;",
-        "woken by each, waits *log-flush-interval* (5 ms) and",
+        "one per store, started by its first :relaxed commit or",
+        "a slave's first record; woken by each, waits 5 ms and",
         "flushes the log; the close cuts the wait and joins it"]),
     ("server listener for <name>", "MASTER", "live", [
         "start-replication; wait-for-input 1 s, then accept",
         "stop-replication sets the flag and joins it"]),
     ("slave session  (one per slave)", "MASTER", "live", [
-        "handshake; replays tx/replication-*.log; then every",
-        "mailbox message (:timeout 1) to the socket",
-        "exits on :shutdown, the flag or a broken pipe; not joined"]),
+        "handshake; an older engine's replication-*.log, then",
+        "the commit log up to its flushed id; waits for a flush",
+        "(1 s); exits on :shutdown, the flag or a broken pipe"]),
     ("<name>-repl-slave-thread", "SLAVE", "live", [
-        "connects; reads a tx into tx/*.txn and applies it once:",
-        "no TM lock, no OCC; when the connection ends, connects",
-        "again (1 s, doubling to 60); stop: flag + join"]),
+        "connects; appends each tx to its own commit log and",
+        "applies it under the TM lock, no OCC; when the connection",
+        "ends, connects again (1 s, doubling to 60); flag + join"]),
     ("<name>-peer-hub · peer hub session", "HUB", "live", [
         "accept; per device: handshake, auth, a pull phase under",
-        "with-read-snapshot, a push phase through with-transaction"]),
+        "with-read-snapshot, a push phase through with-transaction;",
+        "the log is flushed before a pull's answer and a push's ack"]),
     ("<name>-peer-writer", "DEVICE", "live", [
         "the store's single writer: mailbox ops :state-create,",
         ":authored, :purge, :barrier, :local-write; replies on a",
@@ -728,9 +729,9 @@ def fig_threads():
             (GAP + 24, t[0] + 30), (TX, t[0] + 30)], halo=True)
     f.label(PX + PW + 5, rows["flush"] - 5, "a wake", "start")
     t = tops["slave session  (one per slave)"]
-    f.edge([(PX + PW, rows["apply"]), (GAP, rows["apply"]),
+    f.edge([(PX + PW, rows["flush"]), (GAP, rows["flush"]),
             (GAP, t[0] + 30), (TX, t[0] + 30)])
-    f.label(GAP + 6, t[0] + 24, "the tx", "start")
+    f.label(GAP + 6, t[0] + 24, "a flush", "start")
     t = tops["forward timer  (one per graph)"]
     f.edge([(PX + PW, rows["hooks"]), (GAP - 12, rows["hooks"]),
             (GAP - 12, t[0] + 30), (TX, t[0] + 30)])
@@ -911,15 +912,15 @@ def fig_commit():
            "handed out; the .txn files of an older",
            "engine first. A torn last record is cut",
            "off; the log is flushed before the replay"])
-    f.box(SX, 610, SW, 154, "the roles that keep files",
-          ["a master, a slave, a peer and a memory",
-           "graph write a .txn for each commit: a",
-           "temporary file before the lock, renamed",
-           "under it (the commit takes effect",
-           "there), logged for the slaves or the",
-           "hub, marked once applied, and deleted",
-           "after the lock. A master's broadcast",
-           "fills each slave session's mailbox"])
+    f.box(SX, 610, SW, 154, "what leaves, and who keeps files",
+          ["a master's session, a hub's pull and its",
+           "ack of a push, and a device's push read",
+           "the commit log up to its flushed id, or",
+           "flush it first (#10078). A slave appends",
+           "what it is sent before it applies it. A",
+           "memory graph still writes a .txn for each",
+           "commit, renamed under the lock, and a",
+           "memory peer a replication log (#10079)"])
     f.text(24, bottom + 28, "The teal band is held under the "
            "transaction-manager lock; everything else runs on the "
            "committing thread without it. A read-only with-transaction "

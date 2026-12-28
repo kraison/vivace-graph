@@ -16,10 +16,10 @@ trap 'rm -rf "$work"' EXIT
 failed=0
 
 # label, expected, causes, then the rules that differ from the design's,
-# as NAME=VALUE.  Also: live=1 checks ComesBack and Returns, with at most
-# LIMIT faults, kills and power losses; slave=FALSE; levels, a TLA+ set;
-# n, the transactions of this case; break=SED-SCRIPT breaks the model
-# itself, to see that a rule can fail.
+# as NAME=VALUE.  Also: live=1 checks the properties PROPS (all four), with
+# at most LIMIT faults, kills and power losses; slave=none or device, for
+# what is fed; levels, a TLA+ set; n, the transactions of this case;
+# break=SED-SCRIPT breaks the model itself, to see that a rule can fail.
 # What is built today, with the log in place of the files (#10077):
 # without #10044, #10045 and #10046.
 built='RoomFirst=FALSE SetAside="no"'; goon='"go on"'
@@ -33,8 +33,10 @@ check() {
   local PlanFirst=TRUE RoomFirst=TRUE HoldStops=TRUE OnFailure='"stop"' \
         SetTotals=TRUE SetAside='"disk"' UndoFails='"unsure"' \
         SealUndo=TRUE FlushTo='"appended"' FlushAtOpen=TRUE \
+        SlaveStops=TRUE PullFlush=TRUE AckFlush=TRUE \
         levels="${LEVELS:-{\"flushed\"\}}" live='' \
-        slave="${SLAVE:-TRUE}" n="$n" break='' set='' c r
+        props='ComesBack Returns CaughtUp Answered' \
+        slave="${SLAVE:-slave}" n="$n" break='' set='' c r
   for r in "$@"; do local "$r"; done
   for c in $causes; do set="$set${set:+, }\"$c\""; done
   local dir="$work/$RANDOM$RANDOM"; mkdir "$dir"
@@ -49,7 +51,7 @@ CONSTANTS
   MaxTx = $n
   Causes = {$set}
   Limit = $([ -n "$live" ] && echo "${LIMIT:-2}" || echo 0)
-  Slave = $slave
+  Slave = "$slave"
   PlanFirst = $PlanFirst
   RoomFirst = $RoomFirst
   HoldStops = $HoldStops
@@ -61,12 +63,16 @@ CONSTANTS
   SealUndo = $SealUndo
   FlushTo = $FlushTo
   FlushAtOpen = $FlushAtOpen
+  SlaveStops = $SlaveStops
+  PullFlush = $PullFlush
+  AckFlush = $AckFlush
 INVARIANTS Whole LogWhole SeenIsDone StrictUnseen ErrorMeansNothing
-  OkMeansDone RefusedStaysOut Durable NoGaps NotSent SlaveWhole FreshIds
+  OkMeansDone RefusedStaysOut Durable NoGaps NotSent SlaveWhole
+  SlaveLogWhole FreshIds
 CFG
     [[ "$causes" == *fault* || "$causes" == *log* ]] ||
       echo 'INVARIANTS NeverStuck AlwaysSure'
-    [ -n "$live" ] && echo 'PROPERTIES ComesBack Returns' ||
+    [ -n "$live" ] && echo "PROPERTIES $props" ||
       echo 'SYMMETRY Same'
   } > "$dir/case.cfg"
   sed "$break" "$here/Commit.tla" > "$dir/Commit.tla"
@@ -84,7 +90,11 @@ CFG
   elif grep -q 'Invariant .* is violated' "$dir/out"; then
     got="$(sed -n 's/.*Invariant \(.*\) is violated.*/\1/p' "$dir/out")"
   elif grep -q 'Temporal properties were violated' "$dir/out"; then
-    got="$(grep -q 'Returns' "$dir/out" && echo Returns || echo ComesBack)"
+    case "$props" in
+      *' '*) got="$(grep -q 'Returns' "$dir/out" && echo Returns ||
+                    echo ComesBack)" ;;
+      *) got="$props" ;;
+    esac
   else
     got=ERROR; cat "$dir/out"
   fi
@@ -95,7 +105,7 @@ CFG
   printf '%-10s %-46s %-17s %11s states' "$mark" "$label" "$got" "$states"
   [ "$steps" -gt 0 ] && printf ', %s steps' "$((steps - 1))"
   printf '\n'
-  if [ -n "${TRACE:-}" ]; then grep -A600 '^State 1:' "$dir/out"; fi
+  if [ -n "${TRACE:-}" ]; then grep -A3000 '^State 1:' "$dir/out"; fi
   # Each action, how many new states it found and how often it was taken.
   if [ -n "${COVERAGE:-}" ]; then
     grep -E '^<[A-Za-z]+ line' "$dir/out" | sort -u; fi
@@ -116,6 +126,10 @@ check 'designed: strict'         passes    "$all" levels='{"strict"}'
 check 'designed: relaxed'        passes    "$all" levels='{"relaxed"}'
 check 'designed: every level'    passes    "$all" levels="$every" n=2
 check 'designed: it opens again' passes    "$all" live=1 n=2
+check 'designed: a device'       passes    "$all" slave=device
+check 'designed: a device, every level' passes "$all" slave=device \
+  levels="$every" n=2
+check 'designed: a pull is answered' passes "$all" slave=device live=1 n=2
 check 'repaired, with an error'  ErrorMeansNothing fault OnFailure='"repair"'
 check 'redone in the open store' passes    fault OnFailure='"again"'
 check 'without the plan'         NeverStuck data PlanFirst=FALSE
@@ -133,6 +147,12 @@ check 'a flush counts what was written' RefusedStaysOut log FlushTo='"written"'
 check 'a flush counts what is appended at its end' NotSent '' \
   FlushTo='"ended"'
 check 'without a flush at the open' NotSent kill FlushAtOpen=FALSE
+check 'a slave that goes on after a failed apply' SlaveWhole fault \
+  SlaveStops=FALSE
+check 'a pull answered before its flush' NotSent '' slave=device \
+  PullFlush=FALSE
+check 'an op taken, and told before its flush' NotSent '' slave=device \
+  AckFlush=FALSE levels='{"relaxed"}'
 # The model itself broken, one line each: every rule can fail.
 check 'broken: the mark first'   Whole       kill \
   break='/^Write(i, t) ==/,/^$/{s/IF i = 1 THEN t ELSE node/IF i = 4 THEN t ELSE node/;s/IF i = 4 \/\\ t > highest/IF i = 1 \/\\ t > highest/}'
@@ -151,4 +171,13 @@ check 'broken: a strict commit applied first' StrictUnseen '' \
   break='/^Record(c) ==/,/^$/s/IF lvl\[cur\[c\]\] = "strict"/IF FALSE/'
 check 'broken: opened as usual after a kill in doubt' Whole 'log kill' \
   break='s/End("halted") \/\\ UNCHANGED disk/End("dead") \/\\ UNCHANGED disk/'
+check 'broken: a slave that applies what it has not logged' \
+  SlaveLogWhole '' \
+  break='/^Take ==/,/^$/s/slog'"'"' = Append(slog, Head(mail))/slog'"'"' = slog/'
+check 'broken: a slave that connects once' CaughtUp kill live=1 n=2 \
+  props=CaughtUp \
+  break='/^Connect ==/,/^$/s/sst = "up" \/\\ sat = 0/& \/\\ top = 0/'
+check 'broken: a pull that waits for a flush nobody makes' Answered '' \
+  slave=device live=1 n=2 props=Answered levels='{"relaxed"}' \
+  break='/^FlushStart ==/,/^$/s/snap = <<>>$/& \/\\ Waiting # {}/'
 exit "$failed"

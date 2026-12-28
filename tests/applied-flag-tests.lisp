@@ -3,9 +3,12 @@
 ;;;; #10027).  So a file that cannot be deleted, as Windows refuses while
 ;;;; another program holds it, stops nothing (GH #10008).
 ;;;;
-;;;; The stores here are masters: a plain store has a commit log and no
-;;;; such file since GH #10077 (tests/commit-durability-tests.lisp); a
-;;;; master, a slave, a peer and a memory graph keep theirs.
+;;;; The stores here are masters as an engine before the commit log made
+;;;; them (GRAPH-DB::*COMMITS-TO-FILES-P*): a plain store has no such
+;;;; file since GH #10077, a master since GH #10078
+;;;; (tests/commit-durability-tests.lisp, tests/commit-feed-tests.lisp).
+;;;; The engine keeps this path for a memory graph, and opens what such an
+;;;; engine left.
 
 (in-package #:graph-db/test)
 
@@ -56,15 +59,17 @@ deleted, or renamed to .committed."
   `(%af-call-with-kept-files ,stays-p (lambda () ,@body)))
 
 (defun %af-make (path)
-  (make-graph :af-graph path :buffer-pool-size 1000
-                             :master-p t :replication-port 0
-                             :replication-key "k"))
+  (let ((graph-db::*commits-to-files-p* t))
+    (make-graph :af-graph path :buffer-pool-size 1000
+                               :master-p t :replication-port 0
+                               :replication-key "k")))
 
 (defun %af-open (path)
-  (open-graph :af-graph path :buffer-pool-size 1000
-                             :if-not-closed :recover
-                             :master-p t :replication-port 0
-                             :replication-key "k"))
+  (let ((graph-db::*commits-to-files-p* t))
+    (open-graph :af-graph path :buffer-pool-size 1000
+                               :if-not-closed :recover
+                               :master-p t :replication-port 0
+                               :replication-key "k")))
 
 (defun %af-add (tag &key (size 1) (label "new"))
   "Commit an item to *GRAPH*."
@@ -265,18 +270,17 @@ it, and reads none of their files as a transaction to apply."
 no open applies it.  Nor does a later transaction get its id."
   (%rl-with-store (path)
     (with-kept-files ()
-      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                                :buffer-pool-size 1000 *rl-master*))
+      (%rl-with-graph (g (%rl-make-master path))
         (%sv-commit "one")
         (signals %rl-disk-full
           (%rl-fail-at g 60 (lambda () (%sv-commit "two"))))
         (is (equal (list 1 '(1 nil) 1) (%ra-state g))))
-      (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+      (%rl-with-graph (g (%rl-open-master path))
         (is (equal (list 1 '(1 nil) 1) (%ra-state g)))
         (is (= 2 (length (%rl-files g "txn"))))
         (%sv-commit "three")
         (is (equal (list 2 '(2 nil) 3) (%ra-state g)))))
-    (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+    (%rl-with-graph (g (%rl-open-master path))
       (is (equal (list 2 '(2 nil) 3) (%ra-state g)))
       (is (equal '((1) (3) ()) (%rl-logged-ids g)))
       (is (null (%rl-files g "txn"))))))
@@ -284,8 +288,7 @@ no open applies it.  Nor does a later transaction get its id."
 (test a-refused-commit-that-cannot-be-marked-is-still-removed
   "The caller gets the append's error, not the mark's."
   (%rl-with-store (path)
-    (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                              :buffer-pool-size 1000 *rl-master*))
+    (%rl-with-graph (g (%rl-make-master path))
       (%sv-commit "one")
       (signals %rl-disk-full
         (%af-call-swapping
@@ -342,8 +345,7 @@ no open applies it.  Nor does a later transaction get its id."
   "Where the files of commits are kept, under the type \"committed\"."
   (%rl-with-store (path)
     (let ((graph-db::*delete-committed-transaction-files* nil))
-      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                                :buffer-pool-size 1000 *rl-master*))
+      (%rl-with-graph (g (%rl-make-master path))
         (%sv-commit "one")
         (signals %rl-disk-full
           (%rl-fail-at g 60 (lambda () (%sv-commit "two"))))
@@ -399,12 +401,11 @@ feed once, as it was, and the next has an id of its own."
 (test a-masters-marked-file-is-passed-over
   (%rl-with-store (path)
     (with-kept-files ()
-      (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                                :buffer-pool-size 1000 *rl-master*))
+      (%rl-with-graph (g (%rl-make-master path))
         (%sv-commit "one")
         (%sv-commit "two"))
       (%oh-leave-marker path)
-      (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+      (%rl-with-graph (g (%rl-open-master path))
         (is (equal (list 2 '(2 nil) 2) (%ra-state g)))
         (%sv-commit "three")
         (is (equal '(1 2 3) (apply #'append (%rl-logged-ids g))))))))
@@ -462,87 +463,14 @@ commit's file as an older release writes it."
       (is (equal "one" (%af-label "x")))
       (is (null (%rl-files g "txn"))))))
 
-(test a-slave-goes-on-past-a-stuck-file
-  (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
-    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
-      (declare (ignore id1))
-      (let ((slave nil))
-        (with-kept-files ()
-          (%sv-with-slave (g stub ended-by)
-              (handshake
-               (lambda (s)
-                 (%sv-wait (lambda () slave))
-                 (apply #'%sv-send s (append tx1 tx2))))
-            (setf slave g)
-            (is-true (%sv-reaches g id2))
-            (is (equal (list 3 '(3 nil) id2) (%ra-state g)))
-            (is-true (%sv-wait
-                      (lambda ()
-                        (let ((files (%rl-files g "txn")))
-                          (and (= 2 (length files))
-                               (null (graph-db::recovery-transaction-files
-                                      g))))))
-                     "an open would replay ~A"
-                     (graph-db::recovery-transaction-files g))
-            (is (null (ended-by)))))))))
-
-(test a-slave-asks-again-for-what-it-cannot-mark
-  "It applies nothing it could not keep from being applied twice."
-  (multiple-value-bind (handshake txs) (%sv-recording '(1))
-    (destructuring-bind ((id . tx)) txs
-      (let ((refused 0) (applied-then nil))
-        (flet ((session (s) (apply #'%sv-send s tx)))
-          (%af-call-swapping
-           'graph-db::%posix-reopen
-           (lambda (old)
-             (lambda (&rest args)
-               (when (= 1 (incf refused))
-                 (setf applied-then
-                       (graph-db::load-highest-transaction-id *graph*))
-                 (error "held"))
-               (apply old args)))
-           (lambda ()
-             (%sv-with-reconnect-delay (1/10)
-               (%sv-with-slave (g stub ended-by)
-                   (handshake #'session #'session)
-                 (is-true (%sv-reaches g id))
-                 (is (eql 0 applied-then))
-                 (is (equal '(0 0) (%sv-asked-ids stub)))
-                 (is (equal (list 1 '(1 nil) id) (%ra-state g)))
-                 (is (null (ended-by))))))))))))
-
-(test a-slave-marks-a-second-copy-before-it-has-its-name
-  "GH #504's: killed before it drops that copy, the slave would replay it
-at the next open, over what came after."
-  (multiple-value-bind (handshake txs) (%sv-recording '(1 2))
-    (destructuring-bind ((id1 . tx1) (id2 . tx2)) txs
-      (let ((slave nil) (seen '()))
-        (%af-call-swapping
-         'graph-db::apply-replicated-transaction
-         (lambda (old)
-           (lambda (transaction graph)
-             (push (list (graph-db::transaction-id transaction)
-                         (graph-db::transaction-file-flagged-p
-                          (graph-db::transaction-pathname transaction)))
-                   seen)
-             (funcall old transaction graph)))
-         (lambda ()
-           (%sv-with-slave (g stub ended-by)
-               (handshake
-                (lambda (s)
-                  (%sv-wait (lambda () slave))
-                  (apply #'%sv-send s tx1)
-                  (%sv-reaches slave id1)
-                  (apply #'%sv-send s tx2)
-                  (%sv-reaches slave id2)
-                  (apply #'%sv-send s tx1)))
-             (setf slave g)
-             (is-true (%sv-wait (lambda () (= 3 (length seen)))))
-             (is (equal (list (list id1 nil) (list id2 nil) (list id1 t))
-                        (reverse seen)))
-             (is-true (%sv-wait (lambda () (null (%rl-files g "txn")))))
-             (is (equal (list 3 '(3 nil) id2) (%ra-state g)))
-             (is (null (ended-by))))))))))
+;;; A slave keeps no file for a transaction since GH #10078: it appends
+;;; what it is sent to its commit log.  The three tests that were here
+;;; are tests/commit-feed-tests.lisp's now: a record that cannot be
+;;; appended is not applied and comes again
+;;; (a-slave-whose-append-is-refused-connects-again), a second copy is
+;;; kept out of the log (a-slave-keeps-a-second-copy-out-of-its-log), and
+;;; a segment that cannot be deleted stays for the next time
+;;; (tests/commit-log-tests.lisp).
 
 (test a-commit-beside-a-memory-checkpoint-is-kept
   "It was written after the image and its file was deleted with the rest."
@@ -759,8 +687,7 @@ is replaced by it when a kill comes."
     (%rl-with-store (path)
       (let ((mark-p t) (delete-p t))
         (with-stuck-files (mark-p delete-p)
-          (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                                    :buffer-pool-size 1000 *rl-master*))
+          (%rl-with-graph (g (%rl-make-master path))
             (%sv-commit "one")
             (setf mark-p nil delete-p nil)
             (signals %rl-disk-full
@@ -777,7 +704,7 @@ is replaced by it when a kill comes."
             (setf mark-p t delete-p nil))
           (%oh-leave-marker path)
           (setf delete-p t)
-          (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+          (%rl-with-graph (g (%rl-open-master path))
             (is (equal (list 2 '(2 nil) 3) (%ra-state g)))
             (is (equal '((1 3) ()) (%rl-logged-ids g)))))))))
 
@@ -812,12 +739,11 @@ apply it."
   (%rl-with-store (path)
     (let ((mark-p t) (delete-p t))
       (with-stuck-files (mark-p delete-p)
-        (%rl-with-graph (g (apply #'make-graph *ix-graph-name* path
-                                  :buffer-pool-size 1000 *rl-master*))
+        (%rl-with-graph (g (%rl-make-master path))
           (%sv-commit "one")
           (setf mark-p nil delete-p nil)
           (signals %rl-disk-full
             (%rl-fail-at g 60 (lambda () (%sv-commit "two"))))
           (setf mark-p t))
-        (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+        (%rl-with-graph (g (%rl-open-master path))
           (is (equal (list 1 '(1 nil) 1) (%ra-state g))))))))

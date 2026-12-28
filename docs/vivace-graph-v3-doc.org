@@ -593,7 +593,7 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
 
-*A plain store on disk keeps one commit log instead* (#10077): ~tx/log-<number>.vgl~, in segments of 64 MiB, to which each commit's record is appended. No file is written, renamed, marked or deleted for a commit, so what the paragraph above says of ~tx/*.txn~ files holds for a master, a slave, a peer and a memory graph only, which keep them for now (#10085). An open of a plain store cuts the log at its first record that is not whole, flushes it, and applies the records above the highest transaction id applied (~transaction-id.dat~), in order, and nothing else: an older record is never applied over a newer one. A fault in a segment that is not the last signals ~commit-log-damaged-error~. Chapter 5, "When a commit is on the disk", has the rest.
+*A store on disk keeps one commit log instead* (#10077; a master, a slave, a hub and a device since #10078): ~tx/log-<number>.vgl~, in segments of 64 MiB, to which each commit's record is appended. No file is written, renamed, marked or deleted for a commit, so what the paragraph above says of ~tx/*.txn~ files holds for a memory graph only, which keeps them for now (#10079), and for the files that an engine before the log left: the first open by this one settles those. An open cuts the log at its first record that is not whole, flushes it, and applies the records above the highest transaction id applied (~transaction-id.dat~), in order, and nothing else: an older record is never applied over a newer one. A fault in a segment that is not the last signals ~commit-log-damaged-error~. Chapter 5, "When a commit is on the disk", has the rest.
 
 *Such a store is at storage version 4*, written into ~heap.dat~ at its first open by an engine with the log, after the ~.txn~ files an older engine left are settled once. Nothing else is rewritten. An older engine refuses the store from then on: after a kill it would apply part of the last commit. *There is no way back* but a snapshot and ~replay~.
 
@@ -848,7 +848,7 @@ The transaction manager is the central orchestrator responsible for:
 
 - *Creating and Tracking Transactions:* When you start a new transaction, the manager creates a ~tx~ object to represent that unit of work and tracks its state (~:active~, ~:committing~, ~:committed~, or ~:aborted~).
 - *Assigning Transaction IDs:* Once a transaction is ready to be committed, the manager assigns it a unique, monotonically increasing transaction ID. This ID is crucial for the replication system and for validation.
-- *Managing the Commit Log:* The manager appends each committed transaction to the store's commit log (a master and a peer: to a file of its own and to the replication log), under its lock and in the order of the ids. "When a commit is on the disk", below, says what that guarantees.
+- *Managing the Commit Log:* The manager appends each committed transaction to the store's commit log (a memory graph: to a file of its own), under its lock and in the order of the ids. "When a commit is on the disk", below, says what that guarantees.
 
 Every operation that modifies the graph occurs within the context of the currently active transaction, which is bound to the special variable ~*transaction*~.
 
@@ -938,7 +938,7 @@ If any error had occurred within the body of the ~with-transaction~ block (e.g.,
 
 *** When a commit is on the disk (GH #10077)
 
-A plain store on disk appends each commit's record to its commit log
+A store on disk appends each commit's record to its commit log
 (Chapter 3, "Durability and the Dirty File"). The record is in the
 log, and the commit has taken effect, before a write reaches the
 store's files; a killed process loses nothing that was appended, since
@@ -973,6 +973,26 @@ nothing yet brings a store back from those records after a power loss.
 The store's own files are memory-mapped and can be torn by one, as
 before. Until checkpoints are built (#10082), a power loss is answered
 as it always was: from the last snapshot or backup.
+
+*What leaves a store is on its disk first* (GH #10078). A master sends
+a slave each commit once its record is flushed, at every level: on a
+~:relaxed~ master that is up to ~*log-flush-interval*~ after the commit
+returned. A hub flushes its log before it answers a device's pull and
+before it acknowledges a push, and a device before it pushes, so a
+~:relaxed~ hub or device pays one flush for each of those. A power loss
+then never leaves a slave or a device with something that its master or
+its hub has lost.
+
+*A slave's level.* A slave appends each transaction it receives to a
+commit log of its own, applies it, and notes it as applied; an open of
+a slave applies what its log holds beyond that. Nothing returns to a
+caller on a slave, so it waits for no flush: at ~:flushed~ and
+~:relaxed~ the log's own thread flushes within ~*log-flush-interval*~.
+A ~:strict~ slave flushes each record before it applies it, so that
+nobody reads from it what its disk lacks. Give a slave's
+~:replication-filter~ to ~open-graph~ as to ~make-graph~: the open
+applies the log's records, and applies them unfiltered when the filter
+is set only afterwards.
 
 *When the log fails.* A record that cannot be appended (a full disk) is
 cut off again, and the commit is refused with ~log-append-error~:
@@ -3825,11 +3845,11 @@ VivaceGraph's replication model is simple, robust, and asynchronous.
 
 - *The Master:* There is a single *master* graph. This is the only instance where write operations (creates, updates, deletes) are allowed. The master is responsible for accepting new data, committing transactions, and broadcasting those changes to all connected slaves.
 
-- *The Slaves:* You can have one or more *slave* graphs. Slaves connect to the master over a TCP socket and receive a continuous stream of committed transactions. They are strictly read-only from an application perspective; their only source of data modification is the transaction stream from the master.
+- *The Slaves:* You can have one or more *slave* graphs. Slaves connect to the master over a TCP socket and receive a continuous stream of committed transactions. They are strictly read-only from an application perspective; their only source of data modification is the transaction stream from the master. A slave appends each transaction to a commit log of its own before it applies it, so a slave that is killed finishes the transaction at its next open (#10078).
 
-- *The Transaction Log:* The mechanism that drives replication is the *transaction log*. Every time a transaction is successfully committed on the master, it is serialized into a compact binary format and appended to a log file on the master's disk. This log is a complete, ordered history of every change made to the database.
+- *The Transaction Log:* The mechanism that drives replication is the master's *commit log* (Chapter 3; Chapter 5, "When a commit is on the disk"). Every commit appends one record to it, in the order of the transaction ids, and the record is the commit. A master keeps all of its log's segments, so that a slave that was away can catch up.
 
-- *The Streaming Process:* When a slave connects, it tells the master the ID of the last transaction it successfully processed. The master then finds the appropriate transaction log and streams all subsequent transactions to the slave. After the slave is caught up with the historical logs, the master will stream new transactions in real-time as they are committed.
+- *The Streaming Process:* When a slave connects, it tells the master the ID of the last transaction it applied. The master's session for that slave reads the log from there and sends each transaction, then waits for the log's next flush and sends what that brought. It sends a transaction only once its record is on the disk.
 
 This asynchronous model ensures that write performance on the master is not impacted by slow or disconnected slaves.
 
@@ -3886,22 +3906,20 @@ The communication protocol between master and slave is designed for efficiency a
     - The slave verifies that all three of these match its own configuration. If there is a mismatch (e.g., the slave has an older schema), the connection is aborted to prevent data corruption.
     - If the handshake succeeds, the slave sends back an authentication packet containing its `:replication-key` and the ID of the last transaction it successfully stored.
 
-2.  *Catching Up:* The master receives the slave's last known transaction ID. It then uses the function ~applicable-replication-logs~ to find all on-disk transaction log files that contain transactions committed after that point.
-    - It begins with the first relevant log file and streams only the necessary transactions (those with a higher ID).
-    - It then streams all subsequent log files in their entirety.
-    - Each transaction is sent as a header packet followed by one packet for each write, and only once all of it is in the log. One the master is still appending reaches the slave through the session's mailbox instead (#547).
-    - A master killed in a commit, after the transaction is durable and before all of it is in the log, recovers the transaction when it is next opened. That open first writes to the log what is missing there, so every slave is sent the transaction, once (#551).
-    - A commit that cannot be written to the log, because the disk is full for instance, is refused: the caller gets the error, and neither the store nor the log keeps anything of it (#556). Its ~.txn~ file is marked and removed. If it can be neither, an error in the Lisp log says that the next open will apply it.
-    - Open a killed master with ~:master-p t~. Any other open recovers the transaction without logging it, as it logs nothing else it commits, and no slave is sent it.
-    - A log that ends part way through a transaction, with a later log after it, was left by a master recovered under release 5.2.1 or older, or without ~:master-p~. The master sends nothing past it, so as not to drop that transaction, and logs an error each time a slave asks; that slave has to be made again.
-    - A transaction the master commits /while/ the slave catches up is in the log it is streaming and in the session's mailbox as well, so the slave is sent it twice. The slave applies a transaction only when its id is above the highest it has applied (~apply-replicated-transaction~), which drops the second copy: an apply is not idempotent, and a create applied twice was counted twice (#504). That copy's file is marked as applied before it gets its name, so a slave killed before it drops it does not replay it (#10035).
+2.  *Catching Up:* The master receives the slave's last known transaction ID, and its session reads the commit log from there (~stream-log-records~).
+    - It sends each record above that ID, in order, up to the log's *flushed* position, as a header packet followed by one packet for each write. A record that is being appended, or is not flushed yet, is not sent until it is (#547, #10078).
+    - A master killed in a commit, after its record was appended, applies the record when it is next opened, and flushes the log before it serves anybody: every slave is sent the transaction, once (#551). A commit killed before its record was whole is no commit, and no slave hears of it.
+    - A commit that cannot be appended to the log, because the disk is full for instance, is refused: the caller gets ~log-append-error~, and neither the store nor the log keeps anything of it (#556).
+    - The record is in the log whatever role the store is opened in, and a later master sends it.
+    - A store that an engine before the commit log wrote keeps its ~tx/replication-*.log~ files. The session sends what they hold first, then the commit log's records above their last id. One of them that ends part way through a transaction, with a later one after it, was left by a master recovered under release 5.2.1 or older, or without ~:master-p~. The master sends nothing past it, so as not to drop that transaction, and logs an error each time a slave asks; that slave has to be made again.
+    - The session has one source and one place in it, so it sends no transaction twice. Before the commit log, a transaction committed while a slave caught up came from the log and from the session's mailbox as well (#504). A slave still drops a transaction whose id its log or its mark already has.
 
-3.  *Real-Time Replication:* Once the slave is fully caught up with the historical logs, the master keeps the connection open. Whenever a new transaction is committed on the master, the `replicate-transaction` method is called, which immediately broadcasts the serialized transaction packet to all connected slaves.
+3.  *Real-Time Replication:* Once the slave has what the log held, the session waits for the log's next flush (for a second at most, then it looks again) and sends what is new. A commit hands nothing to the session, and does not wait for a slave. On a ~:relaxed~ master a slave is sent a commit up to ~*log-flush-interval*~ after it returned.
 
 4.  *Reconnection:* The connection between master and slave can end at any time, between two transactions or inside one. The slave then connects again and asks for everything after the last transaction it applied; one that arrived in part is not applied, and is sent again whole (#549).
     - It waits a second before it connects again (~*slave-reconnect-delay*~), and twice as long each time a connection brings no transaction, up to a minute (~*slave-reconnect-max-delay*~). It does not give up, so a slave may be started before its master. Closing the slave's graph ends the wait; an attempt to connect that is under way is finished first.
-    - A connection it cannot open, a read that fails, a packet it cannot decode and a transaction it cannot save (a full disk) are all treated this way, each with a warning in the log.
-    - Two errors are not retried, because connecting again would only repeat them: a handshake that does not match (graph name, schema or protocol version) and a transaction that cannot be applied. Either is signalled in the slave's receiving thread and ends it. Reopen the slave once the cause is mended.
+    - A connection it cannot open, a read that fails, a packet it cannot decode and a transaction it has no room for or cannot append to its log (a full disk) are all treated this way, each with a warning in the log.
+    - Two errors are not retried, because connecting again would only repeat them: a handshake that does not match (graph name, schema or protocol version) and a transaction that cannot be applied. Either is signalled in the slave's receiving thread and ends it. Reopen the slave once the cause is mended. After a transaction that could not be applied the slave's store has *stopped* (Chapter 5): the record is in the slave's log and its mark is below it, so the slave takes nothing more, not after ~start-replication~ either, until it is closed and opened; the open applies the record (#10078).
     - A master does not say why it refused a replication key: it logs the error and closes the connection, and the slave keeps trying.
     - A slave notices a connection that is closed or reset, and, by TCP keep-alive, one whose master vanished without either: a host that lost power, or a firewall that dropped the connection's state (#552). The kernel probes a connection idle for a minute every ten seconds and fails it after five unanswered probes, so a vanished master is noticed in about two minutes; ~*replication-keepalive*~ (a plist of ~:idle~, ~:interval~ and ~:count~, in seconds and probes) sets those times, on Linux, macOS and Windows. A device's connection to its hub for a sync has the same. ~nil~ leaves the platform's defaults, which on Linux and Windows notice after about two hours.
 
@@ -5175,15 +5193,17 @@ full report.
 
 *** A peer that is killed
 
-A peer's commit is durable once its ~.txn~ file has its name, and the op goes into the peer's feed after that. The file holds the op's identity (its id, origin and Lamport stamp) as well as its writes, so a peer killed in between can finish the job: its next open puts the op in the feed under that identity, records it as applied, and then replays it (#555). A device pushes such an op at its next ~peer-sync~. A hub offers it to its devices, and recognizes it when the device that authored it, having had no answer, pushes it again.
+A peer on disk commits with one record in its commit log (#10078): the writes, then the op's identity (its id, origin and Lamport stamp) and the stamps the op makes. The record is the commit and the feed's entry at once, so a peer never has the one without the other. A peer killed after the append applies the record at its next open, as its author's op and with its stamps, and records it as applied (#555, #10041). A device pushes such an op at its next ~peer-sync~. A hub offers it to its devices, and recognizes it when the device that authored it, having had no answer, pushes it again. A peer that cannot record its own op once the record is appended *stops* (Chapter 5), and its next open finishes the commit (#10045). A memory peer keeps a ~.txn~ file for each commit and a replication log until #10079: its commit is durable once the file has its name, and its next open puts the op in the feed when the kill came in between.
 
 A hub writes the conflicts of an op to ~conflicts.dat~ just before it commits the op, so a hub killed at any point has them once it has the op (#558). Killed between the two, or refused the commit by a full disk, it has the conflicts and not the op; the device pushes the op again, and that adds no second record of them. If the hub then refuses the op, the conflicts stay beside the rejection. A device records the conflicts of an op it pulls before it applies the op, for the same reason. The whole file is written each time, while the hub's other commits wait: about 10 ms with 1,000 conflicts held. ~graph-db::clear-resolved-peer-conflicts~ drops the resolved ones.
 
 ~conflicts.dat~, ~rejections.dat~, ~field-stamps.dat~ and ~node-origins.dat~ are each written beside the old file, as ~<name>.dat.tmp~, and renamed over it, so a kill leaves the old file or the new one.
 
-The per-field stamps and the origins of nodes are written whole when a peer is closed, and each change of them in between is added to a log beside the file, ~field-stamps.log~ or ~node-origins.log~. An open reads the file and then the log; a clean close, or a log that is past ~graph-db::*peer-log-limit*~ (16 MiB) and larger than its file, folds the log into the file and removes it. The stamps an op makes are in its ~.txn~ file as well, after its identity, so a peer killed between the commit and the log has them from the replay (#10041). Before that fix a kill lost every stamp made since the peer was opened, and a field without its stamp loses to the next edit that has one, an older one included. A log that cannot be written, on a full disk, does not undo the commit: it is reported in the log of the application, and the next change writes the whole file instead.
+The per-field stamps and the origins of nodes are written whole when a peer is closed, and each change of them in between is added to a log beside the file, ~field-stamps.log~ or ~node-origins.log~. An open reads the file and then the log; a clean close, or a log that is past ~graph-db::*peer-log-limit*~ (16 MiB) and larger than its file, folds the log into the file and removes it. The stamps an op makes are in its record as well, after its identity (a memory peer: in its ~.txn~ file), so a peer killed between the commit and the log has them from the replay (#10041). Before that fix a kill lost every stamp made since the peer was opened, and a field without its stamp loses to the next edit that has one, an older one included. A log that cannot be written, on a full disk, does not undo the commit: it is reported in the log of the application, and the next change writes the whole file instead.
 
 Those logs are read by this release and later ones only. To go back to an older one, close the peer cleanly first.
+
+*Nothing is synced that is not on the disk* (#10078). A hub flushes its commit log before the first packet of a pull, whose frontier is then on its disk, and before it acknowledges a push; a device flushes before it pushes, and pushes its ops up to what is flushed. That holds at every level of ~:durability~ (Chapter 5). A hub whose log cannot be flushed answers nothing and stops: the device keeps its ops, and pushes them again once the hub has been opened, which takes each in once. A pull is not applied to a device that has stopped: its writer passes the pull over, and the sync signals ~store-not-accepting-error~. A hub that has stopped answers no pull and takes no push. A store that was not a peer before, or that was compacted, holds records that are no ops: only a peer's ops are fed.
 
 A device applies what it pulls in steps, and journals none of it: the node to the heap, then the views and indexes, then the cursor and the op's id. Before the first step it writes ~pull-pending.dat~ beside its store, and removes it once what it pulled is safe: a device on disk at a clean ~close-graph~, which also writes the sidecars such as the spatial index's histogram; one in memory when it next writes its checkpoint. A pulled write that fails part way, with an error rather than a kill, leaves the file in place through closes and checkpoints. An open that finds the file puts the device right (#573):
 

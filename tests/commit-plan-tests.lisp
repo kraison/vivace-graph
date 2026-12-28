@@ -386,19 +386,10 @@ refused once the file is written."
       (is (= 5 (length (getf (%cp-state g) :rows)))))))
 
 (defun %cp-receive (g octets place)
-  "Apply the log file OCTETS as a slave does what its master sends."
-  (%rl-write-file octets place)
-  (let ((file (graph-db::load-tx-file place)))
-    (graph-db::apply-transaction-file
-     (lambda ()
-       (graph-db::apply-replicated-transaction
-        (make-instance 'graph-db::replicated-transaction
-                       :graph g
-                       :transaction-id (graph-db::transaction-id file)
-                       :writes (graph-db::writes file))
-        g))
-     place (graph-db::%posix-reopen place graph-db::+o-wronly+)
-     (graph-db::transaction-manager g))))
+  "Apply the log file OCTETS, of PLACE, as a slave does what its master
+sends."
+  (graph-db::apply-received-record
+   g (parse-integer (pathname-name place) :radix 16) octets))
 
 (test a-slave-takes-a-long-key
   "Its master may keep its indexes in skip lists, which take any."
@@ -604,8 +595,11 @@ then passed the outer commit by, as older."
       (flet ((ids () (loop for log in (%rl-logged-ids g) append log)))
         (unwind-protect
              (progn
-               (setf g (apply #'make-graph :cp-graph path
-                              :buffer-pool-size 1000 *rl-master*))
+               ;; A master of the files' engine: its replication
+               ;; log is what is read here.
+               (setf g (let ((graph-db::*commits-to-files-p* t))
+                         (apply #'make-graph :cp-graph path
+                                :buffer-pool-size 1000 *rl-master*)))
                (let* ((*graph* g) (committed '()) (before nil)
                       (graph-db:*after-commit-hooks*
                         (cons (lambda (tx)
@@ -677,7 +671,7 @@ appended; an open applies such a file as one an older engine left."
   (%af-call-swapping
    'graph-db::commit-log-append
    (lambda (old)
-     (lambda (log id body crc)
+     (lambda (log id body crc &rest keys)
        (let ((octets (copy-seq body)))
          (graph-db::serialize-uint64 octets id
                                      graph-db::+tx-header-id-offset+)
@@ -685,7 +679,7 @@ appended; an open applies such a file as one an older engine left."
                   (merge-pathnames
                    (format nil "~16,'0X.txn" id)
                    (graph-db::commit-log-directory log))))
-       (funcall old log id body crc)))
+       (apply old log id body crc keys)))
    (lambda ()
      (%af-call-swapping
       'graph-db::%posix-rename
@@ -1140,7 +1134,8 @@ it wrote before.  NUMBER keeps the tags apart."
 to a store with a commit log, as its open applies a record (GH #10077)."
   (if (graph-db::commit-log g)
       (graph-db::%replay-record
-       g (parse-integer (pathname-name name) :radix 16) octets t)
+       g (parse-integer (pathname-name name) :radix 16)
+       graph-db::+log-transaction+ octets t)
       (let ((place (merge-pathnames
                     name (graph-db::persistent-transaction-directory g))))
         (%rl-write-file octets place)

@@ -21,17 +21,24 @@
            (:hub '(:replication-port 0))
            (:device '(:replication-port 1 :peer-host "127.0.0.1")))))
 
+;;; A peer on disk here is one of the files' engine, with a .txn file for
+;;; each commit and a replication log (GRAPH-DB::*COMMITS-TO-FILES-P*):
+;;; the engine keeps that path for a memory peer, and opens what such an
+;;; engine left.  A peer on the commit log: tests/peer-feed-tests.lisp.
+
 (defun %pk-make (path role memory-p)
   (if memory-p
       (apply #'graph-db::make-memory-graph *pu-graph-name* path (%pk-role role))
-      (apply #'make-graph *pu-graph-name* path :buffer-pool-size 1000
-             (%pk-role role))))
+      (let ((graph-db::*commits-to-files-p* t))
+        (apply #'make-graph *pu-graph-name* path :buffer-pool-size 1000
+               (%pk-role role)))))
 
 (defun %pk-open (path role memory-p)
   (if memory-p
       (apply #'graph-db::open-memory-graph *pu-graph-name* path (%pk-role role))
-      (apply #'open-graph *pu-graph-name* path :buffer-pool-size 1000
-             :if-not-closed :recover (%pk-role role))))
+      (let ((graph-db::*commits-to-files-p* t))
+        (apply #'open-graph *pu-graph-name* path :buffer-pool-size 1000
+               :if-not-closed :recover (%pk-role role)))))
 
 (defun %pk-commit (code)
   (with-transaction () (make-pu-user :code code)))
@@ -41,21 +48,19 @@
         #'string<))
 
 (defun %pk-feed (g)
-  "Each op in G's feed, as (ID OP-ID ORIGIN LAMPORT)."
-  (loop for log in (graph-db::all-replication-logs g)
-        nconc (with-open-file (in log :element-type '(unsigned-byte 8))
-                (loop for meta = (graph-db::read-stream-packet in)
-                      while meta
-                      collect (multiple-value-bind (origin op-id lamport)
-                                  (graph-db::deserialize-peer-meta meta)
-                                (let ((header
-                                        (%sv-header
-                                         (graph-db::read-stream-packet
-                                          in))))
-                                  (loop repeat (graph-db::write-count header)
-                                        do (graph-db::read-stream-packet in))
-                                  (list (graph-db::transaction-id header)
-                                        op-id origin lamport)))))))
+  "Each op in G's feed, as (ID OP-ID ORIGIN LAMPORT): of its replication
+logs, and of its commit log when it has one."
+  (let ((ops '()))
+    (graph-db::map-peer-ops
+     (lambda (meta header writes)
+       (declare (ignore writes))
+       (multiple-value-bind (origin op-id lamport)
+           (graph-db::deserialize-peer-meta meta)
+         (push (list (graph-db::transaction-id (%sv-header header))
+                     op-id origin lamport)
+               ops)))
+     g :upto :appended)
+    (nreverse ops)))
 
 (defun %pk-rehomed (g code)
   "An op *PK-AUTHOR* pushes to the hub G: a user of CODE."
@@ -254,23 +259,30 @@ goes on with the same one."
     (%rl-with-graph (g (apply #'open-graph *pu-graph-name* path
                               :buffer-pool-size 1000
                               :if-not-closed :recover *rl-master*))
-      (is (equal '((1) ()) (%rl-logged-ids g))))))
+      ;; The peer's log alone: a master's open makes no replication log
+      ;; of its own since GH #10078.
+      (is (equal '((1)) (%rl-logged-ids g))))))
 
 ;;; --- A conflict a re-homed op surfaces (GH #558) ---------------------------
 
 ;;; The schema is graph-tests', the policy peer-merge-apply-tests': a
 ;;; G-PERSON's NAME is a safety field, its AGE goes to the later edit.
 
+(defvar *pk-files-p* nil
+  "True while %PK-POLICY-HUB is to make or open a hub of the files'
+engine (GRAPH-DB::*COMMITS-TO-FILES-P*).")
+
 (defun %pk-policy-hub (path &rest open-args)
-  (apply (if open-args #'open-graph #'make-graph)
-         *integration-graph-name* path :buffer-pool-size 1000
-         :merge-policy *apply-policy*
-         (append open-args (%pk-role :hub))))
+  (let ((graph-db::*commits-to-files-p* *pk-files-p*))
+    (apply (if open-args #'open-graph #'make-graph)
+           *integration-graph-name* path :buffer-pool-size 1000
+           :merge-policy *apply-policy*
+           (append open-args (%pk-role :hub)))))
 
 (defun %pk-state-files (g)
   "What a kill leaves of G beside its tables: its log, its .txn files,
 its conflicts, and its stamps and origins with their logs."
-  (append (%rl-files g "log") (%rl-files g "txn")
+  (append (%rl-files g "log") (%rl-files g "txn") (%rl-files g "vgl")
           (remove-if-not #'probe-file
                          (list (graph-db::peer-conflicts-file g)
                                (graph-db::field-stamps-file g)
@@ -348,28 +360,44 @@ policy refuses, and check it after the device has pushed that again."
 
 (test a-killed-hub-has-the-conflict-once
   "Killed before the conflict is recorded; with it written and not in
-place; with it recorded and the op not committed; with the op committed
-and not in the feed; in the feed and not known as applied; and with all
-of that done."
+place; with it recorded and the op not committed; with the op's record
+in the log and neither its stamps made nor the op known as applied; and
+with all of that done."
   (flet ((anywhere (g) (declare (ignore g)) (constantly t)))
     (%pk-check-conflict 'graph-db::record-peer-conflicts #'anywhere)
     (%pk-check-conflict 'graph-db::%posix-rename
                         (lambda (g)
                           (declare (ignore g))
                           (%pk-renames-to "conflicts.dat")))
-    (%pk-check-conflict 'graph-db::%posix-rename
-                        (lambda (g)
-                          (declare (ignore g))
-                          (%pk-renames-to ".txn")))
-    (%pk-check-conflict 'graph-db::%posix-pwrite-octets
-                        (lambda (g)
-                          (let ((log (graph-db::replication-log
-                                      (graph-db::transaction-manager g))))
-                            (lambda (fd octets offset)
-                              (declare (ignore octets offset))
-                              (eql fd log)))))
+    (%pk-check-conflict 'graph-db::commit-log-append #'anywhere)
+    (%pk-check-conflict 'graph-db::record-committed-op #'anywhere)
     (%pk-check-conflict 'graph-db::record-applied-op #'anywhere)
     (%pk-check-conflict 'graph-db::apply-stamp-changes #'anywhere)))
+
+(test a-killed-hub-of-the-files-engine-has-the-conflict-once
+  "As above, at that engine's steps: with the conflict recorded and the
+op not committed; with the op committed and not in the feed; in the feed
+and not known as applied."
+  (let ((*pk-files-p* t))
+    (flet ((anywhere (g) (declare (ignore g)) (constantly t)))
+      (%pk-check-conflict 'graph-db::record-peer-conflicts #'anywhere)
+      (%pk-check-conflict 'graph-db::%posix-rename
+                          (lambda (g)
+                            (declare (ignore g))
+                            (%pk-renames-to "conflicts.dat")))
+      (%pk-check-conflict 'graph-db::%posix-rename
+                          (lambda (g)
+                            (declare (ignore g))
+                            (%pk-renames-to ".txn")))
+      (%pk-check-conflict 'graph-db::%posix-pwrite-octets
+                          (lambda (g)
+                            (let ((log (graph-db::replication-log
+                                        (graph-db::transaction-manager g))))
+                              (lambda (fd octets offset)
+                                (declare (ignore octets offset))
+                                (eql fd log)))))
+      (%pk-check-conflict 'graph-db::record-applied-op #'anywhere)
+      (%pk-check-conflict 'graph-db::apply-stamp-changes #'anywhere))))
 
 (test an-op-a-hub-refuses-leaves-no-conflict
   "A commit validator refuses it after the merge has surfaced one."

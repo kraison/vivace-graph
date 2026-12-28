@@ -29,7 +29,7 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, 289 `.lisp` files across `tests/`
+**There IS an automated test framework** — FiveAM, 296 `.lisp` files across `tests/`
 and its subdirectories, in thirteen test systems (`graph-db/test`,
 `/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
 `/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
@@ -208,11 +208,19 @@ Scratch locations differ between the two generations of tests:
   - a test that swaps an engine function with `(setf fdefinition)` needs it
     declaimed `notinline`, or ECL compiles same-file calls directly and the
     swap never fires (`mmap.lisp`, 2277ee8);
-  - a test that fabricates a crash of a plain store leaves its last
+  - a test that fabricates a crash of a store on disk leaves its last
     commit's record above the mark (`leave-last-commit-to-replay`,
-    `tests/suite.lisp`); the `.txn` file tricks (a kept `.committed`
-    file renamed back) work only on a master, a slave, a peer or a
-    memory graph, which keep such files until #10078 and #10079;
+    `tests/suite.lisp`), or copies the store where the kill would come
+    (`graph-db::%copy-directory-tree`); the `.txn` file tricks (a kept
+    `.committed` file renamed back) work only on a memory graph, which
+    keeps such files until #10079, and on a store made under
+    `graph-db::*commits-to-files-p*`, as an engine before the commit
+    log made it: that is how the tests get an older engine's store
+    (#10078);
+  - one image cannot hold a master and its slave, or a hub and its
+    device: a test puts a socket or a stub in the other's place
+    (`tests/commit-feed-tests.lisp`, `tests/peer-feed-tests.lisp`), and
+    `tests/replication-runs.sh` runs the real pairs;
   - the peer replication wire (`serialize.lisp`'s tag-length-value encoding
     with its tags in `globals.lisp`, the packet framing, the node-head
     layout and the plist handshake) is a frozen contract that non-Lisp
@@ -244,8 +252,8 @@ every `/wrap` (the `diagrams` skill). The short version:
   files, `views.lisp`), transactions (`transactions.lisp`: OCC with
   read-set/write-set validation and retry, `*maximum-transaction-attempts*`
   then the exclusive lock; `commit-log.lisp`, loaded before it, is a
-  plain store's one append-only log, flushed before a commit returns,
-  #10077), on-disk logging, backup and recovery
+  store's one append-only log, flushed before a commit returns, and
+  what its slaves and devices are sent from, #10077, #10078), on-disk logging, backup and recovery
   (`transaction-restore.lisp`, `transaction-log-streaming.lisp`,
   `shadow-store.lisp`, `system-restore.lisp`, `backup.lisp`,
   `replication.lisp`, `txn-log.lisp`; none of them opens a socket), the
@@ -281,8 +289,8 @@ where. In short: the two allocator regions `heap.dat` and `indexes.dat`;
 the linear-hash directories `vertex/`, `edge/`, `ve-index-in/`,
 `ve-index-out/` and `vev-index/`; the type-index files `vertex-index.dat`
 and `edge-index.dat`; `schema.dat`, `views.dat` and the index sidecars;
-`tx/` (a plain store's commit log, `log-*.vgl`; the other roles' `.txn`
-files and replication logs), `txn-log/` and `transaction-id.dat`, the
+`tx/` (the commit log, `log-*.vgl`; a memory graph's `.txn` files; the
+replication logs an older engine left), `txn-log/` and `transaction-id.dat`, the
 mark a replay goes by; the peer sidecars for a peer role; and the
 `.dirty` marker. The registries live outside it, in
 `*system-directory*`.
@@ -293,7 +301,7 @@ mark a replay goes by; the peer sidecars for a peer role; and the
 
 - Schema is defined with `def-vertex` / `def-edge` (CLOS-like, with typed slots; single inheritance by convention, though several parents are accepted), associated with a named graph. See `examples/example.lisp`.
 - `def-view` defines secondary indexes; the `:map` lambda calls `yield`, and an optional `:reduce` lambda makes it a map-reduce view. Query views with `invoke-graph-view` / `map-view` / `map-reduced-view`.
-- All mutations go through `with-transaction`. `make-<type>` constructors, `save`, `update-node`, `delete-node`/`mark-deleted` operate inside a transaction. A commit to a plain store on disk waits for a flush of its commit log before it returns (`:durability :flushed`, the default; `:strict`, `:relaxed`; #10077): a test or a bulk load that makes thousands of small commits and needs no power-loss guarantee can open its store with `:durability :relaxed`.
+- All mutations go through `with-transaction`. `make-<type>` constructors, `save`, `update-node`, `delete-node`/`mark-deleted` operate inside a transaction. A commit to a store on disk waits for a flush of its commit log before it returns (`:durability :flushed`, the default; `:strict`, `:relaxed`; #10077): a test or a bulk load that makes thousands of small commits and needs no power-loss guarantee can open its store with `:durability :relaxed`.
 - `*graph*` is the dynamically-bound "current graph" used by most operations when no explicit graph is passed.
 
 ## Conventions / gotchas

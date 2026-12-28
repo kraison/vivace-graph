@@ -93,8 +93,11 @@ declaration changed) is skipped: the open builds that map by scan
 afterwards.
 
 **Other writers.** A memory graph keeps its maps in RAM and replays
-its whole journal at every open; unchanged. A slave applies the
-master's stream and has no log of its own to replay; unchanged.
+its whole journal at every open; unchanged. A slave applied the
+master's stream and had no log of its own to replay; since the commit
+log (#10078) it appends each record to its own log, and its open
+replays what is above its mark, so its apply records its plan here
+first, as a commit does.
 
 ## 4. What it costs
 
@@ -170,9 +173,9 @@ the two in `open-graph`. What the building added to the rulings:
   count map is a skip list. The B+ tree backend rewrites whole pages;
   a store on it records its plan and is rebuilt by scan after a
   replay, as before.
-- **Local commits only.** A restore's and a slave's applies count as
-  they did; only a commit of the store's own, and the replay of its
-  log, use the journal.
+- **Commits, and what a slave receives.** A restore's applies count as
+  they did; a commit of the store's own, a record a slave takes from
+  its master (#10078), and the replay of the log use the journal.
 - **Any failure of the journal is a scan:** a header of another
   format, a record that does not read back, a recorded pair that
   cannot be set. Each records the owed scan first (C8).

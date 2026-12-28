@@ -65,7 +65,16 @@ for the log's flush: the commit figure is redrawn for it, with the roles
 that keep a file for each commit in a side note; the caller's steps, the
 log's own thread and its lock in the threads figure; `tx/` in the disk
 figure and its table; `commit-log` in the core's row 6. #10056 and #10063,
-the manager lock that is tried before a sleep, changed no figure).
+the manager lock that is tried before a sleep, changed no figure), and
+against the #10078 branch, 2026-12-27 (#10078: a master, a slave, a hub
+and a device keep the commit log, and what leaves a store is read from
+it up to its flushed id: the slave session, the slave's thread and the
+hub's session in the threads figure, with the flush that wakes a
+session in place of the transaction a commit handed it; the edge from
+the engine to the replication listener and the slave's apply in the
+system figure; `tx/` in the disk figure and its table; the commit
+figure's side note, which is now about what leaves and about a memory
+graph).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -179,9 +188,9 @@ migration signal.
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520); a plain graph in a peer's store removes `unique-indexes.dat` instead (#583) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
-| `tx/` | a plain store: `log-<number>.vgl`, the commit log's segments, and `log-in-doubt` while a flush of it has failed. A master, a slave, a peer, a memory graph: `prep-*.txn-tmp`, `<id>.txn`, `replication-*.log` | a plain store's commit appends its record and flushes the log before it returns; an open applies the records above `transaction-id.dat`'s id, and an open and a close delete the segments below it but the last (#10077). The others' commits mark their `.txn` as applied and then delete it, so that a kill leaves one to replay at most (#10027); masters and peers log, and a killed one's next open completes its last log |
+| `tx/` | a store on disk: `log-<number>.vgl`, the commit log's segments, `log-in-doubt` while a flush of it has failed, and `log-feeds` once a master, a hub or a device has opened it; `replication-*.log` and `<id>.txn` where an older engine left them. A memory graph: `prep-*.txn-tmp`, `<id>.txn`, and a memory peer's `replication-*.log` | a commit appends its record and flushes the log before it returns; a slave appends each record its master sends; an open applies the records above `transaction-id.dat`'s id, after the `.txn` files of an older engine (#10077). A master's session, a hub's pull and a device's push read the log up to its flushed id, after an older engine's replication logs (#10078). An open and a close delete the segments below the mark but the last, unless `log-feeds` is there: a store that has fed keeps them all, whatever role opens it, until #10080. A memory graph keeps a `.txn` for each commit until a checkpoint (#10079) |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
-| `transaction-id.dat` | the highest id applied whole: the mark a plain store's replay goes by | commits, as the last write of each |
+| `transaction-id.dat` | the highest id applied whole: the mark a store's replay goes by | commits, and a slave's applies, as the last write of each |
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` as the last thing it does, unless some of the store could not be saved (#10021) |
 | `policy.dat` | the recovery policy | only with `:recovery-policy` |
 | `migrations.sexp` | the store migration steps the store has had, each at its fingerprint, and a run under way with the copy that is its way back (#636) | `make-graph` (every declared step done); `open-graph :if-migration-pending :migrate` and `migrate-store`, via `.tmp` and rename; a plain open never writes it |
@@ -334,8 +343,13 @@ is recursive (`utilities.lisp:602-612`,
 `rw-lock.lisp:257-264`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `commit-log.lisp` (`%flusher-loop`,
-`commit-log-flush-soon`, `%end-flusher`, the struct's `lock`) at the
-#10077 branch; `buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
+`commit-log-flush-soon`, `%end-flusher`, `commit-log-wait-flushed`, the
+struct's `lock`), `transaction-streaming.lisp`
+(`make-slave-session-handler`, `stream-log-records`, `await-feed`,
+`follow-master`, `receive-record`, `apply-received-record`) and
+`peer-streaming.lisp` (`flush-feed`, `serve-pull`, `peer-receive-push`,
+`peer-push-phase`) at the #10078 branch; older:
+`buffer-pool.lisp:22-24, 57-138, 324-336, 471-482`;
 `transaction-streaming.lisp:224-240, 269-444, 478-512, 603-749`;
 `peer-streaming.lisp:980, 1052, 1076-1079, 1476, 1592, 1850-1972,
 2092-2221, 2231-2272`; `rules/thresholds.lisp:217-312`;
@@ -376,11 +390,16 @@ one leaves the flush to the store's thread. Then come the after-commit
 hooks, which is where forward rules run, and the warnings the commit
 kept.
 
-A master, a slave, a peer and a memory graph are not on the log yet
-(#10078, #10079): their commit writes a temporary journal file before
-the lock, gives it its name by one rename, which is where it takes
-effect, logs it for the slaves or the hub, applies it, marks the file
-as applied and deletes it after the lock.
+Every store on disk commits this way, a master, a hub and a device
+too (#10078). A peer's record is of a kind of its own, with the op's
+identity and its field stamps after the writes. What leaves a store is
+read from the log: a master's session sends the records up to the
+flushed id and waits for the next flush; a hub flushes before it
+answers a pull or acknowledges a push, and a device before it pushes.
+A slave appends each record it is sent to its own log, applies it and
+sets its mark. A memory graph is not on the log yet (#10079): its
+commit writes a temporary journal file before the lock and gives it
+its name by one rename, which is where it takes effect.
 `docs/commit-steps.md` lists the steps with their functions, what a
 failure of each does, and the locks the apply takes.
 
@@ -399,11 +418,13 @@ drawn: `tx-overlay`, the `:committing` count that keeps the lagging
 version a concurrent committer may still need, and the Lamport,
 conflict and field-stamp steps a peer adds to the journal write.
 
-*Drawn from:* for a commit on the log, at the #10077 branch:
-`transactions.lisp` (`with-transaction`, `call-with-transaction`,
-`%commit`, `transaction-log`, `append-log-record`, `tx-level`,
+*Drawn from:* for a commit on the log, at the #10077 and #10078
+branches: `transactions.lisp` (`with-transaction`,
+`call-with-transaction`, `%commit`, `transaction-log`, `commit-peer-op`,
+`append-log-record`, `record-committed-op`, `tx-level`,
 `await-durable`, `apply-transaction`, `persist-highest-transaction-id`,
-`reap-old-versions`, `replay-commit-log`, `stop-store`) and
+`reap-old-versions`, `replay-commit-log`, `%replay-record`,
+`stop-store`) and
 `commit-log.lisp` (`commit-log-append`, `%undo-append`,
 `commit-log-await`, `%flush-once`, `%flush-turn`,
 `commit-log-flush-soon`, `open-commit-log`); `docs/commit-steps.md`.

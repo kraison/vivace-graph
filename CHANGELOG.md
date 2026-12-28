@@ -35,6 +35,24 @@ between releases; cutting a release renames it to the new version and dates it.
   them are #10082. The manual, chapter 5, "When a commit is on the
   disk"; `docs/commit-steps.md`.
 
+- **Nothing leaves a store before it is on the disk** (#10078, the
+  third unit of #10085). A master, a slave, a hub and a device on disk
+  keep the commit log. A master's session sends from it, up to its
+  flushed id; a hub flushes it before it answers a pull or acknowledges
+  a push, and a device before it pushes. So a power loss leaves no
+  slave or device with something that its master or hub has lost. A
+  slave appends each transaction to its own log before it applies it,
+  and its open finishes one that a kill cut; a `:strict` slave flushes
+  first. A peer's commit is one record, with the op's identity and its
+  field stamps: a peer that cannot record its own op stops, and its open
+  finishes the commit, where later commits went ahead before and the
+  next open applied the op over them (#10045). A store that has stopped
+  ships nothing and takes nothing from a device. A store that a master,
+  a hub or a device has opened keeps every segment of its log, in
+  whatever role it is opened later (`tx/log-feeds`), until #10080.
+  `open-graph` takes `:replication-filter`. The rules are checked by `docs/tla/Commit.tla`;
+  the manual, chapters 5, 10 and 16.
+
 - **A rule can make the thing it concludes about** (#649). `(thing-key
   PART...)` as the key of a rule head's subject or object spells the key
   from the body's values, and the run makes the node when the store has
@@ -181,8 +199,21 @@ between releases; cutting a release renames it to the new version and dates it.
   files an older engine left and writes the version into `heap.dat`;
   nothing else is rewritten, and `migrate-graph` is not needed. **An
   older engine refuses the store from then on, and there is no way back
-  but a snapshot and `replay`.** A master, a slave, a peer and a memory
-  graph are as before, until #10078 and #10079.
+  but a snapshot and `replay`.** A memory graph is as before, until
+  #10079.
+- **BREAKING: a master, a slave, a hub and a device on disk are at
+  storage version 4 too** (#10078), at their first open by this engine,
+  for the same reason and with the same one way. Their `.txn` files and
+  `replication-*.log` files are no longer written; those an older engine
+  left are applied, and sent to a slave or a device that is behind them,
+  before the commit log's records. A memory peer is as before.
+- **A slave is sent a commit once it is flushed** (#10078), not as soon
+  as it is applied: about 0.1 ms later on a server disk, up to
+  `*log-flush-interval*` (5 ms) later from a `:relaxed` master. A hub
+  flushes once for each pull it answers and each push it acknowledges,
+  and a device once before it pushes, at every level.
+- **A peer's transaction that only read makes no op** (#10078). It put
+  an empty op in the peer's feed before, and moved its clock.
 - **A commit waits for a flush of the disk** (#10077): about 0.1 ms on
   a server disk with a protected write cache, 1 to 3 ms on an ordinary
   SSD, for a lone writer; several writers share one. A bulk load of
@@ -566,6 +597,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A slave killed between a transaction's counts and its mark counted
+  the transaction twice** (#10078). A slave made its counts without
+  recording the plan first, as a commit does, so the replay at its next
+  open could not tell that they were made. `tests/commit-kill.sh` with
+  `CK_ROLE=slave` found it.
+- **A slave's open applied what it had received unfiltered** (#10078).
+  `open-graph` took no `:replication-filter`, and one set after the open
+  came after the replay. It takes one now, and sets it first.
 - **A guarded query signalled on a store whose claim family was declared
   before links** (#10094), and so did compiling a rule and the type
   listings over REST and in the GUI: "`class-slots` called on ..., which

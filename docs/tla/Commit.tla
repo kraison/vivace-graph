@@ -29,13 +29,19 @@
 (*  - "kill": the process ends, between any two steps;                     *)
 (*  - "power": the machine loses power, and the log is what the disk had.  *)
 (*                                                                         *)
-(* A slave is sent the log's records up to the flushed position, and       *)
-(* takes only ids above its highest.  Its own apply is one step here, and  *)
-(* how it connects while commits go on is SlaveCatchup.tla's.              *)
+(* The feed (#10078).  Beside the store is a slave, or a device, or        *)
+(* nothing.  A slave is sent the log's records above the id it gave, up    *)
+(* to the flushed position; it appends each to a log of its own, applies   *)
+(* it and advances its mark, and an open of it applies its log's records   *)
+(* above that mark.  A device pulls the store's state as a reader finds    *)
+(* it, and is told when an op it pushed was taken, which is a commit of    *)
+(* the store's like any other.  Both come after a flush of the log.        *)
 (*                                                                         *)
 (* Not modelled: the store's own files after a power loss (#10082), the    *)
-(* steps inside one structure, the old versions of a node, a peer's        *)
-(* apply, a memory graph, segments that are retired.                       *)
+(* steps inside one structure, the old versions of a node, a memory        *)
+(* graph, segments that are retired; the slave's or the device's own disk  *)
+(* (their log is this one's code), the steps inside a slave's apply, a     *)
+(* device's merge, and more than one of either.                            *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
@@ -44,7 +50,7 @@ CONSTANTS
   MaxTx,        \* the ids there are
   Causes,
   Limit,        \* faults, kills and power losses in a run; 0: any number
-  Slave,        \* is there a slave?
+  Slave,        \* what is fed: "none", a "slave" or a "device"
   Levels,       \* the levels a commit may have
   \* The design:
   PlanFirst,    \* run the application's code before the record is appended
@@ -63,7 +69,10 @@ CONSTANTS
   FlushTo,      \* how far a flush counts: to what was "appended" when it
                 \* began, to what was "written" then, a record that failed
                 \* too, or to what is appended when it has "ended"
-  FlushAtOpen   \* an open flushes the log it found
+  FlushAtOpen,  \* an open flushes the log it found
+  SlaveStops,   \* a slave whose apply failed takes no more until an open
+  PullFlush,    \* a pull is answered once the log is flushed to its frontier
+  AckFlush      \* an op is flushed before its device is told it was taken
 
 VARIABLES
   node, row, times, highest,   \* times[t]: how often t is in the total
@@ -74,8 +83,14 @@ VARIABLES
   snap,         \* what the flush under way began with; <<>>: none
   seg,          \* how many records the earlier segments hold
   lvl,          \* each transaction's level
-  has, top,     \* what the slave has applied, and the highest of it
+  has, top,     \* what the slave has applied, and its mark
+  slog, sat,    \* the slave's own log, and the record it is applying
+  sst,          \* the slave: up, or down until its open has replayed
   link, mail,   \* is it connected, and what is on its way
+  sent,         \* the last id the store sent on this connection
+  pull,         \* the frontier of the pull being served; {}: none
+  dev,          \* the highest frontier a device has
+  told,         \* the commits a device was told were taken
   store,        \* open; stuck; doubt: stuck, a flush failed; dead; replay;
                 \* halted: its log may be behind its data, and it says so
                 \* on the disk; lost: the power went
@@ -90,7 +105,10 @@ VARIABLES
 
 places == <<node, row, times, highest, aside>>
 logs   == <<log, disk, flushed, snap, seg>>
-slave  == <<has, top, link, mail>>
+mine   == <<has, top, slog, sat, sst>>   \* the slave's own store
+wire   == <<link, mail, sent>>
+peer   == <<pull, dev, told>>
+slave  == <<mine, wire, peer>>
 env    == <<bad, short, hits>>
 who    == <<lock, pc, cur, ans>>
 vars   == <<places, logs, lvl, slave, store, who, at, owed, next, env, done>>
@@ -128,7 +146,9 @@ Init ==
   /\ aside = FALSE
   /\ log = <<>> /\ disk = <<>> /\ flushed = 0 /\ snap = <<>> /\ seg = 0
   /\ lvl = [t \in Tx |-> CHOOSE l \in Levels : TRUE]
-  /\ has = {} /\ top = 0 /\ link = FALSE /\ mail = <<>>
+  /\ has = {} /\ top = 0 /\ slog = <<>> /\ sat = 0 /\ sst = "up"
+  /\ link = FALSE /\ mail = <<>> /\ sent = 0
+  /\ pull = {} /\ dev = 0 /\ told = {}
   /\ store = "open" /\ lock = "-"
   /\ pc = [c \in Clients |-> "idle"] /\ cur = [c \in Clients |-> 0]
   /\ at = 0 /\ owed = 0 /\ next = 1
@@ -400,10 +420,10 @@ End(s) ==
   /\ pc' = [c \in Clients |-> "idle"] /\ cur' = [c \in Clients |-> 0]
   /\ at' = 0 /\ owed' = 0
   /\ aside' = (aside /\ SetAside = "disk")
-  /\ link' = FALSE /\ mail' = <<>>
+  /\ link' = FALSE /\ mail' = <<>> /\ sent' = 0 /\ pull' = {}
   /\ snap' = <<>> /\ flushed' = 0
-  /\ UNCHANGED <<node, row, times, highest, seg, lvl, has, top, next, bad,
-                 short, done, ans>>
+  /\ UNCHANGED <<node, row, times, highest, seg, lvl, mine, dev, told, next,
+                 bad, short, done, ans>>
 
 Quiet == lock = "-" /\ \A c \in Clients : pc[c] = "idle"
 
@@ -428,10 +448,11 @@ PowerLoss ==
   /\ \E s \in Left : log' = Cut(s) /\ disk' = Cut(s)
   /\ End("lost")
 
-\* A close flushes the log first.
+\* A close flushes the log first.  Where the faults of a run are counted,
+\* a close is too: a store that is closed for ever feeds nobody.
 Close == /\ store \in {"open", "stuck"} /\ Quiet
-         /\ snap = <<>> /\ flushed >= Len(log)
-         /\ End("dead") /\ UNCHANGED <<log, disk, hits>>
+         /\ snap = <<>> /\ flushed >= Len(log) /\ Hit
+         /\ End("dead") /\ UNCHANGED <<log, disk>>
 
 \* By itself, a stuck store lets go of its files, and is opened again.
 Recover == /\ store = "stuck" /\ OnFailure = "stop" /\ Quiet
@@ -497,30 +518,96 @@ Rebuild ==
   /\ UNCHANGED <<node, highest, logs, lvl, slave, store, who, at, owed, next,
                  env, done>>
 
-\* The slave.  It is sent the next record above what it was sent, when
-\* the engine takes that record to be on the disk.
+\* The slave.  It gives the id of its mark, and is sent each record
+\* above that once the engine takes the record to be on the disk.
 Connect ==
-  /\ Slave /\ ~link /\ store = "open"
-  /\ link' = TRUE /\ mail' = <<>>
-  /\ UNCHANGED <<places, logs, lvl, has, top, store, who, at, owed, next,
+  /\ Slave = "slave" /\ ~link /\ store = "open" /\ sst = "up" /\ sat = 0
+  /\ link' = TRUE /\ mail' = <<>> /\ sent' = top
+  /\ UNCHANGED <<places, logs, lvl, mine, peer, store, who, at, owed, next,
                  env, done>>
 
 Feed ==
   /\ link /\ store \in {"open", "stuck"}
-  /\ LET sent == Max({top} \cup Range(mail))
-         ready == {i \in DOMAIN log : i <= flushed /\ log[i] > sent}
-     IN ready # {} /\ mail' = Append(mail, log[Min(ready)])
-  /\ UNCHANGED <<places, logs, lvl, has, top, link, store, who, at, owed,
+  /\ LET ready == {i \in DOMAIN log : i <= flushed /\ log[i] > sent}
+     IN /\ ready # {}
+        /\ mail' = Append(mail, log[Min(ready)])
+        /\ sent' = log[Min(ready)]
+  /\ UNCHANGED <<places, logs, lvl, mine, link, peer, store, who, at, owed,
                  next, env, done>>
 
-Deliver ==
-  /\ mail # <<>>
+\* It appends the record to its own log,
+Take ==
+  /\ mail # <<>> /\ sst = "up" /\ sat = 0
   /\ mail' = Tail(mail)
-  /\ IF Head(mail) > top
-     THEN has' = has \cup {Head(mail)} /\ top' = Head(mail)
-     ELSE UNCHANGED <<has, top>>
-  /\ UNCHANGED <<places, logs, lvl, link, store, who, at, owed, next, env,
-                 done>>
+  /\ slog' = Append(slog, Head(mail)) /\ sat' = Head(mail)
+  /\ UNCHANGED <<places, logs, lvl, has, top, sst, link, sent, peer, store,
+                 who, at, owed, next, env, done>>
+
+\* applies it, and advances its mark.
+SApply ==
+  /\ sst = "up" /\ sat # 0
+  /\ has' = has \cup {sat} /\ top' = sat /\ sat' = 0
+  /\ UNCHANGED <<places, logs, lvl, slog, sst, wire, peer, store, who, at,
+                 owed, next, env, done>>
+
+\* Its apply fails.  Its mark is below a record of its log, so it takes
+\* nothing more until it has been opened again.
+SApplyFails ==
+  /\ sst = "up" /\ sat # 0 /\ Fault
+  /\ sat' = 0
+  /\ IF SlaveStops
+     THEN sst' = "down" /\ link' = FALSE /\ mail' = <<>> /\ sent' = 0
+     ELSE UNCHANGED <<sst, wire>>
+  /\ UNCHANGED <<places, logs, lvl, has, top, slog, peer, store, who, at,
+                 owed, next, bad, short, done>>
+
+\* The connection ends, or the slave's process does.
+Drop ==
+  /\ Can("kill") /\ Slave = "slave" /\ Hit
+  /\ \/ link /\ UNCHANGED <<sat, sst>>
+     \/ sst = "up" /\ sat' = 0 /\ sst' = "down"
+  /\ link' = FALSE /\ mail' = <<>> /\ sent' = 0
+  /\ UNCHANGED <<places, logs, lvl, has, top, slog, peer, store, who, at,
+                 owed, next, bad, short, done>>
+
+\* An open of the slave applies its log's records above its mark, in
+\* order, before it connects.
+SReplay ==
+  /\ sst = "down"
+  /\ LET above == {t \in Range(slog) : t > top}
+     IN IF above = {}
+        THEN sst' = "up" /\ UNCHANGED <<has, top>>
+        ELSE /\ has' = has \cup {Min(above)} /\ top' = Min(above)
+             /\ UNCHANGED sst
+  /\ UNCHANGED <<places, logs, lvl, slog, sat, wire, peer, store, who, at,
+                 owed, next, env, done>>
+
+\* The device.  A pull ships the store's state as a reader finds it: the
+\* highest id applied is its frontier.
+Pull ==
+  /\ Slave = "device" /\ store = "open" /\ pull = {}
+  /\ pull' = {highest}
+  /\ UNCHANGED <<places, logs, lvl, mine, wire, dev, told, store, who, at,
+                 owed, next, env, done>>
+
+\* It is answered once the log is flushed up to there.
+PullAnswer ==
+  /\ pull # {} /\ store \in {"open", "stuck"}
+  /\ \E f \in pull : /\ PullFlush => f = 0 \/ Flushed(f)
+                     /\ dev' = IF f > dev THEN f ELSE dev
+  /\ pull' = {}
+  /\ UNCHANGED <<places, logs, lvl, mine, wire, told, store, who, at, owed,
+                 next, env, done>>
+
+\* An op that a device pushed is a commit of the store's.  The device is
+\* told that it was taken once that commit has returned, and is flushed.
+Ack(t) ==
+  /\ Slave = "device" /\ store \in {"open", "stuck"}
+  /\ ans[t] = "ok" /\ t \notin told
+  /\ AckFlush => Flushed(t)
+  /\ told' = told \cup {t}
+  /\ UNCHANGED <<places, logs, lvl, mine, wire, pull, dev, store, who, at,
+                 owed, next, env, done>>
 
 RunsShort == /\ Can("room") /\ ~short /\ short' = TRUE
              /\ UNCHANGED <<places, logs, lvl, slave, store, who, at, owed,
@@ -541,13 +628,18 @@ Next == \/ \E c \in Clients : TakeLock(c) \/ Commit(c) \/ Trouble(c)
         \/ Flush \/ FlushFails \/ WroteIt \/ Rewrite \/ RewriteFails
         \/ Redo \/ RedoFails \/ Recover \/ Kill \/ PowerLoss
         \/ Close \/ Open \/ Replay \/ ReplayFails \/ Opened \/ Rebuild
-        \/ Connect \/ Feed \/ Deliver \/ RunsShort \/ HasRoom
+        \/ Connect \/ Feed \/ Take \/ SApply \/ SApplyFails \/ Drop
+        \/ SReplay \/ Pull \/ PullAnswer \/ (\E t \in Tx : Ack(t))
+        \/ RunsShort \/ HasRoom
 
 Spec == Init /\ [][Next]_vars
 Fair == /\ \A c \in Clients : WF_vars(Commit(c) \/ Trouble(c))
         /\ WF_vars(Flush) /\ WF_vars(Rewrite)
-        /\ SF_vars(Redo) /\ WF_vars(Recover) /\ WF_vars(Open) /\ SF_vars(Replay)
+        /\ SF_vars(Redo) /\ WF_vars(Recover) /\ WF_vars(Open)
+        /\ SF_vars(Replay)
         /\ WF_vars(Opened) /\ WF_vars(HasRoom)
+        /\ WF_vars(Connect) /\ WF_vars(Feed) /\ WF_vars(Take \/ SApply)
+        /\ WF_vars(SReplay) /\ WF_vars(PullAnswer)
 FairSpec == Spec /\ Fair
 
 ----------------------------------------------------------------------------
@@ -593,11 +685,19 @@ Sound(s) == \A i \in DOMAIN s : \A u \in done :
               s[i] # 0 /\ u < s[i] => \E j \in 1..(i - 1) : s[j] = u
 NoGaps == Sound(disk) /\ (store = "lost" => Sound(log))
 
-\* Nothing leaves the process before it is on the disk.
-NotSent == Range(mail) \cup has \subseteq Range(disk)
+\* Nothing leaves the process before it is on the disk: no record, no
+\* state that a pull ships, and no word that an op was taken.
+NotSent == Range(mail) \cup Range(slog) \cup has \cup told \cup ({dev} \ {0})
+             \subseteq Range(disk)
 
-\* A slave has every transaction up to its highest, and no other.
+\* A slave has every transaction up to its mark, and no other.
 SlaveWhole == has = {t \in done : t <= top}
+
+\* Its log holds every transaction up to its last, once and in order.
+SlaveLogWhole ==
+  /\ \A i, j \in DOMAIN slog : i < j => slog[i] < slog[j]
+  /\ Range(slog) = {t \in done : t <= Max(Range(slog))}
+  /\ has \subseteq Range(slog)
 
 \* An id is not given twice.
 FreshIds == store = "open" /\ lock = "-" =>
@@ -613,6 +713,11 @@ AlwaysSure == \A t \in Tx : ans[t] # "unsure"
 Rest == {"open", "lost", "halted"}
 ComesBack == store \notin Rest ~> store \in Rest
 Returns == \A c \in Clients : pc[c] = "wait" ~> pc[c] # "wait"
+
+\* Every commit reaches the slave in the end, and a pull is answered.
+Gone == store \in {"lost", "halted"}
+CaughtUp == Slave = "slave" => \A t \in Tx : t \in done ~> (t \in has \/ Gone)
+Answered == pull # {} ~> pull = {}
 
 Same == Permutations(Clients)
 =============================================================================

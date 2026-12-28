@@ -104,27 +104,41 @@ person's id"
                            10 *pk-author*))
       id)))
 
+(defun %ps-check-killed-merge (name)
+  "Kill a hub in NAME while it re-homes %PS-MERGE's op, and check the
+stamps its next open has."
+  (%rl-with-store (path)
+    (let ((put-back nil) (state nil))
+      (%rl-with-graph (g (%pk-policy-hub path))
+        (setf put-back (%pk-kill-in g name (constantly t) (%ps-merge g))))
+      (is-true put-back "~(~A~) is called" name)
+      (when put-back
+        (funcall put-back)
+        (%oh-leave-marker path)
+        (%rl-with-graph (g (%pk-policy-hub path :if-not-closed :recover))
+          (setf state (first (%ps-state g)))
+          (is (= 1 (length state)))
+          (is (equalp `((:age 20 . ,*pu-dev-origin*)
+                        (:name 10 . ,*pk-author*))
+                      (rest (first state)))
+              "killed in ~(~A~)" name))))))
+
 (test a-hub-killed-in-a-merge-has-its-stamps
-  "Killed with the op committed and not in the feed; before its stamps are
-made; before they are logged; and before it is known as applied.  They are
-the merge's: the field that lost keeps its own."
-  (dolist (name '(graph-db::log-transaction graph-db::apply-stamp-changes
+  "Killed with the op's record in the log and nothing else of it; before
+its stamps are made; before they are logged; and before it is known as
+applied.  They are the merge's: the field that lost keeps its own."
+  (dolist (name '(graph-db::record-committed-op
+                  graph-db::apply-stamp-changes
                   graph-db::append-to-peer-log graph-db::record-applied-op))
-    (%rl-with-store (path)
-      (let ((put-back nil) (state nil))
-        (%rl-with-graph (g (%pk-policy-hub path))
-          (setf put-back (%pk-kill-in g name (constantly t) (%ps-merge g))))
-        (is-true put-back "~(~A~) is called" name)
-        (when put-back
-          (funcall put-back)
-          (%oh-leave-marker path)
-          (%rl-with-graph (g (%pk-policy-hub path :if-not-closed :recover))
-            (setf state (first (%ps-state g)))
-            (is (= 1 (length state)))
-            (is (equalp `((:age 20 . ,*pu-dev-origin*)
-                          (:name 10 . ,*pk-author*))
-                        (rest (first state)))
-                "killed in ~(~A~)" name)))))))
+    (%ps-check-killed-merge name)))
+
+(test a-hub-of-the-files-engine-killed-in-a-merge-has-its-stamps
+  "As above, with the op committed and not in that engine's feed first."
+  (let ((*pk-files-p* t))
+    (dolist (name '(graph-db::log-transaction graph-db::apply-stamp-changes
+                    graph-db::append-to-peer-log
+                    graph-db::record-applied-op))
+      (%ps-check-killed-merge name))))
 
 (test a-killed-device-keeps-the-stamps-of-what-it-pulled
   "No .txn file has them.  Then the hub ships the node as it is, and the

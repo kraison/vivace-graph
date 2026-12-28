@@ -162,9 +162,6 @@ apply's count work: :BEFORE-JOURNAL, :JOURNAL-CLEARED,
              (funcall fun object))
            (table set)))
 
-;;; Replication - the bulk is in transaction-streaming.lisp
-
-(defgeneric replicate-transaction (transaction graph))
 
 ;;; Transaction conditions
 (define-condition validation-conflict (error)
@@ -2188,9 +2185,6 @@ write (GH #10046).")
 its nodes could not be removed (~A)"
                        (transaction-id transaction) c)))))))
 
-(defmethod apply-transaction :after (transaction (graph master-graph))
-  (replicate-transaction transaction graph))
-
 ;;;
 ;;; Serializing a transaction
 ;;;
@@ -3006,6 +3000,8 @@ takes it.  An op authored here stamps each field it changed with
               when slots
                 collect (list* (id (node w)) lamport origin slots)))))
 
+;; Tests swap it; ECL would compile a same-file call directly.
+(declaim (notinline record-committed-op))
 (defun record-committed-op (graph op changes record)
   "Put CHANGES, OP's, in the field stamps of the peer GRAPH, and note that
 it has applied OP, so that a re-homed bounce-back is deduped (design §6).
@@ -3476,18 +3472,21 @@ applied, and every one that still has a file.  A refused one may (GH
 
 (defgeneric init-replication-log (graph)
   (:method (graph)
-    (let* ((tm (transaction-manager graph))
-           (file (replication-log-file tm)))
-      (setf (replication-log tm)
-            (%posix-open file (logior +o-creat+ +o-wronly+)))
-      ;; An open finds a log of this name only when nothing was committed
-      ;; since one started it.  Part of a transaction in it was refused,
-      ;; and could not be removed then (GH #556).
-      (with-open-file (stream file :element-type '(unsigned-byte 8))
-        (let ((size (replication-log-end stream)))
-          (setf (replication-log-size tm) size)
-          (when (< size (file-length stream))
-            (mend-replication-log tm)))))))
+    ;; A store with a commit log feeds from that, and makes no file
+    ;; here (GH #10078).
+    (unless (uses-commit-log-p graph)
+      (let* ((tm (transaction-manager graph))
+             (file (replication-log-file tm)))
+        (setf (replication-log tm)
+              (%posix-open file (logior +o-creat+ +o-wronly+)))
+        ;; An open finds a log of this name only when nothing was
+        ;; committed since one started it.  Part of a transaction in it
+        ;; was refused, and could not be removed then (GH #556).
+        (with-open-file (stream file :element-type '(unsigned-byte 8))
+          (let ((size (replication-log-end stream)))
+            (setf (replication-log-size tm) size)
+            (when (< size (file-length stream))
+              (mend-replication-log tm))))))))
 
 (defun mend-replication-log (tm)
   "Cut the part of a transaction off the end of TM's replication log."
@@ -3613,6 +3612,7 @@ the disk: none of them is called for it"
                (mapc #'warn (kept-warnings committed-tx))))
         ;; A late limit leaves from the commit itself (GH #10029).
         (when (and hooks-due-p last-tx)
+          (flush-left-commit last-tx)
           (%log-skipped-hooks last-tx))))))
 
 (defgeneric add-transaction (transaction transaction-manager)
@@ -4204,8 +4204,12 @@ the log would come before those of the commit around it."
                     ;; A bulk load without a log file has no size to go by.
                     (when (and fd (writes tx))
                       (check-disk-room (graph tx) (length (bytes tx)))))
-                   ;; One that only read has no record.
-                   ((writes tx)
+                   ;; One that only read has no record.  An op that
+                   ;; a hub re-homes has, though the merge left it
+                   ;; nothing to write: its conflicts are recorded, and
+                   ;; it is known when it is pushed again (GH #558).
+                   ((or (writes tx)
+                        (and *peer-rehome-op* (peer-graph-p (graph tx))))
                     (let ((octets (assemble-tx-bytes tx)))
                       (check-disk-room (graph tx) (length octets))
                       (setf crc (crc32c octets)))))
@@ -4282,11 +4286,20 @@ the log would come before those of the commit around it."
                      ;; append (docs/commit-steps.md, step 7).
                      (if log
                          (when crc
-                           (append-log-record tx log crc)
-                           ;; On the disk before anybody can read it.
-                           (when (eq :strict (tx-level tx))
-                             (%call-naming-commit
-                              tx (lambda () (commit-log-flush log)))))
+                           (let ((op (and (peer-graph-p (graph tx))
+                                          (commit-peer-op tx))))
+                             (append-log-record tx log crc op)
+                             ;; On the disk before anybody can read it.
+                             (when (eq :strict (tx-level tx))
+                               (%call-naming-commit
+                                tx (lambda () (commit-log-flush log))))
+                             ;; Before the apply, whose last write is
+                             ;; the mark: an error here stops the store,
+                             ;; and its open has the record (GH #10045).
+                             (when op
+                               (record-committed-op (graph tx) (first op)
+                                                    (third op)
+                                                    (fourth op)))))
                          (finalize-tx-persistence tx tmp fd))
                      (setf renamed t)
                      ;; Inside the manager lock so that:
@@ -4397,14 +4410,33 @@ a .txn file for each commit, or nothing at all."
                            (graph-name (graph tx))))))
     (funcall function)))
 
-(defun append-log-record (tx log crc)
+(defun commit-peer-op (tx)
+  "What the commit of TX to a peer puts in its record after the writes,
+as (OP PACKET CHANGES RECORD): the op's identity, its packet, its stamp
+changes and their record.  The peer's clock is past the op's stamp, and
+the conflicts of a re-homed op are on the disk: once it is committed its
+merge does not run again (GH #558)."
+  (let* ((graph (graph tx))
+         (op (commit-op-identity graph))
+         (changes (op-stamp-changes tx op)))
+    (record-peer-conflicts graph (tx-conflicts tx))
+    (list op (op-identity-packet op) changes (peer-record changes))))
+
+(defun append-log-record (tx log crc &optional peer-op)
   "Append TX's record to LOG: step 7.  CRC is the CRC-32C of its BYTES.
-Signals LOG-APPEND-ERROR when the commit is to be refused."
-  (%call-naming-commit
-   tx (lambda ()
-        (setf (log-position tx)
-              (commit-log-append log (transaction-id tx) (bytes tx)
-                                 crc)))))
+With PEER-OP, COMMIT-PEER-OP's, the record is a peer's op: the identity
+and the stamps follow the writes, as in its .txn file (the spec, section
+4).  Signals LOG-APPEND-ERROR when the commit is to be refused."
+  (let ((tail (and peer-op
+                   (join-octets (second peer-op) (fourth peer-op)))))
+    (%call-naming-commit
+     tx (lambda ()
+          (setf (log-position tx)
+                (commit-log-append
+                 log (transaction-id tx) (bytes tx)
+                 (if tail (crc32c tail :crc crc) crc)
+                 :kind (if peer-op +log-peer-op+ +log-transaction+)
+                 :tail tail))))))
 
 (defun tx-level (tx)
   "TX's level: the one it was given, or its store's."
@@ -4423,6 +4455,14 @@ not known; the store has stopped then."
           (commit-log-flush-soon log)
           (%call-naming-commit
            tx (lambda () (commit-log-await log position)))))))
+
+(defun flush-left-commit (tx)
+  "Have the log flushed soon when TX took effect and its thread leaves
+before the wait of step 10: on an idle store nobody else would, and no
+slave is sent what is not flushed (GH #10078)."
+  (let ((log (commit-log (graph tx))))
+    (when (and log (log-position tx) (transaction-committed-p tx))
+      (commit-log-flush-soon log))))
 
 (defun stop-store (graph cause)
   "Have GRAPH begin and commit no transaction until it is closed and
@@ -4455,24 +4495,42 @@ format, which MIGRATE-GRAPH opens to read, gets neither (GH #543)."
     (when (and keeps-p (/= found +log-storage-version+))
       (set-byte heap +memory-storage-version-offset+
                 +log-storage-version+))
+    ;; A store that feeds says so in its files: an open in another
+    ;; role must not retire what a slave or a device has yet to get.
+    (when (and keeps-p (journals-own-feed-p graph))
+      (ensure-directories-exist directory)
+      (note-commit-log-feed directory))
     (when (or keeps-p
               (and (probe-file directory) (%segment-files directory)))
       (setf (commit-log graph)
             (open-commit-log
              directory
-             :mark (load-highest-transaction-id graph)
+             ;; A feed's segments stay until GH #10080.
+             :mark (if (commit-log-feed-p directory)
+                       0
+                       (load-highest-transaction-id graph))
              :with-lock (lambda (function)
                           (with-transaction-manager-lock (tm)
                             (funcall function)))
              :on-stop (lambda (cause) (stop-store graph cause)))))))
 
+(defun feeds-from-log-p (graph)
+  "True when GRAPH's commit log is one that slaves or devices are sent
+from, by this role or an earlier one: none of its segments goes until
+GH #10080."
+  (and (commit-log graph)
+       (commit-log-feed-p (commit-log-directory (commit-log graph)))))
+
 (defun close-store-log (graph)
   "Flush and close GRAPH's commit log, if it has one open.  Its segments
-at or below the last id this session applied go, but the last."
+at or below the last id this session applied go, but the last, unless
+the log is a feed."
   (when (commit-log graph)
     ;; Not the id file: a close must not fail on it (GH #168).
-    (close-commit-log (shiftf (commit-log graph) nil)
-                      :mark (or (watermark-cache graph) 0))))
+    (let ((mark (if (feeds-from-log-p graph)
+                    0
+                    (or (watermark-cache graph) 0))))
+      (close-commit-log (shiftf (commit-log graph) nil) :mark mark))))
 
 (defun commit-log-replay-due-p (graph)
   "True when GRAPH's commit log holds a record above the highest id
@@ -4481,6 +4539,12 @@ applied: one that an open is to apply."
     (and log
          (> (commit-log-highest-id log)
             (load-highest-transaction-id graph)))))
+
+(defun record-packets-end (body)
+  "Where the header and the writes end in BODY, a record's: what is
+sent.  A peer's op goes on from there (+LOG-PEER-OP+)."
+  (+ +tx-header-size+
+     (write-size (deserialize-tx-header-vector body))))
 
 (defun load-tx-octets (octets)
   "The TX-HEADER, with its writes, of a transaction's OCTETS as
@@ -4501,21 +4565,45 @@ octet ~D of ~D" offset end))
                     collect (deserialize-tx-write-vector (packet))))
         header))))
 
-(defun %replay-record (graph id body newest-p)
-  "Apply the transaction ID of GRAPH's log, whose record's body is BODY.
-Only the newest's count work can be in doubt (GH #521)."
-  (let* ((transaction (make-instance
-                       'recovery-transaction
-                       :transaction-id id
-                       :writes (writes (load-tx-octets body))))
-         (*peer-rehome-op* nil)
-         (*add-to-indexes-unless-present-p* t)
-         (*skip-list-sole-writer-p* t)
-         (*count-replay* (count-replay-mode graph id newest-p)))
-    (with-warnings-after
-      (with-id-file (graph)
-        (holding-off-interrupts
-          (apply-transaction transaction graph))))))
+(defun load-peer-tail (body)
+  "The op, (OP-ID ORIGIN LAMPORT), and its stamp changes, of BODY, a
+record's of +LOG-PEER-OP+: they follow its writes."
+  (let* ((start (record-packets-end body))
+         (stamps (+ start +peer-meta-packet-size+))
+         (size (deserialize-uint64 body stamps)))
+    (multiple-value-bind (origin op-id lamport)
+        (deserialize-peer-meta body start)
+      (values (list op-id origin lamport)
+              (deserialize (subseq body (+ stamps 8) (+ stamps 8 size)))))))
+
+(defun %replay-record (graph id kind body newest-p)
+  "Apply the transaction ID of GRAPH's log, whose record is of KIND with
+the body BODY.  A peer's op is applied as its author's, with its stamps,
+and is known as applied when it comes back (GH #555, #10041).  Only the
+newest's count work can be in doubt (GH #521)."
+  (multiple-value-bind (op stamps)
+      (if (= kind +log-peer-op+)
+          (load-peer-tail body)
+          (values nil nil))
+    (let* ((transaction (make-instance
+                         'recovery-transaction
+                         :transaction-id id
+                         :writes (writes (load-tx-octets body))
+                         :op op :stamps stamps))
+           (*peer-rehome-op* op)
+           (*add-to-indexes-unless-present-p* t)
+           (*skip-list-sole-writer-p* t)
+           (*count-replay* (count-replay-mode graph id newest-p)))
+      (with-warnings-after
+        (with-id-file (graph)
+          (holding-off-interrupts
+            ;; Before the apply, as in the commit: the mark is the
+            ;; apply's last write, and no replay comes back after it.
+            (when (and op (peer-graph-p graph))
+              (apply-stamp-changes graph stamps)
+              (unless (op-applied-p graph (first op))
+                (record-applied-op graph (first op) (third op))))
+            (apply-transaction transaction graph)))))))
 
 (defun replay-commit-log (graph)
   "Apply the records of GRAPH's commit log above the highest id applied,
@@ -4525,15 +4613,16 @@ first of them was applied in part."
     (when log
       (let ((records '()))
         (map-commit-log (lambda (id kind body)
-                          (when (= kind +log-transaction+)
-                            (push (cons id body) records)))
+                          (when (or (= kind +log-transaction+)
+                                    (= kind +log-peer-op+))
+                            (push (list id kind body) records)))
                         log :above (load-highest-transaction-id graph))
         (when records
           (check-disk-room graph (reduce #'+ records
                                          :key (lambda (record)
-                                                (length (cdr record))))))
-        (loop for ((id . body) . more) on (nreverse records)
-              do (%replay-record graph id body (null more)))))))
+                                                (length (third record))))))
+        (loop for ((id kind body) . more) on (nreverse records)
+              do (%replay-record graph id kind body (null more)))))))
 
 
 ;;; Recovering/restoring transactions

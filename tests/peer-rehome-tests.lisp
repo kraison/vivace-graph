@@ -34,23 +34,18 @@
          (close-graph ,g :snapshot-p nil)))))
 
 (defun feed-op-ids (graph)
-  "The op-ids of every authored op in GRAPH's replication logs (the pull feed)."
+  "The op-ids of every authored op in GRAPH's feed (the pull feed)."
   (let ((*graph* graph) (ids '()))
-    (dolist (log (graph-db::applicable-replication-logs 0 graph) (nreverse ids))
-      (ignore-errors
-       (with-open-file (in log :element-type '(unsigned-byte 8))
-         (loop
-           (let ((meta (handler-case (graph-db::read-stream-packet in) (error () nil))))
-             (unless meta (return))
-             (let ((txh-vec (handler-case (graph-db::read-stream-packet in) (error () nil))))
-               (unless txh-vec (return))
-               (let ((wc (graph-db::write-count (graph-db::deserialize-tx-header-vector txh-vec))))
-                 (dotimes (i wc) (handler-case (graph-db::read-stream-packet in) (error () (return))))
-                 (multiple-value-bind (origin op-id lamport op-class)
-                     (graph-db::deserialize-peer-meta meta)
-                   (declare (ignore origin lamport))
-                   (when (= op-class graph-db::+peer-op-authored+)
-                     (push op-id ids))))))))))))
+    (graph-db::map-peer-ops
+     (lambda (meta header writes)
+       (declare (ignore header writes))
+       (multiple-value-bind (origin op-id lamport op-class)
+           (graph-db::deserialize-peer-meta meta)
+         (declare (ignore origin lamport))
+         (when (= op-class graph-db::+peer-op-authored+)
+           (push op-id ids))))
+     graph :upto :appended)
+    (nreverse ids)))
 
 (defun id-in (id list) (member id list :test #'equalp))
 

@@ -184,12 +184,16 @@ and give it the CRC that goes with that."
                              :master-p t :replication-port 0
                              :replication-key "k"))
 
-(test a-master-keeps-its-files
+(test a-store-of-the-files-engine-keeps-its-files
+  "A master as an engine before the commit log made it
+\(*COMMITS-TO-FILES-P*): no log, and the older storage version.  A
+master of today: tests/commit-feed-tests.lisp."
   (with-temp-directory (dir)
     (let* ((path (namestring dir))
-           (g (make-graph :cs-graph path :buffer-pool-size 1000
-                                         :master-p t :replication-port 0
-                                         :replication-key "k"))
+           (g (let ((graph-db::*commits-to-files-p* t))
+                (make-graph :cs-graph path :buffer-pool-size 1000
+                                           :master-p t :replication-port 0
+                                           :replication-key "k")))
            (*graph* g))
       (unwind-protect
            (progn
@@ -217,10 +221,26 @@ must not wait for the next open as a plain one."
             (graph-db::commit-log-append log id body
                                          (graph-db::crc32c body))
             (graph-db::close-commit-log log))))
-      (let* ((g (%du-open-master path)) (*graph* g))
+      ;; By the files' engine, which keeps no log: it is closed again
+      ;; once it is applied.
+      (let* ((g (let ((graph-db::*commits-to-files-p* t))
+                  (%du-open-master path)))
+             (*graph* g))
         (unwind-protect
              (progn (is (equal after (%cs-state g)))
                     (is (null (graph-db::commit-log g))))
+          (%cs-close g))))))
+
+(test a-plain-store-opened-as-a-master-applies-its-log-and-keeps-it
+  (let ((after (%du-after)))
+    (%du-with-store (g path)
+      (%cs-commit)
+      (%cs-close g)
+      (leave-last-commit-to-replay g)
+      (let* ((g (%du-open-master path)) (*graph* g))
+        (unwind-protect
+             (progn (is (equal after (%cs-state g)))
+                    (is (not (null (graph-db::commit-log g)))))
           (%cs-close g))))))
 
 (defun %du-call-with-failing-log-writes (g function)
@@ -735,14 +755,15 @@ that the store was not closed."
 
 (test which-stores-keep-a-commit-log
   (with-temp-directory (dir)
-    (dolist (role '(:commit :peer :memory))
+    (dolist (role '(:commit :peer :files :memory))
       (let ((g (%cs-make role (format nil "~A~(~A~)/" dir role))))
         (unwind-protect
              (progn
-               (is (eq (eq role :commit)
+               ;; Every store on disk; a memory graph from GH #10079.
+               (is (eq (not (member role '(:memory :files)))
                        (not (null (graph-db::uses-commit-log-p g))))
                    "~A" role)
-               (is (eq (eq role :commit)
+               (is (eq (not (member role '(:memory :files)))
                        (not (null (graph-db::commit-log g))))
                    "~A" role))
           (%cs-close g))))))

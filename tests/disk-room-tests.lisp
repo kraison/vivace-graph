@@ -160,8 +160,7 @@ with room the slave goes on."
           (make-ix-claim :ns "ops" :rel "at"
                          :key (make-string (expt 2 20)
                                            :initial-element #\a)))
-        (values (graph-db::handshake-plist g)
-                (%sv-log-transactions (graph-db::replication-log-file g))))
+        (values (graph-db::handshake-plist g) (%sv-logged g)))
     (destructuring-bind ((id . tx)) txs
       (let ((room (list *dr-enough*)))
         (flet ((session (s) (apply #'%sv-send s tx)))

@@ -1132,3 +1132,326 @@ is not known, so the commit is not told that nothing happened."
               "transaction 42" "A-STORE" "not known" "the disk" "close"))
     (is (says (make-condition 'graph-db:commit-not-durable :cause "x")
               "Whether transaction stands"))))
+
+;;; --- Read while it is written (GH #10078) ---------------------------------
+
+(defun %lg-kinds (log &rest keys)
+  "LOG's records, each (id kind body), by MAP-COMMIT-LOG's KEYS."
+  (let ((records '()))
+    (apply #'graph-db::map-commit-log
+           (lambda (id kind body) (push (list id kind body) records))
+           log keys)
+    (nreverse records)))
+
+(defun %lg-pattern (id)
+  "A body that only the record ID has."
+  (let ((body (graph-db::make-byte-vector (1+ (mod (* id 7919) 4096)))))
+    (dotimes (i (length body) body)
+      (setf (aref body i) (mod (+ id i) 256)))))
+
+(defun %lg-seconds (thunk)
+  (let ((start (get-internal-real-time)))
+    (funcall thunk)
+    (/ (- (get-internal-real-time) start)
+       internal-time-units-per-second)))
+
+(defmacro %lg-with-log ((log dir &rest keys) &body body)
+  `(%lg-with-directory (,dir)
+     (let ((,log (graph-db::open-commit-log ,dir ,@keys)))
+       (unwind-protect (progn ,@body)
+         (graph-db::close-commit-log ,log)))))
+
+(defun %lg-call-with-reads (during function)
+  "Call FUNCTION while each %POSIX-PREAD-OCTETS first calls DURING."
+  (%af-call-swapping
+   'graph-db::%posix-pread-octets
+   (lambda (old)
+     (lambda (&rest arguments)
+       (funcall during)
+       (apply old arguments)))
+   function))
+
+(test the-flushed-id-follows-a-flush
+  (%lg-with-log (log dir)
+    (dolist (id '(2 5 9)) (%lg-append log id (%lg-body 20)))
+    (is (= 0 (graph-db::commit-log-flushed-id log)))
+    (is (= 9 (graph-db::commit-log-appended-id log)))
+    (graph-db::commit-log-flush log)
+    (is (= 9 (graph-db::commit-log-flushed-id log)))
+    (%lg-append log 12 (%lg-body 20))
+    (is (= 9 (graph-db::commit-log-flushed-id log)))
+    (is (= 12 (graph-db::commit-log-appended-id log)))))
+
+(test an-open-finds-its-flushed-id
+  (%lg-with-directory (dir)
+    (%lg-fill dir (%lg-some '(2 5 9)))
+    (let ((log (graph-db::open-commit-log dir)))
+      (unwind-protect
+           (progn (is (= 9 (graph-db::commit-log-flushed-id log)))
+                  (is (= 9 (graph-db::commit-log-appended-id log))))
+        (graph-db::close-commit-log log)))))
+
+(test a-reader-stops-at-the-id-it-is-given
+  (%lg-with-log (log dir)
+    (dolist (id '(2 5 9)) (%lg-append log id (%lg-body 20)))
+    (is (equal '(2 5) (mapcar #'first (%lg-kinds log :upto 5))))
+    (is (equal '(2 5) (mapcar #'first (%lg-kinds log :upto 8))))
+    (is (equal '(9) (mapcar #'first (%lg-kinds log :above 5))))
+    (is (equal '(5) (mapcar #'first (%lg-kinds log :above 2 :upto 5))))
+    (is (null (%lg-kinds log :above 9)))))
+
+(test a-reader-goes-on-from-where-it-stopped
+  (%lg-with-log (log dir)
+    (dolist (id '(2 5 9)) (%lg-append log id (%lg-body 20)))
+    (let ((reads 0) (place nil) (ids '()))
+      (%lg-call-with-reads
+       (lambda () (incf reads))
+       (lambda ()
+         (flet ((more (upto)
+                  (setf place
+                        (graph-db::map-commit-log
+                         (lambda (id kind body)
+                           (declare (ignore kind body))
+                           (push id ids))
+                         log :above (or (first ids) 0) :upto upto
+                             :from place))))
+           (more 5)
+           (is (equal '(5 2) ids))
+           (is (plusp reads) "the reads are counted")
+           (setf reads 0)
+           (more 9)
+           (is (equal '(9 5 2) ids))
+           ;; The head and the body of one record, and the look for
+           ;; the next: nothing before its place is read again.
+           (is (<= reads 3))
+           (%lg-append log 12 (%lg-body 20))
+           (more 12)
+           (is (equal '(12 9 5 2) ids))))))))
+
+(test a-reader-beside-a-writer-sees-whole-records-only
+  (%lg-with-log (log dir)
+    (let* ((count 2000)
+           (done nil)
+           (bad '())
+           (writer (%lg-thread
+                    (lambda ()
+                      (unwind-protect
+                           (loop for id from 1 to count
+                                 do (%lg-append-locked log id
+                                                       (%lg-pattern id))
+                                    (when (zerop (mod id 10))
+                                      (graph-db::commit-log-flush log)))
+                        (setf done t))))))
+      (setf *lg-thread-error* nil)
+      (loop for finished = done
+            for upto = (graph-db::commit-log-flushed-id log)
+            for above = (max 0 (- upto 60))
+            for records = (%lg-kinds log :above above :upto upto)
+            do (unless (equal (mapcar #'first records)
+                              (loop for id from (1+ above) to upto
+                                    collect id))
+                 (push (list :ids above upto (mapcar #'first records))
+                       bad))
+               (loop for (id nil body) in records
+                     unless (equalp body (%lg-pattern id))
+                       do (push (list :body id) bad))
+            until (or finished bad))
+      (bt:join-thread writer)
+      (is (null *lg-thread-error*))
+      (is (null bad))
+      (graph-db::commit-log-flush log)
+      (is (= count (length (%lg-kinds log :upto count)))))))
+
+(test a-reader-keeps-its-place-beside-a-writer-that-rolls
+  "As a master's session does: it goes on from the place its last read
+gave, while the writer fills one segment after another."
+  (let ((size graph-db::*log-segment-size*))
+    (unwind-protect
+         (progn
+           ;; For the writer's thread too.
+           (setf graph-db::*log-segment-size* 16384)
+           (%lg-with-log (log dir)
+             (let* ((count 1500)
+                    (done nil)
+                    (bad '())
+                    (place nil)
+                    (last 0)
+                    (writer
+                      (%lg-thread
+                       (lambda ()
+                         (unwind-protect
+                              (loop for id from 1 to count
+                                    do (%lg-append-locked log id
+                                                          (%lg-pattern id))
+                                       (when (zerop (mod id 7))
+                                         (graph-db::commit-log-flush log)))
+                           (setf done t))))))
+               (setf *lg-thread-error* nil)
+               (flet ((more ()
+                        (setf place
+                              (graph-db::map-commit-log
+                               (lambda (id kind body)
+                                 (declare (ignore kind))
+                                 (unless (and (= id (1+ last))
+                                              (equalp body (%lg-pattern id)))
+                                   (push (list last id) bad))
+                                 (setf last id))
+                               log :above last
+                                   :upto (graph-db::commit-log-flushed-id log)
+                                   :from place))))
+                 (loop for finished = done
+                       do (more)
+                       until (or finished bad))
+                 (bt:join-thread writer)
+                 (graph-db::commit-log-flush log)
+                 (more))
+               (is (null *lg-thread-error*))
+               (is (null bad) "~S" (first bad))
+               (is (= count last))
+               (is (< 20 (length (%lg-files dir)))))))
+      (setf graph-db::*log-segment-size* size))))
+
+(test a-reader-goes-across-segments
+  (let ((graph-db::*log-segment-size* 4096))
+    (%lg-with-log (log dir)
+      (loop for id from 1 to 40 do (%lg-append log id (%lg-pattern 3)))
+      (graph-db::commit-log-flush log)
+      (is (< 5 (length (%lg-files dir))))
+      (is (equal (loop for id from 1 to 40 collect id)
+                 (mapcar #'first (%lg-kinds log :upto 40))))
+      (is (equal '(31 32 33)
+                 (mapcar #'first (%lg-kinds log :above 30 :upto 33)))))))
+
+(defun %lg-append-with-tail (log id body tail kind)
+  (graph-db::commit-log-append
+   log id body (graph-db::crc32c tail :crc (graph-db::crc32c body))
+   :kind kind :tail tail))
+
+(test a-record-keeps-its-kind-and-its-tail
+  (%lg-with-directory (dir)
+    (let ((body (%lg-body 300)) (tail (%lg-body 70))
+          (log (graph-db::open-commit-log dir)))
+      (%lg-append log 3 (%lg-body 10))
+      (%lg-append-with-tail log 4 body tail graph-db::+log-peer-op+)
+      (%lg-append log 6 (%lg-body 10))
+      (flet ((check (log)
+               (let ((records (%lg-kinds log)))
+                 (is (equal '(3 4 6) (mapcar #'first records)))
+                 (is (equal (list graph-db::+log-transaction+
+                                  graph-db::+log-peer-op+
+                                  graph-db::+log-transaction+)
+                            (mapcar #'second records)))
+                 (is (equalp (concatenate 'vector body tail)
+                             (third (second records)))))))
+        (check log)
+        (graph-db::close-commit-log log)
+        ;; An open sums each record: a wrong sum would cut the log.
+        (let ((log (graph-db::open-commit-log dir)))
+          (unwind-protect (check log)
+            (graph-db::close-commit-log log)))))))
+
+(test a-tail-is-written-again-when-a-flush-fails
+  (%lg-with-directory (dir)
+    (let ((body (%lg-body 300)) (tail (%lg-body 70))
+          (log (graph-db::open-commit-log dir)))
+      (%lg-append log 1 (%lg-body 10))
+      (graph-db::commit-log-flush log)
+      (%lg-fail-the-first-flush
+       log (%lg-append-with-tail log 2 body tail graph-db::+log-peer-op+))
+      (graph-db::close-commit-log log)
+      (let ((log (graph-db::open-commit-log dir)))
+        (unwind-protect
+             (let ((records (%lg-kinds log)))
+               (is (equal '(1 2) (mapcar #'first records)))
+               (is (= graph-db::+log-peer-op+ (second (second records))))
+               (is (equalp (concatenate 'vector body tail)
+                           (third (second records)))))
+          (graph-db::close-commit-log log))))))
+
+(test a-log-in-doubt-keeps-its-flushed-id
+  (%lg-with-log (log dir)
+    (%lg-append log 1 (%lg-body 10))
+    (%lg-append log 2 (%lg-body 10))
+    (graph-db::commit-log-flush log)
+    (%lg-fail-the-first-flush log (%lg-append log 3 (%lg-body 10)))
+    (is (= 2 (graph-db::commit-log-flushed-id log)))
+    (is (= 3 (graph-db::commit-log-appended-id log)))
+    (is (equal '(1 2)
+               (mapcar #'first
+                       (%lg-kinds log :upto (graph-db::commit-log-flushed-id
+                                             log)))))
+    ;; No flush will come: a wait says so at once.
+    (let ((id nil))
+      (is (> 1 (%lg-seconds
+                (lambda ()
+                  (setf id (graph-db::commit-log-wait-flushed log 2 5))))))
+      (is (= 2 id)))))
+
+(test a-wait-ends-with-a-flush-and-with-its-time
+  (%lg-with-log (log dir)
+    (%lg-append log 1 (%lg-body 10))
+    (let ((id nil))
+      (is (<= 0.2 (%lg-seconds
+                   (lambda ()
+                     (setf id (graph-db::commit-log-wait-flushed
+                               log 0 0.2))))
+              1))
+      (is (= 0 id))
+      (let ((flusher (%lg-thread (lambda ()
+                                   (sleep 0.3)
+                                   (graph-db::commit-log-flush log)))))
+        (is (> 2 (%lg-seconds
+                  (lambda ()
+                    (setf id (graph-db::commit-log-wait-flushed
+                              log 0 5))))))
+        (is (= 1 id))
+        (bt:join-thread flusher))
+      ;; Flushed already: it does not wait.
+      (is (> 0.1 (%lg-seconds
+                  (lambda ()
+                    (graph-db::commit-log-wait-flushed log 0 5))))))))
+
+(test a-cut-record-is-never-read
+  (dolist (how '(:half :whole))
+    (%lg-with-log (log dir)
+      (%lg-append log 1 (%lg-body 30))
+      (%lg-call-with-writes
+       (%lg-failing-write how)
+       (lambda ()
+         (signals graph-db:log-append-error
+           (%lg-append log 2 (%lg-body 30)))))
+      (is (= 1 (graph-db::commit-log-appended-id log)))
+      (is (equal '(1)
+                 (mapcar #'first
+                         (%lg-kinds log :upto (graph-db::commit-log-appended-id
+                                               log)))))
+      (%lg-append log 2 (%lg-body 30))
+      (is (= 2 (graph-db::commit-log-appended-id log))))))
+
+(test a-flush-beside-an-append-counts-what-is-whole
+  "The appended id moves with its position, after the record is written:
+a flush that comes during the write does not count the record."
+  (%lg-with-log (log dir)
+    (%lg-append log 1 (%lg-body 30))
+    (let ((gate (bt:make-semaphore)) (inside (bt:make-semaphore))
+          (writes 0))
+      (%lg-call-with-writes
+       (lambda (old fd octets offset)
+         ;; The second record's head is written; its body waits.
+         (when (= 2 (incf writes))
+           (bt:signal-semaphore inside)
+           (bt:wait-on-semaphore gate :timeout 30))
+         (funcall old fd octets offset))
+       (lambda ()
+         (let ((appender (%lg-thread
+                          (lambda ()
+                            (%lg-append-locked log 2 (%lg-body 30))))))
+           (is (bt:wait-on-semaphore inside :timeout 30))
+           (graph-db::commit-log-flush-due log)
+           (is (= 1 (graph-db::commit-log-flushed-id log)))
+           (is (= 1 (graph-db::commit-log-appended-id log)))
+           (is (equal '(1) (mapcar #'first (%lg-kinds log :upto 1))))
+           (bt:signal-semaphore gate)
+           (bt:join-thread appender)
+           (graph-db::commit-log-flush log)
+           (is (= 2 (graph-db::commit-log-flushed-id log)))))))))
