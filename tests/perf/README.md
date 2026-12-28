@@ -49,7 +49,9 @@ release wiring are in `docs/perf-baselines.md` (GH #253).
 - `bench-commit-writers` (in `benchmarks.lisp`, GH #10056) — 1, 4 and 16
   writers that do not conflict: what the manager lock costs. Alone:
   `PERF_SCALE=normal tests/perf/run-bench.sh bench-commit-writers`, with
-  `LOCK_TRIES=0` for the plain lock or `LOCK_TRIERS=N`.
+  `LOCK_TRIES=0` for the plain lock or `LOCK_TRIERS=N`, and
+  `DURABILITY=strict`, `flushed` or `relaxed` for the store's level
+  (GH #10081).
 - `lock-waits.lisp` — how long one thread waits for the manager lock
   (GH #10063): `WRITERS=16 tests/perf/run-bench.sh lock-waits`, a script
   of its own, not in `run-perf`.
