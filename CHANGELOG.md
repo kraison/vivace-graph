@@ -198,9 +198,9 @@ between releases; cutting a release renames it to the new version and dates it.
   grows also commits the filesystem's journal for the new length; a
   flush of one with its room writes the records alone. A roll and a
   close cut a segment back to its records, an open cuts what a killed
-  process left, and a record that cannot be written takes the room
-  with it. A store's `tx/` holds up to a mebibyte more while it is
-  open, and a full disk refuses a commit that much sooner.
+  process left in the last one, and a record that cannot be written
+  takes the room with it. A store's `tx/` holds up to a mebibyte more
+  while it is open, and a full disk refuses a commit that much sooner.
 - **BREAKING: a plain store on disk is at storage version 4**
   (#10077). Its commits go to a commit log in place of a `.txn` file
   each, and an open applies the records above the highest id applied

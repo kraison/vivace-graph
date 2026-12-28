@@ -81,7 +81,12 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   is then refused with `log-append-error`, and the next one tries again;
   other commits wait meanwhile. An old log file that is held stays, and a
   later open or close deletes it (#10091). A transaction whose record is
-  longer than 1 GiB is refused with `log-append-error`.
+  longer than 1 GiB is refused with `log-append-error`. The file that
+  is appended to is longer than its records, by zeros (#10090). It is
+  cut back when a new file is begun and at a close, and a cut waits up
+  to a second for a program that has the file mapped; a cut that fails
+  then is logged and the file keeps its zeros. After a kill the next
+  open cuts the last file, and signals when it cannot.
 - A master's session, a hub's pull and a device's push read the log's
   files while it is appended to, through a handle of their own.
 - A memory graph has a file for each commit instead, and so has a store

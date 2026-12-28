@@ -489,10 +489,11 @@ As built:
   write in a flush.
 - **The append makes the room, and flushes nothing for it.** An
   append whose record would pass the room first writes zeros from
-  there to a boundary ahead (`%give-room`), then its record inside.
-  The commit's own flush carries the zeros and the new length, once;
-  the flushes after it find no metadata to commit. No thread makes
-  room ahead of need.
+  where the record will end to a boundary ahead (`%give-room`), then
+  its record: no octet of a record is written twice, however large it
+  is. The commit's own flush carries the zeros and the new length,
+  once; the flushes after it find no metadata to commit. No thread
+  makes room ahead of need.
 - **The room doubles from 64 KiB to steps of 1 MiB**
   (`*log-room-first*`, `*log-room-step*`): twice the records' end, at
   most a step past it, never less than the record needs, as a multiple
@@ -501,12 +502,16 @@ As built:
 - **A segment that is no longer appended to is its records.** A roll
   cuts the old segment's room off, and so does a close. An open
   already cut the last segment at its first record that is not whole,
-  which takes a killed process's room with it. Two exceptions, both a
-  log that has stopped: its close leaves the last segment as it is,
-  for the open to read what is whole in it; and the segment whose
+  which takes a killed process's room with it. Four cases leave a
+  segment its room. A log that has stopped is not cut at its close:
+  the open reads what is whole in its last segment. The segment whose
   flush failed keeps its room when the unflushed records are written
-  to a new one. Nothing reads either by its length: an earlier
-  segment is read up to the end its successor names.
+  to a new one. A cut that fails, at a roll or a close, is logged and
+  no more. And a kill between the making of a new segment and the cut
+  of the old one leaves the old one, which is no longer the last, as
+  it was. Nothing reads any of them by its length: an earlier segment
+  is read up to the end its successor names, and the last one is cut
+  by the next open.
 - **A reader stops at the room.** A record's length is at least 13
   octets and its id is above the one before it; the room's are 0. A
   reader beside the writer (`map-commit-log`) bounds itself by the
