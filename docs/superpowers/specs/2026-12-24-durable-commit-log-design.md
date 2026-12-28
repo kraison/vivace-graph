@@ -251,6 +251,13 @@ replay goes by:
   it answers one, it flushes the log up to that pull's frontier, at
   every level. **An op it re-homes is flushed before the device is
   told that it was taken**, on a `:relaxed` store too.
+  That flush is the only one a push waits for: a re-home's commit
+  waits for none of its own unless the hub is `:strict`, and its
+  hooks run before it is on the disk (#10098, 2026-12-28: with a
+  flush for each op a push was 13 to 20% slower than before the log
+  on the production host; with one for the push it is 34 to 47%
+  faster than that there, and four to five times faster on an NVMe
+  whose flush takes a millisecond; `docs/perf-baselines.md`).
 - **A slave appends what it receives to its own log**, applies, and
   advances its mark. A `:strict` slave flushes each record before it
   applies it. At the other levels the log's thread flushes within

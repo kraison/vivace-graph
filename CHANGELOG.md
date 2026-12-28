@@ -212,6 +212,14 @@ between releases; cutting a release renames it to the new version and dates it.
   `*log-flush-interval*` (5 ms) later from a `:relaxed` master. A hub
   flushes once for each pull it answers and each push it acknowledges,
   and a device once before it pushes, at every level.
+- **A hub flushes once for a push, not once for each op** (#10098).
+  The commits that take a device's ops in wait for no flush of their
+  own: the hub flushes its log before it acknowledges the push, as it
+  did, and that is what the device goes by. Their after-commit hooks
+  therefore run before the ops are on the disk. A hub opened `:strict`
+  is as it was. A push of 45 to 50 ops is 34 to 47% faster on the
+  production machine, and four to five times faster on an NVMe whose
+  flush takes a millisecond (`docs/perf-baselines.md`).
 - **A peer's transaction that only read makes no op** (#10078). It put
   an empty op in the peer's feed before, and moved its clock.
 - **A commit waits for a flush of the disk** (#10077): about 0.1 ms on
@@ -597,6 +605,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A slave that could not go on ended its process** where the debugger
+  is off (#10097). A handshake that does not match, a record that
+  cannot be applied and a store that has stopped are signalled in the
+  slave's receiving thread on purpose; nothing handled them there, and
+  an unhandled error in a thread ends such an image. The thread now
+  logs the error and ends, and the new `replication-ended-by` returns
+  it; `start-replication` drops it. The same for a master's or a hub's
+  listener whose port is taken, and for a device's writer.
 - **A slave killed between a transaction's counts and its mark counted
   the transaction twice** (#10078). A slave made its counts without
   recording the plan first, as a commit does, so the replay at its next

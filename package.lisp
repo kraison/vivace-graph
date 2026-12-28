@@ -306,6 +306,7 @@
            #:cross-graph-transaction-error
            #:duplicate-node-class-error
            #:master-host
+           #:replication-ended-by
            #:replication-port
            #:slave-socket
            #:replication-key

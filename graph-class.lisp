@@ -353,8 +353,19 @@ between (GH #10061)."
         (call-with-transaction-manager-lock function tm)
         (funcall function))))
 
+(defgeneric replication-ended-by (graph)
+  (:documentation
+   "=> the error that ended a replication thread of GRAPH: a slave's
+following of its master, a master's or a hub's listener, a device's
+writer; or NIL.  START-REPLICATION drops it.  The thread's name and the
+error are logged when it ends (GH #10097).")
+  (:method (graph)
+    (declare (ignore graph))
+    nil))
+
 (defclass master-graph (graph)
   ((replication-mbox :accessor replication-mbox :initarg :replication-mbox)
+   (replication-ended-by :accessor replication-ended-by :initform nil)
    (replication-listener :accessor replication-listener :initarg :replication-listener)
    (stop-replication-p :accessor stop-replication-p :initarg :stop-replication-p :initform nil)
    (slaves :accessor slaves :initarg :slaves :initform ())
@@ -365,6 +376,7 @@ between (GH #10061)."
    (slave-socket :accessor slave-socket :initarg :slave-socket)
    (stop-replication-p :accessor stop-replication-p :initarg :stop-replication-p :initform nil)
    (slave-thread :accessor slave-thread :initarg :slave-thread :initform nil)
+   (replication-ended-by :accessor replication-ended-by :initform nil)
    (master-txn-id :accessor master-txn-id :initarg :master-txn-id)
    ;; Subset replication: when non-nil, a predicate (NODE) -> generalized boolean.
    ;; Each replicated transaction's writes are filtered through it on apply, so
@@ -532,7 +544,8 @@ writes the table whole."
                         (alive but stalled), so the barrier wait need not race a wall clock.")
    (stop-replication-p :accessor stop-replication-p :initarg :stop-replication-p
                        :initform nil)
-   (peer-thread :accessor peer-thread :initarg :peer-thread :initform nil)))
+   (peer-thread :accessor peer-thread :initarg :peer-thread :initform nil)
+   (replication-ended-by :accessor replication-ended-by :initform nil)))
 
 ;; NODE-ORIGINS is a PEER-GRAPH slot, but UNIQUE-CONSTRAINT reads it off any graph.
 ;; The fallback lives here, in core, not with the rest of the peer code: it is in

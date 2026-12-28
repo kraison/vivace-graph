@@ -1526,7 +1526,8 @@ node update field-by-field inside the transaction body, and preserving the origi
 op-id/origin/lamport on the re-journaled feed entry (via *PEER-REHOME-OP*, design
 §5).  The conflicts the merge surfaces and its per-field stamps go with the
 transaction, which records them as it commits (GH #558, #562): those of the OCC
-attempt that commits, and no other's.
+attempt that commits, and no other's.  The commit waits for no flush, unless
+GRAPH is :STRICT: the caller flushes before it tells the device (GH #10098).
 Returns T if applied, NIL if a duplicate, and the ids of the nodes of which a
 field lost to a later edit."
   (if (op-applied-p graph (peer-op-op-id op))
@@ -1537,7 +1538,13 @@ field lost to a later edit."
             (op-id (peer-op-op-id op))
             (lost '()))
         (let ((*peer-rehome-op* (list op-id origin lamport))
-              (*graph* graph))
+              (*graph* graph)
+              ;; No flush of its own: PEER-RECEIVE-PUSH flushes once
+              ;; before it acknowledges.  A strict hub keeps its way,
+              ;; on the disk before applied (GH #10098).
+              (*durability* (if (eq :strict (graph-durability graph))
+                                *durability*
+                                :relaxed)))
           (with-transaction ((transaction-manager graph))
             (let ((stamps '())
                   (conflicts '()))
@@ -2302,16 +2309,17 @@ indexes" (graph-name graph))
   ;; the type table a hub ships describes the REGISTRY while its node heads
   ;; carry the STORE's ids: serving one would corrupt a remote peer (#186).
   (check-replicable graph)
-  (setf (stop-replication-p graph) nil)
+  (setf (stop-replication-p graph) nil
+        (replication-ended-by graph) nil)
   ;; On THIS thread, while the caller's *SYSTEM-DIRECTORY* binding is still
   ;; visible: the hub's session threads cannot see it (GH #186).
   (setf (peer-type-registry graph) (ensure-type-registry))
   (ecase (peer-role graph)
     (:hub
      (setf (peer-thread graph)
-           (bordeaux-threads:make-thread
-            (lambda () (peer-server-accept-loop graph))
-            :name (format nil "~A-peer-hub" (graph-name graph)))))
+           (make-replication-thread
+            graph (format nil "~A-peer-hub" (graph-name graph))
+            (lambda () (peer-server-accept-loop graph)))))
     (:device
      ;; Before anything writes: a pull this device did not finish (GH #573).
      (when (probe-file (peer-pull-pending-file graph))
@@ -2320,9 +2328,9 @@ indexes" (graph-name graph))
      ;; (a Branch A device is read-only and pulls on demand, not a live stream).
      (setf (peer-writer-mailbox graph) (make-mailbox))
      (setf (peer-writer-thread graph)
-           (bordeaux-threads:make-thread
-            (lambda () (peer-writer-loop graph))
-            :name (format nil "~A-peer-writer" (graph-name graph)))))))
+           (make-replication-thread
+            graph (format nil "~A-peer-writer" (graph-name graph))
+            (lambda () (peer-writer-loop graph)))))))
 
 (defmethod stop-replication ((graph peer-graph))
   (setf (stop-replication-p graph) t)
