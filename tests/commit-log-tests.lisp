@@ -1570,3 +1570,20 @@ a flush that comes during the write does not count the record."
           (%lg-append log 2 (%lg-body 30))
           (is (= 1024 (%lg-size file)))
           (is (equal '(1 2) (%lg-ids log))))))))
+
+(test a-reader-beside-the-writer-stops-at-the-room
+  (%lg-with-log (log dir)
+    (dolist (id '(1 2 3)) (%lg-append log id (%lg-body 30)))
+    (let* ((segment (first (last (graph-db::commit-log-segments log))))
+           (place (graph-db::map-commit-log
+                   (lambda (id kind body)
+                     (declare (ignore id kind body)))
+                   log)))
+      (is (< (graph-db::log-segment-end segment)
+             (%lg-size (first (last (%lg-files dir))))))
+      (is (equal (cons (graph-db::log-segment-id segment)
+                       (graph-db::log-segment-end segment))
+                 place))
+      (is (= (- (graph-db::log-segment-end segment)
+                graph-db::+log-header-size+)
+             (graph-db::commit-log-octets-above log 0))))))
