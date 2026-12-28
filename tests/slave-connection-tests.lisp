@@ -421,6 +421,10 @@ it and follows again once its cause is gone."
           (close-graph g :snapshot-p nil)
           (collect-garbage))))))
 
+(test a-plain-store-has-no-replication-thread-to-end
+  (with-test-graph (g)
+    (is (null (graph-db:replication-ended-by g)))))
+
 (test a-master-whose-port-is-taken-keeps-the-error
   "GH #10097: its listener's thread ends, with the error kept; the image
 and the store live."
