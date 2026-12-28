@@ -365,14 +365,17 @@ no packet leaves, and the frontier the device is given is flushed."
            ;; id; one that only read would draw an id with no record.
            (is (<= frontier (graph-db::commit-log-flushed-id log)))))))))
 
-(defun %pf-push (hub op seq before-ack)
-  "Push OP, an update, to the hub as the device's op SEQ.  BEFORE-ACK is
-called with the socket once the op is sent.  => the push-ack, or the
-error that ended the hub's session."
-  (let ((write (first (graph-db::peer-op-writes op))))
-    (dolist (node (list (graph-db::node write) (graph-db::old-node write)))
-      (setf (graph-db::bytes node)
-            (graph-db::serialize (graph-db::data node))))
+(defun %pf-push (hub ops seq before-ack)
+  "Push OPS, an update or a list of them, to the hub as the device's ops
+SEQ and after.  BEFORE-ACK is called with the socket once they are
+sent.  => the push-ack, or the error that ended the hub's session."
+  (let ((ops (if (listp ops) ops (list ops))))
+    (dolist (op ops)
+      (let ((write (first (graph-db::peer-op-writes op))))
+        (dolist (node (list (graph-db::node write)
+                            (graph-db::old-node write)))
+          (setf (graph-db::bytes node)
+                (graph-db::serialize (graph-db::data node))))))
     (%sv-with-socket-pair (near far)
       (let ((session
               (bt:make-thread
@@ -392,20 +395,24 @@ error that ended the hub's session."
         ;; its error is the answer then, not the write's.
         (handler-case
             (progn
-              (graph-db::write-packet
-               (graph-db::serialize-peer-meta
-                *ds-origin* (graph-db::peer-op-op-id op)
-                (graph-db::peer-op-lamport op)
-                graph-db::+peer-op-authored+)
-               near)
-              (graph-db::write-packet
-               (graph-db::tx-header-vector
-                (make-instance 'graph-db::tx-header
-                               :transaction-id seq :writes (list write)
-                               :graph hub))
-               near)
-              (graph-db::write-packet (graph-db::tx-write-vector write)
-                                      near)
+              (loop for op in ops
+                    for id from seq
+                    for write = (first (graph-db::peer-op-writes op))
+                    do (graph-db::write-packet
+                        (graph-db::serialize-peer-meta
+                         *ds-origin* (graph-db::peer-op-op-id op)
+                         (graph-db::peer-op-lamport op)
+                         graph-db::+peer-op-authored+)
+                        near)
+                       (graph-db::write-packet
+                        (graph-db::tx-header-vector
+                         (make-instance 'graph-db::tx-header
+                                        :transaction-id id
+                                        :writes (list write)
+                                        :graph hub))
+                        near)
+                       (graph-db::write-packet
+                        (graph-db::tx-write-vector write) near))
               (graph-db::peer-write-plist (list :peer-control :push-end)
                                           near))
           ((or stream-error usocket:socket-error) (c)
@@ -448,6 +455,56 @@ not push it again, so the hub's disk must have it by then."
                        (is (= flushed (graph-db::commit-log-flushed-id log)))
                        (funcall let-through)))))
            (is (< flushed (graph-db::commit-log-flushed-id log)))))))))
+
+(test a-push-waits-for-one-flush-not-for-each-op
+  "GH #10098: on a hub at the default level the ops of a push are all
+taken before any flush is let through, and acknowledged after one."
+  (with-ds-hub (hub restart)
+    (let* ((p (toy-person "p"))
+           (q (toy-person "q"))
+           (log (graph-db::commit-log hub)))
+      (is (eq :flushed (graph-db::graph-durability hub)))
+      (graph-db::commit-log-flush log)
+      (let ((flushed (graph-db::commit-log-flushed-id log)))
+        (%fd-call-with-held-flushes
+         hub
+         (lambda (let-through)
+           (is (eql 8
+                    (%pf-push
+                     hub (list (%pf-edit-op p 30 50) (%pf-edit-op q 31 51))
+                     7
+                     (lambda (near)
+                       (is (null (graph-db::wait-for-socket near 1)))
+                       (is (eql 30 (second (toy-shows p))))
+                       (is (eql 31 (second (toy-shows q))))
+                       (is (= flushed
+                              (graph-db::commit-log-flushed-id log)))
+                       (funcall let-through)))))
+           (is (< flushed (graph-db::commit-log-flushed-id log)))))))))
+
+(test a-strict-hub-flushes-each-op-of-a-push
+  "GH #10098: its record is on the disk before an op is applied, in a
+push as anywhere."
+  (with-ds-hub (hub restart)
+    (let* ((p (toy-person "p"))
+           (q (toy-person "q"))
+           (log (graph-db::commit-log hub))
+           (before (second (toy-shows p))))
+      (setf (graph-db::graph-durability hub) :strict)
+      (graph-db::commit-log-flush log)
+      (%fd-call-with-held-flushes
+       hub
+       (lambda (let-through)
+         (is (eql 8
+                  (%pf-push
+                   hub (list (%pf-edit-op p 30 50) (%pf-edit-op q 31 51))
+                   7
+                   (lambda (near)
+                     (is (null (graph-db::wait-for-socket near 1)))
+                     (is (eql before (second (toy-shows p))))
+                     (funcall let-through)))))
+         (is (eql 30 (second (toy-shows p))))
+         (is (eql 31 (second (toy-shows q)))))))))
 
 (test a-hub-in-doubt-acknowledges-nothing
   "Its flush fails: the device gets no word, keeps its op, and pushes it

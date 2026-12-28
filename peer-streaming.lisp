@@ -1526,7 +1526,8 @@ node update field-by-field inside the transaction body, and preserving the origi
 op-id/origin/lamport on the re-journaled feed entry (via *PEER-REHOME-OP*, design
 §5).  The conflicts the merge surfaces and its per-field stamps go with the
 transaction, which records them as it commits (GH #558, #562): those of the OCC
-attempt that commits, and no other's.
+attempt that commits, and no other's.  The commit waits for no flush, unless
+GRAPH is :STRICT: the caller flushes before it tells the device (GH #10098).
 Returns T if applied, NIL if a duplicate, and the ids of the nodes of which a
 field lost to a later edit."
   (if (op-applied-p graph (peer-op-op-id op))
@@ -1537,7 +1538,13 @@ field lost to a later edit."
             (op-id (peer-op-op-id op))
             (lost '()))
         (let ((*peer-rehome-op* (list op-id origin lamport))
-              (*graph* graph))
+              (*graph* graph)
+              ;; No flush of its own: PEER-RECEIVE-PUSH flushes once
+              ;; before it acknowledges.  A strict hub keeps its way,
+              ;; on the disk before applied (GH #10098).
+              (*durability* (if (eq :strict (graph-durability graph))
+                                *durability*
+                                :relaxed)))
           (with-transaction ((transaction-manager graph))
             (let ((stamps '())
                   (conflicts '()))
