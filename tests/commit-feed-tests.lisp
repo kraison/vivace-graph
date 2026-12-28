@@ -504,7 +504,10 @@ seen: on Linux.  => their names, and whether it could be seen."
      g 0
      (lambda (client session)
        (is (= 1 (length (%fd-take client 1))))
-       (is (> 2 (%lg-seconds (lambda () (%fd-close g)))))
+       ;; A close that waited for the session would not come back.  The
+       ;; bound is wide: the listener is joined within a second, and a
+       ;; busy disk held one close for 2.1 s (GH #10096).
+       (is (> 10 (%lg-seconds (lambda () (%fd-close g)))))
        (is (%lg-wait-until (lambda () (not (bt:thread-alive-p session)))
                            3))
        (multiple-value-bind (open seen-p) (%fd-open-segments)
