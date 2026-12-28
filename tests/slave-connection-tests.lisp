@@ -172,29 +172,6 @@ it never closes a connection (%SV-SERVE-KEEPING)."
     (bordeaux-threads:join-thread (%sv-thread stub)))
   (ignore-errors (usocket:socket-close (%sv-listener stub))))
 
-(defvar *sv-ended-by* nil
-  "While a test follows a slave, a list whose one element becomes the
-error that ended its loop.")
-
-(defmethod graph-db::slave-loop :around ((graph graph-db::slave-graph))
-  "Left to itself such an error ends the whole image under
---non-interactive."
-  (let ((box *sv-ended-by*))
-    (if box
-        (handler-case (call-next-method)
-          (error (c) (setf (first box) c)))
-        (call-next-method))))
-
-(defmacro %sv-catching ((ended-by) &body body)
-  "Run BODY with (ENDED-BY) the error that ended the loop of a slave
-made in it, or NIL.  SETF, not a binding: the loop has its own thread."
-  (let ((box (gensym "BOX")))
-    `(let ((,box (list nil)))
-       (setf *sv-ended-by* ,box)
-       (unwind-protect
-            (flet ((,ended-by () (first ,box))) ,@body)
-         (setf *sv-ended-by* nil)))))
-
 (defun %sv-make-slave (dir port)
   (make-graph *ix-graph-name* (namestring dir)
               :slave-p t :master-host "127.0.0.1"
@@ -206,13 +183,15 @@ made in it, or NIL.  SETF, not a binding: the loop has its own thread."
 
 (defmacro %sv-with-slave ((g stub ended-by) (handshake &rest sessions)
                           &body body)
-  "Run BODY with G a slave of STUB, which serves SESSIONS."
+  "Run BODY with G a slave of STUB, which serves SESSIONS, and (ENDED-BY)
+the error that ended its following, or NIL."
   (let ((dir (gensym "DIR")))
     `(with-temp-directory (,dir)
-       (%sv-catching (,ended-by)
-         (let* ((,stub (%sv-start-stub ,handshake (list ,@sessions)))
-                (,g (%sv-make-slave ,dir (%sv-port ,stub)))
-                (*graph* ,g))
+       (let* ((,stub (%sv-start-stub ,handshake (list ,@sessions)))
+              (,g (%sv-make-slave ,dir (%sv-port ,stub)))
+              (*graph* ,g))
+         (flet ((,ended-by () (graph-db:replication-ended-by ,g)))
+           (declare (ignorable (function ,ended-by)))
            (unwind-protect (progn ,@body)
              (%sv-stop-stub ,stub)
              (close-graph ,g :snapshot-p nil)
@@ -349,35 +328,33 @@ double; one that brings a transaction, by the first wait again."
   "Nothing listens on the port, and the next attempt is a minute away."
   (with-temp-directory (dir)
     (%sv-with-reconnect-delay (60)
-      (%sv-catching (ended-by)
-        (let ((g (%sv-make-slave dir 1)))
-          (sleep 1/2)
-          (is-true (%sv-following-p g)
-                   "a refused connection does not end it")
-          (let ((start (get-internal-real-time)))
-            (close-graph g :snapshot-p nil)
-            (is (< (/ (- (get-internal-real-time) start)
-                      internal-time-units-per-second)
-                   20)))
-          (is (null (ended-by)))
-          (collect-garbage))))))
+      (let ((g (%sv-make-slave dir 1)))
+        (sleep 1/2)
+        (is-true (%sv-following-p g)
+                 "a refused connection does not end it")
+        (let ((start (get-internal-real-time)))
+          (close-graph g :snapshot-p nil)
+          (is (< (/ (- (get-internal-real-time) start)
+                    internal-time-units-per-second)
+                 20)))
+        (is (null (graph-db:replication-ended-by g)))
+        (collect-garbage)))))
 
 (test a-slave-closes-while-its-master-says-nothing
   "The master accepts the connection and never shakes hands."
   (with-temp-directory (dir)
-    (%sv-catching (ended-by)
-      (let* ((listener (usocket:socket-listen "127.0.0.1" 0))
-             (g (%sv-make-slave dir (usocket:get-local-port listener))))
-        (unwind-protect
-             (progn
-               (sleep 1/2)
-               (setf (graph-db::stop-replication-p g) t)
-               (is-true (%sv-wait (lambda () (not (%sv-following-p g)))))
-               (is (null (ended-by))))
-          ;; Closing the listener ends a loop that is still reading.
-          (usocket:socket-close listener)
-          (close-graph g :snapshot-p nil)
-          (collect-garbage))))))
+    (let* ((listener (usocket:socket-listen "127.0.0.1" 0))
+           (g (%sv-make-slave dir (usocket:get-local-port listener))))
+      (unwind-protect
+           (progn
+             (sleep 1/2)
+             (setf (graph-db::stop-replication-p g) t)
+             (is-true (%sv-wait (lambda () (not (%sv-following-p g)))))
+             (is (null (graph-db:replication-ended-by g))))
+        ;; Closing the listener ends a loop that is still reading.
+        (usocket:socket-close listener)
+        (close-graph g :snapshot-p nil)
+        (collect-garbage)))))
 
 (define-condition %sv-apply-failed (error) ())
 
@@ -415,6 +392,57 @@ signalled, not retried."
       (is-true (%sv-wait (lambda () (%sv-asked stub)) 5)
                "and it closes the connection")
       (is (equal '(:closed) (%sv-asked-ids stub))))))
+
+(test a-slave-that-cannot-go-on-keeps-its-error-and-ends-its-thread
+  "GH #10097: the error does not leave the thread, which would end an
+image whose debugger is off; the graph keeps it, and a new start drops
+it and follows again once its cause is gone."
+  (let* ((right (%sv-recording '()))
+         (handshake (copy-list right)))
+    (setf (getf handshake :schema-digest) "another")
+    (with-temp-directory (dir)
+      (let* ((stub (%sv-start-stub handshake (list #'identity #'identity)))
+             (g (%sv-make-slave dir (%sv-port stub))))
+        (unwind-protect
+             (progn
+               (is-true (%sv-wait (lambda () (not (%sv-following-p g)))))
+               (is (typep (graph-db:replication-ended-by g)
+                          'graph-db::invalid-handshake-data-error))
+               (is (null (graph-db::store-stopped g))
+                   "the store goes on serving reads")
+               (setf (getf handshake :schema-digest)
+                     (getf right :schema-digest))
+               (graph-db::start-replication g)
+               (is-true (%sv-wait
+                         (lambda () (member 0 (%sv-asked-ids stub)))))
+               (is-true (%sv-following-p g))
+               (is (null (graph-db:replication-ended-by g))))
+          (%sv-stop-stub stub)
+          (close-graph g :snapshot-p nil)
+          (collect-garbage))))))
+
+(test a-master-whose-port-is-taken-keeps-the-error
+  "GH #10097: its listener's thread ends, with the error kept; the image
+and the store live."
+  (let ((other (graph-db::listen-on-port 0)))
+    (unwind-protect
+         (with-temp-directory (dir)
+           (let ((g (make-graph *ix-graph-name* (namestring dir)
+                                :master-p t :replication-key "k"
+                                :replication-port
+                                (usocket:get-local-port other)
+                                :buffer-pool-size 1000)))
+             (unwind-protect
+                  (progn
+                    (is-true (%sv-wait
+                              (lambda ()
+                                (graph-db:replication-ended-by g))))
+                    (is (typep (graph-db:replication-ended-by g)
+                               'usocket:address-in-use-error))
+                    (is (null (graph-db::store-stopped g))))
+               (close-graph g :snapshot-p nil)
+               (collect-garbage))))
+      (usocket:socket-close other))))
 
 (test a-new-slave-counts-what-arrives-while-it-is-made
   "GH #550: MAKE-GRAPH builds the count indexes by a scan.  A
@@ -1072,7 +1100,7 @@ tests/slave-keepalive.sh."
             (unwind-protect
                  (with-temp-directory (dir)
                    (%sv-with-reconnect-delay (1)
-                     (%sv-catching (ended-by)
+                     (progn
                        (let* ((stub (%sv-start-stub
                                      handshake
                                      (list (lambda (s)
@@ -1102,7 +1130,8 @@ tests/slave-keepalive.sh."
                                           30)
                                          "the slave connected again")
                                 (is (= 2 (length (%sv-asked stub))))
-                                (is (null (ended-by))))
+                                (is (null (graph-db:replication-ended-by
+                                           g))))
                            (ignore-errors
                             (%sv-nft "delete" "table" "inet" "vg552"))
                            (%sv-stop-stub stub)

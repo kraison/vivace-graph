@@ -756,6 +756,38 @@ its cursor stays, and the writer lives."
         (is (= 0 (graph-db::load-peer-pull-cursor g)))
         (is (bt:thread-alive-p (graph-db::peer-writer-thread g)))))))
 
+(test a-device-s-writer-that-errs-keeps-its-error
+  "GH #10097: an op the writer cannot take ends its thread, not the
+image; the device keeps the error, and a sync's wait sees that the
+writer is gone."
+  (with-pv-device (g dir)
+    (graph-db::send-message (graph-db::peer-writer-mailbox g)
+                            (graph-db::make-peer-op :kind :no-such-kind))
+    (is-true (%sv-wait (lambda ()
+                         (not (bt:thread-alive-p
+                               (graph-db::peer-writer-thread g))))))
+    (is (typep (graph-db:replication-ended-by g) 'error))
+    (signals error
+      (graph-db::%peer-await-barrier g (graph-db::make-mailbox) 1/20 5))))
+
+(test a-hub-whose-port-is-taken-keeps-the-error
+  "GH #10097: as a master's listener."
+  (let ((other (graph-db::listen-on-port 0)))
+    (unwind-protect
+         (with-temp-directory (dir)
+           (let ((g (%pf-make (namestring dir) :hub :replication-port
+                              (usocket:get-local-port other))))
+             (unwind-protect
+                  (progn
+                    (is-true (%sv-wait
+                              (lambda ()
+                                (graph-db:replication-ended-by g))))
+                    (is (typep (graph-db:replication-ended-by g)
+                               'usocket:address-in-use-error)))
+               (close-graph g :snapshot-p nil)
+               (collect-garbage))))
+      (usocket:socket-close other))))
+
 (test a-stopped-device-refuses-a-pull
   "What a hub sends is not applied over a commit that was not applied
 whole."

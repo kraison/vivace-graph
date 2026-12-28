@@ -558,11 +558,13 @@ seen: on Linux.  => their names, and whether it could be seen."
 (defmacro %fd-with-slave ((g stub ended-by dir &rest keys)
                           (handshake &rest sessions) &body body)
   "BODY with G and *GRAPH* the slave in DIR, of STUB, which serves
-SESSIONS; closed after it, with the store kept."
-  `(%sv-catching (,ended-by)
-     (let* ((,stub (%sv-start-stub ,handshake (list ,@sessions)))
-            (,g (%fd-slave ,dir (%sv-port ,stub) ,@keys))
-            (*graph* ,g))
+SESSIONS, and (ENDED-BY) the error that ended its following, or NIL;
+closed after it, with the store kept."
+  `(let* ((,stub (%sv-start-stub ,handshake (list ,@sessions)))
+          (,g (%fd-slave ,dir (%sv-port ,stub) ,@keys))
+          (*graph* ,g))
+     (flet ((,ended-by () (graph-db:replication-ended-by ,g)))
+       (declare (ignorable (function ,ended-by)))
        (unwind-protect (progn ,@body)
          (%sv-stop-stub ,stub)
          (when (graph-db::graph-open-p ,g)
@@ -685,11 +687,12 @@ it.  Not after its replication is started again either."
                (is (equal (list id1 id2) (%fd-log-ids g)))
                ;; Started again without an open, by its application.
                (setf fail nil)
-               (%sv-catching (ended-again)
-                 (graph-db::start-replication g)
-                 (is-true (%sv-wait #'ended-again))
-                 (is (typep (ended-again)
-                            'graph-db:store-not-accepting-error)))
+               ;; The start drops the first error.
+               (graph-db::start-replication g)
+               (is-true (%sv-wait
+                         (lambda ()
+                           (typep (ended-by)
+                                  'graph-db:store-not-accepting-error))))
                (is (= id1 (%fd-mark g)))
                (is (equal (list id1 id2) (%fd-log-ids g))))
              ;; Closed and opened, it finishes the record and goes on.

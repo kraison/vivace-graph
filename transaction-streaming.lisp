@@ -803,20 +803,31 @@ handshake that does not match, a failed apply, a store that has stopped
 
 ;;; Starting/stopping replication
 
+(defun make-replication-thread (graph name function)
+  "A thread called NAME that calls FUNCTION, a part of GRAPH's
+replication.  An error that leaves FUNCTION is logged and kept for
+REPLICATION-ENDED-BY, and the thread ends: unhandled, it would end an
+image whose debugger is off (GH #10097)."
+  (bordeaux-threads:make-thread
+   (lambda ()
+     (handler-case (funcall function)
+       (error (c)
+         (setf (replication-ended-by graph) c)
+         (log:error "The thread ~S ended: ~A" name c))))
+   :name name))
+
 ;; Base no-op start/stop-replication methods on the plain GRAPH class moved to
 ;; graph-class.lisp (graph-db/core) so the embeddable core can open a graph
 ;; without this network-transport file.  Only the master/slave methods remain.
 (defmethod start-replication ((graph master-graph) &key (package :graph-db))
   (declare (ignore package))
   (check-replicable graph)                      ; GH #186
-  (setf (stop-replication-p graph) nil)
+  (setf (stop-replication-p graph) nil
+        (replication-ended-by graph) nil)
   (setf (replication-listener graph)
-        (bordeaux-threads:make-thread
-         ;; A closure, not 'server-accept-loop + :arguments: bordeaux-threads
-         ;; make-thread takes only :name, not the sb-thread :arguments key.
-         (lambda () (server-accept-loop graph))
-         :name (format nil "server listener for ~A"
-                       (graph-name graph)))))
+        (make-replication-thread
+         graph (format nil "server listener for ~A" (graph-name graph))
+         (lambda () (server-accept-loop graph)))))
 
 (defmethod stop-replication ((graph master-graph))
   (setf (stop-replication-p graph) t)
@@ -829,13 +840,12 @@ handshake that does not match, a failed apply, a store that has stopped
 (defmethod start-replication ((graph slave-graph) &key package)
   (declare (ignore package))
   (check-replicable graph)                      ; GH #186
-  (setf (stop-replication-p graph) nil)
+  (setf (stop-replication-p graph) nil
+        (replication-ended-by graph) nil)
   (setf (slave-thread graph)
-        (bordeaux-threads:make-thread
-         ;; A closure, not 'slave-loop + :arguments (see start-replication
-         ;; master): bordeaux-threads make-thread takes only :name.
-         (lambda () (slave-loop graph))
-         :name (format nil "~A-repl-slave-thread" (graph-name graph)))))
+        (make-replication-thread
+         graph (format nil "~A-repl-slave-thread" (graph-name graph))
+         (lambda () (slave-loop graph)))))
 
 (defmethod stop-replication ((graph slave-graph))
   (setf (stop-replication-p graph) t)

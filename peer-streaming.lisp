@@ -2302,16 +2302,17 @@ indexes" (graph-name graph))
   ;; the type table a hub ships describes the REGISTRY while its node heads
   ;; carry the STORE's ids: serving one would corrupt a remote peer (#186).
   (check-replicable graph)
-  (setf (stop-replication-p graph) nil)
+  (setf (stop-replication-p graph) nil
+        (replication-ended-by graph) nil)
   ;; On THIS thread, while the caller's *SYSTEM-DIRECTORY* binding is still
   ;; visible: the hub's session threads cannot see it (GH #186).
   (setf (peer-type-registry graph) (ensure-type-registry))
   (ecase (peer-role graph)
     (:hub
      (setf (peer-thread graph)
-           (bordeaux-threads:make-thread
-            (lambda () (peer-server-accept-loop graph))
-            :name (format nil "~A-peer-hub" (graph-name graph)))))
+           (make-replication-thread
+            graph (format nil "~A-peer-hub" (graph-name graph))
+            (lambda () (peer-server-accept-loop graph)))))
     (:device
      ;; Before anything writes: a pull this device did not finish (GH #573).
      (when (probe-file (peer-pull-pending-file graph))
@@ -2320,9 +2321,9 @@ indexes" (graph-name graph))
      ;; (a Branch A device is read-only and pulls on demand, not a live stream).
      (setf (peer-writer-mailbox graph) (make-mailbox))
      (setf (peer-writer-thread graph)
-           (bordeaux-threads:make-thread
-            (lambda () (peer-writer-loop graph))
-            :name (format nil "~A-peer-writer" (graph-name graph)))))))
+           (make-replication-thread
+            graph (format nil "~A-peer-writer" (graph-name graph))
+            (lambda () (peer-writer-loop graph)))))))
 
 (defmethod stop-replication ((graph peer-graph))
   (setf (stop-replication-p graph) t)

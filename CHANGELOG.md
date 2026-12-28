@@ -597,6 +597,14 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A slave that could not go on ended its process** where the debugger
+  is off (#10097). A handshake that does not match, a record that
+  cannot be applied and a store that has stopped are signalled in the
+  slave's receiving thread on purpose; nothing handled them there, and
+  an unhandled error in a thread ends such an image. The thread now
+  logs the error and ends, and the new `replication-ended-by` returns
+  it; `start-replication` drops it. The same for a master's or a hub's
+  listener whose port is taken, and for a device's writer.
 - **A slave killed between a transaction's counts and its mark counted
   the transaction twice** (#10078). A slave made its counts without
   recording the plan first, as a commit does, so the replay at its next
