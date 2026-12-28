@@ -387,6 +387,14 @@ not meet it."
 (defun %lg-append-locked (log id body)
   (bt:with-lock-held (*lg-appends*) (%lg-append log id body)))
 
+(defun %lg-append-next (log body)
+  "Append BODY under the id after LOG's highest.  The id is taken and
+the record appended in one hold, as a store does: threads that bring
+their own ids can come in another order, which the log refuses
+\(GH #10096)."
+  (bt:with-lock-held (*lg-appends*)
+    (%lg-append log (1+ (graph-db::commit-log-highest-id log)) body)))
+
 (defun %lg-call-with-flushes (during function)
   "Call FUNCTION while each %POSIX-FDATASYNC first calls DURING with its
 descriptor: that may wait, or signal.  => how many there were."
@@ -468,19 +476,20 @@ descriptor: that may wait, or signal.  => how many there were."
                 (when (= 1 (incf inside))
                   (bt:wait-on-semaphore gate :timeout 30)))
               (lambda ()
-                (flet ((commit (i)
-                         (let ((position (%lg-append-locked
-                                          log (1+ i) (%lg-body 20))))
+                (flet ((commit ()
+                         (let ((position (%lg-append-next
+                                          log (%lg-body 20))))
                            (bt:with-lock-held (*lg-appends*)
                              (incf appended))
                            (graph-db::commit-log-await log position))))
                   ;; One is in its flush; seven more append meanwhile.
-                  (%lg-thread (lambda () (commit 0)))
+                  (%lg-thread #'commit)
                   (is (%lg-wait-until (lambda () (= 1 inside))))
                   (%lg-thread
                    (lambda ()
                      (setf back (%tl-threads 7 (lambda (i)
-                                                 (commit (1+ i)))))))
+                                                 (declare (ignore i))
+                                                 (commit))))))
                   (is (%lg-wait-until (lambda () (= 8 appended))))
                   (sleep 0.1)
                   (bt:signal-semaphore gate)
