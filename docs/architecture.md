@@ -396,6 +396,8 @@ identity and its field stamps after the writes. What leaves a store is
 read from the log: a master's session sends the records up to the
 flushed id and waits for the next flush; a hub flushes before it
 answers a pull or acknowledges a push, and a device before it pushes.
+The commits that take a push's ops in wait for that flush alone, not
+each for its own, unless the hub is `:strict` (#10098).
 A slave appends each record it is sent to its own log, applies it and
 sets its mark. A memory graph is not on the log yet (#10079): its
 commit writes a temporary journal file before the lock and gives it
