@@ -605,6 +605,13 @@ between releases; cutting a release renames it to the new version and dates it.
 - **A slave's open applied what it had received unfiltered** (#10078).
   `open-graph` took no `:replication-filter`, and one set after the open
   came after the replay. It takes one now, and sets it first.
+- **A guarded query signalled on a store whose claim family was declared
+  before links** (#10094), and so did compiling a rule and the type
+  listings over REST and in the GUI: "`class-slots` called on ..., which
+  is not yet finalized". The store's schema names the family's parent as
+  a type; declared with `:links t` the parent is a mix-in that nothing
+  had finalized. A class's slot categories now finalize it first, as its
+  precedence list has since #631.
 
 - **A view's totals could be wrong for good.** After a kill the next open
   counted a transaction twice (#10039). A view kept a total when its last
