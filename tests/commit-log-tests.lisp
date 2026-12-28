@@ -567,7 +567,9 @@ it lets through."
              (id (1+ (graph-db::commit-log-highest-id log)))
              (file (first (last (%lg-files dir)))))
         (%lg-append log id (%lg-body 30))
-        (let ((size (%lg-size file))
+        ;; The cut takes the segment's room with the record (GH #10090).
+        (let ((end (graph-db::log-segment-end
+                    (first (last (graph-db::commit-log-segments log)))))
               (position (graph-db::commit-log-position log))
               (flushes
                 (%lg-call-with-flushes
@@ -578,7 +580,7 @@ it lets through."
                     (lambda ()
                       (signals graph-db:log-append-error
                         (%lg-append log (+ id 1) (%lg-body 30)))))))))
-          (is (= size (%lg-size file)))
+          (is (= end (%lg-size file)))
           (is (= position (graph-db::commit-log-position log)))
           ;; The cut is flushed before the commit is refused.
           (is (= 1 flushes))
@@ -699,13 +701,19 @@ the function FDS gives, and counts those calls in its second value."
          (is (%lg-not-durable-p
               (lambda () (graph-db::commit-log-flush log))))))
       (graph-db::close-commit-log log)
-      ;; The old segment still holds all four; two are read from it,
-      ;; whatever the system kept of the others.
+      ;; The old segment still holds all four, and the room it had
+      ;; (GH #10090); two are read from it, whatever the system kept of
+      ;; the others.
       (let* ((files (%lg-files dir))
              (octets (%rl-octets (first files)))
              (ends (%lg-ends records)))
         (is (= 2 (length files)))
-        (is (= (fourth ends) (length octets)))
+        (is (= 65536 (length octets)))
+        (is (every #'zerop (subseq octets (fourth ends))))
+        (is (loop for (nil . body) in records
+                  for end in ends
+                  always (equalp body
+                                 (subseq octets (- end (length body)) end))))
         (fill octets 0 :start (second ends))
         (%lg-write octets (first files)))
       (is (%lg-same records (%lg-read dir))))))
@@ -1464,3 +1472,101 @@ a flush that comes during the write does not count the record."
            (bt:join-thread appender)
            (graph-db::commit-log-flush log)
            (is (= 2 (graph-db::commit-log-flushed-id log)))))))))
+
+;;; --- Room ahead (GH #10090) -----------------------------------------------
+;;; A segment's file is longer than its records while it is appended to.
+
+(test the-room-a-segment-takes
+  (is (= 65536 (graph-db::%room-wanted 40 500)))
+  (is (= 131072 (graph-db::%room-wanted 65526 65836)))
+  (is (= 2097152 (graph-db::%room-wanted 1048576 1048976)))
+  (is (= 4194304 (graph-db::%room-wanted 3145728 3146000)))
+  (is (= 5046272 (graph-db::%room-wanted 40 5000000))))
+
+(test an-append-within-the-room-leaves-the-file-s-length
+  (%lg-with-log (log dir)
+    (let ((file (first (last (%lg-files dir)))))
+      (%lg-append log 1 (%lg-body 30))
+      (is (= 65536 (%lg-size file)))
+      (loop for id from 2 to 101
+            do (%lg-append log id (%lg-body 30)))
+      (graph-db::commit-log-flush log)
+      (is (= 65536 (%lg-size file)))
+      (is (equal (loop for id from 1 to 101 collect id)
+                 (%lg-ids log))))))
+
+(test a-record-larger-than-a-step
+  (%lg-with-log (log dir)
+    (%lg-append log 1 (%lg-body 3000000))
+    (%lg-append log 2 (%lg-body 30))
+    (is (equal '(1 2) (%lg-ids log)))
+    (is (zerop (mod (%lg-size (first (last (%lg-files dir))))
+                    65536)))))
+
+(test a-closed-log-is-its-records
+  (%lg-with-directory (dir)
+    (let ((log (graph-db::open-commit-log dir)))
+      (dolist (id '(1 2 3)) (%lg-append log id (%lg-body 30)))
+      (let ((end (graph-db::log-segment-end
+                  (first (last (graph-db::commit-log-segments log))))))
+        (graph-db::close-commit-log log)
+        (is (= end (%lg-size (first (last (%lg-files dir))))))))
+    (is (= 3 (length (%lg-read dir))))))
+
+(test a-rolled-segment-is-its-records
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%lg-with-log (log dir)
+      (loop for id from 1 to 8
+            do (%lg-append log id (%lg-body 60)))
+      (let ((files (%lg-files dir)))
+        (is (< 1 (length files)))
+        (is (> 65536 (%lg-size (first files))))
+        (is (= 65536 (%lg-size (first (last files)))))
+        (is (equal '(1 2 3 4 5 6 7 8) (%lg-ids log)))))))
+
+(test a-killed-log-s-room-is-cut-at-the-open
+  (%lg-with-log (log dir)
+    (dolist (id '(1 2 3)) (%lg-append log id (%lg-body 30)))
+    (graph-db::commit-log-flush log)
+    (let* ((copy (%lg-copy dir))
+           (file (first (last (%lg-files copy)))))
+      (is (= 65536 (%lg-size file)))
+      (is (= 3 (length (%lg-read copy))))
+      (is (> 65536 (%lg-size file))))))
+
+(test a-torn-record-before-the-room-is-cut
+  (%lg-with-log (log dir)
+    (dolist (id '(1 2 3)) (%lg-append log id (%lg-body 30)))
+    (graph-db::commit-log-flush log)
+    (let* ((copy (%lg-copy dir))
+           (file (first (last (%lg-files copy))))
+           (octets (%rl-octets file))
+           (third (- (graph-db::log-segment-end
+                      (first (last (graph-db::commit-log-segments log))))
+                     5)))
+      (setf (aref octets third) (logxor 1 (aref octets third)))
+      (%lg-write octets file)
+      (is (equal '(1 2) (mapcar #'car (%lg-read copy)))))))
+
+(test room-that-cannot-be-made-refuses-the-commit
+  ;; :HALF fails the write of the zeros, :WHOLE that of the record's head
+  ;; after them.
+  (dolist (how '(:half :whole))
+    (%tl-with ((graph-db::*log-room-first* 1024))
+      (%lg-with-log (log dir)
+        (let ((file (first (last (%lg-files dir)))))
+          (%lg-append log 1 (%lg-body 30))
+          (is (= 1024 (%lg-size file)))
+          (let ((position (graph-db::commit-log-position log)))
+            (%lg-call-with-writes
+             (%lg-failing-write how)
+             (lambda ()
+               (signals graph-db:log-append-error
+                 (%lg-append log 2 (%lg-body 2000)))))
+            (is (= 91 (%lg-size file)))
+            (is (= position (graph-db::commit-log-position log)))
+            (is (null (graph-db::commit-log-stopped-p log))))
+          ;; The cut took the room: the next append makes it again.
+          (%lg-append log 2 (%lg-body 30))
+          (is (= 1024 (%lg-size file)))
+          (is (equal '(1 2) (%lg-ids log))))))))
