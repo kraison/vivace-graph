@@ -451,3 +451,74 @@ Mine, for Kevin to confirm or change:
    `docs/architecture.md`.
 
 Each with its TLA+ rule and its kill tests before the next.
+
+## 16. Room ahead (#10090, 2026-12-28)
+
+**A flush of a file that grows also commits the filesystem's journal**,
+since the file's new length is metadata. As first built the log grew
+with every record, and a lone writer's commit on the production host
+fell from 4,161 a second before the log to 3,384. So the segment that
+is appended to is given its octets before the records reach them: its
+*room*, zeros after its last record. A flush then has only the
+records to write.
+
+Measured with a prototype (`spike-room-ahead-10090`, local), by turns
+with the log as built, three rounds, commits a second for 1 / 4 / 16
+writers at `:flushed`:
+
+| | as built | zeros ahead | `posix_fallocate` | before the log |
+|---|---|---|---|---|
+| `linux-xeon-1` | 3,384 / 5,370 / 1,966 | 5,496 / 7,240 / 1,955 | 4,582 / 6,107 / 2,269 | 4,161 / 5,384 / 2,680 |
+| `linux-i7-1` | 586 / 1,882 / 5,618 | 1,197 / 4,760 / 4,749 | 1,352 / 3,964 / 5,846 | 5,004 / 6,591 / 5,235 |
+| `linux-xen-1` | 196 / 491 / 697 | 1,635 / 2,248 / 1,486 | 983 / 1,233 / 1,077 | 1,938 / 2,432 / 2,097 |
+
+A flush of a file that grows took 0.13 ms on `linux-xeon-1` and 1.4 ms
+on `linux-i7-1`; of one with its room, 0.03 ms and 0.6 ms. #10090 has
+`:strict`, the rounds and the spread; `docs/perf-baselines.md` has the
+log as it was then built.
+
+As built:
+
+- **Zeros, not `posix_fallocate`.** The blocks `fallocate` gives are
+  unwritten, and the first write into each changes metadata again: the
+  same median flush, the slow twentieth of a file that grows, and
+  fewer commits than zeros for one and four writers on `linux-xeon-1`
+  and for every count on `linux-xen-1`. PostgreSQL
+  fills a new WAL segment with zeros (`wal_init_zero`), and RocksDB's
+  manual says of `fallocate` that it does not spare the metadata
+  write in a flush.
+- **The append makes the room, and flushes nothing for it.** An
+  append whose record would pass the room first writes zeros from
+  there to a boundary ahead (`%give-room`), then its record inside.
+  The commit's own flush carries the zeros and the new length, once;
+  the flushes after it find no metadata to commit. No thread makes
+  room ahead of need.
+- **The room doubles from 64 KiB to steps of 1 MiB**
+  (`*log-room-first*`, `*log-room-step*`): twice the records' end, at
+  most a step past it, never less than the record needs, as a multiple
+  of 64 KiB. A store's first commit writes 64 KiB, a long log a
+  mebibyte for about every 2,600 commits of the benchmark's size.
+- **A segment that is no longer appended to is its records.** A roll
+  cuts the old segment's room off, and so does a close. An open
+  already cut the last segment at its first record that is not whole,
+  which takes a killed process's room with it. Two exceptions, both a
+  log that has stopped: its close leaves the last segment as it is,
+  for the open to read what is whole in it; and the segment whose
+  flush failed keeps its room when the unflushed records are written
+  to a new one. Nothing reads either by its length: an earlier
+  segment is read up to the end its successor names.
+- **A reader stops at the room.** A record's length is at least 13
+  octets and its id is above the one before it; the room's are 0. A
+  reader beside the writer (`map-commit-log`) bounds itself by the
+  file's size as before, and finds no record there.
+- **A record that cannot be written takes the room with it**: the cut
+  back to where it began (section 5) cuts the zeros too, and the next
+  append makes them again. Zeros that cannot be written refuse the
+  commit in the same way.
+- **A full disk refuses a commit up to a step sooner.**
+- **No segment is used again**, as PostgreSQL does with its old ones:
+  a retired segment is deleted as before.
+- **The same code on Windows**, where room gained and lost nothing
+  (#10090, 2026-12-25).
+- **No rule of `docs/tla/Commit.tla` goes by a file's length**, so the
+  model is as it was.

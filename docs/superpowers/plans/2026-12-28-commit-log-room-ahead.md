@@ -2,9 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** proposed on 2026-12-28, not approved. Nothing of it is
-built; the numbers come from a prototype on the local branch
-`spike-room-ahead-10090`.
+**Status:** approved by Kevin on 2026-12-28 and built on
+`commit-log-room-10090`. Where the build left the plan (tasks 1 to 3
+in one commit, a stopped log's close, the spec's section number, the
+reader test), #10090 says how. The numbers below come from a prototype
+on the local branch `spike-room-ahead-10090`.
 
 **Goal:** A flush of the commit log carries no change of its file's
 length: a segment is given its octets before the appends reach them,
