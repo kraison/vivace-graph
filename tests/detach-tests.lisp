@@ -991,6 +991,18 @@ shadow still OPENS (OPEN-SHADOW-GRAPH) and reads the live data back."
       ;; (same idiom as KILLED-LOADER-LEAVES-LIVE-BYTE-IDENTICAL's
       ;; measured exclusion list).
       (remhash ".dirty" source-sizes)
+      ;; The log's last segment has its room while G is open; the close
+      ;; before the copy cuts it to its records (GH #10090).
+      (let* ((segment (first (last (graph-db::commit-log-segments
+                                    (graph-db::commit-log g)))))
+             (name (file-namestring (graph-db::log-segment-file segment)))
+             (path (loop for key being the hash-keys of source-sizes
+                         when (string= name (file-namestring key))
+                           return key)))
+        (is (< (graph-db::log-segment-end segment)
+               (gethash path source-sizes 0)))
+        (setf (gethash path source-sizes)
+              (graph-db::log-segment-end segment)))
       (multiple-value-bind (shadow-location g2) (graph-db:shadow-store g)
         (unwind-protect
              (progn
