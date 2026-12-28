@@ -1278,17 +1278,20 @@ GH #255.)
   Operations a second; "before the log" is cb488aa from the entry
   above, a day earlier.
 
-  | | `linux-xeon-1`, a flush 0.13 ms | `linux-i7-1`, a flush 1.4 ms |
-  |---|---|---|
-  | `peer-push-edit` | 1,537 to 2,257, +47% (before the log 2,037) | 510 to 2,665, 5.2 times (2,348) |
-  | `peer-push-conflict` | 1,215 to 1,672, +38% (1,565) | 576 to 2,556, 4.4 times (2,112) |
-  | `peer-push-new` | 1,084 to 1,448, +34% (1,104) | 474 to 1,909, 4.0 times (1,709) |
+  | | `linux-xeon-1`, a flush 0.13 ms | `linux-i7-1`, 1.4 ms | `linux-xen-1`, 0.8 ms |
+  |---|---|---|---|
+  | `peer-push-edit` | 1,537 to 2,257, +47% (before the log 2,037) | 510 to 2,665, 5.2 times (2,348) | 564 to 1,104, +96% (973) |
+  | `peer-push-conflict` | 1,215 to 1,672, +38% (1,565) | 576 to 2,556, 4.4 times (2,112) | 467 to 842, +80% (866) |
+  | `peer-push-new` | 1,084 to 1,448, +34% (1,104) | 474 to 1,909, 4.0 times (1,709) | 430 to 771, +79% (713) |
 
-  A push is now faster than before the log on both machines: the
-  files' engine made a file for each op, and this one makes one flush
-  for the push. The other measures, which push nothing, moved by 4% at
-  most on `linux-xeon-1` and by 2% on `linux-i7-1`, but
-  `peer-sync-first` there (632 to 581, -8%, within its rounds'
-  spread of 572 to 657). The master and the hub listened on loopback.
+  A push is now faster than before the log on `linux-xeon-1` and
+  `linux-i7-1`, and as fast on `linux-xen-1`: the files' engine made a
+  file for each op, and this one makes one flush for the push. The
+  other measures, which push nothing, moved by 4% at most on
+  `linux-xeon-1` and by 2% on `linux-i7-1`, but `peer-sync-first`
+  there (632 to 581, -8%, within its rounds' spread of 572 to 657).
+  `linux-xen-1`'s disk is shared and its rounds spread widely
+  (`slave-live` 402, 463 and 88 on one side, 110, 445 and 88 on the
+  other). The master and the hub listened on loopback.
   Not measured: a hub with forward rules, whose own commits after a
   re-home still wait for a flush; a `:strict` hub, which is as it was.
