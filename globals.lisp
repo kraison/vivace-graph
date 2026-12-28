@@ -194,7 +194,7 @@ octets (GH #10077).")
 
 (defvar *log-room-first* (* 64 1024)
   "The octets a commit log's segment is given before its first record;
-its room is a multiple of them (GH #10090).")
+its room is a multiple of them.  A positive integer (GH #10090).")
 
 (defvar *log-room-step* (* 1024 1024)
   "A commit log segment's room doubles up to steps of this many octets

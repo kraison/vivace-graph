@@ -642,13 +642,14 @@ least, as a multiple of *LOG-ROOM-FIRST*."
               *log-room-first*)))
 
 (defun %give-room (log segment upto)
-  "Write zeros from the end of SEGMENT's file, LOG's last, so that a
-record that ends at UPTO lies in it.  Nothing is flushed for them: the
-record's flush takes them along (GH #10090)."
-  (let ((from (log-segment-room segment))
-        (wanted (%room-wanted (log-segment-end segment) upto)))
-    (%posix-pwrite-octets (commit-log-fd log)
-                          (make-byte-vector (- wanted from)) from)
+  "Give SEGMENT, LOG's last, room for a record that ends at UPTO and
+past it: zeros from UPTO to a boundary ahead, so that the record's own
+octets are written once.  Nothing is flushed for them: the record's
+flush takes them along (GH #10090)."
+  (let ((wanted (%room-wanted (log-segment-end segment) upto)))
+    (when (< upto wanted)
+      (%posix-pwrite-octets (commit-log-fd log)
+                            (make-byte-vector (- wanted upto)) upto))
     (setf (log-segment-room segment) wanted)))
 
 (defun commit-log-append (log id body body-crc

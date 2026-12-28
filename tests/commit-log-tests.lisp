@@ -708,7 +708,7 @@ the function FDS gives, and counts those calls in its second value."
              (octets (%rl-octets (first files)))
              (ends (%lg-ends records)))
         (is (= 2 (length files)))
-        (is (= 65536 (length octets)))
+        (is (= graph-db::*log-room-first* (length octets)))
         (is (every #'zerop (subseq octets (fourth ends))))
         (is (loop for (nil . body) in records
                   for end in ends
@@ -1532,7 +1532,9 @@ a flush that comes during the write does not count the record."
            (file (first (last (%lg-files copy)))))
       (is (= 65536 (%lg-size file)))
       (is (= 3 (length (%lg-read copy))))
-      (is (> 65536 (%lg-size file))))))
+      (is (= (graph-db::log-segment-end
+              (first (last (graph-db::commit-log-segments log))))
+             (%lg-size file))))))
 
 (test a-torn-record-before-the-room-is-cut
   (%lg-with-log (log dir)
@@ -1587,3 +1589,55 @@ a flush that comes during the write does not count the record."
       (is (= (- (graph-db::log-segment-end segment)
                 graph-db::+log-header-size+)
              (graph-db::commit-log-octets-above log 0))))))
+
+(test a-record-past-its-room-is-written-once
+  "Zeros go after the record, not under it: a large commit is not
+written twice."
+  (%lg-with-log (log dir)
+    (let ((written 0))
+      (%lg-call-with-writes
+       (lambda (old fd octets offset)
+         (incf written (length octets))
+         (funcall old fd octets offset))
+       (lambda () (%lg-append log 1 (%lg-body 3000000))))
+      (is (= (- (%lg-size (first (last (%lg-files dir))))
+                graph-db::+log-header-size+)
+             written))
+      (is (equal '(1) (%lg-ids log))))))
+
+(test a-roll-with-the-room-used-to-the-octet
+  (%tl-with ((graph-db::*log-room-first* 121)
+             (graph-db::*log-segment-size* 100))
+    (%lg-with-log (log dir)
+      (%lg-append log 1 (%lg-body 60))
+      (is (= 121 (%lg-size (first (last (%lg-files dir))))))
+      (%lg-append log 2 (%lg-body 60))
+      (let ((files (%lg-files dir)))
+        (is (= 2 (length files)))
+        (is (= 121 (%lg-size (first files))))
+        (is (= 121 (%lg-size (second files))))
+        (is (equal '(1 2) (%lg-ids log)))))))
+
+(test a-room-that-cannot-be-cut-is-left
+  ;; At a close: the next open cuts it.
+  (%lg-with-directory (dir)
+    (let ((log (graph-db::open-commit-log dir)))
+      (dolist (id '(1 2 3)) (%lg-append log id (%lg-body 30)))
+      (%lg-call-with-failing-cuts
+       (lambda () (finishes (graph-db::close-commit-log log))))
+      (is (= 65536 (%lg-size (first (last (%lg-files dir))))))
+      (is (equal '(1 2 3) (mapcar #'car (%lg-read dir))))))
+  ;; At a roll: the log goes on, and the old segment is read up to the
+  ;; end that the new one names.
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%lg-with-directory (dir)
+      (let ((log (graph-db::open-commit-log dir)))
+        (dolist (id '(1 2)) (%lg-append log id (%lg-body 60)))
+        (%lg-call-with-failing-cuts
+         (lambda () (finishes (%lg-append log 3 (%lg-body 60)))))
+        (let ((files (%lg-files dir)))
+          (is (= 2 (length files)))
+          (is (= 65536 (%lg-size (first files))))
+          (is (equal '(1 2 3) (%lg-ids log))))
+        (graph-db::close-commit-log log)
+        (is (equal '(1 2 3) (mapcar #'car (%lg-read dir))))))))
