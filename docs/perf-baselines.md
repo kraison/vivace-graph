@@ -1340,3 +1340,43 @@ GH #255.)
   on `linux-xeon-1` it made 5,496 / 7,240 / 1,955 at `:flushed`, and
   the built code is within 4% of it. Not measured: `:relaxed`, which
   flushes nothing; the feed's benches; more writers than 16.
+
+- **#10079, a memory graph on the commit log**
+  (`bench-memory-commit-writers` and `bench-memory-journal-open`,
+  `tests/perf/memory-commit-rate.lisp`, normal scale). SBCL 2.6.6,
+  2026-12-29, two builds by turns, three rounds, mean: a memory graph
+  before the log (ea3cd09), which wrote a `.txn` file for each commit
+  and flushed nothing, and on the log (6a8dc63). `linux-xen-1` only,
+  load 2.3 to 3.2. Commits a second for 1 / 4 / 16 writers:
+
+  | | Commits a second |
+  |---|---|
+  | before the log | 3,293 / 3,623 / 1,639 |
+  | **`:flushed`** | 2,283 / 3,576 / 2,259 |
+  | `:relaxed` | 6,466 / 4,880 / 2,384 |
+  | `:strict` | 1,965 / 1,864 / 1,272 |
+
+  A lone writer makes 31% fewer commits at the default level: it pays
+  a flush for each, about 0.3 ms here by its distance from `:relaxed`.
+  Four writers make as many as before, sixteen 38% more. `:relaxed`
+  is twice the rate before for a lone writer. The rounds of a lone
+  writer at `:flushed` and at `:strict` spread widely on this shared
+  disk (1,764 to 2,716, and 1,674 to 2,454); every other row's rounds
+  are within 16% of each other.
+
+  The open of a graph with 20,000 nodes in its image and 8,000 commits
+  after it, seconds:
+
+  | | Before the log | On the log |
+  |---|---|---|
+  | a plain graph | 3.17 | 1.46 |
+  | a device | 3.54 | 1.77 |
+  | a plain graph, after a checkpoint | 0.50 | 0.50 |
+  | a device, after a checkpoint | 0.60 | 0.68 |
+
+  One log is read in half the time of 8,000 files. A device's open
+  after a checkpoint is 0.08 s slower: its log feeds, so the
+  checkpoint retires none of it, and the open reads the 8,000 records
+  through to leave them out (#10080 is to retire what is pushed).
+  Not measured: `linux-xeon-1`, where a flush takes 0.03 ms and a
+  store on disk gained from the log; a lazy graph; ECL.
