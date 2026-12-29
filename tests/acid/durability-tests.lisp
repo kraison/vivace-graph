@@ -259,6 +259,12 @@ keeps a .txn file for each commit (#10077, #10078)."
                                        :master-p t :replication-port 0
                                        :replication-key "k")))
 
+(defun %acid-memory (opener path)
+  "A memory graph at PATH by OPENER, as an engine before the commit log
+made it: with a .txn file for each commit (#10079)."
+  (let ((graph-db::*commits-to-files-p* t))
+    (funcall opener *acid-graph-name* path)))
+
 (test a-committed-transaction-file-carries-its-id
   "After commit the .txn file's header id equals its filename's id,
 written before the rename that commits (#422, #537)."
@@ -288,7 +294,7 @@ patched entry still replays on the next open (#422)."
   (with-temp-directory (dir)
     (let ((path (namestring dir))
           (vid nil))
-      (let ((g (graph-db::make-memory-graph *acid-graph-name* path)))
+      (let ((g (%acid-memory #'graph-db::make-memory-graph path)))
         (unwind-protect
              (let ((*graph* g))
                (with-transaction ()
@@ -303,7 +309,7 @@ patched entry still replays on the next open (#422)."
                          "journal header id must equal the filename id")))))
           (ignore-errors (close-graph g :snapshot-p nil))))
       ;; No checkpoint was written, so the open replays the journal.
-      (let ((g2 (graph-db::open-memory-graph *acid-graph-name* path)))
+      (let ((g2 (%acid-memory #'graph-db::open-memory-graph path)))
         (unwind-protect
              (let ((*graph* g2))
                (is-true (lookup-vertex vid)
@@ -488,7 +494,7 @@ finishes without an error (#422)."
   (with-temp-directory (dir)
     (let ((path (namestring dir))
           (vid nil))
-      (let ((g (graph-db::make-memory-graph *acid-graph-name* path)))
+      (let ((g (%acid-memory #'graph-db::make-memory-graph path)))
         (unwind-protect
              (let ((*graph* g))
                (setf *after-apply-tx-writes-hook*
