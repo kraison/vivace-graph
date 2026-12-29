@@ -626,3 +626,21 @@ returns, and none is lost to a segment that went."
         (setf copy (%ml-crash g)))
       (%ml-with-graph (g (%ml-open copy))
         (is (= 201 (length (%m-names g))))))))
+
+;;; --- A fault in the apply --------------------------------------------------
+;;; The roles and the faults are commit-steps-tests'; a kill at every
+;;; step is tests/commit-kill.sh's, with CK_ROLE=memory and its two peers.
+
+(test an-error-in-a-memory-graph-s-apply-is-finished-by-its-open
+  "As on disk (docs/commit-steps.md, step 8): the record is in the log, the
+store stops, and the next open applies it whole.  Before the append an
+error changes nothing.  GH #10045 is to answer \"done\" for the first."
+  (dolist (role '(:memory :memory-hub :memory-device))
+    (is (null (%cs-broken :error :role role
+                                 :steps '((graph-db::commit-log-append 1))))
+        "~A" role)
+    (let ((entries (%cs-broken :error :role role :steps *cs-few*)))
+      (is (= (length *cs-few*) (length entries)) "~A: ~S" role entries)
+      (loop for (step outcome nil then) in entries
+            do (is (eq :error outcome) "~A ~S" role step)
+               (is (eq :after then) "~A ~S" role step)))))
