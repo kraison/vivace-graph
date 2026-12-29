@@ -1298,7 +1298,9 @@ Returns the node id."
              (lambda () (signals error (graph-db::checkpoint-memory-graph g))))
             (is (equalp before (%m-octets image)) "~A, lazy ~A" step lazy))
           (is-false (probe-file (format nil "~A.tmp" image)))
-          (is (= 1 (length (graph-db::recovery-transaction-files g))))
+          ;; The log is whole: B's record, above the image.
+          (is (= 1 (length (%lg-ids (graph-db::commit-log g)
+                                    :above (graph-db::image-position g)))))
           ;; G is left open, as a kill leaves it.
           (%m-check-names loc lazy '("A" "B") step))))))
 
@@ -1338,13 +1340,15 @@ replaces what was left."
 
 (test a-log-is-cleared-oldest-first
   "GH #10037: up to the first file that cannot be deleted, so what is
-left replays to the newest value."
+left replays to the newest value.  The .txn files of a store that an
+engine before the commit log made (GH #10079)."
   (dolist (lazy '(nil t))
     (dolist (stop-at '(0 7 nil))
       (with-temp-directory (dir)
         (let* ((loc (namestring dir))
-               (g (graph-db::make-memory-graph *mem-test-graph-name* loc
-                                               :lazy lazy))
+               (g (let ((graph-db::*commits-to-files-p* t))
+                    (graph-db::make-memory-graph *mem-test-graph-name* loc
+                                                 :lazy lazy)))
                (orig (fdefinition 'graph-db::%delete-journal-file))
                (calls -1)
                (deleted '()))
@@ -1362,9 +1366,11 @@ left replays to the newest value."
                    (graph-db::checkpoint-memory-graph g))
               (setf (fdefinition 'graph-db::%delete-journal-file) orig))
             (is (equal (subseq files 0 stop-at) (reverse deleted)))
+            ;; The files left: the image holds them, so an open of this
+            ;; engine replays none (GH #10079).
             (is (equal (nthcdr (or stop-at 20) files)
                        (mapcar #'pathname-name
-                               (graph-db::recovery-transaction-files g)))))
+                               (graph-db::transaction-files g)))))
           (%m-check-names loc lazy '("v19") stop-at))))))
 
 (test a-schema-or-view-file-that-is-not-finished-leaves-the-old-one

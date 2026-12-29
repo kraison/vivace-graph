@@ -92,7 +92,12 @@ whole old or new node, never a torn one)."
 head + deferred data) and materializes each live node only on first touch
 (fault-on-access) -- open pays no MAKE-INSTANCE, which is ~85% of eager open cost
 on ECL (#50).  Implies the VG-native image format (per-node blobs); the default
-(NIL) keeps the eager cl-store path unchanged."))
+(NIL) keeps the eager cl-store path unchanged.")
+   ;; What an open's replay starts above, and segments go by: the
+   ;; spec's section 8 (GH #10079).
+   (image-position :accessor image-position :initform 0
+                   :documentation "The position of the image on the
+disk: the highest id applied when it was written; 0 without one."))
   (:documentation "Storage-backend mixin marking a graph whose tables/indexes/
 views live in RAM as live objects rather than in mmap'd files.  The node-op
 generics dispatch on this class."))
@@ -242,6 +247,7 @@ NIL; never signals."
             (ignore-errors
               (when (slot-boundp graph 'transaction-manager)
                 (close-replication-log graph)))
+            (ignore-errors (close-store-log graph))
             (ignore-errors
               (when (and (slot-exists-p graph 'applied-op-ids)
                          (slot-boundp graph 'applied-op-ids)
@@ -292,7 +298,8 @@ applied-op-id dedup lhash (opened when MODE is :OPEN and it already exists)."
                             peer-role origin-id peer-host lazy
                             export-predicate device-registry merge-policy
                             reference-classes (peer-schema-version '(1 0))
-                            (system-clock *system-clock*))
+                            (system-clock *system-clock*)
+                            (durability :flushed))
   "Create a brand-new in-memory graph named NAME.  LOCATION is used for the
 durable journal, cl-store image and schema (the RAM structures are rebuilt from
 them on OPEN-MEMORY-GRAPH).  With :PEER-ROLE (:HUB or :DEVICE, a :DEVICE also
@@ -300,9 +307,11 @@ needs a hub-minted :ORIGIN-ID) a MEMORY-PEER-GRAPH is built and the peer
 replication path is wired.  With :LAZY, the graph uses the VG-native image format
 and materializes nodes on first touch (fault-on-access) for a near-instant open.
 :SYSTEM-CLOCK (default *SYSTEM-CLOCK*) attaches the graph to the image-level
-epoch clock, exactly as MAKE-GRAPH does (GH #176).
+epoch clock, exactly as MAKE-GRAPH does (GH #176).  :DURABILITY is the
+level of its commits, as MAKE-GRAPH's (GH #10079).
 Registers the graph and returns it."
   (%validate-peer-role peer-role origin-id)
+  (check-durability durability)
   ;; A slashless namestring keeps LOCATION a FILE pathname, so every
   ;; MERGE-PATHNAMES sidecar (tx/, applied-ops/, ...) lands in the
   ;; store's PARENT directory.  Normalize once, before any use
@@ -341,10 +350,12 @@ Registers the graph and returns it."
                                      device-registry merge-policy
                                      reference-classes peer-schema-version))
           (setf (transaction-manager graph)
-                (make-instance 'transaction-manager :graph graph))
+                (make-instance 'transaction-manager :graph graph)
+                (graph-durability graph) durability)
           (ensure-directories-exist
            (persistent-transaction-directory graph))
           (init-replication-log graph)
+          (open-store-log graph)
           (setf (graph-open-p graph) t)
           ;; As MAKE-GRAPH and OPEN-MEMORY-GRAPH do: register this
           ;; graph's DEF-UNIQUE constraints so an ABSENT index means
@@ -395,10 +406,34 @@ Registers the graph and returns it."
   (declare (ignore graph))
   t)
 
-;; Its journal is the .txn files until unit 4 (GH #10079).
-(defmethod uses-commit-log-p ((graph memory-graph-mixin))
-  (declare (ignore graph))
-  nil)
+;;; Its journal is the commit log, read from the image's position on
+;;; (GH #10079; the spec's section 8; docs/tla/Commit.tla).
+
+(defmethod replay-floor ((graph memory-graph-mixin))
+  (image-position graph))
+
+(defmethod log-retire-mark ((graph memory-graph-mixin) &key closing)
+  (declare (ignore closing))
+  (image-position graph))
+
+(defmethod open-store-log ((graph memory-graph-mixin))
+  "No heap says that a memory graph keeps a log: its class does."
+  (let ((directory (persistent-transaction-directory graph))
+        (keeps-p (uses-commit-log-p graph)))
+    (when keeps-p
+      (ensure-directories-exist directory)
+      (when (journals-own-feed-p graph)
+        (note-commit-log-feed directory)))
+    (when (or keeps-p
+              (and (probe-file directory) (%segment-files directory)))
+      (%open-log-in graph directory))))
+
+(defmethod recovery-transaction-files ((graph memory-graph-mixin))
+  "An older engine's .txn files above the image's position: one at or
+below it is in the image, and may be older than a record (GH #10027)."
+  (remove-if (lambda (file)
+               (<= (transaction-file-id file) (image-position graph)))
+             (call-next-method)))
 
 (defun memory-image-file (location)
   (format nil "~A/graph.img" location))
@@ -902,7 +937,7 @@ was filed for).  Returns :STRUCTURAL and stashes the view dump in
     ;; v5 and v6 are migrated below.
     (unless (member ver '(5 6 7 8 9))
       (%signal-unsupported-memory-image-version ver file))
-    (ri-uint rc 8)                                 ; highest-tx-id
+    (setf (image-position graph) (ri-uint rc 8))    ; highest-tx-id
     ;; v8 widened type-id 2 -> 4 bytes (#187).  Every record and index key
     ;; before it is parsed POSITIONALLY, so the width has to be selected per
     ;; version and threaded through -- reading a v7 image at 4 bytes shifts
@@ -1051,7 +1086,7 @@ RESTORE-VIEWS."
                                 unique
                            &allow-other-keys)
           (%restore-node-image file)
-        (declare (ignore highest-tx-id))
+        (setf (image-position graph) (or highest-tx-id 0))
         ;; The image never carries a node's graph, so stamp on the way in --
         ;; the rebuild below uses these nodes before any lookup (GH #53).
         (dolist (v vertices)
@@ -1118,7 +1153,10 @@ pull-pending marker comes up between.  Under the manager lock: a commit
 between the image and the clearing would lose its file, and be in neither;
 a pulled write, its marker (GH #573)."
   (with-transaction-manager-lock ((transaction-manager graph))
-    (write-memory-image graph)
+    ;; The id the image is given: nothing is applied meanwhile.
+    (let ((position (load-highest-transaction-id graph)))
+      (write-memory-image graph)
+      (setf (image-position graph) position))
     (when (and (peer-graph-p graph) (eq (peer-role graph) :device))
       (clear-peer-pull-pending graph))
     (clear-memory-journal graph)))
@@ -1142,7 +1180,8 @@ PEER-SYNC is a full resync (GH #573).  Cheap: ~0.06 s / 0.2 MB for ~800 nodes."
                              &key package peer-role origin-id peer-host
                                regenerate-views export-predicate
                                device-registry merge-policy reference-classes
-                               peer-schema-version system-clock)
+                               peer-schema-version system-clock
+                               (durability :flushed))
   "Private body of OPEN-MEMORY-GRAPH (GH #230): every step that opens a
 stream, registers GRAPH, or starts a thread runs here, inside the
 caller's abort guard.  Returns GRAPH."
@@ -1167,6 +1206,10 @@ caller's abort guard.  Returns GRAPH."
     ;; Recovery runs BEFORE the transaction-manager is installed (the reaper
     ;; tolerates the unbound slot); the retain hook keeps the journal.
     (let ((image-restore-result (restore-memory-image graph)))
+      (setf (graph-durability graph) durability)
+      ;; The next id is drawn above the mark, which a power loss can
+      ;; leave below the image (docs/tla/README.md, "PastImage").
+      (persist-highest-transaction-id (image-position graph) graph)
       ;; Vector segments (GH #58): reopen-or-rebuild BEFORE any journal
       ;; replay, mirroring OPEN-GRAPH.  RECOVER-TRANSACTIONS replays through
       ;; the shared APPLY-TRANSACTION, which maintains segments via
@@ -1181,19 +1224,27 @@ caller's abort guard.  Returns GRAPH."
       ;; skipped below: a rebuild sweep would materialize every LZNODE blob.
       (unless (lazy-p graph)
         (restore-vector-segments graph))
-      (if (eq image-restore-result :structural)
-          ;; v2 image: views/indexes/spatial were restored structurally.
-          ;; Create + populate the views from the image dump, THEN replay the
-          ;; journal tail so its authored ops update the already-restored
-          ;; derived structures incrementally (fast open -- no map/reduce
-          ;; regen; #50).
-          (progn (restore-views graph)
-                 (recover-transactions graph))
-          ;; v1 / no image: load the journal tail into the tables first, then
-          ;; rebuild views in-RAM from ALL restored nodes (rebuild-on-open
-          ;; fallback).
-          (progn (recover-transactions graph)
-                 (restore-views graph))))
+      (open-store-log graph)
+      (flet ((replay ()
+               ;; An older engine's .txn files first: they are older
+               ;; than any record.
+               (recover-transactions graph)
+               (replay-commit-log graph)
+               (unless (uses-commit-log-p graph)
+                 (close-store-log graph))))
+        (if (eq image-restore-result :structural)
+            ;; v2 image: views/indexes/spatial were restored structurally.
+            ;; Create + populate the views from the image dump, THEN replay
+            ;; the journal tail so its authored ops update the
+            ;; already-restored derived structures incrementally (fast open
+            ;; -- no map/reduce regen; #50).
+            (progn (restore-views graph)
+                   (replay))
+            ;; v1 / no image: load the journal tail into the tables first,
+            ;; then rebuild views in-RAM from ALL restored nodes
+            ;; (rebuild-on-open fallback).
+            (progn (replay)
+                   (restore-views graph)))))
     ;; A changed :SPATIAL-PRECISION declaration re-grids its index here, as
     ;; INSTALL-SPATIAL-INDEXES does on disk; after the journal replay so the
     ;; rebuild sees every node (GH #66).
@@ -1259,9 +1310,10 @@ caller's abort guard.  Returns GRAPH."
                             peer-role origin-id peer-host lazy regenerate-views
                             export-predicate device-registry merge-policy
                             reference-classes (peer-schema-version '(1 0))
-                            (system-clock *system-clock*))
+                            (system-clock *system-clock*)
+                            (durability :flushed))
   "Reopen the in-memory graph NAME from LOCATION: restore the schema, restore the
-image checkpoint (if any), then replay the retained .txn journal tail.  Tolerates a
+image checkpoint (if any), then apply the commit log above it.  Tolerates a
 .dirty marker (a memory-graph always rebuilds from its durable journal + image, so
 an unclean shutdown is recovered, not an error).  :PEER-ROLE and the peer keys
 mirror MAKE-MEMORY-GRAPH, reopening a MEMORY-PEER-GRAPH.  With :LAZY, nodes restore
@@ -1269,6 +1321,7 @@ as deferred blobs and materialize on first touch (needs a VG-native image).
 :SYSTEM-CLOCK (default *SYSTEM-CLOCK*) attaches to the image-level epoch clock,
 as OPEN-GRAPH does (GH #176)."
   (%validate-peer-role peer-role origin-id)
+  (check-durability durability)
   ;; Normalize a slashless LOCATION before any use, as MAKE-MEMORY-GRAPH
   ;; does (GH #222/#230).
   (setq location (namestring (%directory-pathname location)))
@@ -1297,7 +1350,8 @@ as OPEN-GRAPH does (GH #176)."
                                   :merge-policy merge-policy
                                   :reference-classes reference-classes
                                   :peer-schema-version peer-schema-version
-                                  :system-clock system-clock)
+                                  :system-clock system-clock
+                                  :durability durability)
           (setf done t))
       (unless done
         (%abort-memory-graph-open graph dirty-preexisted)))))

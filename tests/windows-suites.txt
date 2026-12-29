@@ -43,6 +43,7 @@ linear-hash-suite
 mailbox-suite
 map-vertices-untyped-suite
 memory-graph-suite
+memory-log-suite
 mixin-owner-suite
 mmap-paths-suite
 multi-graph-suite

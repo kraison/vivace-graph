@@ -579,9 +579,8 @@ peer that has them open."
 
 (defgeneric uses-commit-log-p (graph)
   (:documentation "True if GRAPH's commits go to a commit log
-(commit-log.lisp): every store on disk.  A memory graph keeps a .txn
-file for each until GH #10079, and so does a store made under
-*COMMITS-TO-FILES-P*.")
+(commit-log.lisp): every store, but one made under
+*COMMITS-TO-FILES-P*, which keeps a .txn file for each.")
   (:method ((graph graph)) (not (files-engine-p graph))))
 
 (defgeneric journals-own-feed-p (graph)
