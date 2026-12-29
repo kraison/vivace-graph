@@ -12,8 +12,10 @@ of the suite needed it there; the checkpoint's power-loss test
 compares the feed up to the flushed id with the whole feed at each
 image, in the process, where this plan had a copy cut at the flushed
 position; the faults by role are one test of an error in the apply
-beside the kill rounds, not every step under every fault; and no
-Windows run was made (task 6, step 6): the push waits for one. The
+beside the kill rounds, not every step under every fault. The
+Windows run (task 6, step 6) was made on 2026-12-29 at 039774a, once
+Kevin had the branch pushed to the forge: nine suites, the pair runs
+and 123 kill rounds, all green (#10079). The
 review of the whole branch found what no task had: a checkpoint's new
 segment that is made on the disk and not taken up, after which commits
 went where no open reads them. A roll that fails is now owed to the
@@ -433,7 +435,7 @@ section 8 and section 14, point 13.
   And cl-llm's `tests-vivace` against this branch (a private ASDF
   registry), timed against the base: if they are slower by more than
   a tenth, an issue there for `:durability :relaxed`.
-- [ ] **Step 6: Windows.** `tests/windows.sh` on a Windows machine for
+- [x] **Step 6: Windows.** `tests/windows.sh` on a Windows machine for
   `memory-log-suite`, `memory-graph-suite`, `commit-log-suite` and the
   peer suites: an image is renamed over one, and segments are deleted,
   beside open descriptors. Without a machine at hand the handoff says
