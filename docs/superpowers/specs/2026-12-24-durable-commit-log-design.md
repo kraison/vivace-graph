@@ -7,9 +7,10 @@ section 14; the tracker is #10085. The model of 2026-12-25 changed
 sections 4 and 5 in six places, listed in section 14 for him to
 confirm, and the feed's model of 2026-12-26 sections 4 and 7 (section
 14, points 11 and 12). The memory graph's model of 2026-12-29 wrote out
-section 8 (section 14, point 13, for him to confirm). Of the units of
-section 15 the lock, the log's writer and the feed are built; the
-numbers come from a throwaway prototype (section 3).
+section 8 (section 14, point 13, which he confirmed on 2026-12-29). Of
+the units of section 15 the lock, the log's writer, the feed and the
+memory graph's journal are built; the numbers come from a throwaway
+prototype (section 3).
 
 This is the first of three designs. The second is checkpoints and
 recovery after a power loss; the third is what a reader can see while
@@ -468,7 +469,8 @@ Mine, for Kevin to confirm or change:
     commit whose thread leaves before the wait for its flush is flushed
     soon. `open-graph` takes a slave's filter, since its replay applies
     records.
-13. (2026-12-29, with the memory graph's model and plan, unit 4.)
+13. (2026-12-29, with the memory graph's model and plan, unit 4;
+    confirmed by Kevin that day.)
     Section 8's points. From the model: the open goes by the image's
     position, the checkpoint flushes the log first, the open raises
     the mark to the image's position, and segments go by the image on

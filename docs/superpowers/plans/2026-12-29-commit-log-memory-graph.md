@@ -3,7 +3,17 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Status:** approved by Kevin on 2026-12-29 with its nine choices
-("Build unit 4 as planned"); being built in the session.
+("Build unit 4 as planned"), and built in the session on
+`commit-log-memory-10079` the same day. How it came out differs in
+places: `docs/commit-steps.md` describes the code, and the handoff on
+#10079 lists each decision taken on the way. The largest: a memory
+device's compaction deletes its segments from task 3 on, since a test
+of the suite needed it there; the checkpoint's power-loss test
+compares the feed up to the flushed id with the whole feed at each
+image, in the process, where this plan had a copy cut at the flushed
+position; the faults by role are one test of an error in the apply
+beside the kill rounds, not every step under every fault; and no
+Windows run was made (task 6, step 6): the push waits for one.
 
 **Goal:** A memory graph records each commit in the store's one commit
 log, its image says which records it holds, and an open applies the
@@ -185,17 +195,17 @@ section 8 and section 14, point 13.
   mine-action#294 (2026-10-07) and runs its own SQLite peer now.
   Outside these, a fork of the engine and nothing else.
 - [x] **Step 2: The findings are on #10079.**
-- [ ] **Step 3: The bench.** `bench-memory-commit-writers`: 1, 4 and
+- [x] **Step 3: The bench.** `bench-memory-commit-writers`: 1, 4 and
   16 writers, 8,000 commits, each editing a node of its own, on a
   memory graph (as `bench-commit-writers`, `tests/perf/benchmarks.lisp`);
   after this unit, once for each level. `bench-memory-journal-open`:
   the open of a memory graph with an image of 20,000 nodes and 8,000
   commits after it, and the same after a checkpoint; for a plain graph
   and for a device. `bench-memory-open` has the checkpoint's own time.
-- [ ] **Step 4: The before**, three rounds, at this branch's base, on
+- [x] **Step 4: The before**, three rounds, at this branch's base, on
   the development machine. The production host is on Kevin's word.
   The table goes on #10079.
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
 
 ### Task 2: A log that begins a segment and retires on request
 
@@ -214,7 +224,7 @@ section 8 and section 14, point 13.
   many went. `(delete-commit-log-segments directory)`: delete every
   segment of a log that is not open, the oldest first.
 
-- [ ] **Step 1: Tests**, failing: after three records,
+- [x] **Step 1: Tests**, failing: after three records,
   `commit-log-begin-segment` then `(commit-log-retire log 3)` leave one
   segment with no record, and a close and an open read a log with
   `commit-log-highest-id` 0 that takes id 4; a retire with mark 2
@@ -224,13 +234,13 @@ section 8 and section 14, point 13.
   (`%delete-file` swapped to fail on the second of three) leaves the
   last two, and the log opens; `delete-commit-log-segments` with the
   same swap leaves a log that opens.
-- [ ] **Step 2: Run** `tests/run-suite.sh commit-log-suite`: they fail
+- [x] **Step 2: Run** `tests/run-suite.sh commit-log-suite`: they fail
   on the undefined functions.
-- [ ] **Step 3: Write the three**, on `%roll-segment` and
+- [x] **Step 3: Write the three**, on `%roll-segment` and
   `%retire-segments`, which the open and the close go on using.
-- [ ] **Step 4: Run** the suite: green. **Mutation:** with the flush
+- [x] **Step 4: Run** the suite: green. **Mutation:** with the flush
   taken out of `commit-log-begin-segment` its copy test fails.
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
 
 ### Task 3: A memory graph commits to the log and opens from it
 
@@ -251,7 +261,7 @@ section 8 and section 14, point 13.
   store on disk, `image-position` for a memory graph.
   `make-memory-graph` and `open-memory-graph` take `:durability`.
 
-- [ ] **Step 1: Tests**, failing, in `tests/memory-log-tests.lisp`.
+- [x] **Step 1: Tests**, failing, in `tests/memory-log-tests.lisp`.
   A crash is a copy of the open store's directory
   (`%copy-directory-tree`), opened under another name.
   - `a-memory-graph-commits-to-its-log`: after one commit `tx/` holds
@@ -282,8 +292,8 @@ section 8 and section 14, point 13.
   - `a-memory-graph-takes-a-level`: `:relaxed` returns without a call
     of `commit-log-await`, `:strict` flushes before the apply, an
     unknown level signals; for make and for open.
-- [ ] **Step 2: Run** `tests/run-suite.sh memory-log-suite`: red.
-- [ ] **Step 3: The engine.** Take `uses-commit-log-p` off
+- [x] **Step 2: Run** `tests/run-suite.sh memory-log-suite`: red.
+- [x] **Step 3: The engine.** Take `uses-commit-log-p` off
   `memory-graph-mixin`. `open-store-log` becomes generic: a memory
   graph's has no heap to stamp, notes a feed as a store on disk does,
   and opens with `log-retire-mark`. `replay-commit-log` and
@@ -295,13 +305,13 @@ section 8 and section 14, point 13.
   (`recovery-transaction-files`, a method that leaves out the ids at
   or below it), then the log. `make-memory-graph` opens a log.
   `%abort-memory-graph-open` closes one.
-- [ ] **Step 4: Run** the suite: green but for what step 5 moves.
-- [ ] **Step 5: The tests that went by the files.** List them first
+- [x] **Step 4: Run** the suite: green but for what step 5 moves.
+- [x] **Step 5: The tests that went by the files.** List them first
   (`grep -n 'transaction-files\|\.txn\|clear-memory-journal'` over the
   tests that make a memory graph: about 100 lines in 15 files), and
   sort each by the rule of the Global Constraints. The list, with the
   side each fell on, goes in the commit message.
-- [ ] **Step 6: Run** `tests/run-suite.sh` on `memory-log-suite`,
+- [x] **Step 6: Run** `tests/run-suite.sh` on `memory-log-suite`,
   `memory-graph-suite`, the peer suites and `acid-durability-suite`:
   green. Time each against the base: a commit now waits for a flush.
   A fixture whose suite takes half as long again, and that tests
@@ -313,7 +323,7 @@ section 8 and section 14, point 13.
   applied id fails `a-close-without-its-checkpoint-keeps-the-log`;
   without the method on `recovery-transaction-files` review focus 1's
   check fails.
-- [ ] **Step 7: Commit.**
+- [x] **Step 7: Commit.**
 
 ### Task 4: The checkpoint
 
@@ -330,7 +340,7 @@ section 8 and section 14, point 13.
   pull-pending marker; the leftover `.txn` files; then, unless the
   log feeds, a new segment and the retiring.
 
-- [ ] **Step 1: Tests**, failing.
+- [x] **Step 1: Tests**, failing.
   - `a-checkpoint-flushes-first`: on a `:relaxed` store,
     `write-memory-image` swapped for one that compares the log's
     flushed position with its appended one: equal.
@@ -355,15 +365,15 @@ section 8 and section 14, point 13.
   - In `tests/peer-compact-tests.lisp`: a compacted memory device has
     no segment and no replication log, opens, and pushes an op made
     after it.
-- [ ] **Step 2: Run** the two suites: red.
-- [ ] **Step 3: Write it**, and the check in the close's `:before`
+- [x] **Step 2: Run** the two suites: red.
+- [x] **Step 3: Write it**, and the check in the close's `:before`
   method; `%compact-memory-device` calls
   `delete-commit-log-segments` after its close.
-- [ ] **Step 4: Run**: green. **Mutations:** without the flush,
+- [x] **Step 4: Run**: green. **Mutations:** without the flush,
   `a-checkpoint-flushes-first` and `an-image-holds-nothing-the-log-lacks`
   fail; with the retiring before the image, the crash test fails;
   without the stop's check, `a-stopped-store-writes-no-image` fails.
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
 
 ### Task 5: A kill at every step, and the faults, for the memory roles
 
@@ -371,42 +381,42 @@ section 8 and section 14, point 13.
 - Modify: `tests/commit-kill.lisp`, `tests/commit-kill.sh`,
   `tests/commit-steps-tests.lisp`
 
-- [ ] **Step 1: `CK_ROLE`** gains `memory`, `memory-hub` and
+- [x] **Step 1: `CK_ROLE`** gains `memory`, `memory-hub` and
   `memory-device`: a plain store's rounds, the peer's step for the last
   two. The check opens the store, which is an image and a log, and
   reads the log as for a store on disk.
-- [ ] **Step 2: `CK_CHECKPOINT=1`**: the rounds are the steps of task
+- [x] **Step 2: `CK_CHECKPOINT=1`**: the rounds are the steps of task
   4's order instead of a commit's; the store has commits before and
   after its last image; every round reads them all.
-- [ ] **Step 3: Run** `CK_ROLE=$r CK_LEVEL=$l tests/commit-kill.sh` for
+- [x] **Step 3: Run** `CK_ROLE=$r CK_LEVEL=$l tests/commit-kill.sh` for
   the three roles and the three levels, and with `CK_CHECKPOINT=1` for
   the three roles: every round's state is the one wanted, `log=ok`.
-- [ ] **Step 4: The faults** in `tests/commit-steps-tests.lisp`: the
+- [x] **Step 4: The faults** in `tests/commit-steps-tests.lisp`: the
   `:memory` fixture has a log now, so its steps are the log's; a
   `:memory-peer` role beside it. A fault, a time limit and the end of
   the thread before each step leave the store as
   `docs/commit-steps.md` says for a store on disk, and the store stops
   where one on disk does.
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
 
 ### Task 6: Docs, coverage, the after, Windows
 
 **Files:** the documents of the Files table
 
-- [ ] **Step 1: `docs/commit-steps.md`**: the table of the files'
+- [x] **Step 1: `docs/commit-steps.md`**: the table of the files'
   steps is an older engine's, and a memory graph has the log's;
   the checkpoint's order, and what a kill at each step leaves.
   `docs/memory-graph-design.md`, section 7: the journal is the log.
   `memory-graph.lisp`'s head comment and the one above "Durability":
   two lines each and a pointer.
-- [ ] **Step 2: `docs/architecture.md`**, with the `diagrams` skill:
+- [x] **Step 2: `docs/architecture.md`**, with the `diagrams` skill:
   the files of `tx/` for a memory graph; the commit path.
-- [ ] **Step 3: The manual** (`docs/vivace-graph-v3-doc.org`): the
+- [x] **Step 3: The manual** (`docs/vivace-graph-v3-doc.org`): the
   memory graph's durability, the levels' table, `:durability` on its
   two functions. `tests/README.md`; CLAUDE.md's lines on the `.txn`
   tricks and on `tx/`; `CHANGELOG.md`, with what changes for a caller:
   a commit waits for a flush, and `tx/` holds segments.
-- [ ] **Step 4: Coverage.** `tests/coverage.sh`, then
+- [x] **Step 4: Coverage.** `tests/coverage.sh`, then
   `tests/coverage-report.py changed DIR experiment`: each line it lists
   gets a test or a reason in the handoff. The ways in, each with its
   test named there: a plain memory graph, a hub and a device; eager
@@ -414,7 +424,7 @@ section 8 and section 14, point 13.
   opened after a kill, opened from an older engine's files; the three
   levels; the close with and without its checkpoint;
   `checkpoint-memory-graph`; `compact-device`.
-- [ ] **Step 5: The after**: task 1's benches by turns with the base,
+- [x] **Step 5: The after**: task 1's benches by turns with the base,
   three rounds, the three levels; `docs/perf-baselines.md` and #10079.
   And cl-llm's `tests-vivace` against this branch (a private ASDF
   registry), timed against the base: if they are slower by more than
@@ -424,9 +434,9 @@ section 8 and section 14, point 13.
   peer suites: an image is renamed over one, and segments are deleted,
   beside open descriptors. Without a machine at hand the handoff says
   so, and the push waits for it.
-- [ ] **Step 7: Issues.** #10079: the handoff, `Ready for review:`.
+- [x] **Step 7: Issues.** #10079: the handoff, `Ready for review:`.
   #10080: the files' path and its tests that can go; a memory peer's
   log is read through at each open, with task 1's numbers; the stamp
   for a memory graph's image (choice 6). #10046: an image says when a
   view was set aside.
-- [ ] **Step 8: Commit.**
+- [x] **Step 8: Commit.**
