@@ -644,3 +644,45 @@ error changes nothing.  GH #10045 is to answer \"done\" for the first."
       (loop for (step outcome nil then) in entries
             do (is (eq :error outcome) "~A ~S" role step)
                (is (eq :after then) "~A ~S" role step)))))
+
+;;; --- What the coverage of the branch showed no test ran (GH #601) ---------
+
+(test a-segment-that-cannot-be-made-leaves-the-checkpoint-done
+  "The image is written; the records it holds stay in the log, and an
+open leaves them out."
+  (%ml-with-store (loc)
+    (let ((copy nil))
+      (%ml-with-graph (g (%ml-make loc))
+        (%ml-person "a")
+        (let ((segments (%ml-segments loc))
+              (last (graph-db::load-highest-transaction-id g)))
+          (%m-call-with-failing
+           'graph-db::%write-segment
+           (lambda ()
+             (finishes (graph-db::checkpoint-memory-graph g))))
+          (is (= last (graph-db::image-position g)))
+          (is (equal segments (%ml-segments loc)))
+          (is (= 1 (length (%ml-ids g)))))
+        (%ml-person "b")
+        (setf copy (%ml-crash g)))
+      (%ml-with-graph (g (%ml-open copy))
+        (is (equal '("a" "b") (%m-names g)))))))
+
+(test a-store-that-keeps-files-applies-a-log-it-finds
+  "As on disk: a store made as an engine before the log made it opens a
+log's records for the replay alone, and goes on in files."
+  (%ml-with-store (loc)
+    (let ((copy nil))
+      (%ml-with-graph (g (%ml-make loc))
+        (%ml-person "a")
+        (%ml-person "b")
+        (setf copy (%ml-crash g)))
+      (let ((graph-db::*commits-to-files-p* t))
+        (%ml-with-graph (g (%ml-open copy))
+          (is (equal '("a" "b") (%m-names g)))
+          (is (null (graph-db::commit-log g)))
+          (%ml-person "c")
+          (is (= 1 (length (%ml-txn-files copy))))
+          (setf copy (%ml-crash g)))
+        (%ml-with-graph (g (%ml-open copy))
+          (is (equal '("a" "b" "c") (%m-names g))))))))
