@@ -85,7 +85,11 @@ the log, a kill and a power loss may strike at any step, any number of
 times. Beside the store is what it feeds (#10078): a slave with a log
 and a mark of its own, or a device that pulls the store's state and is
 told when an op it pushed was taken. No rule goes by a file's length,
-so a segment's room ahead (#10090) changed nothing here.
+so a segment's room ahead (#10090) changed nothing here. The store may
+be a memory graph (#10079): what it holds goes with the process, a
+checkpoint writes it to an image with the highest id applied as its
+position, an open reads the image and applies the log's records above
+that, and records that the image holds are retired.
 
 The log is in the model three times: as the system has it, which a
 kill leaves; as the disk has it, which a power loss leaves; and how far
@@ -102,10 +106,11 @@ slave has every transaction up to its highest, and no other
 (`NeverStuck`); and a store that is not open, opens (`ComesBack`).
 
 The log's: it holds the transactions that took effect, in order, and
-no other record (`LogWhole`); a commit that returned at `:strict` or
-`:flushed` is on the disk (`Durable`); the disk never has a commit
-without the ones before it, and neither has what a power loss leaves
-(`NoGaps`); a commit that was refused is not on the disk either
+no other record (`LogWhole`; of a memory graph, those above the last
+record retired); a commit that returned at `:strict` or `:flushed` is
+on the disk, in the log or in an image (`Durable`); the disk never has
+a commit without the ones before it, and neither has what a power loss
+leaves (`NoGaps`); a commit that was refused is not on the disk either
 (`RefusedStaysOut`); a `:strict` commit is on the disk before anybody
 can read it (`StrictUnseen`); only a fault of the log leaves a caller
 without a plain answer (`AlwaysSure`); and a commit that waits for its
@@ -119,11 +124,12 @@ every one up to its mark (`SlaveWhole`); every commit reaches the
 slave in the end (`CaughtUp`); and a pull is answered (`Answered`).
 
 ```
-WORKERS=16 TLA2TOOLS=... docs/tla/check-commit.sh  # every case: 27 minutes
+WORKERS=15 TLA2TOOLS=... docs/tla/check-commit.sh  # every case: 19 minutes
 TLA2TOOLS=... docs/tla/check-commit.sh 2            # 16 minutes
 TLA2TOOLS=... docs/tla/check-commit.sh 3 designed   # by label
 SLAVE=none TLA2TOOLS=... docs/tla/check-commit.sh 4 'every cause'
 SLAVE=device TLA2TOOLS=... docs/tla/check-commit.sh 3 'no fault'
+TLA2TOOLS=... docs/tla/check-commit.sh 3 memory      # a memory graph's
 TRACE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'without flushing a cut'
 COVERAGE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'every cause'
 ```
@@ -153,6 +159,13 @@ COVERAGE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'every cause'
 | a slave that goes on after an apply of its own failed | its mark is past a transaction that it does not have |
 | a pull that is answered before the log is flushed to its frontier | a device has state that is not on the disk |
 | an op that is acknowledged when its commit has returned, on a `:relaxed` store | a device is told of an op that is not on the disk |
+| **a memory graph as designed, every cause**, a power loss that it is opened after among them | passes, in 4,198,326 states; with the three levels mixed, and that it opens again, with 2 transactions |
+| a memory graph as designed, beside a slave, and beside a device | passes, with 2 transactions |
+| a memory graph whose open applies the records above its mark | after a kill, nothing is applied: the mark's file outlived the process |
+| an image written before the log is flushed | after a power loss the image has a commit that the log lacks |
+| records retired by the highest id applied | a commit that returned is in no image and no log |
+| an open that leaves the mark below its image | the mark is below a commit the store has; with its record retired, the id is given again |
+| an image that does not say that a view was set aside | after a kill, rows are missing from the view |
 
 **What the model changed in the design** (2026-12-25, before any code;
 the spec's section 14, point 9): the last six rows. The design had
@@ -171,13 +184,27 @@ above its mark, and the next record's apply would put the mark past
 it, so it takes nothing more until it is opened again. The rest
 passed as section 7 had it.
 
+**What the memory graph's model changed** (2026-12-29, before any
+code; the spec's section 8 and section 14, point 13): four things, the
+four rows before the last. Section 8 had the first, the open by the
+image's position. It had none of: the flush before the image, the
+mark raised at an open, and what a segment is retired by; a close
+without its checkpoint would have retired records by the mark, as a
+store on disk does. The last row is for #10046, which is not built.
+The model takes a memory graph through a power loss, as far as its
+image, its log and its mark go; the design still says of no store
+that it survives one (its section 2): a memory graph's schema, peer
+files and vector segments are not flushed.
+
 The cases named "broken" change the model and not the design: each
 rule is seen to fail there. `COVERAGE` prints how often each step was
 taken. In the designed case every step is, but `ApplyStopped`, which
 holding stops off removes, `Redo` and `RedoFails`, which belong to
 other versions, `Sync` and `SyncFails`, which the `:strict` case
-takes, and `Pull`, `PullAnswer` and `Ack`, which the device's case
-takes in place of the slave's steps.
+takes, `Pull`, `PullAnswer` and `Ack`, which the device's case
+takes in place of the slave's steps, and `Checkpoint`,
+`CheckpointFails`, `Retire` and `Blackout`, which are a memory
+graph's.
 
 | Step | Code (a plain store on disk, #10077) |
 |---|---|
@@ -195,6 +222,8 @@ takes in place of the slave's steps.
 | `Drop` | the connection ends, or the slave's process |
 | `Pull`, `PullAnswer` | `serve-pull`, with `flush-feed` once it has its frontier |
 | `Ack` | `peer-receive-push`, with `flush-feed` before the acknowledgement |
+| `Checkpoint`, `CheckpointFails`, `Retire` | a memory graph's, as planned (#10079): `%write-memory-checkpoint`; the retiring at a checkpoint, a close and an open |
+| `Blackout` | a power loss, and the open of a memory graph after it |
 
 Where the code is narrower than the model: after a flush that failed,
 every commit that was not flushed before it gets `commit-not-durable`,
@@ -222,7 +251,10 @@ ends the run: the store's own files after one are the second design's
 (#10082), and so is a store that stays shut. In the cases that check
 that something happens in the end, a close counts among the two faults:
 a store that is closed for ever feeds nobody. Not modelled: segments
-that are retired, a memory graph, the old versions of a node; a
+that are retired on disk, the old versions of a node; of a memory
+graph, what a device pulled, an older engine's `.txn` files, an image
+that cannot be written, and segments as such (any record at or below
+the image's position may go); a
 slave's or a device's own disk, the steps inside a slave's apply, a
 device's merge and its push from its own log (that log is this one,
 and its push the feed of it), a reader beside an append (one step

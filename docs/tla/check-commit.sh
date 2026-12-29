@@ -34,6 +34,8 @@ check() {
         SetTotals=TRUE SetAside='"disk"' UndoFails='"unsure"' \
         SealUndo=TRUE FlushTo='"appended"' FlushAtOpen=TRUE \
         SlaveStops=TRUE PullFlush=TRUE AckFlush=TRUE \
+        Memory=FALSE ReplayFrom='"image"' SealImage=TRUE \
+        RetireBy='"image"' PastImage=TRUE ImageAside=TRUE \
         levels="${LEVELS:-{\"flushed\"\}}" live='' \
         props='ComesBack Returns CaughtUp Answered' \
         slave="${SLAVE:-slave}" n="$n" break='' set='' c r
@@ -66,6 +68,12 @@ CONSTANTS
   SlaveStops = $SlaveStops
   PullFlush = $PullFlush
   AckFlush = $AckFlush
+  Memory = $Memory
+  ReplayFrom = $ReplayFrom
+  SealImage = $SealImage
+  RetireBy = $RetireBy
+  PastImage = $PastImage
+  ImageAside = $ImageAside
 INVARIANTS Whole LogWhole SeenIsDone StrictUnseen ErrorMeansNothing
   OkMeansDone RefusedStaysOut Durable NoGaps NotSent SlaveWhole
   SlaveLogWhole FreshIds
@@ -153,6 +161,26 @@ check 'a pull answered before its flush' NotSent '' slave=device \
   PullFlush=FALSE
 check 'an op taken, and told before its flush' NotSent '' slave=device \
   AckFlush=FALSE levels='{"relaxed"}'
+# A memory graph (#10079): its places are its image's and the log's.
+mem='Memory=TRUE slave=none'
+check 'memory: every cause'      passes    "$all" $mem
+check 'memory: every level'      passes    "$all" $mem levels="$every" n=2
+check 'memory: it opens again'   passes    "$all" $mem live=1 n=2
+check 'memory: beside a slave'   passes    "$all" Memory=TRUE n=2
+check 'memory: beside a device'  passes    "$all" Memory=TRUE slave=device n=2
+check 'memory: replayed above the mark' Whole kill $mem \
+  ReplayFrom='"mark"'
+check 'memory: an image before the flush' LogWhole power $mem \
+  SealImage=FALSE
+check 'memory: retired by what is applied' Durable kill $mem \
+  RetireBy='"applied"'
+check 'memory: a mark left below the image' Whole power $mem \
+  PastImage=FALSE
+check 'memory: a mark left below the image, and its ids' FreshIds power \
+  $mem PastImage=FALSE \
+  break='s/IF Memory THEN highest >= Max(done) ELSE/IF Memory THEN TRUE ELSE/'
+check 'memory: an image that forgets a view set aside' Whole \
+  'code kill' $mem ImageAside=FALSE
 # The model itself broken, one line each: every rule can fail.
 check 'broken: the mark first'   Whole       kill \
   break='/^Write(i, t) ==/,/^$/{s/IF i = 1 THEN t ELSE node/IF i = 4 THEN t ELSE node/;s/IF i = 4 \/\\ t > highest/IF i = 1 \/\\ t > highest/}'
