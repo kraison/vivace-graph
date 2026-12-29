@@ -290,23 +290,39 @@ after it applies it."
 
 ;;; --- A device's pull ------------------------------------------------------
 
+(defmacro %ml-with-peer-store ((path) &body body)
+  "BODY with PATH a scratch directory's name; every copy %ML-CRASH makes
+goes at the end."
+  `(%rl-with-store (,path)
+     (let ((*ml-copies* '()))
+       (unwind-protect (progn ,@body)
+         (dolist (copy *ml-copies*)
+           (ignore-errors (%delete-temp-directory copy)))))))
+
+(defun %ml-titles (g)
+  (sort (map-vertices (lambda (v) (slot-value v 'title)) g
+                      :collect-p t :vertex-type 'pv-doc)
+        #'string<))
+
 (test a-pull-stays-pending-after-a-kill
-  "What a device pulled has no record: the log's replay does not bring it
-back, and the pull's marker still says so."
-  (%rl-with-store (path)
-    (let ((*ml-copies* '()) (copy nil))
-      (unwind-protect
-           (progn
-             (%rl-with-graph (g (%ml-make-peer path :device))
-               (%pk-commit "mine")
-               (graph-db::note-peer-pull-pending g)
-               (setf copy (%ml-crash g)))
-             (%rl-with-graph (g (%ml-open-peer copy :device))
-               (is (equal '("mine") (%pk-codes g)))
-               (is-true (probe-file
-                         (graph-db::peer-resync-needed-file g)))))
-        (dolist (c *ml-copies*)
-          (ignore-errors (%delete-temp-directory c)))))))
+  "What a device pulled has no record: the log's replay brings back its
+own op and not the pulled node, and the device knows that a pull is
+lost.  The schema and the device are peer-compact-tests'."
+  (%ml-with-peer-store (path)
+    (let ((copy nil) (pulled nil))
+      (%rl-with-graph (g (pcd-memory-device #'graph-db::make-memory-graph
+                                            path))
+        (is-true (graph-db::commit-log g))
+        (setf pulled (pv-ship g (gen-id) (pv-data "pulled" 0.25 0.75)))
+        (with-transaction () (make-pv-doc :title "mine"))
+        (is (equal '("mine" "pulled") (%ml-titles g)))
+        (is (= 1 (length (%ml-ids g))) "the pull has no record")
+        (setf copy (%ml-crash g)))
+      (%rl-with-graph (g (pcd-memory-device #'graph-db::open-memory-graph
+                                            copy))
+        (is (equal '("mine") (%ml-titles g)))
+        (is (null (lookup-vertex pulled)))
+        (is-true (probe-file (graph-db::peer-resync-needed-file g)))))))
 
 ;;; --- The levels -----------------------------------------------------------
 
@@ -686,3 +702,169 @@ log's records for the replay alone, and goes on in files."
           (setf copy (%ml-crash g)))
         (%ml-with-graph (g (%ml-open copy))
           (is (equal '("a" "b" "c") (%m-names g))))))))
+
+;;; --- What the review of the branch found (GH #10079) ----------------------
+
+(defun %ml-call-failing-once (name predicate thunk)
+  "Call THUNK while the first call of the engine's NAME whose arguments
+satisfy PREDICATE signals.  => true when one did."
+  (let ((failed nil))
+    (%af-call-swapping
+     name
+     (lambda (old)
+       (lambda (&rest arguments)
+         (when (and (not failed) (apply predicate arguments))
+           (setf failed t)
+           (error "~A fails once" name))
+         (apply old arguments)))
+     thunk)
+    failed))
+
+(defun %ml-check-segment-not-taken (what name predicate)
+  "A checkpoint whose new segment is made, and not taken up for a fault
+in NAME; then a commit, and a kill or a clean close: each open reads
+both commits."
+  (%ml-with-store (loc)
+    (let ((copy nil))
+      (%ml-with-graph (g (%ml-make loc))
+        (%ml-person "a")
+        (is-true (%ml-call-failing-once
+                  name predicate
+                  (lambda ()
+                    (finishes (graph-db::checkpoint-memory-graph g))))
+                 "~A: the fault was not reached" what)
+        (is (null (graph-db::store-stopped g)) "~A" what)
+        (%ml-person "b")
+        (setf copy (%ml-crash g))
+        (close-graph g))
+      (%ml-with-graph (g (%ml-open copy))
+        (is (equal '("a" "b") (%m-names g)) "~A, killed" what))
+      (%ml-with-graph (g (%ml-open loc))
+        (is (equal '("a" "b") (%m-names g)) "~A, closed" what)))))
+
+(test a-new-segment-that-is-made-and-not-taken-up-loses-nothing
+  "Its header says where the segment before it ends: no record may be
+appended there afterwards (the append makes the segment again first)."
+  (%ml-check-segment-not-taken
+   "its directory's flush"
+   'graph-db::%posix-fsync-directory
+   (lambda (directory)
+     (equal "tx" (first (last (pathname-directory
+                               (uiop:ensure-directory-pathname
+                                directory)))))))
+  (%ml-check-segment-not-taken
+   "its header's write"
+   'graph-db::%posix-pwrite-octets
+   (lambda (fd octets offset)
+     (declare (ignore fd))
+     (and (zerop offset) (= graph-db::+log-header-size+ (length octets)))))
+  (%ml-check-segment-not-taken
+   "its open"
+   'graph-db::%posix-reopen
+   (lambda (file flags)
+     (and (= flags graph-db::+o-rdwr+)
+          (equal "vgl" (pathname-type (pathname file)))))))
+
+(test a-close-whose-flush-fails-still-closes
+  "The store has stopped, and its log has written again what it had not
+flushed: the close writes no image, and the open has the commit."
+  (%ml-with-slow-flusher
+    (%ml-with-store (loc)
+      (let ((g (%ml-make loc :durability :relaxed)))
+        (let ((*graph* g))
+          (%ml-person "a"))
+        (%du-call-with-failing-log-flushes
+         g (lambda () (finishes (close-graph g))))
+        (is (not (graph-db::graph-open-p g)))
+        (is (null (probe-file (merge-pathnames "graph.img" loc)))))
+      (%ml-with-graph (g (%ml-open loc))
+        (is (equal '("a") (%m-names g)))))))
+
+;;; The log's twins of tests that are the files' engine's since their
+;;; makers bind *COMMITS-TO-FILES-P* (peer-recovery-tests,
+;;; peer-stamps-tests): a memory hub and device of this engine, killed.
+
+(test a-killed-memory-hub-s-replayed-op-is-its-authors
+  "PU-USER's CODE is unique to each author: after the replay the hub may
+use the code itself, and the author may not use it again."
+  (dolist (image-p '(nil t))
+    (%ml-with-peer-store (path)
+      (let ((copy nil))
+        (%rl-with-graph (g (%ml-make-peer path :hub))
+          (when image-p
+            (%pk-commit "first")
+            (graph-db::checkpoint-memory-graph g))
+          (graph-db::rehome-authored-op g (%pk-rehomed g "taken"))
+          (setf copy (%ml-crash g)))
+        (%rl-with-graph (g (%ml-open-peer copy :hub))
+          (is (member "taken" (%pk-codes g) :test #'equal)
+              "image ~A" image-p)
+          (finishes (%pk-commit "taken"))
+          (signals unique-constraint-violation
+            (graph-db::rehome-authored-op g (%pk-rehomed g "taken"))))))))
+
+(test a-killed-memory-peer-keeps-the-stamps-of-its-own-edits
+  (dolist (role '(:hub :device))
+    (dolist (image-p '(nil t))
+      (%ml-with-peer-store (path)
+        (let ((copy nil) (state nil))
+          (%rl-with-graph (g (%ml-make-peer path role))
+            (let ((user (%pk-commit "one")))
+              (%ps-edit (id user) "a")
+              (when image-p
+                (graph-db::checkpoint-memory-graph g))
+              (%ps-edit (id user) "b"))
+            (setf state (%ps-state g)
+                  copy (%ml-crash g)))
+          (%rl-with-graph (g (%ml-open-peer copy role))
+            (is (equalp state (%ps-state g))
+                "~A, image ~A" role image-p)))))))
+
+(test a-killed-memory-device-s-op-is-in-its-feed-once
+  "Killed after its record is appended and before it is applied: the
+open applies it, and the feed has it once, with its identity."
+  (%ml-with-peer-store (path)
+    (let ((copy nil))
+      (%rl-with-graph (g (%ml-make-peer path :device))
+        (%pk-commit "one")
+        ;; As a kill before the apply leaves it.
+        (%ml-call-at 'graph-db::apply-transaction
+                     (lambda () (setf copy (or copy (%ml-crash g))))
+                     (lambda () (%pk-commit "two"))))
+      (let ((feed nil))
+        (%rl-with-graph (g (%ml-open-peer copy :device))
+          (setf feed (%pk-feed g))
+          (is (equal '("one" "two") (%pk-codes g)))
+          (is (= 2 (length feed)))
+          (is (every (lambda (op) (graph-db::op-applied-p g (second op)))
+                     feed))
+          (%pk-commit "three")
+          (setf copy (%ml-crash g)))
+        (%rl-with-graph (g (%ml-open-peer copy :device))
+          (is (equal '("one" "three" "two") (%pk-codes g)))
+          (is (equalp feed (butlast (%pk-feed g)))
+              "an op keeps its identity"))))))
+
+(test a-limit-does-not-cut-a-checkpoint-s-new-segment
+  "A time limit that comes when the new segment is to be begun waits
+until the segments before it are gone: held off, as a commit's append
+is."
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%ml-with-store (loc)
+      (let ((copy nil))
+        (%ml-with-graph (g (%ml-make loc))
+          (mapc #'%ml-person '("a" "b" "c" "d"))
+          (is (< 1 (length (%ml-segments loc))))
+          (is (eq :limit
+                  (%ml-call-at
+                   'graph-db::commit-log-begin-segment
+                   (lambda () (%cs-fault :limit))
+                   (lambda ()
+                     (%cs-outcome
+                      (lambda ()
+                        (graph-db::checkpoint-memory-graph g)))))))
+          (is (= 1 (length (%ml-segments loc))))
+          (%ml-person "e")
+          (setf copy (%ml-crash g)))
+        (%ml-with-graph (g (%ml-open copy))
+          (is (equal '("a" "b" "c" "d" "e") (%m-names g))))))))

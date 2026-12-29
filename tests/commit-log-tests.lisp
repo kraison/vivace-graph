@@ -1695,7 +1695,10 @@ written twice."
       (graph-db::commit-log-begin-segment log)
       (let ((copy (%lg-copy dir)))
         (unwind-protect
-             (is (equal '(1 2 3) (mapcar #'car (%lg-read copy))))
+             (progn
+               ;; The new segment is there, and names the old one's end.
+               (is (= 2 (length (%lg-files copy))))
+               (is (equal '(1 2 3) (mapcar #'car (%lg-read copy)))))
           (uiop:delete-directory-tree copy :validate t)))
       (graph-db::close-commit-log log))))
 

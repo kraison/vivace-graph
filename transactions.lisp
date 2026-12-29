@@ -4350,11 +4350,10 @@ told after that, a time limit or an error of a hook, does not undo it."
   (eql (state tx) :committed))
 
 (defgeneric retain-committed-transaction-p (graph)
-  (:documentation "When true, GRAPH keeps committed .txn files as its durable
-journal instead of discarding them after apply.  On-disk graphs return NIL -- the
-mmap heap is the durable copy, so the write-ahead entry is dropped once applied.
-A memory-graph returns T: it has no heap, so the journal (compacted by a cl-store
-image / snapshot at each clean close) is its only durable record.")
+  (:documentation "When true, GRAPH keeps the .txn files of its commits
+until a checkpoint, where a store on disk deletes each once it is
+applied.  Asked only of a store without a commit log, made under
+*COMMITS-TO-FILES-P*: T for a memory graph, whose heap is no file.")
   (:method (graph) (declare (ignore graph)) nil))
 
 (defmethod cleanup-transaction ((tx tx))

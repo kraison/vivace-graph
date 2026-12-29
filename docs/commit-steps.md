@@ -179,8 +179,12 @@ tests/commit-kill.sh` kills a process there. The rules are
   image. Its next open applies the record that was not applied whole.
 - **A flush that fails** stops the store, and no image is written. **An
   image that cannot be written** leaves the old one and every segment,
-  and the store goes on. **A segment that cannot be made** is logged:
-  the records stay.
+  and the store goes on. **A segment that cannot be made**, or that is
+  made and cannot be taken up, is logged: the records stay, and the
+  next append makes the segment again before its record, so that none
+  goes to the old one past the end the new one names. A time limit
+  waits from the new segment to the last deletion. **A close whose
+  flush fails** still closes, without an image.
 - **A log that feeds keeps its segments** (a hub's, a device's), as on
   disk, until #10080. `compact-device` deletes a memory device's, the
   oldest first, once its image is written: every op is pushed by then.

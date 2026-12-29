@@ -5,8 +5,8 @@
 ;;;; A general-purpose, explicitly-constructed in-memory graph: nodes are live
 ;;;; objects in a hash table (no mmap heap, no per-read deserialization), and the
 ;;;; adjacency indexes are in-RAM mirrors of the ve/vev/type-index shapes.
-;;;; Durability is the SAME journal (.txn) + snapshot machinery the on-disk graph
-;;;; uses -- the heap was always just a materialized cache of the journal.
+;;;; Durability is an image and the commit log a store on disk keeps (GH
+;;;; #10079): docs/memory-graph-design.md, sections 13 and 14.
 ;;;;
 ;;;; This is Phase 2, Step 1 (see docs/memory-graph-design.md and GH #50): the
 ;;;; class + table skeleton + MAKE-MEMORY-GRAPH that constructs and closes
@@ -17,7 +17,7 @@
 ;;;;   1. Dispatch by overriding the generic node-ops; the lhash/allocator/mmap
 ;;;;      path is left untouched.  MEMORY-GRAPH-MIXIN is the dispatch hook.
 ;;;;   2. Adjacency = in-RAM mirror of ve/vev/type-index (NOT edges on vertices).
-;;;;   3. Durability = full journal (reuse .txn + recover-transactions).
+;;;;   3. Durability = full journal: the commit log since GH #10079.
 ;;;;   4. Views + spatial are first-class, rebuilt in-RAM on open (v1).
 ;;;;   MVCC version chains are dropped on a memory-graph (single-writer, atomic
 ;;;;   node-swap, lock-free reads); the WITH-READ-SNAPSHOT API is kept.
@@ -301,7 +301,7 @@ applied-op-id dedup lhash (opened when MODE is :OPEN and it already exists)."
                             (system-clock *system-clock*)
                             (durability :flushed))
   "Create a brand-new in-memory graph named NAME.  LOCATION is used for the
-durable journal, cl-store image and schema (the RAM structures are rebuilt from
+commit log, the image and the schema (the RAM structures are rebuilt from
 them on OPEN-MEMORY-GRAPH).  With :PEER-ROLE (:HUB or :DEVICE, a :DEVICE also
 needs a hub-minted :ORIGIN-ID) a MEMORY-PEER-GRAPH is built and the peer
 replication path is wired.  With :LAZY, the graph uses the VG-native image format
@@ -381,27 +381,15 @@ Registers the graph and returns it."
         (%remove-made-store-files location)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Durability (design §7).  Three tiers, all reusing the existing journal:
-;;;
-;;;   * .txn WAL   -- retained per commit (RETAIN-COMMITTED-TRANSACTION-P => T),
-;;;                   so it survives a crash; the memory backend has no heap, so
-;;;                   the journal is the only durable record between checkpoints.
-;;;   * cl-store image (graph.img) -- a whole-tables pickle written at each clean
-;;;                   close and restored in one CL-STORE:RESTORE on open.  This is
-;;;                   the fast clean-open path; it is LOCAL only (cl-store is not
-;;;                   portable across Lisp implementations), so it is an
-;;;                   optimization, never the interchange format.
-;;;   * s-expr snapshot -- the portable/cross-impl compaction path (RECREATE-GRAPH),
-;;;                   wired in a later increment.
-;;;
-;;; INVARIANT: the journal holds exactly the committed transactions applied SINCE
-;;; the last image.  A clean-close checkpoint writes a new image (the full current
-;;; RAM state) and THEN clears the journal, so OPEN = restore image + replay the
-;;; (now-empty-after-clean-close, non-empty-after-crash) journal tail, with no
-;;; double apply.  Replay is idempotent regardless (atomic mem-table-put), so a
-;;; crash between image-write and journal-clear is safe.
+;;; Durability: an image (graph.img), written at a checkpoint and at a
+;;; clean close, and the commit log, whose records above the image's
+;;; position an open applies.  docs/commit-steps.md has the steps of a
+;;; commit, an open and a checkpoint; docs/memory-graph-design.md,
+;;; section 14, what differs from a store on disk.  The image is local:
+;;; cl-store is not portable across Lisp implementations.
 ;;; ---------------------------------------------------------------------------
 
+;; Of a store made under *COMMITS-TO-FILES-P* alone, since GH #10079.
 (defmethod retain-committed-transaction-p ((graph memory-graph-mixin))
   (declare (ignore graph))
   t)
@@ -1153,9 +1141,11 @@ would be replayed over the image (GH #10027, #10037)."
 (defun %retire-imaged-segments (log position)
   "Go on in a new segment of LOG and delete the ones before it, whose
 records the image at POSITION holds.  A segment that cannot be made is
-logged: the records stay, and an open leaves them out."
-  (handler-case (progn (commit-log-begin-segment log)
-                       (commit-log-retire log position))
+logged: the records stay, an open leaves them out, and the next append
+makes the segment first."
+  (handler-case (holding-off-interrupts
+                  (commit-log-begin-segment log)
+                  (commit-log-retire log position))
     (log-append-error (c)
       (log:warn "The commit log in ~A keeps what its image holds: ~A"
                 (commit-log-directory log) c))))
@@ -1340,7 +1330,7 @@ caller's abort guard.  Returns GRAPH."
                             (durability :flushed))
   "Reopen the in-memory graph NAME from LOCATION: restore the schema, restore the
 image checkpoint (if any), then apply the commit log above it.  Tolerates a
-.dirty marker (a memory-graph always rebuilds from its durable journal + image, so
+.dirty marker (a memory-graph always rebuilds from its image and its log, so
 an unclean shutdown is recovered, not an error).  :PEER-ROLE and the peer keys
 mirror MAKE-MEMORY-GRAPH, reopening a MEMORY-PEER-GRAPH.  With :LAZY, nodes restore
 as deferred blobs and materialize on first touch (needs a VG-native image).
@@ -1383,15 +1373,19 @@ as OPEN-GRAPH does (GH #176)."
         (%abort-memory-graph-open graph dirty-preexisted)))))
 
 ;; Clean-close checkpoint.  Runs BEFORE the base CLOSE-GRAPH removes .dirty
-;; and nils the tables.  With :SNAPSHOT-P NIL, and for a store that has
-;; stopped, there is none: the log keeps what is above the last image, and
-;; the next open applies it (GH #10079; the spec's section 8).
+;; and nils the tables.  With :SNAPSHOT-P NIL, for a store that has
+;; stopped, and when the log cannot be flushed, there is none: the log
+;; keeps what is above the last image, and the next open applies it (GH
+;; #10079; the spec's section 8).  An image that cannot be written still
+;; fails the close.
 (defmethod close-graph :before ((graph memory-graph-mixin) &key (snapshot-p t))
   (when (and (graph-open-p graph) snapshot-p)
     (handler-case (%write-memory-checkpoint graph)
       (store-not-accepting-error ()
         (log:warn "~A has stopped: its close writes no image"
-                  (graph-name graph))))))
+                  (graph-name graph)))
+      (commit-not-durable (c)
+        (log:warn "~A closes without an image: ~A" (graph-name graph) c)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Step 2 -- node-op overrides for the mem-table path.

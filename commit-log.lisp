@@ -60,6 +60,9 @@
   (flusher-wake (bt:make-semaphore))    ; something is to be flushed
   (flusher-quit (bt:make-semaphore))    ; the close
   flush-wanted
+  ;; A segment after the last may be on the disk, and says where the
+  ;; last ends: the next append makes it again first (GH #10079).
+  roll-owed
   with-lock
   on-stop
   closed-p)
@@ -488,7 +491,8 @@ flushed that far by then.  => NIL when it failed or the log is in doubt."
   (error 'commit-not-durable :cause (commit-log-stopped log)))
 
 ;; Tests swap these; ECL would compile a same-file call directly.
-(declaim (notinline commit-log-await commit-log-flush commit-log-append))
+(declaim (notinline commit-log-await commit-log-flush commit-log-append
+                    %write-segment))
 
 (defun commit-log-await (log position)
   "Return once LOG is flushed to POSITION.  The first thread that needs a
@@ -598,9 +602,12 @@ that is not the last."
 
 (defun %roll-segment (log)
   "Flush LOG's last segment and go on in another.  The new one is made
-first: when it cannot be, LOG is as it was, and the append is refused."
+first: when it cannot be, LOG is as it was, and the append is refused.
+Part of it may be on the disk then, so the roll is owed: no record goes
+to the last segment before it is made again."
   (unless (%flush-once log t)
     (error 'log-append-error :cause (commit-log-stopped log)))
+  (setf (commit-log-roll-owed log) t)
   (let ((segment (handler-case
                      (%write-segment
                       log (log-segment-end
@@ -616,6 +623,7 @@ first: when it cannot be, LOG is as it was, and the append is refused."
                        (handler-case (%adopt-segment log segment)
                          (error (c)
                            (error 'log-append-error :cause c)))
+                       (setf (commit-log-roll-owed log) nil)
                        t)))
         (return)))))
 
@@ -625,12 +633,14 @@ first: when it cannot be, LOG is as it was, and the append is refused."
 
 (defun commit-log-begin-segment (log)
   "Flush LOG and go on in a new segment, unless its last holds no
-record.  The caller keeps appends out.  Signals COMMIT-NOT-DURABLE when
-the flush fails, LOG-APPEND-ERROR when the segment cannot be made: LOG
-is then as it was."
+record.  The caller keeps appends out, and interrupts off.  Signals
+COMMIT-NOT-DURABLE when the flush fails, LOG-APPEND-ERROR when the
+segment cannot be made: LOG is then as it was, and its next append
+makes the segment first."
   (commit-log-flush log)
-  (when (plusp (log-segment-records
-                (first (last (commit-log-segments log)))))
+  (when (or (commit-log-roll-owed log)
+            (plusp (log-segment-records
+                    (first (last (commit-log-segments log))))))
     (%roll-segment log)))
 
 (defun commit-log-retire (log mark)
@@ -697,8 +707,9 @@ that is not above the log's."
     (error "The commit log holds transaction ~D: ~D cannot follow it"
            (commit-log-highest-id log) id))
   (let ((segment (first (last (commit-log-segments log)))))
-    (when (and (<= *log-segment-size* (log-segment-end segment))
-               (plusp (log-segment-records segment)))
+    (when (or (commit-log-roll-owed log)
+              (and (<= *log-segment-size* (log-segment-end segment))
+                   (plusp (log-segment-records segment))))
       (%roll-segment log)
       (setf segment (first (last (commit-log-segments log)))))
     (let* ((head (make-byte-vector +log-record-head+))
