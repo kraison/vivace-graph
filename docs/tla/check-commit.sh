@@ -134,9 +134,13 @@ check 'built: a fault'           Whole     fault $built OnFailure="$goon"
 check 'built: other code at the open' ComesBack 'code kill' $built \
   OnFailure="$goon" live=1 n=2
 check 'designed: every cause'    passes    "$all"
-check 'designed: no fault'       passes    'data code stop room kill power'
-check 'designed: strict'         passes    "$all" levels='{"strict"}'
-check 'designed: relaxed'        passes    "$all" levels='{"relaxed"}'
+# Three long ones with a log that lets go of nothing, as before #10080:
+# 'every level' has the levels with one that does.
+kept='RetireFed="no"'
+check 'designed: no fault'       passes    'data code stop room kill power' \
+  $kept
+check 'designed: strict'         passes    "$all" levels='{"strict"}' $kept
+check 'designed: relaxed'        passes    "$all" levels='{"relaxed"}' $kept
 check 'designed: every level'    passes    "$all" levels="$every" n=2
 check 'designed: it opens again' passes    "$all" live=1 n=2
 check 'designed: a device'       passes    "$all" slave=device
@@ -220,4 +224,8 @@ check 'broken: a slave that connects once' CaughtUp kill live=1 n=2 \
 check 'broken: a pull that waits for a flush nobody makes' Answered '' \
   slave=device live=1 n=2 props=Answered levels='{"relaxed"}' \
   break='/^FlushStart ==/,/^$/s/snap = <<>>$/& \/\\ Waiting # {}/'
+# A pull's frontier may be the mark alone, which no record stands behind.
+check 'broken: a mark that a power loss takes back' NotSent "$all" \
+  Memory=TRUE slave=device n=2 \
+  break='s/h \\in low\.\.highest/h \\in 0..highest/'
 exit "$failed"
