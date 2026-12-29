@@ -191,6 +191,30 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A memory graph's journal is the commit log** (#10079, the fourth
+  unit of #10085). A memory graph commits as a store on disk does: one
+  record appended to `tx/log-<number>.vgl` and flushed before the
+  commit returns, in place of a `.txn` file for each commit that
+  nothing flushed. `make-memory-graph` and `open-memory-graph` take
+  `:durability`; the default is `:flushed`, so a commit now waits for a
+  flush (`:relaxed` for a bulk load or a test that needs none). An
+  open restores the image and applies the log's records above the
+  image's *position*, the highest id applied when it was written, and
+  nothing else. A checkpoint flushes the log, writes the image, and
+  then deletes the segments the image holds, the oldest first; a hub's
+  or a device's log, which the other side is sent from, keeps its
+  segments (`compact-device` deletes a memory device's). A close with
+  `:snapshot-p nil` deletes nothing. A graph that has stopped writes
+  no image: `checkpoint-memory-graph` signals
+  `store-not-accepting-error`, and the next open applies the log over
+  the last image. **A memory graph that 5.3 or an earlier engine wrote
+  opens as it is**: its `.txn` files above the image's position are
+  applied once, and the next checkpoint deletes them; a file at or
+  below the position is no longer replayed over a newer image.
+  **There is no guard the other way yet** (#10080): an engine before
+  this one that opens a memory graph of this one reads the image and
+  never the log.
+
 - **A commit log's segment has its room ahead** (#10090). The segment
   that is appended to is given zeros before its records reach them:
   64 KiB at first, then twice its records, up to a mebibyte at a time

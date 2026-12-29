@@ -331,7 +331,7 @@ def fig_disk():
           ["log-<number>.vgl: a store's commits,",
            "appended and flushed; an open replays",
            "those above the mark; slaves and devices",
-           "are sent from it. Memory graph: <id>.txn"], "store")
+           "are sent from it. A memory graph's too"], "store")
     f.cyl(C0, 462, W0, 96, "txn-log/  snapshots",
           ["snap-<time>-<uuid>: a plist per node,",
            "written under in-progress/, renamed",
@@ -357,7 +357,7 @@ def fig_disk():
     f.box(C1, 470, W1, 100, "the memory-graph variant",
           ["no heap, tables or index files: graph.img,",
            "a cl-store or VGMI native image, instead",
-           "tx/*.txn are kept until a checkpoint",
+           "an open replays tx/ above its position",
            "no txn-log/ snapshot; .dirty tolerated"], "note")
     # adjacency and type indexes
     f.cyl(C2, 60, W2, 80, "ve-index-in/ · ve-index-out/",
@@ -912,15 +912,15 @@ def fig_commit():
            "handed out; the .txn files of an older",
            "engine first. A torn last record is cut",
            "off; the log is flushed before the replay"])
-    f.box(SX, 610, SW, 154, "what leaves, and who keeps files",
+    f.box(SX, 610, SW, 154, "what leaves, and a memory graph",
           ["a master's session, a hub's pull and its",
            "ack of a push, and a device's push read",
            "the commit log up to its flushed id, or",
            "flush it first (#10078). A slave appends",
            "what it is sent before it applies it. A",
-           "memory graph still writes a .txn for each",
-           "commit, renamed under the lock, and a",
-           "memory peer a replication log (#10079)"])
+           "memory graph's open replays above its",
+           "image; its checkpoint flushes the log,",
+           "writes graph.img, then retires (#10079)"])
     f.text(24, bottom + 28, "The teal band is held under the "
            "transaction-manager lock; everything else runs on the "
            "committing thread without it. A read-only with-transaction "

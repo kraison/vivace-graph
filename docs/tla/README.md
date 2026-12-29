@@ -222,8 +222,9 @@ graph's.
 | `Drop` | the connection ends, or the slave's process |
 | `Pull`, `PullAnswer` | `serve-pull`, with `flush-feed` once it has its frontier |
 | `Ack` | `peer-receive-push`, with `flush-feed` before the acknowledgement |
-| `Checkpoint`, `CheckpointFails`, `Retire` | a memory graph's, as planned (#10079): `%write-memory-checkpoint`; the retiring at a checkpoint, a close and an open |
-| `Blackout` | a power loss, and the open of a memory graph after it |
+| `Checkpoint`, `CheckpointFails` | a memory graph's (#10079): `%write-memory-checkpoint`, with `commit-log-flush` before `write-memory-image` |
+| `Retire` | `%retire-imaged-segments` at a checkpoint; `log-retire-mark`, the image's position, at a close and an open |
+| `Open` of a memory graph, after `Kill` or `Blackout` | `%open-memory-graph-1`: the image, the mark raised to its position, `replay-commit-log` above `replay-floor` |
 
 Where the code is narrower than the model: after a flush that failed,
 every commit that was not flushed before it gets `commit-not-durable`,
@@ -235,6 +236,11 @@ from the stopped store. And a slave whose apply failed is not opened
 again by itself: its thread ends, and it stays stopped until its
 application closes and opens it. And a strict commit whose flush fails has withdrawn
 its plan: nothing of it is applied until the next open.
+
+A memory graph's code is narrower too: it retires whole segments,
+and none of a log that feeds, where the model lets any record at or
+below the image's position go; and a store that has stopped writes no
+image, where the model has no checkpoint of one at all.
 
 Where it is neither row of the table: after an error in the apply the
 store stops and stays so until the application closes it (the model's

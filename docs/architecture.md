@@ -74,7 +74,12 @@ session in place of the transaction a commit handed it; the edge from
 the engine to the replication listener and the slave's apply in the
 system figure; `tx/` in the disk figure and its table; the commit
 figure's side note, which is now about what leaves and about a memory
-graph).
+graph), and against the #10079 branch, 2026-12-29 (#10079: a memory
+graph commits to the log too, opens from its image and the records
+above the image's position, and retires segments at a checkpoint: `tx/`
+and the memory-graph note in the disk figure and its table, and the
+commit figure's side note; the lines cited in `memory-graph.lisp` are
+as of that branch).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -188,7 +193,7 @@ migration signal.
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520); a plain graph in a peer's store removes `unique-indexes.dat` instead (#583) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
-| `tx/` | a store on disk: `log-<number>.vgl`, the commit log's segments (the one that is appended to is longer than its records, by zeros, until a roll or a close cuts it: #10090), `log-in-doubt` while a flush of it has failed, and `log-feeds` once a master, a hub or a device has opened it; `replication-*.log` and `<id>.txn` where an older engine left them. A memory graph: `prep-*.txn-tmp`, `<id>.txn`, and a memory peer's `replication-*.log` | a commit appends its record and flushes the log before it returns; a slave appends each record its master sends; an open applies the records above `transaction-id.dat`'s id, after the `.txn` files of an older engine (#10077). A master's session, a hub's pull and a device's push read the log up to its flushed id, after an older engine's replication logs (#10078). An open and a close delete the segments below the mark but the last, unless `log-feeds` is there: a store that has fed keeps them all, whatever role opens it, until #10080. A memory graph keeps a `.txn` for each commit until a checkpoint (#10079) |
+| `tx/` | a store on disk: `log-<number>.vgl`, the commit log's segments (the one that is appended to is longer than its records, by zeros, until a roll or a close cuts it: #10090), `log-in-doubt` while a flush of it has failed, and `log-feeds` once a master, a hub or a device has opened it; `replication-*.log` and `<id>.txn` where an older engine left them | a commit appends its record and flushes the log before it returns; a slave appends each record its master sends; an open applies the records above `transaction-id.dat`'s id, after the `.txn` files of an older engine (#10077). A master's session, a hub's pull and a device's push read the log up to its flushed id, after an older engine's replication logs (#10078). An open and a close delete the segments below the mark but the last, unless `log-feeds` is there: a store that has fed keeps them all, whatever role opens it, until #10080. A memory graph's open applies the records above its image's position, and its checkpoint deletes the segments the image holds, and an older engine's `.txn` files, unless the log feeds (#10079) |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
 | `transaction-id.dat` | the highest id applied whole: the mark a store's replay goes by | commits, and a slave's applies, as the last write of each |
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` as the last thing it does, unless some of the store could not be saved (#10021) |
@@ -218,8 +223,11 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 3342-3384, 3850-3856, 4058-4104`; `txn-log.lisp:7-86, 170-189`;
 `store-migration.lisp` (`write-store-migration-record`,
 `stamp-store-migration-record`) at fdc0d58;
-`backup.lisp:215-247, 331-367`; `memory-graph.lisp:204, 354-395,
-1059-1090, 1214-1228, 1353`; `shadow-store.lisp:85-120, 305-307,
+`backup.lisp:215-247, 331-367`; `memory-graph.lisp`
+(`%write-dirty-marker`, `open-store-log`, `replay-floor`,
+`memory-image-file`, `write-memory-image`, `%write-memory-checkpoint`,
+`%open-memory-graph-1`, the close's `:before` method) at the #10079
+branch; `shadow-store.lisp:85-120, 305-307,
 514`; `system-restore.lisp:606-609`; `peer-merge.lisp:155-158,
 224-227, 508-511`; `peer-streaming.lisp:2326-2328`;
 `peer-disclosure.lisp:3-63`;
@@ -399,9 +407,11 @@ answers a pull or acknowledges a push, and a device before it pushes.
 The commits that take a push's ops in wait for that flush alone, not
 each for its own, unless the hub is `:strict` (#10098).
 A slave appends each record it is sent to its own log, applies it and
-sets its mark. A memory graph is not on the log yet (#10079): its
-commit writes a temporary journal file before the lock and gives it
-its name by one rename, which is where it takes effect.
+sets its mark. A memory graph commits the same way (#10079). It has
+no heap for a mark to describe, so its open reads its image and
+applies the records above the image's position, and its checkpoint
+flushes the log, writes the image, and only then deletes the segments
+the image holds.
 `docs/commit-steps.md` lists the steps with their functions, what a
 failure of each does, and the locks the apply takes.
 
@@ -429,7 +439,8 @@ branches: `transactions.lisp` (`with-transaction`,
 `stop-store`) and
 `commit-log.lisp` (`commit-log-append`, `%undo-append`,
 `commit-log-await`, `%flush-once`, `%flush-turn`,
-`commit-log-flush-soon`, `open-commit-log`); `docs/commit-steps.md`.
+`commit-log-flush-soon`, `open-commit-log`); `memory-graph.lisp`
+(`replay-floor`, `%write-memory-checkpoint`); `docs/commit-steps.md`.
 The rest, older: `transactions.lisp:19-48, 148-152, 266-285, 335-412,
 440-477, 487-523, 610-620, 689-788, 890-949, 986-1047, 1096-1147,
 2061-2099, 2543-2550, 2626-2635, 2933-3033, 3076-3082, 3213-3248, 3277-3280,
