@@ -1298,16 +1298,29 @@ GH #255.)
 
 - **#10090, a segment's room ahead** (`bench-commit-writers`, with
   `DURABILITY=flushed` or `strict`, normal scale). SBCL 2.6.6,
-  2026-12-28, two builds by turns, three rounds, mean: the log before
-  the room (5864ad5) and with it (5774b77). The default lock. Commits
-  a second for 1 / 4 / 16 writers:
+  2026-12-28 and -29, two builds by turns, three rounds, mean: the
+  log before the room (5864ad5) and with it (5774b77). The default
+  lock. Commits a second for 1 / 4 / 16 writers:
 
   | Machine | Level | Before the room | With its room |
   |---|---|---|---|
+  | `linux-xeon-1`, load 0.1 to 2.7 | **`:flushed`** | 3,425 / 5,333 / 1,947 | 5,305 / 7,195 / 1,915 |
+  | | `:strict` | 3,486 / 2,522 / 1,232 | 5,088 / 4,980 / 1,531 |
   | `linux-i7-1`, load 0.6 to 3.6 | `:flushed` | 655 / 2,031 / 5,334 | 1,375 / 4,392 / 5,083 |
   | | `:strict` | 617 / 943 / 940 | 1,389 / 1,924 / 1,842 |
   | `linux-xen-1`, load 2.3 to 4 | `:flushed` | 525 / 397 / 565 | 1,747 / 2,674 / 1,444 |
   | | `:strict` | 349 / 250 / 187 | 1,820 / 1,335 / 802 |
+
+  On `linux-xeon-1`, the machine that decides, a lone writer makes
+  1.55 times the commits at the default level and four writers 1.35
+  times: 27% and 34% more than before the log (4,161 and 5,384, the
+  entry of #10081), where the log without its room made 17 to 23%
+  fewer for a lone writer. Sixteen writers are as they were, about
+  1,900 in every round of both sides: the lock limits them there, as
+  that entry says. At `:strict` one writer makes 1.46 times the
+  commits, four 1.97 times and sixteen 1.24 times. The rounds are
+  close: a lone writer's at `:flushed` were 3,354 to 3,541 before and
+  4,887 to 5,583 with the room.
 
   On `linux-i7-1` one writer and four make 2.1 and 2.2 times the
   commits at `:flushed`, and every count about twice at `:strict`.
@@ -1322,9 +1335,8 @@ GH #255.)
 
   The main suite took 2,960 s with the room and 2,905 s before it on
   `linux-xen-1`, one run each, the first with twelve more tests.
-  The prototype's figures, `linux-xeon-1`'s among them, are in the
-  design's section 16
-  (`docs/superpowers/specs/2026-12-24-durable-commit-log-design.md`).
-  Not measured: the built code on `linux-xeon-1`, whose batch work
-  did not pause that night; `:relaxed`, which flushes nothing; the
-  feed's benches; more writers than 16.
+  The prototype's figures are in the design's section 16
+  (`docs/superpowers/specs/2026-12-24-durable-commit-log-design.md`):
+  on `linux-xeon-1` it made 5,496 / 7,240 / 1,955 at `:flushed`, and
+  the built code is within 4% of it. Not measured: `:relaxed`, which
+  flushes nothing; the feed's benches; more writers than 16.
