@@ -7,10 +7,11 @@ section 14; the tracker is #10085. The model of 2026-12-25 changed
 sections 4 and 5 in six places, listed in section 14 for him to
 confirm, and the feed's model of 2026-12-26 sections 4 and 7 (section
 14, points 11 and 12). The memory graph's model of 2026-12-29 wrote out
-section 8 (section 14, point 13, which he confirmed on 2026-12-29). Of
-the units of section 15 the lock, the log's writer, the feed and the
-memory graph's journal are built; the numbers come from a throwaway
-prototype (section 3).
+section 8 (section 14, point 13, which he confirmed on 2026-12-29), and
+the model of the retirement that day section 17 (section 14, point 14,
+for him to confirm). Of the units of section 15 the lock, the log's
+writer, the feed and the memory graph's journal are built; the numbers
+come from a throwaway prototype (section 3).
 
 This is the first of three designs. The second is checkpoints and
 recovery after a power loss; the third is what a reader can see while
@@ -163,10 +164,12 @@ A record:
 - **Segments are retired in the background**, never by a commit: one
   whose last id is at or below the applied-through mark (section 6;
   for a memory graph, its image's position, section 8), below what
-  every connected or registered slave and device has had, and below
-  the last checkpoint once there are checkpoints. Today the
-  replication logs are never removed; a store with no slave keeps one
-  segment.
+  every slave and device that is being served has had, beyond a size
+  that is kept for those that are away, and below the last checkpoint
+  once there are checkpoints (section 17 has the rules; as first
+  written: "below what every connected or registered slave and device
+  has had"). Before unit 5 a log that feeds keeps every segment; a
+  store with no slave keeps one segment.
 
 ## 5. The commit
 
@@ -338,7 +341,8 @@ At its first open by this engine:
    and 2, and writes the new version there. No data is rewritten, and
    `migrate-graph` is not needed. A memory graph has no `heap.dat`:
    its image gets the stamp, and the plan's first task is to find what
-   an older engine does with such an image, and to make it refuse.
+   an older engine does with such an image, and to make it refuse
+   (found, and written out in section 17).
 
 There is no way back but a snapshot and `replay`. By this project's
 versioning a change of the storage version is a major release.
@@ -482,6 +486,27 @@ Mine, for Kevin to confirm or change:
     unit 5, where section 9 has it: between the two units an older
     engine that opens a memory graph after a kill of this one reads
     the image and not the log.
+14. (2026-12-29, with the retirement's model and plan, unit 5.)
+    Section 17's points. From the model: a log that feeds goes no
+    further than what a connected slave has, where "was sent" leaves a
+    slave behind when its connection ends; a slave below the log's
+    start is refused, where it was sent the rest with a gap; where the
+    log starts is on the disk before anything goes, and an open finds
+    it. Mine, beside it: the size kept for readers that are away
+    (`*log-keep-size*`, 256 MiB, for a hub) in place of readers that
+    keep the log while they are away, so a registered device that is
+    away keeps nothing beyond it; a master keeps every segment unless
+    it is given a size, until a slave can be made from a copy of its
+    master (#10099); a device behind the log's start is sent its
+    whole scope by itself, and its manifest is then what it
+    acknowledges; a device's own log goes by its push-ack; the
+    log's start is read from the oldest segment's header, with no file
+    of its own; the master says it in its handshake, in a key an older
+    slave ignores; a store that has fed and is opened in another role
+    still retires nothing; and the stamp on a memory graph's image:
+    the native format's first octets and a version of its own on both
+    formats, an image at the make, and one written again at the first
+    open of an older engine's store.
 7. The storage version changes, stamped in place: a major release
    (section 9).
 8. No release claims that a store survives a power loss until the
@@ -581,3 +606,147 @@ As built:
   (#10090, 2026-12-25).
 - **No rule of `docs/tla/Commit.tla` goes by a file's length**, so the
   model is as it was.
+
+## 17. Retiring segments, and the stamp on an image (#10080, 2026-12-29)
+
+Written out with its model (`docs/tla/README.md` has the case that
+fails without each rule). Until this unit a log that feeds keeps every
+segment, and an open reads them all through.
+
+**What may go.** A segment that is not the last, the oldest first,
+when all of these hold:
+
+1. **It holds nothing above what the store's files hold**: the
+   applied-through mark, or a memory graph's image on the disk
+   (section 8). As built.
+2. **Every reader the store is serving has had it**: a slave that is
+   connected, by the last id it was sent; a pull that is being
+   answered, by its cursor. And **a device's own log holds nothing
+   above its push-ack**: what the hub has acknowledged, which the
+   device keeps in a file. A device's op that the hub has not taken
+   is in no other place that is sent.
+3. **For a master and a hub, the segments kept hold at least a set
+   size at or below that id** (`:log-keep-size`, octets; `nil` keeps
+   every segment, as before this unit). That is what a slave or a
+   device that is away comes back to. It also covers what a
+   connection held when it ended: a slave says what it has only when
+   it connects, and after that the master knows what it sent, not
+   what arrived. **A hub's is `*log-keep-size*`, 256 MiB, unless it
+   is given one. A master's is `nil` unless it is given one**: a
+   slave that is behind has no way back yet (below).
+
+By role: a plain store and a slave, by 1 alone, as built. A master and
+a hub, by 1, 2 and 3. A device, by 1 and its push-ack. A memory graph
+has its image's position for 1, and its checkpoint begins a segment as
+built. **An older engine's `replication-*.log` files** are the log's
+oldest part and go first, by the same rule. **A store that has fed and
+is opened in a role that does not feed retires nothing**: the note
+`tx/log-feeds` stays, and such an open does not know the store's
+readers.
+
+**When.** Never by a commit. The log's own thread is asked to look
+when a segment is begun, when a session ends or reads on into another
+segment, and after a memory graph's checkpoint; an open and a close
+retire as built.
+
+**Where the log starts, and who is behind.** A segment's number is one
+above the highest id the log held when it was made, so the header of
+the oldest segment kept says what went before it: *the log starts
+above* that number less one, or above the id before its first record,
+whichever is lower (a segment that a stopped log wrote holds ids below
+its number). That header was written and flushed when its segment was
+made, before anything older could go, and an open finds it: it is the
+note of the model. The first segment of a store that already has a
+mark gets the number after the mark; with an older engine's
+replication logs, the log starts above the id before their first.
+
+- **A slave below the log's start is refused.** Nothing makes a
+  slave from a copy of its master at a known place in the log yet: a
+  snapshot records no position, and a slave made from one
+  (`make-graph :slave-p t :replay-txn-dir`) counts its own ids
+  (#10099). So a master keeps its whole log unless its application
+  sets a size, and a new slave is made empty and sent all of it, as
+  now. The master's handshake says where its log starts
+  (`:log-starts-above`, a key an older slave ignores); the slave
+  signals `slave-behind-error` in its replication thread and does not
+  connect again, as for a handshake that does not match. The master
+  looks again when it takes the session on, under the lock that a
+  retirement holds, and closes the connection. Until this unit such a
+  slave was sent what was left, with a gap and without a word.
+- **A device below the log's start is sent its whole scope**, as after
+  `register-peer-device`: the hub answers its pull as a full resync.
+  Nothing on the wire changes, and nobody has to do anything. The hub
+  then takes as the device's manifest only what that pull's
+  acknowledgement names. A device puts off the create of a node it
+  has an op of its own to push for; a device that asked for the full
+  resync keeps its cursor then, but this one was not asked and moves
+  it on. Such a node is so sent again, whole, at the next pull: the
+  ops between are no longer in the log.
+- **A session whose segment has gone ends.** Rule 2 keeps that from
+  happening; if it does, the reader connects again and is judged as
+  above.
+
+**The stamp on a memory graph's image** (section 9, point 3). An
+engine before the log restores `graph.img`, never looks at
+`tx/log-*.vgl`, and so opens without the commits since the last
+checkpoint, without a word. To make it refuse:
+
+- **Every image begins with the native format's four octets and a
+  version that an older engine does not read.** The native image is
+  version 10, with version 9's layout. The cl-store image is version
+  11: those eight octets, then what cl-store wrote. An older engine
+  takes either for a native image and signals "Unsupported
+  memory-image format". A larger version in the cl-store image's own
+  list would only send it to its rebuild from the nodes.
+- **`make-memory-graph` writes an image**, so that a store killed
+  before its first checkpoint has one to refuse by.
+- **The first open of an older engine's memory graph writes its
+  image again** before it returns, once: the cost of one checkpoint.
+  A store on disk has one octet changed in its heap (as built, unit
+  2).
+
+With the stamp a store cannot be written by an older engine after
+this one, so its `.txn` files are never newer than its log's records
+(#10080's note on a downgrade).
+
+**How others do it.**
+
+| | What is kept for a reader that is away | One that falls behind it |
+|---|---|---|
+| PostgreSQL | `wal_keep_size`, by default nothing; a replication slot keeps all its reader has not confirmed, up to `max_slot_wal_keep_size`, by default without limit | a new base backup |
+| MySQL | binary logs for `binlog_expire_logs_seconds`, 30 days | provisioned again (the clone plugin) |
+| MongoDB | an oplog of a set size, 5% of the free disk, 990 MB to 50 GB | "too stale": a whole sync |
+| Redis | a backlog of 1 MB | a whole sync, by itself |
+
+A slot that nobody reads fills its server's disk: PostgreSQL's manual
+warns of it, and gave slots a limit in version 13. That is why a
+reader that is away keeps nothing here beyond the size.
+
+**What an open costs for the log it keeps.** An open reads every
+segment through. On the development machine, busy: 137,000 records a
+second, so 2.8 s for 64 MiB of 150-octet records, 11.5 s for 256 MiB,
+and 0.7 s for 64 MiB of 1,000-octet ones (#10080). It reads each
+record with two calls; the plan has a task to read a segment in one
+piece, measured before and after, and the default size is looked at
+again with that number.
+
+**Not chosen.**
+
+- **A file that says how far the log was retired.** The oldest
+  segment's header says it, and is on the disk before a retirement
+  can begin. Its one inexact case costs a reader that was away for
+  the whole kept size a whole sync one retirement early.
+- **Readers that keep the log from going while they are away**
+  (PostgreSQL's slots): a device that is lost and still registered
+  would keep its hub's log for ever.
+- **A slave that reports what it has**, so that a master knows more
+  than what it sent: a change of the master's wire. The kept size
+  covers it.
+- **Segments used again.** A retired segment is deleted (section 16).
+
+**The model** (`docs/tla/Commit.tla`): the log lets go of its first
+records, which are flushed, once the store's files or its image hold
+them; a log that feeds notes first how far it goes, in a file, and
+goes no further than what the connected slave has; a slave below the
+note is refused. The rules that fail without each are in section 14,
+point 14.
