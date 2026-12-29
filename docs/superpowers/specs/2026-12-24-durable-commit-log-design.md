@@ -475,7 +475,8 @@ writers at `:flushed`:
 A flush of a file that grows took 0.13 ms on `linux-xeon-1` and 1.4 ms
 on `linux-i7-1`; of one with its room, 0.03 ms and 0.6 ms. #10090 has
 `:strict`, the rounds and the spread; `docs/perf-baselines.md` has the
-log as it was then built.
+log as it was then built, and the room as built against it on
+`linux-i7-1` and `linux-xen-1` (its entry for #10090).
 
 As built:
 

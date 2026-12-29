@@ -1295,3 +1295,36 @@ GH #255.)
   other). The master and the hub listened on loopback.
   Not measured: a hub with forward rules, whose own commits after a
   re-home still wait for a flush; a `:strict` hub, which is as it was.
+
+- **#10090, a segment's room ahead** (`bench-commit-writers`, with
+  `DURABILITY=flushed` or `strict`, normal scale). SBCL 2.6.6,
+  2026-12-28, two builds by turns, three rounds, mean: the log before
+  the room (5864ad5) and with it (5774b77). The default lock. Commits
+  a second for 1 / 4 / 16 writers:
+
+  | Machine | Level | Before the room | With its room |
+  |---|---|---|---|
+  | `linux-i7-1`, load 0.6 to 3.6 | `:flushed` | 655 / 2,031 / 5,334 | 1,375 / 4,392 / 5,083 |
+  | | `:strict` | 617 / 943 / 940 | 1,389 / 1,924 / 1,842 |
+  | `linux-xen-1`, load 2.3 to 4 | `:flushed` | 525 / 397 / 565 | 1,747 / 2,674 / 1,444 |
+  | | `:strict` | 349 / 250 / 187 | 1,820 / 1,335 / 802 |
+
+  On `linux-i7-1` one writer and four make 2.1 and 2.2 times the
+  commits at `:flushed`, and every count about twice at `:strict`.
+  Sixteen writers at `:flushed` are as they were, within their rounds'
+  spread (5,181, 5,662 and 5,158 before; 6,245, 5,536 and 3,469 with
+  the room): there the lock limits them, not the flush. `linux-xen-1`'s
+  disk is shared and was slow that night: its figures before the room
+  are a quarter to a half of the same machine's a day earlier (982 /
+  2,218 / 2,185, the entry of #10081), and one writer's rounds were
+  272, 625 and 678. With the room its rounds were 1,598 to 1,853 for
+  one writer and 2,400 to 2,864 for four.
+
+  The main suite took 2,960 s with the room and 2,905 s before it on
+  `linux-xen-1`, one run each, the first with twelve more tests.
+  The prototype's figures, `linux-xeon-1`'s among them, are in the
+  design's section 16
+  (`docs/superpowers/specs/2026-12-24-durable-commit-log-design.md`).
+  Not measured: the built code on `linux-xeon-1`, whose batch work
+  did not pause that night; `:relaxed`, which flushes nothing; the
+  feed's benches; more writers than 16.
