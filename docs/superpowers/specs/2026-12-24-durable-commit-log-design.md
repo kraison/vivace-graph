@@ -6,9 +6,10 @@ dates on #10051. Approved by him on 2026-12-24 with the choices of
 section 14; the tracker is #10085. The model of 2026-12-25 changed
 sections 4 and 5 in six places, listed in section 14 for him to
 confirm, and the feed's model of 2026-12-26 sections 4 and 7 (section
-14, points 11 and 12). Of the units of section 15 the lock, the log's
-writer and the feed are built; the numbers come from a throwaway
-prototype (section 3).
+14, points 11 and 12). The memory graph's model of 2026-12-29 wrote out
+section 8 (section 14, point 13, for him to confirm). Of the units of
+section 15 the lock, the log's writer and the feed are built; the
+numbers come from a throwaway prototype (section 3).
 
 This is the first of three designs. The second is checkpoints and
 recovery after a power loss; the third is what a reader can see while
@@ -284,6 +285,43 @@ position: the position in the image is read and kept, which it is not
 today. The segments below it are then retired like any others. Nothing
 clears files in an order any more.
 
+Written out on 2026-12-29 with its model (`docs/tla/README.md` has the
+case that fails without each of the first four):
+
+- **The position is the highest id applied** when the image is written,
+  with the manager lock held: the field both image formats have had all
+  along (`highest-tx-id`). The format does not change.
+- **An open applies the records above the image's position**, not
+  above the mark. A memory graph does keep the mark's file, and after
+  a kill it names commits that the process took with it.
+- **A checkpoint flushes the log before it writes the image**, at every
+  level. Without that an image can hold a commit that a power loss
+  takes from the log: the store has it, and its hub is never sent it.
+- **An open puts the mark at the image's position at least.** The mark
+  is what the next id is drawn above, and it is not flushed.
+- **Segments go by the image that is on the disk**, never by what the
+  session applied: a close without its checkpoint (`:snapshot-p nil`)
+  retires nothing. A checkpoint begins a new segment, so the ones
+  before it can go at once and an open after it reads no old record. A
+  peer's segments stay, as on disk, until unit 5.
+- **A store that has stopped writes no image**: its close leaves the
+  image and the log as they are, and the next open applies the record
+  that was not applied whole. The model does not need this (a replay
+  over part of a commit is the replay a plan is made safe for); it
+  keeps an image from ever holding part of a commit.
+- **The three levels**, as on disk, `:flushed` unless
+  `make-memory-graph` or `open-memory-graph` is given another.
+- **A store that an older engine wrote** has `.txn` files in place of a
+  log. Those above its image's position are replayed first, once; the
+  next checkpoint deletes them. Its replication logs stay and are read
+  first, as on disk (section 9).
+- **The image says when a view was set aside** (#10046, not built):
+  found by the model, noted there.
+
+Until the second design a memory graph is no more said to survive a
+power loss than a store on disk: its schema, its peer files and its
+vector segments are not flushed.
+
 ## 9. A store written by an older engine
 
 At its first open by this engine:
@@ -430,6 +468,18 @@ Mine, for Kevin to confirm or change:
     commit whose thread leaves before the wait for its flush is flushed
     soon. `open-graph` takes a slave's filter, since its replay applies
     records.
+13. (2026-12-29, with the memory graph's model and plan, unit 4.)
+    Section 8's points. From the model: the open goes by the image's
+    position, the checkpoint flushes the log first, the open raises
+    the mark to the image's position, and segments go by the image on
+    the disk. Mine, beside it: a checkpoint begins a segment; a stopped
+    store writes no image; a memory graph is `:flushed` by default,
+    like a store on disk; an older store's `.txn` files are replayed
+    above the image's position and go at the next checkpoint; and the
+    stamp that makes an older engine refuse a memory graph stays in
+    unit 5, where section 9 has it: between the two units an older
+    engine that opens a memory graph after a kill of this one reads
+    the image and not the log.
 7. The storage version changes, stamped in place: a major release
    (section 9).
 8. No release claims that a store survives a power loss until the
