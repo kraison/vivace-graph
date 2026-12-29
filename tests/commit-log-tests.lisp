@@ -1641,3 +1641,114 @@ written twice."
           (is (equal '(1 2 3) (%lg-ids log))))
         (graph-db::close-commit-log log)
         (is (equal '(1 2 3) (mapcar #'car (%lg-read dir))))))))
+
+;;; A segment begun, and segments retired, on request: a memory graph's
+;;; checkpoint (GH #10079; the spec's section 8).
+
+(defun %lg-call-refusing-delete (n function)
+  "Call FUNCTION while the engine's call N of %DELETE-FILE, counted from
+1 under this, signals.  => how many calls there were."
+  (let ((calls 0))
+    (%af-call-swapping
+     'graph-db::%delete-file
+     (lambda (old)
+       (lambda (file &rest keys)
+         (when (= n (incf calls))
+           (error "~A is held" file))
+         (apply old file keys)))
+     function)
+    calls))
+
+(test a-segment-begun-on-request-lets-the-ones-before-it-go
+  (%lg-with-directory (dir)
+    (let ((log (graph-db::open-commit-log dir)))
+      (dolist (id '(1 2 3)) (%lg-append log id (%lg-body 30)))
+      (is (< (graph-db::commit-log-flushed log)
+             (graph-db::commit-log-appended log)))
+      (graph-db::commit-log-begin-segment log)
+      ;; What the old segment holds is on the disk before it is left.
+      (is (= (graph-db::commit-log-flushed log)
+             (graph-db::commit-log-appended log)))
+      (is (= 2 (length (%lg-files dir))))
+      ;; A second call makes no second segment without a record.
+      (graph-db::commit-log-begin-segment log)
+      (is (= 2 (length (%lg-files dir))))
+      ;; The first holds 3.
+      (is (= 0 (graph-db::commit-log-retire log 2)))
+      (is (= 2 (length (%lg-files dir))))
+      (is (equal '(1 2 3) (%lg-ids log)))
+      (is (= 1 (graph-db::commit-log-retire log 3)))
+      (is (= 1 (length (%lg-files dir))))
+      (is (null (%lg-ids log)))
+      (graph-db::close-commit-log log))
+    ;; The log that is left opens, holds nothing, and goes on.
+    (let ((log (graph-db::open-commit-log dir)))
+      (is (= 0 (graph-db::commit-log-highest-id log)))
+      (%lg-append log 4 (%lg-body 30))
+      (graph-db::close-commit-log log))
+    (is (equal '(4) (mapcar #'car (%lg-read dir))))))
+
+(test a-kill-between-a-new-segment-and-the-retiring-loses-nothing
+  (%lg-with-directory (dir)
+    (let ((log (graph-db::open-commit-log dir)))
+      (dolist (id '(1 2 3)) (%lg-append log id (%lg-body 30)))
+      (graph-db::commit-log-begin-segment log)
+      (let ((copy (%lg-copy dir)))
+        (unwind-protect
+             (is (equal '(1 2 3) (mapcar #'car (%lg-read copy))))
+          (uiop:delete-directory-tree copy :validate t)))
+      (graph-db::close-commit-log log))))
+
+(defun %lg-four-segments (dir)
+  "A log in DIR with the segments (1 2), (3 4), (5) and one without a
+record.  => the log, open."
+  (%lg-fill dir (%lg-some '(1 2)))
+  (%lg-fill dir (%lg-some '(3 4)))
+  (let ((log (graph-db::open-commit-log dir)))
+    (%lg-append log 5 (%lg-body 30))
+    (graph-db::commit-log-begin-segment log)
+    log))
+
+(test a-retiring-that-cannot-delete-a-segment-leaves-the-later-ones
+  (%lg-with-directory (dir)
+    (let ((log (%lg-four-segments dir)))
+      (is (= 4 (length (%lg-files dir))))
+      (%lg-call-refusing-delete
+       2 (lambda () (is (= 1 (graph-db::commit-log-retire log 5)))))
+      (is (= 3 (length (%lg-files dir))))
+      (is (equal '(3 4 5) (%lg-ids log)))
+      (graph-db::close-commit-log log))
+    (is (equal '(3 4 5) (mapcar #'car (%lg-read dir))))))
+
+(test a-closed-log-s-segments-are-deleted-the-oldest-first
+  (%lg-with-directory (dir)
+    (graph-db::close-commit-log (%lg-four-segments dir))
+    ;; The close cut nothing off: no mark was given.
+    (is (= 4 (length (%lg-files dir))))
+    (%lg-call-refusing-delete
+     2 (lambda ()
+         (signals error (graph-db::delete-commit-log-segments dir))))
+    (is (= 3 (length (%lg-files dir))))
+    (is (equal '(3 4 5) (mapcar #'car (%lg-read dir))))
+    (graph-db::delete-commit-log-segments dir)
+    (is (null (%lg-files dir)))
+    (is (null (%lg-read dir)))))
+
+(test a-segment-is-not-begun-over-a-flush-that-fails
+  "The caller, a checkpoint, is told as a commit is: the log is in
+doubt."
+  (%lg-with-directory (dir)
+    (let* ((log (graph-db::open-commit-log dir))
+           (old (list (graph-db::commit-log-flush-fd log)
+                      (graph-db::commit-log-fd log))))
+      (dolist (id '(1 2 3)) (%lg-append log id (%lg-body 30)))
+      (%lg-call-with-flushes
+       (%lg-failing-flush-of (lambda () old))
+       (lambda ()
+         (is-true (%lg-not-durable-p
+                   (lambda ()
+                     (graph-db::commit-log-begin-segment log))))))
+      (is-true (graph-db::commit-log-stopped-p log))
+      (graph-db::close-commit-log log))
+    ;; What it had not flushed was written again.
+    (is (equal '(1 2 3) (mapcar #'car (%lg-read dir))))))

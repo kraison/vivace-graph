@@ -619,6 +619,35 @@ first: when it cannot be, LOG is as it was, and the append is refused."
                        t)))
         (return)))))
 
+;;; A memory graph's checkpoint (GH #10079; the spec's section 8): the
+;;; records its image holds go at once.  Not for a log that feeds: a
+;;; reader may be in an earlier segment.
+
+(defun commit-log-begin-segment (log)
+  "Flush LOG and go on in a new segment, unless its last holds no
+record.  The caller keeps appends out.  Signals COMMIT-NOT-DURABLE when
+the flush fails, LOG-APPEND-ERROR when the segment cannot be made: LOG
+is then as it was."
+  (commit-log-flush log)
+  (when (plusp (log-segment-records
+                (first (last (commit-log-segments log)))))
+    (%roll-segment log)))
+
+(defun commit-log-retire (log mark)
+  "Delete LOG's segments that hold nothing above the id MARK, but the
+last, the oldest first.  => how many went."
+  (bt:with-lock-held ((commit-log-lock log))
+    (let ((before (length (commit-log-segments log))))
+      (%retire-segments log mark)
+      (- before (length (commit-log-segments log))))))
+
+(defun delete-commit-log-segments (directory)
+  "Delete every segment of the log in DIRECTORY, which is not open, the
+oldest first: what a kill or an error leaves is a log that opens."
+  (loop for (nil . file) in (%segment-files
+                             (uiop:ensure-directory-pathname directory))
+        do (%delete-file file)))
+
 (defun %undo-append (log offset cause)
   "Cut LOG back to OFFSET, where a record that could not be written
 began, flush that, and refuse the commit.  A cut that fails stops LOG."
