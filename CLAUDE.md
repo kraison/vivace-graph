@@ -29,7 +29,7 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, 296 `.lisp` files across `tests/`
+**There IS an automated test framework** — FiveAM, 298 `.lisp` files across `tests/`
 and its subdirectories, in thirteen test systems (`graph-db/test`,
 `/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
 `/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
@@ -211,12 +211,12 @@ Scratch locations differ between the two generations of tests:
   - a test that fabricates a crash of a store on disk leaves its last
     commit's record above the mark (`leave-last-commit-to-replay`,
     `tests/suite.lisp`), or copies the store where the kill would come
-    (`graph-db::%copy-directory-tree`); the `.txn` file tricks (a kept
-    `.committed` file renamed back) work only on a memory graph, which
-    keeps such files until #10079, and on a store made under
-    `graph-db::*commits-to-files-p*`, as an engine before the commit
-    log made it: that is how the tests get an older engine's store
-    (#10078);
+    (`graph-db::%copy-directory-tree`), and so does one of a memory
+    graph (`%ml-crash`, `tests/memory-log-tests.lisp`); the `.txn` file
+    tricks (a kept `.committed` file renamed back) work only on a
+    store made under `graph-db::*commits-to-files-p*`, on disk or in
+    memory, as an engine before the commit log made it: that is how
+    the tests get an older engine's store (#10078, #10079);
   - one image cannot hold a master and its slave, or a hub and its
     device: a test puts a socket or a stub in the other's place
     (`tests/commit-feed-tests.lisp`, `tests/peer-feed-tests.lisp`), and
@@ -289,10 +289,12 @@ where. In short: the two allocator regions `heap.dat` and `indexes.dat`;
 the linear-hash directories `vertex/`, `edge/`, `ve-index-in/`,
 `ve-index-out/` and `vev-index/`; the type-index files `vertex-index.dat`
 and `edge-index.dat`; `schema.dat`, `views.dat` and the index sidecars;
-`tx/` (the commit log, `log-*.vgl`; a memory graph's `.txn` files; the
-replication logs an older engine left), `txn-log/` and `transaction-id.dat`, the
+`tx/` (the commit log, `log-*.vgl`; the `.txn` files and replication
+logs an older engine left), `txn-log/` and `transaction-id.dat`, the
 mark a replay goes by; the peer sidecars for a peer role; and the
-`.dirty` marker. The registries live outside it, in
+`.dirty` marker. A memory graph has `graph.img`, `tx/` and the
+sidecars alone, and its replay goes by the image's position
+(#10079). The registries live outside it, in
 `*system-directory*`.
 
 **The `.dirty` file is the crash sentinel.** It is written on open and deleted on clean `close-graph`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals `store-not-closed-cleanly-error`, unless it was given `:if-not-closed :recover`, which proceeds and recovers (#518; the caller vouches that no live process holds the store). Otherwise recovery (`recover-transactions`, and possibly `snapshot`/`replay`) is by hand. Always `close-graph` to release mmaps and remove `.dirty`.
@@ -301,7 +303,7 @@ mark a replay goes by; the peer sidecars for a peer role; and the
 
 - Schema is defined with `def-vertex` / `def-edge` (CLOS-like, with typed slots; single inheritance by convention, though several parents are accepted), associated with a named graph. See `examples/example.lisp`.
 - `def-view` defines secondary indexes; the `:map` lambda calls `yield`, and an optional `:reduce` lambda makes it a map-reduce view. Query views with `invoke-graph-view` / `map-view` / `map-reduced-view`.
-- All mutations go through `with-transaction`. `make-<type>` constructors, `save`, `update-node`, `delete-node`/`mark-deleted` operate inside a transaction. A commit to a store on disk waits for a flush of its commit log before it returns (`:durability :flushed`, the default; `:strict`, `:relaxed`; #10077): a test or a bulk load that makes thousands of small commits and needs no power-loss guarantee can open its store with `:durability :relaxed`.
+- All mutations go through `with-transaction`. `make-<type>` constructors, `save`, `update-node`, `delete-node`/`mark-deleted` operate inside a transaction. A commit waits for a flush of its store's commit log before it returns, to a memory graph too (`:durability :flushed`, the default; `:strict`, `:relaxed`; #10077, #10079): a test or a bulk load that makes thousands of small commits and needs no power-loss guarantee can open its store with `:durability :relaxed`.
 - `*graph*` is the dynamically-bound "current graph" used by most operations when no explicit graph is passed.
 
 ## Conventions / gotchas

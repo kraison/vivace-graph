@@ -1758,8 +1758,8 @@ a snapshot failure does NOT abort the close (GH #120)."
       ;; on a large graph is the failure this guard exists for (GH #119).
       ;;
       ;; A memory-graph never reaches this: it overrides SNAPSHOT to NIL and
-      ;; checkpoints in a CLOSE-GRAPH :BEFORE method, where failure SHOULD be
-      ;; fatal because the image is its only durable record.
+      ;; checkpoints in a CLOSE-GRAPH :BEFORE method, where an image that
+      ;; cannot be written fails the close (memory-graph.lisp).
       (when snapshot-p
         (log:info "Snapshotting ~A" graph)
         (handler-case

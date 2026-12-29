@@ -1870,11 +1870,14 @@ GRAPH's place (%REPLACE-STORE)."
              (%delete-file sidecar))))))))
 
 (defun %compact-memory-device (graph)
-  "COMPACT-DEVICE in memory: the checkpoint writes the image whole and clears
-the journal, and every op the device made is pushed, so its logs go."
+  "COMPACT-DEVICE in memory: the checkpoint writes the image whole, and
+every op the device made is pushed, so its commit log goes, and the
+replication logs an older engine left."
   (let ((location (%directory-pathname (location graph))))
     (checkpoint-memory-graph graph)
     (%close-and-clear-marker graph :snapshot-p nil)
+    ;; The oldest first: a kill leaves a log that opens (GH #10079).
+    (delete-commit-log-segments (merge-pathnames "tx/" location))
     (dolist (log (directory (merge-pathnames "tx/replication-*.log"
                                              location)))
       (%delete-file log))

@@ -21,22 +21,25 @@
            (:hub '(:replication-port 0))
            (:device '(:replication-port 1 :peer-host "127.0.0.1")))))
 
-;;; A peer on disk here is one of the files' engine, with a .txn file for
-;;; each commit and a replication log (GRAPH-DB::*COMMITS-TO-FILES-P*):
-;;; the engine keeps that path for a memory peer, and opens what such an
-;;; engine left.  A peer on the commit log: tests/peer-feed-tests.lisp.
+;;; A peer here is one of the files' engine, on disk or in memory, with
+;;; a .txn file for each commit and a replication log
+;;; (GRAPH-DB::*COMMITS-TO-FILES-P*): the engine opens what such an
+;;; engine left.  A peer on the commit log: tests/peer-feed-tests.lisp,
+;;; and in memory tests/memory-log-tests.lisp (GH #10079).
 
 (defun %pk-make (path role memory-p)
-  (if memory-p
-      (apply #'graph-db::make-memory-graph *pu-graph-name* path (%pk-role role))
-      (let ((graph-db::*commits-to-files-p* t))
+  (let ((graph-db::*commits-to-files-p* t))
+    (if memory-p
+        (apply #'graph-db::make-memory-graph *pu-graph-name* path
+               (%pk-role role))
         (apply #'make-graph *pu-graph-name* path :buffer-pool-size 1000
                (%pk-role role)))))
 
 (defun %pk-open (path role memory-p)
-  (if memory-p
-      (apply #'graph-db::open-memory-graph *pu-graph-name* path (%pk-role role))
-      (let ((graph-db::*commits-to-files-p* t))
+  (let ((graph-db::*commits-to-files-p* t))
+    (if memory-p
+        (apply #'graph-db::open-memory-graph *pu-graph-name* path
+               (%pk-role role))
         (apply #'open-graph *pu-graph-name* path :buffer-pool-size 1000
                :if-not-closed :recover (%pk-role role)))))
 

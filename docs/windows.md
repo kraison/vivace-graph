@@ -90,8 +90,13 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   when it cannot (tried with the file held mapped, 2026-12-28).
 - A master's session, a hub's pull and a device's push read the log's
   files while it is appended to, through a handle of their own.
-- A memory graph has a file for each commit instead, and so has a store
-  that an engine before the commit log left with some. A commit does not wait for a program that holds its
+- An engine before the commit log wrote a file for each commit, and a
+  store it left may hold some, on disk or in memory. No store of this
+  engine writes one, a memory graph neither since #10079 (run on
+  Windows at 039774a, 2026-12-29: its checkpoint renames an image and
+  deletes segments beside open handles). The tests still make stores
+  that do (`*commits-to-files-p*`). There a commit does not wait for a
+  program that holds its
   file, a virus scanner for instance: it marks the file as applied, logs a
   warning and goes on. Nothing replays a marked file, and a later commit,
   the close or the next open deletes it (#10027). If it can neither mark

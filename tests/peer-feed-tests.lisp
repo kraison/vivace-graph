@@ -84,9 +84,18 @@ STAMPS); the last four are NIL for a record that is no peer's op."
           (is (apply #'< (mapcar #'fifth ops)) "~A: its clock rises" role)))
       (is (= graph-db::+log-storage-version+ (%du-version path))))))
 
-(test a-memory-peer-keeps-its-files
-  "Until GH #10079: its journal is its .txn files, and its feed a
-replication log."
+(test a-memory-peer-s-journal-is-the-log
+  "Since GH #10079, as a peer's on disk.  One that an engine before it
+made keeps its .txn files, and its feed is a replication log."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (apply #'graph-db::make-memory-graph
+                              *pu-graph-name* path (%pk-role :device)))
+      (%pk-commit "one")
+      (%pk-commit "two")
+      (is-true (graph-db::commit-log g))
+      (is (null (%rl-files g "txn")))
+      (is (null (%rl-log-files path)))
+      (is (equal '(1 2) (mapcar #'first (%pk-feed g))))))
   (%rl-with-store (path)
     (%rl-with-graph (g (%pk-make path :device t))
       (%pk-commit "one")

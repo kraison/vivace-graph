@@ -759,11 +759,12 @@ that the store was not closed."
       (let ((g (%cs-make role (format nil "~A~(~A~)/" dir role))))
         (unwind-protect
              (progn
-               ;; Every store on disk; a memory graph from GH #10079.
-               (is (eq (not (member role '(:memory :files)))
+               ;; Every store, a memory graph too since GH #10079,
+               ;; but one made as an engine before the log made it.
+               (is (eq (not (eq role :files))
                        (not (null (graph-db::uses-commit-log-p g))))
                    "~A" role)
-               (is (eq (not (member role '(:memory :files)))
+               (is (eq (not (eq role :files))
                        (not (null (graph-db::commit-log g))))
                    "~A" role))
           (%cs-close g))))))

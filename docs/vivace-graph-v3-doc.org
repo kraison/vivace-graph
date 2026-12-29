@@ -593,7 +593,7 @@ How can VivaceGraph ensure it wasn't terminated abruptly, leaving the database i
 
 This mechanism prevents the use of a potentially corrupted database, safeguarding your data integrity.
 
-*A store on disk keeps one commit log instead* (#10077; a master, a slave, a hub and a device since #10078): ~tx/log-<number>.vgl~, in segments of 64 MiB, to which each commit's record is appended. The segment that is appended to is longer than its records, by zeros: 64 KiB at first, then up to a mebibyte at a time (~*log-room-first*~, ~*log-room-step*~; #10090). A flush then writes records and not the file's new length, which is what made a flush of a growing file slow. A roll and a close cut the segment back to its records, and an open cuts what a killed process left in the last one. No file is written, renamed, marked or deleted for a commit, so what the paragraph above says of ~tx/*.txn~ files holds for a memory graph only, which keeps them for now (#10079), and for the files that an engine before the log left: the first open by this one settles those. An open cuts the log at its first record that is not whole, flushes it, and applies the records above the highest transaction id applied (~transaction-id.dat~), in order, and nothing else: an older record is never applied over a newer one. A fault in a segment that is not the last signals ~commit-log-damaged-error~. Chapter 5, "When a commit is on the disk", has the rest.
+*A store keeps one commit log instead* (#10077; a master, a slave, a hub and a device since #10078, a memory graph since #10079): ~tx/log-<number>.vgl~, in segments of 64 MiB, to which each commit's record is appended. The segment that is appended to is longer than its records, by zeros: 64 KiB at first, then up to a mebibyte at a time (~*log-room-first*~, ~*log-room-step*~; #10090). A flush then writes records and not the file's new length, which is what made a flush of a growing file slow. A roll and a close cut the segment back to its records, and an open cuts what a killed process left in the last one. No file is written, renamed, marked or deleted for a commit, so what the paragraph above says of ~tx/*.txn~ files holds only for the files that an engine before the log left: the first open by this one settles those (a memory graph's stay until its next checkpoint, Chapter 15). An open cuts the log at its first record that is not whole, flushes it, and applies the records above the highest transaction id applied (~transaction-id.dat~; for a memory graph, above its image's position), in order, and nothing else: an older record is never applied over a newer one. A fault in a segment that is not the last signals ~commit-log-damaged-error~. Chapter 5, "When a commit is on the disk", has the rest.
 
 *Such a store is at storage version 4*, written into ~heap.dat~ at its first open by an engine with the log, after the ~.txn~ files an older engine left are settled once. Nothing else is rewritten. An older engine refuses the store from then on: after a kill it would apply part of the last commit. *There is no way back* but a snapshot and ~replay~.
 
@@ -848,7 +848,7 @@ The transaction manager is the central orchestrator responsible for:
 
 - *Creating and Tracking Transactions:* When you start a new transaction, the manager creates a ~tx~ object to represent that unit of work and tracks its state (~:active~, ~:committing~, ~:committed~, or ~:aborted~).
 - *Assigning Transaction IDs:* Once a transaction is ready to be committed, the manager assigns it a unique, monotonically increasing transaction ID. This ID is crucial for the replication system and for validation.
-- *Managing the Commit Log:* The manager appends each committed transaction to the store's commit log (a memory graph: to a file of its own), under its lock and in the order of the ids. "When a commit is on the disk", below, says what that guarantees.
+- *Managing the Commit Log:* The manager appends each committed transaction to the store's commit log, under its lock and in the order of the ids. "When a commit is on the disk", below, says what that guarantees.
 
 Every operation that modifies the graph occurs within the context of the currently active transaction, which is bound to the special variable ~*transaction*~.
 
@@ -938,11 +938,12 @@ If any error had occurred within the body of the ~with-transaction~ block (e.g.,
 
 *** When a commit is on the disk (GH #10077)
 
-A store on disk appends each commit's record to its commit log
-(Chapter 3, "Durability and the Dirty File"). The record is in the
-log, and the commit has taken effect, before a write reaches the
-store's files; a killed process loses nothing that was appended, since
-the operating system still has it. What a *power loss* can take depends
+A store appends each commit's record to its commit log (Chapter 3,
+"Durability and the Dirty File"; a memory graph too, Chapter 15). The
+record is in the log, and the commit has taken effect, before a write
+reaches the store's files or, in memory, its tables; a killed process
+loses nothing that was appended, since the operating system still has
+it. What a *power loss* can take depends
 on the commit's level:
 
 | Level | When the commit returns | Another thread can read it | A power loss can lose its record |
@@ -951,9 +952,9 @@ on the commit's level:
 | ~:flushed~ (default) | it was applied, and its record is on the disk | from the apply, a moment before | not once the commit has returned |
 | ~:relaxed~ | it was applied | from the apply | yes: the commits of the last ~*log-flush-interval*~ (5 ms) |
 
-A store has a level, ~:flushed~ unless ~make-graph~ or ~open-graph~ is
-given ~:durability~; it is an option of the open, and the store does
-not record it. ~with-transaction~ takes ~:durability~ for one
+A store has a level, ~:flushed~ unless ~make-graph~, ~open-graph~,
+~make-memory-graph~ or ~open-memory-graph~ is given ~:durability~; it
+is an option of the open, and the store does not record it. ~with-transaction~ takes ~:durability~ for one
 transaction. A ~:strict~ commit flushes under the commit lock, and
 every record before its own with it. The ~:flushed~ ones flush after
 the lock, and share: the first that needs a flush makes it, and every
@@ -971,8 +972,10 @@ case for ~:relaxed~, or for fewer and larger transactions.
 *What is not promised yet.* The record of every commit is on the disk;
 nothing yet brings a store back from those records after a power loss.
 The store's own files are memory-mapped and can be torn by one, as
-before. Until checkpoints are built (#10082), a power loss is answered
-as it always was: from the last snapshot or backup.
+before. A memory graph's image and log are flushed, but its schema, a
+peer's own files and its vector segments are not. Until checkpoints
+are built (#10082), a power loss is answered as it always was: from
+the last snapshot or backup.
 
 *What leaves a store is on its disk first* (GH #10078). A master sends
 a slave each commit once its record is flushed, at every level: on a
@@ -4913,16 +4916,20 @@ The graph model, transaction machinery, and query surface are all shared; the in
 
 Because the graph model, `with-transaction`, OCC validation, and the Prolog engine are unchanged, code written against an on-disk graph runs against an in-memory graph verbatim.
 
-*** Durability: journal + checkpoint image
+*** Durability: commit log + checkpoint image
 
-Having no heap, an in-memory graph's durable record is the same write-ahead transaction journal (the ~.txn~ files) the on-disk engine produces — here *retained* rather than folded into a heap. Each entry's header carries its own id, written before the rename that commits it (#537), and recovery refuses an entry whose header id disagrees with its filename (~transaction-file-id-mismatch~, #422). On top of the journal it keeps a *checkpoint image*: a single file (~graph.img~) written at each clean ~close-graph~ that captures the whole graph — the node tables *and* the derived structures (indexes, spatial grid, views). Opening restores that image in one read, then replays any journal entries committed after it.
+Having no heap, an in-memory graph's durable record is the same commit log a store on disk keeps (~tx/log-<number>.vgl~; Chapter 3, and Chapter 5, "When a commit is on the disk"), read back in full where a store on disk reads only what its heap lacks (#10079). A commit appends one record and, unless the graph was made or opened with another ~:durability~, waits until it is flushed. On top of the log it keeps a *checkpoint image*: a single file (~graph.img~) written at each clean ~close-graph~ that captures the whole graph — the node tables *and* the derived structures (indexes, spatial grid, views). The image says which commits it holds: its *position*, the highest transaction id applied when it was written. Opening restores the image in one read, then applies the log's records above that position, in order, and nothing else.
 
-- *Clean close* → the image is written and the journal cleared; the next open restores the image quickly. The new image is written to ~graph.img.tmp~, flushed to disk and renamed over the old one, and the journal is deleted oldest entry first, so a kill at any point leaves an image and a journal that open (#10036, #10037).
-- *Crash* (no clean close) → the retained journal replays on the next open. An in-memory graph *opened* over a ~.dirty~ marker tolerates it: it always rebuilds from its durable journal + image, so an unclean shutdown is *recovered*, not an error (contrast Chapter 3). *Creating* one there is different: ~make-memory-graph~ refuses a location carrying ~.dirty~ with ~store-not-closed-cleanly-error~, exactly as ~make-graph~ does — creating over a live or crashed store would silently orphan its journal and image (vivace-graph#250) — and a closed store's location with ~store-already-exists-error~ (#587). A consequence worth stating: because ~.dirty~ is superseded blindly, a memory graph deliberately provides *no cross-process exclusion* — nothing stops a second process from opening the same directory — so where that matters, exclusion is the application's responsibility (GH #246).
+- *Clean close* → the log is flushed, the image is written, and the log's segments that the image holds are deleted; the next open restores the image quickly. The new image is written to ~graph.img.tmp~, flushed to disk and renamed over the old one, and only then does a segment go, the oldest first, so a kill at any point leaves an image and a log that open (#10036, #10079). ~(close-graph g :snapshot-p nil)~ writes no image and deletes nothing: the next open applies the log over the last image.
+- *Crash* (no clean close) → the log's records above the last image are applied on the next open. An in-memory graph *opened* over a ~.dirty~ marker tolerates it: it always rebuilds from its image and its log, so an unclean shutdown is *recovered*, not an error (contrast Chapter 3). *Creating* one there is different: ~make-memory-graph~ refuses a location carrying ~.dirty~ with ~store-not-closed-cleanly-error~, exactly as ~make-graph~ does — creating over a live or crashed store would silently orphan its log and image (vivace-graph#250) — and a closed store's location with ~store-already-exists-error~ (#587). A consequence worth stating: because ~.dirty~ is superseded blindly, a memory graph deliberately provides *no cross-process exclusion* — nothing stops a second process from opening the same directory — so where that matters, exclusion is the application's responsibility (GH #246).
 
 Persisting the derived structures in the image — rather than rebuilding them on open — is what keeps open fast; rebuilding aggregate (reduce) views in particular is expensive.
 
-You may force a checkpoint at any time with ~checkpoint-memory-graph~, which writes the image and clears the journal *now*, without closing. Commits wait while it runs: one between the image and the clearing would be in neither (#10034). This matters for a *peer device* (Chapter 16): pulled state is applied directly and is not journaled, so it is durable only through the image. Call ~checkpoint-memory-graph~ after a ~peer-sync~ so a restart need not re-sync the pulled subgraph: without it, the device's next ~peer-sync~ after a restart is a full resync (#573).
+You may force a checkpoint at any time with ~checkpoint-memory-graph~, which writes the image and lets go of the log's segments it holds *now*, without closing. Commits wait while it runs (#10034). This matters for a *peer device* (Chapter 16): pulled state is applied directly and has no record in the log, so it is durable only through the image. Call ~checkpoint-memory-graph~ after a ~peer-sync~ so a restart need not re-sync the pulled subgraph: without it, the device's next ~peer-sync~ after a restart is a full resync (#573).
+
+*What a checkpoint does not do.* A hub's or a device's log is what the other side is sent from, so a checkpoint deletes none of its segments (~compact-device~ does, for a device whose ops are all pushed). A graph that has *stopped* (Chapter 5: its log failed, or a commit was not applied whole) writes no image: ~checkpoint-memory-graph~ signals ~store-not-accepting-error~, its close leaves the image and the log as they are, and the next open applies the commit whole.
+
+*A graph that an engine before the commit log wrote* (5.3 and earlier) has ~tx/*.txn~ files in place of a log. This engine opens it as it is: the files above the image's position are applied, once, the graph goes on in a log, and the next checkpoint deletes the files. The other way there is no guard yet: an engine before the log that opens a memory graph of this one reads the image and never the log (#10080), so after an unclean close it would open without the commits since the last image.
 
 *** Eager vs. lazy: the open-latency trade-off
 
@@ -8594,14 +8601,14 @@ This chapter provides a categorized reference for the most important exported sy
 - ~open-graph (name location &key index-backend initial-accepting-state ... )~ ::
   Opens an existing graph database from ~location~. Fails with ~store-not-closed-cleanly-error~ if the database was not closed cleanly (i.e., if the ~.dirty~ file exists); delete the marker and reopen — ~open-graph~ then runs recovery itself (GH #246), which fails with ~transaction-file-id-mismatch~ on a ~tx/*.txn~ file whose header id disagrees with its filename (#422). ~:index-backend~ governs only *new* indexes created after open; each existing index reopens on the backend it was written with (its persisted tag). ~:initial-accepting-state~ (default ~t~, GH #170) is the state the graph is left in once this call returns — used by ~shadow-store~'s reopen to come back ~:read-only~. The transaction manager itself always starts at ~:opening~ (review round 3), before the graph is registered anywhere, for the duration of ~open-graph~'s own internal rebuild/recovery steps; it flips to ~:initial-accepting-state~ only at the very end, once the graph is fully open. Returns a `graph` object. ~:gc-heap-p~ says when the on-disk heap is collected, a walk of every node: ~:recovery~ (the default) only on an open that recovers transactions, ~t~ on every open, ~nil~ never (GH #510); it runs after the log is replayed (GH #524).
 
-- ~make-memory-graph (name location &key lazy peer-role origin-id peer-host ... )~ ::
-  Like ~make-graph~, but constructs an *in-memory* graph (Chapter 15): the graph lives as live Lisp objects in RAM, with the same schema/transaction/query API. ~location~ still holds the durable journal, checkpoint image, schema and peer state. Pass ~:lazy t~ for fault-on-access materialization (near-instant open); accepts the same peer arguments as ~make-graph~ for an in-memory peer device, and ~:system-clock~ (default ~*system-clock*~) to join the image-level epoch clock (GH #176).
+- ~make-memory-graph (name location &key lazy durability peer-role origin-id peer-host ... )~ ::
+  Like ~make-graph~, but constructs an *in-memory* graph (Chapter 15): the graph lives as live Lisp objects in RAM, with the same schema/transaction/query API. ~location~ still holds the commit log, checkpoint image, schema and peer state; ~:durability~ is the level of its commits, as ~make-graph~'s. Pass ~:lazy t~ for fault-on-access materialization (near-instant open); accepts the same peer arguments as ~make-graph~ for an in-memory peer device, and ~:system-clock~ (default ~*system-clock*~) to join the image-level epoch clock (GH #176).
 
-- ~open-memory-graph (name location &key lazy peer-role ... )~ ::
-  Reopens an in-memory graph, restoring it from its checkpoint image and replaying the retained journal tail. Tolerates a ~.dirty~ marker (it always rebuilds from the durable journal + image). Pass ~:lazy t~ to restore nodes as deferred blobs, and ~:system-clock~ (default ~*system-clock*~) to rejoin the image-level epoch clock (GH #176).
+- ~open-memory-graph (name location &key lazy durability peer-role ... )~ ::
+  Reopens an in-memory graph, restoring it from its checkpoint image and applying the commit log's records above it. Tolerates a ~.dirty~ marker (it always rebuilds from the image and the log). Pass ~:lazy t~ to restore nodes as deferred blobs, and ~:system-clock~ (default ~*system-clock*~) to rejoin the image-level epoch clock (GH #176).
 
 - ~checkpoint-memory-graph (graph)~ ::
-  Forces an in-memory graph to write its checkpoint image and clear the journal *now*, without closing. Call after a ~peer-sync~ on a device so pulled (un-journaled) state survives a restart.
+  Forces an in-memory graph to write its checkpoint image *now*, without closing, and to delete the commit log's segments the image holds (none of a hub's or a device's). Call after a ~peer-sync~ on a device so pulled state, which has no record in the log, survives a restart. Signals ~store-not-accepting-error~ on a graph that has stopped.
 
 - ~close-graph (graph &key snapshot-p snapshot-keep)~ ::
   Safely closes the graph database, ensuring all data is written to disk and all file locks are released. By default, it creates a final snapshot before closing; ~snapshot-keep~ (default ~*snapshot-keep*~) is that snapshot's ~:keep~, the number of complete snapshots to leave under ~txn-log/~ (vivace-graph#441). For an in-memory graph this writes the checkpoint image and clears the journal.

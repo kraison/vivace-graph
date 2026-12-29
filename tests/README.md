@@ -121,7 +121,12 @@ store a `master`, a `hub`, a `device` or a `slave` instead (#10078): a
 peer has one step more, the record of its op, and the check asks that
 every op of its log is known as applied; a slave's commit is a record
 from its master, which the writer plays, with ten steps (eleven when
-`:strict`). Killed before its
+`:strict`). `memory`, `memory-hub` and `memory-device` are a memory
+graph's three (#10079): the check opens the image and the log, and a
+commit has 27 steps (29 for a hub or a device: the record of its op,
+and its table of applied ops, which is on disk). With `CK_CHECKPOINT=1` a memory role's rounds are the steps of a
+checkpoint that comes after an image and a commit, seven for a plain
+graph, which retires segments, four for a hub and five for a device: every round's store must read as after the commit. Killed before its
 record is appended, the transaction must not be there at all, nor its
 record; after any later step, all of it must be, and the log's last id
 is the highest applied. One round runs a commit to its end, to compare

@@ -691,35 +691,39 @@ appended; an open applies such a file as one an older engine left."
       function))))
 
 (test a-refusal-in-the-plan-leaves-the-store-working
-  "For the next commit, a replay of a log file, and a close and an open."
+  "For the next commit, a replay of a log file, and a close and an open.
+The memory graph is one that an engine before the commit log made: a
+file newer than its log's records is no state of this engine's (GH
+#10079)."
   (dolist (role '(:commit :memory))
-    (with-cp-store (g path :role role)
-      (flet ((holds (&rest sizes)
-               (is (equal sizes (getf (%cp-state g) :unique)) "~A" role)))
-        (%cp-refuse)
-        (holds 1 2 3 nil)
-        (is (eq :ok (%cp-commit nil :delete)))
-        (holds 1 2 nil nil)
-        (%cp-refuse)
-        (let ((octets nil) (place nil))
-          (%cp-call-seeing-logs
-           (lambda ()
-             (is (typep (%cp-commit nil :update) 'cp-error)))
-           (lambda (o p) (setf octets o place p) (error 'cp-error)))
-          (holds 1 2 nil nil)
-          (%cp-close (shiftf g nil))
-          (%rl-write-file octets place)
-          (setf g (%cp-open role path)))
-        (let ((*graph* g))
-          (holds 1 7 nil nil)
+    (let ((graph-db::*commits-to-files-p* (eq role :memory)))
+      (with-cp-store (g path :role role)
+        (flet ((holds (&rest sizes)
+                 (is (equal sizes (getf (%cp-state g) :unique)) "~A" role)))
           (%cp-refuse)
-          (is (eq :ok (%cp-commit nil :create)))
-          (holds 1 7 nil 4)
-          (let ((state (%cp-state g)))
-            (multiple-value-bind (then reopened)
-                (%cp-reopened (shiftf g nil) role path)
-              (setf g reopened)
-              (is (equal state then) "~A" role))))))))
+          (holds 1 2 3 nil)
+          (is (eq :ok (%cp-commit nil :delete)))
+          (holds 1 2 nil nil)
+          (%cp-refuse)
+          (let ((octets nil) (place nil))
+            (%cp-call-seeing-logs
+             (lambda ()
+               (is (typep (%cp-commit nil :update) 'cp-error)))
+             (lambda (o p) (setf octets o place p) (error 'cp-error)))
+            (holds 1 2 nil nil)
+            (%cp-close (shiftf g nil))
+            (%rl-write-file octets place)
+            (setf g (%cp-open role path)))
+          (let ((*graph* g))
+            (holds 1 7 nil nil)
+            (%cp-refuse)
+            (is (eq :ok (%cp-commit nil :create)))
+            (holds 1 7 nil 4)
+            (let ((state (%cp-state g)))
+              (multiple-value-bind (then reopened)
+                  (%cp-reopened (shiftf g nil) role path)
+                (setf g reopened)
+                (is (equal state then) "~A" role)))))))))
 
 ;;; --- Places and counts ----------------------------------------------------
 

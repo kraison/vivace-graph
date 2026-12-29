@@ -4350,11 +4350,10 @@ told after that, a time limit or an error of a hook, does not undo it."
   (eql (state tx) :committed))
 
 (defgeneric retain-committed-transaction-p (graph)
-  (:documentation "When true, GRAPH keeps committed .txn files as its durable
-journal instead of discarding them after apply.  On-disk graphs return NIL -- the
-mmap heap is the durable copy, so the write-ahead entry is dropped once applied.
-A memory-graph returns T: it has no heap, so the journal (compacted by a cl-store
-image / snapshot at each clean close) is its only durable record.")
+  (:documentation "When true, GRAPH keeps the .txn files of its commits
+until a checkpoint, where a store on disk deletes each once it is
+applied.  Asked only of a store without a commit log, made under
+*COMMITS-TO-FILES-P*: T for a memory graph, whose heap is no file.")
   (:method (graph) (declare (ignore graph)) nil))
 
 (defmethod cleanup-transaction ((tx tx))
@@ -4481,12 +4480,45 @@ stopped."
     (error 'store-not-accepting-error :name (graph-name graph)
                                       :reason :stopped)))
 
-(defun open-store-log (graph)
-  "Open GRAPH's commit log: when it keeps one, and then its heap says so;
-or when one is there, for REPLAY-COMMIT-LOG alone.  A store of an older
-format, which MIGRATE-GRAPH opens to read, gets neither (GH #543)."
+(defgeneric replay-floor (graph)
+  (:documentation "The id above which an open of GRAPH applies the
+records of its commit log: the mark.  A memory graph's is its image's
+position (GH #10079; the spec's section 8).")
+  (:method (graph) (load-highest-transaction-id graph)))
+
+(defgeneric log-retire-mark (graph &key closing)
+  (:documentation "The id at or below which the segments of GRAPH's
+commit log may go, at an open or, with CLOSING, at a close.  Not asked
+of a log that feeds.")
+  (:method (graph &key closing)
+    ;; At a close not the id file: a close must not fail on it (GH #168).
+    (if closing
+        (or (watermark-cache graph) 0)
+        (load-highest-transaction-id graph))))
+
+(defun %open-log-in (graph directory)
+  "Open the commit log in DIRECTORY as GRAPH's."
+  (setf (commit-log graph)
+        (open-commit-log
+         directory
+         ;; A feed's segments stay until GH #10080.
+         :mark (if (commit-log-feed-p directory)
+                   0
+                   (log-retire-mark graph))
+         :with-lock (lambda (function)
+                      (with-transaction-manager-lock
+                          ((transaction-manager graph))
+                        (funcall function)))
+         :on-stop (lambda (cause) (stop-store graph cause)))))
+
+(defgeneric open-store-log (graph)
+  (:documentation "Open GRAPH's commit log: when it keeps one, or when
+one is there, for REPLAY-COMMIT-LOG alone."))
+
+(defmethod open-store-log ((graph graph))
+  "A store on disk says in its heap that it keeps one.  A store of an
+older format, which MIGRATE-GRAPH opens to read, gets none (GH #543)."
   (let* ((directory (persistent-transaction-directory graph))
-         (tm (transaction-manager graph))
          (heap (memory-mmap (heap graph)))
          (found (get-byte heap +memory-storage-version-offset+))
          (keeps-p (and (uses-commit-log-p graph)
@@ -4502,17 +4534,7 @@ format, which MIGRATE-GRAPH opens to read, gets neither (GH #543)."
       (note-commit-log-feed directory))
     (when (or keeps-p
               (and (probe-file directory) (%segment-files directory)))
-      (setf (commit-log graph)
-            (open-commit-log
-             directory
-             ;; A feed's segments stay until GH #10080.
-             :mark (if (commit-log-feed-p directory)
-                       0
-                       (load-highest-transaction-id graph))
-             :with-lock (lambda (function)
-                          (with-transaction-manager-lock (tm)
-                            (funcall function)))
-             :on-stop (lambda (cause) (stop-store graph cause)))))))
+      (%open-log-in graph directory))))
 
 (defun feeds-from-log-p (graph)
   "True when GRAPH's commit log is one that slaves or devices are sent
@@ -4523,22 +4545,19 @@ GH #10080."
 
 (defun close-store-log (graph)
   "Flush and close GRAPH's commit log, if it has one open.  Its segments
-at or below the last id this session applied go, but the last, unless
-the log is a feed."
+at or below LOG-RETIRE-MARK go, but the last, unless the log is a feed."
   (when (commit-log graph)
-    ;; Not the id file: a close must not fail on it (GH #168).
     (let ((mark (if (feeds-from-log-p graph)
                     0
-                    (or (watermark-cache graph) 0))))
+                    (log-retire-mark graph :closing t))))
       (close-commit-log (shiftf (commit-log graph) nil) :mark mark))))
 
 (defun commit-log-replay-due-p (graph)
-  "True when GRAPH's commit log holds a record above the highest id
-applied: one that an open is to apply."
+  "True when GRAPH's commit log holds a record above its REPLAY-FLOOR:
+one that an open is to apply."
   (let ((log (commit-log graph)))
     (and log
-         (> (commit-log-highest-id log)
-            (load-highest-transaction-id graph)))))
+         (> (commit-log-highest-id log) (replay-floor graph)))))
 
 (defun record-packets-end (body)
   "Where the header and the writes end in BODY, a record's: what is
@@ -4606,9 +4625,9 @@ newest's count work can be in doubt (GH #521)."
             (apply-transaction transaction graph)))))))
 
 (defun replay-commit-log (graph)
-  "Apply the records of GRAPH's commit log above the highest id applied,
-in order, and nothing else (GH #10077; spec, section 6).  At most the
-first of them was applied in part."
+  "Apply the records of GRAPH's commit log above its REPLAY-FLOOR, the
+highest id applied, in order, and nothing else (GH #10077; spec, section
+6).  At most the first of them was applied in part."
   (let ((log (commit-log graph)))
     (when log
       (let ((records '()))
@@ -4616,7 +4635,7 @@ first of them was applied in part."
                           (when (or (= kind +log-transaction+)
                                     (= kind +log-peer-op+))
                             (push (list id kind body) records)))
-                        log :above (load-highest-transaction-id graph))
+                        log :above (replay-floor graph))
         (when records
           (check-disk-room graph (reduce #'+ records
                                          :key (lambda (record)

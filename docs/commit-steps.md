@@ -7,15 +7,14 @@ Of that design, #10042 and #10043 are built: steps 2, 4, 6, 9 and 10.
 Step 5 is planned (#10044), and so is the store that stops and recovers
 when step 8 fails (#10045).
 
-**Every store on disk has a commit log** (#10077, and #10078 for a
-master, a slave, a hub and a device; the design is
+**Every store has a commit log** (#10077; #10078 for a master, a
+slave, a hub and a device; #10079 for a memory graph; the design is
 `docs/superpowers/specs/2026-12-24-durable-commit-log-design.md`): one
 append-only log in `tx/` in place of a file for each commit. Its steps
-1, 2, 7, 9 and 10 are others, in the second table below. A memory graph
-keeps a file for each commit, and the first table is its own, until
-unit 4 of #10085 (#10079). The tests make a store on disk that way too,
-as an engine before the log did (`*commits-to-files-p*`), for what such
-an engine leaves behind.
+1, 2, 7, 9 and 10 are others, in the second table below. The first
+table is an engine's from before the log: the tests make a store that
+way (`*commits-to-files-p*`), for what such an engine leaves behind,
+and nothing else commits by it.
 
 All is in `transactions.lisp`, called from `%commit`, unless it says
 otherwise. `tests/commit-steps-tests.lisp` puts a fault, a time limit, the
@@ -79,8 +78,9 @@ rest. The rules are checked by `docs/tla/Commit.tla`.
   record its log or its mark has is dropped. An error after the append
   stops the slave and ends its thread; what its log refused comes again
   with the next connection.
-- **The levels** (`:durability` of `make-graph`, `open-graph` and
-  `with-transaction`): `:strict`, on the disk before anybody can read
+- **The levels** (`:durability` of `make-graph`, `open-graph`,
+  `make-memory-graph`, `open-memory-graph` and `with-transaction`):
+  `:strict`, on the disk before anybody can read
   it; `:flushed`, the default, on the disk when the commit returns;
   `:relaxed`, within 5 ms. The manual's chapter 5 says what a power
   loss can take at each.
@@ -101,6 +101,13 @@ rest. The rules are checked by `docs/tla/Commit.tla`.
   opened in another role. The `.txn` files of an older engine are
   settled first, once, and the store's heap then says storage version 4:
   an engine without the log refuses it.
+- **A memory graph's open** has no mark to go by: what the process
+  applied went with it. It reads the image, whose position is the
+  highest id applied when it was written, puts the mark at that
+  position at least, and applies what is above it: an older engine's
+  `.txn` files first, then the log's records (`replay-floor`,
+  `%open-memory-graph-1`). Nothing stamps a memory graph yet: an
+  engine without the log opens one and reads its image alone (#10080).
 
 **The id is drawn last** (#10059). To a reader, an id that has been drawn is
 a commit that is stored. Drawn before step 4, a scan begun by one of the
@@ -146,6 +153,44 @@ as it goes; views are planned and stored one after the other in both cases.
 **An entry's order and size are checked in a plan only**: the others store
 what the log says, as before.
 
+## A memory graph's checkpoint
+
+`checkpoint-memory-graph`, and a close that is not told
+`:snapshot-p nil`: `%write-memory-checkpoint` in `memory-graph.lisp`,
+with the manager's lock held throughout, so no commit and no pull comes
+between its steps. `tests/memory-log-tests.lisp` copies the store
+before each step and opens the copy; `CK_CHECKPOINT=1
+tests/commit-kill.sh` kills a process there. The rules are
+`docs/tla/Commit.tla`'s.
+
+| | Step | Done by | A kill before it leaves |
+|---|---|---|---|
+| | A store that has stopped is refused: part of a commit may be in its tables | `check-store-not-stopped` | |
+| 1 | Flush the log, at every level: no image may hold a commit that a power loss takes from the log | `commit-log-flush` | the old image and the log |
+| 2 | Write the image under a temporary name, with the highest id applied as its position; flush it; give it its name; flush the directory | `write-memory-image` | the old image, and part of a new one that no open reads |
+| 3 | A device: take the pull's marker up | `clear-peer-pull-pending` | the new image; the next sync is a full one |
+| 4 | Delete the `.txn` files an older engine left, the oldest first | `clear-memory-journal` | files at or below the image's position, which an open leaves out |
+| 5 | Unless the log feeds: go on in a new segment | `commit-log-begin-segment` | records at or below the position, which an open leaves out |
+| 6 | Delete the segments before it, the oldest first | `commit-log-retire` | the later ones of them: a log that opens |
+
+- **Nothing is retired but by the image on the disk** (`log-retire-mark`,
+  `image-position`): a close without its checkpoint keeps every
+  segment, and so does a store that has stopped, whose close writes no
+  image. Its next open applies the record that was not applied whole.
+- **A flush that fails** stops the store, and no image is written. **An
+  image that cannot be written** leaves the old one and every segment,
+  and the store goes on. **A segment that cannot be made**, or that is
+  made and cannot be taken up, is logged: the records stay, and the
+  next append makes the segment again before its record, so that none
+  goes to the old one past the end the new one names. A time limit
+  waits from the new segment to the last deletion. **A close whose
+  flush fails** still closes, without an image.
+- **A log that feeds keeps its segments** (a hub's, a device's), as on
+  disk, until #10080. `compact-device` deletes a memory device's, the
+  oldest first, once its image is written: every op is pushed by then.
+- **What a device pulled has no record**, here as on disk: it lasts
+  through an image only, and the marker says when one is owed.
+
 ## The locks of step 8
 
 Traced on 2026-12-24 on SBCL: a commit of a create, an update, a delete
@@ -173,9 +218,9 @@ The rest are held only for the engine's own short work, never while it runs
 application code or waits for something other than a lock further down:
 
 - **the manager's own**, held from step 2 to step 9. A transaction at its
-  last attempt holds it over its whole body, and so do an attach to a clock
-  and a rebuild; a commit waits for those before step 2, where a limit
-  refuses it;
+  last attempt holds it over its whole body, and so do an attach to a clock,
+  a rebuild and a memory graph's checkpoint, with its flush and its image;
+  a commit waits for those before step 2, where a limit refuses it;
 - the transaction's own: nobody else takes it;
 - a hash table's split lock for reading, its bucket's, its count's and its
   overflow file's. The adjacency tables (`ve`, `vev`) never split: a push

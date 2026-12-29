@@ -395,3 +395,32 @@ Two consequences worth knowing before shipping a build:
 A rebuild cannot be replaced by re-inserting over the existing index: a repeat
 `(cell . node-id)` is a duplicate-key no-op, so the tag would stay `NIL`. This is
 why the version bump exists rather than an in-place upgrade.
+
+## 14. As-built addendum — the journal is the commit log
+
+§7's journal was a `.txn` file for each commit, kept until a checkpoint
+deleted them. Since GH #10079 a memory graph commits as a store on disk
+does: one record appended to the commit log in `tx/log-*.vgl`, flushed
+before the commit returns unless the store was made or opened with
+another `:durability`. The design is
+`docs/superpowers/specs/2026-12-24-durable-commit-log-design.md`,
+section 8; `docs/commit-steps.md` has the steps of a commit, of an open
+and of a checkpoint; `docs/tla/Commit.tla` checks the rules.
+
+What differs from a store on disk, which has a heap and a mark of what
+was applied to it:
+
+- **The image's position is where a replay starts.** Both formats have
+  always carried `highest-tx-id`; an open now keeps it
+  (`image-position`) and applies what is above it, the `.txn` files an
+  older engine left first, then the log's records. The formats did not
+  change.
+- **A checkpoint flushes the log, writes the image, then lets go** of
+  the older files and, when the log feeds nobody, of the segments
+  before a new one. A close without a checkpoint retires nothing.
+- **A store that has stopped writes no image.**
+
+A memory graph an engine before this one wrote opens as it is, and
+goes on in a log. An engine before this one that opens a memory graph
+of this one reads the image and not the log: the stamp that makes it
+refuse is GH #10080's.

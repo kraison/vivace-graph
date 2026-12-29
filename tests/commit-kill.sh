@@ -23,7 +23,12 @@
 # (default plain).  A master, a hub and a device commit as a plain store
 # does, a peer with one step more, the record of its op; a slave's
 # commit is a record that its master sends, which the writer plays (GH
-# #10078).
+# #10078).  memory, memory-hub and memory-device are a memory graph's
+# three: the check opens its image and its log (GH #10079).
+#
+# CK_CHECKPOINT=1, for a memory role: the rounds are the steps of a
+# checkpoint that comes after an image and a commit, and every round's
+# store reads as after the commit.
 #
 # CK_JOBS sets how many rounds run at once (default 1; on Windows leave it,
 # see docs/windows.md).  The scratch stores go under

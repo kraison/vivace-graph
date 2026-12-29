@@ -7,8 +7,8 @@
 ;;;; them (GRAPH-DB::*COMMITS-TO-FILES-P*): a plain store has no such
 ;;;; file since GH #10077, a master since GH #10078
 ;;;; (tests/commit-durability-tests.lisp, tests/commit-feed-tests.lisp).
-;;;; The engine keeps this path for a memory graph, and opens what such an
-;;;; engine left.
+;;;; A memory graph has none since GH #10079.  The engine opens what such
+;;;; an engine left.
 
 (in-package #:graph-db/test)
 
@@ -495,11 +495,17 @@ commit's file as an older release writes it."
       (is-true (%af-find "x"))
       (is-true (%af-find "late")))))
 
+(defun %af-memory (opener path)
+  "A memory graph at PATH by OPENER, as an engine before the commit log
+made it: with a .txn file for each commit (GH #10079)."
+  (let ((graph-db::*commits-to-files-p* t))
+    (funcall opener :af-graph path)))
+
 (test a-memory-checkpoint-passes-a-file-it-cannot-read
   "Neither deleted nor readable, it may be one an open is to replay: the
 rest stay, and the checkpoint is done."
   (%rl-with-store (path)
-    (%rl-with-graph (g (graph-db::make-memory-graph :af-graph path))
+    (%rl-with-graph (g (%af-memory #'graph-db::make-memory-graph path))
       (%af-add "x")
       (%af-add "y")
       (with-kept-files ()
@@ -510,14 +516,14 @@ rest stay, and the checkpoint is done."
            (lambda (file) (error "~A is held" file)))
          (lambda () (graph-db::checkpoint-memory-graph g))))
       (is (= 2 (length (%rl-files g "txn")))))
-    (%rl-with-graph (g (graph-db::open-memory-graph :af-graph path))
+    (%rl-with-graph (g (%af-memory #'graph-db::open-memory-graph path))
       (is-true (%af-find "x"))
       (is-true (%af-find "y")))))
 
 (test a-memory-checkpoint-goes-on-past-a-marked-file
   "No open replays it, so the later ones need not stay for it."
   (%rl-with-store (path)
-    (%rl-with-graph (g (graph-db::make-memory-graph :af-graph path))
+    (%rl-with-graph (g (%af-memory #'graph-db::make-memory-graph path))
       (%af-add "x")
       (%af-add "y")
       (let ((first (first (sort (%rl-files g "txn") #'string<
@@ -535,7 +541,7 @@ rest stay, and the checkpoint is done."
 that stays keeps every later one, or an open would replay it over the
 newer image."
   (%rl-with-store (path)
-    (%rl-with-graph (g (graph-db::make-memory-graph :af-graph path))
+    (%rl-with-graph (g (%af-memory #'graph-db::make-memory-graph path))
       (%af-add "x")
       (%af-relabel "x" "one")
       (%af-relabel "x" "two")
@@ -545,7 +551,7 @@ newer image."
         (with-kept-files ((lambda (file) (equal first (pathname-name file))))
           (graph-db::checkpoint-memory-graph g)
           (is (= 3 (length (%rl-files g "txn")))))))
-    (%rl-with-graph (g (graph-db::open-memory-graph :af-graph path))
+    (%rl-with-graph (g (%af-memory #'graph-db::open-memory-graph path))
       (is (equal "two" (%af-label "x")))
       (graph-db::checkpoint-memory-graph g)
       (is (null (%rl-files g "txn"))))))
@@ -576,13 +582,14 @@ applied, and the error names the file."
 #+win32
 (test w32-a-memory-close-passes-a-file-held-from-everyone
   (%rl-with-store (path)
-    (let ((g (graph-db::make-memory-graph :af-graph path)) (handle nil))
+    (let ((g (%af-memory #'graph-db::make-memory-graph path))
+          (handle nil))
       (let ((*graph* g)) (%af-add "x"))
       (setf handle (%w32-hold (first (%rl-files g "txn")) 0))
       (is (/= -1 handle))
       (unwind-protect (finishes (close-graph g))
         (graph-db::%posix-close handle)))
-    (%rl-with-graph (g (graph-db::open-memory-graph :af-graph path))
+    (%rl-with-graph (g (%af-memory #'graph-db::open-memory-graph path))
       (is-true (%af-find "x")))))
 
 #+win32

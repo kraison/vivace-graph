@@ -213,10 +213,25 @@ own with it, pushed since."
                  (pcd-traces dir (pcd-octets *pcd-marker*) (first purged))
                (is (null marker) "the marker is in ~S" marker)
                (is (null id) "the first id is in ~S" id))
+             ;; Its commit log went with what it had pushed (GH #10079).
+             (is (null (directory (merge-pathnames "tx/log-*.vgl" dir))))
+             (is (null (directory (merge-pathnames "tx/*.log" dir))))
              (setf g (pcd-memory-device #'graph-db::open-memory-graph dir))
-             (let ((*graph* g))
+             (let ((*graph* g)
+                   (pushed (graph-db::load-peer-push-ack g)))
                (is (null (lookup-vertex (first purged))))
-               (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))))
+               (is (equal "kept" (slot-value (lookup-vertex kept) 'title)))
+               ;; And an op made now is one to push.
+               (with-transaction () (make-pv-doc :title "after"))
+               (let ((ids '()))
+                 (graph-db::map-peer-ops
+                  (lambda (meta header writes)
+                    (declare (ignore meta writes))
+                    (push (graph-db::transaction-id (%sv-header header))
+                          ids))
+                  g :above pushed :upto :appended)
+                 (is (= 1 (length ids)))
+                 (is (< pushed (first ids))))))
         (ignore-errors (close-graph g :snapshot-p nil))))))
 
 (defmacro pcd-with-replacement-rename-failing (&body body)

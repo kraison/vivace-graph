@@ -151,10 +151,23 @@ master (%CS-RECEIVE)."
                 :replication-key "k")))
    (%cs-level-args)))
 
+;; A memory graph, and a memory hub and device: on the commit log since
+;; GH #10079.
+(defun %cs-memory-p (role)
+  (member role '(:memory :memory-hub :memory-device)))
+
+(defun %cs-memory-args (role)
+  (append (ecase role
+            (:memory '())
+            (:memory-hub (%cs-role-args :hub))
+            (:memory-device (%cs-role-args :peer)))
+          (and (eq role :memory) (%cs-level-args))))
+
 (defun %cs-make (role path)
   "A new store for ROLE at PATH, filled."
-  (let* ((g (if (eq role :memory)
-                (graph-db::make-memory-graph :cs-graph path)
+  (let* ((g (if (%cs-memory-p role)
+                (apply #'graph-db::make-memory-graph :cs-graph path
+                       (%cs-memory-args role))
                 (let ((graph-db::*commits-to-files-p* (eq role :files)))
                   (apply #'make-graph :cs-graph path
                          :buffer-pool-size 1000 (%cs-role-args role)))))
@@ -163,8 +176,9 @@ master (%CS-RECEIVE)."
     g))
 
 (defun %cs-open (role path)
-  (if (eq role :memory)
-      (graph-db::open-memory-graph :cs-graph path)
+  (if (%cs-memory-p role)
+      (apply #'graph-db::open-memory-graph :cs-graph path
+             (%cs-memory-args role))
       (let ((graph-db::*commits-to-files-p* (eq role :files)))
         (apply #'open-graph :cs-graph path :buffer-pool-size 1000
                :if-not-closed :recover (%cs-role-args role)))))
@@ -364,7 +378,8 @@ what before all of it."
            (before (%cs-state g)) (calls 0) (reached (null step)))
       (flet ((work ()
                (ecase role
-                 ((:commit :memory :peer :files :master :hub)
+                 ((:commit :memory :memory-hub :memory-device :peer
+                   :files :master :hub)
                   (%cs-commit) g)
                  (:slave (%cs-receive g) g)
                  (:pull (%cs-pull g) g)
@@ -482,7 +497,8 @@ after an open."
 ;; A master, a slave, a hub and a device keep the commit log since GH
 ;; #10078; :FILES is a device of the files' engine.
 (defparameter *cs-other-roles*
-  '(:memory :peer :files :master :hub :replay :slave :pull :ship :purge))
+  '(:memory :memory-hub :memory-device :peer :files :master :hub :replay
+    :slave :pull :ship :purge))
 
 (defun %cs-few (role)
   "*CS-FEW*, or what ROLE does instead."

@@ -7,8 +7,11 @@
 ;;;; round's directory; CK_STEP, the number of the step, from 1;
 ;;;; CK_REFERENCE, the file that says how a whole store reads; CK_LEVEL,
 ;;;; strict, flushed or relaxed, for the store's level (GH #10077);
-;;;; CK_ROLE, plain, master, slave, hub or device (GH #10078).  A slave's
-;;;; commit is a record from its master, which the writer plays.
+;;;; CK_ROLE, plain, master, slave, hub or device (GH #10078), or memory,
+;;;; memory-hub or memory-device (GH #10079).  A slave's commit is a
+;;;; record from its master, which the writer plays.  With CK_CHECKPOINT
+;;;; a memory role's rounds are the steps of a checkpoint that comes
+;;;; after the commit.
 
 (in-package :graph-db/test)
 
@@ -26,6 +29,40 @@
            :commit)
           ((equal role "device") :peer)
           (t (intern (string-upcase role) :keyword)))))
+
+(defun ck-checkpoint-p ()
+  (plusp (length (uiop:getenv "CK_CHECKPOINT"))))
+
+(defun ck-peer-p ()
+  (member (ck-role) '(:hub :peer :memory-hub :memory-device)))
+
+(defun ck-apply-steps ()
+  "*CS-STEPS* as the role's store has them: a memory graph has no heap,
+and only a peer's has a hash table on disk, for the ops it has applied."
+  (remove-if (lambda (step)
+               (and (%cs-memory-p (ck-role))
+                    (member (first step)
+                            (list* 'graph-db::finalize-node
+                                   'graph-db::archive-node-version
+                                   'graph-db::lhash-update
+                                   (and (eq :memory (ck-role))
+                                        '(graph-db::lhash-insert))))))
+             *cs-steps*))
+
+(defparameter *ck-checkpoint-steps*
+  (append '((graph-db::commit-log-flush 1)
+            (graph-db::write-memory-image 1)
+            (graph-db::%rename-file 1))
+          (and (eq :memory-device (ck-role))
+               '((graph-db::clear-peer-pull-pending 1)))
+          '((graph-db::clear-memory-journal 1))
+          ;; A log that feeds keeps its segments (GH #10080).
+          (and (eq :memory (ck-role))
+               '((graph-db::commit-log-begin-segment 1)
+                 (graph-db::commit-log-retire 1)
+                 (graph-db::%delete-file 1))))
+  "What a memory graph's checkpoint calls, in its order
+(GRAPH-DB::%WRITE-MEMORY-CHECKPOINT).")
 
 (defparameter *ck-steps-before*
   (if (eq :slave (ck-role))
@@ -47,24 +84,31 @@ with the append of its record.  What a slave receives has no plan.")
   "Steps of an apply that has no plan: a slave's.")
 
 (defparameter *ck-steps*
-  (append *ck-steps-before*
-          (and (eq :strict (ck-level)) '((graph-db::commit-log-flush 1)))
-          ;; A peer records its op between its record and the apply.
-          (and (member (ck-role) '(:hub :peer))
-               '((graph-db::record-committed-op 1)))
-          (if (eq :slave (ck-role)) *ck-slave-steps* *cs-steps*)
-          (and (not (eq :slave (ck-role)))
-               '((graph-db::await-durable 1))))
+  (if (ck-checkpoint-p)
+      *ck-checkpoint-steps*
+      (append *ck-steps-before*
+              (and (eq :strict (ck-level))
+                   '((graph-db::commit-log-flush 1)))
+              ;; A peer records its op between its record and the apply.
+              (and (ck-peer-p)
+                   '((graph-db::record-committed-op 1)))
+              (if (eq :slave (ck-role)) *ck-slave-steps* (ck-apply-steps))
+              (and (not (eq :slave (ck-role)))
+                   '((graph-db::await-durable 1)))))
   "Before the record is appended, before a strict commit's flush, each
-step of the writing, and before the wait for the flush.")
+step of the writing, and before the wait for the flush.  Or the steps of
+a checkpoint.")
 
 (defun ck-step ()
   (nth (1- (parse-integer (uiop:getenv "CK_STEP"))) *ck-steps*))
 
 (defun ck-wanted ()
   "The state a kill before the step must leave: the commit takes effect with
-the name of its log file."
-  (if (member (ck-step) *ck-steps-before* :test #'equal) "before" "after"))
+the append of its record.  A checkpoint comes after its commit."
+  (if (and (not (ck-checkpoint-p))
+           (member (ck-step) *ck-steps-before* :test #'equal))
+      "before"
+      "after"))
 
 (defun ck-store ()
   (concatenate 'string (uiop:getenv "CK_ROOT") "store/"))
@@ -83,11 +127,15 @@ the name of its log file."
   (format t "STEPS ~D~%" (length *ck-steps*)))
 
 (defun ck-write ()
-  "Commit, and stop before the step to be killed there."
+  "Commit, and stop before the step to be killed there.  With
+CK_CHECKPOINT: an image, the commit, and a checkpoint that stops."
   (let* ((*graph* (%cs-make (ck-role) (ck-store)))
          (graph *graph*)
          (step (ck-step))
          (calls 0))
+    (when (ck-checkpoint-p)
+      (graph-db::checkpoint-memory-graph graph)
+      (%cs-commit))
     (%af-call-swapping
      (first step)
      (lambda (old)
@@ -97,9 +145,11 @@ the name of its log file."
            (finish-output)
            (loop (sleep 1000)))
          (apply old arguments)))
-     (if (eq :slave (ck-role))
-         (lambda () (%cs-receive graph))
-         #'%cs-commit))
+     (cond ((ck-checkpoint-p)
+            (lambda () (graph-db::checkpoint-memory-graph graph)))
+           ((eq :slave (ck-role))
+            (lambda () (%cs-receive graph)))
+           (t #'%cs-commit)))
     (format t "DONE~%")))
 
 (defun ck-check ()
@@ -124,8 +174,13 @@ the name of its log file."
                            (t "part")))
                ;; The log against the store: the fill's record, and the
                ;; commit's when it took effect; the last is the mark.
-               (log-ok (and (= (length ids) (if (equal "after" name) 2 1))
-                            (= mark (first (last ids)))
+               ;; After a checkpoint's kill a record may have gone with
+               ;; its segment: none is above the mark.
+               (log-ok (and (if (ck-checkpoint-p)
+                                (every (lambda (id) (<= id mark)) ids)
+                                (and (= (length ids)
+                                        (if (equal "after" name) 2 1))
+                                     (= mark (first (last ids)))))
                             ops-ok)))
           (format t "CHECK step=~(~A~):~D state=~A wanted=~A ~
 differs=~:[none~;~:*~{~(~A~)~^,~}~] log=~:[~A-mark-~D~;ok~]~%"

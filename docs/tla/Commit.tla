@@ -37,11 +37,19 @@
 (* it, and is told when an op it pushed was taken, which is a commit of    *)
 (* the store's like any other.  Both come after a flush of the log.        *)
 (*                                                                         *)
-(* Not modelled: the store's own files after a power loss (#10082), the    *)
-(* steps inside one structure, the old versions of a node, a memory        *)
-(* graph, segments that are retired; the slave's or the device's own disk  *)
-(* (their log is this one's code), the steps inside a slave's apply, a     *)
-(* device's merge, and more than one of either.                            *)
+(* A memory graph (#10079).  Its places are gone with the process, but    *)
+(* the mark, which is a file.  A checkpoint writes them all to an image    *)
+(* that takes the old one's place whole, with the highest id applied as    *)
+(* its position; an open reads the image and applies the log's records     *)
+(* above that position.  Records at or below the image's position are      *)
+(* retired, unless the log feeds.  A power loss leaves the image, what     *)
+(* the disk had of the log, and the mark as it was at some time before.    *)
+(*                                                                         *)
+(* Not modelled: a store on disk after a power loss (#10082), the steps    *)
+(* inside one structure, the old versions of a node, segments that are     *)
+(* retired on disk; the slave's or the device's own disk (their log is     *)
+(* this one's code), the steps inside a slave's apply, a device's merge,   *)
+(* what a device pulled, and more than one of either.                      *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
@@ -72,7 +80,15 @@ CONSTANTS
   FlushAtOpen,  \* an open flushes the log it found
   SlaveStops,   \* a slave whose apply failed takes no more until an open
   PullFlush,    \* a pull is answered once the log is flushed to its frontier
-  AckFlush      \* an op is flushed before its device is told it was taken
+  AckFlush,     \* an op is flushed before its device is told it was taken
+  Memory,       \* the store is a memory graph
+  ReplayFrom,   \* its open applies the records above its "image"'s
+                \* position, or above the "mark"
+  SealImage,    \* a checkpoint flushes the log before it writes the image
+  RetireBy,     \* records go at or below the "image"'s position, or at or
+                \* below the highest id "applied"
+  PastImage,    \* an open puts the mark at the image's position at least
+  ImageAside    \* an image says whether the view was set aside
 
 VARIABLES
   node, row, times, highest,   \* times[t]: how often t is in the total
@@ -82,6 +98,9 @@ VARIABLES
   flushed,      \* how many records the engine takes to be on the disk
   snap,         \* what the flush under way began with; <<>>: none
   seg,          \* how many records the earlier segments hold
+  img,          \* a memory graph's image on the disk: the places, its
+                \* position, and the transactions it holds
+  base,         \* the highest id that was retired from the log
   lvl,          \* each transaction's level
   has, top,     \* what the slave has applied, and its mark
   slog, sat,    \* the slave's own log, and the record it is applying
@@ -105,13 +124,15 @@ VARIABLES
 
 places == <<node, row, times, highest, aside>>
 logs   == <<log, disk, flushed, snap, seg>>
+image  == <<img, base>>
 mine   == <<has, top, slog, sat, sst>>   \* the slave's own store
 wire   == <<link, mail, sent>>
 peer   == <<pull, dev, told>>
 slave  == <<mine, wire, peer>>
 env    == <<bad, short, hits>>
 who    == <<lock, pc, cur, ans>>
-vars   == <<places, logs, lvl, slave, store, who, at, owed, next, env, done>>
+vars   == <<places, logs, lvl, image, slave, store, who, at, owed, next, env,
+           done>>
 
 Tx == 1..MaxTx
 Max(S) == IF S = {} THEN 0 ELSE CHOOSE x \in S : \A y \in S : y <= x
@@ -131,7 +152,7 @@ LogFault == Can("log") /\ Hit
 
 \* A record whose append failed is the last, and is not counted.
 Appended == Len(log) - IF \E c \in Clients : pc[c] = "undo" THEN 1 ELSE 0
-Flushed(t) == \E i \in DOMAIN log : i <= flushed /\ log[i] = t
+Flushed(t) == t <= base \/ \E i \in DOMAIN log : i <= flushed /\ log[i] = t
 Waiting == {c \in Clients : pc[c] = "wait"}
 
 \* What the disk has after a flush of the last segment, s being the log
@@ -146,6 +167,9 @@ Init ==
   /\ aside = FALSE
   /\ log = <<>> /\ disk = <<>> /\ flushed = 0 /\ snap = <<>> /\ seg = 0
   /\ lvl = [t \in Tx |-> CHOOSE l \in Levels : TRUE]
+  /\ img = [node |-> 0, row |-> 0, times |-> [t \in Tx |-> 0],
+            aside |-> FALSE, pos |-> 0, txs |-> {}]
+  /\ base = 0
   /\ has = {} /\ top = 0 /\ slog = <<>> /\ sat = 0 /\ sst = "up"
   /\ link = FALSE /\ mail = <<>> /\ sent = 0
   /\ pull = {} /\ dev = 0 /\ told = {}
@@ -208,7 +232,7 @@ TakeLock(c) ==
   /\ next' = next + 1
   /\ ans' = [ans EXCEPT ![next] = "none"]
   /\ \E l \in Levels : lvl' = [lvl EXCEPT ![next] = l]
-  /\ UNCHANGED <<places, logs, slave, store, at, owed, env, done>>
+  /\ UNCHANGED <<places, logs, image, slave, store, at, owed, env, done>>
 
 \* Nothing is appended yet: any failure, and a stop, refuses the commit.
 Refuse(c) ==
@@ -219,8 +243,8 @@ Refuse(c) ==
      \/ store # "open" /\ UNCHANGED hits
      \/ Fault
   /\ Tell({c}, "error")
-  /\ UNCHANGED <<places, logs, lvl, slave, store, at, owed, next, bad, short,
-                 done>>
+  /\ UNCHANGED <<places, logs, lvl, image, slave, store, at, owed, next, bad,
+                 short, done>>
 
 Ready(c) == /\ pc[c] = "check" /\ store = "open"
             /\ PlanFirst => ~CodeFails(cur[c])
@@ -234,8 +258,8 @@ Record(c) ==
   /\ IF lvl[cur[c]] = "strict"
      THEN pc' = [pc EXCEPT ![c] = "sync"] /\ UNCHANGED at
      ELSE pc' = [pc EXCEPT ![c] = "apply"] /\ at' = 1
-  /\ UNCHANGED <<places, disk, flushed, snap, seg, lvl, slave, store, lock,
-                 cur, ans, owed, next, env>>
+  /\ UNCHANGED <<places, disk, flushed, snap, seg, lvl, image, slave, store,
+                 lock, cur, ans, owed, next, env>>
 
 \* It failed, and left a piece of the record, or all of it.
 RecordFails(c) ==
@@ -244,16 +268,16 @@ RecordFails(c) ==
      \/ short /\ ~RoomFirst /\ UNCHANGED hits
   /\ \E piece \in {0, cur[c]} : log' = Append(log, piece)
   /\ pc' = [pc EXCEPT ![c] = "undo"]
-  /\ UNCHANGED <<places, disk, flushed, snap, seg, lvl, slave, store, lock,
-                 cur, ans, at, owed, next, bad, short, done>>
+  /\ UNCHANGED <<places, disk, flushed, snap, seg, lvl, image, slave, store,
+                 lock, cur, ans, at, owed, next, bad, short, done>>
 
 \* The system writes to the disk when it likes.  A power loss says how
 \* far it came; before that it matters for a record that is to be cut off.
 WroteIt ==
   /\ \E c \in Clients : pc[c] = "undo"
   /\ disk # log /\ disk' = log
-  /\ UNCHANGED <<places, log, flushed, snap, seg, lvl, slave, store, who, at,
-                 owed, next, env, done>>
+  /\ UNCHANGED <<places, log, flushed, snap, seg, lvl, image, slave, store,
+                 who, at, owed, next, env, done>>
 
 \* The log is cut back to where the record began.
 Truncate(c) ==
@@ -262,8 +286,8 @@ Truncate(c) ==
   /\ IF SealUndo
      THEN pc' = [pc EXCEPT ![c] = "seal"] /\ UNCHANGED <<lock, cur, ans>>
      ELSE Tell({c}, "error")
-  /\ UNCHANGED <<places, disk, flushed, snap, seg, lvl, slave, store, at,
-                 owed, next, env, done>>
+  /\ UNCHANGED <<places, disk, flushed, snap, seg, lvl, image, slave, store,
+                 at, owed, next, env, done>>
 
 \* It cannot be cut.  A whole record is a commit from here on.
 TruncateFails(c) ==
@@ -274,7 +298,7 @@ TruncateFails(c) ==
           /\ done' = IF log[Len(log)] = cur[c] THEN done \cup {cur[c]}
                      ELSE done
           /\ Tell({c}, UndoFails)
-  /\ UNCHANGED <<places, logs, lvl, slave, at, owed, next, bad, short>>
+  /\ UNCHANGED <<places, logs, lvl, image, slave, at, owed, next, bad, short>>
 
 \* The cut is flushed, and the commit refused.
 Seal(c) ==
@@ -282,16 +306,16 @@ Seal(c) ==
   /\ disk' = IF IsPrefix(log, disk) THEN log ELSE OnDisk(disk, log)
   /\ flushed' = Len(log)
   /\ Tell({c}, "error")
-  /\ UNCHANGED <<places, log, snap, seg, lvl, slave, store, at, owed, next,
-                 env, done>>
+  /\ UNCHANGED <<places, log, snap, seg, lvl, image, slave, store, at, owed,
+                 next, env, done>>
 
 SealFails(c) ==
   /\ pc[c] = "seal"
   /\ \/ LogFault
      \/ store = "doubt" /\ UNCHANGED hits
   /\ Doubt({c})
-  /\ UNCHANGED <<places, log, disk, flushed, seg, lvl, slave, at, owed, next,
-                 bad, short, done>>
+  /\ UNCHANGED <<places, log, disk, flushed, seg, lvl, image, slave, at, owed,
+                 next, bad, short, done>>
 
 \* A strict commit is flushed under the lock, with all before it.
 Sync(c) ==
@@ -299,24 +323,24 @@ Sync(c) ==
   /\ disk' = OnDisk(disk, log)
   /\ flushed' = Len(log)
   /\ pc' = [pc EXCEPT ![c] = "apply"] /\ at' = 1
-  /\ UNCHANGED <<places, log, snap, seg, lvl, slave, store, lock, cur, ans,
-                 owed, next, env, done>>
+  /\ UNCHANGED <<places, log, snap, seg, lvl, image, slave, store, lock, cur,
+                 ans, owed, next, env, done>>
 
 SyncFails(c) ==
   /\ pc[c] = "sync"
   /\ \/ LogFault
      \/ store = "doubt" /\ UNCHANGED hits
   /\ Doubt({c})
-  /\ UNCHANGED <<places, log, disk, flushed, seg, lvl, slave, at, owed, next,
-                 bad, short, done>>
+  /\ UNCHANGED <<places, log, disk, flushed, seg, lvl, image, slave, at, owed,
+                 next, bad, short, done>>
 
 Apply(c) ==
   /\ pc[c] = "apply" /\ ~CannotDo(at, cur[c])
   /\ Write(at, cur[c])
   /\ IF at = 4 THEN pc' = [pc EXCEPT ![c] = "unlock"] /\ at' = 0
                ELSE at' = at + 1 /\ UNCHANGED pc
-  /\ UNCHANGED <<logs, lvl, slave, store, lock, cur, ans, owed, next, env,
-                 done>>
+  /\ UNCHANGED <<logs, lvl, image, slave, store, lock, cur, ans, owed, next,
+                 env, done>>
 
 Leave(c, a) ==
   LET st == IF OnFailure = "go on" THEN store
@@ -332,30 +356,33 @@ ApplyFails(c) ==
   /\ \/ pc[c] = "apply" /\ CannotDo(at, cur[c]) /\ UNCHANGED hits
      \/ pc[c] \in {"apply", "unlock"} /\ Fault
   /\ Leave(c, "error")
-  /\ UNCHANGED <<places, logs, lvl, slave, next, bad, short, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, slave, next, bad, short, done>>
 
 ApplyStopped(c) ==
   /\ pc[c] \in {"sync", "apply", "unlock"} /\ Can("stop") /\ ~HoldStops
   /\ Leave(c, "stopped")
-  /\ UNCHANGED <<places, logs, lvl, slave, next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, slave, next, env, done>>
 
 \* A stop that was held off is let through here.
 Unlock(c) ==
   /\ pc[c] = "unlock"
   /\ \/ Can("stop") /\ Tell({c}, "stopped")
      \/ Finish(c, store)
-  /\ UNCHANGED <<places, logs, lvl, slave, store, at, owed, next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, slave, store, at, owed, next, env,
+                 done>>
 
 \* After the lock: a flush has passed the record.
 Return(c) ==
   /\ pc[c] = "wait" /\ Flushed(cur[c])
   /\ Tell({c}, "ok")
-  /\ UNCHANGED <<places, logs, lvl, slave, store, at, owed, next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, slave, store, at, owed, next, env,
+                 done>>
 
 WaitStopped(c) ==
   /\ pc[c] = "wait" /\ Can("stop")
   /\ Tell({c}, "stopped")
-  /\ UNCHANGED <<places, logs, lvl, slave, store, at, owed, next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, slave, store, at, owed, next, env,
+                 done>>
 
 ----------------------------------------------------------------------------
 \* The flush that commits share, and that the store's own thread makes
@@ -364,8 +391,8 @@ FlushStart ==
   /\ store \in {"open", "stuck"} /\ snap = <<>>
   /\ LET goal == IF FlushTo = "written" THEN Len(log) ELSE Appended
      IN goal > flushed /\ snap' = SubSeq(log, 1, goal)
-  /\ UNCHANGED <<places, log, disk, flushed, seg, lvl, slave, store, who, at,
-                 owed, next, env, done>>
+  /\ UNCHANGED <<places, log, disk, flushed, seg, lvl, image, slave, store,
+                 who, at, owed, next, env, done>>
 
 FlushDone ==
   /\ snap # <<>>
@@ -373,14 +400,14 @@ FlushDone ==
   /\ flushed' = IF FlushTo = "ended" THEN Appended
                 ELSE IF Len(snap) > flushed THEN Len(snap) ELSE flushed
   /\ snap' = <<>>
-  /\ UNCHANGED <<places, log, seg, lvl, slave, store, who, at, owed, next,
-                 env, done>>
+  /\ UNCHANGED <<places, log, seg, lvl, image, slave, store, who, at, owed,
+                 next, env, done>>
 
 FlushFails ==
   /\ snap # <<>> /\ LogFault
   /\ Doubt({})
-  /\ UNCHANGED <<places, log, disk, flushed, seg, lvl, slave, at, owed, next,
-                 bad, short, done>>
+  /\ UNCHANGED <<places, log, disk, flushed, seg, lvl, image, slave, at, owed,
+                 next, bad, short, done>>
 
 \* The stopped store writes what is not flushed to a new segment, which
 \* says where the one before it ends, and flushes that.
@@ -389,8 +416,8 @@ Rewrite ==
   /\ store' = "stuck"
   /\ disk' = log /\ flushed' = Len(log)
   /\ seg' = IF flushed < Len(log) THEN flushed ELSE Len(log)
-  /\ UNCHANGED <<places, log, snap, lvl, slave, who, at, owed, next, env,
-                 done>>
+  /\ UNCHANGED <<places, log, snap, lvl, image, slave, who, at, owed, next,
+                 env, done>>
 
 ----------------------------------------------------------------------------
 \* A stuck store admits nobody.  In place, it does what it owes again,
@@ -405,25 +432,30 @@ Redo ==
           /\ IF at = 4
              THEN store' = "open" /\ owed' = 0 /\ at' = 0
              ELSE at' = at + 1 /\ UNCHANGED <<store, owed>>
-  /\ UNCHANGED <<logs, lvl, slave, who, next, env, done>>
+  /\ UNCHANGED <<logs, lvl, image, slave, who, next, env, done>>
 
 RedoFails ==
   /\ store = "stuck" /\ InPlace /\ owed # 0 /\ lock = "-" /\ Fault
   /\ at' = 0
-  /\ UNCHANGED <<places, logs, lvl, slave, store, who, owed, next, bad,
+  /\ UNCHANGED <<places, logs, lvl, image, slave, store, who, owed, next, bad,
                  short, done>>
 
 ----------------------------------------------------------------------------
 \* The process is gone, or the store is given up: s is what it is then.
-End(s) ==
+\* A memory graph's places go with it, but the mark.
+Halt(s) ==
   /\ store' = s /\ lock' = "-"
   /\ pc' = [c \in Clients |-> "idle"] /\ cur' = [c \in Clients |-> 0]
   /\ at' = 0 /\ owed' = 0
   /\ aside' = (aside /\ SetAside = "disk")
+  /\ node' = IF Memory THEN 0 ELSE node
+  /\ row' = IF Memory THEN 0 ELSE row
+  /\ times' = IF Memory THEN [t \in Tx |-> 0] ELSE times
   /\ link' = FALSE /\ mail' = <<>> /\ sent' = 0 /\ pull' = {}
   /\ snap' = <<>> /\ flushed' = 0
-  /\ UNCHANGED <<node, row, times, highest, seg, lvl, mine, dev, told, next,
-                 bad, short, done, ans>>
+  /\ UNCHANGED <<seg, lvl, image, mine, dev, told, next, bad, short>>
+
+End(s) == Halt(s) /\ UNCHANGED <<highest, done, ans>>
 
 Quiet == lock = "-" /\ \A c \in Clients : pc[c] = "idle"
 
@@ -444,9 +476,27 @@ Kill ==
      ELSE End("dead") /\ UNCHANGED <<log, disk>>
 
 PowerLoss ==
-  /\ Can("power") /\ store # "lost" /\ Hit
+  /\ ~Memory /\ Can("power") /\ store # "lost" /\ Hit
   /\ \E s \in Left : log' = Cut(s) /\ disk' = Cut(s)
   /\ End("lost")
+
+\* A memory graph is opened again after one: from its image, what the
+\* disk had of the log, and a mark that may be an older one.  A commit
+\* that is in neither did not happen; one that returned may be among
+\* them only if it was relaxed (OkMeansDone).
+Blackout ==
+  /\ Memory /\ Can("power") /\ Hit
+  /\ \E s \in Left, h \in 0..highest :
+       LET l == Cut(s)
+           kept == {t \in done : t \in Ids(l) \cup img.txs}
+       IN /\ log' = l /\ disk' = l
+          /\ done' = kept
+          /\ highest' = h
+          /\ ans' = [t \in Tx |->
+                      IF t \in done \ kept /\ ans[t] = "ok"
+                         /\ lvl[t] = "relaxed"
+                      THEN "none" ELSE ans[t]]
+  /\ Halt(IF store \in {"doubt", "halted"} THEN "halted" ELSE "dead")
 
 \* A close flushes the log first.  Where the faults of a run are counted,
 \* a close is too: a store that is closed for ever feeds nobody.
@@ -464,23 +514,32 @@ RewriteFails == /\ store = "doubt" /\ lock = "-" /\ LogFault
 
 \* An open cuts the log at its first record that is not whole, flushes
 \* it, and begins a segment.  The replay is of the records above the
-\* mark, in order.
+\* mark, in order.  A memory graph's places are its image's first, and
+\* its replay is of the records above the image's position.
 Open ==
   /\ store = "dead"
   /\ LET l == Cut(log)
-         above == {t \in Ids(l) : t > highest}
+         from == IF Memory /\ ReplayFrom = "image" THEN img.pos ELSE highest
+         above == {t \in Ids(l) : t > from}
      IN /\ log' = l
         /\ \/ /\ store' = "replay"
               /\ disk' = IF FlushAtOpen THEN l ELSE disk
               /\ flushed' = Len(l) /\ seg' = Len(l)
               /\ owed' = Max({Min(above \cup {MaxTx + 1})} \ {MaxTx + 1})
               /\ at' = IF above = {} THEN 0 ELSE 1
+              /\ IF Memory
+                 THEN /\ node' = img.node /\ row' = img.row
+                      /\ times' = img.times
+                      /\ aside' = (aside \/ (ImageAside /\ img.aside))
+                      /\ highest' = IF PastImage /\ img.pos > highest
+                                    THEN img.pos ELSE highest
+                 ELSE UNCHANGED places
               /\ UNCHANGED hits
            \/ /\ FlushAtOpen /\ disk # l /\ LogFault
               /\ store' = "halted"
-              /\ UNCHANGED <<disk, flushed, seg, owed, at>>
+              /\ UNCHANGED <<places, disk, flushed, seg, owed, at>>
   /\ bad' \in IF Can("code") THEN SUBSET Tx ELSE {bad}
-  /\ UNCHANGED <<places, snap, lvl, slave, who, next, short, done>>
+  /\ UNCHANGED <<snap, lvl, image, slave, who, next, short, done>>
 
 Replay ==
   /\ store = "replay" /\ owed # 0 /\ ~short
@@ -496,7 +555,7 @@ Replay ==
                                     \ {MaxTx + 1})
                      /\ at' = IF rest = {} THEN 0 ELSE 1
              ELSE at' = at + 1 /\ UNCHANGED owed
-  /\ UNCHANGED <<logs, lvl, slave, store, who, next, env>>
+  /\ UNCHANGED <<logs, lvl, image, slave, store, who, next, env>>
 
 ReplayFails ==
   /\ store = "replay" /\ owed # 0
@@ -508,14 +567,52 @@ Opened ==
   /\ store = "replay" /\ owed = 0
   /\ store' = "open"
   /\ next' = 1 + Max({highest} \cup Ids(log))
-  /\ UNCHANGED <<places, logs, lvl, slave, who, at, owed, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, slave, who, at, owed, env, done>>
 
 \* The view is built again from the nodes, once its code works on them.
 Rebuild ==
   /\ aside /\ store = "open" /\ lock = "-" /\ bad \cap done = {}
   /\ aside' = FALSE /\ row' = node
   /\ times' = [t \in Tx |-> IF t \in done THEN 1 ELSE 0]
-  /\ UNCHANGED <<node, highest, logs, lvl, slave, store, who, at, owed, next,
+  /\ UNCHANGED <<node, highest, logs, lvl, image, slave, store, who, at, owed,
+                 next, env, done>>
+
+\* A memory graph's checkpoint, with the manager lock: the log is
+\* flushed, then the image takes the old one's place, whole and on the
+\* disk.  Its position is the highest id applied.
+Checkpoint ==
+  /\ Memory /\ store = "open" /\ lock = "-"
+  /\ IF SealImage
+     THEN disk' = OnDisk(disk, log) /\ flushed' = Len(log)
+     ELSE UNCHANGED <<disk, flushed>>
+  /\ img' = [node |-> node, row |-> row, times |-> times, aside |-> aside,
+             pos |-> highest, txs |-> done]
+  /\ UNCHANGED <<places, log, snap, seg, lvl, base, slave, store, who, at,
+                 owed, next, env, done>>
+
+\* That flush fails: no image is written.
+CheckpointFails ==
+  /\ Memory /\ SealImage /\ store = "open" /\ lock = "-"
+  /\ flushed < Len(log) /\ LogFault
+  /\ Doubt({})
+  /\ UNCHANGED <<places, log, disk, flushed, seg, lvl, image, slave, at, owed,
+                 next, bad, short, done>>
+
+\* The log's first records go, once an image on the disk holds them:
+\* at a checkpoint, a close or an open, and never from a log that feeds.
+Lead(u) == Max({k \in 0..Len(log) :
+                  \A i \in 1..k : log[i] # 0 /\ log[i] <= u})
+Retire ==
+  /\ Memory /\ Slave = "none" /\ store = "open" /\ lock = "-" /\ snap = <<>>
+  /\ LET k == Lead(IF RetireBy = "image" THEN img.pos ELSE highest)
+         less(n) == IF n <= k THEN 0 ELSE n - k
+     IN /\ k > 0
+        /\ base' = log[k]
+        /\ log' = SubSeq(log, k + 1, Len(log))
+        /\ disk' = IF Len(disk) <= k THEN <<>>
+                   ELSE SubSeq(disk, k + 1, Len(disk))
+        /\ flushed' = less(flushed) /\ seg' = less(seg)
+  /\ UNCHANGED <<places, snap, lvl, img, slave, store, who, at, owed, next,
                  env, done>>
 
 \* The slave.  It gives the id of its mark, and is sent each record
@@ -523,8 +620,8 @@ Rebuild ==
 Connect ==
   /\ Slave = "slave" /\ ~link /\ store = "open" /\ sst = "up" /\ sat = 0
   /\ link' = TRUE /\ mail' = <<>> /\ sent' = top
-  /\ UNCHANGED <<places, logs, lvl, mine, peer, store, who, at, owed, next,
-                 env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, mine, peer, store, who, at, owed,
+                 next, env, done>>
 
 Feed ==
   /\ link /\ store \in {"open", "stuck"}
@@ -532,23 +629,23 @@ Feed ==
      IN /\ ready # {}
         /\ mail' = Append(mail, log[Min(ready)])
         /\ sent' = log[Min(ready)]
-  /\ UNCHANGED <<places, logs, lvl, mine, link, peer, store, who, at, owed,
-                 next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, mine, link, peer, store, who, at,
+                 owed, next, env, done>>
 
 \* It appends the record to its own log,
 Take ==
   /\ mail # <<>> /\ sst = "up" /\ sat = 0
   /\ mail' = Tail(mail)
   /\ slog' = Append(slog, Head(mail)) /\ sat' = Head(mail)
-  /\ UNCHANGED <<places, logs, lvl, has, top, sst, link, sent, peer, store,
-                 who, at, owed, next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, has, top, sst, link, sent, peer,
+                 store, who, at, owed, next, env, done>>
 
 \* applies it, and advances its mark.
 SApply ==
   /\ sst = "up" /\ sat # 0
   /\ has' = has \cup {sat} /\ top' = sat /\ sat' = 0
-  /\ UNCHANGED <<places, logs, lvl, slog, sst, wire, peer, store, who, at,
-                 owed, next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, slog, sst, wire, peer, store, who,
+                 at, owed, next, env, done>>
 
 \* Its apply fails.  Its mark is below a record of its log, so it takes
 \* nothing more until it has been opened again.
@@ -558,8 +655,8 @@ SApplyFails ==
   /\ IF SlaveStops
      THEN sst' = "down" /\ link' = FALSE /\ mail' = <<>> /\ sent' = 0
      ELSE UNCHANGED <<sst, wire>>
-  /\ UNCHANGED <<places, logs, lvl, has, top, slog, peer, store, who, at,
-                 owed, next, bad, short, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, has, top, slog, peer, store, who,
+                 at, owed, next, bad, short, done>>
 
 \* The connection ends, or the slave's process does.
 Drop ==
@@ -567,8 +664,8 @@ Drop ==
   /\ \/ link /\ UNCHANGED <<sat, sst>>
      \/ sst = "up" /\ sat' = 0 /\ sst' = "down"
   /\ link' = FALSE /\ mail' = <<>> /\ sent' = 0
-  /\ UNCHANGED <<places, logs, lvl, has, top, slog, peer, store, who, at,
-                 owed, next, bad, short, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, has, top, slog, peer, store, who,
+                 at, owed, next, bad, short, done>>
 
 \* An open of the slave applies its log's records above its mark, in
 \* order, before it connects.
@@ -579,16 +676,16 @@ SReplay ==
         THEN sst' = "up" /\ UNCHANGED <<has, top>>
         ELSE /\ has' = has \cup {Min(above)} /\ top' = Min(above)
              /\ UNCHANGED sst
-  /\ UNCHANGED <<places, logs, lvl, slog, sat, wire, peer, store, who, at,
-                 owed, next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, slog, sat, wire, peer, store, who,
+                 at, owed, next, env, done>>
 
 \* The device.  A pull ships the store's state as a reader finds it: the
 \* highest id applied is its frontier.
 Pull ==
   /\ Slave = "device" /\ store = "open" /\ pull = {}
   /\ pull' = {highest}
-  /\ UNCHANGED <<places, logs, lvl, mine, wire, dev, told, store, who, at,
-                 owed, next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, mine, wire, dev, told, store, who,
+                 at, owed, next, env, done>>
 
 \* It is answered once the log is flushed up to there.
 PullAnswer ==
@@ -596,8 +693,8 @@ PullAnswer ==
   /\ \E f \in pull : /\ PullFlush => f = 0 \/ Flushed(f)
                      /\ dev' = IF f > dev THEN f ELSE dev
   /\ pull' = {}
-  /\ UNCHANGED <<places, logs, lvl, mine, wire, told, store, who, at, owed,
-                 next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, mine, wire, told, store, who, at,
+                 owed, next, env, done>>
 
 \* An op that a device pushed is a commit of the store's.  The device is
 \* told that it was taken once that commit has returned, and is flushed.
@@ -606,15 +703,15 @@ Ack(t) ==
   /\ ans[t] = "ok" /\ t \notin told
   /\ AckFlush => Flushed(t)
   /\ told' = told \cup {t}
-  /\ UNCHANGED <<places, logs, lvl, mine, wire, pull, dev, store, who, at,
-                 owed, next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, image, mine, wire, pull, dev, store, who,
+                 at, owed, next, env, done>>
 
 RunsShort == /\ Can("room") /\ ~short /\ short' = TRUE
-             /\ UNCHANGED <<places, logs, lvl, slave, store, who, at, owed,
-                            next, bad, hits, done>>
+             /\ UNCHANGED <<places, logs, lvl, image, slave, store, who, at,
+                            owed, next, bad, hits, done>>
 HasRoom == /\ short /\ short' = FALSE
-           /\ UNCHANGED <<places, logs, lvl, slave, store, who, at, owed,
-                          next, bad, hits, done>>
+           /\ UNCHANGED <<places, logs, lvl, image, slave, store, who, at,
+                          owed, next, bad, hits, done>>
 
 ----------------------------------------------------------------------------
 Commit(c) == \/ Record(c) \/ Truncate(c) \/ Seal(c) \/ Sync(c) \/ Apply(c)
@@ -626,7 +723,8 @@ Flush == FlushStart \/ FlushDone
 
 Next == \/ \E c \in Clients : TakeLock(c) \/ Commit(c) \/ Trouble(c)
         \/ Flush \/ FlushFails \/ WroteIt \/ Rewrite \/ RewriteFails
-        \/ Redo \/ RedoFails \/ Recover \/ Kill \/ PowerLoss
+        \/ Redo \/ RedoFails \/ Recover \/ Kill \/ PowerLoss \/ Blackout
+        \/ Checkpoint \/ CheckpointFails \/ Retire
         \/ Close \/ Open \/ Replay \/ ReplayFails \/ Opened \/ Rebuild
         \/ Connect \/ Feed \/ Take \/ SApply \/ SApplyFails \/ Drop
         \/ SReplay \/ Pull \/ PullAnswer \/ (\E t \in Tx : Ack(t))
@@ -645,28 +743,33 @@ FairSpec == Spec /\ Fair
 ----------------------------------------------------------------------------
 \* Whoever is let in finds every transaction whole: those that took
 \* effect, in order, and nothing of any other.
+\* A memory graph's mark may be past them after a power loss.
 Whole ==
   store = "open" /\ lock = "-" =>
     /\ node = Max(done)
-    /\ highest = Max(done)
+    /\ IF Memory THEN highest >= Max(done) ELSE highest = Max(done)
     /\ ~aside => /\ row = Max(done)
                  /\ \A t \in Tx : times[t] = IF t \in done THEN 1 ELSE 0
 
-\* And the log holds those transactions, in order, and no other record.
+\* And the log holds those transactions, in order, and no other record:
+\* all of them above the last that was retired.
 LogWhole ==
   store = "open" /\ lock = "-" =>
-    /\ Range(log) = done
+    /\ Range(log) = {t \in done : t > base}
     /\ \A i, j \in DOMAIN log : i < j => log[i] < log[j]
 
 \* At any moment, what a read with no transaction can come upon: only
 \* what took effect.  (It can come upon part of it, as it always could.)
-SeenIsDone == {node, row, highest} \ {0} \subseteq done
+Seen == (IF Memory THEN {node, row} ELSE {node, row, highest}) \ {0}
+SeenIsDone == Seen \subseteq done
+
+\* What a power loss leaves of the commits: the disk's log, and the image.
+Safe == Range(disk) \cup img.txs
 
 \* A strict commit is on the disk before anybody can read it.
 StrictUnseen ==
   store # "lost" =>
-    \A t \in {node, row, highest} \ {0} :
-      lvl[t] = "strict" => t \in Range(disk)
+    \A t \in Seen : lvl[t] = "strict" => t \in Safe
 
 \* An error says that nothing happened, and that nothing will.
 ErrorMeansNothing == \A t \in Tx : ans[t] = "error" => t \notin done
@@ -677,18 +780,19 @@ RefusedStaysOut ==
 
 \* A commit that returned, strict or flushed, is on the disk.
 Durable ==
-  \A t \in Tx : ans[t] = "ok" /\ lvl[t] # "relaxed" => t \in Range(disk)
+  \A t \in Tx : ans[t] = "ok" /\ lvl[t] # "relaxed" => t \in Safe
 
 \* The disk never has a commit without the ones before it, and neither
 \* has the log that a power loss leaves.
 Sound(s) == \A i \in DOMAIN s : \A u \in done :
-              s[i] # 0 /\ u < s[i] => \E j \in 1..(i - 1) : s[j] = u
+              s[i] # 0 /\ base < u /\ u < s[i] =>
+                \E j \in 1..(i - 1) : s[j] = u
 NoGaps == Sound(disk) /\ (store = "lost" => Sound(log))
 
 \* Nothing leaves the process before it is on the disk: no record, no
 \* state that a pull ships, and no word that an op was taken.
 NotSent == Range(mail) \cup Range(slog) \cup has \cup told \cup ({dev} \ {0})
-             \subseteq Range(disk)
+             \subseteq Safe
 
 \* A slave has every transaction up to its mark, and no other.
 SlaveWhole == has = {t \in done : t <= top}
