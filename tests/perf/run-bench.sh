@@ -59,6 +59,13 @@ ${LOCK_TRIERS:+(setf graph-db::*lock-triers* $LOCK_TRIERS)} \
 ${DURABILITY:+(setf graph-db/perf-test::*perf-durability* :$DURABILITY)} \
 (graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-commit-writers :scale :${PERF_SCALE:-small}))" ;;
+  bench-memory-commit-writers | bench-memory-journal-open)
+    # A memory graph's twin (GH #10079): PERF_SCALE and DURABILITY as
+    # above; an engine before that issue takes no DURABILITY.
+    CALL="(progn \
+${DURABILITY:+(setf graph-db/perf-test::*perf-durability* :$DURABILITY)} \
+(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::$1 :scale :${PERF_SCALE:-small}))" ;;
   bench-claim-writes)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-claim-writes :scale :small)" ;;

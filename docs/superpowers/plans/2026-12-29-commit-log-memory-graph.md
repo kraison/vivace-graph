@@ -2,8 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written 2026-12-29 with the model; waits for Kevin's review
-of the nine choices below. No engine code is changed.
+**Status:** approved by Kevin on 2026-12-29 with its nine choices
+("Build unit 4 as planned"); being built in the session.
 
 **Goal:** A memory graph records each commit in the store's one commit
 log, its image says which records it holds, and an open applies the

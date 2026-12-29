@@ -508,6 +508,8 @@ and read-only neighborhood exploration."
                (:file "rule-edge-bench")
                ;; the store's migration: claims moved a second (GH #636)
                (:file "store-migration-bench")
+               ;; a memory graph's commits and opens (GH #10079)
+               (:file "memory-commit-rate")
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
