@@ -349,3 +349,280 @@ often it flushed the log itself."
       (when (eq opener '%ml-open)
         (close-graph (%ml-make loc)))
       (signals error (funcall opener loc :durability :sometimes)))))
+
+;;; --- The checkpoint -------------------------------------------------------
+;;; Its order is %WRITE-MEMORY-CHECKPOINT's: the flush, the image, a
+;;; device's marker, an older engine's files, a new segment, the retiring.
+
+(defun %ml-call-at (name during thunk)
+  "Call THUNK while each call of the engine's NAME first calls DURING."
+  (%af-call-swapping
+   name
+   (lambda (old)
+     (lambda (&rest arguments)
+       (funcall during)
+       (apply old arguments)))
+   thunk))
+
+(defmacro %ml-with-slow-flusher (&body body)
+  "BODY while no thread of a store flushes for a :RELAXED commit."
+  `(%tl-with ((graph-db::*log-flush-interval* 300))
+     ,@body))
+
+(defun %ml-flushed-p (g)
+  (let ((log (graph-db::commit-log g)))
+    (= (graph-db::commit-log-flushed log)
+       (graph-db::commit-log-appended log))))
+
+(test a-checkpoint-flushes-first
+  "Or its image holds a commit that a power loss takes from the log."
+  (%ml-with-slow-flusher
+    (%ml-with-store (loc)
+      (%ml-with-graph (g (%ml-make loc :durability :relaxed))
+        (%ml-person "a")
+        (is (not (%ml-flushed-p g)))
+        (let ((seen :not-called))
+          (%ml-call-at 'graph-db::write-memory-image
+                       (lambda () (setf seen (%ml-flushed-p g)))
+                       (lambda () (graph-db::checkpoint-memory-graph g)))
+          (is (eq t seen)))))))
+
+(defun %ml-feed-ids (g upto)
+  (let ((ids '()))
+    (graph-db::map-peer-ops
+     (lambda (meta header writes)
+       (declare (ignore meta writes))
+       (push (graph-db::transaction-id (%sv-header header)) ids))
+     g :upto upto)
+    (nreverse ids)))
+
+(test an-image-holds-nothing-the-log-lacks
+  "At every image of a :RELAXED hub that four threads commit to, what
+may leave the process is all that was committed."
+  (%rl-with-store (path)
+    (let ((images 0) (behind 0) (done nil))
+      (%rl-with-graph (g (%ml-make-peer path :hub :durability :relaxed))
+        (%ml-call-at
+         'graph-db::write-memory-image
+         (lambda ()
+           (incf images)
+           (unless (equal (%ml-feed-ids g nil) (%ml-feed-ids g :appended))
+             (incf behind)))
+         (lambda ()
+           (let ((writers
+                   (loop for w below 4
+                         collect
+                         (let ((w w))
+                           (%lg-thread
+                            (lambda ()
+                              (let ((*graph* g))
+                                (dotimes (i 50)
+                                  (%pk-commit
+                                   (format nil "c~D-~D" w i)))))))))
+                 (checkpointer
+                   (%lg-thread
+                    (lambda ()
+                      (loop until done
+                            do (graph-db::checkpoint-memory-graph g))))))
+             (mapc #'bt:join-thread writers)
+             (setf done t)
+             (bt:join-thread checkpointer))))
+        (is (null *lg-thread-error*))
+        (is (plusp images))
+        (is (zerop behind))
+        (is (= 200 (length (%pk-codes g))))))))
+
+(test a-checkpoint-leaves-one-segment
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%ml-with-store (loc)
+      (let ((copy nil))
+        (%ml-with-graph (g (%ml-make loc))
+          (mapc #'%ml-person '("a" "b" "c" "d"))
+          (is (< 1 (length (%ml-segments loc))))
+          (graph-db::checkpoint-memory-graph g)
+          (is (= 1 (length (%ml-segments loc))))
+          (is (null (%ml-ids g)))
+          (%ml-person "e")
+          (setf copy (%ml-crash g)))
+        (%ml-with-graph (g (%ml-open copy))
+          (is (equal '("a" "b" "c" "d" "e") (%m-names g))))))))
+
+(test a-peer-keeps-its-segments
+  "A log that feeds retires nothing until GH #10080."
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%rl-with-store (path)
+      (%rl-with-graph (g (%ml-make-peer path :hub))
+        (mapc #'%pk-commit '("one" "two" "three"))
+        (let ((segments (%ml-segments path))
+              (feed (%pk-feed g)))
+          (is (< 2 (length segments)))
+          (graph-db::checkpoint-memory-graph g)
+          (is (equal segments (%ml-segments path)))
+          (is (equalp feed (%pk-feed g))))))))
+
+(defparameter *ml-checkpoint-steps*
+  '(graph-db::commit-log-flush graph-db::write-memory-image
+    graph-db::%rename-file graph-db::clear-memory-journal
+    graph-db::%delete-journal-file graph-db::commit-log-begin-segment
+    graph-db::commit-log-retire graph-db::%delete-file)
+  "What a checkpoint calls, in its order: a kill may come before each.")
+
+(defun %ml-crashes-of-a-checkpoint (g)
+  "Checkpoint G.  => for each call of a step, the step and a copy of the
+store as a kill before that call leaves it."
+  (let ((crashes '()))
+    (labels ((nest (steps)
+               (if (null steps)
+                   (graph-db::checkpoint-memory-graph g)
+                   (%ml-call-at
+                    (first steps)
+                    (lambda ()
+                      (push (cons (first steps) (%ml-crash g)) crashes))
+                    (lambda () (nest (rest steps)))))))
+      (nest *ml-checkpoint-steps*))
+    (nreverse crashes)))
+
+(defun %ml-check-checkpoint-crashes (maker image-p)
+  "A store by MAKER with five commits, the first in an image if IMAGE-P,
+then a checkpoint: a kill before each of its steps leaves a store that
+opens with all five.  => the steps."
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%ml-with-store (loc)
+      (let ((crashes nil) (names '("a" "b" "c" "d" "e")))
+        (%ml-with-graph (g (funcall maker loc))
+          (%ml-person "a")
+          (when image-p
+            (graph-db::checkpoint-memory-graph g))
+          (mapc #'%ml-person (rest names))
+          (setf crashes (%ml-crashes-of-a-checkpoint g)))
+        (loop for (step . copy) in crashes
+              do (%ml-with-graph (g (%ml-open copy))
+                   (is (equal names (%m-names g)) "before ~A" step)))
+        (mapcar #'car crashes)))))
+
+(test a-crash-at-each-step-of-a-checkpoint
+  (let ((steps (%ml-check-checkpoint-crashes #'%ml-make t)))
+    ;; Every step but an older engine's files was passed, and more than
+    ;; one segment was deleted.
+    (dolist (step (remove 'graph-db::%delete-journal-file
+                          *ml-checkpoint-steps*))
+      (is (member step steps) "~A" step))
+    (is (< 1 (count 'graph-db::%delete-file steps)))))
+
+(test a-crash-at-each-step-of-an-older-store-s-checkpoint
+  "Its .txn files are older than the image that takes their place."
+  (let ((steps (%ml-check-checkpoint-crashes
+                (lambda (loc)
+                  (let ((g (%ml-make-older loc)))
+                    ;; Opened by this engine: the files stay, a log
+                    ;; begins.
+                    (let ((*graph* g)) (%ml-person "z0"))
+                    (close-graph g :snapshot-p nil)
+                    (let ((g (%ml-open loc)))
+                      (let ((*graph* g))
+                        (with-transaction ()
+                          (mark-deleted
+                           (first (map-vertices #'identity g
+                                                :collect-p t)))))
+                      g)))
+                ;; No image yet: its files are there at the checkpoint.
+                nil)))
+    (is (member 'graph-db::%delete-journal-file steps))))
+
+(defun %ml-image-octets (loc)
+  (%m-octets (merge-pathnames "graph.img" loc)))
+
+(defun %ml-commit-that-stops (name)
+  "A commit of a person NAME whose apply fails after its writes: its
+store stops.  => true when the commit signalled."
+  (let ((graph-db::*after-apply-tx-writes-hook*
+          (lambda () (error "the apply fails"))))
+    (handler-case (progn (%ml-person name) nil)
+      (error () t))))
+
+(test a-stopped-store-writes-no-image
+  "Part of a commit may be in its tables: the next open applies the
+record whole, over the image as it was."
+  (%ml-with-store (loc)
+    (%ml-with-graph (g (%ml-make loc))
+      (%ml-person "a")
+      (graph-db::checkpoint-memory-graph g)
+      (let ((image (%ml-image-octets loc)))
+        (is-true (%ml-commit-that-stops "b"))
+        (is-true (graph-db::store-stopped g))
+        (signals graph-db:store-not-accepting-error
+          (graph-db::checkpoint-memory-graph g))
+        (is (equalp image (%ml-image-octets loc)))
+        (close-graph g)
+        (is (equalp image (%ml-image-octets loc)))))
+    (%ml-with-graph (g (%ml-open loc))
+      (is (equal '("a" "b") (%m-names g))))))
+
+(test a-flush-that-fails-writes-no-image
+  (%ml-with-slow-flusher
+    (%ml-with-store (loc)
+      (%ml-with-graph (g (%ml-make loc :durability :relaxed))
+        (%ml-person "a")
+        (%du-call-with-failing-log-flushes
+         g (lambda ()
+             (signals graph-db:commit-not-durable
+               (graph-db::checkpoint-memory-graph g))))
+        (is (null (probe-file (merge-pathnames "graph.img" loc))))
+        (is-true (graph-db::store-stopped g))))))
+
+(test an-image-that-cannot-be-written-leaves-the-old-one-and-the-log
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%ml-with-store (loc)
+      (let ((copy nil))
+        (%ml-with-graph (g (%ml-make loc))
+          (%ml-person "a")
+          (graph-db::checkpoint-memory-graph g)
+          (mapc #'%ml-person '("b" "c" "d"))
+          (let ((image (%ml-image-octets loc))
+                (segments (%ml-segments loc))
+                (position (graph-db::image-position g)))
+            (%m-call-with-failing
+             'graph-db::write-memory-image
+             (lambda ()
+               (signals error (graph-db::checkpoint-memory-graph g))))
+            (is (equalp image (%ml-image-octets loc)))
+            (is (equal segments (%ml-segments loc)))
+            (is (= position (graph-db::image-position g))))
+          ;; The store goes on.
+          (%ml-person "e")
+          (setf copy (%ml-crash g)))
+        (%ml-with-graph (g (%ml-open copy))
+          (is (equal '("a" "b" "c" "d" "e") (%m-names g))))))))
+
+(test a-checkpoint-beside-waiting-commits
+  "Four writers at :FLUSHED and a thread that checkpoints: every commit
+returns, and none is lost to a segment that went."
+  (%ml-with-store (loc)
+    (let ((copy nil) (done nil) (checkpoints 0))
+      (%ml-with-graph (g (%ml-make loc))
+        (let ((writers
+                (loop for w below 4
+                      collect
+                      (let ((w w))
+                        (%lg-thread
+                         (lambda ()
+                           (let ((*graph* g))
+                             (dotimes (i 50)
+                               (%ml-person (format nil "p~D-~2,'0D"
+                                                   w i)))))))))
+              (checkpointer
+                (%lg-thread
+                 (lambda ()
+                   (loop until done
+                         do (graph-db::checkpoint-memory-graph g)
+                            (incf checkpoints))))))
+          (mapc #'bt:join-thread writers)
+          (setf done t)
+          (bt:join-thread checkpointer))
+        (is (null *lg-thread-error*))
+        (is (plusp checkpoints))
+        (is (= 200 (length (%m-names g))))
+        (%ml-person "last")
+        (setf copy (%ml-crash g)))
+      (%ml-with-graph (g (%ml-open copy))
+        (is (= 201 (length (%m-names g))))))))

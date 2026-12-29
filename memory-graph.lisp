@@ -1130,8 +1130,11 @@ RESTORE-VIEWS."
 (defun %delete-journal-file (file)
   (%delete-file file))
 
+;; Tests swap it; ECL would compile a same-file call directly.
+(declaim (notinline clear-memory-journal))
+
 (defun clear-memory-journal (graph)
-  "Delete every retained .txn journal file (called after an image checkpoint),
+  "Delete every .txn file an older engine left (after an image checkpoint),
 oldest first and up to one that stays.  What a kill or a failure leaves is
 then the newest ones in a row: an older one left without its successors
 would be replayed over the image (GH #10027, #10037)."
@@ -1147,24 +1150,47 @@ would be replayed over the image (GH #10027, #10037)."
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline write-memory-image))
 
+(defun %retire-imaged-segments (log position)
+  "Go on in a new segment of LOG and delete the ones before it, whose
+records the image at POSITION holds.  A segment that cannot be made is
+logged: the records stay, and an open leaves them out."
+  (handler-case (progn (commit-log-begin-segment log)
+                       (commit-log-retire log position))
+    (log-append-error (c)
+      (log:warn "The commit log in ~A keeps what its image holds: ~A"
+                (commit-log-directory log) c))))
+
 (defun %write-memory-checkpoint (graph)
-  "Write GRAPH's image and clear the journal it supersedes.  A device's
-pull-pending marker comes up between.  Under the manager lock: a commit
-between the image and the clearing would lose its file, and be in neither;
-a pulled write, its marker (GH #573)."
+  "Write GRAPH's image and let go of what it holds, with the manager lock:
+a commit meanwhile would be in neither, a pulled write would lose its
+marker (GH #573).  In this order: the log is flushed; the image, with
+the highest id applied as its position; a device's pull-pending marker;
+an older engine's .txn files; and, unless the log feeds, the segments
+before a new one (GH #10079; the spec's section 8).  Signals
+STORE-NOT-ACCEPTING-ERROR for a store that has stopped."
   (with-transaction-manager-lock ((transaction-manager graph))
-    ;; The id the image is given: nothing is applied meanwhile.
-    (let ((position (load-highest-transaction-id graph)))
+    ;; Part of a commit may be in its tables.
+    (check-store-not-stopped graph)
+    (let ((log (commit-log graph))
+          ;; The id the image is given: nothing is applied meanwhile.
+          (position (load-highest-transaction-id graph)))
+      ;; Or the image holds a commit that a power loss takes from the
+      ;; log (docs/tla/README.md, "SealImage").
+      (when log
+        (commit-log-flush log))
       (write-memory-image graph)
-      (setf (image-position graph) position))
-    (when (and (peer-graph-p graph) (eq (peer-role graph) :device))
-      (clear-peer-pull-pending graph))
-    (clear-memory-journal graph)))
+      (setf (image-position graph) position)
+      (when (and (peer-graph-p graph) (eq (peer-role graph) :device))
+        (clear-peer-pull-pending graph))
+      (clear-memory-journal graph)
+      (when (and log (not (feeds-from-log-p graph)))
+        (%retire-imaged-segments log position)))))
 
 (defun checkpoint-memory-graph (graph)
-  "Persist GRAPH's current in-RAM state to its cl-store image now, then clear the
-superseded journal -- the same checkpoint CLOSE-GRAPH does, but callable at any
-time.
+  "Persist GRAPH's current in-RAM state to its image now, then let go of the
+log's segments it holds -- the same checkpoint CLOSE-GRAPH does, but callable
+at any time.  A store that has stopped signals STORE-NOT-ACCEPTING-ERROR:
+its next open applies its log over the last image (GH #10079).
 
 IMPORTANT for a peer DEVICE: pulled state is applied directly (APPLY-PEER-CREATE-
 WRITES) and is NOT journaled, so between opens it is durable ONLY through this
@@ -1356,13 +1382,16 @@ as OPEN-GRAPH does (GH #176)."
       (unless done
         (%abort-memory-graph-open graph dirty-preexisted)))))
 
-;; Clean-close checkpoint: write the image, then clear the (now-superseded)
-;; journal.  Runs BEFORE the base CLOSE-GRAPH removes .dirty and nils the tables.
-;; With :SNAPSHOT-P NIL the caller skips the checkpoint; the journal is retained,
-;; so the graph is still fully recoverable on the next open (just not compacted).
+;; Clean-close checkpoint.  Runs BEFORE the base CLOSE-GRAPH removes .dirty
+;; and nils the tables.  With :SNAPSHOT-P NIL, and for a store that has
+;; stopped, there is none: the log keeps what is above the last image, and
+;; the next open applies it (GH #10079; the spec's section 8).
 (defmethod close-graph :before ((graph memory-graph-mixin) &key (snapshot-p t))
   (when (and (graph-open-p graph) snapshot-p)
-    (%write-memory-checkpoint graph)))
+    (handler-case (%write-memory-checkpoint graph)
+      (store-not-accepting-error ()
+        (log:warn "~A has stopped: its close writes no image"
+                  (graph-name graph))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Step 2 -- node-op overrides for the mem-table path.
