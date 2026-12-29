@@ -36,6 +36,7 @@ check() {
         SlaveStops=TRUE PullFlush=TRUE AckFlush=TRUE \
         Memory=FALSE ReplayFrom='"image"' SealImage=TRUE \
         RetireBy='"image"' PastImage=TRUE ImageAside=TRUE \
+        RetireFed='"has"' Behind='"refused"' NoteFirst=TRUE NoteKept=TRUE \
         levels="${LEVELS:-{\"flushed\"\}}" live='' \
         props='ComesBack Returns CaughtUp Answered' \
         slave="${SLAVE:-slave}" n="$n" break='' set='' c r
@@ -74,9 +75,13 @@ CONSTANTS
   RetireBy = $RetireBy
   PastImage = $PastImage
   ImageAside = $ImageAside
+  RetireFed = $RetireFed
+  Behind = $Behind
+  NoteFirst = $NoteFirst
+  NoteKept = $NoteKept
 INVARIANTS Whole LogWhole SeenIsDone StrictUnseen ErrorMeansNothing
   OkMeansDone RefusedStaysOut Durable NoGaps NotSent SlaveWhole
-  SlaveLogWhole FreshIds
+  SlaveLogWhole FreshIds NotLeftBehind
 CFG
     [[ "$causes" == *fault* || "$causes" == *log* ]] ||
       echo 'INVARIANTS NeverStuck AlwaysSure'
@@ -181,6 +186,13 @@ check 'memory: a mark left below the image, and its ids' FreshIds power \
   break='s/IF Memory THEN highest >= Max(done) ELSE/IF Memory THEN TRUE ELSE/'
 check 'memory: an image that forgets a view set aside' Whole \
   'code kill' $mem ImageAside=FALSE
+# Retiring a log that feeds (#10080).
+check 'retire: a log that feeds keeps all' passes "$all" RetireFed='"no"'
+check 'retire: by what is applied' NotLeftBehind '' RetireFed='"applied"'
+check 'retire: by what was sent' NotLeftBehind kill RetireFed='"sent"'
+check 'retire: a slave that is behind is fed' SlaveLogWhole '' Behind='"fed"'
+check 'retire: the note after the cut' SlaveLogWhole '' NoteFirst=FALSE
+check 'retire: a note that an open forgets' SlaveLogWhole kill NoteKept=FALSE
 # The model itself broken, one line each: every rule can fail.
 check 'broken: the mark first'   Whole       kill \
   break='/^Write(i, t) ==/,/^$/{s/IF i = 1 THEN t ELSE node/IF i = 4 THEN t ELSE node/;s/IF i = 4 \/\\ t > highest/IF i = 1 \/\\ t > highest/}'
