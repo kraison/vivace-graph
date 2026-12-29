@@ -13,7 +13,11 @@ compares the feed up to the flushed id with the whole feed at each
 image, in the process, where this plan had a copy cut at the flushed
 position; the faults by role are one test of an error in the apply
 beside the kill rounds, not every step under every fault; and no
-Windows run was made (task 6, step 6): the push waits for one.
+Windows run was made (task 6, step 6): the push waits for one. The
+review of the whole branch found what no task had: a checkpoint's new
+segment that is made on the disk and not taken up, after which commits
+went where no open reads them. A roll that fails is now owed to the
+next append (`commit-log.lisp`, `roll-owed`).
 
 **Goal:** A memory graph records each commit in the store's one commit
 log, its image says which records it holds, and an open applies the
