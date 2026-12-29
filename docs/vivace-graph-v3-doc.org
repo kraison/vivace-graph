@@ -961,11 +961,17 @@ the lock, and share: the first that needs a flush makes it, and every
 commit whose record it covers returns with it. For the ~:relaxed~ ones
 a thread of the store flushes.
 
-*What it costs.* A flush takes 0.1 ms on a server disk with a protected
-write cache and 1 to 3 ms on an ordinary SSD, and a lone writer pays
-one for each commit. A bulk load of many small transactions is the
-case for ~:relaxed~, or for fewer and larger transactions.
-~docs/perf-baselines.md~ has the numbers.
+*What it costs.* A flush takes about 0.03 ms on a server disk with a
+protected write cache and about 0.6 ms on an ordinary SSD (the log has
+its room ahead, so a flush writes records and no new length; #10090),
+and a lone writer pays one for each commit. On the server disk a lone
+writer makes a quarter more commits than the engine before the log,
+which made a file for each, and four writers a third more. On the SSD
+a lone writer makes about a quarter of what it made, four writers two
+thirds, and sixteen as many: writers share their flushes. A bulk load
+of many small transactions is the case for ~:relaxed~, or for fewer
+and larger transactions. ~docs/perf-baselines.md~ has the numbers (its
+entry for #10090).
 
 *A transaction that only read* has no record and waits for nothing.
 
