@@ -8,7 +8,8 @@
 ;;;; that of the segment before it, or 0; where that segment ends; a
 ;;;; CRC-32C of those 32; four zeros.  A record: 8 octets length of what
 ;;;; follows, 4 CRC-32C, 1 kind, 8 id, the body.  Integers are
-;;;; little-endian.
+;;;; little-endian.  The segment that is appended to is longer than its
+;;;; records, by zeros: its room (GH #10090; the spec's section 16).
 ;;;;
 ;;;; It is read while it is written (GH #10078; the spec's section 7): a
 ;;;; reader goes up to an id, the flushed one for whatever leaves the
@@ -29,6 +30,7 @@
   id
   file
   (end +log-header-size+)               ; after its last whole record
+  (room +log-header-size+)              ; its file's length, END or more
   (highest 0)                           ; the highest id in it
   (records 0))
 
@@ -245,13 +247,31 @@ is as it was when SEGMENT cannot be opened."
                        (%posix-close fd)
                        (error c))))
          (old (list (commit-log-fd log) (commit-log-flush-fd log))))
-    (setf (commit-log-fd log) fd
+    (setf (log-segment-room segment) (%posix-file-size-fd fd)
+          (commit-log-fd log) fd
           (commit-log-flush-fd log) flush-fd
           (commit-log-origin log) (- (commit-log-appended log)
                                      (log-segment-end segment)))
     (dolist (descriptor old)
       (when descriptor
         (ignore-errors (%posix-close descriptor))))))
+
+(defun %cut-room (log)
+  "Cut the file of LOG's last segment, which it appends to, back to its
+records.  With LOG's lock held.  A cut that fails is logged: no reader
+goes by a file's length (GH #10090)."
+  (let ((segment (first (last (commit-log-segments log)))))
+    (when (and segment
+               (commit-log-fd log)
+               (< (log-segment-end segment) (log-segment-room segment)))
+      (handler-case
+          (progn
+            (%posix-ftruncate (commit-log-fd log) (log-segment-end segment))
+            (setf (log-segment-room segment) (log-segment-end segment)))
+        (error (c)
+          (log:warn "~A keeps its room past ~D octets: ~A"
+                    (log-segment-file segment) (log-segment-end segment)
+                    c))))))
 
 (defun %close-segment (log)
   (when (commit-log-fd log)
@@ -281,6 +301,7 @@ one ends at BEFORE-END.  LOG is not changed.  => its LOG-SEGMENT."
                                           (log-segment-end segment))
                     (incf (log-segment-end segment) (length part))))
                 (incf (log-segment-records segment)))
+       (setf (log-segment-room segment) (log-segment-end segment))
        (%posix-fdatasync fd)))
     (%posix-fsync-directory (commit-log-directory log))
     (when records
@@ -591,7 +612,8 @@ first: when it cannot be, LOG is as it was, and the append is refused."
     (loop
       (when (bt:with-lock-held ((commit-log-lock log))
               (cond ((commit-log-flushing-p log) (%log-wait log) nil)
-                    (t (handler-case (%adopt-segment log segment)
+                    (t (%cut-room log)
+                       (handler-case (%adopt-segment log segment)
                          (error (c)
                            (error 'log-append-error :cause c)))
                        t)))
@@ -604,10 +626,31 @@ began, flush that, and refuse the commit.  A cut that fails stops LOG."
     (error (c)
       (%stop-log log c)
       (%not-durable log)))
+  ;; The cut took the segment's room too (GH #10090).
+  (setf (log-segment-room (first (last (commit-log-segments log)))) offset)
   ;; Or a power loss brings the record back (docs/tla, "SealUndo").
   (unless (%flush-once log t)
     (%not-durable log))
   (error 'log-append-error :cause cause))
+
+(defun %room-wanted (end upto)
+  "The length for a segment whose records end at END and whose next
+record ends at UPTO: twice END, at most a step past it, and UPTO at
+least, as a multiple of *LOG-ROOM-FIRST*."
+  (* *log-room-first*
+     (ceiling (max upto (min (* 2 end) (+ end *log-room-step*)))
+              *log-room-first*)))
+
+(defun %give-room (log segment upto)
+  "Give SEGMENT, LOG's last, room for a record that ends at UPTO and
+past it: zeros from UPTO to a boundary ahead, so that the record's own
+octets are written once.  Nothing is flushed for them: the record's
+flush takes them along (GH #10090)."
+  (let ((wanted (%room-wanted (log-segment-end segment) upto)))
+    (when (< upto wanted)
+      (%posix-pwrite-octets (commit-log-fd log)
+                            (make-byte-vector (- wanted upto)) upto))
+    (setf (log-segment-room segment) wanted)))
 
 (defun commit-log-append (log id body body-crc
                           &key (kind +log-transaction+) tail)
@@ -638,6 +681,8 @@ that is not above the log's."
       (%log-put head 13 8 id)
       (handler-case
           (let ((at offset))
+            (when (< (log-segment-room segment) (+ offset octets))
+              (%give-room log segment (+ offset octets)))
             (dolist (part (list head body tail))
               (when (plusp (length part))
                 (%posix-pwrite-octets (commit-log-fd log) part at)
@@ -730,10 +775,11 @@ no flush will come: LOG is in doubt, or closed.  => the flushed id."
           (%log-wait-for log (min left 0.1)))))))
 
 (defun close-commit-log (log &key (mark 0))
-  "Flush LOG, let go of its files, and delete the segments wholly at or
-below the id MARK but the last.  A second call does nothing.  When the
-flush fails here and what it left cannot be written again, the note of
-it stays, and the next open refuses."
+  "Flush LOG, cut its last segment to its records, let go of its files,
+and delete the segments wholly at or below the id MARK but the last.  A
+second call does nothing.  When the flush fails here and what it left
+cannot be written again, the note of it stays, and the next open
+refuses."
   (unless (commit-log-closed-p log)
     (setf (commit-log-closed-p log) t)
     (%end-flusher log)
@@ -741,6 +787,10 @@ it stays, and the next open refuses."
          (when (< (commit-log-flushed log) (commit-log-appended log))
            (%flush-once log t))
       (bt:with-lock-held ((commit-log-lock log))
+        ;; A log that stopped keeps its file as it is: the next open
+        ;; reads what is whole there, and cuts.
+        (unless (commit-log-stopped log)
+          (%cut-room log))
         (%close-segment log)))
     (unless (commit-log-in-doubt log)
       (%retire-segments log mark))))

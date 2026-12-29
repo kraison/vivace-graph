@@ -84,7 +84,8 @@ data, a time limit, a lack of room, a fault of the store's files or of
 the log, a kill and a power loss may strike at any step, any number of
 times. Beside the store is what it feeds (#10078): a slave with a log
 and a mark of its own, or a device that pulls the store's state and is
-told when an op it pushed was taken.
+told when an op it pushed was taken. No rule goes by a file's length,
+so a segment's room ahead (#10090) changed nothing here.
 
 The log is in the model three times: as the system has it, which a
 kill leaves; as the disk has it, which a power loss leaves; and how far

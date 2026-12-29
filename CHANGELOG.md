@@ -191,6 +191,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A commit log's segment has its room ahead** (#10090). The segment
+  that is appended to is given zeros before its records reach them:
+  64 KiB at first, then twice its records, up to a mebibyte at a time
+  (`*log-room-first*`, `*log-room-step*`). A flush of a file that
+  grows also commits the filesystem's journal for the new length; a
+  flush of one with its room writes the records alone. A roll and a
+  close cut a segment back to its records, an open cuts what a killed
+  process left in the last one, and a record that cannot be written
+  takes the room with it. A store's `tx/` holds up to a mebibyte more
+  while it is open, and a full disk refuses a commit that much sooner.
 - **BREAKING: a plain store on disk is at storage version 4**
   (#10077). Its commits go to a commit log in place of a `.txn` file
   each, and an open applies the records above the highest id applied

@@ -192,6 +192,14 @@ store, until GH #10080 retires what all of them have (GH #10078).")
   "A commit log's segment is not appended to once it holds this many
 octets (GH #10077).")
 
+(defvar *log-room-first* (* 64 1024)
+  "The octets a commit log's segment is given before its first record;
+its room is a multiple of them.  A positive integer (GH #10090).")
+
+(defvar *log-room-step* (* 1024 1024)
+  "A commit log segment's room doubles up to steps of this many octets
+(GH #10090).")
+
 ;; The memory-graph native image ("VGMI") carries its own format version,
 ;; independent of +STORAGE-VERSION+.  v8 (#187) widens type-id from 2 to 4
 ;; bytes; v5/v6/v7 stay readable, because a cleanly-closed memory graph's
