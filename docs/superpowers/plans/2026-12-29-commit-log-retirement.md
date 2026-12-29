@@ -21,7 +21,9 @@ FiveAM, TLA+ (`docs/tla/Commit.tla`, already extended and checked).
 **Spec:** `docs/superpowers/specs/2026-12-24-durable-commit-log-design.md`,
 sections 4, 9 and 17, and section 14, point 14.
 
-**Status:** not approved. The model is done (`docs/tla/README.md`).
+**Status:** not approved. The model is done (`docs/tla/README.md`); what
+it found of a pull's frontier (the spec's section 17, "The model")
+changes no code; task 4 has one test for it.
 
 ## Global Constraints
 
@@ -89,6 +91,10 @@ sections 4, 9 and 17, and section 14, point 14.
 - **An image of an engine before the log, and one of `experiment`
   before this unit** (version 9, the bare cl-store list) still open
   (task 5).
+- **A hub whose mark outlived its record in a power loss**: a pull's
+  frontier may be that mark, and the id must not be given again (the
+  model's `low`; task 4's
+  `an-id-is-drawn-above-a-mark-with-no-record`).
 
 ---
 
@@ -424,6 +430,12 @@ Expected: the new tests fail; no other check does.
     the size, the slave started: it signals `slave-behind-error` and
     its store is as it was. For a hub and a device: the device left behind,
     then synced: it holds what the hub holds.
+  - `an-id-is-drawn-above-a-mark-with-no-record`, for a store on disk
+    and for a memory graph: a copy of the store with its log's last
+    record cut off and its mark as it was (what a power loss can
+    leave), opened: the next commit's id is above the mark. This one
+    pins what `first-tx-id` does today and passes before the task:
+    its mutant is what it is trusted by.
 
 - [ ] **Step 2: Run and see them fail**: `commit-feed-suite`,
   `peer-feed-suite`; `tests/replication-runs.sh`.
@@ -437,7 +449,8 @@ Expected: the new tests fail; no other check does.
   full resync left out
   (`a-device-behind-the-log-s-start-gets-its-scope`); the manifest
   kept through a whole pull
-  (`a-create-put-off-in-a-whole-pull-is-sent-again`).
+  (`a-create-put-off-in-a-whole-pull-is-sent-again`); `first-tx-id`
+  without the mark (`an-id-is-drawn-above-a-mark-with-no-record`).
 - [ ] **Step 6: Commit.**
 
 ### Task 5: The stamp on a memory graph's image

@@ -750,3 +750,13 @@ them; a log that feeds notes first how far it goes, in a file, and
 goes no further than what the connected slave has; a slave below the
 note is refused. The rules that fail without each are in section 14,
 point 14.
+
+With a hub's log retiring, the model found one thing that sections 7
+and 8 lean on and did not say. A pull's frontier can be a mark that no
+record stands behind: a power loss took the record, and the mark's
+file kept its id. Such a pull ships nothing that is not on the disk,
+and it stays so only because the mark's file never moves back
+(`persist-highest-transaction-id`) and an open draws the next id above
+it: otherwise an id below a frontier that a device has would be given
+again, and that device would never be sent the commit. No code changes
+for it; the model has the rule now (`docs/tla/README.md`).
