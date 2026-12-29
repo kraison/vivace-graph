@@ -365,11 +365,12 @@ Expected: the new tests fail; no other check does.
   - `slave-behind-error` (exported; readers `slave-behind-error-have`,
     `slave-behind-error-starts-above`): "this slave has transaction N
     and its master's log starts above M: it is to be made again from a
-    copy of its master" (#10099 for how). Signalled by `check-handshake-plist` on
-    a slave whose `load-highest-transaction-id` is below the
-    handshake's `:log-starts-above`; `follow-master` lets it through
-    as it does `invalid-handshake-data-error`, so `slave-loop`'s
-    thread ends with it.
+    copy of its master" (#10099 for how). Signalled by
+    `check-handshake-plist` on a slave whose
+    `load-highest-transaction-id` is below the handshake's
+    `:log-starts-above`; `follow-master` lets it through as it does
+    `invalid-handshake-data-error`, so `slave-loop`'s thread ends
+    with it, and `replication-ended-by` has it (#10097).
   - A master's `handshake-plist` has `:log-starts-above`.
   - `make-slave-session-handler`: the session is a log reader; one
     whose id is below the start it is handed is logged ("slave at N,
