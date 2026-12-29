@@ -266,6 +266,9 @@ Expected: all pass.
     size), then `commit-log-retire`. What `%open-log-in`'s `:retire`
     closure, `close-store-log`, the open and a memory graph's
     checkpoint call.
+  - `%open-log-in` gives `open-commit-log` the store's `replay-floor`
+    as `:above`, `:keep nil`, and `(lambda () (retire-log graph))`'s
+    floor as `:retire`; the open calls `retire-log` after its replay.
   - `stream-log-records` asks for a retirement when its place moves
     to another segment.
   - `make-graph`, `open-graph`, `make-memory-graph`,
