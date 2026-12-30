@@ -408,8 +408,8 @@ nothing is at LOCATION, and the repair and an open bring it back."
     (let ((epoch (%rs-write g)))
       (multiple-value-bind (new retired) (%rs-swap g clock)
         (setq g new)
-        (uiop:delete-directory-tree (uiop:ensure-directory-pathname retired)
-                                    :validate t))
+        (graph-db-test-scratch:delete-scratch-tree
+         (uiop:ensure-directory-pathname retired)))
       (let* ((location (graph-db::location g))
              (live (graph-db::%trimmed-namestring location))
              (e (call-with-engine-function

@@ -283,9 +283,8 @@ server with a ; in it (GH #461); now it reaches openssl on stdin."
 |#
 
 (defun %check-rest-login (username password)
-  "=> :RIGHT or :WRONG, or :UNKNOWN when it cannot be checked.  That is logged
-here and goes no further: the server's own report of an error prints the
-password, and the hash with it (GH #10012)."
+  "=> :RIGHT or :WRONG, or :UNKNOWN when it cannot be checked, which is
+logged here and goes no further (GH #10012)."
   (handler-case (if (auth-rest-user username password) :right :wrong)
     (error (e)
       (log:error "REST: a login cannot be checked: ~A" e)
@@ -297,10 +296,16 @@ password, and the hash with it (GH #10012)."
   (json:encode-json-to-string (list (cons :error text))))
 
 (defmacro with-rest-auth ((username password) &body body)
-  `(ecase (%check-rest-login ,username ,password)
-     (:right ,@body)
-     (:wrong (%rest-error 401 "Invalid credentials"))
-     (:unknown (%rest-error 500 "The credentials cannot be checked"))))
+  "BODY if PASSWORD is USERNAME's, and an answer that says no otherwise.
+An error in BODY is reported without PASSWORD (GH #10088)."
+  (with-gensyms (user secret)
+    `(let* ((,user ,username)
+            (,secret ,password)
+            (*request-secrets* (list ,secret)))
+       (ecase (%check-rest-login ,user ,secret)
+         (:right ,@body)
+         (:wrong (%rest-error 401 "Invalid credentials"))
+         (:unknown (%rest-error 500 "The credentials cannot be checked"))))))
 
 (defmacro with-rest-graph ((graph-name) &body body)
   `(let ((*graph* (lookup-graph (intern (json:camel-case-to-lisp ,graph-name) :keyword))))

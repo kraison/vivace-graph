@@ -75,6 +75,20 @@ bogus library so the test is meaningful even on a machine that HAS GEOS."
     (is (eq :handled survived)
         "missing library must raise an error our handler catches, not crash")))
 
+(defmacro with-two-directories ((dirs) &body body)
+  "BODY with DIRS the names of two directories that are there, on any
+system, with no slash at their end."
+  (let ((top (gensym "TOP")))
+    `(let ((,top (make-temp-directory)))
+       (unwind-protect
+            (let ((,dirs (loop for name in '("b/" "a/")
+                               for path = (merge-pathnames name ,top)
+                               do (ensure-directories-exist path)
+                               collect (string-right-trim
+                                        "/" (namestring path)))))
+              ,@body)
+         (graph-db-test-scratch:delete-scratch-tree ,top)))))
+
 (test search-dirs-keep-their-declared-priority-order
   "%ADD-GEOS-LIBRARY-DIRECTORIES must leave CFFI's search list in the SAME order
 as the dirs it was given -- highest priority first.
@@ -85,21 +99,87 @@ That matters: on an Apple-Silicon Mac /usr/local/lib does not exist at all, so a
 test phrased against the real list silently asserts nothing and passes on the
 BUGGY code.  PUSHNEW prepends, so pushing a priority-ordered list forward
 reverses it; this is the regression that behaviour would represent."
-  (let* ((cffi:*foreign-library-directories* '())
-         (dirs '("/usr" "/tmp"))
-         (added (graph-db::%add-geos-library-directories dirs)))
-    (is (equal '("/usr" "/tmp") added)
-        "returns the dirs it added, in priority order")
-    (is (equal (mapcar (lambda (d) (pathname (concatenate 'string d "/"))) dirs)
-               cffi:*foreign-library-directories*)
-        "search list must read highest-priority-first, got ~S"
-        cffi:*foreign-library-directories*)))
+  (with-two-directories (dirs)
+    (let* ((cffi:*foreign-library-directories* '())
+           (added (graph-db::%add-geos-library-directories dirs)))
+      (is (equal dirs added)
+          "returns the dirs it added, in priority order")
+      (is (equal (mapcar (lambda (d)
+                           (pathname (concatenate 'string d "/")))
+                         dirs)
+                 cffi:*foreign-library-directories*)
+          "search list must read highest-priority-first, got ~S"
+          cffi:*foreign-library-directories*))))
 
 (test nonexistent-search-dirs-are-skipped-not-pushed
   "A dir that does not exist is not added -- CFFI would otherwise stat a bogus
 path on every library load."
-  (let* ((cffi:*foreign-library-directories* '())
-         (added (graph-db::%add-geos-library-directories
-                 '("/usr" "/no/such/dir/ever" "/tmp"))))
-    (is (equal '("/usr" "/tmp") added))
-    (is (= 2 (length cffi:*foreign-library-directories*)))))
+  (with-two-directories (dirs)
+    (let* ((cffi:*foreign-library-directories* '())
+           (added (graph-db::%add-geos-library-directories
+                   (list (first dirs) "/no/such/dir/ever" (second dirs)))))
+      (is (equal dirs added))
+      (is (= 2 (length cffi:*foreign-library-directories*))))))
+
+;;; ---- on Windows ---------------------------------------------------------
+
+#+win32
+(test windows-names-of-the-library
+  "Microsoft's compiler makes geos_c.dll, MinGW's libgeos_c.dll or, by
+version, libgeos_c-1.dll.  Each is found in a folder that is searched.  The
+file here is another library of Windows' under that name: only the loading
+is looked at (GH #10108)."
+  (let ((dir (make-temp-directory))
+        ;; One that faults counts as none (*GEOS-AVAILABLE-P*), and is there.
+        (real-p (let ((cffi:*foreign-library-directories* '()))
+                  (ignore-errors
+                   (cffi:load-foreign-library 'graph-db::libgeos-c)))))
+    (when real-p
+      (skip "A real GEOS on the PATH would come first."))
+    (unwind-protect
+         (dolist (name (and (not real-p)
+                            '("geos_c.dll" "libgeos_c.dll"
+                              "libgeos_c-1.dll")))
+           (let* ((folder (merge-pathnames (format nil "~A/" name) dir))
+                  (file (merge-pathnames name folder))
+                  (cffi:*foreign-library-directories* (list folder))
+                  (library nil))
+             (ensure-directories-exist file)
+             (uiop:copy-file "C:/Windows/System32/version.dll" file)
+             (setf library (handler-case
+                               (cffi:load-foreign-library
+                                'graph-db::libgeos-c)
+                             (error (e) (princ-to-string e))))
+             (is (typep library 'cffi:foreign-library) "~A: ~A" name library)
+             (when (typep library 'cffi:foreign-library)
+               (is (search name (namestring
+                                 (cffi:foreign-library-pathname library))))
+               (cffi:close-foreign-library library))))
+      ;; What the image had before, GEOS or none.
+      (load-geos)
+      (graph-db-test-scratch:delete-scratch-tree dir))))
+
+#+win32
+(test windows-searches-no-unix-folder
+  "C:/usr/local/lib is a folder that any user may make, and its library
+would run in the server (GH #10108)."
+  (is (null graph-db::+geos-library-dirs+)))
+
+#+win32
+(test a-geos-that-faults-counts-as-none
+  "One built with a newer C++ runtime than Windows has loads, answers its
+version, and faults in most of its functions (GH #10108)."
+  (if (not *geos-available-p*)
+      (skip "GEOS not available")
+      (let ((old #'graph-db::%geos-faults-p))
+        (is-false (graph-db::%geos-faults-p))
+        (unwind-protect
+             (progn
+               (setf (fdefinition 'graph-db::%geos-faults-p)
+                     (constantly t))
+               (is-false (load-geos))
+               (is-false *geos-available-p*)
+               (is (null *geos-version*)))
+          (setf (fdefinition 'graph-db::%geos-faults-p) old)
+          (load-geos))
+        (is-true *geos-available-p*))))

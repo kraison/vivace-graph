@@ -2,8 +2,8 @@
 #
 # Tests for tests/run-suite.sh, the one-suite-per-fresh-image runner, for
 # how tests/windows.sh guards the disk, runs whole test systems and misses
-# none, for tests/run-system-tests.sh, for tests/env.sh's program_of, and
-# for what tests/store-exchange.sh refuses.
+# none, for tests/run-system-tests.sh, for tests/env.sh's program_of and
+# temp_folder, and for what tests/store-exchange.sh refuses.
 #
 # Usage:
 #   tests/run-suite-test.sh
@@ -234,6 +234,21 @@ if [ "$code" = "1 1" ] && [ "$(cat "$fake/kept.tar.gz")" = old ] &&
 else
   fail "store-exchange.sh keeps the old archive when the new one is refused" \
        "(exits $code, got: $named; $unread)"
+fi
+
+# 15. A Lisp started after temp_folder keeps its temporary files there: on
+# Windows it does not read TMPDIR (#10100).
+mkdir "$fake/its own"
+got="$(temp_folder "$fake/its own"
+       sbcl --noinform --non-interactive --eval '(require :asdf)' \
+         --eval '(princ (uiop:native-namestring (uiop:temporary-directory)))' |
+       tr '\\' / | tr -d '\r')"
+want="$(native_path "$fake/its own")"
+if [ "${got%/}" = "$want" ]; then
+  ok "temp_folder is where a Lisp has its temporary files"
+else
+  fail "temp_folder is where a Lisp has its temporary files" \
+       "(want: $want, got: $got)"
 fi
 
 if [ "$fails" -ne 0 ]; then

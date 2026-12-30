@@ -51,8 +51,7 @@ can accidentally depend on the host timezone (design §3.5)."
   "Bind VAR to a fresh scratch directory, run BODY, then delete the tree."
   `(let ((,var (make-temp-directory)))
      (unwind-protect (progn ,@body)
-       (uiop:delete-directory-tree ,var :validate t
-                                        :if-does-not-exist :ignore))))
+       (graph-db-test-scratch:delete-scratch-tree ,var))))
 
 (defun collect-garbage ()
   "Force a full GC between graph-backed tests (mirrors GRAPH-DB/TEST)."

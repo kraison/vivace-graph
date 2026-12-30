@@ -150,6 +150,9 @@ h.rowOf = (id) => `#find-rows li[data-id="${id}"]`;
 // has no row for it.
 const lookUp = async (id) => {
   await h.showFind();
+  // Find has no graph to search until the graph's stats have come, and
+  // they empty it: a node opened by its address is shown before that.
+  await until(`document.getElementById("find-type").value !== ""`);
   await h.fill("#find-value", id);
   await click("#find-go");
   await h.found();

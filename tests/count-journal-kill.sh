@@ -42,6 +42,7 @@ if command -v cygpath >/dev/null 2>&1; then HEAP="$TEST_HEAP"; fi
 bad=0
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-kill-journal-XXXXXX")/"
 trap '[ "$bad" = 0 ] && rm -rf "$ROOT"' EXIT
+temp_folder "${ROOT%/}"
 export KJ_ROOT="$(native_path "$ROOT")"
 
 # exec, so that a backgrounded run's $! is SBCL itself: killing a

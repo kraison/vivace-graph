@@ -186,7 +186,8 @@ tests/commit-kill.sh` kills a process there. The rules are
   next append makes the segment again before its record, so that none
   goes to the old one past the end the new one names. A time limit
   waits from the new segment to the last deletion. **A close whose
-  flush fails** still closes, without an image.
+  flush fails** still closes, without an image, and so does one on
+  Windows whose old image another program holds (#10107).
 - **A log that feeds lets go of less** (a hub's, a device's), as on
   disk: not past a pull that is being answered, a hub's size, or a
   device's push-ack (#10080). `compact-device` deletes a memory

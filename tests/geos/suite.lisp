@@ -58,4 +58,4 @@ Invoked by (asdf:test-system :graph-db/geos)."
                                   :buffer-pool-size 1000)))
               (unwind-protect (let ((*graph* ,g)) ,@body)
                 (ignore-errors (close-graph ,g :snapshot-p nil))))
-         (uiop:delete-directory-tree ,dir :validate t :if-does-not-exist :ignore)))))
+         (graph-db-test-scratch:delete-scratch-tree ,dir)))))

@@ -288,7 +288,7 @@ marker, is someone else's: neither the compaction nor an open removes it."
              (close-graph g :snapshot-p nil)
              (setf g (pv-open #'open-graph dir))
              (is-true (probe-file file)))
-        (uiop:delete-directory-tree other :validate t)))))
+        (graph-db-test-scratch:delete-scratch-tree other)))))
 
 (defun pcd-unique-device (opener dir)
   (funcall opener *pu-graph-name* dir

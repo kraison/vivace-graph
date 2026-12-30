@@ -131,8 +131,7 @@ namespace :CLAIM-ELSEWHERE and METHOD naming that store."
                                       (graph-db.rules:premises-of
                                        g2 d :scope (list g1 g2)))))))
                (graph-db:close-graph g2)))
-        (uiop:delete-directory-tree dir2 :validate t
-                                         :if-does-not-exist :ignore)))))
+        (graph-db-test-scratch:delete-scratch-tree dir2)))))
 
 (test dm-cited-premise-not-deletable
   "DELETE-CLAIMS-BY-PRODUCER on a cited premise signals

@@ -198,7 +198,10 @@ to `%cs-fill`, `%cs-commit` or `%sx-turn` all have to be made again, the
 old ones with an engine that writes their version (dd1e827 for `-v3`). The
 archives are public and a store holds the path it was made in: the script
 refuses one with the user's or the machine's name in it, and what else it
-holds is worth a look.
+holds is worth a look. One thing it does hold is which boot of its system
+wrote it, in `count-journal.dat`: Linux's random `boot_id`, or a hash of
+the machine's id and boot number on Windows. Neither has a name in it or
+leads back to a machine (#10071).
 
 ## Coverage
 
