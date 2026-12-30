@@ -917,7 +917,13 @@ record comes with the next."
                (%fd-with-slave (g stub ended-by dir)
                    (handshake (lambda (s) (apply #'%fd-send s txs)))
                  (is-true (%sv-reaches g last))
-                 (is (< 2 (length (%fd-tx-names g)))))
+                 ;; As it goes, since GH #10080: its log's thread is
+                 ;; asked at each new segment.
+                 (is-true (%lg-wait-until
+                           (lambda ()
+                             (plusp (graph-db::commit-log-starts-above
+                                     (graph-db::commit-log g))))
+                           5)))
                (%fd-with-slave (g stub ended-by dir)
                    (handshake #'identity)
                  (is (= last (%fd-mark g)))
@@ -963,3 +969,303 @@ log's flushed id, which is what a power loss leaves."
       (is (apply #'> ids) "they arrive in the log's order")
       (is (null ahead) "~D arrived before the log had them on the disk"
           (length ahead)))))
+
+;;; --- What a master's log lets go of (GH #10080) ---------------------------
+;;; The spec's section 17.  Segments of 4,096 octets; a keep size of 0
+;;; unless a test says: a master's own default keeps every segment.
+
+(defun %fd-segments (g)
+  "The names of the segments of G's log, the oldest first."
+  (sort (remove-if-not (lambda (name) (cl-ppcre:scan "^log-.*\\.vgl$" name))
+                       (%fd-tx-names g))
+        #'string<))
+
+(defun %fd-commits (count)
+  "Make COUNT commits of four claims to *GRAPH*, each flushed: seven or
+so fill a segment of 4,096 octets.  => their ids."
+  (loop repeat count
+        do (%sv-commit "r" 4)
+        collect (%fd-mark *graph*)))
+
+(defun %fd-call-gated (name function)
+  "Call FUNCTION with a function that lets the engine's calls of NAME
+through: until it is called, each waits."
+  (let ((gate (bt:make-semaphore)))
+    (%af-call-swapping
+     name
+     (lambda (old)
+       (lambda (&rest arguments)
+         (bt:wait-on-semaphore gate :timeout 60)
+         (apply old arguments)))
+     (lambda ()
+       (unwind-protect
+            (funcall function
+                     (lambda () (bt:signal-semaphore gate :count 10000)))
+         (bt:signal-semaphore gate :count 10000))))))
+
+(defun %fd-kept-octets (g)
+  "The octets of records in each segment of G's log, the oldest first."
+  (mapcar (lambda (segment)
+            (- (graph-db::log-segment-end segment) 40))
+          (graph-db::commit-log-segments (graph-db::commit-log g))))
+
+(test a-master-lets-go-of-what-its-slave-was-sent
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (%fd-with-master (g dir :log-keep-size 0)
+      (%fd-call-with-session
+       g 0
+       (lambda (client session)
+         (declare (ignore session))
+         (let ((due (%fd-commits 120)))
+           (is (equal due (%fd-take client 120)))
+           (is (null (%fd-next client 1/2)))
+           ;; The session's own segment alone: it asked when it read
+           ;; on into it.
+           (is-true (%lg-wait-until
+                     (lambda () (= 1 (length (%fd-segments g)))) 5))
+           (is (= (first (last due)) (first (last (%fd-log-ids g)))))))))))
+
+(test a-master-keeps-what-a-slow-slave-has-not-had
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (%fd-with-master (g dir :log-keep-size 0)
+      (%fd-call-gated
+       'graph-db::send-log-record
+       (lambda (let-through)
+         (%fd-call-with-session
+          g 0
+          (lambda (client session)
+            (declare (ignore session))
+            (let ((due (%fd-commits 120)))
+              (is (< 4 (length (%fd-segments g))))
+              ;; It was sent nothing: each roll asked, and none went.
+              (is (= 0 (graph-db::retire-log g)))
+              (is (equal due (%fd-log-ids g)))
+              (is (= 0 (graph-db::feed-starts-above g)))
+              (funcall let-through)
+              (is (equal due (%fd-take client 120)))
+              (is-true (%lg-wait-until
+                        (lambda () (>= 2 (length (%fd-segments g))))
+                        5))))))))))
+
+(test a-master-with-no-slave-keeps-its-size
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (%fd-with-master (g dir :log-keep-size 8000)
+      (let ((due (%fd-commits 200)))
+        (graph-db::retire-log g)
+        (let ((kept (%fd-kept-octets g)))
+          ;; 8,000 octets at least, and fewer without the oldest.
+          (is (<= 8000 (reduce #'+ kept)) "~S" kept)
+          (is (> 8000 (reduce #'+ (rest kept))) "~S" kept)
+          (is (<= 2 (length kept) 3) "~S" kept))
+        (is (< 0 (graph-db::feed-starts-above g) (first (last due))))
+        ;; What it kept is the log's end, whole.
+        (let ((ids (%fd-log-ids g)))
+          (is (equal ids (last due (length ids)))))))
+    (%fd-with-master (g dir :log-keep-size nil)
+      (let ((due (%fd-commits 200)))
+        (is (= 0 (graph-db::retire-log g)))
+        (is (< 5 (length (%fd-segments g))))
+        (is (equal due (%fd-log-ids g)))))))
+
+(test a-master-keeps-its-whole-log-unless-told
+  "Nothing makes a slave from a copy of its master yet (GH #10099)."
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (let ((due nil))
+        (%fd-with-opened (g (%fd-make-master dir))
+          (is (null (graph-db::graph-log-keep-size g)))
+          (%fd-call-with-session
+           g 0
+           (lambda (client session)
+             (declare (ignore session))
+             (setf due (%fd-commits 200))
+             (is (equal due (%fd-take client 200)))))
+          (is (= 0 (graph-db::retire-log g)))
+          (is (equal due (%fd-log-ids g))))
+        (%fd-with-opened (g (%fd-open-master dir))
+          (is (equal due (%fd-log-ids g)))
+          (is (= 0 (graph-db::feed-starts-above g))))))))
+
+(test a-reader-is-taken-on-against-a-log-that-does-not-move
+  "A retirement holds the readers' lock from its floor to its last
+delete: a reader that comes meanwhile is told where the log starts
+after it, not before."
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (%fd-with-master (g dir :log-keep-size 0)
+      (let ((told :not-yet) (reader nil) (entered nil)
+            (gate (bt:make-semaphore)))
+        (%af-call-swapping
+         'graph-db::commit-log-retire
+         (lambda (old)
+           (lambda (&rest arguments)
+             (setf entered t)
+             (bt:wait-on-semaphore gate :timeout 60)
+             (apply old arguments)))
+         (lambda ()
+           ;; The first roll's retirement has its floor, and waits.
+           (%fd-commits 60)
+           (is-true (%lg-wait-until (lambda () entered) 5))
+           (setf reader
+                 (bt:make-thread
+                  (lambda ()
+                    (graph-db::call-as-log-reader
+                     g (lambda () 0)
+                     (lambda (starts-above) (setf told starts-above))))
+                  :name "feed test reader"))
+           (sleep 0.3)
+           (is (eq :not-yet told))
+           (is (= 0 (graph-db::feed-starts-above g)))
+           (bt:signal-semaphore gate :count 10000)
+           (bt:join-thread reader)))
+        (is (integerp told))
+        (is (plusp told))
+        ;; It is off the list again, whatever it did.
+        (is (null (graph-db::log-readers g)))))))
+
+(test a-reader-is-listed-while-it-reads
+  (%fd-with-master (g dir :log-keep-size 0)
+    (let ((position 7))
+      (is (eq :done
+              (graph-db::call-as-log-reader
+               g (lambda () position)
+               (lambda (starts-above)
+                 (is (= 0 starts-above))
+                 (is (equal '(7) (mapcar #'funcall
+                                         (graph-db::log-readers g))))
+                 (setf position 9)
+                 (is (equal '(9) (mapcar #'funcall
+                                         (graph-db::log-readers g))))
+                 :done))))
+      (is (null (graph-db::log-readers g)))
+      (signals simple-error
+        (graph-db::call-as-log-reader
+         g (lambda () 0)
+         (lambda (starts-above)
+           (declare (ignore starts-above))
+           (error "the reader failed"))))
+      (is (null (graph-db::log-readers g))))))
+
+(defun %fd-deleted-during (thunk)
+  "Call THUNK.  => the names of the files the engine deleted, in order."
+  (let ((names '()))
+    (%af-call-swapping
+     'graph-db::%delete-file
+     (lambda (old)
+       (lambda (file &rest keys)
+         (push (file-namestring file) names)
+         (apply old file keys)))
+     thunk)
+    (reverse names)))
+
+(test an-older-store-s-replication-logs-go-by-the-floor
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (let ((old nil))
+        (%fd-with-opened (g (%fd-make-master dir))
+          (dotimes (i 3) (%sv-commit (format nil "o~D" i)))
+          (%fd-close g)
+          (setf old (%fd-age g)))
+        (%fd-with-opened (g (%fd-open-master dir))
+          (flet ((older ()
+                   (remove-if-not (lambda (name)
+                                    (search "replication-" name))
+                                  (%fd-tx-names g))))
+            (is (= 2 (length (older))))
+            (is (= (1- (first old)) (graph-db::feed-starts-above g)))
+            (%fd-commits 60)
+            ;; A master keeps all unless it is told.
+            (is (= 0 (graph-db::retire-log g)))
+            (setf (graph-db::graph-log-keep-size g) 0)
+            (%fd-call-gated
+             'graph-db::stream-replication-log
+             (lambda (let-through)
+               (%fd-call-with-session
+                g (first old)
+                (lambda (client session)
+                  (declare (ignore session))
+                  ;; Inside the older logs: they stay, and so does
+                  ;; every segment.
+                  (is-true (%lg-wait-until
+                            (lambda () (graph-db::log-readers g)) 5))
+                  (let ((segments (%fd-segments g)))
+                    (is (= 0 (graph-db::retire-log g)))
+                    (is (= 2 (length (older))))
+                    (is (equal segments (%fd-segments g))))
+                  (funcall let-through)
+                  (is (= 62 (length (%fd-take client 62))))
+                  (is-true (%lg-wait-until
+                            (lambda () (>= 2 (length (%fd-segments g))))
+                            5))))))
+            (is (null (older)))
+            (is (< (first (last old)) (graph-db::feed-starts-above g)))))
+        ;; The oldest first, and before any segment.
+        (%fd-with-opened (g (%fd-make-master (merge-pathnames "b/" dir)))
+          (dotimes (i 3) (%sv-commit (format nil "o~D" i)))
+          (%fd-close g)
+          (%fd-age g))
+        (let ((deleted
+                (%fd-deleted-during
+                 (lambda ()
+                   (%fd-with-opened
+                       (g (%fd-open-master (merge-pathnames "b/" dir)
+                                           :log-keep-size 0))
+                     (%fd-commits 60))))))
+          (let* ((files (remove-if-not
+                         (lambda (name)
+                           (or (search "replication-" name)
+                               (cl-ppcre:scan "^log-.*\\.vgl$" name)))
+                         deleted))
+                 (logs (subseq files 0 2)))
+            (is (< 2 (length files)) "~S" files)
+            (is (every (lambda (name) (search "replication-" name)) logs)
+                "~S" files)
+            (is (string< (first logs) (second logs)))))))))
+
+(test an-older-store-s-last-log-waits-for-the-log-to-go-on-from-it
+  "A leftover .txn file is logged above the id the commit log was made
+for: the last older log stays until a segment's number says more, and
+the feed starts where the two together do."
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (let ((old nil))
+        (%fd-with-opened (g (%fd-make-master dir))
+          (dotimes (i 3) (%sv-commit (format nil "o~D" i)))
+          (%fd-close g)
+          (setf old (%fd-age g :logged 2)))
+        (%fd-with-opened (g (%fd-open-master dir :log-keep-size 0))
+          (flet ((older ()
+                   (remove-if-not (lambda (name)
+                                    (search "replication-" name))
+                                  (%fd-tx-names g))))
+            ;; The log was made above the second; the third is in the
+            ;; older log alone.
+            (is (= (second old)
+                   (graph-db::commit-log-starts-above
+                    (graph-db::commit-log g))))
+            (is (= 1 (length (older))))
+            (is (= (1- (first old)) (graph-db::feed-starts-above g)))
+            ;; Once a segment has gone, the log's own start is past it.
+            (%fd-commits 60)
+            (is-true (%lg-wait-until (lambda () (null (older))) 5))
+            (is (<= (third old) (graph-db::feed-starts-above g)))))))))
+
+(test a-master-s-close-and-open-retire-by-the-floor
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (let ((due nil))
+        (%fd-with-opened (g (%fd-make-master dir))
+          (setf due (%fd-commits 120))
+          (is (< 4 (length (%fd-segments g))))
+          ;; Told at its close.
+          (setf (graph-db::graph-log-keep-size g) 5000)
+          (%fd-close g)
+          (let ((left (length (%fd-segments g))))
+            (is (<= 2 left 3) "~D segments" left)))
+        (%fd-with-opened (g (%fd-open-master dir :log-keep-size nil))
+          (let ((ids (%fd-log-ids g)))
+            (is (equal ids (last due (length ids))))
+            (is (< 0 (length ids) 120))))
+        ;; And at its open.
+        (%fd-with-opened (g (%fd-open-master dir :log-keep-size 0))
+          (is (= 1 (length (%fd-segments g))))
+          (is (= (first (last due)) (graph-db::feed-starts-above g))))))))

@@ -284,6 +284,16 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    ;; The level of its commits that ask for none: :STRICT, :FLUSHED or
    ;; :RELAXED.  An option of the open; the store does not record it.
    (durability :accessor graph-durability :initform :flushed)
+   ;; Who reads the commit log now, each a function => the last id it
+   ;; has had.  A retirement holds their lock from its floor to its last
+   ;; delete, and a reader is listed in one hold of it (GH #10080; the
+   ;; spec's section 17).
+   (log-readers :accessor log-readers :initform '())
+   (log-readers-lock :reader log-readers-lock
+                     :initform (make-recursive-lock "log readers"))
+   ;; The octets of its log that a master or a hub keeps for readers
+   ;; that are away, or NIL: every segment.  An option of the open.
+   (log-keep-size :accessor graph-log-keep-size :initform nil)
    ;; NIL, or why the store commits nothing more until it is closed
    ;; and opened (STOP-STORE).  Not ACCEPTING-P: a detach's or a
    ;; shadow's window puts that back.
@@ -582,6 +592,26 @@ peer that has them open."
 (commit-log.lisp): every store, but one made under
 *COMMITS-TO-FILES-P*, which keeps a .txn file for each.")
   (:method ((graph graph)) (not (files-engine-p graph))))
+
+(defun check-log-keep-size (size)
+  "SIZE, or an error when it is no size to keep of a commit log: octets,
+NIL for every segment, or :DEFAULT for the role's own."
+  (unless (or (eq size :default) (typep size '(or null (integer 0))))
+    (error "~S is not a size to keep of a commit log: it is a number of ~
+octets, or NIL for every segment" size))
+  size)
+
+(defgeneric default-log-keep-size (graph)
+  (:documentation "The size of its commit log that GRAPH keeps when it is
+given none: *LOG-KEEP-SIZE*, and every segment for a master, whose slave
+that falls behind has no way back yet (GH #10099).")
+  (:method ((graph graph)) *log-keep-size*)
+  (:method ((graph master-graph)) nil))
+
+(defun note-log-keep-size (graph size)
+  "Have GRAPH keep SIZE of its log, as its open was given it."
+  (setf (graph-log-keep-size graph)
+        (if (eq size :default) (default-log-keep-size graph) size)))
 
 (defgeneric journals-own-feed-p (graph)
   (:documentation "True if GRAPH appends its OWN committed transactions to a

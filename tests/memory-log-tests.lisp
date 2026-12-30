@@ -464,10 +464,11 @@ may leave the process is all that was committed."
           (is (equal '("a" "b" "c" "d" "e") (%m-names g))))))))
 
 (test a-peer-keeps-its-segments
-  "A log that feeds retires nothing until GH #10080."
+  "A hub that is told to keep every segment: its checkpoint begins
+none, and lets none go (GH #10080 for the others)."
   (%tl-with ((graph-db::*log-segment-size* 200))
     (%rl-with-store (path)
-      (%rl-with-graph (g (%ml-make-peer path :hub))
+      (%rl-with-graph (g (%ml-make-peer path :hub :log-keep-size nil))
         (mapc #'%pk-commit '("one" "two" "three"))
         (let ((segments (%ml-segments path))
               (feed (%pk-feed g)))
@@ -868,3 +869,61 @@ is."
           (setf copy (%ml-crash g)))
         (%ml-with-graph (g (%ml-open copy))
           (is (equal '("a" "b" "c" "d" "e") (%m-names g))))))))
+
+;;; --- What a memory peer's checkpoint lets go of (GH #10080) ---------------
+;;; The spec's section 17: by its image's position, and then as a peer on
+;;; disk, by who reads and by what its hub has acknowledged.
+
+(test a-memory-hub-s-checkpoint-lets-go-by-its-readers
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%ml-with-peer-store (path)
+      (let ((copy nil))
+        (%rl-with-graph (g (%ml-make-peer path :hub :log-keep-size 0))
+          (mapc #'%pk-commit '("one" "two" "three"))
+          (is (< 2 (length (%ml-segments path))))
+          (graph-db::checkpoint-memory-graph g)
+          (is (= 1 (length (%ml-segments path))))
+          (is (null (%pk-feed g)))
+          (is (= 3 (graph-db::feed-starts-above g)))
+          (%pk-commit "four")
+          (setf copy (%ml-crash g)))
+        (%rl-with-graph (g (%ml-open-peer copy :hub :log-keep-size 0))
+          (is (equal '("four" "one" "three" "two") (%pk-codes g))))))))
+
+(test a-memory-device-s-checkpoint-lets-go-by-its-push-ack
+  (%tl-with ((graph-db::*log-segment-size* 100))
+    (%rl-with-store (path)
+      (%rl-with-graph (g (%ml-make-peer path :device))
+        (mapc #'%pk-commit '("one" "two" "three" "four"))
+        (let ((ids (mapcar #'first (%pk-feed g)))
+              (segments (%ml-segments path)))
+          (is (= 4 (length ids)))
+          ;; Nothing is pushed: the image holds the four, and all stay.
+          (graph-db::checkpoint-memory-graph g)
+          (is (equal ids (mapcar #'first (%pk-feed g))))
+          (is (subsetp segments (%ml-segments path) :test #'string=))
+          ;; The hub has the first two.
+          (graph-db::persist-peer-push-ack (second ids) g)
+          (graph-db::checkpoint-memory-graph g)
+          (is (equal (nthcdr 2 ids) (mapcar #'first (%pk-feed g))))
+          (is (equal (nthcdr 2 ids)
+                     (%pf-unpushed g :upto :appended))))))))
+
+(test a-memory-hub-s-checkpoint-keeps-what-a-pull-reads
+  "A pull that is being answered is a reader at its cursor: a
+checkpoint beside it begins a segment and lets none go."
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%rl-with-store (path)
+      (%rl-with-graph (g (%ml-make-peer path :hub :log-keep-size 0))
+        (mapc #'%pk-commit '("one" "two" "three"))
+        (let ((feed (%pk-feed g)))
+          (graph-db::call-as-log-reader
+           g (lambda () 0)
+           (lambda (starts-above)
+             (is (= 0 starts-above))
+             (graph-db::checkpoint-memory-graph g)
+             (is (equalp feed (%pk-feed g)))
+             (is (= 0 (graph-db::feed-starts-above g)))))
+          (graph-db::checkpoint-memory-graph g)
+          (is (null (%pk-feed g)))
+          (is (= 1 (length (%ml-segments path)))))))))

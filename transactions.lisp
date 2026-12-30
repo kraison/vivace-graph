@@ -4487,24 +4487,26 @@ position (GH #10079; the spec's section 8).")
   (:method (graph) (load-highest-transaction-id graph)))
 
 (defgeneric log-retire-mark (graph &key closing)
-  (:documentation "The id at or below which the segments of GRAPH's
-commit log may go, at an open or, with CLOSING, at a close.  Not asked
-of a log that feeds.")
+  (:documentation "The highest id that GRAPH's own files hold, its mark
+or a memory graph's image: no segment with a record above it may go.
+With CLOSING, at a close.  LOG-RETIRE-FLOOR has the rest.")
   (:method (graph &key closing)
     ;; At a close not the id file: a close must not fail on it (GH #168).
-    (if closing
-        (or (watermark-cache graph) 0)
-        (load-highest-transaction-id graph))))
+    ;; A store that has committed knows its mark without the file.
+    (or (watermark-cache graph)
+        (if closing 0 (load-highest-transaction-id graph)))))
 
 (defun %open-log-in (graph directory)
-  "Open the commit log in DIRECTORY as GRAPH's."
+  "Open the commit log in DIRECTORY as GRAPH's.  Nothing goes here: the
+open retires after its replay (RETIRE-LOG)."
   (setf (commit-log graph)
         (open-commit-log
          directory
-         ;; A feed's segments stay until GH #10080.
-         :mark (if (commit-log-feed-p directory)
-                   0
-                   (log-retire-mark graph))
+         :keep nil
+         ;; A log that is made is for a store that holds every id up to
+         ;; its mark: its first segment says so (GH #10080).
+         :above (replay-floor graph)
+         :retire (lambda () (retire-log graph) nil)
          :with-lock (lambda (function)
                       (with-transaction-manager-lock
                           ((transaction-manager graph))
@@ -4538,19 +4540,102 @@ older format, which MIGRATE-GRAPH opens to read, gets none (GH #543)."
 
 (defun feeds-from-log-p (graph)
   "True when GRAPH's commit log is one that slaves or devices are sent
-from, by this role or an earlier one: none of its segments goes until
-GH #10080."
+from, by this role or an earlier one: a role that does not feed lets
+none of its segments go (LOG-RETIRE-FLOOR)."
   (and (commit-log graph)
        (commit-log-feed-p (commit-log-directory (commit-log graph)))))
 
+(defun log-retire-floor (graph &key closing)
+  "=> the id at or below which GRAPH's commit log may let go of segments,
+and the octets of them to keep; or NIL: nothing may go.  With the
+readers' lock held.  The spec's section 17:
+- a plain store and a slave: what the store's files hold;
+- a master and a hub: that, no further than what each reader has had,
+  and the size the store keeps for readers that are away;
+- a device: that, no further than what its hub has acknowledged;
+- a store that has fed, in a role that does not: nothing, since such an
+  open does not know the store's readers."
+  (let ((mark (log-retire-mark graph :closing closing)))
+    (cond ((not (journals-own-feed-p graph))
+           (unless (feeds-from-log-p graph)
+             (values mark 0)))
+          ((and (peer-graph-p graph) (eq :device (peer-role graph)))
+           (values (min mark (load-peer-push-ack graph)) 0))
+          ((graph-log-keep-size graph)
+           (values (reduce #'min (log-readers graph)
+                           :key #'funcall :initial-value mark)
+                   (graph-log-keep-size graph))))))
+
+(defun feed-starts-above (graph)
+  "The id below which a reader of GRAPH's feed would miss a record: where
+its commit log starts, or before that the replication logs that an older
+engine left, as long as the commit log goes on from them.  0 without
+either.  With the readers' lock held, the feed does not move meanwhile."
+  (let* ((log (commit-log graph))
+         (older (all-replication-logs graph))
+         (start (if log (commit-log-starts-above log) 0)))
+    (if (and older
+             (or (null log) (<= start (older-feed-end graph))))
+        (1- (minimum-transaction-id (first older)))
+        start)))
+
+(defun retire-log (graph &key closing)
+  "Let go of what GRAPH's commit log may, by LOG-RETIRE-FLOOR: an older
+engine's replication logs first, then segments, the oldest first.  The
+readers' lock is held from the floor to the last delete.  => how many
+segments went."
+  (let ((log (commit-log graph)))
+    (if (or (null log) (commit-log-in-doubt log))
+        0
+        (with-recursive-lock-held ((log-readers-lock graph))
+          (multiple-value-bind (mark keep)
+              (log-retire-floor graph :closing closing)
+            (cond (mark
+                   (retire-older-logs graph log mark keep)
+                   (commit-log-retire log mark :keep keep))
+                  (t 0)))))))
+
+(defun call-as-log-reader (graph position function)
+  "Call FUNCTION as a reader of GRAPH's feed whose last id is what
+POSITION, a function of no arguments, gives: no segment with a record
+above it goes meanwhile.  FUNCTION is given FEED-STARTS-ABOVE as it was
+when the reader was listed, in the same hold of the readers' lock, and
+decides what a reader below it gets.  => what FUNCTION returns."
+  (unwind-protect
+       (funcall function
+                (with-recursive-lock-held ((log-readers-lock graph))
+                  (prog1 (feed-starts-above graph)
+                    (push position (log-readers graph)))))
+    (with-recursive-lock-held ((log-readers-lock graph))
+      (setf (log-readers graph)
+            (remove position (log-readers graph) :count 1)))
+    ;; What it held may go.
+    (let ((log (commit-log graph)))
+      (when log
+        (commit-log-retire-soon log)))))
+
 (defun close-store-log (graph)
-  "Flush and close GRAPH's commit log, if it has one open.  Its segments
-at or below LOG-RETIRE-MARK go, but the last, unless the log is a feed."
+  "Flush and close GRAPH's commit log, if it has one open, and let go of
+what it may by LOG-RETIRE-FLOOR.  A floor that cannot be had is logged:
+then nothing goes."
   (when (commit-log graph)
-    (let ((mark (if (feeds-from-log-p graph)
-                    0
-                    (log-retire-mark graph :closing t))))
-      (close-commit-log (shiftf (commit-log graph) nil) :mark mark))))
+    (multiple-value-bind (mark keep)
+        (handler-case
+            (with-recursive-lock-held ((log-readers-lock graph))
+              (multiple-value-bind (mark keep)
+                  (log-retire-floor graph :closing t)
+                (when (and mark
+                           (not (commit-log-in-doubt (commit-log graph))))
+                  (retire-older-logs graph (commit-log graph) mark keep))
+                (values mark keep)))
+          (error (c)
+            (log:warn "~A retires nothing of its commit log at this ~
+close: ~A" (graph-name graph) c)
+            nil))
+      ;; Not under the readers' lock: the close waits for the log's
+      ;; thread, which may be in RETIRE-LOG.
+      (close-commit-log (shiftf (commit-log graph) nil)
+                        :mark (or mark 0) :keep (and mark keep)))))
 
 (defun commit-log-replay-due-p (graph)
   "True when GRAPH's commit log holds a record above its REPLAY-FLOOR:

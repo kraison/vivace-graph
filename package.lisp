@@ -178,6 +178,7 @@
            #:log-behind-data-location
            #:graph-durability
            #:*log-flush-interval*
+           #:*log-keep-size*
            #:older-transaction-file
            #:older-transaction-cause
            ;; edge store-occupancy sidecar (GH #167)

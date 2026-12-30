@@ -269,6 +269,8 @@
 ;;; leaves the process before it is on the disk (GH #10078; the spec's
 ;;; section 7; docs/tla/Commit.tla, "NotSent").
 
+;; A test holds it up; ECL would compile a same-file call directly.
+(declaim (notinline send-log-record))
 (defun send-log-record (socket id body)
   "Write the packets of BODY, a record's, to SOCKET with ID in the
 header: the log's own header has 0."
@@ -286,31 +288,28 @@ is stopped.  => how many, and the id it was to reach, or NIL."
          (upto (and log (commit-log-flushed-id log)))
          (count 0))
     (when (and upto (< (highest-transaction-id session) upto))
-      (setf (session-place session)
-            (map-commit-log
-             (lambda (id kind body)
-               ;; A backlog can be long: the stop is seen between two
-               ;; records, and the segment is let go of.
-               (when (stop-replication-p graph)
-                 (return-from stream-log-records (values count nil)))
-               (when (or (= kind +log-transaction+) (= kind +log-peer-op+))
-                 (send-log-record (socket session) id body)
-                 (incf count))
-               (setf (highest-transaction-id session) id))
-             log
-             :above (highest-transaction-id session)
-             :upto upto
-             :from (session-place session))))
+      (let ((before (car (session-place session))))
+        (setf (session-place session)
+              (map-commit-log
+               (lambda (id kind body)
+                 ;; A backlog can be long: the stop is seen between two
+                 ;; records, and the segment is let go of.
+                 (when (stop-replication-p graph)
+                   (return-from stream-log-records (values count nil)))
+                 (when (or (= kind +log-transaction+)
+                           (= kind +log-peer-op+))
+                   (send-log-record (socket session) id body)
+                   (incf count))
+                 (setf (highest-transaction-id session) id))
+               log
+               :above (highest-transaction-id session)
+               :upto upto
+               :from (session-place session)))
+        ;; It read on into another segment: the one it left may go
+        ;; (GH #10080).
+        (unless (eql before (car (session-place session)))
+          (commit-log-retire-soon log))))
     (values count upto)))
-
-(defun older-feed-end (graph)
-  "The last id in the replication logs that an older engine left GRAPH,
-or 0.  The commit log goes on above it."
-  (or (loop for log in (reverse (all-replication-logs graph))
-            thereis (with-open-file (stream log
-                                            :element-type '(unsigned-byte 8))
-                      (nth-value 1 (replication-log-end stream))))
-      0))
 
 (defun await-feed (graph session)
   "Wait until GRAPH's log is flushed past what SESSION was sent, for a
@@ -319,6 +318,37 @@ second at most.  A log that has stopped is looked at now and then."
     (if (and log (not (commit-log-stopped-p log)))
         (commit-log-wait-flushed log (highest-transaction-id session) 1)
         (sleep 1/4))))
+
+(defun feed-slave-session (graph session)
+  "Send SESSION's slave what an older engine logged, then GRAPH's commit
+log as it grows, until the session or the store's replication ends."
+  (stream-logged-transactions graph session)
+  (setf (highest-transaction-id session)
+        (max (highest-transaction-id session)
+             (older-feed-end graph)))
+  (loop
+    (when (stop-replication-p graph)
+      (return))
+    (multiple-value-bind (sent upto)
+        (handler-case (stream-log-records graph session)
+          (broken-pipe-error ()
+            (return)))
+      ;; A flushed record that cannot be read: looking again would find
+      ;; the same.
+      (when (and upto (< (highest-transaction-id session) upto))
+        (log:error "The commit log of ~A cannot be read past transaction ~
+~D, and holds ~D: this slave is sent no more"
+                   (graph-name graph)
+                   (highest-transaction-id session) upto)
+        (return))
+      ;; Only when idle: the wait would hold a record up (SBCL's
+      ;; mailbox takes no wait of 0).
+      (when (and (zerop sent)
+                 (eq :shutdown
+                     (receive-message (mailbox session) :timeout 1/1000)))
+        (log:info "Shutting down slave ~A" session)
+        (return)))
+    (await-feed graph session)))
 
 (defun make-slave-session-handler (graph socket)
   "Returns a function that can be called to handle a new slave session
@@ -333,36 +363,13 @@ included: whatever connects to the port decides those (GH #549)."
                  (setf session (initiate-slave-session graph socket))
                  (log:info "Slave session ~A initiated" session)
                  (add-slave-session session graph)
-                 ;; What an older engine logged, then the commit log.
-                 (stream-logged-transactions graph session)
-                 (setf (highest-transaction-id session)
-                       (max (highest-transaction-id session)
-                            (older-feed-end graph)))
-                 (loop
-                   (when (stop-replication-p graph)
-                     (return))
-                   (multiple-value-bind (sent upto)
-                       (handler-case (stream-log-records graph session)
-                         (broken-pipe-error ()
-                           (return)))
-                     ;; A flushed record that cannot be read: looking
-                     ;; again would find the same.
-                     (when (and upto
-                                (< (highest-transaction-id session) upto))
-                       (log:error "The commit log of ~A cannot be read ~
-past transaction ~D, and holds ~D: this slave is sent no more"
-                                  (graph-name graph)
-                                  (highest-transaction-id session) upto)
-                       (return))
-                     ;; Only when idle: the wait would hold a record
-                     ;; up (SBCL's mailbox takes no wait of 0).
-                     (when (and (zerop sent)
-                                (eq :shutdown
-                                    (receive-message (mailbox session)
-                                                     :timeout 1/1000)))
-                       (log:info "Shutting down slave ~A" session)
-                       (return)))
-                   (await-feed graph session)))
+                 ;; A reader of the log by the last id it was sent: no
+                 ;; segment above that goes meanwhile (GH #10080).
+                 (call-as-log-reader
+                  graph (lambda () (highest-transaction-id session))
+                  (lambda (starts-above)
+                    (declare (ignore starts-above))
+                    (feed-slave-session graph session))))
             (log:info "Cleaning up slave session ~A" session)
             (when session
               (remove-slave-session session graph))

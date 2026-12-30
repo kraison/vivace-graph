@@ -1026,7 +1026,14 @@ replayed onto the device."
   (let* ((origin (peer-device-origin-id device))
          (pull (begin-pull graph origin)))
     (unwind-protect
-         (serve-pull graph socket device pull full-resync-p min-cursor)
+         ;; A reader of the log at its cursor until it is acknowledged:
+         ;; no segment above that goes meanwhile (GH #10080).
+         (call-as-log-reader
+          graph (lambda () min-cursor)
+          (lambda (starts-above)
+            (declare (ignore starts-above))
+            (serve-pull graph socket device pull full-resync-p
+                        min-cursor)))
       (end-pull graph origin pull))))
 
 (defun serve-pull (graph socket device pull full-resync-p min-cursor)

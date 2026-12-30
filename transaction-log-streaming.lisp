@@ -77,6 +77,8 @@ Faster than FILE-POSITION, which drops what STREAM has read ahead."
              (decf count n))
         finally (return t)))
 
+;; A test holds it up; ECL would compile a same-file call directly.
+(declaim (notinline stream-replication-log))
 (defun stream-replication-log (socket replication-log minimum-transaction-id)
   "Send SOCKET the transactions of REPLICATION-LOG having a
 transaction-id equal to or higher than MINIMUM-TRANSACTION-ID, each only
@@ -153,6 +155,50 @@ and its id: 0 and NIL when there is none."
           (return (values end id)))
         (incf end (+ head-size size))
         (setf id (transaction-id tx-header))))))
+
+(defun older-feed-end (graph)
+  "The last id in the replication logs that an older engine left GRAPH,
+or 0.  The commit log goes on above it."
+  (or (loop for log in (reverse (all-replication-logs graph))
+            thereis (with-open-file (stream log
+                                            :element-type '(unsigned-byte 8))
+                      (nth-value 1 (replication-log-end stream))))
+      0))
+
+(defun retire-older-logs (graph log mark keep)
+  "Delete the replication logs that an older engine left GRAPH and that
+hold nothing above the id MARK, the oldest first, while what is kept at
+or below MARK, of them and of LOG, GRAPH's commit log, is KEEP octets or
+more.  The last of them goes only when LOG goes on where it ends: a
+leftover .txn file is logged there above the id LOG was made for.  Once
+LOG starts above their end they are no part of the feed, and all go.  =>
+how many went.  GH #10080; the spec's section 17."
+  (let ((logs (all-replication-logs graph))
+        (went 0))
+    (when logs
+      (let* ((end (older-feed-end graph))
+             (start (commit-log-starts-above log))
+             (apart-p (< end start)))
+        (flet ((end-of (logs)
+                 ;; The id before the next one's first, or the last.
+                 (if (rest logs)
+                     (1- (minimum-transaction-id (second logs)))
+                     end)))
+          (loop for (file . later) on logs
+                while (or apart-p
+                          (and (<= (end-of (cons file later)) mark)
+                               (or later (= start end))
+                               (<= keep
+                                   (+ (commit-log-octets-below log mark)
+                                      (loop for others on later
+                                            when (<= (end-of others) mark)
+                                              sum (%file-size
+                                                   (first others)))))))
+                do (handler-case (%delete-file file :wait nil)
+                     ;; Held by another program: the next time tries.
+                     (error () (return)))
+                   (incf went)))))
+    went))
 
 (defun add-op-identity (file size graph)
   "Give the op in FILE, the .txn file of a release before GH #555, an

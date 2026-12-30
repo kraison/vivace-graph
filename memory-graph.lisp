@@ -299,7 +299,8 @@ applied-op-id dedup lhash (opened when MODE is :OPEN and it already exists)."
                             export-predicate device-registry merge-policy
                             reference-classes (peer-schema-version '(1 0))
                             (system-clock *system-clock*)
-                            (durability :flushed))
+                            (durability :flushed)
+                            (log-keep-size :default))
   "Create a brand-new in-memory graph named NAME.  LOCATION is used for the
 commit log, the image and the schema (the RAM structures are rebuilt from
 them on OPEN-MEMORY-GRAPH).  With :PEER-ROLE (:HUB or :DEVICE, a :DEVICE also
@@ -308,10 +309,12 @@ replication path is wired.  With :LAZY, the graph uses the VG-native image forma
 and materializes nodes on first touch (fault-on-access) for a near-instant open.
 :SYSTEM-CLOCK (default *SYSTEM-CLOCK*) attaches the graph to the image-level
 epoch clock, exactly as MAKE-GRAPH does (GH #176).  :DURABILITY is the
-level of its commits, as MAKE-GRAPH's (GH #10079).
+level of its commits, as MAKE-GRAPH's (GH #10079), and :LOG-KEEP-SIZE
+what a hub keeps of its log (GH #10080).
 Registers the graph and returns it."
   (%validate-peer-role peer-role origin-id)
   (check-durability durability)
+  (check-log-keep-size log-keep-size)
   ;; A slashless namestring keeps LOCATION a FILE pathname, so every
   ;; MERGE-PATHNAMES sidecar (tx/, applied-ops/, ...) lands in the
   ;; store's PARENT directory.  Normalize once, before any use
@@ -352,6 +355,7 @@ Registers the graph and returns it."
           (setf (transaction-manager graph)
                 (make-instance 'transaction-manager :graph graph)
                 (graph-durability graph) durability)
+          (note-log-keep-size graph log-keep-size)
           (ensure-directories-exist
            (persistent-transaction-directory graph))
           (init-replication-log graph)
@@ -1138,26 +1142,30 @@ would be replayed over the image (GH #10027, #10037)."
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline write-memory-image))
 
-(defun %retire-imaged-segments (log position)
-  "Go on in a new segment of LOG and delete the ones before it, whose
-records the image at POSITION holds.  A segment that cannot be made is
-logged: the records stay, an open leaves them out, and the next append
-makes the segment first."
-  (handler-case (holding-off-interrupts
-                  (commit-log-begin-segment log)
-                  (commit-log-retire log position))
-    (log-append-error (c)
-      (log:warn "The commit log in ~A keeps what its image holds: ~A"
-                (commit-log-directory log) c))))
+(defun %retire-imaged-segments (graph log)
+  "Go on in a new segment of GRAPH's LOG and let go of the ones before it
+whose records its image holds, as far as RETIRE-LOG may: not past a
+reader, nor past what a device has yet to push.  When nothing may go,
+no segment is begun.  A segment that cannot be made is logged: the
+records stay, an open leaves them out, and the next append makes the
+segment first."
+  (when (with-recursive-lock-held ((log-readers-lock graph))
+          (log-retire-floor graph))
+    (handler-case (holding-off-interrupts
+                    (commit-log-begin-segment log)
+                    (retire-log graph))
+      (log-append-error (c)
+        (log:warn "The commit log in ~A keeps what its image holds: ~A"
+                  (commit-log-directory log) c)))))
 
 (defun %write-memory-checkpoint (graph)
   "Write GRAPH's image and let go of what it holds, with the manager lock:
 a commit meanwhile would be in neither, a pulled write would lose its
 marker (GH #573).  In this order: the log is flushed; the image, with
 the highest id applied as its position; a device's pull-pending marker;
-an older engine's .txn files; and, unless the log feeds, the segments
-before a new one (GH #10079; the spec's section 8).  Signals
-STORE-NOT-ACCEPTING-ERROR for a store that has stopped."
+an older engine's .txn files; and the segments before a new one that
+RETIRE-LOG lets go of (GH #10079, #10080; the spec's sections 8 and 17).
+Signals STORE-NOT-ACCEPTING-ERROR for a store that has stopped."
   (with-transaction-manager-lock ((transaction-manager graph))
     ;; Part of a commit may be in its tables.
     (check-store-not-stopped graph)
@@ -1173,8 +1181,8 @@ STORE-NOT-ACCEPTING-ERROR for a store that has stopped."
       (when (and (peer-graph-p graph) (eq (peer-role graph) :device))
         (clear-peer-pull-pending graph))
       (clear-memory-journal graph)
-      (when (and log (not (feeds-from-log-p graph)))
-        (%retire-imaged-segments log position)))))
+      (when log
+        (%retire-imaged-segments graph log)))))
 
 (defun checkpoint-memory-graph (graph)
   "Persist GRAPH's current in-RAM state to its image now, then let go of the
@@ -1197,7 +1205,8 @@ PEER-SYNC is a full resync (GH #573).  Cheap: ~0.06 s / 0.2 MB for ~800 nodes."
                                regenerate-views export-predicate
                                device-registry merge-policy reference-classes
                                peer-schema-version system-clock
-                               (durability :flushed))
+                               (durability :flushed)
+                               (log-keep-size :default))
   "Private body of OPEN-MEMORY-GRAPH (GH #230): every step that opens a
 stream, registers GRAPH, or starts a thread runs here, inside the
 caller's abort guard.  Returns GRAPH."
@@ -1223,6 +1232,7 @@ caller's abort guard.  Returns GRAPH."
     ;; tolerates the unbound slot); the retain hook keeps the journal.
     (let ((image-restore-result (restore-memory-image graph)))
       (setf (graph-durability graph) durability)
+      (note-log-keep-size graph log-keep-size)
       ;; The next id is drawn above the mark, which a power loss can
       ;; leave below the image (docs/tla/README.md, "PastImage").
       (persist-highest-transaction-id (image-position graph) graph)
@@ -1246,8 +1256,9 @@ caller's abort guard.  Returns GRAPH."
                ;; than any record.
                (recover-transactions graph)
                (replay-commit-log graph)
-               (unless (uses-commit-log-p graph)
-                 (close-store-log graph))))
+               (if (uses-commit-log-p graph)
+                   (retire-log graph)
+                   (close-store-log graph))))
         (if (eq image-restore-result :structural)
             ;; v2 image: views/indexes/spatial were restored structurally.
             ;; Create + populate the views from the image dump, THEN replay
@@ -1327,7 +1338,8 @@ caller's abort guard.  Returns GRAPH."
                             export-predicate device-registry merge-policy
                             reference-classes (peer-schema-version '(1 0))
                             (system-clock *system-clock*)
-                            (durability :flushed))
+                            (durability :flushed)
+                            (log-keep-size :default))
   "Reopen the in-memory graph NAME from LOCATION: restore the schema, restore the
 image checkpoint (if any), then apply the commit log above it.  Tolerates a
 .dirty marker (a memory-graph always rebuilds from its image and its log, so
@@ -1338,6 +1350,7 @@ as deferred blobs and materialize on first touch (needs a VG-native image).
 as OPEN-GRAPH does (GH #176)."
   (%validate-peer-role peer-role origin-id)
   (check-durability durability)
+  (check-log-keep-size log-keep-size)
   ;; Normalize a slashless LOCATION before any use, as MAKE-MEMORY-GRAPH
   ;; does (GH #222/#230).
   (setq location (namestring (%directory-pathname location)))
@@ -1367,7 +1380,8 @@ as OPEN-GRAPH does (GH #176)."
                                   :reference-classes reference-classes
                                   :peer-schema-version peer-schema-version
                                   :system-clock system-clock
-                                  :durability durability)
+                                  :durability durability
+                                  :log-keep-size log-keep-size)
           (setf done t))
       (unless done
         (%abort-memory-graph-open graph dirty-preexisted)))))

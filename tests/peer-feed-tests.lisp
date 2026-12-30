@@ -909,3 +909,95 @@ one that counts."
       (is (< 1 (length frontiers)))
       (is (apply #'>= frontiers))
       (is (null ahead) "~D pulls were ahead of the disk" (length ahead)))))
+
+;;; --- What a hub's and a device's log let go of (GH #10080) ----------------
+;;; The spec's section 17.  A hub keeps *LOG-KEEP-SIZE* by default, 0 here.
+
+(defun %pf-starts-above (g)
+  (graph-db::commit-log-starts-above (graph-db::commit-log g)))
+
+(test a-hub-keeps-what-a-pull-is-reading
+  (%tl-with ((graph-db::*log-segment-size* 400)
+             (graph-db::*log-keep-size* 0))
+    (with-ds-hub (hub restart)
+      (let ((id (toy-person "p")))
+        (multiple-value-bind (shipped authored cursor)
+            (%pf-pull
+             hub 0
+             (lambda (near)
+               (declare (ignore near))
+               ;; The pull is a reader, at its cursor.
+               (is-true (%lg-wait-until
+                         (lambda () (graph-db::log-readers hub)) 5))
+               (is (equal '(0) (mapcar #'funcall
+                                       (graph-db::log-readers hub))))
+               (dolist (age '(2 3 4 5 6 7 8 9)) (toy-set id 'age age))
+               (is (< 3 (length (%fd-segments hub))))
+               (is (= 0 (graph-db::retire-log hub)))
+               (is (= 0 (%pf-starts-above hub)))))
+          (declare (ignore shipped authored cursor))
+          ;; Answered and acknowledged: nobody reads, and nothing is kept.
+          (is (null (graph-db::log-readers hub)))
+          (is-true (%lg-wait-until
+                    (lambda () (= 1 (length (%fd-segments hub)))) 5))
+          (is (plusp (%pf-starts-above hub))))))))
+
+(test a-hub-keeps-a-size-by-default
+  (%tl-with ((graph-db::*log-segment-size* 400))
+    (with-ds-hub (hub restart)
+      (let ((id (toy-person "p")))
+        (dolist (age '(2 3 4 5 6 7 8 9)) (toy-set id 'age age))
+        (is (= graph-db::*log-keep-size*
+               (graph-db::graph-log-keep-size hub)))
+        (is (= 0 (graph-db::retire-log hub)))
+        (is (= 0 (%pf-starts-above hub)))
+        (is (= 9 (length (%pk-feed hub)))))))
+  ;; With none to keep, a close and an open leave the last.
+  (%tl-with ((graph-db::*log-segment-size* 400)
+             (graph-db::*log-keep-size* 0))
+    (with-ds-hub (hub restart)
+      (let ((id (toy-person "p")))
+        (dolist (age '(2 3 4 5 6 7 8 9)) (toy-set id 'age age))
+        (restart)
+        (is (= 1 (length (%fd-segments hub))))
+        (is (null (%pk-feed hub)))
+        (is (= 9 (%pf-starts-above hub)))))))
+
+(defun %pf-device-with-ops (path count)
+  "A device at PATH with COUNT ops, each in a segment of its own.  =>
+the store, open."
+  (let* ((g (%pf-make path :device))
+         (*graph* g))
+    (dotimes (i count) (%pk-commit (format nil "u~D" i)))
+    g))
+
+(test a-device-lets-go-of-what-its-hub-acknowledged
+  (%tl-with ((graph-db::*log-segment-size* 100))
+    (%rl-with-store (path)
+      (%rl-with-graph (g (%pf-device-with-ops path 5))
+        (let ((ids (mapcar #'first (%pf-ops g))))
+          (is (= 5 (length (%fd-segments g))))
+          ;; What a push leaves: the hub has the first three.
+          (graph-db::persist-peer-push-ack (third ids) g)
+          (is (= 3 (graph-db::retire-log g)))
+          (is (equal (nthcdr 3 ids) (mapcar #'first (%pf-ops g))))
+          (is (equal (nthcdr 3 ids) (%pf-unpushed g :upto :appended)))
+          (is (= (third ids) (%pf-starts-above g)))))
+      ;; And so at an open and a close.
+      (%rl-with-graph (g (%pf-open path :device))
+        (is (= 2 (length (%pf-unpushed g :upto :appended))))
+        (graph-db::persist-peer-push-ack
+         (first (first (last (%pf-ops g)))) g))
+      (%rl-with-graph (g (%pf-open path :device))
+        (is (null (%pf-unpushed g :upto :appended)))
+        (is (= 1 (length (%fd-segments g))))))))
+
+(test a-device-that-has-not-pushed-keeps-its-log
+  (%tl-with ((graph-db::*log-segment-size* 100))
+    (%rl-with-store (path)
+      (%rl-with-graph (g (%pf-device-with-ops path 5))
+        (is (= 0 (graph-db::retire-log g)))
+        (is (= 5 (length (%pf-unpushed g :upto :appended)))))
+      (%rl-with-graph (g (%pf-open path :device))
+        (is (= 5 (length (%pf-unpushed g :upto :appended))))
+        (is (= 0 (%pf-starts-above g)))))))

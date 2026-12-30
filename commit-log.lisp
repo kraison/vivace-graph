@@ -562,7 +562,7 @@ flushed that far by then.  => NIL when it failed or the log is in doubt."
 
 ;; Tests swap these; ECL would compile a same-file call directly.
 (declaim (notinline commit-log-await commit-log-flush commit-log-append
-                    %write-segment))
+                    %write-segment commit-log-retire))
 
 (defun commit-log-await (log position)
   "Return once LOG is flushed to POSITION.  The first thread that needs a
@@ -764,6 +764,14 @@ many went.  The log's lock is held for one delete at a time."
   (loop while (bt:with-lock-held ((commit-log-lock log))
                 (%retire-one log mark keep))
         count t))
+
+(defun commit-log-octets-below (log mark)
+  "The octets of records in LOG's segments that hold nothing above the id
+MARK."
+  (bt:with-lock-held ((commit-log-lock log))
+    (loop for segment in (commit-log-segments log)
+          when (<= (log-segment-highest segment) mark)
+            sum (- (log-segment-end segment) +log-header-size+))))
 
 (defun commit-log-starts-above (log)
   "The id below which a reader of LOG would miss a record: one less than
