@@ -217,6 +217,15 @@ Scratch locations differ between the two generations of tests:
     store made under `graph-db::*commits-to-files-p*`, on disk or in
     memory, as an engine before the commit log made it: that is how
     the tests get an older engine's store (#10078, #10079);
+  - a store's log lets go of segments from a thread of its own
+    (`retire-log`, #10080): a test that counts a store's segments or
+    reads its log waits for that, or calls `graph-db::retire-log`
+    itself; one that needs segments to go gives the store
+    `:log-keep-size 0` and sets `graph-db::*log-segment-size*` for
+    every thread (`%tl-with`), since a master keeps its whole log by
+    default and a hub 256 MiB; a plain store's open leaves its log
+    empty, so a check of what a kill left reads a copy of `tx/`
+    (`ck-log-as-left`, `tests/commit-kill.lisp`);
   - one image cannot hold a master and its slave, or a hub and its
     device: a test puts a socket or a stub in the other's place
     (`tests/commit-feed-tests.lisp`, `tests/peer-feed-tests.lisp`), and
@@ -253,7 +262,9 @@ every `/wrap` (the `diagrams` skill). The short version:
   read-set/write-set validation and retry, `*maximum-transaction-attempts*`
   then the exclusive lock; `commit-log.lisp`, loaded before it, is a
   store's one append-only log, flushed before a commit returns, and
-  what its slaves and devices are sent from, #10077, #10078), on-disk logging, backup and recovery
+  what its slaves and devices are sent from, #10077, #10078; its own
+  thread lets go of the segments that the store and its readers no
+  longer need, #10080), on-disk logging, backup and recovery
   (`transaction-restore.lisp`, `transaction-log-streaming.lisp`,
   `shadow-store.lisp`, `system-restore.lisp`, `backup.lisp`,
   `replication.lisp`, `txn-log.lisp`; none of them opens a socket), the
@@ -294,7 +305,8 @@ logs an older engine left), `txn-log/` and `transaction-id.dat`, the
 mark a replay goes by; the peer sidecars for a peer role; and the
 `.dirty` marker. A memory graph has `graph.img`, `tx/` and the
 sidecars alone, and its replay goes by the image's position
-(#10079). The registries live outside it, in
+(#10079); its image begins with eight octets that an engine before
+the log refuses (#10080). The registries live outside it, in
 `*system-directory*`.
 
 **The `.dirty` file is the crash sentinel.** It is written on open and deleted on clean `close-graph`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals `store-not-closed-cleanly-error`, unless it was given `:if-not-closed :recover`, which proceeds and recovers (#518; the caller vouches that no live process holds the store). Otherwise recovery (`recover-transactions`, and possibly `snapshot`/`replay`) is by hand. Always `close-graph` to release mmaps and remove `.dirty`.

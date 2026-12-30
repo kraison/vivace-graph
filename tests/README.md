@@ -67,7 +67,11 @@ share process-global state such as `*buffer-pool*` and `*graphs*`. The
 four load the checkout they lie in, take about three minutes together,
 and run on Windows too, in Git Bash. Run them after a change to
 `transaction-streaming.lisp`, `peer-streaming.lisp` or what replication
-sends.
+sends. Each pair is also left behind its feed's log (#10080): the
+master is opened to keep none of its log and goes past its stopped
+slave, which must signal `slave-behind-error` and keep its store as it
+was; the hub's log goes on past its device's cursor, with an edit
+whose op is gone by the next sync, which must bring it all the same.
 
 ```sh
 tests/replication-runs.sh           # both ends on this host
@@ -126,14 +130,24 @@ graph's three (#10079): the check opens the image and the log, and a
 commit has 27 steps (29 for a hub or a device: the record of its op,
 and its table of applied ops, which is on disk). With `CK_CHECKPOINT=1` a memory role's rounds are the steps of a
 checkpoint that comes after an image and a commit, seven for a plain
-graph, which retires segments, four for a hub and five for a device: every round's store must read as after the commit. Killed before its
+graph, which retires segments, four for a hub and five for a device: every round's store must read as after the commit. With `CK_RETIRE=1` a
+store's segments hold a record each and it keeps none of its log for a
+reader that is away, so the log's own thread lets go of the fill's
+record while the commit is killed (#10080); with `CK_CHECKPOINT=1` too,
+a memory hub's and a memory device's checkpoint has the three steps
+more that retire, seven and eight rounds. The check reads the log from
+a copy of `tx/` taken before the store's open, which lets go of what it
+holds: the log has every record above where it starts, which the
+`CHECK` line prints. Killed before its
 record is appended, the transaction must not be there at all, nor its
 record; after any later step, all of it must be, and the log's last id
 is the highest applied. One round runs a commit to its end, to compare
 with. `CK_LEVEL` is the store's level (`strict`, `flushed`, `relaxed`);
 `CK_JOBS` sets how many rounds run at once. Before the log it took 80
 seconds with six on Linux, and three minutes one at a time on Windows.
-Run it for each level, and for each role after a change to the feed,
+Run it for each level, for each role after a change to the feed, and
+with `CK_RETIRE=1` for `plain`, `master`, `hub`, `device`, `memory-hub`
+and `memory-device` after a change to what a log lets go of,
 after a change to the commit's steps, which `docs/commit-steps.md`
 lists. `commit-steps-suite` asks the same of an
 error, a time limit, the end of the thread and a warning. It is not

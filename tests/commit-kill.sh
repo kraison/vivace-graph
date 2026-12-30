@@ -30,6 +30,13 @@
 # checkpoint that comes after an image and a commit, and every round's
 # store reads as after the commit.
 #
+# CK_RETIRE=1: the store's segments hold a record each and it keeps none
+# for a reader that is away, so its log's thread lets go of the fill's
+# record while the commit is killed; with CK_CHECKPOINT a memory hub's
+# and a memory device's checkpoint retires too.  The check reads the log
+# as the kill left it: it holds every record above where it starts (GH
+# #10080).
+#
 # CK_JOBS sets how many rounds run at once (default 1; on Windows leave it,
 # see docs/windows.md).  The scratch stores go under
 # ${TMPDIR:-/tmp}/graph-db-commit-kill-* and are removed at the end, unless

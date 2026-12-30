@@ -603,10 +603,10 @@ THREADS = [
         "one per process: the first open with :buffer-pool-p",
         "loop: monitor-buffer-pool, then sleep 1; tops up free lists",
         "close-graph never stops it; stop-buffer-pool joins"]),
-    ("commit log flush", "A :RELAXED COMMIT", "live", [
-        "one per store, started by its first :relaxed commit or",
-        "a slave's first record; woken by each, waits 5 ms and",
-        "flushes the log; the close cuts the wait and joins it"]),
+    ("commit log flush", "A STORE'S COMMIT LOG", "live", [
+        "one per store, from its first :relaxed commit, slave's",
+        "record or new segment; flushes the log after 5 ms, and",
+        "deletes segments nobody needs; the close joins it"]),
     ("server listener for <name>", "MASTER", "live", [
         "start-replication; wait-for-input 1 s, then accept",
         "stop-replication sets the flag and joins it"]),
@@ -650,6 +650,8 @@ LOCKS = [
     ("views-lock", "save-views; per-view-group rw-locks: map and",
      "reduce read, regenerate and delete write"),
     ("slaves-lock", "session add and remove; broadcast reads without it"),
+    ("log-readers-lock", "a log's retirement, from its floor to its last",
+     "delete; a slave's session or a pull is listed under it"),
     ("*forward-states-lock*", "then a per-state lock; the timer holds",
      "the state lock while it waits"),
     ("*gui-rw-lock*", "outermost in the GUI: reads shared, open and",
@@ -746,7 +748,7 @@ def fig_threads():
     bottom = max(col_bottom, yy) + 30
     f.text(24, bottom, "Teal: a thread of this process. Threads exist by "
            "role: a plain graph starts only the buffer pool, and its log's "
-           "flusher at a :relaxed commit; shadow opens start no "
+           "thread at a :relaxed commit or a new segment; shadow opens start no "
            "replication thread. The arrows say what passes",
            "t3")
     f.text(24, bottom + 14, "between the caller and a thread. Not drawn: "

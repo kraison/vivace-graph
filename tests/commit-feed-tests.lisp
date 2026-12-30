@@ -1476,3 +1476,62 @@ frontier may have been that mark: the id is not given again
         (%sv-commit "next")
         (is (< lost (%fd-mark g)))
         (is (< lost (first (last (%fd-log-ids g)))))))))
+
+(test a-kill-before-each-delete-of-a-retirement
+  "An older engine's replication logs, then segments, the oldest first:
+a copy of the store as a kill before each delete leaves it opens, says
+where its feed starts, and sends every transaction above that."
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (let ((all nil) (copies '()))
+        (%fd-with-opened (g (%fd-make-master dir))
+          (dotimes (i 3) (%sv-commit (format nil "o~D" i)))
+          (%fd-close g)
+          (setf all (%fd-age g)))
+        (unwind-protect
+             (progn
+               (%fd-with-opened (g (%fd-open-master dir))
+                 (setf all (append all (%fd-commits 40)))
+                 (setf (graph-db::graph-log-keep-size g) 0)
+                 (%af-call-swapping
+                  'graph-db::%delete-file
+                  (lambda (old)
+                    (lambda (file &rest keys)
+                      (let ((name (file-namestring file))
+                            (copy (make-temp-directory)))
+                        (graph-db::%copy-directory-tree (namestring dir)
+                                                        copy)
+                        (push (cons name copy) copies))
+                      (apply old file keys)))
+                  (lambda () (graph-db::retire-log g))))
+               (setf copies (reverse copies))
+               ;; Two older logs first, then segments.
+               (is (< 4 (length copies)))
+               (is (every (lambda (copy) (search "replication-" (car copy)))
+                          (subseq copies 0 2)))
+               (is (notany (lambda (copy) (search "replication-" (car copy)))
+                           (nthcdr 2 copies)))
+               (let ((starts '()))
+                 (loop for (name . copy) in copies
+                       do (%fd-with-opened
+                              (g (%fd-open-master copy
+                                                  :if-not-closed :recover))
+                            (let* ((start (graph-db::feed-starts-above g))
+                                   (due (remove-if (lambda (id)
+                                                     (<= id start))
+                                                   all)))
+                              (push start starts)
+                              (%fd-call-with-session
+                               g start
+                               (lambda (client session)
+                                 (declare (ignore session))
+                                 (is (equal due
+                                            (%fd-take client (length due)))
+                                     "before ~A, from ~D" name start)
+                                 (is (null (%fd-next client 1/4))
+                                     "before ~A" name))))))
+                 ;; The start only moves on, and did.
+                 (is (apply #'>= starts))
+                 (is (< (first (last starts)) (first starts)))))
+          (loop for (nil . copy) in copies
+                do (ignore-errors (%delete-temp-directory copy))))))))

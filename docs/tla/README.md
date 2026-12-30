@@ -261,8 +261,8 @@ memory graph's.
 | `Pull`, `PullAnswer` | `serve-pull`, with `flush-feed` once it has its frontier |
 | `Ack` | `peer-receive-push`, with `flush-feed` before the acknowledgement |
 | `Checkpoint`, `CheckpointFails` | a memory graph's (#10079): `%write-memory-checkpoint`, with `commit-log-flush` before `write-memory-image` |
-| `RetireNote`, `RetireCut` | as built, of a log that feeds nobody: `commit-log-retire` at an open and a close, by `log-retire-mark`; a memory graph's `%retire-imaged-segments` at a checkpoint. The rest is designed (#10080, the spec's section 17): the note is the oldest segment's header that stays, which is on the disk before the segment ahead of it goes |
-| `Connect` of a slave below the note | designed (#10080): the master's handshake says where its log starts, and the slave ends with an error |
+| `RetireNote`, `RetireCut` | `retire-log` (#10080): `log-retire-floor`, then `commit-log-retire`, from the log's thread, an open, a close and a memory graph's checkpoint. The note is the oldest segment's header that stays (`commit-log-starts-above`, `feed-starts-above`), which was flushed before the segment ahead of it could go |
+| `Connect` of a slave below the note | `call-as-log-reader` in `make-slave-session-handler`: nothing is sent; the slave's `check-handshake-plist` signals `slave-behind-error` |
 | `Open` of a memory graph, after `Kill` or `Blackout` | `%open-memory-graph-1`: the image, the mark raised to its position, `replay-commit-log` above `replay-floor` |
 
 Where the code is narrower than the model: after a flush that failed,
@@ -279,9 +279,14 @@ its plan: nothing of it is applied until the next open.
 A memory graph's code is narrower too: it retires whole segments,
 where the model lets any record at or below the image's position go;
 and a store that has stopped writes no image, where the model has no
-checkpoint of one at all. And until #10080 is built no log that feeds
-lets go of anything, on disk or in memory: the code is the case
-"retire: a log that feeds keeps all".
+checkpoint of one at all. A master keeps every segment unless it is
+given a size: by default the code is the case "retire: a log that
+feeds keeps all". And where the model lets a log go as far as what a
+connected slave has in its own log, the code goes by what the slave
+was sent and keeps a size besides (`:log-keep-size`), since a master
+is not told what arrived: with a size of 0 it is the case "retire: by
+what was sent", and a slave that loses its connection then may be
+behind, and says so.
 
 Where it is neither row of the table: after an error in the apply the
 store stops and stays so until the application closes it (the model's

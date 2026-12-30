@@ -67,9 +67,9 @@ rest. The rules are checked by `docs/tla/Commit.tla`.
   acknowledges a push, and a device before it pushes (`flush-feed`), at
   every level. A peer's feed is the ops of its log (`map-peer-ops`).
   A store that a master, a hub or a device has opened says so in
-  `tx/log-feeds`, and no open or close retires a segment of it from
-  then on, in whatever role (#10080 is to retire what every slave and
-  device has).
+  `tx/log-feeds`. Its log lets go of what its readers have had ("A
+  retirement", below); an open in a role that does not feed retires
+  none of it, since it does not know the store's readers (#10080).
 - **A slave** reads a transaction whole, then does steps 6 to 9 for it
   with no plan: it appends the record, a `:strict` one flushes, it
   applies, and the mark is the apply's last write
@@ -106,8 +106,10 @@ rest. The rules are checked by `docs/tla/Commit.tla`.
   highest id applied when it was written, puts the mark at that
   position at least, and applies what is above it: an older engine's
   `.txn` files first, then the log's records (`replay-floor`,
-  `%open-memory-graph-1`). Nothing stamps a memory graph yet: an
-  engine without the log opens one and reads its image alone (#10080).
+  `%open-memory-graph-1`). Every image begins with eight octets that
+  an engine without the log refuses, versions 10 and 11; a make writes
+  one, and the first open of an older engine's graph writes it again,
+  which takes its `.txn` files' place (`image-stamped-p`, #10080).
 
 **The id is drawn last** (#10059). To a reader, an id that has been drawn is
 a commit that is stored. Drawn before step 4, a scan begun by one of the
@@ -170,8 +172,8 @@ tests/commit-kill.sh` kills a process there. The rules are
 | 2 | Write the image under a temporary name, with the highest id applied as its position; flush it; give it its name; flush the directory | `write-memory-image` | the old image, and part of a new one that no open reads |
 | 3 | A device: take the pull's marker up | `clear-peer-pull-pending` | the new image; the next sync is a full one |
 | 4 | Delete the `.txn` files an older engine left, the oldest first | `clear-memory-journal` | files at or below the image's position, which an open leaves out |
-| 5 | Unless the log feeds: go on in a new segment | `commit-log-begin-segment` | records at or below the position, which an open leaves out |
-| 6 | Delete the segments before it, the oldest first | `commit-log-retire` | the later ones of them: a log that opens |
+| 5 | Unless nothing may go (a hub told to keep every segment): go on in a new segment | `commit-log-begin-segment` | records at or below the position, which an open leaves out |
+| 6 | Delete the segments before it that the store may let go of, the oldest first ("A retirement", below) | `retire-log` | the later ones of them: a log that opens |
 
 - **Nothing is retired but by the image on the disk** (`log-retire-mark`,
   `image-position`): a close without its checkpoint keeps every
@@ -185,11 +187,52 @@ tests/commit-kill.sh` kills a process there. The rules are
   goes to the old one past the end the new one names. A time limit
   waits from the new segment to the last deletion. **A close whose
   flush fails** still closes, without an image.
-- **A log that feeds keeps its segments** (a hub's, a device's), as on
-  disk, until #10080. `compact-device` deletes a memory device's, the
-  oldest first, once its image is written: every op is pushed by then.
+- **A log that feeds lets go of less** (a hub's, a device's), as on
+  disk: not past a pull that is being answered, a hub's size, or a
+  device's push-ack (#10080). `compact-device` deletes a memory
+  device's whole log, the oldest first, once its image is written:
+  every op is pushed by then.
 - **What a device pulled has no record**, here as on disk: it lasts
   through an image only, and the marker says when one is owed.
+
+## A retirement
+
+What a store's log lets go of, and when (#10080;
+`docs/superpowers/specs/2026-12-24-durable-commit-log-design.md`,
+section 17): `retire-log` in `transactions.lisp`. Never by a commit:
+the log's own thread is asked when a segment is begun, when a session
+reads on into another segment and when a reader ends
+(`commit-log-retire-soon`); an open does it after its replay, a close
+before the log's files are let go of, and a memory graph's checkpoint
+as its last step. `tests/commit-feed-tests.lisp` copies a store before
+each delete and opens the copy; `CK_RETIRE=1 tests/commit-kill.sh`
+kills a process while its log retires. The rules are
+`docs/tla/Commit.tla`'s.
+
+| | Step | Done by | A kill before it leaves |
+|---|---|---|---|
+| 1 | Take the readers' lock: no reader is taken on until the last delete | `log-readers-lock` | |
+| 2 | The floor: the highest id the store's files hold; for a master and a hub no further than what each reader has had, with the size they keep; for a device no further than its push-ack; nothing for a store that has fed, in a role that does not | `log-retire-floor` | |
+| 3 | Delete an older engine's replication logs at or below the floor, the oldest first, while what is kept is the size or more; the last of them only when the commit log goes on where it ends | `retire-older-logs` | the later ones, which the feed starts with |
+| 4 | Delete the segments that hold nothing above the floor, but the last and the size, the oldest first | `commit-log-retire` | the later ones: a log that opens, and starts where its oldest segment's header says |
+
+- **Where the log starts is in the oldest segment that is left**: its
+  number is one above every id the log held when it was made, and a
+  segment that a stopped log wrote says it by its first record
+  (`commit-log-starts-above`). That header was flushed before anything
+  older could go, so no kill leaves a log that starts where nothing
+  says so. With an older engine's replication logs the feed starts
+  before their first id, as long as the commit log goes on from them
+  (`feed-starts-above`).
+- **A reader is judged and listed in one hold of the lock**
+  (`call-as-log-reader`): a slave's session by the last id it was
+  sent, a pull by its cursor. One below the start has missed a record:
+  a slave is closed with nothing sent and signals `slave-behind-error`
+  at its own end, and a device is answered as a full resync.
+- **A segment that cannot be deleted**, on Windows while another
+  program has it open, stays with every later one, and goes the next
+  time.
+- **A log in doubt retires nothing.**
 
 ## The locks of step 8
 

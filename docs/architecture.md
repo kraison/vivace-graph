@@ -79,7 +79,10 @@ graph commits to the log too, opens from its image and the records
 above the image's position, and retires segments at a checkpoint: `tx/`
 and the memory-graph note in the disk figure and its table, and the
 commit figure's side note; the lines cited in `memory-graph.lisp` are
-as of that branch).
+as of that branch), and against the #10080 branch, 2026-12-30 (#10080:
+a log that feeds lets go of what its readers have had, and the log's
+own thread does the retiring: that thread in the threads figure, and
+`tx/` in the disk table).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -193,7 +196,7 @@ migration signal.
 | `unique-`, `secondary-`, `count-indexes.dat` | root addresses | whenever a root is built, rebuilt or reclaimed, and at close-graph; via `.tmp` and rename (#520); a plain graph in a peer's store removes `unique-indexes.dat` instead (#583) |
 | `count-journal.dat` | the boot identity, the owed-scan byte, and the count pairs the last commit set | every commit of a graph with a count declaration; the header at open (#521) |
 | `vseg-<owner>-<slot>.dat` | a vector segment per `:vector-index` slot | the first conforming write |
-| `tx/` | a store on disk: `log-<number>.vgl`, the commit log's segments (the one that is appended to is longer than its records, by zeros, until a roll or a close cuts it: #10090), `log-in-doubt` while a flush of it has failed, and `log-feeds` once a master, a hub or a device has opened it; `replication-*.log` and `<id>.txn` where an older engine left them | a commit appends its record and flushes the log before it returns; a slave appends each record its master sends; an open applies the records above `transaction-id.dat`'s id, after the `.txn` files of an older engine (#10077). A master's session, a hub's pull and a device's push read the log up to its flushed id, after an older engine's replication logs (#10078). An open and a close delete the segments below the mark but the last, unless `log-feeds` is there: a store that has fed keeps them all, whatever role opens it, until #10080. A memory graph's open applies the records above its image's position, and its checkpoint deletes the segments the image holds, and an older engine's `.txn` files, unless the log feeds (#10079) |
+| `tx/` | a store on disk: `log-<number>.vgl`, the commit log's segments (the one that is appended to is longer than its records, by zeros, until a roll or a close cuts it: #10090), `log-in-doubt` while a flush of it has failed, and `log-feeds` once a master, a hub or a device has opened it; `replication-*.log` and `<id>.txn` where an older engine left them | a commit appends its record and flushes the log before it returns; a slave appends each record its master sends; an open applies the records above `transaction-id.dat`'s id, after the `.txn` files of an older engine (#10077). A master's session, a hub's pull and a device's push read the log up to its flushed id, after an older engine's replication logs (#10078). The log's thread, an open and a close delete the segments below the mark but the last; a master and a hub keep what a reader they serve has not had and a size for those away (a master: every segment unless told), a device what its hub has not acknowledged, and a store that has fed keeps all in a role that does not feed. An older engine's replication logs go first (#10080). A memory graph's open applies the records above its image's position, and its checkpoint deletes the segments the image holds, by the same rules, and an older engine's `.txn` files (#10079). Its image begins with eight octets that an engine before the log refuses (#10080) |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
 | `transaction-id.dat` | the highest id applied whole: the mark a store's replay goes by | commits, and a slave's applies, as the last write of each |
 | `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` as the last thing it does, unless some of the store could not be saved (#10021) |
@@ -209,8 +212,9 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
 *Drawn from:* `commit-log.lisp` (its head, `open-commit-log`,
-`%retire-segments`) and `transactions.lisp` (`open-store-log`,
-`close-store-log`) at the #10077 branch;
+`%retire-one`) and `transactions.lisp` (`open-store-log`,
+`close-store-log`, `log-retire-floor`, `retire-log`) at the #10080
+branch;
 `graph.lisp:537-709, 974-1281, 1442-1584`;
 `allocator.lisp:3-8, 211-224`; `linear-hash.lisp:61-64, 280-317, 658-779`;
 `ve-index.lisp:8-11, 144-159`; `vev-index.lisp:12-14, 174-189`;
@@ -351,8 +355,9 @@ is recursive (`utilities.lisp:602-612`,
 `rw-lock.lisp:257-264`, `linear-hash.lisp:337-340`).
 
 *Drawn from:* `commit-log.lisp` (`%flusher-loop`,
-`commit-log-flush-soon`, `%end-flusher`, `commit-log-wait-flushed`, the
-struct's `lock`), `transaction-streaming.lisp`
+`commit-log-flush-soon`, `commit-log-retire-soon`, `%end-flusher`,
+`commit-log-wait-flushed`, the struct's `lock`) and `transactions.lisp`
+(`retire-log`, `call-as-log-reader`) at the #10080 branch; `transaction-streaming.lisp`
 (`make-slave-session-handler`, `stream-log-records`, `await-feed`,
 `follow-master`, `receive-record`, `apply-received-record`) and
 `peer-streaming.lisp` (`flush-feed`, `serve-pull`, `peer-receive-push`,

@@ -9,9 +9,10 @@ confirm, and the feed's model of 2026-12-26 sections 4 and 7 (section
 14, points 11 and 12). The memory graph's model of 2026-12-29 wrote out
 section 8 (section 14, point 13, which he confirmed on 2026-12-29), and
 the model of the retirement that day section 17 (section 14, point 14,
-for him to confirm). Of the units of section 15 the lock, the log's
-writer, the feed and the memory graph's journal are built; the numbers
-come from a throwaway prototype (section 3).
+which he confirmed with the plan on 2026-12-30). Of the units of
+section 15 the lock, the log's writer, the feed, the memory graph's
+journal and the retirement with the image's stamp are built; the
+numbers come from a throwaway prototype (section 3).
 
 This is the first of three designs. The second is checkpoints and
 recovery after a power loss; the third is what a reader can see while
