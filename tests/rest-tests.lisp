@@ -1001,3 +1001,45 @@ that of the pipe."
               '("sh" "-c" "exec openssl \"$@\"" "sh")))
         (is-true (graph-db::auth-rest-user "alice" "s3cret"))
         (is-false (graph-db::auth-rest-user "alice" "s3cre"))))))
+
+(defun %rest-htpasswd-p ()
+  "True when the htpasswd of Apache httpd is where *HTPASSWD-BIN* says."
+  (ignore-errors
+   (search "passwordfile"
+           (nth-value 1 (uiop:run-program
+                         (uiop:ensure-list graph-db::*htpasswd-bin*)
+                         :error-output :string :ignore-error-status t)))))
+
+(test rest-users-by-the-real-htpasswd
+  "Added, checked, given another password and removed, in a folder with a
+space and a letter outside a western code page in its name.  A password
+goes through both programs whole: quotes, a percent sign, an accent."
+  (if (not (and (%rest-htpasswd-p) (%rest-openssl-p)))
+      (skip "needs htpasswd and openssl")
+      (with-temp-directory (dir)
+        (let* ((folder (merge-pathnames
+                        (make-pathname
+                         :directory (list :relative
+                                          (format nil "a ~C"
+                                                  (code-char 1046))))
+                        dir))
+               (graph-db::*rest-passwd-file*
+                 (merge-pathnames "rpasswd" folder))
+               (odd (format nil "a \"b\" %PATH% $x \\ ~C" (code-char 233))))
+          (ensure-directories-exist folder)
+          (flet ((may (user password)
+                   (and (graph-db::auth-rest-user user password) t)))
+            (graph-db::add-rest-user "alice" "first")
+            (graph-db::add-rest-user "bob" odd)
+            (is (equal '(t nil t nil)
+                       (list (may "alice" "first") (may "alice" "second")
+                             (may "bob" odd) (may "bob" "a"))))
+            (graph-db::add-rest-user "alice" "second")
+            (is (equal '(nil t t)
+                       (list (may "alice" "first") (may "alice" "second")
+                             (may "bob" odd))))
+            (graph-db::delete-rest-user "alice")
+            (is (equal '(nil t)
+                       (list (may "alice" "second") (may "bob" odd))))
+            (is (= 1 (length (uiop:read-file-lines
+                              graph-db::*rest-passwd-file*)))))))))

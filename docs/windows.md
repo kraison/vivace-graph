@@ -251,7 +251,7 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   line.
 - `add-rest-user` and `delete-rest-user` need `htpasswd` from Apache httpd
   2.4: by its name from the `PATH`, or where `graph-db::*htpasswd-bin*`
-  says. They have been tried on Windows with a stand-in only.
+  says. Tried with Apache Lounge's build of 2.4.72 (2026-12-30).
 - The file may have Windows line ends or others, on any system.
 
 ## TLS
