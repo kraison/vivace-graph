@@ -200,19 +200,28 @@ with it.  NIL on a Lisp but SBCL."
                text functions)))
 
 (defun %reporting-failures (app debug)
-  "The clack APP, which answers 500 when it signals an error, and logs it
-without what the request carried.  Lack's own report prints the request
-whole, and Clack's the error as it is (GH #10088).  With DEBUG the error
+  "The clack APP, which answers 500 when it fails, and logs it without
+what the request carried.  Lack's own report prints the request whole,
+and Clack's the error as it is (GH #10088).  With DEBUG what it signals
 goes on, to the debugger."
   (lambda (env)
-    (block nil
-      (handler-bind
-          ((error (lambda (condition)
-                    (%log-failure condition env)
-                    (unless debug
-                      (return (list 500 '()
-                                    (list "Internal Server Error")))))))
-        (funcall app env)))))
+    (flet ((failed (condition)
+             (%log-failure condition env)
+             (list 500 '() (list "Internal Server Error")))
+           (run () (funcall app env)))
+      (block nil
+        (handler-bind ((error (lambda (condition)
+                                (let ((answer (failed condition)))
+                                  (unless debug (return answer))))))
+          (if debug
+              (run)
+              ;; No ERROR: a full stack or heap, a time limit.  Nobody
+              ;; else takes it before the debugger, which ends a server
+              ;; that has none (GH #10106).  Logged once unwound: there
+              ;; may be no stack left to do it on.
+              (handler-case (run)
+                ((and serious-condition (not error)) (condition)
+                  (failed condition)))))))))
 
 (defun start-http-listener (app &key (port 5000) (address "127.0.0.1")
                                   debug silent)

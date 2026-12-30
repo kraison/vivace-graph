@@ -981,3 +981,48 @@ carries after its path is left out whole."
                   (signals error (funcall app '(:path-info "/debugged"))))))
     (is-true (search "/debugged" text))
     (is-true (search "for the debugger" text))))
+
+;;; --- GH #10106: a request that is no ERROR when it fails ------------------
+
+(defun %endless (n)
+  (1+ (%endless (1+ n))))
+
+(test a-request-that-overflows-the-stack-answers-500
+  "And is logged, and the server goes on.  The debugger ended the process,
+or held the request for good."
+  #+ecl (skip "ECL does not survive this (#495).")
+  #-ecl
+  (flet ((app (env)
+           (if (equal "/" (getf env :path-info))
+               (%http-hello env)
+               (%endless 0))))
+    (with-listener (server port #'app)
+      (let ((text (%call-with-server-output
+                   (lambda ()
+                     (loop repeat 3
+                           do (with-http-client (client port)
+                                (%http-send client (%http-lines
+                                                    "GET /deep HTTP/1.0"))
+                                (is (eql 500 (%http-status
+                                              (%http-until-closed
+                                               client 20))))))))))
+        (is-true (search "/deep" text))
+        (is (equal "hello" (%http-get port)))))))
+
+(test deeply-nested-json-is-no-end-of-a-server
+  "Nobody has to log in to send it."
+  #+ecl (skip "ECL does not survive this (#495).")
+  #-ecl
+  (with-http-rest ()
+    (flet ((nested (n)
+             (concatenate 'string
+                          (make-string n :initial-element #\[)
+                          (make-string n :initial-element #\]))))
+      (let ((status nil))
+        (%call-with-server-output
+         (lambda ()
+           (setf status (nth-value
+                         1 (http-json "/graph/none/query" :method :post
+                                      :content (nested 200000))))))
+        (is (eql 500 status)))
+      (is (eql 401 (nth-value 1 (http-json "/graph/none")))))))

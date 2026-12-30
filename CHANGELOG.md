@@ -1308,6 +1308,14 @@ between releases; cutting a release renames it to the new version and dates it.
   error's own text has the password it reads `***`. Any other secret that
   a procedure puts into its errors is still logged.
 
+- **A request that overflows the stack no longer ends the server**
+  (#10106), on every system. A body of deeply nested JSON did, from
+  anybody who could connect: a full stack is no `error`, nothing took it,
+  and a server without SBCL's debugger ended, with every store it had open.
+  `start-rest` and `start-gui` now answer 500 and go on, for a full heap
+  and a time limit that a handler lets pass too. A host that serves
+  `make-gui-app` through a listener of its own needs the same there.
+
 - **The GUI on Windows asks for no file but its own** (#10012). A request
   path went into a file name as it came, and Windows reads some names in
   another way: for `/%5C%5CHOST%5Cshare%5Cx` it logs in at HOST as the user
