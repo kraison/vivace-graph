@@ -1380,3 +1380,23 @@ GH #255.)
   through to leave them out (#10080 is to retire what is pushed).
   Not measured: `linux-xeon-1`, where a flush takes 0.03 ms and a
   store on disk gained from the log; a lazy graph; ECL.
+
+- **#10080, an open reads a segment in pieces** (`bench-log-open`,
+  `tests/perf/log-open-rate.lisp`, normal scale: the seconds
+  `open-commit-log` takes for a log of 64 MiB). SBCL 2.6.6,
+  2026-12-30, two builds by turns, three rounds, median and range:
+  a record read with two calls, its head and its body (4403799), and
+  the segment read in pieces of 1 MiB (7d83b5e). `linux-xen-1` only,
+  busy with other work: load 17 on 30 cores.
+
+  | Records with a body of | Two calls a record | In pieces |
+  |---|---|---|
+  | 150 octets (392,000 of them) | 3.38 (3.32 to 3.56) | 0.46 (0.39 to 0.53) |
+  | 1,000 octets (66,000) | 0.93 (0.78 to 1.07) | 0.36 (0.32 to 0.37) |
+
+  Seven times for small records, 2.6 times for large ones, where the
+  CRC of the octets is most of what is left. The 256 MiB that a hub
+  keeps by default (`*log-keep-size*`) so costs an open about 1.8 s
+  of small records or 1.4 s of large ones here, where it was 11.5 s
+  as first measured. Not measured: `linux-xeon-1`; a cold page cache
+  (the log was written just before); ECL and CCL.
