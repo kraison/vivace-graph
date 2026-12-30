@@ -1376,8 +1376,9 @@ as OPEN-GRAPH does (GH #176)."
 ;; and nils the tables.  With :SNAPSHOT-P NIL, for a store that has
 ;; stopped, and when the log cannot be flushed, there is none: the log
 ;; keeps what is above the last image, and the next open applies it (GH
-;; #10079; the spec's section 8).  An image that cannot be written still
-;; fails the close.
+;; #10079; the spec's section 8).  Nor on Windows while another program
+;; holds the old image (GH #10107).  Any other error of the image fails the
+;; close.
 (defmethod close-graph :before ((graph memory-graph-mixin) &key (snapshot-p t))
   (when (and (graph-open-p graph) snapshot-p)
     (handler-case (%write-memory-checkpoint graph)
@@ -1385,6 +1386,11 @@ as OPEN-GRAPH does (GH #176)."
         (log:warn "~A has stopped: its close writes no image"
                   (graph-name graph)))
       (commit-not-durable (c)
+        (log:warn "~A closes without an image: ~A" (graph-name graph) c))
+      #+win32
+      (win32-error (c)
+        (unless (eql +error-sharing-violation+ (win32-error-code c))
+          (error c))
         (log:warn "~A closes without an image: ~A" (graph-name graph) c)))))
 
 ;;; ---------------------------------------------------------------------------

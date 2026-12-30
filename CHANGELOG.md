@@ -639,6 +639,12 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A memory graph on Windows can be closed while another program holds
+  its image file** (#10107), a virus scanner for instance. The close
+  failed after a second and left the store open and marked as not closed,
+  so that the next plain `open-graph` refused it. It now closes without a
+  new image and logs that; the commit log has what the old one lacks.
+
 - **A full server on Windows holds few of the connections it refuses**
   (#10089). It waited up to two seconds for each, with a thread, so that
   its answer arrives, and a hundred silent clients took a hundred threads.

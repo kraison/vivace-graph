@@ -88,6 +88,11 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   then is logged and the file keeps its zeros. After such a cut, or a
   kill, the next open cuts the last file; it waits as long, and signals
   when it cannot (tried with the file held mapped, 2026-12-28).
+- **A memory graph's image that another program holds** (`graph.img`) is
+  waited for, up to a second. A checkpoint then signals a `win32-error`
+  with code 32, and the graph goes on. A close goes through without a new
+  image and logs a warning: the next open reads the old one and the
+  commit log (#10107).
 - A master's session, a hub's pull and a device's push read the log's
   files while it is appended to, through a handle of their own.
 - An engine before the commit log wrote a file for each commit, and a
