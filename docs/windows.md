@@ -114,7 +114,13 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   deletes segments beside open handles). A log deletes segments while
   the store runs since #10080, from a thread of its own; one that
   another program holds open stays, with every later one, and goes the
-  next time (`%retire-one`). The tests still make stores
+  next time (`%retire-one`); so does an older engine's replication log
+  at an open. Tried on Windows at 4010a33, 2026-12-30, with files
+  really held, while a store ran, at a close, at an open and at a
+  memory hub's checkpoint: none failed or waited, and what was held
+  went once it was let go. A replication log held without sharing
+  even reads stops the retirement meanwhile, with an error logged at
+  each try (#10110). The tests still make stores
   that do (`*commits-to-files-p*`). There a commit does not wait for a
   program that holds its
   file, a virus scanner for instance: it marks the file as applied, logs a
