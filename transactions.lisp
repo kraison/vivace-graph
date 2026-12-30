@@ -4545,6 +4545,8 @@ none of its segments go (LOG-RETIRE-FLOOR)."
   (and (commit-log graph)
        (commit-log-feed-p (commit-log-directory (commit-log graph)))))
 
+;; A test swaps it; ECL would compile a same-file call directly.
+(declaim (notinline log-retire-floor))
 (defun log-retire-floor (graph &key closing)
   "=> the id at or below which GRAPH's commit log may let go of segments,
 and the octets of them to keep; or NIL: nothing may go.  With the

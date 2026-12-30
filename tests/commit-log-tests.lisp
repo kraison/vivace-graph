@@ -2054,3 +2054,32 @@ and one more."
                (is (= 1 (length sizes)) "~D reads at the end" sizes)
                (is (<= (first sizes) 4096) "~D octets" sizes)))
         (graph-db::close-commit-log log)))))
+
+(test a-retirement-that-errs-leaves-the-log-s-thread
+  "What the store's function signals is logged: the thread goes on, for
+the next retirement and for a flush."
+  (%lg-with-directory (dir)
+    (%lg-fill dir (%lg-some '(1 2)))
+    (let* ((calls 0)
+           (log (graph-db::open-commit-log
+                 dir :retire (lambda ()
+                               (when (= 1 (incf calls))
+                                 (error "the store's floor failed"))
+                               (values 2 0)))))
+      (unwind-protect
+           (progn
+             (%lg-append log 3 (%lg-body 10))
+             (graph-db::commit-log-retire-soon log)
+             (is-true (%lg-wait-until (lambda () (= 1 calls)) 1))
+             (is (= 2 (%lg-count-files dir)))
+             (is-true (bt:thread-alive-p (graph-db::commit-log-flusher log)))
+             (graph-db::commit-log-retire-soon log)
+             (is-true (%lg-wait-until
+                       (lambda () (= 1 (%lg-count-files dir))) 1))
+             (graph-db::commit-log-flush-soon log)
+             (is-true (%lg-wait-until
+                       (lambda ()
+                         (= (graph-db::commit-log-flushed log)
+                            (graph-db::commit-log-appended log)))
+                       1)))
+        (graph-db::close-commit-log log)))))

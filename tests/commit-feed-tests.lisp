@@ -1535,3 +1535,120 @@ where its feed starts, and sends every transaction above that."
                  (is (< (first (last starts)) (first starts)))))
           (loop for (nil . copy) in copies
                 do (ignore-errors (%delete-temp-directory copy))))))))
+
+(test a-session-whose-segment-went-ends
+  "Its floor keeps that from happening.  If a segment goes all the same
+with a record the session has not had, the session ends and says why:
+the slave connects again, and is looked at as any other."
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (%fd-with-master (g dir)
+      (let ((first (%fd-commits 3))
+            (gate (bt:make-semaphore))
+            (calls 0)
+            (said nil))
+        (%af-call-swapping
+         'graph-db::stream-log-records
+         (lambda (old)
+           (lambda (graph session)
+             ;; The first read goes through; the next ones wait.
+             (when (< 1 (incf calls))
+               (bt:wait-on-semaphore gate :timeout 60))
+             (funcall old graph session)))
+         (lambda ()
+           (setf said
+                 (%fd-logged-during
+                  (lambda ()
+                    (%fd-call-with-session
+                     g 0
+                     (lambda (client session)
+                       (is (equal first (%fd-take client 3)))
+                       (is-true (%lg-wait-until (lambda () (< 1 calls)) 5))
+                       ;; Past its place, and the segments go under it.
+                       (%fd-commits 40)
+                       (is (plusp (graph-db::commit-log-retire
+                                   (graph-db::commit-log g)
+                                   (%fd-mark g))))
+                       (bt:signal-semaphore gate :count 10000)
+                       (is-true (%fd-ends-p session))
+                       (is (null (ignore-errors
+                                  (%fd-next client 1/2)))))))))))
+        (is (search "was retired before its reader had all of it" said)
+            "~S" said)))))
+
+(test a-close-that-cannot-have-its-floor-retires-nothing
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (let ((due nil))
+        (%fd-with-opened (g (%fd-make-master dir :log-keep-size 0))
+          ;; Nothing goes while it runs either.
+          (%af-call-swapping
+           'graph-db::log-retire-floor
+           (lambda (old)
+             (declare (ignore old))
+             (lambda (&rest arguments)
+               (declare (ignore arguments))
+               (error "the floor cannot be read")))
+           (lambda ()
+             (setf due (%fd-commits 30))
+             (is (< 2 (length (%fd-segments g))))
+             (finishes (%fd-close g)))))
+        (%fd-with-opened (g (%fd-open-master dir))
+          (is (equal due (%fd-log-ids g))))))))
+
+(test an-older-log-goes-once-its-reader-is-past-it
+  "Two of them with records: a reader inside the second keeps it, and
+lets the first go; one that another program holds stays for the next
+time, with all after it."
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (let ((old nil))
+        (%fd-with-opened (g (%fd-make-master dir))
+          (dotimes (i 4) (%sv-commit (format nil "o~D" i)))
+          (%fd-close g)
+          (let* ((tx (graph-db::persistent-transaction-directory g))
+                 (log (graph-db::open-commit-log tx))
+                 (records (%lg-kinds log)))
+            (graph-db::close-commit-log log)
+            (setf old (%fd-age g))
+            ;; The first two in one log, the others in the next.
+            (flet ((write-log (records)
+                     (%sv-write-file
+                      (graph-db::replication-log-pathname
+                       g (first (first records)))
+                      (%sv-octets (loop for (id nil body) in records
+                                        collect (%fd-with-id id body))))))
+              (write-log (subseq records 0 2))
+              (write-log (subseq records 2)))
+            (delete-file (graph-db::replication-log-pathname
+                          g (1+ (fourth old))))))
+        (%fd-with-opened (g (%fd-open-master dir))
+          (flet ((older ()
+                   (sort (remove-if-not (lambda (name)
+                                          (search "replication-" name))
+                                        (%fd-tx-names g))
+                         #'string<)))
+            (let ((both (older)))
+              (is (= 2 (length both)))
+              (setf (graph-db::graph-log-keep-size g) 0)
+              (graph-db::call-as-log-reader
+               g (lambda () (third old))
+               (lambda (starts-above)
+                 (is (= (1- (first old)) starts-above))
+                 ;; Held: nothing goes, and it is no error.
+                 (%af-call-swapping
+                  'graph-db::%delete-file
+                  (lambda (old-function)
+                    (lambda (file &rest keys)
+                      (if (search "replication-" (file-namestring file))
+                          (error "~A is held" file)
+                          (apply old-function file keys))))
+                  (lambda ()
+                    (is (= 0 (graph-db::retire-log g)))
+                    (is (equal both (older)))))
+                 ;; The first, which the reader is past; not the
+                 ;; second, which it is inside.
+                 (graph-db::retire-log g)
+                 (is (equal (rest both) (older)))
+                 (is (= (second old) (graph-db::feed-starts-above g)))))
+              (graph-db::retire-log g)
+              (is (null (older))))))))))

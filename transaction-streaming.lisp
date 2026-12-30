@@ -299,6 +299,8 @@ header: the log's own header has 0."
     (write-packet body socket :start +tx-header-size+
                               :end (record-packets-end body))))
 
+;; A test holds it up; ECL would compile a same-file call directly.
+(declaim (notinline stream-log-records))
 (defun stream-log-records (graph session)
   "Send SESSION's slave each transaction of GRAPH's commit log above the
 last id it was sent, up to the flushed one, or until GRAPH's replication
