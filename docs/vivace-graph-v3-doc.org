@@ -3350,7 +3350,14 @@ its own root, and the frontend names its assets and the API by
 relative URL, so the same build serves at ~/~ and under ~/gui/~. A
 request for the bare mount root (~/gui~) is redirected to ~/gui/~
 first: relative URLs resolve under the mount only from a directory
-URL. Keyword arguments:
+URL.
+
+The host's listener has to take what a request signals, and not only an
+~error~: a body of deeply nested JSON, 20 KB of it, fills the stack before
+the GUI sees the request. That is a ~storage-condition~, which Clack's own
+server lets through to the debugger, and an image without one ends.
+~start-gui~ answers 500 (GH #10106); wrap the application in a handler for
+~serious-condition~ for the same. Keyword arguments:
 
 - ~:static-root~ — the asset directory; defaults to
   ~(graph-db.gui:gui-static-root)~, the ~gui/static/~ of the loaded

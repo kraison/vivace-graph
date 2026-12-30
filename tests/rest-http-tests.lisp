@@ -965,6 +965,11 @@ the method, the path, the error and the functions that ran."
           (is-false (%says-secret-p text) "~A" text)
           (is-true (search "A procedure that says " text)))))))
 
+(test a-password-that-is-no-text-hides-nothing-else
+  "A request may lack one, or have a number there or an empty string."
+  (let ((graph-db::*request-secrets* (list nil "" 7 "s3c")))
+    (is (equal "7 of ***" (graph-db::%without-secrets "7 of s3c")))))
+
 (test an-app-that-signals-is-reported-without-the-query
   "START-GUI's too, whose app has no login.  What a request's address
 carries after its path is left out whole."
