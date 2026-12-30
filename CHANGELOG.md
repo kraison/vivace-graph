@@ -243,7 +243,14 @@ between releases; cutting a release renames it to the new version and dates it.
     before the commit log left a master or a peer are the oldest part
     of what it sends, and go by the same rules: on a hub and on a
     master that is given a size they are deleted once nobody needs
-    them. A master with no size keeps them.
+    them. A master with no size keeps them, and so does any open of
+    such a store in a role that does not feed. **A store whose commit
+    log an `experiment` build since #10077 made over a store that
+    already held transactions** has a first segment numbered 1, with
+    its first record above the mark of that day: until that segment
+    goes, such a log is taken to start at 0. A master made that way
+    from a plain store, with no replication logs, so still sends a new
+    slave its log from that record on, as before this change.
 
 - **A memory graph's journal is the commit log** (#10079, the fourth
   unit of #10085). A memory graph commits as a store on disk does: one

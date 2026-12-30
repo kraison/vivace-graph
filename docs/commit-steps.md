@@ -212,8 +212,8 @@ kills a process while its log retires. The rules are
 | | Step | Done by | A kill before it leaves |
 |---|---|---|---|
 | 1 | Take the readers' lock: no reader is taken on until the last delete | `log-readers-lock` | |
-| 2 | The floor: the highest id the store's files hold; for a master and a hub no further than what each reader has had, with the size they keep; for a device no further than its push-ack; nothing for a store that has fed, in a role that does not | `log-retire-floor` | |
-| 3 | Delete an older engine's replication logs at or below the floor, the oldest first, while what is kept is the size or more; the last of them only when the commit log goes on where it ends | `retire-older-logs` | the later ones, which the feed starts with |
+| 2 | The floor: the highest id the store's files hold; for a master and a hub no further than what each reader has had, with the size they keep; for a device no further than its push-ack; nothing for a store that has fed (its note, or an older engine's replication logs), in a role that does not | `log-retire-floor`, `feeds-from-log-p` | |
+| 3 | Delete an older engine's replication logs at or below the floor, the oldest first, while what is kept is the size or more; the last of them only when the commit log goes on where it ends; all of them once the commit log's own start is past their end, since the feed no longer starts with them | `retire-older-logs` | the later ones, which the feed starts with |
 | 4 | Delete the segments that hold nothing above the floor, but the last and the size, the oldest first | `commit-log-retire` | the later ones: a log that opens, and starts where its oldest segment's header says |
 
 - **Where the log starts is in the oldest segment that is left**: its
@@ -232,7 +232,13 @@ kills a process while its log retires. The rules are
 - **A segment that cannot be deleted**, on Windows while another
   program has it open, stays with every later one, and goes the next
   time.
-- **A log in doubt retires nothing.**
+- **A log in doubt retires nothing.** **An open and a close do not
+  fail for a retirement**: what could not be looked at is logged, and
+  the log's thread or the next open looks again.
+- **An open's own checkpoint leaves a device's pull marker**: the
+  first open of a memory graph whose image is not stamped writes one
+  before the device has repaired a pull that a kill cut
+  (`%write-memory-checkpoint`'s `opening`).
 
 ## The locks of step 8
 

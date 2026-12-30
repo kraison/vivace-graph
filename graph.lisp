@@ -1298,7 +1298,7 @@ policy.dat's ~S; the file wins."
           (replay-commit-log graph)
           ;; What the store holds now may go from its log (GH #10080).
           (if (uses-commit-log-p graph)
-              (retire-log graph)
+              (retire-log-at-open graph)
               (close-store-log graph))
           ;; The heap is collected where a leak can be: on a recovering
           ;; open, or when the caller asks.  GC-HEAP walks every node,

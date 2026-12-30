@@ -1101,3 +1101,64 @@ older engine refuses, and holds every node."
           (is (search "Unsupported memory-image format v12" said)
               "lazy ~A: ~A" lazy said))
         (is (equalp octets (%ml-image-octets loc)) "lazy ~A" lazy)))))
+
+;;; --- What the review of #10080 found --------------------------------------
+
+(test an-older-device-s-pull-stays-pending-after-a-kill
+  "A-PULL-STAYS-PENDING-AFTER-A-KILL's twin for a store whose image is
+not stamped: its first open under this engine writes an image, and that
+checkpoint must not take up the marker of a pull that the kill cut."
+  (%ml-with-peer-store (path)
+    (let ((copy nil) (pulled nil))
+      (let ((graph-db::*commits-to-files-p* t))
+        (%rl-with-graph (g (pcd-memory-device #'graph-db::make-memory-graph
+                                              path))
+          (with-transaction () (make-pv-doc :title "mine"))
+          (graph-db::checkpoint-memory-graph g)
+          (setf pulled (pv-ship g (gen-id) (pv-data "pulled" 0.25 0.75)))
+          (is (equal '("mine" "pulled") (%ml-titles g)))
+          (setf copy (%ml-crash g))))
+      (is-false (%ml-image-stamped-p copy))
+      (%rl-with-graph (g (pcd-memory-device #'graph-db::open-memory-graph
+                                            copy))
+        (is-true (%ml-image-stamped-p copy))
+        (is (equal '("mine") (%ml-titles g)))
+        (is (null (lookup-vertex pulled)))
+        (is-true (probe-file (graph-db::peer-resync-needed-file g)))
+        (is-true (probe-file (graph-db::peer-pull-pending-file g)))))))
+
+(test a-crash-at-each-step-of-a-checkpoint-over-older-files
+  "A kill between the first open's image and its deletes leaves a
+stamped image beside an older engine's .txn files: the next checkpoint
+deletes them, and a kill before each of its steps leaves a store that
+opens with every commit."
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%ml-with-store (loc)
+      (let ((left nil) (names '("a" "b" "c")))
+        (%ml-with-graph (g (%ml-make-older loc))
+          (mapc #'%ml-person names))
+        ;; The first open, killed before it deletes a file.
+        (%ml-call-at 'graph-db::clear-memory-journal
+                     (lambda ()
+                       (unless left
+                         (let ((copy (make-temp-directory)))
+                           (push copy *ml-copies*)
+                           (graph-db::%copy-directory-tree loc copy)
+                           (setf left (namestring copy)))))
+                     (lambda ()
+                       (close-graph (%ml-open loc) :snapshot-p nil)))
+        (is-true (%ml-image-stamped-p left))
+        (is (= 3 (length (%ml-txn-files left))))
+        (let ((crashes nil))
+          (%ml-with-graph (g (%ml-open left))
+            (is (equal names (%m-names g)))
+            (is (= 3 (length (%ml-txn-files left))))
+            (%ml-person "d")
+            (setf crashes (%ml-crashes-of-a-checkpoint g))
+            (is (null (%ml-txn-files left))))
+          (loop for (step . copy) in crashes
+                do (%ml-with-graph (g (%ml-open copy))
+                     (is (equal '("a" "b" "c" "d") (%m-names g))
+                         "before ~A" step)))
+          (is (member 'graph-db::%delete-journal-file
+                      (mapcar #'car crashes))))))))

@@ -827,9 +827,10 @@ journal is cleared on checkpoint (GH #65) -- so the old advice to delete it and
 recover from the journal was actively wrong (it discards the graph and 'succeeds'
 onto an empty one).  Say what remedies actually exist instead."
   (error "Unsupported memory-image format v~D at ~A (this build reads v5, v6, ~
-v7, v8, v9, v10 and v11, writing v10 and v11).  This image is the ONLY durable record of a ~
-cleanly-closed memory graph -- the commit log's segments that it holds are ~
-retired after every checkpoint, so deleting the image discards the graph, ~
+v7, v8, v9, v10 and v11, writing v10 and v11).  This image is the ONLY ~
+durable record of a cleanly-closed memory graph -- the commit log's ~
+segments that it holds are retired after every checkpoint, so deleting ~
+the image discards the graph, ~
 it does not recover it.  Open it with a build that reads v~D."
          ver file ver))
 
@@ -1205,14 +1206,15 @@ segment first."
         (log:warn "The commit log in ~A keeps what its image holds: ~A"
                   (commit-log-directory log) c)))))
 
-(defun %write-memory-checkpoint (graph)
+(defun %write-memory-checkpoint (graph &key opening)
   "Write GRAPH's image and let go of what it holds, with the manager lock:
 a commit meanwhile would be in neither, a pulled write would lose its
 marker (GH #573).  In this order: the log is flushed; the image, with
-the highest id applied as its position; a device's pull-pending marker;
-an older engine's .txn files; and the segments before a new one that
-RETIRE-LOG lets go of (GH #10079, #10080; the spec's sections 8 and 17).
-Signals STORE-NOT-ACCEPTING-ERROR for a store that has stopped."
+the highest id applied as its position; a device's pull-pending marker,
+unless this is an open's (OPENING); an older engine's .txn files; and
+the segments before a new one that RETIRE-LOG lets go of (GH #10079,
+#10080; the spec's sections 8 and 17).  Signals
+STORE-NOT-ACCEPTING-ERROR for a store that has stopped."
   (with-transaction-manager-lock ((transaction-manager graph))
     ;; Part of a commit may be in its tables.
     (check-store-not-stopped graph)
@@ -1225,7 +1227,11 @@ Signals STORE-NOT-ACCEPTING-ERROR for a store that has stopped."
         (commit-log-flush log))
       (write-memory-image graph)
       (setf (image-position graph) position)
-      (when (and (peer-graph-p graph) (eq (peer-role graph) :device))
+      ;; Not an open's: what a kill took of a pull is not in this
+      ;; image, and START-REPLICATION has yet to see the marker
+      ;; (GH #573, #10080).
+      (when (and (peer-graph-p graph) (eq (peer-role graph) :device)
+                 (not opening))
         (clear-peer-pull-pending graph))
       (clear-memory-journal graph)
       (when log
@@ -1304,7 +1310,7 @@ caller's abort guard.  Returns GRAPH."
                (recover-transactions graph)
                (replay-commit-log graph)
                (if (uses-commit-log-p graph)
-                   (retire-log graph)
+                   (retire-log-at-open graph)
                    (close-store-log graph))))
         (if (eq image-restore-result :structural)
             ;; v2 image: views/indexes/spatial were restored structurally.
@@ -1380,7 +1386,7 @@ caller's abort guard.  Returns GRAPH."
   ;; image: one that such an engine refuses is written, once (GH #10080).
   (unless (or (files-engine-p graph)
               (image-stamped-p (memory-image-file (location graph))))
-    (%write-memory-checkpoint graph))
+    (%write-memory-checkpoint graph :opening t))
   (start-replication graph :package package)
   graph)
 

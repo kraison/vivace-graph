@@ -879,7 +879,7 @@ one that counts."
           (system graph-db::*system-directory*)
           (registry graph-db::*type-registry*)
           (interval graph-db::*log-flush-interval*)
-          (frontiers '()) (ahead '()))
+          (frontiers '()) (ahead '()) (pulls 0))
       ;; For the log's thread too.
       (setf graph-db::*log-flush-interval* 2)
       (unwind-protect
@@ -891,8 +891,15 @@ one that counts."
                                  (let ((*graph* hub)
                                        (graph-db::*system-directory* system)
                                        (graph-db::*type-registry* registry))
-                                   (dotimes (i 25)
-                                     (toy-person (format nil "w~D-~D" w i)))))
+                                   ;; Until two pulls are through at
+                                   ;; least: the test is of pulls beside
+                                   ;; commits, on any machine.
+                                   (loop for i from 0
+                                         while (and (< i 5000)
+                                                    (or (< i 25)
+                                                        (< pulls 2)))
+                                         do (toy-person
+                                             (format nil "w~D-~D" w i)))))
                                :name "feed test writer")))))
         (loop with cursor = 0
               while (some #'bt:thread-alive-p writers)
@@ -900,6 +907,7 @@ one that counts."
                      (%pf-pull hub cursor)
                    (declare (ignore shipped authored))
                    (push frontier frontiers)
+                   (incf pulls)
                    (unless (<= frontier
                                (graph-db::commit-log-flushed-id log))
                      (push frontier ahead))
@@ -1128,3 +1136,39 @@ as held."
           (%pf-pull-as hub (1- start))
         (is (= 2 (length shipped)))
         (is (null authored))))))
+
+;;; --- What the review of #10080 found --------------------------------------
+
+(test an-older-peer-opened-plain-keeps-its-feed
+  "An engine before the log wrote no note that its store feeds; its
+replication logs say so.  Opened once as a plain store, a device still
+has every op it has yet to push, and a hub its feed: on disk and in
+memory."
+  (loop for (role memory-p) in '((:device nil) (:hub nil)
+                                 (:device t) (:hub t))
+        do (%rl-with-store (path)
+             (%rl-with-graph (g (%pk-make path role memory-p))
+               (%pk-commit "one")
+               (%pk-commit "two")
+               (is (= 2 (length (%pk-feed g))) "~A ~A" role memory-p))
+             (is (not (probe-file
+                       (merge-pathnames
+                        (format nil "tx/~A" graph-db::*log-feed-name*)
+                        path))))
+             ;; A script, or MIGRATE-GRAPH's read of its source.
+             (%rl-with-graph
+                 (g (if memory-p
+                        (graph-db::open-memory-graph *pu-graph-name* path)
+                        (open-graph *pu-graph-name* path
+                                    :buffer-pool-size 1000
+                                    :if-not-closed :recover)))
+               (is (equal '("one" "two") (%pk-codes g))
+                   "~A ~A" role memory-p))
+             (%rl-with-graph
+                 (g (if memory-p
+                        (%ml-open-peer path role)
+                        (%pf-open path role)))
+               (is (= 2 (length (%pk-feed g))) "~A ~A" role memory-p)
+               (when (eq role :device)
+                 (is (= 2 (length (%pf-unpushed g :upto :appended)))
+                     "memory ~A" memory-p))))))

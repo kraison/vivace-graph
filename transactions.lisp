@@ -2830,8 +2830,11 @@ pulled write that failed part way has left GRAPH to repair."
 ;;; hub has confirmed it re-homed.  The push feed's lower bound -- the device streams
 ;;; its own authored ops with feed-seq > push-ack.  Its own durable scalar (device
 ;;; tx-id space), distinct from the pull-cursor (hub tx-id space) and the own feed-seq.
-;;; Only an optimization: the hub dedups every op by op-id, so a device that loses its
-;;; push-ack merely re-streams already-applied ops (re-deduped), never double-applies.
+;;; The hub dedups every op by op-id, so a device that loses its
+;;; push-ack merely re-streams already-applied ops (re-deduped), never
+;;; double-applies.  It is also what the device's commit log may let go
+;;; of (LOG-RETIRE-FLOOR, GH #10080): an op at or below it is the hub's
+;;; to keep.
 (defgeneric peer-push-ack-file (graph)
   (:method (graph)
     (make-pathname :name "push-ack" :type "dat" :defaults (location graph))))
@@ -4541,9 +4544,14 @@ older format, which MIGRATE-GRAPH opens to read, gets none (GH #543)."
 (defun feeds-from-log-p (graph)
   "True when GRAPH's commit log is one that slaves or devices are sent
 from, by this role or an earlier one: a role that does not feed lets
-none of its segments go (LOG-RETIRE-FLOOR)."
+none of its segments go (LOG-RETIRE-FLOOR).  The note says so, and so do
+the replication logs of an engine before the commit log, which wrote no
+note: a store of such a master, hub or device may be opened first in a
+role that does not feed (GH #10080)."
   (and (commit-log graph)
-       (commit-log-feed-p (commit-log-directory (commit-log graph)))))
+       (or (commit-log-feed-p (commit-log-directory (commit-log graph)))
+           (all-replication-logs graph))
+       t))
 
 ;; A test swaps it; ECL would compile a same-file call directly.
 (declaim (notinline log-retire-floor))
@@ -4596,6 +4604,15 @@ segments went."
                    (retire-older-logs graph log mark keep)
                    (commit-log-retire log mark :keep keep))
                   (t 0)))))))
+
+(defun retire-log-at-open (graph)
+  "RETIRE-LOG for an open, which does not fail for it: what may go is
+looked at again by the log's thread, and by the next open."
+  (handler-case (retire-log graph)
+    (error (c)
+      (log:warn "~A retires nothing of its commit log at this open: ~A"
+                (graph-name graph) c)
+      0)))
 
 (defun call-as-log-reader (graph position function)
   "Call FUNCTION as a reader of GRAPH's feed whose last id is what

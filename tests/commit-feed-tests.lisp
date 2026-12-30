@@ -226,11 +226,13 @@ that is still to be applied, and no segment.  => the ids of all those."
           (graph-db::serialize-uint64 octets (first (first (last old))) 0)
           (%sv-write-file (graph-db::highest-transaction-id-file g)
                           octets))))
+    ;; Such an engine kept no log, and no note that one feeds.
     (dolist (file (uiop:directory-files tx))
-      (when (equal "vgl" (pathname-type file))
+      (when (or (equal "vgl" (pathname-type file))
+                (equal graph-db::*log-feed-name* (file-namestring file)))
         (delete-file file)))
-    ;; Such an engine made a replication log at each open, and its last
-    ;; one may hold nothing.
+    ;; It made a replication log at each open, and its last one may
+    ;; hold nothing.
     (unless left
       (%sv-write-file
        (graph-db::replication-log-pathname
@@ -1591,7 +1593,10 @@ the slave connects again, and is looked at as any other."
            (lambda ()
              (setf due (%fd-commits 30))
              (is (< 2 (length (%fd-segments g))))
-             (finishes (%fd-close g)))))
+             (finishes (%fd-close g))
+             ;; Nor does an open fail for it.
+             (%fd-with-opened (g (%fd-open-master dir :log-keep-size 0))
+               (is (equal due (%fd-log-ids g)))))))
         (%fd-with-opened (g (%fd-open-master dir))
           (is (equal due (%fd-log-ids g))))))))
 
@@ -1652,3 +1657,72 @@ time, with all after it."
                  (is (= (second old) (graph-db::feed-starts-above g)))))
               (graph-db::retire-log g)
               (is (null (older))))))))))
+
+;;; --- What the review of #10080 found --------------------------------------
+
+(test an-older-master-opened-plain-keeps-its-replication-logs
+  "An older engine wrote no note that its store feeds: its replication
+logs say so.  An open as a plain store, by a script or by
+MIGRATE-GRAPH's read of its source, lets none of them go."
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (let ((old nil) (plain nil))
+        (%fd-with-opened (g (%fd-make-master dir))
+          (dotimes (i 3) (%sv-commit (format nil "o~D" i)))
+          (%fd-close g)
+          (setf old (%fd-age g))
+          (is (not (member graph-db::*log-feed-name* (%fd-tx-names g)
+                           :test #'string=))))
+        (dotimes (i 2)
+          (%fd-with-opened (g (open-graph *ix-graph-name* (namestring dir)
+                                          :buffer-pool-size 1000))
+            (when (zerop i)
+              (setf plain (%fd-commits 20)))
+            (graph-db::retire-log g)
+            (is (= 2 (count-if (lambda (name) (search "replication-" name))
+                               (%fd-tx-names g))))
+            (is (equal plain (%fd-log-ids g)))))
+        (%fd-with-opened (g (%fd-open-master dir))
+          (is (= (1- (first old)) (graph-db::feed-starts-above g)))
+          (%fd-call-with-session
+           g 0
+           (lambda (client session)
+             (declare (ignore session))
+             (is (equal (append old plain) (%fd-take client 23))))))))))
+
+(test an-older-engine-s-store-comes-through
+  "The spec's test 6 as a whole: a master of an engine before the log,
+with a .txn file left and a slave inside its replication logs.  Opened
+by this engine, the slave gets the leftover commit and the rest in
+order; when it has them, and the store is told to keep none, the older
+logs go."
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (let ((old nil))
+        (%fd-with-opened (g (%fd-make-master dir))
+          (dotimes (i 3) (%sv-commit (format nil "o~D" i)))
+          (%fd-close g)
+          (setf old (%fd-age g :logged 2)))
+        (%fd-with-opened (g (%fd-open-master dir :log-keep-size 0))
+          (flet ((older ()
+                   (remove-if-not (lambda (name)
+                                    (search "replication-" name))
+                                  (%fd-tx-names g))))
+            (is (= (third old) (%fd-mark g)))
+            (is (= 1 (length (older))))
+            (%fd-call-with-session
+             g (first old)
+             (lambda (client session)
+               (declare (ignore session))
+               (let ((new (%fd-commits 40)))
+                 (is (equal (append (rest old) new)
+                            (%fd-take client 42)))
+                 (is (null (%fd-next client 1/2)))
+                 (is-true (%lg-wait-until
+                           (lambda ()
+                             (and (null (older))
+                                  (= 1 (length (%fd-segments g)))))
+                           5))
+                 (is (= (first (last new))
+                        (first (last (%fd-log-ids g)))))))))))
+      nil)))
