@@ -950,3 +950,21 @@ does, after its replay."
           (is (equal '("a" "b" "c" "d") (%m-names g)))
           (is (= 1 (length (%ml-segments copy))))
           (is (null (%ml-ids g))))))))
+
+(test a-memory-graph-draws-its-id-above-a-mark-with-no-record
+  "AN-ID-IS-DRAWN-ABOVE-A-MARK-WITH-NO-RECORD's twin: the mark is a file
+of a memory graph too, and its open raises it to the image's position
+at least (GH #10080, the spec's section 17)."
+  (%ml-with-store (loc)
+    (let ((lost nil))
+      (%ml-with-graph (g (%ml-make loc))
+        (mapc #'%ml-person '("a" "b" "c"))
+        (close-graph g :snapshot-p nil)
+        (setf lost (%fd-without-last-record
+                    (graph-db::persistent-transaction-directory g))))
+      (%ml-with-graph (g (%ml-open loc))
+        (is (equal '("a" "b") (%m-names g)))
+        (is (= lost (graph-db::load-highest-transaction-id g)))
+        (%ml-person "d")
+        (is (< lost (graph-db::load-highest-transaction-id g)))
+        (is (< lost (first (last (%ml-ids g)))))))))

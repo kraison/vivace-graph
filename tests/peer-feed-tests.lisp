@@ -1001,3 +1001,130 @@ the store, open."
       (%rl-with-graph (g (%pf-open path :device))
         (is (= 5 (length (%pf-unpushed g :upto :appended))))
         (is (= 0 (%pf-starts-above g)))))))
+
+;;; --- A device that is behind its hub's log (GH #10080) --------------------
+;;; The spec's section 17: it is sent its whole scope, and the hub takes
+;;; as its manifest what it acknowledges.
+
+(defun %pf-pull-as (hub cursor &key full (created #'identity))
+  "%PF-PULL from CURSOR; with FULL as a pull the device asked to be
+whole.  The device says it created (CREATED shipped) of the nodes it was
+shipped, and moves its cursor to the frontier."
+  (let ((device (graph-db::find-peer-device hub *ds-origin*)))
+    (%sv-with-socket-pair (near far)
+      (let ((session
+              (bt:make-thread
+               (lambda ()
+                 (let ((*graph* hub))
+                   (unwind-protect
+                        (handler-case
+                            (progn (graph-db::peer-pull-phase
+                                    hub far device
+                                    :min-cursor cursor :full-resync-p full)
+                                   nil)
+                          (error (c) c))
+                     (ignore-errors (usocket:socket-close far)))))
+               :name "feed test pull")))
+        (multiple-value-bind (shipped authored frontier)
+            (handler-case (%pf-read-pull near)
+              (error (c)
+                (error "~A; the hub: ~A" c (bt:join-thread session))))
+          (graph-db::peer-write-plist
+           (list :created (graph-db::peer-ids->string
+                           (funcall created shipped))
+                 :purged "" :pull-cursor frontier)
+           near)
+          (bt:join-thread session)
+          (values shipped authored frontier))))))
+
+(defun %pf-manifest (hub)
+  (graph-db::peer-device-manifest
+   (graph-db::find-peer-device hub *ds-origin*)))
+
+(defun %pf-same-ids-p (ids others)
+  (and (= (length ids) (length others))
+       (null (set-difference ids others :test #'equalp))))
+
+(defmacro %pf-with-hub-left-behind ((hub p q cursor) &body body)
+  "BODY with HUB a hub whose device holds the persons P and Q and has
+the cursor CURSOR, and whose log has since gone on past it."
+  `(%tl-with ((graph-db::*log-segment-size* 400)
+              (graph-db::*log-keep-size* 0))
+     (with-ds-hub (,hub restart)
+       (let* ((,p (toy-person "p"))
+              (,q (toy-person "q"))
+              (,cursor (nth-value 2 (%pf-pull ,hub))))
+         (dolist (age '(2 3 4 5 6 7 8 9)) (toy-set ,p 'age age))
+         (graph-db::retire-log ,hub)
+         (assert (< ,cursor (graph-db::feed-starts-above ,hub)))
+         (assert (%pf-same-ids-p (list ,p ,q) (%pf-manifest ,hub)))
+         ,@body))))
+
+(test a-device-behind-the-log-s-start-gets-its-scope
+  (%pf-with-hub-left-behind (hub p q cursor)
+    (let ((said nil))
+      (multiple-value-bind (shipped authored frontier)
+          (let (values)
+            (setf said (%fd-logged-during
+                        (lambda ()
+                          (setf values
+                                (multiple-value-list
+                                 (%pf-pull-as hub cursor))))))
+            (values-list values))
+        ;; A create for every node in its scope, and no op of the log:
+        ;; the ops between are gone.
+        (is (%pf-same-ids-p (list p q) shipped))
+        (is (null authored))
+        (is (< cursor frontier))
+        (is (search "its whole scope" said) "~S" said)
+        (is (%pf-same-ids-p (list p q) (%pf-manifest hub)))
+        ;; From its new cursor it is a device like any other.
+        (toy-set p 'age 10)
+        (multiple-value-bind (shipped authored) (%pf-pull-as hub frontier)
+          (is (null shipped))
+          (is (= 1 (length authored))))))))
+
+(test a-create-put-off-in-a-whole-pull-is-sent-again
+  "A device puts off the create of a node it has an op of its own to
+push for.  It moved its cursor on, so the hub must not take that node
+as held."
+  (%pf-with-hub-left-behind (hub p q cursor)
+    (multiple-value-bind (shipped authored frontier)
+        (%pf-pull-as hub cursor
+                     :created (lambda (shipped)
+                                (remove q shipped :test #'equalp)))
+      (declare (ignore authored))
+      (is (%pf-same-ids-p (list p q) shipped))
+      (is (%pf-same-ids-p (list p) (%pf-manifest hub)))
+      (multiple-value-bind (shipped authored) (%pf-pull-as hub frontier)
+        (is (%pf-same-ids-p (list q) shipped))
+        (is (null authored))
+        (is (%pf-same-ids-p (list p q) (%pf-manifest hub))))))
+  ;; A pull the device asked to be whole: it kept its cursor, and the
+  ;; nodes it holds stay held.
+  (%pf-with-hub-left-behind (hub p q cursor)
+    (multiple-value-bind (shipped authored)
+        (%pf-pull-as hub (graph-db::feed-starts-above hub)
+                     :full t :created (constantly '()))
+      (declare (ignore authored))
+      (is (%pf-same-ids-p (list p q) shipped))
+      (is (%pf-same-ids-p (list p q) (%pf-manifest hub))))))
+
+(test a-device-at-the-log-s-start-gets-ops
+  (%pf-with-hub-left-behind (hub p q cursor)
+    (toy-set p 'age 10)
+    (toy-set q 'age 10)
+    (is (< cursor (graph-db::feed-starts-above hub)))
+    (graph-db::retire-log hub)
+    (let ((start (graph-db::feed-starts-above hub))
+          (due (mapcar #'first (%pk-feed hub))))
+      (is (plusp (length due)))
+      (is (< start (first due)))
+      (multiple-value-bind (shipped authored) (%pf-pull-as hub start)
+        (is (null shipped))
+        (is (equal due authored)))
+      ;; One below it has missed a record.
+      (multiple-value-bind (shipped authored)
+          (%pf-pull-as hub (1- start))
+        (is (= 2 (length shipped)))
+        (is (null authored))))))

@@ -308,6 +308,9 @@
            #:duplicate-node-class-error
            #:master-host
            #:replication-ended-by
+           #:slave-behind-error
+           #:slave-behind-error-have
+           #:slave-behind-error-starts-above
            #:replication-port
            #:slave-socket
            #:replication-key

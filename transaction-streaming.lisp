@@ -179,13 +179,18 @@
 ;;; separate process.
 
 (defgeneric handshake-plist (graph)
-  (:documentation "Return the plist of handshake info for GRAPH.")
+  (:documentation "Return the plist of handshake info for GRAPH.  A
+master's says where its feed starts, in a key that a slave of an older
+engine ignores (GH #10080).")
   (:method (graph)
     (list :name (symbol-name (graph-name graph))
           :schema-digest (schema-digest
                           (schema graph))
           :protocol-version
-          *replication-protocol-version*)))
+          *replication-protocol-version*))
+  (:method ((graph master-graph))
+    (append (call-next-method)
+            (list :log-starts-above (feed-starts-above graph)))))
 
 (define-condition invalid-auth-data-error (error) ()
   (:report "The slave's replication key is not the master's"))
@@ -206,6 +211,20 @@
              (invalid-handshake-data-error-actual condition)
              (invalid-handshake-data-error-field condition)
              (invalid-handshake-data-error-expected condition)))))
+
+(define-condition slave-behind-error (error)
+  ;; The slave's: its master's log no longer holds what it lacks (GH
+  ;; #10080; the spec's section 17).
+  ((have :initarg :have :reader slave-behind-error-have)
+   (starts-above :initarg :starts-above
+                 :reader slave-behind-error-starts-above))
+  (:report
+   (lambda (c s)
+     (format s "This slave has transaction ~D and its master's log starts ~
+above ~D: the transactions between are gone, so it is to be made again ~
+from a copy of its master (GH #10099 for how)."
+             (slave-behind-error-have c)
+             (slave-behind-error-starts-above c)))))
 
 (defclass slave-session ()
   ((socket
@@ -332,6 +351,12 @@ log as it grows, until the session or the store's replication ends."
     (multiple-value-bind (sent upto)
         (handler-case (stream-log-records graph session)
           (broken-pipe-error ()
+            (return))
+          ;; Its floor keeps that from happening; it connects again
+          ;; and is looked at as any slave (the spec's section 17).
+          (commit-log-segment-gone-error (c)
+            (log:warn "A slave's session with ~A ends: ~A"
+                      (graph-name graph) c)
             (return)))
       ;; A flushed record that cannot be read: looking again would find
       ;; the same.
@@ -368,8 +393,14 @@ included: whatever connects to the port decides those (GH #549)."
                  (call-as-log-reader
                   graph (lambda () (highest-transaction-id session))
                   (lambda (starts-above)
-                    (declare (ignore starts-above))
-                    (feed-slave-session graph session))))
+                    ;; Looked at again here, under the lock that a
+                    ;; retirement holds: the handshake was sent before.
+                    (if (< (highest-transaction-id session) starts-above)
+                        (log:warn "A slave at transaction ~D is sent ~
+nothing: the log of ~A starts above ~D, and it is to be made again"
+                                  (highest-transaction-id session)
+                                  (graph-name graph) starts-above)
+                        (feed-slave-session graph session)))))
             (log:info "Cleaning up slave session ~A" session)
             (when session
               (remove-slave-session session graph))
@@ -528,7 +559,14 @@ MAKE-HANDLER returns for GRAPH and the socket."
             (error 'invalid-handshake-data-error
                    :field field
                    :expected expected
-                   :actual actual)))))))
+                   :actual actual))))
+      ;; An older master says nothing of where its log starts.
+      (let ((starts-above (getf plist :log-starts-above))
+            (have (load-highest-transaction-id graph)))
+        (when (and (integerp starts-above) (< have starts-above))
+          (error 'slave-behind-error :have have
+                                     :starts-above starts-above)))
+      t)))
 
 
 ;;; Slave connecting to master
@@ -746,12 +784,15 @@ the connection ends or replication is stopped.  => how many transactions
 arrived.  An error in connecting, or in reading or decoding what it
 sends, ends the connection, and so does a record that GRAPH's log
 refused.  One that connecting again would only repeat is signalled: a
-handshake that does not match, a failed apply, a store that has stopped
+handshake that does not match, a master whose log starts above what
+GRAPH has (SLAVE-BEHIND-ERROR), a failed apply, a store that has stopped
 \(GH #549, #10078)."
   (let ((socket nil) (received 0))
     (flet ((from-master (function)
              (handler-case (funcall function)
-               ((and error (not invalid-handshake-data-error)) (c)
+               ((and error (not invalid-handshake-data-error)
+                     (not slave-behind-error))
+                 (c)
                  (log:warn "The session with the master ~A:~A ended: ~A"
                            (master-host graph) (replication-port graph) c)
                  (return-from follow-master received)))))

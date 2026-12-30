@@ -1291,3 +1291,188 @@ them is less than the size, and go once it is more."
           (setf (graph-db::graph-log-keep-size g) 2000)
           (graph-db::retire-log g)
           (is (= 0 (older))))))))
+
+;;; --- A slave that is behind the log's start (GH #10080) -------------------
+;;; The spec's section 17: it is refused, and says so; nothing makes it
+;;; again from a copy of its master yet (GH #10099).
+
+(defun %fd-logged-during (thunk)
+  "Call THUNK.  => what any thread logged meanwhile, from INFO up: the
+suites run at ERROR."
+  (let* ((text (make-string-output-stream))
+         (root log4cl:*root-logger*)
+         (level (log4cl:logger-log-level root))
+         (appender (make-instance 'log4cl:fixed-stream-appender
+                                  :stream text
+                                  :layout (make-instance
+                                           'log4cl:simple-layout))))
+    (log4cl:add-appender root appender)
+    (log4cl:set-log-level root log4cl:+log-level-info+)
+    (unwind-protect (funcall thunk)
+      (log4cl:set-log-level root level)
+      (log4cl:remove-appender root appender))
+    (get-output-stream-string text)))
+
+(defun %fd-ends-p (session)
+  (%lg-wait-until (lambda () (not (bt:thread-alive-p session))) 5))
+
+(test a-slave-behind-the-log-s-start-is-sent-nothing
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (%fd-with-master (g dir :log-keep-size 0)
+      (%fd-commits 60)
+      (graph-db::retire-log g)
+      (let ((start (graph-db::feed-starts-above g)))
+        (is (plusp start))
+        (is (= start (getf (graph-db::handshake-plist g)
+                           :log-starts-above)))
+        (dolist (from (list 0 (1- start)))
+          (let ((said
+                  (%fd-logged-during
+                   (lambda ()
+                     (%fd-call-with-session
+                      g from
+                      (lambda (client session)
+                        (is-true (%fd-ends-p session) "from ~D" from)
+                        ;; Closed, with nothing sent.
+                        (is (null (ignore-errors
+                                   (%fd-next client 1/2)))
+                            "from ~D" from)))))))
+            (is (search (format nil "at transaction ~D" from) said)
+                "~S" said)
+            (is (search (format nil "starts above ~D" start) said)
+                "~S" said)))
+        (is (null (graph-db::log-readers g)))))))
+
+(test a-slave-at-the-log-s-start-is-fed
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (%fd-with-master (g dir :log-keep-size 0)
+      (%fd-commits 60)
+      (graph-db::retire-log g)
+      (let ((start (graph-db::feed-starts-above g))
+            (due (%fd-log-ids g)))
+        (is (plusp start))
+        (is (plusp (length due)))
+        (is (< start (first due)))
+        (%fd-call-with-session
+         g start
+         (lambda (client session)
+           (declare (ignore session))
+           (is (equal due (%fd-take client (length due))))))))))
+
+(defun %fd-recorded (count)
+  "A master's handshake and COUNT transactions of its log."
+  (%sv-recording (make-list count :initial-element 1)))
+
+(test a-slave-that-is-behind-stops-and-says-so
+  (let ((handshake (copy-list (%fd-recorded 0))))
+    (setf (getf handshake :log-starts-above) 5)
+    (with-temp-directory (dir)
+      (%fd-with-slave (g stub ended-by dir)
+          (handshake #'identity #'identity)
+        (is-true (%sv-wait #'ended-by))
+        (let ((c (ended-by)))
+          (is (typep c 'graph-db:slave-behind-error))
+          (when (typep c 'graph-db:slave-behind-error)
+            (is (= 0 (graph-db:slave-behind-error-have c)))
+            (is (= 5 (graph-db:slave-behind-error-starts-above c)))
+            (is (search "made again" (princ-to-string c)))))
+        (is (not (%sv-following-p g)))
+        ;; It closed that connection, and made no other.
+        (sleep (* 2.5 graph-db::*slave-reconnect-delay*))
+        (is (equal '(:closed) (%sv-asked-ids stub)))))))
+
+(test a-slave-ignores-a-start-it-is-not-below
+  (multiple-value-bind (handshake txs) (%fd-recorded 3)
+    (let ((last (first (first (last txs))))
+          (handshake (copy-list handshake)))
+      (with-temp-directory (dir)
+        (%fd-with-slave (g stub ended-by dir)
+            (handshake (lambda (s) (apply #'%fd-send s txs)))
+          (is-true (%sv-reaches g last)))
+        ;; Exactly at the start: it has all that went.
+        (setf (getf handshake :log-starts-above) last)
+        (%fd-with-slave (g stub ended-by dir)
+            (handshake #'identity)
+          (is-true (%sv-wait (lambda () (%sv-asked stub)) 5))
+          (is (equal (list last) (%sv-asked-ids stub)))
+          (is (null (ended-by))))))))
+
+(test a-handshake-without-a-start-is-an-older-master-s
+  (let ((handshake (copy-list (%fd-recorded 0))))
+    (is-true (remf handshake :log-starts-above)
+             "this engine's master says where its log starts")
+    (with-temp-directory (dir)
+      (%fd-with-slave (g stub ended-by dir)
+          (handshake #'identity)
+        (is-true (%sv-wait (lambda () (%sv-asked stub)) 5))
+        (is (equal '(0) (%sv-asked-ids stub)))
+        (is (null (ended-by)))))))
+
+(test a-slave-behind-an-older-store-s-logs-is-refused
+  "A store that was plain before an older engine made it a master: its
+replication logs begin above its first transaction.  A slave below
+them was sent what they hold, with a gap."
+  (with-temp-directory (dir)
+    (let ((old nil))
+      (%fd-with-opened (g (%fd-make-master dir))
+        (dotimes (i 3) (%sv-commit (format nil "o~D" i)))
+        (%fd-close g)
+        (let* ((tx (graph-db::persistent-transaction-directory g))
+               (log (graph-db::open-commit-log tx))
+               (records (%lg-kinds log)))
+          (graph-db::close-commit-log log)
+          (setf old (%fd-age g))
+          ;; The first of them was never logged.
+          (delete-file (graph-db::replication-log-pathname g (first old)))
+          (%sv-write-file
+           (graph-db::replication-log-pathname g (second old))
+           (%sv-octets (loop for (id nil body) in (rest records)
+                             collect (%fd-with-id id body))))))
+      (%fd-with-opened (g (%fd-open-master dir))
+        (%sv-commit "n0")
+        (is (= (1- (second old)) (graph-db::feed-starts-above g)))
+        (is (plusp (graph-db::feed-starts-above g)))
+        (%fd-call-with-session
+         g 0
+         (lambda (client session)
+           (is-true (%fd-ends-p session))
+           (is (null (ignore-errors (%fd-next client 1/2))))))
+        (%fd-call-with-session
+         g (1- (second old))
+         (lambda (client session)
+           (declare (ignore session))
+           (is (equal (append (rest old) (list (%fd-mark g)))
+                      (%fd-take client 3)))))))))
+
+(defun %fd-without-last-record (tx)
+  "Leave the commit log in TX, a closed store's, without its last record,
+as a power loss can.  => that record's id."
+  (let* ((log (graph-db::open-commit-log tx))
+         (records (%lg-kinds log)))
+    (graph-db::close-commit-log log)
+    (graph-db::delete-commit-log-segments tx)
+    (let ((log (graph-db::open-commit-log tx)))
+      (loop for (id kind body) in (butlast records)
+            do (graph-db::commit-log-append log id body
+                                            (graph-db::crc32c body)
+                                            :kind kind))
+      (graph-db::close-commit-log log))
+    (first (first (last records)))))
+
+(test an-id-is-drawn-above-a-mark-with-no-record
+  "The mark's file outlived its record in a power loss, and a pull's
+frontier may have been that mark: the id is not given again
+\(docs/tla/README.md, \"a mark that a power loss takes back\")."
+  (with-temp-directory (dir)
+    (let ((lost nil))
+      (%fd-with-opened (g (%fd-make-master dir))
+        (dotimes (i 3) (%sv-commit (format nil "c~D" i)))
+        (%fd-close g)
+        (setf lost (%fd-without-last-record
+                    (graph-db::persistent-transaction-directory g))))
+      (%fd-with-opened (g (%fd-open-master dir))
+        (is (= lost (%fd-mark g)))
+        (is (= 2 (length (%fd-log-ids g))))
+        (%sv-commit "next")
+        (is (< lost (%fd-mark g)))
+        (is (< lost (first (last (%fd-log-ids g)))))))))
