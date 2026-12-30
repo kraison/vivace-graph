@@ -927,3 +927,26 @@ checkpoint beside it begins a segment and lets none go."
           (graph-db::checkpoint-memory-graph g)
           (is (null (%pk-feed g)))
           (is (= 1 (length (%ml-segments path)))))))))
+
+(test a-memory-graph-s-open-lets-go-of-what-its-image-holds
+  "A checkpoint that was killed before it let its segments go: the open
+does, after its replay."
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%ml-with-store (loc)
+      (let ((copy nil))
+        (%ml-with-graph (g (%ml-make loc))
+          (mapc #'%ml-person '("a" "b" "c" "d"))
+          (%af-call-swapping
+           'graph-db::commit-log-retire
+           (lambda (old)
+             (declare (ignore old))
+             (lambda (&rest arguments)
+               (declare (ignore arguments))
+               (setf copy (%ml-crash g))
+               0))
+           (lambda () (graph-db::checkpoint-memory-graph g))))
+        (is (< 2 (length (%ml-segments copy))))
+        (%ml-with-graph (g (%ml-open copy))
+          (is (equal '("a" "b" "c" "d") (%m-names g)))
+          (is (= 1 (length (%ml-segments copy))))
+          (is (null (%ml-ids g))))))))

@@ -1269,3 +1269,25 @@ the feed starts where the two together do."
         (%fd-with-opened (g (%fd-open-master dir :log-keep-size 0))
           (is (= 1 (length (%fd-segments g))))
           (is (= (first (last due)) (graph-db::feed-starts-above g))))))))
+
+(test an-older-store-s-logs-count-in-the-size-kept
+  "They are the feed's oldest part: they stay while what comes after
+them is less than the size, and go once it is more."
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (%fd-with-opened (g (%fd-make-master dir))
+        (dotimes (i 3) (%sv-commit (format nil "o~D" i)))
+        (%fd-close g)
+        (%fd-age g))
+      (%fd-with-opened (g (%fd-open-master dir :log-keep-size 1000000))
+        (flet ((older ()
+                 (count-if (lambda (name) (search "replication-" name))
+                           (%fd-tx-names g))))
+          (is (= 2 (older)))
+          (%fd-commits 30)
+          (is (= 0 (graph-db::retire-log g)))
+          (is (= 2 (older)))
+          ;; The commit log holds more than 2,000 octets below the mark.
+          (setf (graph-db::graph-log-keep-size g) 2000)
+          (graph-db::retire-log g)
+          (is (= 0 (older))))))))
