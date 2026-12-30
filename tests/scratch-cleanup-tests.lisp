@@ -21,8 +21,7 @@
          (progn
            (is (uiop:string-prefix-p parent (namestring dir)))
            (is (uiop:string-prefix-p parent (namestring file))))
-      (uiop:delete-directory-tree dir :validate t
-                                      :if-does-not-exist :ignore))))
+      (graph-db-test-scratch:delete-scratch-tree dir))))
 
 (defun make-fake-scratch-entry (root name)
   "Create directory or plain-file NAME under ROOT; returns its pathname.
@@ -137,3 +136,54 @@ name or not -- the guard that makes the sweep safe beside live runs."
                 :root root :max-age-seconds most-positive-fixnum)))
       (is (not (null (uiop:directory-exists-p fresh-dir))))
       (is (not (null (probe-file fresh-file)))))))
+
+(test sweep-leaves-what-another-user-owns
+  "On a shared temp root its owner could put a link in its place between
+the look and the deletion (GH #10071)."
+  #+win32 (skip "A user's temporary folder is the user's own here.")
+  #-win32
+  (with-temp-directory (root)
+    (make-fake-scratch-entry root "graph-db-test-mine/")
+    (make-fake-scratch-entry root "graph-db-test-theirs/")
+    (make-fake-scratch-entry root "graph-db-test-theirs.dat")
+    (is (null (set-exclusive-or
+               '("graph-db-test-mine" "graph-db-test-theirs"
+                 "graph-db-test-theirs.dat")
+               (graph-db-test-scratch::%own-names root)
+               :test #'equal)))
+    (let ((old #'graph-db-test-scratch::%own-names))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'graph-db-test-scratch::%own-names)
+                   (constantly '("graph-db-test-mine")))
+             (is (= 1 (graph-db-test-scratch:sweep-stale-scratch
+                       :root root :max-age-seconds most-negative-fixnum))))
+        (setf (fdefinition 'graph-db-test-scratch::%own-names) old)))
+    (is-false (uiop:directory-exists-p
+               (merge-pathnames "graph-db-test-mine/" root)))
+    (is-true (uiop:directory-exists-p
+              (merge-pathnames "graph-db-test-theirs/" root)))
+    (is-true (probe-file (merge-pathnames "graph-db-test-theirs.dat"
+                                          root)))))
+
+(test tests-delete-folders-through-one-function
+  "UIOP's goes through links on Windows, and fails there at once while a
+virus scanner holds a file (GH #10071)."
+  (let ((files (directory
+                (merge-pathnames "tests/**/*.lisp"
+                                 (asdf:system-source-directory
+                                  :graph-db)))))
+    (is (< 200 (length files)))
+    (is (equal '()
+               (loop for file in files
+                     ;; The function, the names of what is not to be
+                     ;; called, and a script that loads no test system.
+                     unless (member (pathname-name file)
+                                    '("scratch" "posix-tests" "lock-waits"
+                                      "scratch-cleanup-tests")
+                                    :test #'string=)
+                       append (loop for line in (uiop:read-file-lines
+                                                 file :external-format :utf-8)
+                                    when (search "delete-directory-tree" line)
+                                      collect (cons (pathname-name file)
+                                                    line)))))))

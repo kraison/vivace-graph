@@ -82,4 +82,4 @@ of timings (ms) and prints a short report."
                           (getf results :intersecting-exact-ms) (getf results :intersecting-exact-n))
                   results)
              (ignore-errors (close-graph g :snapshot-p nil))))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+      (graph-db-test-scratch:delete-scratch-tree dir))))

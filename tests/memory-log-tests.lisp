@@ -780,6 +780,51 @@ flushed: the close writes no image, and the open has the commit."
       (%ml-with-graph (g (%ml-open loc))
         (is (equal '("a") (%m-names g)))))))
 
+#+win32
+(test a-close-beside-a-held-image-writes-none
+  "Another program has the image open, a virus scanner for instance, for
+longer than the engine waits.  The log has all of it, so the store closes,
+and is not left as one whose process was killed."
+  (dolist (share '(1 3))
+    (%ml-with-store (loc)
+      (let* ((g (%ml-make loc))
+             (*graph* g)
+             (handle nil))
+        (%ml-person "a")
+        (graph-db::checkpoint-memory-graph g)
+        (%ml-person "b")
+        (setf handle (%w32-hold (merge-pathnames "graph.img" loc) share))
+        (is (/= -1 handle))
+        (unwind-protect (finishes (close-graph g))
+          (graph-db::%posix-close handle))
+        (is-false (graph-db::graph-open-p g))
+        (is (null (probe-file (merge-pathnames ".dirty" loc))))
+        (is (null (probe-file (merge-pathnames "graph.img.tmp" loc))))
+        (when (graph-db::graph-open-p g)
+          (close-graph g :snapshot-p nil)))
+      (dotimes (n 2)                    ; the second reads a new image
+        (%ml-with-graph (g (%ml-open loc))
+          (is (equal '("a" "b") (%m-names g)))
+          (close-graph g))))))
+
+#+win32
+(test another-error-of-the-image-still-fails-the-close
+  "Only a held file is passed over."
+  (%ml-with-store (loc)
+    (let* ((g (%ml-make loc))
+           (*graph* g))
+      (%ml-person "a")
+      (%af-call-swapping
+       'graph-db::%rename-file
+       (lambda (old)
+         (declare (ignore old))
+         (lambda (&rest arguments)
+           (declare (ignore arguments))
+           (error 'graph-db::win32-error :call "a test's" :code 112)))
+       (lambda () (signals graph-db::win32-error (close-graph g))))
+      (is-true (graph-db::graph-open-p g))
+      (close-graph g))))
+
 ;;; The log's twins of tests that are the files' engine's since their
 ;;; makers bind *COMMITS-TO-FILES-P* (peer-recovery-tests,
 ;;; peer-stamps-tests): a memory hub and device of this engine, killed.

@@ -110,8 +110,7 @@ one() {
     return
   fi
   mkdir "$tmp"
-  (cd "$LOGS" &&
-   TMPDIR="$tmp" TEMP="$(native_path "$tmp")" TMP="$(native_path "$tmp")" \
+  (cd "$LOGS" && temp_folder "$tmp" &&
      exec timeout "${SUITE_TIMEOUT:-900}" "$HERE/tests/$run" "$1") \
     >"$log" 2>&1 &
   pid=$!
@@ -142,7 +141,7 @@ one() {
     echo "FAILED $1 ($log)"
   fi
 }
-export -f one free_gb native_path
+export -f one free_gb native_path temp_folder
 export HERE LOGS
 export MIN_FREE_GB="${SUITE_MIN_FREE_GB:-20}"
 

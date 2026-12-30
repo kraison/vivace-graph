@@ -30,7 +30,7 @@
 (defmacro with-temp-directory ((var) &body body)
   `(let ((,var (make-temp-directory)))
      (unwind-protect (progn ,@body)
-       (ignore-errors (uiop:delete-directory-tree ,var :validate t)))))
+       (ignore-errors (graph-db-test-scratch:delete-scratch-tree ,var)))))
 
 (defmacro with-algo-graph ((g) &body body)
   "Bind G (and *GRAPH*) to a fresh on-disk graph of the test schema, run BODY,

@@ -839,6 +839,34 @@ the request, or sets up anything else."
                    (is (eql 503 (%http-status
                                  (%http-until-closed second 5))))))))))
 
+#+win32
+(test a-full-server-waits-for-few-of-those-it-refuses
+  "Each wait has a thread, for *LINGER-SECONDS*: silent clients could have
+any number of them (GH #10089).  The others are closed at once."
+  (let ((limit graph-db::*linger-limit*))
+    (with-listener (server port '%http-hello)
+      (let ((taskmaster (hunchentoot::acceptor-taskmaster server))
+            (clients '()))
+        (setf (slot-value taskmaster 'hunchentoot::max-thread-count) 1
+              (slot-value taskmaster 'hunchentoot::max-accept-count) 2
+              ;; Set, not bound: the server's threads see the global value.
+              graph-db::*linger-limit* 2)
+        (unwind-protect
+             (flet ((waiting () (count-if #'%http-worker-p (butlast clients))))
+               ;; The first, the last of the list, is served.
+               (push (%http-connect port) clients)
+               (is-true (%rest-wait-until
+                         (lambda () (%http-worker-p (first clients)))))
+               (loop repeat 8 do (push (%http-connect port) clients))
+               (is-true (%rest-wait-until (lambda () (<= (waiting) 2)) 1))
+               ;; Not none: those two are waited for.
+               (is (= 2 (waiting)))
+               (is-true (%rest-wait-until (lambda () (zerop (waiting))) 5))
+               (is (zerop graph-db::*lingering*)))
+          (setf graph-db::*linger-limit* limit)
+          (dolist (client clients)
+            (ignore-errors (usocket:socket-close client))))))))
+
 (defun %call-with-server-output (function)
   "Call FUNCTION; return what any thread wrote to the error output, and what
 it logged, by then."
@@ -897,3 +925,137 @@ What it says of that has neither the password nor the hash."
         (graph-db:stop-rest)
         (setf graph-db::*openssl-bin* openssl
               graph-db::*rest-passwd-file* file)))))
+
+;;; --- GH #10088: what is said of a failed request -------------------------
+
+(defparameter *secret-password* "s3c\"r\\et %"
+  "Printed otherwise by ~S, and sent otherwise in an address.")
+
+(def-rest-procedure :fail-saying (password)
+  (error "A procedure that says ~A and ~S" password password))
+
+(defun %says-secret-p (text)
+  "True when TEXT has *SECRET-PASSWORD* in any form: each begins alike."
+  (search "s3c" text))
+
+(test a-failed-request-is-reported-without-its-password
+  "Neither the error output nor the log has it.  They do have what failed:
+the method, the path, the error and the functions that ran."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (with-http-rest (:pass *secret-password*)
+      (flet ((said (procedure)
+               (%call-with-server-output
+                (lambda ()
+                  (is (eql 500 (nth-value
+                                1 (http-json
+                                   (graph-path procedure) :method :post
+                                   :parameters
+                                   `(("username" . "u")
+                                     ("password" . ,*secret-password*)
+                                     ("reason" . "why"))))))))))
+        (let ((text (said "/procedure/failOnPurpose")))
+          (is-false (%says-secret-p text) "~A" text)
+          (is-true (search "failing on purpose for a test: why" text))
+          (is-true (search "POST" text))
+          (is-true (search (graph-path "/procedure/failOnPurpose") text))
+          #+sbcl (is-true (search "CALL-REST-PROCEDURE" text)))
+        ;; An error that quotes it.
+        (let ((text (said "/procedure/failSaying")))
+          (is-false (%says-secret-p text) "~A" text)
+          (is-true (search "A procedure that says " text)))))))
+
+(test a-password-that-is-no-text-hides-nothing-else
+  "A request may lack one, or have a number there or an empty string."
+  (let ((graph-db::*request-secrets* (list nil "" 7 "s3c")))
+    (is (equal "7 of ***" (graph-db::%without-secrets "7 of s3c")))))
+
+(test an-app-that-signals-is-reported-without-the-query
+  "START-GUI's too, whose app has no login.  What a request's address
+carries after its path is left out whole."
+  (flet ((app (env)
+           (error "GH #10088: failing on purpose for ~A"
+                  (getf env :request-method))))
+    (with-listener (server port #'app)
+      (let ((text (%call-with-server-output
+                   (lambda ()
+                     (with-http-client (client port)
+                       (%http-send client
+                                   (%http-lines
+                                    "GET /some/path?password=s3cret HTTP/1.0"))
+                       (is (eql 500 (%http-status
+                                     (%http-until-closed client 5)))))))))
+        (is-false (%says-secret-p text) "~A" text)
+        (is-true (search "/some/path" text))
+        (is-true (search "failing on purpose for GET" text))))))
+
+(define-condition %unprintable-error (error) ()
+  (:report (lambda (condition stream)
+             (declare (ignore condition stream))
+             (error "This error cannot be printed."))))
+
+(test an-error-that-cannot-be-printed-is-reported-by-its-type
+  (let ((text (%call-with-server-output
+               (lambda ()
+                 (with-listener (server port (lambda (env)
+                                               (declare (ignore env))
+                                               (error '%unprintable-error)))
+                   (is (equal "Internal Server Error" (%http-get port))))))))
+    (is-true (search "%UNPRINTABLE-ERROR" text))))
+
+(test a-failure-with-debug-goes-on-to-the-debugger
+  "Which a developer asks for with DEBUG.  It is logged as well."
+  (let ((app (graph-db::%reporting-failures
+              (lambda (env) (declare (ignore env)) (error "for the debugger"))
+              t))
+        (text nil))
+    (setf text (%call-with-server-output
+                (lambda ()
+                  (signals error (funcall app '(:path-info "/debugged"))))))
+    (is-true (search "/debugged" text))
+    (is-true (search "for the debugger" text))))
+
+;;; --- GH #10106: a request that is no ERROR when it fails ------------------
+
+(defun %endless (n)
+  (1+ (%endless (1+ n))))
+
+(test a-request-that-overflows-the-stack-answers-500
+  "And is logged, and the server goes on.  The debugger ended the process,
+or held the request for good."
+  #+ecl (skip "ECL does not survive this (#495).")
+  #-ecl
+  (flet ((app (env)
+           (if (equal "/" (getf env :path-info))
+               (%http-hello env)
+               (%endless 0))))
+    (with-listener (server port #'app)
+      (let ((text (%call-with-server-output
+                   (lambda ()
+                     (loop repeat 3
+                           do (with-http-client (client port)
+                                (%http-send client (%http-lines
+                                                    "GET /deep HTTP/1.0"))
+                                (is (eql 500 (%http-status
+                                              (%http-until-closed
+                                               client 20))))))))))
+        (is-true (search "/deep" text))
+        (is (equal "hello" (%http-get port)))))))
+
+(test deeply-nested-json-is-no-end-of-a-server
+  "Nobody has to log in to send it."
+  #+ecl (skip "ECL does not survive this (#495).")
+  #-ecl
+  (with-http-rest ()
+    (flet ((nested (n)
+             (concatenate 'string
+                          (make-string n :initial-element #\[)
+                          (make-string n :initial-element #\]))))
+      (let ((status nil))
+        (%call-with-server-output
+         (lambda ()
+           (setf status (nth-value
+                         1 (http-json "/graph/none/query" :method :post
+                                      :content (nested 200000))))))
+        (is (eql 500 status)))
+      (is (eql 401 (nth-value 1 (http-json "/graph/none")))))))

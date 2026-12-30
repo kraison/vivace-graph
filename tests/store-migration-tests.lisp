@@ -418,7 +418,7 @@ order, restricted by :PHASE."
   ":IF-MIGRATION-PENDING :MIGRATE copies the store, runs, and clears."
   (with-temp-directory (dir)
     (with-temp-directory (bak)
-      (uiop:delete-directory-tree bak :validate t)
+      (graph-db-test-scratch:delete-scratch-tree bak)
       (with-sm-steps '("sm-mig")
         (let ((g (make-graph :sm-mig-g (namestring dir))))
           (%sm-add-item g "a")
@@ -494,7 +494,7 @@ order, restricted by :PHASE."
   "An error during :MIGRATE keeps :IN-PROGRESS; rerun takes no second copy."
   (with-temp-directory (dir)
     (with-temp-directory (bak)
-      (uiop:delete-directory-tree bak :validate t)
+      (graph-db-test-scratch:delete-scratch-tree bak)
       (with-sm-steps '("sm-err")
         (let ((g (make-graph :sm-err-g (namestring dir))))
           (%sm-add-item g "a")
@@ -713,7 +713,7 @@ order, restricted by :PHASE."
   (with-temp-directory (dir)
     (with-temp-directory (bak1)
       (with-temp-directory (bak2)
-        (uiop:delete-directory-tree bak1 :validate t)
+        (graph-db-test-scratch:delete-scratch-tree bak1)
         (with-sm-steps '("sm-rerun-warn")
           (let ((g (make-graph :sm-rerun-warn-g (namestring dir))))
             (%sm-add-item g "a")

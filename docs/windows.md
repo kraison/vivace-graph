@@ -18,16 +18,28 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 - Quicklisp. No C compiler and no OpenSSL.
 - For `graph-db/algorithms-io`, which reads GML and Pajek files, two more
   small libraries from Quicklisp, as on any system: `cl-yacc` and
-  `parse-number`. It reads files with Windows line ends too. Drawing a
-  graph with Graphviz has not been tried there.
+  `parse-number`. It reads files with Windows line ends too. `visualize`
+  with `:render` draws with Graphviz (tried with 16.1.3): `dot.exe` and
+  the others have to be on the `PATH`. The folder may have any name; the
+  file's own name has to be in the system's code page (#10113).
 - **A local NTFS disk for the store.** A new store is about 12 GB long
   and holds almost nothing, which only works where files can be sparse.
   Network drives are not supported. `make-graph` refuses a disk without
   sparse files.
 - Paths may be longer than 260 characters.
-- The optional `graph-db/geos` has not been tried there. Without it a test
-  of two shapes is coarser, or signals `geos-required-for-operation`, as
-  on any system.
+- The optional `graph-db/geos` looks for `geos_c.dll`, `libgeos_c.dll` or
+  `libgeos_c-1.dll` as Windows does for any library, on the `PATH` for
+  instance, or in `cffi:*foreign-library-directories*`; it adds no folder
+  of its own there (#10108). Tried with conda-forge's GEOS 3.15.1
+  (2026-12-30), its `Library\bin` on the `PATH`: its suite passes but for
+  one test, where that version answers otherwise than older ones (#10111).
+  **It needs Microsoft's C++ runtime at least as new as the one it was built
+  with,** and takes `msvcp140.dll` from Windows' own folder whatever the
+  `PATH` says: install the current Visual C++ Redistributable. With an
+  older one GEOS faults in most calls; loading it finds that out, logs it
+  and goes on as without a GEOS.
+  Without one a test of two shapes is coarser, or signals
+  `geos-required-for-operation`, as on any system.
 
 ## Moving a store
 
@@ -88,6 +100,11 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   then is logged and the file keeps its zeros. After such a cut, or a
   kill, the next open cuts the last file; it waits as long, and signals
   when it cannot (tried with the file held mapped, 2026-12-28).
+- **A memory graph's image that another program holds** (`graph.img`) is
+  waited for, up to a second. A checkpoint then signals a `win32-error`
+  with code 32, and the graph goes on. A close goes through without a new
+  image and logs a warning: the next open reads the old one and the
+  commit log (#10107).
 - A master's session, a hub's pull and a device's push read the log's
   files while it is appended to, through a handle of their own.
 - An engine before the commit log wrote a file for each commit, and a
@@ -165,9 +182,12 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   Linux says so at once. So the attempts to connect are that much slower.
 - A master that is killed or closes is noticed at once. One that vanishes,
   its host without power for instance, is noticed in about two minutes, by
-  TCP keep-alive (`*replication-keepalive*`). That Windows takes the
-  settings is tested there; a host that really vanished was tried on Linux
-  only (`tests/slave-keepalive.sh`).
+  TCP keep-alive (`*replication-keepalive*`). Tried with a slave on
+  Windows and its master on Linux behind a container whose network was
+  taken down (2026-12-30): it noticed at the time that the settings give,
+  and when the network came back it connected again and got what it had
+  missed. The other way round, a slave that vanishes from a master on
+  Windows, has not been tried.
 - A slave or a device on a disk that is almost full: see "Files".
 
 ## REST and the GUI
@@ -192,7 +212,10 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   device such as `NUL`, a stream, a name that ends in a dot.
 - A client that goes on sending after the server has answered and closed
   holds its connection for two seconds at most, so that the answer reaches
-  it.
+  it. Of such connections 32 are held at once
+  (`graph-db::*linger-limit*`); a client beyond them may see a reset
+  connection in place of its answer, the 503 of a full server for
+  instance (#10089).
 - `visualize` writes `graph.dot` in the user's temporary folder unless it
   is given a file.
 
@@ -228,7 +251,7 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   line.
 - `add-rest-user` and `delete-rest-user` need `htpasswd` from Apache httpd
   2.4: by its name from the `PATH`, or where `graph-db::*htpasswd-bin*`
-  says. They have been tried on Windows with a stand-in only.
+  says. Tried with Apache Lounge's build of 2.4.72 (2026-12-30).
 - The file may have Windows line ends or others, on any system.
 
 ## TLS
@@ -309,7 +332,7 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
   `graph-db/test`, and whole test systems, whose names have a `/`. A
   change that makes one pass adds it.
 - The whole list takes about 67 minutes on the laptop of "Speed", the
-  nine systems about 20 of them.
+  ten systems about 20 of them.
 - `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
 - CI has no Windows host. Run `tests/windows.sh` on one after a change
   that can matter there and before a release, and after one that touches

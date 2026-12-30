@@ -239,6 +239,51 @@ user who runs the server (GH #10012)."
              (is (= 1 (length asked)) "~S was not looked up" path)))
       (setf (fdefinition 'graph-db.gui::%static-truename) old))))
 
+(defun %logged-by (function)
+  "Call FUNCTION; return what it logged."
+  (let* ((text (make-string-output-stream))
+         (root log4cl:*root-logger*)
+         (appender (make-instance 'log4cl:fixed-stream-appender
+                                  :stream text
+                                  :layout (make-instance
+                                           'log4cl:simple-layout)))
+         (level (log4cl:logger-log-level root)))
+    (log4cl:add-appender root appender)
+    (log4cl:set-log-level root :warn)
+    (unwind-protect (funcall function)
+      (log4cl:set-log-level root level)
+      (log4cl:remove-appender root appender))
+    (get-output-stream-string text)))
+
+#+win32
+(test a-static-file-that-cannot-be-placed-is-not-served
+  "Where it is decides that, so an error in asking is a no, and no 500 (GH
+#10089).  Windows cannot say it of a volume without a drive letter."
+  (let ((old #'graph-db::%posix-realpath)
+        (root (graph-db.gui:gui-static-root))
+        (says nil))
+    (is-true (graph-db.gui::%safe-static-path "/index.html" root))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db::%posix-realpath)
+                 (lambda (path) (error "~A cannot be placed" path)))
+           (is (null (handler-case
+                         (graph-db.gui::%safe-static-path "/index.html" root)
+                       (error () :signalled))))
+           (setf says (%logged-by (lambda () (graph-db.gui:make-gui-app)))))
+      (setf (fdefinition 'graph-db::%posix-realpath) old))
+    (is-true (search "gui/static" (substitute #\/ #\\ says)))))
+
+(test a-gui-that-has-no-page-to-serve-says-so
+  "When it is made, with the folder: each request would only get a 404."
+  (with-scratch-folder (root)
+    (flet ((says ()
+             (%logged-by (lambda ()
+                           (graph-db.gui:make-gui-app :static-root root)))))
+      (is-true (search (car (last (pathname-directory root))) (says)))
+      (%write-text (merge-pathnames "index.html" root) "hello")
+      (is (equal "" (says))))))
+
 (test static-odd-paths-over-http
   "A backslash, a drive and another machine's name answer 404."
   (with-gui-server ()

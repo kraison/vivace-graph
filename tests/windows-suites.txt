@@ -218,3 +218,4 @@ graph-db/spacetime-test
 graph-db/rules-test
 graph-db/algorithms-test
 graph-db/gui-test
+graph-db/geos-test

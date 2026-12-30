@@ -22,6 +22,7 @@ fi
 
 si_made="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-saved-image-XXXXXX")"
 trap 'rm -rf -- "${si_made:?}"' EXIT
+temp_folder "$si_made"
 SI_ROOT="$(native_path "$si_made")/"
 export SI_ROOT
 out="${SI_ROOT}out"

@@ -132,8 +132,8 @@ the journal alone lists nothing."
     (%rs-write g)
     (multiple-value-bind (ng retired) (%rs-swap g clock)
       (setq g ng)
-      (uiop:delete-directory-tree (uiop:ensure-directory-pathname retired)
-                                  :validate t)
+      (graph-db-test-scratch:delete-scratch-tree
+       (uiop:ensure-directory-pathname retired))
       (let ((gens (graph-db:retired-generations clock)))
         (is (= 1 (length gens)))
         (is-false (graph-db:generation-present-p (first gens)))
@@ -277,8 +277,8 @@ deletes the only copy of authored data."
     (let ((e0 (%rs-write g)))
       (multiple-value-bind (ng r1) (%rs-swap g clock)
         (setq g ng)
-        (uiop:delete-directory-tree (uiop:ensure-directory-pathname r1)
-                                    :validate t)
+        (graph-db-test-scratch:delete-scratch-tree
+         (uiop:ensure-directory-pathname r1))
         (let ((c (handler-case
                      (progn (graph-db:plan-system-restore clock e0) nil)
                    (graph-db:restore-refused-error (c) c))))
@@ -295,8 +295,8 @@ NIL; without it, refused with reason :NO-REBUILD."
     (let ((e0 (%rs-write g)))
       (multiple-value-bind (ng r1) (%rs-swap g clock)
         (setq g ng)
-        (uiop:delete-directory-tree (uiop:ensure-directory-pathname r1)
-                                    :validate t)
+        (graph-db-test-scratch:delete-scratch-tree
+         (uiop:ensure-directory-pathname r1))
         (let ((e (%rs-entry (graph-db:plan-system-restore
                              clock e0 :rebuild (lambda (name graph)
                                                  (declare (ignore name graph))))
@@ -396,8 +396,8 @@ afterwards; manifest :REBUILT."
     (let ((e0 (%rs-write g)))
       (multiple-value-bind (ng r1) (%rs-swap g clock)
         (setq g ng)
-        (uiop:delete-directory-tree (uiop:ensure-directory-pathname r1)
-                                    :validate t)
+        (graph-db-test-scratch:delete-scratch-tree
+         (uiop:ensure-directory-pathname r1))
         (let* ((seen nil)
                (m (handler-bind
                       ((graph-db:restore-inexact-warning #'muffle-warning))
@@ -450,8 +450,8 @@ A: B is rebuilt too (callback sees both names, A first).  Store C
           (let ((e0 (graph-db:clock-current-epoch clock)))
             (multiple-value-bind (ng r1) (%rs-swap ga clock)
               (setq ga ng)
-              (uiop:delete-directory-tree
-               (uiop:ensure-directory-pathname r1) :validate t)
+              (graph-db-test-scratch:delete-scratch-tree
+               (uiop:ensure-directory-pathname r1))
               (let* ((order nil)
                      (m (handler-bind
                             ((graph-db:restore-inexact-warning
@@ -792,8 +792,8 @@ is resignalled (I1)."
     (let ((e0 (%rs-write g)))
       (multiple-value-bind (ng r1) (%rs-swap g clock)
         (setq g ng)
-        (uiop:delete-directory-tree (uiop:ensure-directory-pathname r1)
-                                    :validate t)
+        (graph-db-test-scratch:delete-scratch-tree
+         (uiop:ensure-directory-pathname r1))
         (let ((live (graph-db::%trimmed-namestring (graph-db::location g)))
               (ran nil))
           (with-posix-rename-failing-when
@@ -822,8 +822,8 @@ predecessor before the error propagates out of RESTORE-SYSTEM (I1)."
     (let ((e0 (%rs-write g)))
       (multiple-value-bind (ng r1) (%rs-swap g clock)
         (setq g ng)
-        (uiop:delete-directory-tree (uiop:ensure-directory-pathname r1)
-                                    :validate t)
+        (graph-db-test-scratch:delete-scratch-tree
+         (uiop:ensure-directory-pathname r1))
         (signals error
           (graph-db:restore-system
            clock e0
@@ -872,8 +872,8 @@ reader the store is an exact instant when it is a rebuild."
               (is (eq t (getf eb :exact))))
             (multiple-value-bind (nga ra1) (%rs-swap ga clock)
               (setq ga nga)
-              (uiop:delete-directory-tree
-               (uiop:ensure-directory-pathname ra1) :validate t)
+              (graph-db-test-scratch:delete-scratch-tree
+               (uiop:ensure-directory-pathname ra1))
               (let* ((m (handler-bind
                             ((graph-db:restore-inexact-warning
                                #'muffle-warning))

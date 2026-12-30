@@ -33,7 +33,7 @@ case "$where" in
 esac
 
 LOGS="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-runs-XXXXXX")"
-export TMPDIR="$LOGS"
+temp_folder "$LOGS"
 port=$((23000 + RANDOM % 1990))
 on_host() {
   ssh -o BatchMode=yes -o ConnectTimeout=15 "$@" "$ON_HOST" bash -s

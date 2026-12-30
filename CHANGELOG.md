@@ -639,6 +639,34 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`visualize` renders in a folder of any name on Windows** (#10113).
+  Graphviz could not open a path with letters outside the system's code
+  page, a user's own temporary folder for instance, and what it said of
+  that could not be read either.
+
+- **`graph-db/geos` finds GEOS on Windows under each of its names**
+  (#10108): `geos_c.dll`, `libgeos_c.dll` and `libgeos_c-1.dll`. It looked
+  for the second only. It no longer searches `/usr/local/lib` and the
+  like there, folders of `C:/` that any user can make. One that loads but
+  faults, as it does with an older C++ runtime than it was built with,
+  counts as none, and the log says why.
+
+- **A memory graph on Windows can be closed while another program holds
+  its image file** (#10107), a virus scanner for instance. The close
+  failed after a second and left the store open and marked as not closed,
+  so that the next plain `open-graph` refused it. It now closes without a
+  new image and logs that; the commit log has what the old one lacks.
+
+- **A full server on Windows holds few of the connections it refuses**
+  (#10089). It waited up to two seconds for each, with a thread, so that
+  its answer arrives, and a hundred silent clients took a hundred threads.
+  Now 32 at once are waited for (`graph-db::*linger-limit*`).
+
+- **A GUI that has no page to serve says so in the log when it is made**
+  (#10089), on every system. On Windows a static folder whose place the
+  system cannot tell, on a volume without a drive letter, answers 404,
+  where every file was a 500.
+
 - **A slave that could not go on ended its process** where the debugger
   is off (#10097). A handshake that does not match, a record that
   cannot be applied and a store that has stopped are signalled in the
@@ -1298,6 +1326,23 @@ between releases; cutting a release renames it to the new version and dates it.
   exported.
 
 ### Security
+
+- **The report of a failed REST request has no password in it** (#10088),
+  on every system. When a handler signalled, the server printed the whole
+  request on its error output, and a backtrace with the request in it: a
+  REST request carries its user's password. `start-rest` and `start-gui`
+  now log the method, the path without its query, the error, and on SBCL
+  the names of the functions that were running, through log4cl. Where the
+  error's own text has the password it reads `***`. Any other secret that
+  a procedure puts into its errors is still logged.
+
+- **A request that overflows the stack no longer ends the server**
+  (#10106), on every system. A body of deeply nested JSON did, from
+  anybody who could connect: a full stack is no `error`, nothing took it,
+  and a server without SBCL's debugger ended, with every store it had open.
+  `start-rest` and `start-gui` now answer 500 and go on, for a full heap
+  and a time limit that a handler lets pass too. A host that serves
+  `make-gui-app` through a listener of its own needs the same there.
 
 - **The GUI on Windows asks for no file but its own** (#10012). A request
   path went into a file name as it came, and Windows reads some names in

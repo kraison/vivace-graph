@@ -83,14 +83,31 @@ itself is one, only the link goes."
               (uiop:delete-directory-tree dir :validate t
                                               :if-does-not-exist :ignore)))
 
+;; NOTINLINE: a test swaps it, to be another user.
+#-win32
+(declaim (notinline %own-names))
+#-win32
+(defun %own-names (root)
+  "The names in the directory ROOT that belong to this user, a link's owner
+being its own."
+  (let ((bare (string-right-trim "/" (uiop:native-namestring root))))
+    (mapcar (lambda (path) (subseq path (1+ (position #\/ path :from-end t))))
+            (uiop:run-program
+             (list "sh" "-c"
+                   "find \"$1/.\" ! -name . -prune -user \"$(id -u)\""
+                   "sh" bare)
+             :output :lines))))
+
 (defun sweep-stale-scratch (&key (root (uiop:temporary-directory))
                               (max-age-seconds (* 24 60 60)))
-  "Delete ROOT entries whose names match *SCRATCH-PREFIXES* and whose
-FILE-WRITE-DATE is at least MAX-AGE-SECONDS old.  Returns the count
-deleted.  Each deletion is guarded, so one EPERM or race skips that
-entry instead of aborting the sweep.  The age guard is what makes this
-safe on a shared host: a live run's scratch is always younger than the
-24h default, so never lower the threshold against the real temp root."
+  "Delete ROOT entries of this user's whose names match *SCRATCH-PREFIXES*
+and whose FILE-WRITE-DATE is at least MAX-AGE-SECONDS old.  Another user
+could put a link in the place of one of theirs meanwhile (GH #10071).
+Returns the count deleted.  Each deletion is guarded, so one EPERM or
+race skips that entry instead of aborting the sweep.  The age guard is
+what makes this safe on a shared host: a live run's scratch is always
+younger than the 24h default, so never lower the threshold against the
+real temp root."
   ;; Accepted residual risk: an image wedged idle for over 24h can have
   ;; its live parent swept by another image -- normal activity keeps the
   ;; parent's mtime fresh via direct-child churn (GH #214).
@@ -98,10 +115,17 @@ safe on a shared host: a live run's scratch is always younger than the
         (live (and *scratch-run-directory*
                    (uiop:truename* *scratch-run-directory*)))
         (now (get-universal-time))
+        #-win32 (own '())
         (deleted 0))
     (unless true-root
       (return-from sweep-stale-scratch 0))
-    (flet ((stale-p (path)
+    #-win32 (setf own (%own-names true-root))
+    (flet ((own-p (name)
+             ;; On Windows the temp root is the user's own.
+             #+win32 (declare (ignore name))
+             #+win32 t
+             #-win32 (member name own :test #'string=))
+           (stale-p (path)
              (let ((write-date (ignore-errors (file-write-date path))))
                (and write-date (>= (- now write-date) max-age-seconds))))
            ;; Skip symlinks: TRUENAME resolves them, so a link's truename
@@ -115,6 +139,7 @@ safe on a shared host: a live run's scratch is always younger than the
         (let ((name (first (last (pathname-directory dir)))))
           (when (and (stringp name)
                      (scratch-name-matches-p name)
+                     (own-p name)
                      (not (equal dir *scratch-run-directory*))
                      (not (equal dir live))
                      (not-a-symlink-p dir)
@@ -126,6 +151,7 @@ safe on a shared host: a live run's scratch is always younger than the
         (let ((name (file-namestring file)))
           (when (and (stringp name)
                      (scratch-name-matches-p name)
+                     (own-p name)
                      (not-a-symlink-p file)
                      (stale-p file))
             (handler-case

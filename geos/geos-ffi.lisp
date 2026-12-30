@@ -17,8 +17,11 @@
 ;;; --------------------------------------------------------------------------
 
 (defparameter +geos-library-dirs+
-  '("/opt/homebrew/lib" "/usr/local/lib" "/opt/local/lib"
-    "/usr/lib/x86_64-linux-gnu" "/usr/lib")
+  ;; None on Windows: there /usr/local/lib is under C:/, where any user may
+  ;; make it, and its library would run in this process (GH #10108).
+  #+win32 '()
+  #-win32 '("/opt/homebrew/lib" "/usr/local/lib" "/opt/local/lib"
+            "/usr/lib/x86_64-linux-gnu" "/usr/lib")
   "Where to look for libgeos_c, HIGHEST PRIORITY FIRST.
 
 ⚠ /opt/* and /usr/local MUST precede the distro dirs.  A distro that caps GEOS
@@ -50,6 +53,8 @@ inverts the precedence -- which is what this code used to do, leaving
 (cffi:define-foreign-library libgeos-c
   (:darwin (:or "libgeos_c.dylib" "libgeos_c.1.dylib"))
   (:unix (:or "libgeos_c.so.1" "libgeos_c.so"))
+  ;; Microsoft's compiler makes the first, MinGW's the others (GH #10108).
+  (:windows (:or "geos_c.dll" "libgeos_c.dll" "libgeos_c-1.dll"))
   (t (:default "libgeos_c")))
 
 ;;; --------------------------------------------------------------------------
@@ -87,6 +92,11 @@ and the spatial seam uses its dependency-free fallbacks."
   (handler-case
       (progn
         (cffi:use-foreign-library libgeos-c)
+        #+win32
+        (when (%geos-faults-p)
+          (error "It loads, and faults when it is called.  Microsoft's C++ ~
+runtime (msvcp140.dll) that Windows has is older than the one this GEOS was ~
+built with: install the current Visual C++ Redistributable."))
         (let ((version (%parse-geos-version (%geos-version))))
           (setf *geos-version* version
                 *geos-makevalid-available-p* (%geos-version>= version 3 8)
@@ -247,6 +257,26 @@ dependency-free fallbacks. (~A)" e)
 (cffi:defcfun ("GEOSGeom_createCollection_r" %geos-create-collection) :pointer
   (handle :pointer) (type :int) (geoms :pointer) (ngeoms :unsigned-int))
 
+
+;; NOTINLINE: a test swaps it.
+#+win32
+(declaim (notinline %geos-faults-p))
+#+win32
+(defun %geos-faults-p ()
+  "True when GEOS, which is loaded, faults in a call that takes a lock, as
+most do.  GEOSversion and GEOSIntersects_r work even then (GH #10108).  What
+the call had made is left: there is no telling what may still be touched."
+  (handler-case
+      (let* ((handle (%geos-init))
+             (reader (%geos-wktreader-create handle))
+             (square (%geos-wktreader-read
+                      handle reader "POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))")))
+        (%geos-is-valid handle square)
+        (%geos-geom-destroy handle square)
+        (%geos-wktreader-destroy handle reader)
+        (%geos-finish handle)
+        nil)
+    (sb-sys:memory-fault-error () t)))
 
 ;; Attempt the load when this add-on system is loaded.  Inert for core graph-db,
 ;; which never loads this file.
