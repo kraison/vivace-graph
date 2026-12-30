@@ -639,6 +639,11 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`graph-db/geos` finds GEOS on Windows under each of its names**
+  (#10108): `geos_c.dll`, `libgeos_c.dll` and `libgeos_c-1.dll`. It looked
+  for the second only. It no longer searches `/usr/local/lib` and the
+  like there, folders of `C:/` that any user can make.
+
 - **A memory graph on Windows can be closed while another program holds
   its image file** (#10107), a virus scanner for instance. The close
   failed after a second and left the store open and marked as not closed,

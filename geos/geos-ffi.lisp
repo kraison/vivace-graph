@@ -17,8 +17,11 @@
 ;;; --------------------------------------------------------------------------
 
 (defparameter +geos-library-dirs+
-  '("/opt/homebrew/lib" "/usr/local/lib" "/opt/local/lib"
-    "/usr/lib/x86_64-linux-gnu" "/usr/lib")
+  ;; None on Windows: there /usr/local/lib is under C:/, where any user may
+  ;; make it, and its library would run in this process (GH #10108).
+  #+win32 '()
+  #-win32 '("/opt/homebrew/lib" "/usr/local/lib" "/opt/local/lib"
+            "/usr/lib/x86_64-linux-gnu" "/usr/lib")
   "Where to look for libgeos_c, HIGHEST PRIORITY FIRST.
 
 ⚠ /opt/* and /usr/local MUST precede the distro dirs.  A distro that caps GEOS
@@ -50,6 +53,8 @@ inverts the precedence -- which is what this code used to do, leaving
 (cffi:define-foreign-library libgeos-c
   (:darwin (:or "libgeos_c.dylib" "libgeos_c.1.dylib"))
   (:unix (:or "libgeos_c.so.1" "libgeos_c.so"))
+  ;; Microsoft's compiler makes the first, MinGW's the others (GH #10108).
+  (:windows (:or "geos_c.dll" "libgeos_c.dll" "libgeos_c-1.dll"))
   (t (:default "libgeos_c")))
 
 ;;; --------------------------------------------------------------------------

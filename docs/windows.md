@@ -25,9 +25,12 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   Network drives are not supported. `make-graph` refuses a disk without
   sparse files.
 - Paths may be longer than 260 characters.
-- The optional `graph-db/geos` has not been tried there. Without it a test
-  of two shapes is coarser, or signals `geos-required-for-operation`, as
-  on any system.
+- The optional `graph-db/geos` looks for `geos_c.dll`, `libgeos_c.dll` or
+  `libgeos_c-1.dll` as Windows does for any library, on the `PATH` for
+  instance, or in `cffi:*foreign-library-directories*`; it adds no folder
+  of its own there (#10108). It has not been tried with a real GEOS.
+  Without one a test of two shapes is coarser, or signals
+  `geos-required-for-operation`, as on any system.
 
 ## Moving a store
 
@@ -170,9 +173,12 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   Linux says so at once. So the attempts to connect are that much slower.
 - A master that is killed or closes is noticed at once. One that vanishes,
   its host without power for instance, is noticed in about two minutes, by
-  TCP keep-alive (`*replication-keepalive*`). That Windows takes the
-  settings is tested there; a host that really vanished was tried on Linux
-  only (`tests/slave-keepalive.sh`).
+  TCP keep-alive (`*replication-keepalive*`). Tried with a slave on
+  Windows and its master on Linux behind a container whose network was
+  taken down (2026-12-30): it noticed at the time that the settings give,
+  and when the network came back it connected again and got what it had
+  missed. The other way round, a slave that vanishes from a master on
+  Windows, has not been tried.
 - A slave or a device on a disk that is almost full: see "Files".
 
 ## REST and the GUI
@@ -317,7 +323,7 @@ tests/run-suite.sh SUITE     # one suite, loaded from scratch
   `graph-db/test`, and whole test systems, whose names have a `/`. A
   change that makes one pass adds it.
 - The whole list takes about 67 minutes on the laptop of "Speed", the
-  nine systems about 20 of them.
+  ten systems about 20 of them.
 - `COVER_SUITES="..." tests/coverage.sh` measures the named suites.
 - CI has no Windows host. Run `tests/windows.sh` on one after a change
   that can matter there and before a release, and after one that touches
