@@ -141,7 +141,7 @@ one() {
     echo "FAILED $1 ($log)"
   fi
 }
-export -f one free_gb native_path
+export -f one free_gb native_path temp_folder
 export HERE LOGS
 export MIN_FREE_GB="${SUITE_MIN_FREE_GB:-20}"
 
