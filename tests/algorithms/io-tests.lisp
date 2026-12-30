@@ -213,6 +213,40 @@ line, so a directory named with a space, a quote and a ; renders (GH
                            out))
               (is-true (probe-file out))))))))
 
+(test visualize-renders-in-a-folder-of-any-name
+  "Graphviz on Windows opens no path with letters outside the system's code
+page, which a user's own temporary folder may have (GH #10113)."
+  (if (not (%graphviz-dot-p))
+      (skip "no Graphviz dot on PATH")
+      (with-populated-graph (g h '("A" "B") '(("A" "B")))
+        (with-temp-directory (dir)
+          (let* ((name (map 'string #'code-char '(1046 1091 1082 239))) ; Zhuki
+                 (folder (merge-pathnames
+                          (make-pathname :directory (list :relative name))
+                          dir))
+                 (file (uiop:native-namestring
+                        (merge-pathnames "g.dot" folder))))
+            (ensure-directories-exist folder)
+            (is (equal (uiop:native-namestring
+                        (merge-pathnames "g.svg" folder))
+                       (visualize :graph g :file file :render t)))
+            (is-true (probe-file (merge-pathnames "g.svg" folder))))))))
+
+(test what-graphviz-says-is-in-the-error
+  "Though it names a file in letters that are no UTF-8 (GH #10113)."
+  (if (not (%graphviz-dot-p))
+      (skip "no Graphviz dot on PATH")
+      (with-populated-graph (g h '("A" "B") '(("A" "B")))
+        (with-temp-directory (dir)
+          (let ((text (handler-case
+                          (visualize
+                           :graph g :render t
+                           :file (uiop:native-namestring
+                                  (merge-pathnames "g.dot" dir))
+                           :format (format nil "no~C" (code-char 239)))
+                        (error (e) (princ-to-string e)))))
+            (is-true (search "graphviz dot exited" text) "~A" text))))))
+
 #+win32
 (test visualize-without-a-file
   "Writes graph.dot in the temporary folder: there is no /var/tmp."

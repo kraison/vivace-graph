@@ -639,10 +639,17 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **`visualize` renders in a folder of any name on Windows** (#10113).
+  Graphviz could not open a path with letters outside the system's code
+  page, a user's own temporary folder for instance, and what it said of
+  that could not be read either.
+
 - **`graph-db/geos` finds GEOS on Windows under each of its names**
   (#10108): `geos_c.dll`, `libgeos_c.dll` and `libgeos_c-1.dll`. It looked
   for the second only. It no longer searches `/usr/local/lib` and the
-  like there, folders of `C:/` that any user can make.
+  like there, folders of `C:/` that any user can make. One that loads but
+  faults, as it does with an older C++ runtime than it was built with,
+  counts as none, and the log says why.
 
 - **A memory graph on Windows can be closed while another program holds
   its image file** (#10107), a virus scanner for instance. The close

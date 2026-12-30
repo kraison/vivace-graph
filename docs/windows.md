@@ -18,8 +18,10 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 - Quicklisp. No C compiler and no OpenSSL.
 - For `graph-db/algorithms-io`, which reads GML and Pajek files, two more
   small libraries from Quicklisp, as on any system: `cl-yacc` and
-  `parse-number`. It reads files with Windows line ends too. Drawing a
-  graph with Graphviz has not been tried there.
+  `parse-number`. It reads files with Windows line ends too. `visualize`
+  with `:render` draws with Graphviz (tried with 16.1.3): `dot.exe` and
+  the others have to be on the `PATH`. The folder may have any name; the
+  file's own name has to be in the system's code page (#10113).
 - **A local NTFS disk for the store.** A new store is about 12 GB long
   and holds almost nothing, which only works where files can be sparse.
   Network drives are not supported. `make-graph` refuses a disk without
@@ -28,7 +30,14 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
 - The optional `graph-db/geos` looks for `geos_c.dll`, `libgeos_c.dll` or
   `libgeos_c-1.dll` as Windows does for any library, on the `PATH` for
   instance, or in `cffi:*foreign-library-directories*`; it adds no folder
-  of its own there (#10108). It has not been tried with a real GEOS.
+  of its own there (#10108). Tried with conda-forge's GEOS 3.15.1
+  (2026-12-30), its `Library\bin` on the `PATH`: its suite passes but for
+  one test, where that version answers otherwise than older ones (#10111).
+  **It needs Microsoft's C++ runtime at least as new as the one it was built
+  with,** and takes `msvcp140.dll` from Windows' own folder whatever the
+  `PATH` says: install the current Visual C++ Redistributable. With an
+  older one GEOS faults in most calls; loading it finds that out, logs it
+  and goes on as without a GEOS.
   Without one a test of two shapes is coarser, or signals
   `geos-required-for-operation`, as on any system.
 

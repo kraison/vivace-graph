@@ -129,9 +129,17 @@ path on every library load."
 version, libgeos_c-1.dll.  Each is found in a folder that is searched.  The
 file here is another library of Windows' under that name: only the loading
 is looked at (GH #10108)."
-  (let ((dir (make-temp-directory)))
+  (let ((dir (make-temp-directory))
+        ;; One that faults counts as none (*GEOS-AVAILABLE-P*), and is there.
+        (real-p (let ((cffi:*foreign-library-directories* '()))
+                  (ignore-errors
+                   (cffi:load-foreign-library 'graph-db::libgeos-c)))))
+    (when real-p
+      (skip "A real GEOS on the PATH would come first."))
     (unwind-protect
-         (dolist (name '("geos_c.dll" "libgeos_c.dll" "libgeos_c-1.dll"))
+         (dolist (name (and (not real-p)
+                            '("geos_c.dll" "libgeos_c.dll"
+                              "libgeos_c-1.dll")))
            (let* ((folder (merge-pathnames (format nil "~A/" name) dir))
                   (file (merge-pathnames name folder))
                   (cffi:*foreign-library-directories* (list folder))
@@ -156,3 +164,22 @@ is looked at (GH #10108)."
   "C:/usr/local/lib is a folder that any user may make, and its library
 would run in the server (GH #10108)."
   (is (null graph-db::+geos-library-dirs+)))
+
+#+win32
+(test a-geos-that-faults-counts-as-none
+  "One built with a newer C++ runtime than Windows has loads, answers its
+version, and faults in most of its functions (GH #10108)."
+  (if (not *geos-available-p*)
+      (skip "GEOS not available")
+      (let ((old #'graph-db::%geos-faults-p))
+        (is-false (graph-db::%geos-faults-p))
+        (unwind-protect
+             (progn
+               (setf (fdefinition 'graph-db::%geos-faults-p)
+                     (constantly t))
+               (is-false (load-geos))
+               (is-false *geos-available-p*)
+               (is (null *geos-version*)))
+          (setf (fdefinition 'graph-db::%geos-faults-p) old)
+          (load-geos))
+        (is-true *geos-available-p*))))

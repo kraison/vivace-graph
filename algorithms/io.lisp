@@ -285,6 +285,29 @@ EDGE-TYPE / VERTEX-TYPE may each be a single type or a list of types."
   #+win32 (uiop:native-namestring
            (merge-pathnames "graph.dot" (uiop:temporary-directory))))
 
+(defun %run-graphviz (program option out-file file)
+  "Have PROGRAM render FILE to OUT-FILE, which is beside it.  Returns
+UIOP:RUN-PROGRAM's values, what PROGRAM said the second."
+  #-win32
+  (uiop:run-program (list program option "-o" out-file file)
+                    :output nil :error-output :string
+                    :ignore-error-status t)
+  ;; It reads its arguments in the system's code page, and says so in that:
+  ;; a folder with other letters goes as the one it runs in (GH #10113).
+  #+win32
+  (flet ((name (path)
+           (subseq path (1+ (or (position-if (lambda (char)
+                                               (find char "/\\:"))
+                                             path :from-end t)
+                                -1)))))
+    (uiop:run-program (list program option "-o" (name out-file) (name file))
+                      :directory (uiop:pathname-directory-pathname
+                                  (merge-pathnames
+                                   (uiop:parse-native-namestring file)))
+                      :output nil :error-output :string
+                      :external-format :latin-1
+                      :ignore-error-status t)))
+
 (defun visualize (&key (graph *graph*) (file (%default-dot-file)) render
                        (format "svg") label-fn edge-type vertex-type)
   "Write GRAPH to FILE, /var/tmp/graph.dot or on Windows graph.dot in the
@@ -306,10 +329,7 @@ of types.  Without RENDER, returns the DOT file path."
         ;; An argument list, not a shell command line: a path with a
         ;; space, a quote or a ; in it is one argument (GH #461).
         (multiple-value-bind (output err status)
-            (uiop:run-program (list program (format nil "-T~A" format)
-                                    "-o" out-file file)
-                              :output nil :error-output :string
-                              :ignore-error-status t)
+            (%run-graphviz program (format nil "-T~A" format) out-file file)
           (declare (ignore output))
           (unless (= 0 status)
             (error "graphviz ~A exited ~A: ~A" program status err))
