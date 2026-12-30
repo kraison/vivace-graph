@@ -27,6 +27,10 @@ with the choices below; built in the session
 it found of a pull's frontier (the spec's section 17, "The model")
 changes no code; task 4 has one test for it.
 
+**Built, 2026-12-30**: tasks 1 to 6, each with its mutants killed, then
+one review of the whole branch by a fresh reviewer. What that found is
+at the end of this plan.
+
 ## Global Constraints
 
 - Lisp: spaces only, 80 columns, terse comments that point to the
@@ -557,3 +561,48 @@ Expected: the new tests fail; no other check does.
   check, and the Windows run of the suites touched. Expected: none,
   nothing, green.
 - [ ] **Step 7: Commit.**
+
+---
+
+## What the review found (2026-12-30)
+
+One fresh reviewer read the whole branch against this plan and the
+spec's section 17, and ran three suites and five experiments of its
+own.
+
+**Two ways the first open of an older engine's store lost data**, both
+fixed, each with a test seen to fail first:
+
+1. An engine before the commit log wrote no `tx/log-feeds` note. A
+   master's, a hub's or a device's store of such an engine, opened
+   first in a role that does not feed (a script, or `migrate-graph`'s
+   read of its source), had its `replication-*.log` files deleted by
+   the open's retirement, and a device its unpushed ops with them. The
+   tests' older store kept the note, so none saw it. Now its
+   replication logs say that it has fed (`feeds-from-log-p`;
+   `an-older-master-opened-plain-keeps-its-replication-logs`,
+   `an-older-peer-opened-plain-keeps-its-feed`, on disk and in memory).
+2. The first open of a memory device whose image is not stamped writes
+   an image (task 5), and that checkpoint took up the marker of a pull
+   that a kill had cut, before the device's start saw it: it was never
+   told to sync whole again. An open's checkpoint leaves the marker
+   (`an-older-device-s-pull-stays-pending-after-a-kill`).
+
+**Also changed after it**: an open does not fail for a retirement that
+cannot be looked at; the spec's test 6 as one test
+(`an-older-engine-s-store-comes-through`); a checkpoint over a stamped
+image beside older `.txn` files, killed before each step (task 5 had
+dropped that state from the kill tests, with a wrong reason);
+`no-pull-is-ahead-of-the-hub-s-disk` no longer races its writers.
+
+**Left, and where it is recorded**: a log that an `experiment` build
+since #10077 made over a store with a mark starts, by its number, at 0
+(the CHANGELOG's upgrade note; #10110); the review's small points
+(#10110); an older master's leftover `.txn` file that a plain open
+applies and logs nowhere, which predates this unit (#10109).
+
+**Decided by the session against a gate of this plan, for Kevin to
+confirm**: task 2 went on with 256 MiB though records of 1,000 octets
+gained 2.6 times, under the factor of three (small records gained 7.3
+times, and an open of 256 MiB is 1.8 s where it was 11.5 s); the
+Windows run is not done, since the branch is not on the forge.
