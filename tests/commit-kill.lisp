@@ -202,7 +202,7 @@ copy: the store's open lets go of what it holds (GH #10080)."
     (unwind-protect
          (values (%lg-ids log) (graph-db::commit-log-starts-above log))
       (graph-db::close-commit-log log)
-      (uiop:delete-directory-tree copy :validate t))))
+      (graph-db-test-scratch:delete-scratch-tree copy))))
 
 (defun ck-check ()
   "Open the killed store and print one line."
