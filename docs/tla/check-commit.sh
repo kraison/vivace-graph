@@ -20,6 +20,8 @@ failed=0
 # at most LIMIT faults, kills and power losses; slave=none or device, for
 # what is fed; levels, a TLA+ set; n, the transactions of this case;
 # break=SED-SCRIPT breaks the model itself, to see that a rule can fail.
+# A case that must fail runs with one worker: with more, which of two
+# rules broken at one depth TLC names changes from run to run.
 # What is built today, with the log in place of the files (#10077):
 # without #10044, #10045 and #10046.
 built='RoomFirst=FALSE SetAside="no"'; goon='"go on"'
@@ -42,7 +44,8 @@ check() {
         slave="${SLAVE:-slave}" n="$n" break='' set='' c r
   for r in "$@"; do local "$r"; done
   for c in $causes; do set="$set${set:+, }\"$c\""; done
-  local dir="$work/$RANDOM$RANDOM"; mkdir "$dir"
+  local dir="$work/$RANDOM$RANDOM" workers="${WORKERS:-4}"; mkdir "$dir"
+  [ "$expected" = passes ] || workers=1
   {
     [ -n "$live" ] && echo 'SPECIFICATION FairSpec' \
                    || echo 'SPECIFICATION Spec'
@@ -95,7 +98,7 @@ CFG
   (cd "$dir" && java -XX:+UseParallelGC -Xmx${HEAP:-4g} \
      -Djava.io.tmpdir="$dir" -cp "$jar" tlc2.TLC \
      -deadlock ${COVERAGE:+-coverage 1} \
-     -workers "${WORKERS:-4}" -config case.cfg Commit.tla) \
+     -workers "$workers" -config case.cfg Commit.tla) \
      > "$dir/out" 2>&1
   local got states steps mark
   if grep -q 'Model checking completed. No error' "$dir/out"; then
