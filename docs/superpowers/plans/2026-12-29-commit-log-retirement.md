@@ -21,7 +21,9 @@ FiveAM, TLA+ (`docs/tla/Commit.tla`, already extended and checked).
 **Spec:** `docs/superpowers/specs/2026-12-24-durable-commit-log-design.md`,
 sections 4, 9 and 17, and section 14, point 14.
 
-**Status:** not approved. The model is done (`docs/tla/README.md`); what
+**Status:** approved by Kevin, 2026-12-30 ("Proceed with Unit 5"),
+with the choices below; built in the session
+(superpowers:executing-plans). The model is done (`docs/tla/README.md`); what
 it found of a pull's frontier (the spec's section 17, "The model")
 changes no code; task 4 has one test for it.
 
@@ -45,7 +47,7 @@ changes no code; task 4 has one test for it.
   suites touched (files are deleted beside readers here), the
   coverage of the changed lines, `tests/check-build-warnings.sh`.
 
-## Choices (mine; Kevin confirms with the plan)
+## Choices (mine; Kevin confirmed them with the plan, 2026-12-30)
 
 1. **A hub keeps a size for devices that are away**
    (`*log-keep-size*`, 256 MiB; `:log-keep-size` for a store, `nil`
