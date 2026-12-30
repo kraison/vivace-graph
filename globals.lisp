@@ -192,6 +192,11 @@ store, until GH #10080 retires what all of them have (GH #10078).")
   "A commit log's segment is not appended to once it holds this many
 octets (GH #10077).")
 
+(defvar *log-keep-size* (* 256 1024 1024)
+  "The octets of its commit log that a hub keeps for devices that are
+away, beyond what its readers have not had; NIL keeps every segment.
+:LOG-KEEP-SIZE sets a store's own (GH #10080; the spec's section 17).")
+
 (defvar *log-room-first* (* 64 1024)
   "The octets a commit log's segment is given before its first record;
 its room is a multiple of them.  A positive integer (GH #10090).")

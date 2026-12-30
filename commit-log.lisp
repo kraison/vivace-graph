@@ -32,6 +32,7 @@
   (end +log-header-size+)               ; after its last whole record
   (room +log-header-size+)              ; its file's length, END or more
   (highest 0)                           ; the highest id in it
+  (lowest 0)                            ; its first record's id, or 0
   (records 0))
 
 (defstruct (commit-log (:constructor %make-commit-log))
@@ -45,6 +46,7 @@
   (appended 0 :type fixnum)
   (flushed 0 :type fixnum)
   (highest-id 0)
+  (above 0)                             ; the store's mark when it was made
   ;; The highest id appended whole, and flushed: each is set with its
   ;; position, in one hold of LOCK.
   (appended-id 0)
@@ -56,10 +58,13 @@
   stopped                               ; NIL, or why nothing is appended
   in-doubt                              ; a flush failed: none is made
   (kept '())                            ; (position head body tail)
-  flusher                               ; the thread of FLUSH-SOON, or NIL
-  (flusher-wake (bt:make-semaphore))    ; something is to be flushed
+  flusher                               ; the log's thread, or NIL
+  (flusher-wake (bt:make-semaphore))    ; a flush or a retirement is wanted
   (flusher-quit (bt:make-semaphore))    ; the close
   flush-wanted
+  ;; It says what may go, or lets it go itself (GH #10080).
+  retire-function
+  retire-wanted
   ;; A segment after the last may be on the disk, and says where the
   ;; last ends: the next append makes it again first (GH #10079).
   roll-owed
@@ -203,8 +208,12 @@ its first record that is not whole, a fault in another signalled."
                   (let* ((size (%posix-file-size-fd fd))
                          (limit (if more (log-segment-end segment) size)))
                     (multiple-value-bind (end top count)
-                        (%scan-segment fd +log-header-size+
-                                       (min limit size) highest nil)
+                        (%scan-segment
+                         fd +log-header-size+ (min limit size) highest
+                         (lambda (id kind body)
+                           (declare (ignore kind body))
+                           (when (zerop (log-segment-lowest segment))
+                             (setf (log-segment-lowest segment) id))))
                       (cond ((not more)
                              (when (< end size)
                                (%posix-ftruncate fd end))
@@ -226,19 +235,39 @@ its first record that is not whole, a fault in another signalled."
                               highest top))))))))
     found))
 
-(defun %retire-segments (log mark)
-  "Delete LOG's segments that hold nothing above MARK, but the last."
-  (loop while (and (rest (commit-log-segments log))
-                   (<= (log-segment-highest
-                        (first (commit-log-segments log)))
-                       mark))
-        do (handler-case
-               (%delete-file (log-segment-file
-                              (first (commit-log-segments log)))
-                             :wait nil)
-             ;; Held by another program: the next open or close tries.
-             (error () (return)))
-           (pop (commit-log-segments log))))
+(defun %retire-one (log mark keep)
+  "Delete LOG's oldest segment when it is not the last, holds nothing
+above the id MARK, and the segments after it that hold nothing above MARK
+have KEEP octets of records or more; KEEP NIL: never.  => true when it
+went.  The spec's section 17."
+  (let* ((segments (commit-log-segments log))
+         (oldest (first segments)))
+    (when (and keep
+               (rest segments)
+               (<= (log-segment-highest oldest) mark)
+               (<= keep
+                   (loop for segment in (rest segments)
+                         when (<= (log-segment-highest segment) mark)
+                           sum (- (log-segment-end segment)
+                                  +log-header-size+)))
+               ;; Held by another program: the next time tries, and
+               ;; nothing after it goes before it (GH #10091).
+               (handler-case
+                   (progn (%delete-file (log-segment-file oldest) :wait nil)
+                          t)
+                 (error () nil)))
+      (pop (commit-log-segments log))
+      t)))
+
+(defun %retire-segments (log mark keep)
+  "Delete what LOG may let go of by MARK and KEEP, the oldest first."
+  (loop while (%retire-one log mark keep)))
+
+(defun %starts-above (segments)
+  (let* ((oldest (first segments))
+         (number (1- (log-segment-id oldest)))
+         (lowest (log-segment-lowest oldest)))
+    (if (plusp lowest) (min number (1- lowest)) number)))
 
 (defun %open-segment (log segment)
   "Have LOG append to SEGMENT, and let go of the descriptors it had.  LOG
@@ -286,8 +315,12 @@ goes by a file's length (GH #10090)."
 body tail), and flush it and the directory.  Its header says that the last
 one ends at BEFORE-END.  LOG is not changed.  => its LOG-SEGMENT."
   (let* ((before (first (last (commit-log-segments log))))
+         ;; One above every id the log held: where it starts, once the
+         ;; segments before this one are gone (the spec's section 17).
          (id (max (1+ (commit-log-highest-id log))
-                  (if before (1+ (log-segment-id before)) 0)))
+                  (if before
+                      (1+ (log-segment-id before))
+                      (1+ (commit-log-above log)))))
          (file (%log-segment-path (commit-log-directory log) id))
          (segment (make-log-segment id file)))
     (%call-with-segment-fd
@@ -308,7 +341,9 @@ one ends at BEFORE-END.  LOG is not changed.  => its LOG-SEGMENT."
        (%posix-fdatasync fd)))
     (%posix-fsync-directory (commit-log-directory log))
     (when records
-      (setf (log-segment-highest segment) (commit-log-highest-id log)))
+      (setf (log-segment-highest segment) (commit-log-highest-id log)
+            (log-segment-lowest segment)
+            (%log-get (second (first records)) 13 8)))
     segment))
 
 (defun %adopt-segment (log segment)
@@ -529,20 +564,48 @@ there is one: that one began before the last record, perhaps."
 
 ;;; The store's own thread, for commits that return before their flush.
 
+(defun %retire-in-thread (log)
+  "Ask LOG's function what may go, and let it go."
+  (handler-case
+      (multiple-value-bind (mark keep)
+          (funcall (commit-log-retire-function log))
+        (when mark
+          (commit-log-retire log mark :keep keep)))
+    (error (c)
+      (log:error "The commit log in ~A, retiring: ~A"
+                 (commit-log-directory log) c))))
+
 (defun %flusher-loop (log)
   (loop
     (bt:wait-on-semaphore (commit-log-flusher-wake log))
-    ;; The interval, which a close cuts short.
-    (when (or (commit-log-closed-p log)
-              (bt:wait-on-semaphore (commit-log-flusher-quit log)
-                                    :timeout *log-flush-interval*))
+    (when (commit-log-closed-p log)
       (return))
-    (bt:with-lock-held ((commit-log-lock log))
-      (setf (commit-log-flush-wanted log) nil))
-    (handler-case (commit-log-flush-due log)
-      (error (c)
-        (log:error "The commit log in ~A: ~A"
-                   (commit-log-directory log) c)))))
+    (when (bt:with-lock-held ((commit-log-lock log))
+            (commit-log-flush-wanted log))
+      ;; The interval, which a close cuts short.
+      (when (bt:wait-on-semaphore (commit-log-flusher-quit log)
+                                  :timeout *log-flush-interval*)
+        (return))
+      (bt:with-lock-held ((commit-log-lock log))
+        (setf (commit-log-flush-wanted log) nil))
+      (handler-case (commit-log-flush-due log)
+        (error (c)
+          (log:error "The commit log in ~A: ~A"
+                     (commit-log-directory log) c))))
+    ;; A retirement waits for no interval, and a close for it.
+    (when (bt:with-lock-held ((commit-log-lock log))
+            (and (shiftf (commit-log-retire-wanted log) nil)
+                 (not (commit-log-closed-p log))))
+      (%retire-in-thread log))))
+
+(defun %wake-thread-p (log)
+  "Have LOG a thread of its own, which the close ends.  With LOG's lock
+held.  => true."
+  (unless (commit-log-flusher log)
+    (setf (commit-log-flusher log)
+          (bt:make-thread (lambda () (%flusher-loop log))
+                          :name "commit log flush")))
+  t)
 
 (defun commit-log-flush-soon (log)
   "Have LOG flushed within *LOG-FLUSH-INTERVAL* seconds by a thread of
@@ -551,11 +614,20 @@ its own, which the first call starts and the close ends."
           (unless (or (commit-log-flush-wanted log)
                       (commit-log-in-doubt log)
                       (commit-log-closed-p log))
-            (unless (commit-log-flusher log)
-              (setf (commit-log-flusher log)
-                    (bt:make-thread (lambda () (%flusher-loop log))
-                                    :name "commit log flush")))
-            (setf (commit-log-flush-wanted log) t)))
+            (setf (commit-log-flush-wanted log) t)
+            (%wake-thread-p log)))
+    (bt:signal-semaphore (commit-log-flusher-wake log))))
+
+(defun commit-log-retire-soon (log)
+  "Have LOG's thread ask its function what may go, soon.  A second
+call before it has is one; a log without the function, or closed, is left
+alone.  GH #10080."
+  (when (bt:with-lock-held ((commit-log-lock log))
+          (unless (or (null (commit-log-retire-function log))
+                      (commit-log-retire-wanted log)
+                      (commit-log-closed-p log))
+            (setf (commit-log-retire-wanted log) t)
+            (%wake-thread-p log)))
     (bt:signal-semaphore (commit-log-flusher-wake log))))
 
 (defun %end-flusher (log)
@@ -570,15 +642,19 @@ its own, which the first call starts and the close ends."
 ;;; --- Open, append, read, close --------------------------------------------
 
 
-(defun open-commit-log (directory &key (mark 0) (with-lock #'funcall)
-                                    on-stop)
+(defun open-commit-log (directory &key (mark 0) (keep 0) (above 0)
+                                    (with-lock #'funcall) on-stop retire)
   "Open the commit log in DIRECTORY, made if it is not there.  The last
 segment is cut at its first record that is not whole and flushed; the
-segments wholly at or below the id MARK go; a new segment is begun.
-WITH-LOCK is called with a function to run while nobody appends, ON-STOP
-with the cause when the log stops.  Signals LOG-BEHIND-DATA-ERROR for a
-log whose flush failed, COMMIT-LOG-DAMAGED-ERROR for a fault in a segment
-that is not the last."
+segments wholly at or below the id MARK go, but KEEP octets of them
+\(NIL: none goes); a new segment is begun.  A log that is made here is
+for a store that holds every id up to ABOVE.  WITH-LOCK is called with a
+function to run while nobody appends, ON-STOP with the cause when the
+log stops.  RETIRE, a function of no arguments, is what the log's thread
+calls when a segment may have become free: it retires, or => a mark and
+a size for the thread to retire by, or NIL.  Signals
+LOG-BEHIND-DATA-ERROR for a log whose flush failed,
+COMMIT-LOG-DAMAGED-ERROR for a fault in a segment that is not the last."
   (let ((directory (uiop:ensure-directory-pathname directory)))
     (ensure-directories-exist directory)
     (when (probe-file (merge-pathnames *log-in-doubt-name* directory))
@@ -587,6 +663,7 @@ that is not the last."
            (log (%make-commit-log
                  :directory directory :segments segments
                  :with-lock with-lock :on-stop on-stop
+                 :retire-function retire :above above
                  :highest-id (reduce #'max segments
                                      :key #'log-segment-highest
                                      :initial-value 0)))
@@ -594,7 +671,7 @@ that is not the last."
       ;; What was found is flushed: %READ-SEGMENTS saw to it.
       (setf (commit-log-appended-id log) (commit-log-highest-id log)
             (commit-log-flushed-id log) (commit-log-highest-id log))
-      (%retire-segments log mark)
+      (%retire-segments log mark keep)
       (if (and last (zerop (log-segment-records last)))
           (%open-segment log last)
           (%begin-segment log))
@@ -625,7 +702,9 @@ to the last segment before it is made again."
                            (error 'log-append-error :cause c)))
                        (setf (commit-log-roll-owed log) nil)
                        t)))
-        (return)))))
+        (return)))
+    ;; The segment that was left may be free to go (GH #10080).
+    (commit-log-retire-soon log)))
 
 ;;; A memory graph's checkpoint (GH #10079; the spec's section 8): the
 ;;; records its image holds go at once.  Not for a log that feeds: a
@@ -643,13 +722,20 @@ makes the segment first."
                     (first (last (commit-log-segments log))))))
     (%roll-segment log)))
 
-(defun commit-log-retire (log mark)
+(defun commit-log-retire (log mark &key (keep 0))
   "Delete LOG's segments that hold nothing above the id MARK, but the
-last, the oldest first.  => how many went."
+last and KEEP octets of them, the oldest first (%RETIRE-ONE).  => how
+many went.  The log's lock is held for one delete at a time."
+  (loop while (bt:with-lock-held ((commit-log-lock log))
+                (%retire-one log mark keep))
+        count t))
+
+(defun commit-log-starts-above (log)
+  "The id below which a reader of LOG would miss a record: one less than
+its oldest segment's number, or than that segment's first id when a
+stopped log wrote it.  The spec's section 17."
   (bt:with-lock-held ((commit-log-lock log))
-    (let ((before (length (commit-log-segments log))))
-      (%retire-segments log mark)
-      (- before (length (commit-log-segments log))))))
+    (%starts-above (commit-log-segments log))))
 
 (defun delete-commit-log-segments (directory)
   "Delete every segment of the log in DIRECTORY, which is not open, the
@@ -729,7 +815,8 @@ that is not above the log's."
                 (incf at (length part)))))
         (error (c) (%undo-append log offset c)))
       (incf (log-segment-end segment) octets)
-      (incf (log-segment-records segment))
+      (when (= 1 (incf (log-segment-records segment)))
+        (setf (log-segment-lowest segment) id))
       (setf (log-segment-highest segment) id
             (commit-log-highest-id log) id)
       ;; The id with its position: a flush counts to both.
@@ -744,20 +831,23 @@ that is not above the log's."
 with ABOVE < id <= UPTO, in order.  UPTO NIL is all that its segments
 hold: beside an append, give an id at or below the appended one.  => a
 place; given as FROM with ABOVE the last id read, the read goes on there
-instead of at the oldest segment."
+instead of at the oldest segment.  Signals
+COMMIT-LOG-SEGMENT-GONE-ERROR when FROM's segment was retired and held a
+record above ABOVE; a reader that had all of it reads on in what is left."
   (let* ((all (bt:with-lock-held ((commit-log-lock log))
                 (commit-log-segments log)))
          (found (and from (member (car from) all :key #'log-segment-id)))
          (seen above)
          (place from))
+    (when (and from (not found) (< above (%starts-above all)))
+      (error 'commit-log-segment-gone-error :segment (car from)))
     (loop for (segment . later) on (or found all)
           for start = (if (and found (eq segment (first found)))
                           (cdr from)
                           +log-header-size+)
-          ;; An earlier segment that holds nothing wanted is not opened.
-          unless (and later
-                      (<= (log-segment-highest segment) seen)
-                      (= start +log-header-size+))
+          ;; An earlier segment that holds nothing wanted is not opened:
+          ;; it may be gone by now (GH #10080).
+          unless (and later (<= (log-segment-highest segment) seen))
             do (let ((whole-p nil))
                  (%call-with-segment-fd
                   (log-segment-file segment) +o-rdonly+
@@ -814,12 +904,12 @@ no flush will come: LOG is in doubt, or closed.  => the flushed id."
           ;; In short waits: a close wakes nobody.
           (%log-wait-for log (min left 0.1)))))))
 
-(defun close-commit-log (log &key (mark 0))
+(defun close-commit-log (log &key (mark 0) (keep 0))
   "Flush LOG, cut its last segment to its records, let go of its files,
-and delete the segments wholly at or below the id MARK but the last.  A
-second call does nothing.  When the flush fails here and what it left
-cannot be written again, the note of it stays, and the next open
-refuses."
+and delete the segments wholly at or below the id MARK but the last and
+KEEP octets of them (NIL: none).  A second call does nothing.  When the
+flush fails here and what it left cannot be written again, the note of
+it stays, and the next open refuses."
   (unless (commit-log-closed-p log)
     (setf (commit-log-closed-p log) t)
     (%end-flusher log)
@@ -833,4 +923,4 @@ refuses."
           (%cut-room log))
         (%close-segment log)))
     (unless (commit-log-in-doubt log)
-      (%retire-segments log mark))))
+      (%retire-segments log mark keep))))
