@@ -375,6 +375,10 @@ Registers the graph and returns it."
           ;; through the NORMAL close path (same intent as GH #212).
           (when system-clock
             (attach-to-system-clock graph system-clock))
+          ;; A store killed before its first checkpoint has an image to
+          ;; be refused by (GH #10080).
+          (unless (files-engine-p graph)
+            (%write-memory-checkpoint graph))
           (start-replication graph :package package)
           (setf done t)
           graph)
@@ -723,6 +727,24 @@ lookups return the live object).  Returns the node."
     (and (>= (file-length s) 4)
          (loop for b across *native-image-magic* always (eql b (read-byte s))))))
 
+(defun %image-version (file)
+  "The version in the head of the image FILE: the four octets after the
+native format's four.  NIL for a file that does not begin with those: the
+cl-store image of an engine before GH #10080."
+  (with-open-file (s file :element-type '(unsigned-byte 8))
+    (and (>= (file-length s) 8)
+         (loop for b across *native-image-magic*
+               always (eql b (read-byte s)))
+         (loop for i below 4 sum (ash (read-byte s) (* 8 i))))))
+
+(defun image-stamped-p (file)
+  "True when the image FILE is one that an engine before the commit log
+refuses: versions 10 and 11 (the spec's section 17)."
+  (and (probe-file file)
+       (member (%image-version file)
+               (list +native-image-version+ +store-image-version+))
+       t))
+
 ;;; ---- spatial: per-(owner . slot) index records ----
 ;;;
 ;;; The image carries one record per (owner . slot) index (%DUMP-MEM-SPATIAL-INDEXES),
@@ -760,9 +782,10 @@ lookups return the live object).  Returns the node."
     (nreverse acc)))
 
 (defun write-memory-image-native (graph file)
-  "Write to FILE GRAPH's full state in the VG-native (v9) format: per-node
-blob records plus the same structural derived dumps.  Untouched LZNODEs pass
-their blob through."
+  "Write to FILE GRAPH's full state in the VG-native format: per-node blob
+records plus the same structural derived dumps.  Untouched LZNODEs pass
+their blob through.  Version 10; 9, the same layout, for a store that a
+test made as an engine before the commit log would have."
   (let ((buf (ni-mkbuf)))
     ;; v4 added :unique; v5 = composite-key spatial pairs; v6 = one spatial record
     ;; per (owner . slot), each with its own precision/cap/histogram.  v7 is
@@ -772,9 +795,10 @@ their blob through."
     ;; (GH #104).  v8 is v7's layout with type-id widened 2 -> 4 bytes (#187);
     ;; v9 is v8's layout and bumps because a node is now indexed under every
     ;; geometry slot (#60): a v8 spatial section is incomplete.  v5-v8 are
-    ;; still read, so an older image is never orphaned.
+    ;; still read, so an older image is never orphaned.  v10 is v9's
+    ;; layout, and is what an engine before the log refuses (GH #10080).
     (ni-bytes buf *native-image-magic*)
-    (ni-uint buf +native-image-version+ 4)
+    (ni-uint buf (if (files-engine-p graph) 9 +native-image-version+) 4)
     (ni-uint buf (load-highest-transaction-id graph) 8)
     (let ((vt (mem-table-data (vertex-table graph)))
           (et (mem-table-data (edge-table graph))))
@@ -803,10 +827,10 @@ journal is cleared on checkpoint (GH #65) -- so the old advice to delete it and
 recover from the journal was actively wrong (it discards the graph and 'succeeds'
 onto an empty one).  Say what remedies actually exist instead."
   (error "Unsupported memory-image format v~D at ~A (this build reads v5, v6, ~
-v7, v8 and v9, writing v9).  This image is the ONLY durable record of a ~
-cleanly-closed memory graph -- the journal is cleared after every ~
-checkpoint, so deleting the image discards the graph, it does not recover ~
-it.  Open it with a build that reads v~D, or migrate it to v9 first."
+v7, v8, v9, v10 and v11, writing v10 and v11).  This image is the ONLY durable record of a ~
+cleanly-closed memory graph -- the commit log's segments that it holds are ~
+retired after every checkpoint, so deleting the image discards the graph, ~
+it does not recover it.  Open it with a build that reads v~D."
          ver file ver))
 
 (defun %custom-node-geometry-classes ()
@@ -900,7 +924,7 @@ its persisted precision and over-covered at the old grid."
       (%create-missing-spatial-indexes graph missing))))
 
 (defun restore-memory-image-native (graph file)
-  "Restore a VG-native image, v5 through v9.  When GRAPH is LAZY, node tables
+  "Restore a VG-native image, v5 through v10.  When GRAPH is LAZY, node tables
 receive LZNODE blobs (no MAKE-INSTANCE -- fault-on-access); otherwise each
 node is materialized now.  The ve/vev/type indexes and the views are restored
 STRUCTURALLY either way.  v6's per-(owner . slot) spatial records are also
@@ -927,7 +951,7 @@ was filed for).  Returns :STRUCTURAL and stashes the view dump in
     ;; the spatial section per-(owner . slot); v7 shares v6's layout exactly
     ;; and differs only in what a spatial entry's value holds (GH #104).  Both
     ;; v5 and v6 are migrated below.
-    (unless (member ver '(5 6 7 8 9))
+    (unless (member ver '(5 6 7 8 9 10))
       (%signal-unsupported-memory-image-version ver file))
     (setf (image-position graph) (ri-uint rc 8))    ; highest-tx-id
     ;; v8 widened type-id 2 -> 4 bytes (#187).  Every record and index key
@@ -1011,9 +1035,23 @@ structures (vs rebuilding on open) is what keeps OPEN-MEMORY-GRAPH fast."
        (lambda (file) (write-memory-image-native graph file))
        (lambda (file) (%write-memory-image-cl-store graph file)))))
 
+(defun %store-with-image-head (object file)
+  "CL-STORE:STORE OBJECT in FILE behind the native format's four octets
+and +STORE-IMAGE-VERSION+ in four more."
+  (with-open-file (out file :direction :output :if-exists :supersede
+                            :if-does-not-exist :create
+                            :element-type '(unsigned-byte 8))
+    (write-sequence *native-image-magic* out)
+    (dotimes (i 4)
+      (write-byte (ldb (byte 8 (* 8 i)) +store-image-version+) out))
+    (cl-store:store object out)))
+
 (defun %write-memory-image-cl-store (graph file)
-  "Write GRAPH's full state to FILE in the cl-store format."
-  (cl-store:store
+  "Write GRAPH's full state to FILE in the cl-store format, behind a
+head that an engine before the commit log refuses (GH #10080); without
+one for a store that a test made as such an engine would have."
+  (funcall
+   (if (files-engine-p graph) #'cl-store:store #'%store-with-image-head)
    ;; v4: per-(owner . slot) spatial records (v3 wrote :spatial NIL).  v5 is
    ;; v4's shape with a type tag on each spatial entry (GH #104); v6 is
    ;; v5's shape with every geometry slot indexed (#60).
@@ -1058,7 +1096,12 @@ for (GH #135).  The single implementation of that escape: also called by
 tests/multi-graph-tests.lisp, which restores a raw image directly to inspect
 its shape."
   (let ((*initializing-node* t))
-    (cl-store:restore file)))
+    (if (%image-version file)
+        ;; Past the head that an engine before the log refuses.
+        (with-open-file (in file :element-type '(unsigned-byte 8))
+          (file-position in 8)
+          (cl-store:restore in))
+        (cl-store:restore file))))
 
 (defun restore-memory-image (graph)
   "Populate GRAPH's mem-tables -- and, for a current-version image, its derived
@@ -1071,8 +1114,12 @@ RESTORE-VIEWS."
   (setf *memory-image-view-dump* :none)
   (let ((file (memory-image-file (location graph))))
     (when (probe-file file)
-      (when (%native-image-p file)
-        (return-from restore-memory-image (restore-memory-image-native graph file)))
+      ;; A cl-store image, with its head or without one, or a native
+      ;; one, which also refuses a version it does not know.
+      (unless (member (%image-version file)
+                      (list nil +store-image-version+))
+        (return-from restore-memory-image
+          (restore-memory-image-native graph file)))
       (destructuring-bind (&key version highest-tx-id vertices edges
                                 type-vertex type-edge ve-in ve-out vev spatial views
                                 unique
@@ -1329,6 +1376,11 @@ caller's abort guard.  Returns GRAPH."
   ;; comment.
   (when system-clock
     (attach-to-system-clock graph system-clock))
+  ;; The first open of an older engine's store, or of one without an
+  ;; image: one that such an engine refuses is written, once (GH #10080).
+  (unless (or (files-engine-p graph)
+              (image-stamped-p (memory-image-file (location graph))))
+    (%write-memory-checkpoint graph))
   (start-replication graph :package package)
   graph)
 

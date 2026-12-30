@@ -256,7 +256,11 @@ after it applies it."
         (is-true (graph-db::commit-log g))
         (%ml-person "d")
         (is (= 1 (length (%ml-ids g))))
-        (is (= 2 (length (%ml-txn-files copy))))
+        ;; Its first open wrote an image that an older engine refuses,
+        ;; and that took the files' place (GH #10080).
+        (is (null (%ml-txn-files copy)))
+        (is-true (graph-db::image-stamped-p
+                  (graph-db::memory-image-file copy)))
         (setf copy (%ml-crash g)))
       (%ml-with-graph (g (%ml-open copy))
         (is (equal '("a" "b" "c" "d") (%m-names g)))
@@ -526,25 +530,38 @@ opens with all five.  => the steps."
       (is (member step steps) "~A" step))
     (is (< 1 (count 'graph-db::%delete-file steps)))))
 
-(test a-crash-at-each-step-of-an-older-store-s-checkpoint
-  "Its .txn files are older than the image that takes their place."
-  (let ((steps (%ml-check-checkpoint-crashes
-                (lambda (loc)
-                  (let ((g (%ml-make-older loc)))
-                    ;; Opened by this engine: the files stay, a log
-                    ;; begins.
-                    (let ((*graph* g)) (%ml-person "z0"))
-                    (close-graph g :snapshot-p nil)
-                    (let ((g (%ml-open loc)))
-                      (let ((*graph* g))
-                        (with-transaction ()
-                          (mark-deleted
-                           (first (map-vertices #'identity g
-                                                :collect-p t)))))
-                      g)))
-                ;; No image yet: its files are there at the checkpoint.
-                nil)))
-    (is (member 'graph-db::%delete-journal-file steps))))
+(test a-crash-at-each-step-of-an-older-store-s-first-open
+  "Its .txn files are older than the image that takes their place, and
+that image is written by its first open under this engine (GH #10080):
+a kill before each step of that open leaves a store that opens with
+every commit."
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%ml-with-store (loc)
+      (let ((crashes '()) (names '("a" "b" "c")))
+        (%ml-with-graph (g (%ml-make-older loc))
+          (mapc #'%ml-person names))
+        (is (= 3 (length (%ml-txn-files loc))))
+        (labels ((crash ()
+                   (let ((copy (make-temp-directory)))
+                     (push copy *ml-copies*)
+                     (graph-db::%copy-directory-tree loc copy)
+                     (namestring copy)))
+                 (nest (steps)
+                   (if (null steps)
+                       (close-graph (%ml-open loc) :snapshot-p nil)
+                       (%ml-call-at
+                        (first steps)
+                        (lambda ()
+                          (push (cons (first steps) (crash)) crashes))
+                        (lambda () (nest (rest steps)))))))
+          (nest *ml-checkpoint-steps*))
+        (is (null (%ml-txn-files loc)))
+        (loop for (step . copy) in crashes
+              do (%ml-with-graph (g (%ml-open copy))
+                   (is (equal names (%m-names g)) "before ~A" step)))
+        (let ((steps (mapcar #'car crashes)))
+          (is (member 'graph-db::write-memory-image steps))
+          (is (member 'graph-db::%delete-journal-file steps)))))))
 
 (defun %ml-image-octets (loc)
   (%m-octets (merge-pathnames "graph.img" loc)))
@@ -579,12 +596,14 @@ record whole, over the image as it was."
   (%ml-with-slow-flusher
     (%ml-with-store (loc)
       (%ml-with-graph (g (%ml-make loc :durability :relaxed))
-        (%ml-person "a")
-        (%du-call-with-failing-log-flushes
-         g (lambda ()
-             (signals graph-db:commit-not-durable
-               (graph-db::checkpoint-memory-graph g))))
-        (is (null (probe-file (merge-pathnames "graph.img" loc))))
+        ;; The image of its make, which holds nothing (GH #10080).
+        (let ((image (%ml-image-octets loc)))
+          (%ml-person "a")
+          (%du-call-with-failing-log-flushes
+           g (lambda ()
+               (signals graph-db:commit-not-durable
+                 (graph-db::checkpoint-memory-graph g))))
+          (is (equalp image (%ml-image-octets loc))))
         (is-true (graph-db::store-stopped g))))))
 
 (test an-image-that-cannot-be-written-leaves-the-old-one-and-the-log
@@ -771,13 +790,15 @@ appended there afterwards (the append makes the segment again first)."
 flushed: the close writes no image, and the open has the commit."
   (%ml-with-slow-flusher
     (%ml-with-store (loc)
-      (let ((g (%ml-make loc :durability :relaxed)))
+      (let* ((g (%ml-make loc :durability :relaxed))
+             ;; The image of its make, which holds nothing (GH #10080).
+             (image (%ml-image-octets loc)))
         (let ((*graph* g))
           (%ml-person "a"))
         (%du-call-with-failing-log-flushes
          g (lambda () (finishes (close-graph g))))
         (is (not (graph-db::graph-open-p g)))
-        (is (null (probe-file (merge-pathnames "graph.img" loc)))))
+        (is (equalp image (%ml-image-octets loc))))
       (%ml-with-graph (g (%ml-open loc))
         (is (equal '("a") (%m-names g)))))))
 
@@ -968,3 +989,115 @@ at least (GH #10080, the spec's section 17)."
         (%ml-person "d")
         (is (< lost (graph-db::load-highest-transaction-id g)))
         (is (< lost (first (last (%ml-ids g)))))))))
+
+;;; --- The stamp on an image (GH #10080) ------------------------------------
+;;; The spec's section 17: an engine before the log restores graph.img and
+;;; never looks at the log, so every image begins as one it refuses.
+
+(defun %ml-image-head (loc)
+  "The version in the head of the image at LOC, or NIL when the file does
+not begin with the native format's four octets."
+  (let ((octets (%ml-image-octets loc)))
+    (and (<= 8 (length octets))
+         (not (mismatch graph-db::*native-image-magic* octets :end2 4))
+         (graph-db::%log-get octets 4 4))))
+
+(defun %ml-image-stamped-p (loc)
+  (graph-db::image-stamped-p (graph-db::memory-image-file loc)))
+
+(test an-image-begins-as-an-older-engine-refuses
+  (loop for (lazy version) in '((nil 11) (t 10))
+        do (%ml-with-store (loc)
+             (%ml-with-graph (g (%ml-make loc :lazy lazy))
+               (%ml-person "a")
+               (close-graph g))
+             (is (eql version (%ml-image-head loc)) "lazy ~A" lazy)
+             (is-true (%ml-image-stamped-p loc))
+             (%ml-with-graph (g (%ml-open loc :lazy lazy))
+               (is (equal '("a") (%m-names g)) "lazy ~A" lazy)))))
+
+(test a-memory-graph-has-an-image-from-its-make
+  "Killed before its first checkpoint, it has one to be refused by."
+  (dolist (lazy '(nil t))
+    (%ml-with-store (loc)
+      (let ((copy nil))
+        (%ml-with-graph (g (%ml-make loc :lazy lazy))
+          (is-true (%ml-image-stamped-p loc) "lazy ~A" lazy)
+          (mapc #'%ml-person '("a" "b"))
+          (setf copy (%ml-crash g)))
+        (is-true (%ml-image-stamped-p copy))
+        (%ml-with-graph (g (%ml-open copy :lazy lazy))
+          (is (equal '("a" "b") (%m-names g)) "lazy ~A" lazy))))))
+
+(defun %ml-older-store (loc lazy)
+  "A memory graph at LOC as an engine before the log left it: three
+people in its image, a fourth in a .txn file."
+  (let ((graph-db::*commits-to-files-p* t))
+    (%ml-with-graph (g (%ml-make loc :lazy lazy))
+      (mapc #'%ml-person '("a" "b" "c"))
+      (graph-db::checkpoint-memory-graph g)
+      (%ml-person "d"))))
+
+(test an-image-of-version-nine-opens
+  (%ml-with-store (loc)
+    (%ml-older-store loc t)
+    (is (eql 9 (%ml-image-head loc)))
+    (is-false (%ml-image-stamped-p loc))
+    (%ml-with-graph (g (%ml-open loc :lazy t))
+      (is (equal '("a" "b" "c" "d") (%m-names g))))))
+
+(test a-bare-cl-store-image-opens
+  (%ml-with-store (loc)
+    (%ml-older-store loc nil)
+    (is (null (%ml-image-head loc)))
+    (is-false (%ml-image-stamped-p loc))
+    (%ml-with-graph (g (%ml-open loc))
+      (is (equal '("a" "b" "c" "d") (%m-names g))))))
+
+(test an-older-engine-s-image-is-stamped-at-its-first-open
+  "Before the open returns: killed at once, the store is one that an
+older engine refuses, and holds every node."
+  (dolist (lazy '(nil t))
+    (%ml-with-store (loc)
+      (let ((copy nil))
+        (%ml-older-store loc lazy)
+        (%ml-with-graph (g (%ml-open loc :lazy lazy))
+          (setf copy (%ml-crash g)))
+        (is-true (%ml-image-stamped-p copy) "lazy ~A" lazy)
+        ;; The image took the .txn file's place.
+        (is (null (%ml-txn-files copy)) "lazy ~A" lazy)
+        (%ml-with-graph (g (%ml-open copy :lazy lazy))
+          (is (equal '("a" "b" "c" "d") (%m-names g)) "lazy ~A" lazy))))))
+
+(test a-stamped-image-opens-again-and-is-not-written-twice
+  (dolist (lazy '(nil t))
+    (%ml-with-store (loc)
+      (%ml-with-graph (g (%ml-make loc :lazy lazy))
+        (%ml-person "a"))
+      (let ((writes 0))
+        (%af-call-swapping
+         'graph-db::write-memory-image
+         (lambda (old)
+           (lambda (graph)
+             (incf writes)
+             (funcall old graph)))
+         (lambda ()
+           (%ml-with-graph (g (%ml-open loc :lazy lazy))
+             (is (equal '("a") (%m-names g))))))
+        (is (= 0 writes) "lazy ~A" lazy)))))
+
+(test an-image-of-a-later-version-is-refused
+  (dolist (lazy '(nil t))
+    (%ml-with-store (loc)
+      (%ml-with-graph (g (%ml-make loc :lazy lazy))
+        (%ml-person "a")
+        (close-graph g))
+      (let ((octets (%ml-image-octets loc))
+            (file (graph-db::memory-image-file loc)))
+        (setf (aref octets 4) 12)
+        (%lg-write octets file)
+        (let ((said (handler-case (progn (%ml-open loc :lazy lazy) nil)
+                      (error (c) (princ-to-string c)))))
+          (is (search "Unsupported memory-image format v12" said)
+              "lazy ~A: ~A" lazy said))
+        (is (equalp octets (%ml-image-octets loc)) "lazy ~A" lazy)))))

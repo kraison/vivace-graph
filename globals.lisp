@@ -213,8 +213,12 @@ its room is a multiple of them.  A positive integer (GH #10090).")
 ;; independent of +STORAGE-VERSION+.  v8 (#187) widens type-id from 2 to 4
 ;; bytes; v5/v6/v7 stay readable, because a cleanly-closed memory graph's
 ;; image is its ONLY durable copy -- the journal is cleared on checkpoint.
-;; 9 since #60 (see memory-graph.lisp's writer).
-(alexandria:define-constant +native-image-version+ 9)
+;; 9 since #60 (see memory-graph.lisp's writer).  10 is 9's layout, and
+;; 11 the cl-store image behind the same eight octets: an engine before
+;; the commit log, which would open a store without the commits since its
+;; last checkpoint, refuses both (GH #10080; the spec's section 17).
+(alexandria:define-constant +native-image-version+ 10)
+(alexandria:define-constant +store-image-version+ 11)
 (alexandria:define-constant +image-type-id-bytes+  4)
 (alexandria:define-constant +fixed-integer-64+    #x01)
 (alexandria:define-constant +data-magic-byte+     #x17)
