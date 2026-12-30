@@ -66,6 +66,10 @@ ${DURABILITY:+(setf graph-db/perf-test::*perf-durability* :$DURABILITY)} \
 ${DURABILITY:+(setf graph-db/perf-test::*perf-durability* :$DURABILITY)} \
 (graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::$1 :scale :${PERF_SCALE:-small}))" ;;
+  bench-log-open)
+    # An open of a commit log of 64 MiB (GH #10080): PERF_SCALE=normal.
+    CALL="(graph-db/perf-test::run-perf-only \
+'graph-db/perf-test::bench-log-open :scale :${PERF_SCALE:-small})" ;;
   bench-claim-writes)
     CALL="(graph-db/perf-test::run-perf-only \
 'graph-db/perf-test::bench-claim-writes :scale :small)" ;;

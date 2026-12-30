@@ -510,6 +510,8 @@ and read-only neighborhood exploration."
                (:file "store-migration-bench")
                ;; a memory graph's commits and opens (GH #10079)
                (:file "memory-commit-rate")
+               ;; an open of a commit log, by its size (GH #10080)
+               (:file "log-open-rate")
                ;; paging a namespace by key, first page vs last (GH #451)
                (:file "rules-bench")
                ;; the Prolog Engine 5.0 before-and-after cases (GH #45)
