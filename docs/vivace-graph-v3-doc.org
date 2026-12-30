@@ -2821,8 +2821,11 @@ The REST server is not started by default when you open a graph. You must start 
   once is answered. A port already in use signals
   ~usocket:address-in-use-error~ in the caller (GH #614). It returns
   the ningle application it serves; the server's handle is kept in
-  ~*clack-app*~. A handler that signals answers 500, and its error and
-  backtrace are printed to ~*error-output*~ (GH #618).
+  ~*clack-app*~. A handler that signals answers 500 (GH #618), and the
+  log says what failed: the method, the path without its query, the error
+  and, on SBCL, the functions that were running. What the request carried
+  is left out, and the user's password is ~***~ where the error's own
+  text has it (GH #10088).
 
 - To stop the server:
   #+BEGIN_SRC lisp

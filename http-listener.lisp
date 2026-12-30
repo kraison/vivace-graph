@@ -161,6 +161,59 @@ connect to an IPv6 address here, so that thread would wait for ever."
                    port))
               (sb-bsd-sockets:socket-close socket))))))))
 
+(defvar *request-secrets* '()
+  "Strings that the report of this request's failure must not show.")
+
+(defun %without-secrets (text)
+  "TEXT with *** for each of *REQUEST-SECRETS*, printed by ~A or by ~S."
+  (dolist (secret *request-secrets* text)
+    (when (and (stringp secret) (plusp (length secret)))
+      (let ((quoted (prin1-to-string secret)))
+        (dolist (form (list (subseq quoted 1 (1- (length quoted))) secret))
+          (setf text (cl-ppcre:regex-replace-all
+                      (cl-ppcre:quote-meta-chars form) text "***")))))))
+
+(defun %running-functions ()
+  "The names, as strings, of the functions this thread is in, the newest
+first.  Not their arguments: a handler's are the request, its password
+with it.  NIL on a Lisp but SBCL."
+  #+sbcl
+  (let ((names '())
+        (*print-pretty* nil))
+    (sb-debug:map-backtrace
+     (lambda (frame)
+       (push (prin1-to-string
+              (sb-di:debug-fun-name (sb-di:frame-debug-fun frame)))
+             names))
+     :count 100)
+    (nreverse names)))
+
+(defun %log-failure (condition env)
+  "Log that the request of ENV, a clack environment, failed with CONDITION."
+  ;; Bound first: LOG:ERROR evaluates its arguments deep in the logger.
+  (let ((text (%without-secrets
+               (or (ignore-errors (princ-to-string condition))
+                   (prin1-to-string (type-of condition)))))
+        (functions (%running-functions)))
+    (log:error "HTTP: ~A ~S failed: ~A~{~%  ~A~}"
+               (getf env :request-method) (getf env :path-info)
+               text functions)))
+
+(defun %reporting-failures (app debug)
+  "The clack APP, which answers 500 when it signals an error, and logs it
+without what the request carried.  Lack's own report prints the request
+whole, and Clack's the error as it is (GH #10088).  With DEBUG the error
+goes on, to the debugger."
+  (lambda (env)
+    (block nil
+      (handler-bind
+          ((error (lambda (condition)
+                    (%log-failure condition env)
+                    (unless debug
+                      (return (list 500 '()
+                                    (list "Internal Server Error")))))))
+        (funcall app env)))))
+
 (defun start-http-listener (app &key (port 5000) (address "127.0.0.1")
                                   debug silent)
   "Serve the clack APP through Hunchentoot on ADDRESS:PORT as
@@ -174,7 +227,7 @@ answers 500 instead of entering the debugger in its worker thread (GH
   (let ((acceptor
           (make-instance #+win32 '%windows-acceptor
                          #-win32 'clack.handler.hunchentoot::clack-acceptor
-                         :app (lack:builder :backtrace app)
+                         :app (%reporting-failures (lack:builder app) debug)
                          :debug debug
                          :address address
                          :port port

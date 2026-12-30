@@ -1299,6 +1299,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Security
 
+- **The report of a failed REST request has no password in it** (#10088),
+  on every system. When a handler signalled, the server printed the whole
+  request on its error output, and a backtrace with the request in it: a
+  REST request carries its user's password. `start-rest` and `start-gui`
+  now log the method, the path without its query, the error, and on SBCL
+  the names of the functions that were running, through log4cl. Where the
+  error's own text has the password it reads `***`. Any other secret that
+  a procedure puts into its errors is still logged.
+
 - **The GUI on Windows asks for no file but its own** (#10012). A request
   path went into a file name as it came, and Windows reads some names in
   another way: for `/%5C%5CHOST%5Cshare%5Cx` it logs in at HOST as the user

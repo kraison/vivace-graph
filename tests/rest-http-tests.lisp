@@ -897,3 +897,87 @@ What it says of that has neither the password nor the hash."
         (graph-db:stop-rest)
         (setf graph-db::*openssl-bin* openssl
               graph-db::*rest-passwd-file* file)))))
+
+;;; --- GH #10088: what is said of a failed request -------------------------
+
+(defparameter *secret-password* "s3c\"r\\et %"
+  "Printed otherwise by ~S, and sent otherwise in an address.")
+
+(def-rest-procedure :fail-saying (password)
+  (error "A procedure that says ~A and ~S" password password))
+
+(defun %says-secret-p (text)
+  "True when TEXT has *SECRET-PASSWORD* in any form: each begins alike."
+  (search "s3c" text))
+
+(test a-failed-request-is-reported-without-its-password
+  "Neither the error output nor the log has it.  They do have what failed:
+the method, the path, the error and the functions that ran."
+  (with-test-graph (g)
+    (declare (ignore g))
+    (with-http-rest (:pass *secret-password*)
+      (flet ((said (procedure)
+               (%call-with-server-output
+                (lambda ()
+                  (is (eql 500 (nth-value
+                                1 (http-json
+                                   (graph-path procedure) :method :post
+                                   :parameters
+                                   `(("username" . "u")
+                                     ("password" . ,*secret-password*)
+                                     ("reason" . "why"))))))))))
+        (let ((text (said "/procedure/failOnPurpose")))
+          (is-false (%says-secret-p text) "~A" text)
+          (is-true (search "failing on purpose for a test: why" text))
+          (is-true (search "POST" text))
+          (is-true (search (graph-path "/procedure/failOnPurpose") text))
+          #+sbcl (is-true (search "CALL-REST-PROCEDURE" text)))
+        ;; An error that quotes it.
+        (let ((text (said "/procedure/failSaying")))
+          (is-false (%says-secret-p text) "~A" text)
+          (is-true (search "A procedure that says " text)))))))
+
+(test an-app-that-signals-is-reported-without-the-query
+  "START-GUI's too, whose app has no login.  What a request's address
+carries after its path is left out whole."
+  (flet ((app (env)
+           (error "GH #10088: failing on purpose for ~A"
+                  (getf env :request-method))))
+    (with-listener (server port #'app)
+      (let ((text (%call-with-server-output
+                   (lambda ()
+                     (with-http-client (client port)
+                       (%http-send client
+                                   (%http-lines
+                                    "GET /some/path?password=s3cret HTTP/1.0"))
+                       (is (eql 500 (%http-status
+                                     (%http-until-closed client 5)))))))))
+        (is-false (%says-secret-p text) "~A" text)
+        (is-true (search "/some/path" text))
+        (is-true (search "failing on purpose for GET" text))))))
+
+(define-condition %unprintable-error (error) ()
+  (:report (lambda (condition stream)
+             (declare (ignore condition stream))
+             (error "This error cannot be printed."))))
+
+(test an-error-that-cannot-be-printed-is-reported-by-its-type
+  (let ((text (%call-with-server-output
+               (lambda ()
+                 (with-listener (server port (lambda (env)
+                                               (declare (ignore env))
+                                               (error '%unprintable-error)))
+                   (is (equal "Internal Server Error" (%http-get port))))))))
+    (is-true (search "%UNPRINTABLE-ERROR" text))))
+
+(test a-failure-with-debug-goes-on-to-the-debugger
+  "Which a developer asks for with DEBUG.  It is logged as well."
+  (let ((app (graph-db::%reporting-failures
+              (lambda (env) (declare (ignore env)) (error "for the debugger"))
+              t))
+        (text nil))
+    (setf text (%call-with-server-output
+                (lambda ()
+                  (signals error (funcall app '(:path-info "/debugged"))))))
+    (is-true (search "/debugged" text))
+    (is-true (search "for the debugger" text))))
