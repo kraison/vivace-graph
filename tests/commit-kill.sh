@@ -42,6 +42,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd -P)"
 export CL_SOURCE_REGISTRY="$(source_registry "$HERE")"
 
 TOP="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-commit-kill-XXXXXX")"
+temp_folder "$TOP"
 export HERE TOP
 export CK_REFERENCE="$(native_path "$TOP")/reference"
 

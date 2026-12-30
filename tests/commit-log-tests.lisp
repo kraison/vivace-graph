@@ -19,8 +19,7 @@
 (defun %lg-call-with-directory (function)
   (let ((dir (make-temp-directory)))
     (unwind-protect (funcall function dir)
-      (uiop:delete-directory-tree dir :validate t
-                                      :if-does-not-exist :ignore))))
+      (graph-db-test-scratch:delete-scratch-tree dir))))
 
 (defmacro %lg-with-directory ((dir) &body body)
   `(%lg-call-with-directory (lambda (,dir) ,@body)))
@@ -129,7 +128,7 @@ of RECORDS and no other, FILE cut to their end?"
                    (with-open-file (in place
                                        :element-type '(unsigned-byte 8))
                      (file-length in)))))
-      (uiop:delete-directory-tree copy :validate t))))
+      (graph-db-test-scratch:delete-scratch-tree copy))))
 
 (defun %lg-write (octets file)
   (with-open-file (out file :direction :output :if-exists :supersede
@@ -1699,7 +1698,7 @@ written twice."
                ;; The new segment is there, and names the old one's end.
                (is (= 2 (length (%lg-files copy))))
                (is (equal '(1 2 3) (mapcar #'car (%lg-read copy)))))
-          (uiop:delete-directory-tree copy :validate t)))
+          (graph-db-test-scratch:delete-scratch-tree copy)))
       (graph-db::close-commit-log log))))
 
 (defun %lg-four-segments (dir)

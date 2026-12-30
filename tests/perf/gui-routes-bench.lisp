@@ -243,8 +243,6 @@ over nodes no request has read; :ABSENT where the route does not read."
             graph-db::*store-registry* old-reg
             graph-db::*type-registry* old-type-reg)
       (ignore-errors
-       (uiop:delete-directory-tree sys-dir :validate t
-                                           :if-does-not-exist :ignore))
+       (graph-db-test-scratch:delete-scratch-tree sys-dir))
       (ignore-errors
-       (uiop:delete-directory-tree db-dir :validate t
-                                          :if-does-not-exist :ignore)))))
+       (graph-db-test-scratch:delete-scratch-tree db-dir)))))

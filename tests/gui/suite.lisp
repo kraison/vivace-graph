@@ -121,8 +121,7 @@ graph and clock (globals, not LET -- see the file header)."
           (graph-db::close-system-clock graph-db::*system-clock*))
          (setf graph-db::*system-clock* nil)
          (ignore-errors
-          (uiop:delete-directory-tree dir :validate t
-                                          :if-does-not-exist :ignore))))))
+          (graph-db-test-scratch:delete-scratch-tree dir))))))
 
 ;;; ---------------------------------------------------------------------
 ;;; Second fixture: find / search (GH #553, design 5.1)
@@ -206,8 +205,7 @@ design 5.1)."
           (graph-db::close-system-clock graph-db::*system-clock*))
          (setf graph-db::*system-clock* nil)
          (ignore-errors
-          (uiop:delete-directory-tree dir :validate t
-                                          :if-does-not-exist :ignore))))))
+          (graph-db-test-scratch:delete-scratch-tree dir))))))
 
 ;;; ---------------------------------------------------------------------
 ;;; HTTP plumbing

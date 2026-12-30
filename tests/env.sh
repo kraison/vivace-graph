@@ -5,6 +5,8 @@
 #   program_of PID               its program's name, or nothing: it is gone
 #   library_image DIR FILE       save an SBCL image, FILE, that has loaded
 #                                what DIR's graph-db/core depends on
+#   temp_folder DIR              what is started from here on keeps its
+#                                temporary files in DIR
 #   TEST_HEAP                    MB, for --dynamic-space-size
 #
 # And it makes a relative TMPDIR absolute.
@@ -40,6 +42,14 @@ program_of() {
     path="$(ps -o comm= -p "$1")"
   fi
   printf '%s\n' "${path##*/}"
+}
+
+# Windows' own programs read TEMP and TMP, and no TMPDIR.
+temp_folder() {
+  export TMPDIR="$1"
+  if command -v cygpath >/dev/null 2>&1; then
+    export TEMP="$(native_path "$1")" TMP="$(native_path "$1")"
+  fi
 }
 
 # SBCL on Windows cannot open an image by a path with letters outside the

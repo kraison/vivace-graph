@@ -33,6 +33,7 @@ export CL_SOURCE_REGISTRY="$(source_registry "$TREE")"
 bad=0
 TOP="$(mktemp -d "${TMPDIR:-/tmp}/graph-db-lhash-kill-XXXXXX")"
 trap '[ "$bad" = 0 ] && rm -rf "$TOP"' EXIT
+temp_folder "$TOP"
 
 # exec, so that a backgrounded run's $! is SBCL itself.
 run () {

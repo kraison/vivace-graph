@@ -98,7 +98,7 @@ Prints a summary line and pushes structured data into *TIMING-REPORT*."
 (defmacro with-temp-directory ((var) &body body)
   `(let ((,var (make-temp-directory)))
      (unwind-protect (progn ,@body)
-       (uiop:delete-directory-tree ,var :validate t :if-does-not-exist :ignore))))
+       (graph-db-test-scratch:delete-scratch-tree ,var))))
 
 (defun collect-garbage ()
   #+sbcl (sb-ext:gc :full t)

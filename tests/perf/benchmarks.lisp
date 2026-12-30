@@ -393,8 +393,7 @@ landed, then records LABEL."
       (dolist (g graphs) (ignore-errors (close-graph g :snapshot-p nil)))
       (collect-garbage)
       (dolist (d dirs)
-        (uiop:delete-directory-tree d :validate t
-                                    :if-does-not-exist :ignore)))))
+        (graph-db-test-scratch:delete-scratch-tree d)))))
 
 (defun bench-multigraph-commit ()
   "Multi-graph commit contention (GH #237, #252): N graphs, one
@@ -516,9 +515,7 @@ grow linearly in S.  Labels: v5scan-fF-sS with S = TOTAL open stores."
               (ignore-errors (close-graph x :snapshot-p nil)))
             (collect-garbage)
             (dolist (d extra-dirs)
-              (uiop:delete-directory-tree d :validate t
-                                          :if-does-not-exist
-                                          :ignore))))))))
+              (graph-db-test-scratch:delete-scratch-tree d))))))))
 
 (defun %clock-commit-cell (label n)
   "N one-vertex txns on a fresh graph; records LABEL with :us/commit.
@@ -794,8 +791,7 @@ against the bucket arithmetic."
                            :seconds (float-3 elapsed)
                            :compacted compacted))))
           (when extra (ignore-errors (close-graph extra :snapshot-p nil)))
-          (uiop:delete-directory-tree extra-dir :validate t
-                                      :if-does-not-exist :ignore))))
+          (graph-db-test-scratch:delete-scratch-tree extra-dir))))
     (collect-garbage)))
 
 (defun bench-compact-edges ()

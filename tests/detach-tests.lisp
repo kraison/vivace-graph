@@ -695,9 +695,8 @@ write; the retired dir exists; the journal carries :SWAP and :ATTACH."
           (is-true (member :swap kinds))
           (is-true (member :attach kinds)))
         (ignore-errors
-         (uiop:delete-directory-tree
-          (uiop:ensure-directory-pathname retired-path)
-          :validate t :if-does-not-exist :ignore))))))
+         (graph-db-test-scratch:delete-scratch-tree
+          (uiop:ensure-directory-pathname retired-path)))))))
 
 (test swap-failure-before-rename-restores-service
   "A nonexistent shadow location fails SWAP-IN-SHADOW before ANYTHING
@@ -789,9 +788,8 @@ propagates."
                  (is-true (probe-file retired)))))
         (when (and retired (probe-file retired))
           (ignore-errors
-           (uiop:delete-directory-tree
-            (uiop:ensure-directory-pathname retired)
-            :validate t :if-does-not-exist :ignore)))))))
+           (graph-db-test-scratch:delete-scratch-tree
+            (uiop:ensure-directory-pathname retired))))))))
 
 ;;; Fix round 2 / GH #212: completion is the SECOND RENAME, not the
 ;;; :SWAP journal record after it -- a JOURNAL-APPEND failure must still
@@ -860,9 +858,8 @@ would still be unset when the error propagates."
                                         location)))))))
         (when (and retired (probe-file retired))
           (ignore-errors
-           (uiop:delete-directory-tree
-            (uiop:ensure-directory-pathname retired)
-            :validate t :if-does-not-exist :ignore)))))))
+           (graph-db-test-scratch:delete-scratch-tree
+            (uiop:ensure-directory-pathname retired))))))))
 
 ;;; Fix round 3 (GH #170): %COPY-DIRECTORY-TREE must preserve sparse
 ;;; holes -- a fresh store reserves ~12GB of mostly-zero mmap regions,
@@ -1722,9 +1719,8 @@ meaning once the location is a plain, non-shadow live store."
         (let ((graph-db:*graph* new-graph))
           (ignore-errors (close-graph new-graph :snapshot-p nil)))
         (ignore-errors
-         (uiop:delete-directory-tree
-          (uiop:ensure-directory-pathname retired-path)
-          :validate t :if-does-not-exist :ignore))))))
+         (graph-db-test-scratch:delete-scratch-tree
+          (uiop:ensure-directory-pathname retired-path)))))))
 
 ;;; Round 2 (GH #170 re-review): I4's TM-before-registration reorder
 ;;; introduced a NEW critical -- the fresh TX-ID-COUNTER is seeded from
@@ -2076,9 +2072,8 @@ registered")
                       (close (graph-db::system-clock-journal mock))))))))
         (when (and retired (probe-file retired))
           (ignore-errors
-           (uiop:delete-directory-tree
-            (uiop:ensure-directory-pathname retired)
-            :validate t :if-does-not-exist :ignore)))))))
+           (graph-db-test-scratch:delete-scratch-tree
+            (uiop:ensure-directory-pathname retired))))))))
 
 (test reopen-and-resume-attach-failure-closes-the-reopened-graph
   "GH #212, the recovery helper itself: %REOPEN-AND-RESUME's attach
