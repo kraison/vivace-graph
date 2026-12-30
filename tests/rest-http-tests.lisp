@@ -839,6 +839,34 @@ the request, or sets up anything else."
                    (is (eql 503 (%http-status
                                  (%http-until-closed second 5))))))))))
 
+#+win32
+(test a-full-server-waits-for-few-of-those-it-refuses
+  "Each wait has a thread, for *LINGER-SECONDS*: silent clients could have
+any number of them (GH #10089).  The others are closed at once."
+  (let ((limit graph-db::*linger-limit*))
+    (with-listener (server port '%http-hello)
+      (let ((taskmaster (hunchentoot::acceptor-taskmaster server))
+            (clients '()))
+        (setf (slot-value taskmaster 'hunchentoot::max-thread-count) 1
+              (slot-value taskmaster 'hunchentoot::max-accept-count) 2
+              ;; Set, not bound: the server's threads see the global value.
+              graph-db::*linger-limit* 2)
+        (unwind-protect
+             (flet ((waiting () (count-if #'%http-worker-p (butlast clients))))
+               ;; The first, the last of the list, is served.
+               (push (%http-connect port) clients)
+               (is-true (%rest-wait-until
+                         (lambda () (%http-worker-p (first clients)))))
+               (loop repeat 8 do (push (%http-connect port) clients))
+               (is-true (%rest-wait-until (lambda () (<= (waiting) 2)) 1))
+               ;; Not none: those two are waited for.
+               (is (= 2 (waiting)))
+               (is-true (%rest-wait-until (lambda () (zerop (waiting))) 5))
+               (is (zerop graph-db::*lingering*)))
+          (setf graph-db::*linger-limit* limit)
+          (dolist (client clients)
+            (ignore-errors (usocket:socket-close client))))))))
+
 (defun %call-with-server-output (function)
   "Call FUNCTION; return what any thread wrote to the error output, and what
 it logged, by then."

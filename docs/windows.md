@@ -192,7 +192,10 @@ The design is `docs/superpowers/specs/2026-12-23-windows-port-design.md`.
   device such as `NUL`, a stream, a name that ends in a dot.
 - A client that goes on sending after the server has answered and closed
   holds its connection for two seconds at most, so that the answer reaches
-  it.
+  it. Of such connections 32 are held at once
+  (`graph-db::*linger-limit*`); a client beyond them may see a reset
+  connection in place of its answer, the 503 of a full server for
+  instance (#10089).
 - `visualize` writes `graph.dot` in the user's temporary folder unless it
   is given a file.
 

@@ -36,11 +36,12 @@ The binary future swaps this serving strategy, not the layout."
       "application/octet-stream"))
 
 (defun %pathname-under-p (path root)
-  "True when truename PATH sits inside truename directory ROOT."
+  "True when truename PATH sits inside truename directory ROOT.  False when
+Windows cannot say where one is, which it signals (GH #10089)."
   ;; SBCL's truename on Windows follows no link and may name another drive.
   #+win32
-  (let ((path (graph-db::%posix-realpath path))
-        (root (graph-db::%posix-realpath root)))
+  (let ((path (ignore-errors (graph-db::%posix-realpath path)))
+        (root (ignore-errors (graph-db::%posix-realpath root))))
     (and path root
          (uiop:string-prefix-p
           (concatenate 'string (string-right-trim "/" root) "/") path)))
@@ -112,6 +113,12 @@ matches (a pathname body is streamed by the handler)."
       (list 200
             (list :content-type (%static-content-type file))
             file))))
+
+(defun %warn-if-unserved (root)
+  "Log it when ROOT's index.html cannot be served: no page can, then."
+  (unless (%static-response "/" root)
+    (log:warn "GUI: no page can be served from ~A: it has no index.html, ~
+or the system cannot say where that is." root)))
 
 (defvar *max-request-body-bytes* 65536
   "Largest request body the API accepts, in bytes.  A query document is
@@ -333,6 +340,7 @@ request but GET, HEAD and the query and Prolog POSTs with 403 read-only
 at dispatch (GH #386), and says so in /api/capabilities.
 Both are bound around each request, so an outer binding of
 *ALLOW-PROLOG* is shadowed: pass a function instead."
+  (%warn-if-unserved static-root)
   (let ((ningle-fn (lack.component:to-app (%make-gui-app))))
     (lambda (env)
       (let ((*allow-prolog* (%allow-prolog-p allow-prolog env))

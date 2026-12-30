@@ -11,6 +11,15 @@
     "How long a connection that the server closes still takes what the client
 sends, and drops it.")
 
+  (defvar *linger-limit* 32
+    "How many connections at once do so.  The others are closed at once, and
+a client that was still sending may miss its answer: each that waits has a
+thread, and anybody can open one (GH #10089).")
+
+  (defvar *lingering* 0
+    "How many do so now.  Changed under *LINGER-LOCK*.")
+  (defvar *linger-lock* (bordeaux-threads:make-lock "lingering"))
+
   (defclass %timed-stream (sb-gray:fundamental-binary-input-stream
                            sb-gray:fundamental-binary-output-stream)
     ((socket-stream :initarg :socket-stream :reader %socket-stream)
@@ -105,8 +114,17 @@ way."
                         internal-time-units-per-second)
           while (and (plusp left) (eq t (%receive stream left)))))
 
+  (defun %may-linger-p ()
+    "Count one more that waits, unless *LINGER-LIMIT* do.  => true if so."
+    (bordeaux-threads:with-lock-held (*linger-lock*)
+      (when (< *lingering* *linger-limit*)
+        (incf *lingering*))))
+
   (defmethod close ((stream %timed-stream) &key abort)
-    (ignore-errors (%linger stream))
+    (when (%may-linger-p)
+      (unwind-protect (ignore-errors (%linger stream))
+        (bordeaux-threads:with-lock-held (*linger-lock*)
+          (decf *lingering*))))
     (close (%socket-stream stream) :abort abort)
     (call-next-method))
 

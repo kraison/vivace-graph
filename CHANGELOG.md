@@ -639,6 +639,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A full server on Windows holds few of the connections it refuses**
+  (#10089). It waited up to two seconds for each, with a thread, so that
+  its answer arrives, and a hundred silent clients took a hundred threads.
+  Now 32 at once are waited for (`graph-db::*linger-limit*`).
+
+- **A GUI that has no page to serve says so in the log when it is made**
+  (#10089), on every system. On Windows a static folder whose place the
+  system cannot tell, on a volume without a drive letter, answers 404,
+  where every file was a 500.
+
 - **A slave that could not go on ended its process** where the debugger
   is off (#10097). A handshake that does not match, a record that
   cannot be applied and a store that has stopped are signalled in the
