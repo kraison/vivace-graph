@@ -136,9 +136,11 @@ of RECORDS and no other, FILE cut to their end?"
                             :element-type '(unsigned-byte 8))
     (write-sequence octets out)))
 
-(test the-log-is-cut-at-its-first-record-that-is-not-whole
+(defun %lg-cut-everywhere (records)
+  "A log of RECORDS, thirteen, cut at each octet of its last three, and
+with each of their octets changed: does it open at the record before?"
   (%lg-with-directory (dir)
-    (let ((records (%lg-some (loop for id from 1 to 13 collect id) 30)))
+    (progn
       (%lg-fill dir records)
       (let* ((file (first (%lg-files dir)))
              (octets (%rl-octets file))
@@ -161,6 +163,9 @@ of RECORDS and no other, FILE cut to their end?"
                  (unless (%lg-opens-cut-p dir file changed whole records)
                    (push at wrong)))
         (is (null wrong) "octet ~S changed" wrong)))))
+
+(test the-log-is-cut-at-its-first-record-that-is-not-whole
+  (%lg-cut-everywhere (%lg-some (loop for id from 1 to 13 collect id) 30)))
 
 (defun %lg-two-segments (dir)
   "Records 1 to 3 in one segment of DIR and 4 and 5 in the next.  => the
@@ -1965,4 +1970,87 @@ record; one that has reads on in what is left."
                           (graph-db::commit-log-segment-gone-segment c)))
                    (is (search "retired" (princ-to-string c)))))
                (is (equal '(4 5) (nth-value 1 (read-on 3 whole))))))
+        (graph-db::close-commit-log log)))))
+
+;;; --- An open reads a segment in pieces (GH #10080; the plan's task 2) -----
+
+(defun %lg-sized (sizes)
+  (loop for size in sizes
+        for id from 1
+        collect (cons id (%lg-body size))))
+
+(test a-record-across-two-pieces-is-read-whole
+  "Pieces of 64 octets: a record's head is 21, so a body of 43 ends on a
+piece's last octet."
+  (let ((graph-db::*log-read-size* 64))
+    ;; The cut tests, with a piece's end inside each of the last records.
+    (%lg-cut-everywhere (%lg-sized '(43 42 44 0 107 300 10 64 1 22 23 150 90)))
+    (%lg-cut-everywhere (%lg-some (loop for id from 1 to 13 collect id) 30))
+    (%lg-with-directory (dir)
+      (let ((records (%lg-sized
+                      (append '(43 42 44 0 107 85 86 1000)
+                              (loop repeat 60 collect (+ 10 (random 291)))))))
+        (%lg-fill dir records)
+        (let ((log (graph-db::open-commit-log dir)))
+          (unwind-protect
+               (progn
+                 (is (= (length records)
+                        (graph-db::commit-log-highest-id log)))
+                 (is (%lg-same records (%lg-records log)))
+                 (is (%lg-same (nthcdr 17 records)
+                               (%lg-records log :above 17)))
+                 ;; Up to an id, and on from the place that gave.
+                 (let* ((first '())
+                        (place (graph-db::map-commit-log
+                                (lambda (id kind body)
+                                  (declare (ignore kind))
+                                  (push (cons id body) first))
+                                log :upto 30))
+                        (rest '()))
+                   (is (%lg-same (subseq records 0 30) (reverse first)))
+                   (graph-db::map-commit-log
+                    (lambda (id kind body)
+                      (declare (ignore kind))
+                      (push (cons id body) rest))
+                    log :above 30 :from place)
+                   (is (%lg-same (nthcdr 30 records) (reverse rest)))))
+            (graph-db::close-commit-log log)))))))
+
+(test a-piece-smaller-than-a-record-s-head-is-no-piece
+  (let ((graph-db::*log-read-size* 1))
+    (%lg-with-directory (dir)
+      (let ((records (%lg-sized '(0 5 40 3))))
+        (%lg-fill dir records)
+        (is (%lg-same records (%lg-read dir)))))))
+
+(test an-open-reads-a-segment-in-few-pieces
+  "Not record by record: 500 records of 31 octets are one small piece
+and one more."
+  (%lg-with-directory (dir)
+    (%lg-fill dir (%lg-sized (loop repeat 500 collect 10)))
+    (let ((reads 0) (log nil))
+      (%lg-call-with-reads
+       (lambda () (incf reads))
+       (lambda () (setf log (graph-db::open-commit-log dir))))
+      (unwind-protect
+           (progn
+             (is (= 500 (graph-db::commit-log-highest-id log)))
+             ;; A header each for two segments, and the pieces.
+             (is (< reads 10) "~D reads" reads)
+             ;; A reader at the log's end reads a small piece, not a
+             ;; whole one of room.
+             ;; A record gives the new segment its room, of zeros.
+             (%lg-append log 501 (%lg-body 10))
+             (let ((sizes '()))
+               (%af-call-swapping
+                'graph-db::%posix-pread-octets
+                (lambda (old)
+                  (lambda (fd octets offset
+                           &optional (count (length octets)))
+                    (push count sizes)
+                    (funcall old fd octets offset count)))
+                (lambda ()
+                  (is (null (%lg-ids log :above 501)))))
+               (is (= 1 (length sizes)) "~D reads at the end" sizes)
+               (is (<= (first sizes) 4096) "~D octets" sizes)))
         (graph-db::close-commit-log log)))))

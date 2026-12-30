@@ -135,33 +135,71 @@ when its header is not whole or not ID's."
                (= id (%log-get header 8 8)))
       (values (%log-get header 16 8) (%log-get header 24 8)))))
 
+(declaim (inline %piece-get))
+(defun %piece-get (piece offset octets)
+  "%LOG-GET of a piece that %SCAN-SEGMENT read."
+  (declare (type (simple-array (unsigned-byte 8) (*)) piece)
+           (type fixnum offset octets))
+  (let ((value 0))
+    (declare (type (unsigned-byte 64) value))
+    (dotimes (i octets value)
+      (setf value (logior value (ash (aref piece (+ offset i)) (* 8 i)))))))
+
 (defun %scan-segment (fd from limit above function &optional upto)
   "Call FUNCTION with the id, the kind and the body of each whole record
 of the segment open as FD from the octet FROM to LIMIT, as long as the
 ids rise above ABOVE and, with UPTO, are at or below it.  => where the
-last of them ends, the highest id, their number."
-  (let ((offset from) (highest above) (count 0))
-    (loop
-      (let* ((head (and (<= (+ offset +log-record-head+) limit)
-                        (%log-read fd offset +log-record-head+)))
-             (length (and head (%log-get head 0 8)))
-             (end (and length (+ offset 8 length)))
-             (id (and length (%log-get head 13 8)))
-             (body (and length
-                        (<= 13 length)
-                        (<= end limit)
-                        (> id highest)
-                        (or (null upto) (<= id upto))
-                        (%log-read fd (+ offset +log-record-head+)
-                                   (- length 13))))
-             (kind (and body (aref head 12))))
-        (unless (and body
-                     (= (%log-get head 8 4)
-                        (record-crc (crc32c body) kind id)))
-          (return (values offset highest count)))
-        (when function (funcall function id kind body))
-        (setf offset end highest id)
-        (incf count)))))
+last of them ends, the highest id, their number, the first id or 0.
+The file is read in pieces of *LOG-READ-SIZE* octets, the first a small
+one; a record that is longer is read alone (GH #10080)."
+  (let* ((piece (make-byte-vector 0))
+         (base from)                    ; where PIECE begins in the file
+         (have 0)                       ; and how much of it was read
+         (most (max +log-record-head+ (min 4096 *log-read-size*)))
+         (offset from) (highest above) (count 0) (lowest 0))
+    (declare (type (simple-array (unsigned-byte 8) (*)) piece)
+             (type fixnum base have most offset count))
+    (flet ((holds-p (octets)
+             ;; Have PIECE hold OCTETS from OFFSET on, read again from
+             ;; there when it holds fewer: NIL when the file does not.
+             (or (<= (+ (- offset base) octets) have)
+                 (let ((wanted (min (max octets most) (- limit offset))))
+                   (when (< (length piece) wanted)
+                     (setf piece (make-byte-vector wanted)))
+                   (setf base offset
+                         have (%posix-pread-octets fd piece offset wanted)
+                         most (max +log-record-head+ *log-read-size*))
+                   (<= octets have)))))
+      (loop
+        (unless (and (<= (+ offset +log-record-head+) limit)
+                     (holds-p +log-record-head+))
+          (return))
+        (let* ((at (- offset base))
+               (length (%piece-get piece at 8))
+               (end (+ offset 8 length))
+               (id (%piece-get piece (+ at 13) 8)))
+          (unless (and (<= 13 length)
+                       (<= end limit)
+                       (> id highest)
+                       (or (null upto) (<= id upto))
+                       (holds-p (+ 8 length)))
+            (return))
+          ;; The record's CRC: its body's, continued over kind and id.
+          (let* ((at (- offset base))
+                 (body (+ at +log-record-head+))
+                 (body-end (+ at 8 length)))
+            (unless (= (%piece-get piece (+ at 8) 4)
+                       (crc32c piece :start (+ at 12) :end body
+                                     :crc (crc32c piece :start body
+                                                        :end body-end)))
+              (return))
+            (when function
+              (funcall function id (aref piece (+ at 12))
+                       (subseq piece body body-end))))
+          (when (zerop count) (setf lowest id))
+          (setf offset end highest id)
+          (incf count))))
+    (values offset highest count lowest)))
 
 (defun %call-with-segment-fd (file flags function)
   ;; The pathname, not a native string: on Windows %POSIX-OPEN would
@@ -207,13 +245,9 @@ its first record that is not whole, a fault in another signalled."
                 (lambda (fd)
                   (let* ((size (%posix-file-size-fd fd))
                          (limit (if more (log-segment-end segment) size)))
-                    (multiple-value-bind (end top count)
-                        (%scan-segment
-                         fd +log-header-size+ (min limit size) highest
-                         (lambda (id kind body)
-                           (declare (ignore kind body))
-                           (when (zerop (log-segment-lowest segment))
-                             (setf (log-segment-lowest segment) id))))
+                    (multiple-value-bind (end top count lowest)
+                        (%scan-segment fd +log-header-size+
+                                       (min limit size) highest nil)
                       (cond ((not more)
                              (when (< end size)
                                (%posix-ftruncate fd end))
@@ -232,6 +266,7 @@ its first record that is not whole, a fault in another signalled."
                             (log-segment-records segment) count)
                       (when (plusp count)
                         (setf (log-segment-highest segment) top
+                              (log-segment-lowest segment) lowest
                               highest top))))))))
     found))
 
