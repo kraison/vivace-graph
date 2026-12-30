@@ -879,7 +879,7 @@ one that counts."
           (system graph-db::*system-directory*)
           (registry graph-db::*type-registry*)
           (interval graph-db::*log-flush-interval*)
-          (frontiers '()) (ahead '()))
+          (frontiers '()) (ahead '()) (pulls 0))
       ;; For the log's thread too.
       (setf graph-db::*log-flush-interval* 2)
       (unwind-protect
@@ -891,8 +891,15 @@ one that counts."
                                  (let ((*graph* hub)
                                        (graph-db::*system-directory* system)
                                        (graph-db::*type-registry* registry))
-                                   (dotimes (i 25)
-                                     (toy-person (format nil "w~D-~D" w i)))))
+                                   ;; Until two pulls are through at
+                                   ;; least: the test is of pulls beside
+                                   ;; commits, on any machine.
+                                   (loop for i from 0
+                                         while (and (< i 5000)
+                                                    (or (< i 25)
+                                                        (< pulls 2)))
+                                         do (toy-person
+                                             (format nil "w~D-~D" w i)))))
                                :name "feed test writer")))))
         (loop with cursor = 0
               while (some #'bt:thread-alive-p writers)
@@ -900,6 +907,7 @@ one that counts."
                      (%pf-pull hub cursor)
                    (declare (ignore shipped authored))
                    (push frontier frontiers)
+                   (incf pulls)
                    (unless (<= frontier
                                (graph-db::commit-log-flushed-id log))
                      (push frontier ahead))
@@ -909,3 +917,258 @@ one that counts."
       (is (< 1 (length frontiers)))
       (is (apply #'>= frontiers))
       (is (null ahead) "~D pulls were ahead of the disk" (length ahead)))))
+
+;;; --- What a hub's and a device's log let go of (GH #10080) ----------------
+;;; The spec's section 17.  A hub keeps *LOG-KEEP-SIZE* by default, 0 here.
+
+(defun %pf-starts-above (g)
+  (graph-db::commit-log-starts-above (graph-db::commit-log g)))
+
+(test a-hub-keeps-what-a-pull-is-reading
+  (%tl-with ((graph-db::*log-segment-size* 400)
+             (graph-db::*log-keep-size* 0))
+    (with-ds-hub (hub restart)
+      (let ((id (toy-person "p")))
+        (multiple-value-bind (shipped authored cursor)
+            (%pf-pull
+             hub 0
+             (lambda (near)
+               (declare (ignore near))
+               ;; The pull is a reader, at its cursor.
+               (is-true (%lg-wait-until
+                         (lambda () (graph-db::log-readers hub)) 5))
+               (is (equal '(0) (mapcar #'funcall
+                                       (graph-db::log-readers hub))))
+               (dolist (age '(2 3 4 5 6 7 8 9)) (toy-set id 'age age))
+               (is (< 3 (length (%fd-segments hub))))
+               (is (= 0 (graph-db::retire-log hub)))
+               (is (= 0 (%pf-starts-above hub)))))
+          (declare (ignore shipped authored cursor))
+          ;; Answered and acknowledged: nobody reads, and nothing is kept.
+          (is (null (graph-db::log-readers hub)))
+          (is-true (%lg-wait-until
+                    (lambda () (= 1 (length (%fd-segments hub)))) 5))
+          (is (plusp (%pf-starts-above hub))))))))
+
+(test a-hub-keeps-a-size-by-default
+  (%tl-with ((graph-db::*log-segment-size* 400))
+    (with-ds-hub (hub restart)
+      (let ((id (toy-person "p")))
+        (dolist (age '(2 3 4 5 6 7 8 9)) (toy-set id 'age age))
+        (is (= graph-db::*log-keep-size*
+               (graph-db::graph-log-keep-size hub)))
+        (is (= 0 (graph-db::retire-log hub)))
+        (is (= 0 (%pf-starts-above hub)))
+        (is (= 9 (length (%pk-feed hub)))))))
+  ;; With none to keep, a close and an open leave the last.
+  (%tl-with ((graph-db::*log-segment-size* 400)
+             (graph-db::*log-keep-size* 0))
+    (with-ds-hub (hub restart)
+      (let ((id (toy-person "p")))
+        (dolist (age '(2 3 4 5 6 7 8 9)) (toy-set id 'age age))
+        (restart)
+        (is (= 1 (length (%fd-segments hub))))
+        (is (null (%pk-feed hub)))
+        (is (= 9 (%pf-starts-above hub)))))))
+
+(defun %pf-device-with-ops (path count)
+  "A device at PATH with COUNT ops, each in a segment of its own.  =>
+the store, open."
+  (let* ((g (%pf-make path :device))
+         (*graph* g))
+    (dotimes (i count) (%pk-commit (format nil "u~D" i)))
+    g))
+
+(test a-device-lets-go-of-what-its-hub-acknowledged
+  (%tl-with ((graph-db::*log-segment-size* 100))
+    (%rl-with-store (path)
+      (%rl-with-graph (g (%pf-device-with-ops path 5))
+        (let ((ids (mapcar #'first (%pf-ops g))))
+          (is (= 5 (length (%fd-segments g))))
+          ;; What a push leaves: the hub has the first three.
+          (graph-db::persist-peer-push-ack (third ids) g)
+          (is (= 3 (graph-db::retire-log g)))
+          (is (equal (nthcdr 3 ids) (mapcar #'first (%pf-ops g))))
+          (is (equal (nthcdr 3 ids) (%pf-unpushed g :upto :appended)))
+          (is (= (third ids) (%pf-starts-above g)))))
+      ;; And so at an open and a close.
+      (%rl-with-graph (g (%pf-open path :device))
+        (is (= 2 (length (%pf-unpushed g :upto :appended))))
+        (graph-db::persist-peer-push-ack
+         (first (first (last (%pf-ops g)))) g))
+      (%rl-with-graph (g (%pf-open path :device))
+        (is (null (%pf-unpushed g :upto :appended)))
+        (is (= 1 (length (%fd-segments g))))))))
+
+(test a-device-that-has-not-pushed-keeps-its-log
+  (%tl-with ((graph-db::*log-segment-size* 100))
+    (%rl-with-store (path)
+      (%rl-with-graph (g (%pf-device-with-ops path 5))
+        (is (= 0 (graph-db::retire-log g)))
+        (is (= 5 (length (%pf-unpushed g :upto :appended)))))
+      (%rl-with-graph (g (%pf-open path :device))
+        (is (= 5 (length (%pf-unpushed g :upto :appended))))
+        (is (= 0 (%pf-starts-above g)))))))
+
+;;; --- A device that is behind its hub's log (GH #10080) --------------------
+;;; The spec's section 17: it is sent its whole scope, and the hub takes
+;;; as its manifest what it acknowledges.
+
+(defun %pf-pull-as (hub cursor &key full (created #'identity))
+  "%PF-PULL from CURSOR; with FULL as a pull the device asked to be
+whole.  The device says it created (CREATED shipped) of the nodes it was
+shipped, and moves its cursor to the frontier."
+  (let ((device (graph-db::find-peer-device hub *ds-origin*)))
+    (%sv-with-socket-pair (near far)
+      (let ((session
+              (bt:make-thread
+               (lambda ()
+                 (let ((*graph* hub))
+                   (unwind-protect
+                        (handler-case
+                            (progn (graph-db::peer-pull-phase
+                                    hub far device
+                                    :min-cursor cursor :full-resync-p full)
+                                   nil)
+                          (error (c) c))
+                     (ignore-errors (usocket:socket-close far)))))
+               :name "feed test pull")))
+        (multiple-value-bind (shipped authored frontier)
+            (handler-case (%pf-read-pull near)
+              (error (c)
+                (error "~A; the hub: ~A" c (bt:join-thread session))))
+          (graph-db::peer-write-plist
+           (list :created (graph-db::peer-ids->string
+                           (funcall created shipped))
+                 :purged "" :pull-cursor frontier)
+           near)
+          (bt:join-thread session)
+          (values shipped authored frontier))))))
+
+(defun %pf-manifest (hub)
+  (graph-db::peer-device-manifest
+   (graph-db::find-peer-device hub *ds-origin*)))
+
+(defun %pf-same-ids-p (ids others)
+  (and (= (length ids) (length others))
+       (null (set-difference ids others :test #'equalp))))
+
+(defmacro %pf-with-hub-left-behind ((hub p q cursor) &body body)
+  "BODY with HUB a hub whose device holds the persons P and Q and has
+the cursor CURSOR, and whose log has since gone on past it."
+  `(%tl-with ((graph-db::*log-segment-size* 400)
+              (graph-db::*log-keep-size* 0))
+     (with-ds-hub (,hub restart)
+       (let* ((,p (toy-person "p"))
+              (,q (toy-person "q"))
+              (,cursor (nth-value 2 (%pf-pull ,hub))))
+         (dolist (age '(2 3 4 5 6 7 8 9)) (toy-set ,p 'age age))
+         (graph-db::retire-log ,hub)
+         (assert (< ,cursor (graph-db::feed-starts-above ,hub)))
+         (assert (%pf-same-ids-p (list ,p ,q) (%pf-manifest ,hub)))
+         ,@body))))
+
+(test a-device-behind-the-log-s-start-gets-its-scope
+  (%pf-with-hub-left-behind (hub p q cursor)
+    (let ((said nil))
+      (multiple-value-bind (shipped authored frontier)
+          (let (values)
+            (setf said (%fd-logged-during
+                        (lambda ()
+                          (setf values
+                                (multiple-value-list
+                                 (%pf-pull-as hub cursor))))))
+            (values-list values))
+        ;; A create for every node in its scope, and no op of the log:
+        ;; the ops between are gone.
+        (is (%pf-same-ids-p (list p q) shipped))
+        (is (null authored))
+        (is (< cursor frontier))
+        (is (search "its whole scope" said) "~S" said)
+        (is (%pf-same-ids-p (list p q) (%pf-manifest hub)))
+        ;; From its new cursor it is a device like any other.
+        (toy-set p 'age 10)
+        (multiple-value-bind (shipped authored) (%pf-pull-as hub frontier)
+          (is (null shipped))
+          (is (= 1 (length authored))))))))
+
+(test a-create-put-off-in-a-whole-pull-is-sent-again
+  "A device puts off the create of a node it has an op of its own to
+push for.  It moved its cursor on, so the hub must not take that node
+as held."
+  (%pf-with-hub-left-behind (hub p q cursor)
+    (multiple-value-bind (shipped authored frontier)
+        (%pf-pull-as hub cursor
+                     :created (lambda (shipped)
+                                (remove q shipped :test #'equalp)))
+      (declare (ignore authored))
+      (is (%pf-same-ids-p (list p q) shipped))
+      (is (%pf-same-ids-p (list p) (%pf-manifest hub)))
+      (multiple-value-bind (shipped authored) (%pf-pull-as hub frontier)
+        (is (%pf-same-ids-p (list q) shipped))
+        (is (null authored))
+        (is (%pf-same-ids-p (list p q) (%pf-manifest hub))))))
+  ;; A pull the device asked to be whole: it kept its cursor, and the
+  ;; nodes it holds stay held.
+  (%pf-with-hub-left-behind (hub p q cursor)
+    (multiple-value-bind (shipped authored)
+        (%pf-pull-as hub (graph-db::feed-starts-above hub)
+                     :full t :created (constantly '()))
+      (declare (ignore authored))
+      (is (%pf-same-ids-p (list p q) shipped))
+      (is (%pf-same-ids-p (list p q) (%pf-manifest hub))))))
+
+(test a-device-at-the-log-s-start-gets-ops
+  (%pf-with-hub-left-behind (hub p q cursor)
+    (toy-set p 'age 10)
+    (toy-set q 'age 10)
+    (is (< cursor (graph-db::feed-starts-above hub)))
+    (graph-db::retire-log hub)
+    (let ((start (graph-db::feed-starts-above hub))
+          (due (mapcar #'first (%pk-feed hub))))
+      (is (plusp (length due)))
+      (is (< start (first due)))
+      (multiple-value-bind (shipped authored) (%pf-pull-as hub start)
+        (is (null shipped))
+        (is (equal due authored)))
+      ;; One below it has missed a record.
+      (multiple-value-bind (shipped authored)
+          (%pf-pull-as hub (1- start))
+        (is (= 2 (length shipped)))
+        (is (null authored))))))
+
+;;; --- What the review of #10080 found --------------------------------------
+
+(test an-older-peer-opened-plain-keeps-its-feed
+  "An engine before the log wrote no note that its store feeds; its
+replication logs say so.  Opened once as a plain store, a device still
+has every op it has yet to push, and a hub its feed: on disk and in
+memory."
+  (loop for (role memory-p) in '((:device nil) (:hub nil)
+                                 (:device t) (:hub t))
+        do (%rl-with-store (path)
+             (%rl-with-graph (g (%pk-make path role memory-p))
+               (%pk-commit "one")
+               (%pk-commit "two")
+               (is (= 2 (length (%pk-feed g))) "~A ~A" role memory-p))
+             (is (not (probe-file
+                       (merge-pathnames
+                        (format nil "tx/~A" graph-db::*log-feed-name*)
+                        path))))
+             ;; A script, or MIGRATE-GRAPH's read of its source.
+             (%rl-with-graph
+                 (g (if memory-p
+                        (graph-db::open-memory-graph *pu-graph-name* path)
+                        (open-graph *pu-graph-name* path
+                                    :buffer-pool-size 1000
+                                    :if-not-closed :recover)))
+               (is (equal '("one" "two") (%pk-codes g))
+                   "~A ~A" role memory-p))
+             (%rl-with-graph
+                 (g (if memory-p
+                        (%ml-open-peer path role)
+                        (%pf-open path role)))
+               (is (= 2 (length (%pk-feed g))) "~A ~A" role memory-p)
+               (when (eq role :device)
+                 (is (= 2 (length (%pf-unpushed g :upto :appended)))
+                     "memory ~A" memory-p))))))

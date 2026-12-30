@@ -11,7 +11,9 @@
 ;;;; memory-hub or memory-device (GH #10079).  A slave's commit is a
 ;;;; record from its master, which the writer plays.  With CK_CHECKPOINT
 ;;;; a memory role's rounds are the steps of a checkpoint that comes
-;;;; after the commit.
+;;;; after the commit.  With CK_RETIRE the store's segments are small and
+;;;; it keeps none for a reader that is away, so that its log lets go of
+;;;; the fill's record while the commit is under way (GH #10080).
 
 (in-package :graph-db/test)
 
@@ -32,6 +34,9 @@
 
 (defun ck-checkpoint-p ()
   (plusp (length (uiop:getenv "CK_CHECKPOINT"))))
+
+(defun ck-retire-p ()
+  (plusp (length (uiop:getenv "CK_RETIRE"))))
 
 (defun ck-peer-p ()
   (member (ck-role) '(:hub :peer :memory-hub :memory-device)))
@@ -56,8 +61,9 @@ and only a peer's has a hash table on disk, for the ops it has applied."
           (and (eq :memory-device (ck-role))
                '((graph-db::clear-peer-pull-pending 1)))
           '((graph-db::clear-memory-journal 1))
-          ;; A log that feeds keeps its segments (GH #10080).
-          (and (eq :memory (ck-role))
+          ;; A log that feeds lets go of what its readers have had, when
+          ;; it keeps no size (GH #10080).
+          (and (or (eq :memory (ck-role)) (ck-retire-p))
                '((graph-db::commit-log-begin-segment 1)
                  (graph-db::commit-log-retire 1)
                  (graph-db::%delete-file 1))))
@@ -113,29 +119,65 @@ the append of its record.  A checkpoint comes after its commit."
 (defun ck-store ()
   (concatenate 'string (uiop:getenv "CK_ROOT") "store/"))
 
+(defun ck-ids ()
+  "The ids of the fill and of the commit, in a store of the role: every
+round's are the same."
+  (with-temp-directory (dir)
+    (let* ((*graph* (%cs-make (ck-role) (namestring dir)))
+           (graph *graph*))
+      (unwind-protect
+           (let ((fill (graph-db::load-highest-transaction-id graph)))
+             (if (eq :slave (ck-role))
+                 (%cs-receive graph)
+                 (%cs-commit))
+             (list fill (graph-db::load-highest-transaction-id graph)))
+        (close-graph graph :snapshot-p nil)))))
+
 (defun ck-reference ()
-  "Save how the store reads before %CS-COMMIT, and after it and an open."
+  "Save how the store reads before %CS-COMMIT, and after it and an open,
+and the ids of its two records."
   (multiple-value-bind (outcome now then before)
       (%cs-run (ck-role) :none nil)
     (declare (ignore now))
     (assert (eq :ok outcome))
     (assert (not (equal before then)))
-    (with-open-file (out (uiop:getenv "CK_REFERENCE") :direction :output)
-      (with-standard-io-syntax
-        (print before out)
-        (print then out))))
+    (let ((ids (ck-ids)))
+      (assert (apply #'< ids))
+      (with-open-file (out (uiop:getenv "CK_REFERENCE") :direction :output)
+        (with-standard-io-syntax
+          (print before out)
+          (print then out)
+          (print ids out)))))
   (format t "STEPS ~D~%" (length *ck-steps*)))
+
+(defun ck-let-go (graph)
+  "Have GRAPH, filled, keep nothing of its log for a reader that is
+away: a master and a hub by their size, a device by an acknowledgement
+of what it has."
+  (cond ((member (ck-role) '(:master :hub :memory-hub))
+         (setf (graph-db::graph-log-keep-size graph) 0))
+        ((member (ck-role) '(:peer :memory-device))
+         (graph-db::persist-peer-push-ack
+          (graph-db::load-highest-transaction-id graph) graph))))
 
 (defun ck-write ()
   "Commit, and stop before the step to be killed there.  With
 CK_CHECKPOINT: an image, the commit, and a checkpoint that stops."
+  ;; A record to a segment, for the log's thread too.
+  (when (ck-retire-p)
+    (setf graph-db::*log-segment-size* 100))
   (let* ((*graph* (%cs-make (ck-role) (ck-store)))
          (graph *graph*)
          (step (ck-step))
          (calls 0))
+    (when (ck-retire-p)
+      (ck-let-go graph))
     (when (ck-checkpoint-p)
       (graph-db::checkpoint-memory-graph graph)
-      (%cs-commit))
+      (%cs-commit)
+      ;; A device's hub has the commit too: its segment may go.
+      (when (ck-retire-p)
+        (ck-let-go graph)))
     (%af-call-swapping
      (first step)
      (lambda (old)
@@ -152,12 +194,23 @@ CK_CHECKPOINT: an image, the commit, and a checkpoint that stops."
            (t #'%cs-commit)))
     (format t "DONE~%")))
 
+(defun ck-log-as-left ()
+  "The ids in the killed store's log, and where it starts, read from a
+copy: the store's open lets go of what it holds (GH #10080)."
+  (let* ((copy (%lg-copy (concatenate 'string (ck-store) "tx/")))
+         (log (graph-db::open-commit-log copy)))
+    (unwind-protect
+         (values (%lg-ids log) (graph-db::commit-log-starts-above log))
+      (graph-db::close-commit-log log)
+      (graph-db-test-scratch:delete-scratch-tree copy))))
+
 (defun ck-check ()
   "Open the killed store and print one line."
-  (destructuring-bind (before after)
+  (destructuring-bind (before after (fill commit))
       (with-open-file (in (uiop:getenv "CK_REFERENCE"))
-        (with-standard-io-syntax (list (read in) (read in))))
-    (let* ((g (%cs-open (ck-role) (ck-store)))
+        (with-standard-io-syntax (list (read in) (read in) (read in))))
+    (let* ((left (multiple-value-list (ck-log-as-left)))
+           (g (%cs-open (ck-role) (ck-store)))
            (ids (%lg-ids (graph-db::commit-log g)))
            (mark (graph-db::load-highest-transaction-id g))
            ;; A peer knows each op of its log as applied.
@@ -172,21 +225,29 @@ CK_CHECKPOINT: an image, the commit, and a checkpoint that stops."
         (let* ((name (cond ((null (differs before)) "before")
                            ((null (differs after)) "after")
                            (t "part")))
-               ;; The log against the store: the fill's record, and the
-               ;; commit's when it took effect; the last is the mark.
-               ;; After a checkpoint's kill a record may have gone with
-               ;; its segment: none is above the mark.
+               ;; The log as the kill left it, against the store: the
+               ;; fill's record, and the commit's when it took effect,
+               ;; but those at or below its start; the last is the
+               ;; mark.  After a checkpoint's kill a record may have
+               ;; gone with its segment: none is above the mark.
+               (due (if (equal "after" name)
+                        (list fill commit)
+                        (list fill)))
                (log-ok (and (if (ck-checkpoint-p)
                                 (every (lambda (id) (<= id mark)) ids)
-                                (and (= (length ids)
-                                        (if (equal "after" name) 2 1))
-                                     (= mark (first (last ids)))))
+                                (and (equal (first left)
+                                            (remove-if
+                                             (lambda (id)
+                                               (<= id (second left)))
+                                             due))
+                                     (= mark (first (last due)))))
                             ops-ok)))
           (format t "CHECK step=~(~A~):~D state=~A wanted=~A ~
-differs=~:[none~;~:*~{~(~A~)~^,~}~] log=~:[~A-mark-~D~;ok~]~%"
+differs=~:[none~;~:*~{~(~A~)~^,~}~] starts-above=~D ~
+log=~:[~A-mark-~D~;ok~]~%"
                   (first (ck-step)) (second (ck-step)) name (ck-wanted)
                   (differs (if (equal "before" name) before after))
-                  log-ok ids mark))))))
+                  (second left) log-ok (first left) mark))))))
 
 (let ((graph-db::*system-directory*
         (concatenate 'string (uiop:getenv "CK_ROOT") "system/"))

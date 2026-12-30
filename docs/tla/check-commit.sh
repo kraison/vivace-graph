@@ -20,6 +20,8 @@ failed=0
 # at most LIMIT faults, kills and power losses; slave=none or device, for
 # what is fed; levels, a TLA+ set; n, the transactions of this case;
 # break=SED-SCRIPT breaks the model itself, to see that a rule can fail.
+# A case that must fail runs with one worker: with more, which of two
+# rules broken at one depth TLC names changes from run to run.
 # What is built today, with the log in place of the files (#10077):
 # without #10044, #10045 and #10046.
 built='RoomFirst=FALSE SetAside="no"'; goon='"go on"'
@@ -36,12 +38,14 @@ check() {
         SlaveStops=TRUE PullFlush=TRUE AckFlush=TRUE \
         Memory=FALSE ReplayFrom='"image"' SealImage=TRUE \
         RetireBy='"image"' PastImage=TRUE ImageAside=TRUE \
+        RetireFed='"has"' Behind='"refused"' NoteFirst=TRUE NoteKept=TRUE \
         levels="${LEVELS:-{\"flushed\"\}}" live='' \
         props='ComesBack Returns CaughtUp Answered' \
         slave="${SLAVE:-slave}" n="$n" break='' set='' c r
   for r in "$@"; do local "$r"; done
   for c in $causes; do set="$set${set:+, }\"$c\""; done
-  local dir="$work/$RANDOM$RANDOM"; mkdir "$dir"
+  local dir="$work/$RANDOM$RANDOM" workers="${WORKERS:-4}"; mkdir "$dir"
+  [ "$expected" = passes ] || workers=1
   {
     [ -n "$live" ] && echo 'SPECIFICATION FairSpec' \
                    || echo 'SPECIFICATION Spec'
@@ -74,9 +78,13 @@ CONSTANTS
   RetireBy = $RetireBy
   PastImage = $PastImage
   ImageAside = $ImageAside
+  RetireFed = $RetireFed
+  Behind = $Behind
+  NoteFirst = $NoteFirst
+  NoteKept = $NoteKept
 INVARIANTS Whole LogWhole SeenIsDone StrictUnseen ErrorMeansNothing
   OkMeansDone RefusedStaysOut Durable NoGaps NotSent SlaveWhole
-  SlaveLogWhole FreshIds
+  SlaveLogWhole FreshIds NotLeftBehind
 CFG
     [[ "$causes" == *fault* || "$causes" == *log* ]] ||
       echo 'INVARIANTS NeverStuck AlwaysSure'
@@ -90,7 +98,7 @@ CFG
   (cd "$dir" && java -XX:+UseParallelGC -Xmx${HEAP:-4g} \
      -Djava.io.tmpdir="$dir" -cp "$jar" tlc2.TLC \
      -deadlock ${COVERAGE:+-coverage 1} \
-     -workers "${WORKERS:-4}" -config case.cfg Commit.tla) \
+     -workers "$workers" -config case.cfg Commit.tla) \
      > "$dir/out" 2>&1
   local got states steps mark
   if grep -q 'Model checking completed. No error' "$dir/out"; then
@@ -129,9 +137,13 @@ check 'built: a fault'           Whole     fault $built OnFailure="$goon"
 check 'built: other code at the open' ComesBack 'code kill' $built \
   OnFailure="$goon" live=1 n=2
 check 'designed: every cause'    passes    "$all"
-check 'designed: no fault'       passes    'data code stop room kill power'
-check 'designed: strict'         passes    "$all" levels='{"strict"}'
-check 'designed: relaxed'        passes    "$all" levels='{"relaxed"}'
+# Three long ones with a log that lets go of nothing, as before #10080:
+# 'every level' has the levels with one that does.
+kept='RetireFed="no"'
+check 'designed: no fault'       passes    'data code stop room kill power' \
+  $kept
+check 'designed: strict'         passes    "$all" levels='{"strict"}' $kept
+check 'designed: relaxed'        passes    "$all" levels='{"relaxed"}' $kept
 check 'designed: every level'    passes    "$all" levels="$every" n=2
 check 'designed: it opens again' passes    "$all" live=1 n=2
 check 'designed: a device'       passes    "$all" slave=device
@@ -181,6 +193,13 @@ check 'memory: a mark left below the image, and its ids' FreshIds power \
   break='s/IF Memory THEN highest >= Max(done) ELSE/IF Memory THEN TRUE ELSE/'
 check 'memory: an image that forgets a view set aside' Whole \
   'code kill' $mem ImageAside=FALSE
+# Retiring a log that feeds (#10080).
+check 'retire: a log that feeds keeps all' passes "$all" RetireFed='"no"'
+check 'retire: by what is applied' NotLeftBehind '' RetireFed='"applied"'
+check 'retire: by what was sent' NotLeftBehind kill RetireFed='"sent"'
+check 'retire: a slave that is behind is fed' SlaveLogWhole '' Behind='"fed"'
+check 'retire: the note after the cut' SlaveLogWhole '' NoteFirst=FALSE
+check 'retire: a note that an open forgets' SlaveLogWhole kill NoteKept=FALSE
 # The model itself broken, one line each: every rule can fail.
 check 'broken: the mark first'   Whole       kill \
   break='/^Write(i, t) ==/,/^$/{s/IF i = 1 THEN t ELSE node/IF i = 4 THEN t ELSE node/;s/IF i = 4 \/\\ t > highest/IF i = 1 \/\\ t > highest/}'
@@ -208,4 +227,8 @@ check 'broken: a slave that connects once' CaughtUp kill live=1 n=2 \
 check 'broken: a pull that waits for a flush nobody makes' Answered '' \
   slave=device live=1 n=2 props=Answered levels='{"relaxed"}' \
   break='/^FlushStart ==/,/^$/s/snap = <<>>$/& \/\\ Waiting # {}/'
+# A pull's frontier may be the mark alone, which no record stands behind.
+check 'broken: a mark that a power loss takes back' NotSent "$all" \
+  Memory=TRUE slave=device n=2 \
+  break='s/h \\in low\.\.highest/h \\in 0..highest/'
 exit "$failed"

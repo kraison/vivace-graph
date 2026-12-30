@@ -135,9 +135,11 @@ of RECORDS and no other, FILE cut to their end?"
                             :element-type '(unsigned-byte 8))
     (write-sequence octets out)))
 
-(test the-log-is-cut-at-its-first-record-that-is-not-whole
+(defun %lg-cut-everywhere (records)
+  "A log of RECORDS, thirteen, cut at each octet of its last three, and
+with each of their octets changed: does it open at the record before?"
   (%lg-with-directory (dir)
-    (let ((records (%lg-some (loop for id from 1 to 13 collect id) 30)))
+    (progn
       (%lg-fill dir records)
       (let* ((file (first (%lg-files dir)))
              (octets (%rl-octets file))
@@ -160,6 +162,9 @@ of RECORDS and no other, FILE cut to their end?"
                  (unless (%lg-opens-cut-p dir file changed whole records)
                    (push at wrong)))
         (is (null wrong) "octet ~S changed" wrong)))))
+
+(test the-log-is-cut-at-its-first-record-that-is-not-whole
+  (%lg-cut-everywhere (%lg-some (loop for id from 1 to 13 collect id) 30)))
 
 (defun %lg-two-segments (dir)
   "Records 1 to 3 in one segment of DIR and 4 and 5 in the next.  => the
@@ -1754,3 +1759,326 @@ doubt."
       (graph-db::close-commit-log log))
     ;; What it had not flushed was written again.
     (is (equal '(1 2 3) (mapcar #'car (%lg-read dir))))))
+
+;;; --- Where the log starts, and a size that is kept (GH #10080) ------------
+;;; The spec's section 17.
+
+(defun %lg-count-files (dir) (length (%lg-files dir)))
+
+(test a-log-says-where-it-starts
+  (%lg-with-directory (dir)
+    ;; Three records of 31 octets to a segment.
+    (let* ((graph-db::*log-segment-size* 120)
+           (log (graph-db::open-commit-log dir)))
+      (is (= 0 (graph-db::commit-log-starts-above log)))
+      (loop for id from 1 to 9 do (%lg-append log id (%lg-body 10)))
+      (is (= 3 (%lg-count-files dir)))
+      (is (= 0 (graph-db::commit-log-starts-above log)))
+      (is (= 2 (graph-db::commit-log-retire log 9)))
+      (is (equal '(7 8 9) (%lg-ids log)))
+      (is (= 6 (graph-db::commit-log-starts-above log)))
+      (graph-db::close-commit-log log)
+      (setf log (graph-db::open-commit-log dir))
+      (is (= 6 (graph-db::commit-log-starts-above log)))
+      (graph-db::close-commit-log log))))
+
+(test a-log-made-for-a-store-with-a-mark-starts-there
+  (%lg-with-directory (dir)
+    (let ((log (graph-db::open-commit-log dir :above 41)))
+      (is (= 41 (graph-db::commit-log-starts-above log)))
+      (%lg-append log 42 (%lg-body 10))
+      (is (= 41 (graph-db::commit-log-starts-above log)))
+      (graph-db::close-commit-log log))
+    ;; A log that is there is not made: ABOVE says nothing of it.
+    (dolist (above '(0 99))
+      (let ((log (graph-db::open-commit-log dir :above above)))
+        (is (= 41 (graph-db::commit-log-starts-above log)))
+        (is (equal '(42) (%lg-ids log)))
+        (graph-db::close-commit-log log)))))
+
+(test a-stopped-log-s-segment-starts-at-its-first-record
+  "What a stopped log writes again is in a segment numbered above it."
+  (%lg-with-directory (dir)
+    (let* ((log (graph-db::open-commit-log dir))
+           (old (list (graph-db::commit-log-flush-fd log)
+                      (graph-db::commit-log-fd log))))
+      (dolist (id '(1 2)) (%lg-append log id (%lg-body 30)))
+      (graph-db::commit-log-flush log)
+      (dolist (id '(3 4)) (%lg-append log id (%lg-body 30)))
+      (%lg-call-with-flushes
+       (%lg-failing-flush-of (lambda () old))
+       (lambda ()
+         (is-true (%lg-not-durable-p
+                   (lambda () (graph-db::commit-log-flush log))))))
+      (is-true (graph-db::commit-log-stopped-p log))
+      (graph-db::close-commit-log log))
+    (dotimes (i 2)
+      (let ((log (graph-db::open-commit-log dir)))
+        (when (zerop i)
+          (is (= 0 (graph-db::commit-log-starts-above log)))
+          (is (= 1 (graph-db::commit-log-retire log 2))))
+        (is (equal '(3 4) (%lg-ids log)))
+        (is (= 2 (graph-db::commit-log-starts-above log)))
+        (graph-db::close-commit-log log)))))
+
+(defun %lg-six-segments (dir)
+  "A log in DIR with six segments of two records, 1,000 octets of them
+each: 1 and 2 to 11 and 12.  => the log, open."
+  (let* ((graph-db::*log-segment-size* 1000)
+         (log (graph-db::open-commit-log dir)))
+    (loop for id from 1 to 12 do (%lg-append log id (%lg-body 479)))
+    log))
+
+(defun %lg-kept (mark keep)
+  "The ids that six segments keep when they are retired by MARK and KEEP,
+and how many segments went."
+  (%lg-with-directory (dir)
+    (let ((log (%lg-six-segments dir)))
+      (unwind-protect
+           (let ((went (graph-db::commit-log-retire log mark :keep keep)))
+             (assert (= 6 (+ went (%lg-count-files dir))))
+             (list (%lg-ids log) went))
+        (graph-db::close-commit-log log)))))
+
+(test a-size-is-kept-below-the-mark
+  (flet ((from (id) (loop for i from id to 12 collect i)))
+    (is (equal (list (from 11) 5) (%lg-kept 12 0)))
+    ;; The last and those before it that hold 2,500 octets.
+    (is (equal (list (from 7) 3) (%lg-kept 12 2500)))
+    ;; A size smaller than a segment, and one that is a segment's.
+    (is (equal (list (from 11) 5) (%lg-kept 12 500)))
+    (is (equal (list (from 9) 4) (%lg-kept 12 1001)))
+    (is (equal (list (from 11) 5) (%lg-kept 12 1000)))
+    (is (equal (list (from 1) 0) (%lg-kept 12 nil)))
+    (is (equal (list (from 1) 0) (%lg-kept 12 100000)))
+    ;; What is above the mark is not counted: 9 to 12 stay as they are.
+    (is (equal (list (from 9) 4) (%lg-kept 8 0)))
+    (is (equal (list (from 5) 2) (%lg-kept 8 1500)))
+    (is (equal (list (from 1) 0) (%lg-kept 8 4001))))
+  ;; An open and a close keep a size too.
+  (%lg-with-directory (dir)
+    (graph-db::close-commit-log (%lg-six-segments dir) :mark 12 :keep 2500)
+    (is (= 3 (%lg-count-files dir)))
+    (is (equal '(9 10 11 12)
+               (mapcar #'car (%lg-read dir :mark 12 :keep 1500))))
+    (is (equal '(9 10 11 12)
+               (mapcar #'car (%lg-read dir :mark 12 :keep nil))))))
+
+(test a-segment-that-will-not-go-keeps-those-after-it
+  "Held by another program, on Windows: no hole, and it goes later."
+  (%lg-with-directory (dir)
+    (let ((log (%lg-four-segments dir)))
+      (%lg-call-refusing-delete
+       2 (lambda ()
+           (is (= 1 (graph-db::commit-log-retire log 5 :keep 0)))))
+      (is (= 3 (%lg-count-files dir)))
+      (is (equal '(3 4 5) (%lg-ids log)))
+      (is (= 2 (graph-db::commit-log-starts-above log)))
+      (is (= 2 (graph-db::commit-log-retire log 5 :keep 0)))
+      (is (= 1 (%lg-count-files dir)))
+      (is (= 5 (graph-db::commit-log-starts-above log)))
+      (graph-db::close-commit-log log))
+    (is (null (%lg-read dir)))))
+
+(test the-log-s-thread-retires
+  (%lg-with-directory (dir)
+    (%lg-fill dir (%lg-some '(1 2)))
+    (%lg-fill dir (%lg-some '(3 4)))
+    (let* ((calls 0)
+           (floor nil)
+           (log (graph-db::open-commit-log
+                 dir :retire (lambda ()
+                               (incf calls)
+                               (if floor (values 4 0) nil)))))
+      (unwind-protect
+           (progn
+             (%lg-append log 5 (%lg-body 10))
+             (is (= 3 (%lg-count-files dir)))
+             ;; It is asked, and says that nothing may go.
+             (graph-db::commit-log-retire-soon log)
+             (is-true (%lg-wait-until (lambda () (= 1 calls)) 5))
+             (sleep 0.05)
+             (is (= 3 (%lg-count-files dir)))
+             (setf floor t)
+             (graph-db::commit-log-retire-soon log)
+             (is-true (%lg-wait-until
+                       (lambda () (= 1 (%lg-count-files dir))) 5))
+             (is (= 2 calls))
+             (is (equal '(5) (%lg-ids log))))
+        (graph-db::close-commit-log log))
+      ;; A closed log's thread is gone, and asking is no error.
+      (finishes (graph-db::commit-log-retire-soon log))
+      (sleep 0.05)
+      (is (= 2 calls)))))
+
+(test a-log-with-nobody-to-ask-starts-no-thread
+  (%lg-with-log (log dir)
+    (%lg-append log 1 (%lg-body 10))
+    (graph-db::commit-log-retire-soon log)
+    (is (null (graph-db::commit-log-flusher log)))))
+
+(test a-roll-asks-for-a-retirement
+  (%lg-with-directory (dir)
+    ;; Two records of 31 octets to a segment.
+    (let* ((graph-db::*log-segment-size* 100)
+           (calls 0)
+           (log (graph-db::open-commit-log
+                 dir :retire (lambda () (incf calls) nil))))
+      (unwind-protect
+           (progn
+             (%lg-append log 1 (%lg-body 10))
+             (%lg-append log 2 (%lg-body 10))
+             (sleep 0.2)
+             (is (= 0 calls))
+             (%lg-append log 3 (%lg-body 10))
+             (is (= 2 (%lg-count-files dir)))
+             (is-true (%lg-wait-until (lambda () (= 1 calls)) 5))
+             (%lg-append log 4 (%lg-body 10))
+             (sleep 0.2)
+             (is (= 1 calls)))
+        (graph-db::close-commit-log log)))))
+
+(test a-read-from-a-segment-that-went-signals
+  "A reader that has not had all of a segment that went has missed a
+record; one that has reads on in what is left."
+  (%lg-with-directory (dir)
+    (let* ((graph-db::*log-segment-size* 120)
+           (log (graph-db::open-commit-log dir)))
+      (unwind-protect
+           (flet ((read-on (above from &optional upto)
+                    (let ((ids '()))
+                      (values
+                       (graph-db::map-commit-log
+                        (lambda (id kind body)
+                          (declare (ignore kind body))
+                          (push id ids))
+                        log :above above :from from :upto upto)
+                       (reverse ids)))))
+             (loop for id from 1 to 3 do (%lg-append log id (%lg-body 10)))
+             (let ((part (read-on 0 nil 2))
+                   (whole (read-on 0 nil)))
+               (is (equal (car part) (car whole)))
+               (dolist (id '(4 5)) (%lg-append log id (%lg-body 10)))
+               (is (= 1 (graph-db::commit-log-retire log 3)))
+               (is (= 3 (graph-db::commit-log-starts-above log)))
+               (handler-case
+                   (progn (read-on 2 part)
+                          (fail "a reader that missed 3 was read to"))
+                 (graph-db::commit-log-segment-gone-error (c)
+                   (is (= (car part)
+                          (graph-db::commit-log-segment-gone-segment c)))
+                   (is (search "retired" (princ-to-string c)))))
+               (is (equal '(4 5) (nth-value 1 (read-on 3 whole))))))
+        (graph-db::close-commit-log log)))))
+
+;;; --- An open reads a segment in pieces (GH #10080; the plan's task 2) -----
+
+(defun %lg-sized (sizes)
+  (loop for size in sizes
+        for id from 1
+        collect (cons id (%lg-body size))))
+
+(test a-record-across-two-pieces-is-read-whole
+  "Pieces of 64 octets: a record's head is 21, so a body of 43 ends on a
+piece's last octet."
+  (let ((graph-db::*log-read-size* 64))
+    ;; The cut tests, with a piece's end inside each of the last records.
+    (%lg-cut-everywhere (%lg-sized '(43 42 44 0 107 300 10 64 1 22 23 150 90)))
+    (%lg-cut-everywhere (%lg-some (loop for id from 1 to 13 collect id) 30))
+    (%lg-with-directory (dir)
+      (let ((records (%lg-sized
+                      (append '(43 42 44 0 107 85 86 1000)
+                              (loop repeat 60 collect (+ 10 (random 291)))))))
+        (%lg-fill dir records)
+        (let ((log (graph-db::open-commit-log dir)))
+          (unwind-protect
+               (progn
+                 (is (= (length records)
+                        (graph-db::commit-log-highest-id log)))
+                 (is (%lg-same records (%lg-records log)))
+                 (is (%lg-same (nthcdr 17 records)
+                               (%lg-records log :above 17)))
+                 ;; Up to an id, and on from the place that gave.
+                 (let* ((first '())
+                        (place (graph-db::map-commit-log
+                                (lambda (id kind body)
+                                  (declare (ignore kind))
+                                  (push (cons id body) first))
+                                log :upto 30))
+                        (rest '()))
+                   (is (%lg-same (subseq records 0 30) (reverse first)))
+                   (graph-db::map-commit-log
+                    (lambda (id kind body)
+                      (declare (ignore kind))
+                      (push (cons id body) rest))
+                    log :above 30 :from place)
+                   (is (%lg-same (nthcdr 30 records) (reverse rest)))))
+            (graph-db::close-commit-log log)))))))
+
+(test a-piece-smaller-than-a-record-s-head-is-no-piece
+  (let ((graph-db::*log-read-size* 1))
+    (%lg-with-directory (dir)
+      (let ((records (%lg-sized '(0 5 40 3))))
+        (%lg-fill dir records)
+        (is (%lg-same records (%lg-read dir)))))))
+
+(test an-open-reads-a-segment-in-few-pieces
+  "Not record by record: 500 records of 31 octets are one small piece
+and one more."
+  (%lg-with-directory (dir)
+    (%lg-fill dir (%lg-sized (loop repeat 500 collect 10)))
+    (let ((reads 0) (log nil))
+      (%lg-call-with-reads
+       (lambda () (incf reads))
+       (lambda () (setf log (graph-db::open-commit-log dir))))
+      (unwind-protect
+           (progn
+             (is (= 500 (graph-db::commit-log-highest-id log)))
+             ;; A header each for two segments, and the pieces.
+             (is (< reads 10) "~D reads" reads)
+             ;; A reader at the log's end reads a small piece, not a
+             ;; whole one of room.
+             ;; A record gives the new segment its room, of zeros.
+             (%lg-append log 501 (%lg-body 10))
+             (let ((sizes '()))
+               (%af-call-swapping
+                'graph-db::%posix-pread-octets
+                (lambda (old)
+                  (lambda (fd octets offset
+                           &optional (count (length octets)))
+                    (push count sizes)
+                    (funcall old fd octets offset count)))
+                (lambda ()
+                  (is (null (%lg-ids log :above 501)))))
+               (is (= 1 (length sizes)) "~D reads at the end" sizes)
+               (is (<= (first sizes) 4096) "~D octets" sizes)))
+        (graph-db::close-commit-log log)))))
+
+(test a-retirement-that-errs-leaves-the-log-s-thread
+  "What the store's function signals is logged: the thread goes on, for
+the next retirement and for a flush."
+  (%lg-with-directory (dir)
+    (%lg-fill dir (%lg-some '(1 2)))
+    (let* ((calls 0)
+           (log (graph-db::open-commit-log
+                 dir :retire (lambda ()
+                               (when (= 1 (incf calls))
+                                 (error "the store's floor failed"))
+                               (values 2 0)))))
+      (unwind-protect
+           (progn
+             (%lg-append log 3 (%lg-body 10))
+             (graph-db::commit-log-retire-soon log)
+             (is-true (%lg-wait-until (lambda () (= 1 calls)) 5))
+             (is (= 2 (%lg-count-files dir)))
+             (is-true (bt:thread-alive-p (graph-db::commit-log-flusher log)))
+             (graph-db::commit-log-retire-soon log)
+             (is-true (%lg-wait-until
+                       (lambda () (= 1 (%lg-count-files dir))) 5))
+             (graph-db::commit-log-flush-soon log)
+             (is-true (%lg-wait-until
+                       (lambda ()
+                         (= (graph-db::commit-log-flushed log)
+                            (graph-db::commit-log-appended log)))
+                       5)))
+        (graph-db::close-commit-log log)))))

@@ -179,13 +179,18 @@
 ;;; separate process.
 
 (defgeneric handshake-plist (graph)
-  (:documentation "Return the plist of handshake info for GRAPH.")
+  (:documentation "Return the plist of handshake info for GRAPH.  A
+master's says where its feed starts, in a key that a slave of an older
+engine ignores (GH #10080).")
   (:method (graph)
     (list :name (symbol-name (graph-name graph))
           :schema-digest (schema-digest
                           (schema graph))
           :protocol-version
-          *replication-protocol-version*)))
+          *replication-protocol-version*))
+  (:method ((graph master-graph))
+    (append (call-next-method)
+            (list :log-starts-above (feed-starts-above graph)))))
 
 (define-condition invalid-auth-data-error (error) ()
   (:report "The slave's replication key is not the master's"))
@@ -206,6 +211,20 @@
              (invalid-handshake-data-error-actual condition)
              (invalid-handshake-data-error-field condition)
              (invalid-handshake-data-error-expected condition)))))
+
+(define-condition slave-behind-error (error)
+  ;; The slave's: its master's log no longer holds what it lacks (GH
+  ;; #10080; the spec's section 17).
+  ((have :initarg :have :reader slave-behind-error-have)
+   (starts-above :initarg :starts-above
+                 :reader slave-behind-error-starts-above))
+  (:report
+   (lambda (c s)
+     (format s "This slave has transaction ~D and its master's log starts ~
+above ~D: the transactions between are gone, so it is to be made again ~
+from a copy of its master (GH #10099 for how)."
+             (slave-behind-error-have c)
+             (slave-behind-error-starts-above c)))))
 
 (defclass slave-session ()
   ((socket
@@ -269,6 +288,8 @@
 ;;; leaves the process before it is on the disk (GH #10078; the spec's
 ;;; section 7; docs/tla/Commit.tla, "NotSent").
 
+;; A test holds it up; ECL would compile a same-file call directly.
+(declaim (notinline send-log-record))
 (defun send-log-record (socket id body)
   "Write the packets of BODY, a record's, to SOCKET with ID in the
 header: the log's own header has 0."
@@ -278,6 +299,8 @@ header: the log's own header has 0."
     (write-packet body socket :start +tx-header-size+
                               :end (record-packets-end body))))
 
+;; A test holds it up; ECL would compile a same-file call directly.
+(declaim (notinline stream-log-records))
 (defun stream-log-records (graph session)
   "Send SESSION's slave each transaction of GRAPH's commit log above the
 last id it was sent, up to the flushed one, or until GRAPH's replication
@@ -286,31 +309,28 @@ is stopped.  => how many, and the id it was to reach, or NIL."
          (upto (and log (commit-log-flushed-id log)))
          (count 0))
     (when (and upto (< (highest-transaction-id session) upto))
-      (setf (session-place session)
-            (map-commit-log
-             (lambda (id kind body)
-               ;; A backlog can be long: the stop is seen between two
-               ;; records, and the segment is let go of.
-               (when (stop-replication-p graph)
-                 (return-from stream-log-records (values count nil)))
-               (when (or (= kind +log-transaction+) (= kind +log-peer-op+))
-                 (send-log-record (socket session) id body)
-                 (incf count))
-               (setf (highest-transaction-id session) id))
-             log
-             :above (highest-transaction-id session)
-             :upto upto
-             :from (session-place session))))
+      (let ((before (car (session-place session))))
+        (setf (session-place session)
+              (map-commit-log
+               (lambda (id kind body)
+                 ;; A backlog can be long: the stop is seen between two
+                 ;; records, and the segment is let go of.
+                 (when (stop-replication-p graph)
+                   (return-from stream-log-records (values count nil)))
+                 (when (or (= kind +log-transaction+)
+                           (= kind +log-peer-op+))
+                   (send-log-record (socket session) id body)
+                   (incf count))
+                 (setf (highest-transaction-id session) id))
+               log
+               :above (highest-transaction-id session)
+               :upto upto
+               :from (session-place session)))
+        ;; It read on into another segment: the one it left may go
+        ;; (GH #10080).
+        (unless (eql before (car (session-place session)))
+          (commit-log-retire-soon log))))
     (values count upto)))
-
-(defun older-feed-end (graph)
-  "The last id in the replication logs that an older engine left GRAPH,
-or 0.  The commit log goes on above it."
-  (or (loop for log in (reverse (all-replication-logs graph))
-            thereis (with-open-file (stream log
-                                            :element-type '(unsigned-byte 8))
-                      (nth-value 1 (replication-log-end stream))))
-      0))
 
 (defun await-feed (graph session)
   "Wait until GRAPH's log is flushed past what SESSION was sent, for a
@@ -319,6 +339,43 @@ second at most.  A log that has stopped is looked at now and then."
     (if (and log (not (commit-log-stopped-p log)))
         (commit-log-wait-flushed log (highest-transaction-id session) 1)
         (sleep 1/4))))
+
+(defun feed-slave-session (graph session)
+  "Send SESSION's slave what an older engine logged, then GRAPH's commit
+log as it grows, until the session or the store's replication ends."
+  (stream-logged-transactions graph session)
+  (setf (highest-transaction-id session)
+        (max (highest-transaction-id session)
+             (older-feed-end graph)))
+  (loop
+    (when (stop-replication-p graph)
+      (return))
+    (multiple-value-bind (sent upto)
+        (handler-case (stream-log-records graph session)
+          (broken-pipe-error ()
+            (return))
+          ;; Its floor keeps that from happening; it connects again
+          ;; and is looked at as any slave (the spec's section 17).
+          (commit-log-segment-gone-error (c)
+            (log:warn "A slave's session with ~A ends: ~A"
+                      (graph-name graph) c)
+            (return)))
+      ;; A flushed record that cannot be read: looking again would find
+      ;; the same.
+      (when (and upto (< (highest-transaction-id session) upto))
+        (log:error "The commit log of ~A cannot be read past transaction ~
+~D, and holds ~D: this slave is sent no more"
+                   (graph-name graph)
+                   (highest-transaction-id session) upto)
+        (return))
+      ;; Only when idle: the wait would hold a record up (SBCL's
+      ;; mailbox takes no wait of 0).
+      (when (and (zerop sent)
+                 (eq :shutdown
+                     (receive-message (mailbox session) :timeout 1/1000)))
+        (log:info "Shutting down slave ~A" session)
+        (return)))
+    (await-feed graph session)))
 
 (defun make-slave-session-handler (graph socket)
   "Returns a function that can be called to handle a new slave session
@@ -333,36 +390,19 @@ included: whatever connects to the port decides those (GH #549)."
                  (setf session (initiate-slave-session graph socket))
                  (log:info "Slave session ~A initiated" session)
                  (add-slave-session session graph)
-                 ;; What an older engine logged, then the commit log.
-                 (stream-logged-transactions graph session)
-                 (setf (highest-transaction-id session)
-                       (max (highest-transaction-id session)
-                            (older-feed-end graph)))
-                 (loop
-                   (when (stop-replication-p graph)
-                     (return))
-                   (multiple-value-bind (sent upto)
-                       (handler-case (stream-log-records graph session)
-                         (broken-pipe-error ()
-                           (return)))
-                     ;; A flushed record that cannot be read: looking
-                     ;; again would find the same.
-                     (when (and upto
-                                (< (highest-transaction-id session) upto))
-                       (log:error "The commit log of ~A cannot be read ~
-past transaction ~D, and holds ~D: this slave is sent no more"
-                                  (graph-name graph)
-                                  (highest-transaction-id session) upto)
-                       (return))
-                     ;; Only when idle: the wait would hold a record
-                     ;; up (SBCL's mailbox takes no wait of 0).
-                     (when (and (zerop sent)
-                                (eq :shutdown
-                                    (receive-message (mailbox session)
-                                                     :timeout 1/1000)))
-                       (log:info "Shutting down slave ~A" session)
-                       (return)))
-                   (await-feed graph session)))
+                 ;; A reader of the log by the last id it was sent: no
+                 ;; segment above that goes meanwhile (GH #10080).
+                 (call-as-log-reader
+                  graph (lambda () (highest-transaction-id session))
+                  (lambda (starts-above)
+                    ;; Looked at again here, under the lock that a
+                    ;; retirement holds: the handshake was sent before.
+                    (if (< (highest-transaction-id session) starts-above)
+                        (log:warn "A slave at transaction ~D is sent ~
+nothing: the log of ~A starts above ~D, and it is to be made again"
+                                  (highest-transaction-id session)
+                                  (graph-name graph) starts-above)
+                        (feed-slave-session graph session)))))
             (log:info "Cleaning up slave session ~A" session)
             (when session
               (remove-slave-session session graph))
@@ -521,7 +561,14 @@ MAKE-HANDLER returns for GRAPH and the socket."
             (error 'invalid-handshake-data-error
                    :field field
                    :expected expected
-                   :actual actual)))))))
+                   :actual actual))))
+      ;; An older master says nothing of where its log starts.
+      (let ((starts-above (getf plist :log-starts-above))
+            (have (load-highest-transaction-id graph)))
+        (when (and (integerp starts-above) (< have starts-above))
+          (error 'slave-behind-error :have have
+                                     :starts-above starts-above)))
+      t)))
 
 
 ;;; Slave connecting to master
@@ -739,12 +786,15 @@ the connection ends or replication is stopped.  => how many transactions
 arrived.  An error in connecting, or in reading or decoding what it
 sends, ends the connection, and so does a record that GRAPH's log
 refused.  One that connecting again would only repeat is signalled: a
-handshake that does not match, a failed apply, a store that has stopped
+handshake that does not match, a master whose log starts above what
+GRAPH has (SLAVE-BEHIND-ERROR), a failed apply, a store that has stopped
 \(GH #549, #10078)."
   (let ((socket nil) (received 0))
     (flet ((from-master (function)
              (handler-case (funcall function)
-               ((and error (not invalid-handshake-data-error)) (c)
+               ((and error (not invalid-handshake-data-error)
+                     (not slave-behind-error))
+                 (c)
                  (log:warn "The session with the master ~A:~A ended: ~A"
                            (master-host graph) (replication-port graph) c)
                  (return-from follow-master received)))))

@@ -169,6 +169,30 @@
                    "phase2: only depot->inspection edge remains (got ~D)"
                        (ecount))
 
+            ;; --- PHASE 3: left behind (GH #10080) ---
+            ;; The hub's log starts above this device's cursor: it is sent
+            ;; its whole scope, and holds what the hub holds.
+            (write-flag "phase2-verified")
+            (unless (wait-flag "phase3-ready")
+              (check nil "hub never readied phase 3"))
+            (peer-sync g)
+            (check (equal '("Inspection-9")
+                          (mapcar (lambda (v) (slot-value v 'name))
+                                  (map-vertices #'identity g :collect-p t
+                                                :vertex-type 'p-inspection)))
+                   "phase3: the inspection as the hub has it (~S)"
+                   (mapcar (lambda (v) (slot-value v 'name))
+                           (map-vertices #'identity g :collect-p t
+                                         :vertex-type 'p-inspection)))
+            (check (equal '("Depot-2")
+                          (mapcar (lambda (v) (slot-value v 'name))
+                                  (map-vertices #'identity g :collect-p t
+                                                :vertex-type 'p-depot)))
+                   "phase3: the depot's edit, whose op the log let go of")
+            (check (and (= 1 (vcount 'p-depot)) (= 0 (vcount 'p-item))
+                        (= 1 (ecount)))
+                   "phase3: and the rest of its scope, no more")
+
             ;; --- SCHEMA COMPAT: a major bump must be rejected ---
             (setf (peer-schema-version g) '(2 0))
             (let ((rejected

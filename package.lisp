@@ -178,6 +178,7 @@
            #:log-behind-data-location
            #:graph-durability
            #:*log-flush-interval*
+           #:*log-keep-size*
            #:older-transaction-file
            #:older-transaction-cause
            ;; edge store-occupancy sidecar (GH #167)
@@ -307,6 +308,9 @@
            #:duplicate-node-class-error
            #:master-host
            #:replication-ended-by
+           #:slave-behind-error
+           #:slave-behind-error-have
+           #:slave-behind-error-starts-above
            #:replication-port
            #:slave-socket
            #:replication-key

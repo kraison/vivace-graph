@@ -191,6 +191,67 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A commit log lets go of what nobody needs any more, and a reader
+  that is behind is told** (#10080, the fifth unit of #10085). Until
+  now a log that slaves or devices are sent from kept every segment,
+  and every open read them all.
+  - **What goes.** A segment that is not the last, the oldest first,
+    once the store's own files hold it. A master and a hub keep, beyond
+    that, what a slave they are connected to was not sent yet, what a
+    pull that is being answered has not had, and a size for slaves and
+    devices that are away: `:log-keep-size`, octets, of `make-graph`,
+    `open-graph`, `make-memory-graph` and `open-memory-graph`; `nil`
+    keeps every segment. **A hub keeps `*log-keep-size*`, 256 MiB, by
+    default; a master keeps every segment unless it is given a size**,
+    because nothing makes a slave again from a copy of its master yet
+    (#10099). A device keeps the ops its hub has not acknowledged. A
+    store that has fed and is opened in a role that does not feed still
+    lets nothing go.
+  - **When.** The log's own thread looks when a segment is begun, when
+    a session reads on into another segment and when a reader ends; an
+    open looks after its replay, and a close and a memory graph's
+    checkpoint look too. No commit waits for it. **A plain store and a
+    slave so let go of segments while they run**, not only at an open
+    and a close, and an open leaves the log empty where it left the
+    last segment's records before.
+  - **BREAKING: a slave that is behind is refused.** A slave whose
+    last transaction is below where its master's log starts was sent
+    what was left, with a gap and without a word; a store that was a
+    plain store before an older engine made it a master could do that
+    to a new slave. The master's handshake now says where its log
+    starts, and the slave signals `slave-behind-error` in its
+    replication thread, which ends (`replication-ended-by`); it does
+    not connect again. Such a slave is made again, empty, from a
+    master that has its whole log.
+  - **A device that is behind is sent its whole scope**, by itself, as
+    after `register-peer-device`: nothing on the wire changes. The hub
+    then takes as held only what that pull's acknowledgement names.
+  - **An open reads a segment in pieces of a mebibyte**, where it read
+    each record with two calls: 64 MiB of small records in 0.46 s where
+    it took 3.4 s, on the development machine
+    (`docs/perf-baselines.md`).
+  - **BREAKING: an older engine refuses a memory graph of this one.**
+    Its image, `graph.img`, begins with eight octets that an engine
+    before the commit log does not accept (versions 10 and 11): it
+    would have opened the graph without the commits since its last
+    checkpoint. `make-memory-graph` writes an image, and the first open
+    of a memory graph that 5.3 or an earlier engine wrote writes its
+    image again, once, which takes its `.txn` files' place. Older
+    images still open here. **There is no way back but a snapshot and
+    `replay`**, as for a store on disk.
+  - **Upgrading.** The `tx/replication-*.log` files that an engine
+    before the commit log left a master or a peer are the oldest part
+    of what it sends, and go by the same rules: on a hub and on a
+    master that is given a size they are deleted once nobody needs
+    them. A master with no size keeps them, and so does any open of
+    such a store in a role that does not feed. **A store whose commit
+    log an `experiment` build since #10077 made over a store that
+    already held transactions** has a first segment numbered 1, with
+    its first record above the mark of that day: until that segment
+    goes, such a log is taken to start at 0. A master made that way
+    from a plain store, with no replication logs, so still sends a new
+    slave its log from that record on, as before this change.
+
 - **A memory graph's journal is the commit log** (#10079, the fourth
   unit of #10085). A memory graph commits as a store on disk does: one
   record appended to `tx/log-<number>.vgl` and flushed before the
@@ -202,18 +263,17 @@ between releases; cutting a release renames it to the new version and dates it.
   image's *position*, the highest id applied when it was written, and
   nothing else. A checkpoint flushes the log, writes the image, and
   then deletes the segments the image holds, the oldest first; a hub's
-  or a device's log, which the other side is sent from, keeps its
-  segments (`compact-device` deletes a memory device's). A close with
+  or a device's log, which the other side is sent from, lets go of
+  less (#10080, above; `compact-device` deletes a memory device's). A
+  close with
   `:snapshot-p nil` deletes nothing. A graph that has stopped writes
   no image: `checkpoint-memory-graph` signals
   `store-not-accepting-error`, and the next open applies the log over
   the last image. **A memory graph that 5.3 or an earlier engine wrote
   opens as it is**: its `.txn` files above the image's position are
-  applied once, and the next checkpoint deletes them; a file at or
-  below the position is no longer replayed over a newer image.
-  **There is no guard the other way yet** (#10080): an engine before
-  this one that opens a memory graph of this one reads the image and
-  never the log.
+  applied once, and that open's image takes their place (#10080); a
+  file at or below the position is no longer replayed over a newer
+  image.
 
 - **A commit log's segment has its room ahead** (#10090). The segment
   that is appended to is given zeros before its records reach them:

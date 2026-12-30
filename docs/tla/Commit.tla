@@ -42,14 +42,22 @@
 (* that takes the old one's place whole, with the highest id applied as    *)
 (* its position; an open reads the image and applies the log's records     *)
 (* above that position.  Records at or below the image's position are      *)
-(* retired, unless the log feeds.  A power loss leaves the image, what     *)
-(* the disk had of the log, and the mark as it was at some time before.    *)
+(* retired.  A power loss leaves the image, what the disk had of the log,  *)
+(* and the mark as it was at some time before.                             *)
+(*                                                                         *)
+(* Retiring (#10080).  A log lets go of its first records once the         *)
+(* store's files, or its image, hold them.  One that feeds notes first,    *)
+(* in a file, how far it goes, and goes no further than what the slave     *)
+(* that is connected has.  A slave below the note is refused: it is to     *)
+(* be made again.  A store on disk is taken to keep what its log let go    *)
+(* of.                                                                     *)
 (*                                                                         *)
 (* Not modelled: a store on disk after a power loss (#10082), the steps    *)
-(* inside one structure, the old versions of a node, segments that are     *)
-(* retired on disk; the slave's or the device's own disk (their log is     *)
-(* this one's code), the steps inside a slave's apply, a device's merge,   *)
-(* what a device pulled, and more than one of either.                      *)
+(* inside one structure, the old versions of a node; the slave's or the    *)
+(* device's own disk (their log is this one's code), the steps inside a    *)
+(* slave's apply, a device's merge, what a device pulled, the ops a hub    *)
+(* streams to a device, how much of its log a store keeps for a slave      *)
+(* that is away, and more than one of either.                              *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
@@ -88,7 +96,14 @@ CONSTANTS
   RetireBy,     \* records go at or below the "image"'s position, or at or
                 \* below the highest id "applied"
   PastImage,    \* an open puts the mark at the image's position at least
-  ImageAside    \* an image says whether the view was set aside
+  ImageAside,   \* an image says whether the view was set aside
+  RetireFed,    \* a log that feeds lets go of "no" record; of those
+                \* "applied"; of those "sent" to the slave that is
+                \* connected; or of those that slave "has" in its log
+  Behind,       \* a slave below what the log kept is "fed" what is
+                \* left, or "refused"
+  NoteFirst,    \* the store notes how far its log goes before it cuts
+  NoteKept      \* and the note is a file: an open finds it
 
 VARIABLES
   node, row, times, highest,   \* times[t]: how often t is in the total
@@ -101,6 +116,9 @@ VARIABLES
   img,          \* a memory graph's image on the disk: the places, its
                 \* position, and the transactions it holds
   base,         \* the highest id that was retired from the log
+  note,         \* how far the store says its log was retired
+  lagged,       \* it went on while the slave was away (for a rule)
+  low,          \* the least the mark's file holds: what a power loss left
   lvl,          \* each transaction's level
   has, top,     \* what the slave has applied, and its mark
   slog, sat,    \* the slave's own log, and the record it is applying
@@ -124,7 +142,7 @@ VARIABLES
 
 places == <<node, row, times, highest, aside>>
 logs   == <<log, disk, flushed, snap, seg>>
-image  == <<img, base>>
+image  == <<img, base, note, lagged, low>>
 mine   == <<has, top, slog, sat, sst>>   \* the slave's own store
 wire   == <<link, mail, sent>>
 peer   == <<pull, dev, told>>
@@ -153,6 +171,9 @@ LogFault == Can("log") /\ Hit
 \* A record whose append failed is the last, and is not counted.
 Appended == Len(log) - IF \E c \in Clients : pc[c] = "undo" THEN 1 ELSE 0
 Flushed(t) == t <= base \/ \E i \in DOMAIN log : i <= flushed /\ log[i] = t
+\* All that the log has up to t: a pull's cursor may name no record, as a
+\* mark does that outlived its own in a power loss.
+FlushedTo(t) == \A i \in DOMAIN log : log[i] <= t => i <= flushed
 Waiting == {c \in Clients : pc[c] = "wait"}
 
 \* What the disk has after a flush of the last segment, s being the log
@@ -169,7 +190,7 @@ Init ==
   /\ lvl = [t \in Tx |-> CHOOSE l \in Levels : TRUE]
   /\ img = [node |-> 0, row |-> 0, times |-> [t \in Tx |-> 0],
             aside |-> FALSE, pos |-> 0, txs |-> {}]
-  /\ base = 0
+  /\ base = 0 /\ note = 0 /\ lagged = FALSE /\ low = 0
   /\ has = {} /\ top = 0 /\ slog = <<>> /\ sat = 0 /\ sst = "up"
   /\ link = FALSE /\ mail = <<>> /\ sent = 0
   /\ pull = {} /\ dev = 0 /\ told = {}
@@ -453,9 +474,10 @@ Halt(s) ==
   /\ times' = IF Memory THEN [t \in Tx |-> 0] ELSE times
   /\ link' = FALSE /\ mail' = <<>> /\ sent' = 0 /\ pull' = {}
   /\ snap' = <<>> /\ flushed' = 0
-  /\ UNCHANGED <<seg, lvl, image, mine, dev, told, next, bad, short>>
+  /\ UNCHANGED <<seg, lvl, img, base, note, lagged, mine, dev, told, next,
+                 bad, short>>
 
-End(s) == Halt(s) /\ UNCHANGED <<highest, done, ans>>
+End(s) == Halt(s) /\ UNCHANGED <<highest, low, done, ans>>
 
 Quiet == lock = "-" /\ \A c \in Clients : pc[c] = "idle"
 
@@ -481,17 +503,18 @@ PowerLoss ==
   /\ End("lost")
 
 \* A memory graph is opened again after one: from its image, what the
-\* disk had of the log, and a mark that may be an older one.  A commit
+\* disk had of the log, and a mark that may be an older one, though none
+\* older than a power loss left before: its file only moves on.  A commit
 \* that is in neither did not happen; one that returned may be among
 \* them only if it was relaxed (OkMeansDone).
 Blackout ==
   /\ Memory /\ Can("power") /\ Hit
-  /\ \E s \in Left, h \in 0..highest :
+  /\ \E s \in Left, h \in low..highest :
        LET l == Cut(s)
            kept == {t \in done : t \in Ids(l) \cup img.txs}
        IN /\ log' = l /\ disk' = l
           /\ done' = kept
-          /\ highest' = h
+          /\ highest' = h /\ low' = h
           /\ ans' = [t \in Tx |->
                       IF t \in done \ kept /\ ans[t] = "ok"
                          /\ lvl[t] = "relaxed"
@@ -539,7 +562,9 @@ Open ==
               /\ store' = "halted"
               /\ UNCHANGED <<places, disk, flushed, seg, owed, at>>
   /\ bad' \in IF Can("code") THEN SUBSET Tx ELSE {bad}
-  /\ UNCHANGED <<snap, lvl, image, slave, who, next, short, done>>
+  /\ note' = IF NoteKept THEN note ELSE 0
+  /\ UNCHANGED <<snap, lvl, img, base, lagged, low, slave, who, next, short,
+                 done>>
 
 Replay ==
   /\ store = "replay" /\ owed # 0 /\ ~short
@@ -587,8 +612,8 @@ Checkpoint ==
      ELSE UNCHANGED <<disk, flushed>>
   /\ img' = [node |-> node, row |-> row, times |-> times, aside |-> aside,
              pos |-> highest, txs |-> done]
-  /\ UNCHANGED <<places, log, snap, seg, lvl, base, slave, store, who, at,
-                 owed, next, env, done>>
+  /\ UNCHANGED <<places, log, snap, seg, lvl, base, note, lagged, low, slave,
+                 store, who, at, owed, next, env, done>>
 
 \* That flush fails: no image is written.
 CheckpointFails ==
@@ -598,13 +623,37 @@ CheckpointFails ==
   /\ UNCHANGED <<places, log, disk, flushed, seg, lvl, image, slave, at, owed,
                  next, bad, short, done>>
 
-\* The log's first records go, once an image on the disk holds them:
-\* at a checkpoint, a close or an open, and never from a log that feeds.
+\* The log's first records go: from a memory graph's, once an image on
+\* the disk holds them; from a store's on disk, once they are applied.
+\* A log that feeds goes by RetireFed: with a slave connected, no
+\* further than what it was sent, or has.  Never beside a flush, and
+\* only what is flushed: the segments before the last.
 Lead(u) == Max({k \in 0..Len(log) :
                   \A i \in 1..k : log[i] # 0 /\ log[i] <= u})
-Retire ==
-  /\ Memory /\ Slave = "none" /\ store = "open" /\ lock = "-" /\ snap = <<>>
-  /\ LET k == Lead(IF RetireBy = "image" THEN img.pos ELSE highest)
+Old(u) == IF Lead(u) < flushed THEN Lead(u) ELSE flushed
+Tip == Max(Range(slog) \cup {top})
+Own == IF Memory /\ RetireBy = "image" THEN img.pos ELSE highest
+Floor == LET had == IF RetireFed = "sent" THEN sent ELSE Tip
+         IN IF /\ Slave = "slave" /\ link
+               /\ RetireFed \in {"sent", "has"} /\ had < Own
+            THEN had ELSE Own
+CanRetire == /\ store = "open" /\ lock = "-" /\ snap = <<>>
+             /\ Slave = "none" \/ RetireFed # "no"
+Away == Slave = "slave" /\ ~link
+
+\* It notes first how far its log goes: a slave is held against that.
+RetireNote ==
+  /\ CanRetire /\ NoteFirst
+  /\ LET k == Old(Floor)
+     IN k > 0 /\ log[k] > note /\ note' = log[k]
+  /\ lagged' = (lagged \/ Away)
+  /\ UNCHANGED <<places, logs, lvl, img, base, low, slave, store, who, at,
+                 owed, next, env, done>>
+
+\* Then the records go: those the note has.
+RetireCut ==
+  /\ CanRetire
+  /\ LET k == IF NoteFirst THEN Lead(note) ELSE Old(Floor)
          less(n) == IF n <= k THEN 0 ELSE n - k
      IN /\ k > 0
         /\ base' = log[k]
@@ -612,25 +661,43 @@ Retire ==
         /\ disk' = IF Len(disk) <= k THEN <<>>
                    ELSE SubSeq(disk, k + 1, Len(disk))
         /\ flushed' = less(flushed) /\ seg' = less(seg)
-  /\ UNCHANGED <<places, snap, lvl, img, slave, store, who, at, owed, next,
-                 env, done>>
+  /\ lagged' = (lagged \/ (~NoteFirst /\ Away))
+  /\ UNCHANGED <<places, snap, lvl, img, note, low, slave, store, who, at,
+                 owed, next, env, done>>
+
+\* Without the note first, it follows the cut.
+NoteLate ==
+  /\ ~NoteFirst /\ store = "open" /\ note < base
+  /\ note' = base
+  /\ UNCHANGED <<places, logs, lvl, img, base, lagged, low, slave, store,
+                 who, at, owed, next, env, done>>
 
 \* The slave.  It gives the id of its mark, and is sent each record
-\* above that once the engine takes the record to be on the disk.
+\* above that once the engine takes the record to be on the disk.  One
+\* whose mark is below the note would miss a record: it is refused.
 Connect ==
   /\ Slave = "slave" /\ ~link /\ store = "open" /\ sst = "up" /\ sat = 0
+  /\ Behind = "refused" => top >= note
   /\ link' = TRUE /\ mail' = <<>> /\ sent' = top
   /\ UNCHANGED <<places, logs, lvl, image, mine, peer, store, who, at, owed,
                  next, env, done>>
 
 Feed ==
   /\ link /\ store \in {"open", "stuck"}
+  /\ Behind = "refused" => sent >= note
   /\ LET ready == {i \in DOMAIN log : i <= flushed /\ log[i] > sent}
      IN /\ ready # {}
         /\ mail' = Append(mail, log[Min(ready)])
         /\ sent' = log[Min(ready)]
   /\ UNCHANGED <<places, logs, lvl, image, mine, link, peer, store, who, at,
                  owed, next, env, done>>
+
+\* The log went on past a slave that is connected: it is sent no more.
+CutOff ==
+  /\ link /\ Behind = "refused" /\ sent < note
+  /\ link' = FALSE /\ mail' = <<>> /\ sent' = 0
+  /\ UNCHANGED <<places, logs, lvl, image, mine, peer, store, who, at, owed,
+                 next, env, done>>
 
 \* It appends the record to its own log,
 Take ==
@@ -690,7 +757,7 @@ Pull ==
 \* It is answered once the log is flushed up to there.
 PullAnswer ==
   /\ pull # {} /\ store \in {"open", "stuck"}
-  /\ \E f \in pull : /\ PullFlush => f = 0 \/ Flushed(f)
+  /\ \E f \in pull : /\ PullFlush => FlushedTo(f)
                      /\ dev' = IF f > dev THEN f ELSE dev
   /\ pull' = {}
   /\ UNCHANGED <<places, logs, lvl, image, mine, wire, told, store, who, at,
@@ -724,9 +791,11 @@ Flush == FlushStart \/ FlushDone
 Next == \/ \E c \in Clients : TakeLock(c) \/ Commit(c) \/ Trouble(c)
         \/ Flush \/ FlushFails \/ WroteIt \/ Rewrite \/ RewriteFails
         \/ Redo \/ RedoFails \/ Recover \/ Kill \/ PowerLoss \/ Blackout
-        \/ Checkpoint \/ CheckpointFails \/ Retire
+        \/ Checkpoint \/ CheckpointFails
+        \/ RetireNote \/ RetireCut \/ NoteLate
         \/ Close \/ Open \/ Replay \/ ReplayFails \/ Opened \/ Rebuild
-        \/ Connect \/ Feed \/ Take \/ SApply \/ SApplyFails \/ Drop
+        \/ Connect \/ Feed \/ CutOff \/ Take \/ SApply \/ SApplyFails
+        \/ Drop
         \/ SReplay \/ Pull \/ PullAnswer \/ (\E t \in Tx : Ack(t))
         \/ RunsShort \/ HasRoom
 
@@ -763,8 +832,11 @@ LogWhole ==
 Seen == (IF Memory THEN {node, row} ELSE {node, row, highest}) \ {0}
 SeenIsDone == Seen \subseteq done
 
-\* What a power loss leaves of the commits: the disk's log, and the image.
+\* What a power loss leaves of the commits: the disk's log, and the
+\* image.  What the log of a store on disk let go of is taken to be in
+\* the store's files (#10082).
 Safe == Range(disk) \cup img.txs
+          \cup IF Memory THEN {} ELSE {t \in done : t <= base}
 
 \* A strict commit is on the disk before anybody can read it.
 StrictUnseen ==
@@ -791,8 +863,8 @@ NoGaps == Sound(disk) /\ (store = "lost" => Sound(log))
 
 \* Nothing leaves the process before it is on the disk: no record, no
 \* state that a pull ships, and no word that an op was taken.
-NotSent == Range(mail) \cup Range(slog) \cup has \cup told \cup ({dev} \ {0})
-             \subseteq Safe
+NotSent == Range(mail) \cup Range(slog) \cup has \cup told
+             \cup {t \in done : t <= dev} \subseteq Safe
 
 \* A slave has every transaction up to its mark, and no other.
 SlaveWhole == has = {t \in done : t <= top}
@@ -802,6 +874,11 @@ SlaveLogWhole ==
   /\ \A i, j \in DOMAIN slog : i < j => slog[i] < slog[j]
   /\ Range(slog) = {t \in done : t <= Max(Range(slog))}
   /\ has \subseteq Range(slog)
+
+\* A slave is below what the log kept only when the log went on while
+\* it was away: not for a record on its way, nor for a connection lost.
+Reach == Max(Range(slog) \cup Range(mail) \cup {top})
+NotLeftBehind == Slave = "slave" /\ Reach < note => lagged
 
 \* An id is not given twice.
 FreshIds == store = "open" /\ lock = "-" =>
@@ -818,9 +895,12 @@ Rest == {"open", "lost", "halted"}
 ComesBack == store \notin Rest ~> store \in Rest
 Returns == \A c \in Clients : pc[c] = "wait" ~> pc[c] # "wait"
 
-\* Every commit reaches the slave in the end, and a pull is answered.
+\* Every commit reaches the slave in the end, unless the log went on
+\* without it: then it is to be made again.  And a pull is answered.
 Gone == store \in {"lost", "halted"}
-CaughtUp == Slave = "slave" => \A t \in Tx : t \in done ~> (t \in has \/ Gone)
+Lost == Tip < note
+CaughtUp == Slave = "slave" =>
+              \A t \in Tx : t \in done ~> (t \in has \/ Gone \/ Lost)
 Answered == pull # {} ~> pull = {}
 
 Same == Permutations(Clients)

@@ -539,7 +539,7 @@ condition unchanged."
                               device-registry merge-policy reference-classes
                               peer-schema-version index-backend
                               spatial-index-backend system-clock
-                              recovery-policy durability)
+                              recovery-policy durability log-keep-size)
   ;; Private body of MAKE-GRAPH (GH #224): everything that opens an fd
   ;; or registers the graph lives here, wrapped by MAKE-GRAPH's
   ;; UNWIND-PROTECT.  STATE is a (RAW . GRAPH) cons this function
@@ -696,6 +696,7 @@ condition unchanged."
             (make-instance 'transaction-manager
                            :graph graph)
             (graph-durability graph) durability)
+      (note-log-keep-size graph log-keep-size)
       (when system-clock
         (attach-to-system-clock graph system-clock))
       (ensure-directories-exist (persistent-transaction-directory graph))
@@ -762,7 +763,8 @@ wrote them.  A retried make then runs (GH #587)."
                                    spatial-index-backend
                                    (system-clock *system-clock*)
                                    recovery-policy
-                                   (durability :flushed))
+                                   (durability :flushed)
+                                   (log-keep-size :default))
   "Create a brand-new graph named NAME with its on-disk files under the
 directory LOCATION, register it (so LOOKUP-GRAPH and *GRAPH* can find it), and
 return it.  The directory is created if necessary and must not already contain
@@ -783,6 +785,12 @@ Keyword arguments:
                           OPEN-GRAPH takes it too; the store does not
                           record it.  See the manual, chapter 5, on when
                           a commit is on the disk.
+  :LOG-KEEP-SIZE          the octets of its commit log that a master or
+                          a hub keeps for slaves or devices that are
+                          away, or NIL for every segment.  A hub's
+                          default is *LOG-KEEP-SIZE*, a master's NIL.
+                          OPEN-GRAPH takes it too; the store does not
+                          record it (the manual, chapter 16).
   :BUFFER-POOL-P          whether to start the shared node buffer pool (default T).
   :BUFFER-POOL-SIZE       buffer pool size (default 100000).
   :VERTEX-BUCKETS / :EDGE-BUCKETS
@@ -883,6 +891,7 @@ snapshot's symbols are read in; ~S names none (GH #611)." package))
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (%directory-pathname location)))
   (check-durability durability)
+  (check-log-keep-size log-keep-size)
   ;; A store replacement a crash cut short (GH #570): never build over it.
   (when (eq (%recover-store-replacement location) :restored)
     (error "MAKE-GRAPH: ~A holds a store again, put back after a crash; ~
@@ -934,7 +943,8 @@ remove it, or make the graph elsewhere." location))
                                     :spatial-index-backend spatial-index-backend
                                     :system-clock system-clock
                                     :recovery-policy recovery-policy
-                                    :durability durability)))
+                                    :durability durability
+                                    :log-keep-size log-keep-size)))
               ;; A slave, or a store replayed from a log, holds what its
               ;; source wrote: not stamped as today's (#636 spec 4.5).
               (unless (or slave-p replay-txn-dir)
@@ -977,7 +987,8 @@ policy.dat's ~S; the file wins."
                               spatial-index-backend spatial-precision
                               spatial-max-cells system-clock shadow-p
                               recovery-policy initial-accepting-state
-                              if-not-closed durability replication-filter)
+                              if-not-closed durability replication-filter
+                              log-keep-size)
   ;; Private body of OPEN-GRAPH (GH #224): everything that opens an fd
   ;; or registers the graph lives here, wrapped by OPEN-GRAPH's
   ;; UNWIND-PROTECT.  STATE is a (RAW . GRAPH) cons this function
@@ -1182,6 +1193,7 @@ policy.dat's ~S; the file wins."
                              :accepting-p :opening))
         (setf (graph-shadow-p graph) shadow-p
               (graph-durability graph) durability)
+        (note-log-keep-size graph log-keep-size)
         (if shadow-p
             ;; Unregistered: STORE-ID still comes from the registry (v8 ids
             ;; minted here must carry the live store's tag) but never
@@ -1284,8 +1296,10 @@ policy.dat's ~S; the file wins."
           ;; The .txn files first: where both are, the files are older.
           (recover-transactions graph)
           (replay-commit-log graph)
-          (unless (uses-commit-log-p graph)
-            (close-store-log graph))
+          ;; What the store holds now may go from its log (GH #10080).
+          (if (uses-commit-log-p graph)
+              (retire-log-at-open graph)
+              (close-store-log graph))
           ;; The heap is collected where a leak can be: on a recovering
           ;; open, or when the caller asks.  GC-HEAP walks every node,
           ;; so a clean open leaves it out (GH #510).  After the
@@ -1408,6 +1422,7 @@ those apart (GH #518)."
                    (if-migration-pending :error)
                    (migration-backup nil migration-backup-p)
                    (durability :flushed)
+                   (log-keep-size :default)
                    replication-filter)
   "Open the existing graph named NAME whose files live under directory
 LOCATION, register it, and return it.  Use this to reopen a graph created
@@ -1484,6 +1499,7 @@ above its mark, and would apply it unfiltered (GH #10078)."
   ;; of inside it.  Normalize once, before any use (GH #222).
   (setq location (namestring (%directory-pathname location)))
   (check-durability durability)
+  (check-log-keep-size log-keep-size)
   ;; A store replacement a crash cut short (GH #570).
   (%recover-store-replacement location)
   (check-type if-not-closed (member :error :recover))
@@ -1523,7 +1539,8 @@ above its mark, and would apply it unfiltered (GH #10078)."
                         :recovery-policy recovery-policy
                         :initial-accepting-state initial-accepting-state
                         :if-not-closed inc
-                        :durability durability)
+                        :durability durability
+                        :log-keep-size log-keep-size)
                      (setf done t))
                  (unless done (%abort-graph-open state))))))
     ;; Step 1: :SLAVE-P or :SHADOW-P skips the migration check (#636).

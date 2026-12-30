@@ -1026,11 +1026,30 @@ replayed onto the device."
   (let* ((origin (peer-device-origin-id device))
          (pull (begin-pull graph origin)))
     (unwind-protect
-         (serve-pull graph socket device pull full-resync-p min-cursor)
+         ;; A reader of the log at its cursor until it is acknowledged:
+         ;; no segment above that goes meanwhile (GH #10080).
+         (call-as-log-reader
+          graph (lambda () min-cursor)
+          (lambda (starts-above)
+            ;; The ops between its cursor and the log's start are
+            ;; gone: it is sent its whole scope, by itself (the spec's
+            ;; section 17).
+            (let ((whole-p (< min-cursor starts-above)))
+              (when whole-p
+                (log:info "A device at ~D is sent its whole scope: the ~
+log of ~A starts above ~D"
+                          min-cursor (graph-name graph) starts-above))
+              (serve-pull graph socket device pull
+                          (or full-resync-p whole-p) min-cursor
+                          whole-p))))
       (end-pull graph origin pull))))
 
-(defun serve-pull (graph socket device pull full-resync-p min-cursor)
-  "PEER-PULL-PHASE, between the two ends of PULL."
+(defun serve-pull (graph socket device pull full-resync-p min-cursor
+                   &optional whole-p)
+  "PEER-PULL-PHASE, between the two ends of PULL.  With WHOLE-P, a full
+resync that the device did not ask for, the manifest is what this pull's
+acknowledgement names and no more: that device moves its cursor on, so a
+node whose create it put off must come again (GH #10080)."
   ;; A store that has stopped holds part of a commit: nothing of it is
   ;; shipped (GH #10078; the rest of a stop is GH #10045's).
   (check-store-not-stopped graph)
@@ -1081,9 +1100,12 @@ replayed onto the device."
            (purged (peer-string->ids (or (getf ack :purged) ""))))
       (retract-nodes graph origin purged pull)
       (with-recursive-lock-held ((peer-device-lock device))
-        (let ((mset (make-id-table)))
-          (dolist (id (peer-device-manifest device)) (setf (gethash id mset) t))
-          (when (latest-pull-p graph origin pull)
+        (let ((mset (make-id-table))
+              (latest-p (latest-pull-p graph origin pull)))
+          (unless (and whole-p latest-p)
+            (dolist (id (peer-device-manifest device))
+              (setf (gethash id mset) t)))
+          (when latest-p
             (dolist (id (peer-string->ids (or (getf ack :created) "")))
               (setf (gethash id mset) t)))
           (dolist (id purged) (remhash id mset))

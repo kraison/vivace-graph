@@ -135,6 +135,32 @@
         (finish-output)
         (write-flag "phase2-ready")
 
+        ;; PHASE 3 (GH #10080): the hub's log goes on past the device's
+        ;; cursor.  Small segments and none kept, from here on: for every
+        ;; thread.
+        (unless (wait-flag "phase2-verified")
+          (format t "~&HUB: timed out waiting for phase-2 verify~%") (hexit 1))
+        (setf *log-segment-size* 400
+              (graph-log-keep-size g) 0)
+        ;; The first of these ops is gone from the log before the device
+        ;; pulls again: only its whole scope brings the depot's new name.
+        (with-transaction ()
+          (let ((v (copy (first (map-vertices #'identity g :collect-p t
+                                              :vertex-type 'p-depot)))))
+            (setf (slot-value v 'name) "Depot-2")
+            (save v)))
+        (dotimes (i 8)
+          (with-transaction ()
+            (let ((v (copy (first (map-vertices #'identity g :collect-p t
+                                                :vertex-type 'p-inspection)))))
+              (setf (slot-value v 'name) (format nil "Inspection-~D" (+ 2 i)))
+              (save v))))
+        (retire-log g)
+        (format t "~&HUB: phase-3 committed; its log starts above ~D~%"
+                (feed-starts-above g))
+        (finish-output)
+        (write-flag "phase3-ready")
+
         ;; Stay alive until the device finishes, then close cleanly.
         (wait-flag "device-done")
         (close-graph g :snapshot-p nil)

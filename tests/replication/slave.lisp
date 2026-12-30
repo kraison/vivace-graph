@@ -216,7 +216,26 @@
               (check (equal '("Alice2" "Carol" "Dave" "Erin" "Frank")
                             (names))
                      "killed: the commit it was killed in arrives (~S)"
-                     (names)))))
+                     (names))
+              ;; --- Phase 5: the master's log goes on without it ---
+              ;; GH #10080: it is behind the log's start, says so, and
+              ;; takes nothing.
+              (stop-replication g)
+              (write-flag "slave-stopped")
+              (unless (wait-flag "left-behind" 150)
+                (check nil "the master never left the slave behind"))
+              (start-replication g)
+              (wait-until (lambda () (replication-ended-by g)) 60)
+              (let ((c (replication-ended-by g)))
+                (check (typep c 'slave-behind-error)
+                       "behind: the slave says that it is (~A)" c)
+                (check (and (typep c 'slave-behind-error)
+                            (< (slave-behind-error-have c)
+                               (slave-behind-error-starts-above c)))
+                       "behind: by what it has and where the log starts"))
+              (check (equal '("Alice2" "Carol" "Dave" "Erin" "Frank")
+                            (names))
+                     "behind: its store is as it was (~S)" (names)))))
         (close-graph g :snapshot-p nil))
       (write-flag "slave-done")
       (if (zerop *fails*)

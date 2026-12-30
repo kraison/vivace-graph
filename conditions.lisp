@@ -498,6 +498,15 @@ from a backup."
                      (commit-log-damaged-offset c)
                      (commit-log-damaged-detail c)))))
 
+(define-condition commit-log-segment-gone-error (error)
+  ;; MAP-COMMIT-LOG: a place in a segment that was retired, with a
+  ;; record the reader has not had (GH #10080).
+  ((segment :initarg :segment :reader commit-log-segment-gone-segment))
+  (:report (lambda (c s)
+             (format s "The commit log's segment ~D was retired before its ~
+reader had all of it: the reader is to connect again."
+                     (commit-log-segment-gone-segment c)))))
+
 (define-condition log-behind-data-error (error)
   ;; OPEN-COMMIT-LOG: the note of a flush that failed is there (GH #10077).
   ((location :initarg :location :reader log-behind-data-location))

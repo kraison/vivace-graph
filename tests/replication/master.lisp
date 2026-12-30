@@ -14,6 +14,9 @@
 ;;;;   TX6  insert a vertex, killed with half of it in the replication log.
 ;;;;        The runner starts this file again with REPL_MASTER_RECOVER set:
 ;;;;        it recovers TX6, and commits TX7 (GH #551).
+;;;;   TX8  insert a vertex while the slave is stopped, in a master that
+;;;;        keeps none of its log for a slave that is away: the slave is
+;;;;        behind the log's start, and must say so (GH #10080).
 ;;;;
 ;;;; Coordination with the slave is via flag files under REPL_WORK.
 
@@ -81,16 +84,35 @@ record is no commit, and tests/commit-log-tests.lisp cuts those."
             (format t "~&MASTER: killed in TX6~%") (finish-output)
             (cffi:foreign-funcall "_exit" :int 9 :void)))))
 
+(defun open-master (&rest keys)
+  (apply #'open-graph :repl-test-app (uiop:getenv "REPL_MASTER_DIR")
+         :master-p t
+         :replication-port (parse-integer (uiop:getenv "REPL_PORT"))
+         :replication-key "test-secret"
+         :buffer-pool-size 1000 keys))
+
+(defun leave-the-slave-behind (g)
+  "Close G and open it to keep none of its log, commit TX8, and close and
+open it again: that open lets TX8's segment go.  => the master, open."
+  (close-graph g :snapshot-p nil)
+  (let* ((g (open-master :log-keep-size 0))
+         (*graph* g))
+    (with-transaction () (make-r-person :name "Grace" :age 44))
+    (close-graph g :snapshot-p nil))
+  (let ((g (open-master :log-keep-size 0)))
+    (format t "~&MASTER: TX8 committed; its log starts above ~D~%"
+            (feed-starts-above g))
+    (finish-output)
+    g))
+
 (defun recover-and-finish ()
-  (let* ((g (open-graph :repl-test-app (uiop:getenv "REPL_MASTER_DIR")
-                        :master-p t :if-not-closed :recover
-                        :replication-port (parse-integer
-                                           (uiop:getenv "REPL_PORT"))
-                        :replication-key "test-secret"
-                        :buffer-pool-size 1000))
+  (let* ((g (open-master :if-not-closed :recover))
          (*graph* g))
     (with-transaction () (make-r-person :name "Frank" :age 43))
     (format t "~&MASTER: recovered; TX7 committed~%") (finish-output)
+    (when (wait-flag "slave-stopped" 150)
+      (setf g (leave-the-slave-behind g))
+      (write-flag "left-behind"))
     (wait-flag "slave-done" 150)
     (close-graph g :snapshot-p nil)
     (format t "~&MASTER: closed~%") (finish-output)

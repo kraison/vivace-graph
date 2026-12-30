@@ -799,3 +799,32 @@ and the open says so."
     (is (not (refused-p '(:graph g))))
     (is (not (refused-p '(:durability :strict :graph g))))
     (is (not (refused-p '((transaction-manager g)))))))
+
+;;; --- The size of its log that a store keeps (GH #10080) -------------------
+
+(test a-keep-size-is-checked
+  "Octets, or NIL for every segment: anything else is refused before
+anything is made."
+  (dolist (size '(-1 :all 2.5))
+    (with-temp-directory (dir)
+      (flet ((refused-p (function &rest arguments)
+               (and (handler-case
+                        (progn (apply function :cs-graph (namestring dir)
+                                      :log-keep-size size arguments)
+                               nil)
+                      (error (c)
+                        (search "size to keep" (princ-to-string c))))
+                    (null (uiop:directory-files dir))
+                    (null (uiop:subdirectories dir)))))
+        (is-true (refused-p #'make-graph :buffer-pool-size 1000) "~S" size)
+        (is-true (refused-p #'open-graph :buffer-pool-size 1000) "~S" size)
+        (is-true (refused-p #'graph-db::make-memory-graph) "~S" size)
+        (is-true (refused-p #'graph-db::open-memory-graph) "~S" size))))
+  ;; And what is taken is what the store goes by.
+  (dolist (size '(0 4096 nil))
+    (with-temp-directory (dir)
+      (let ((g (make-graph :cs-graph (namestring dir)
+                           :buffer-pool-size 1000 :log-keep-size size)))
+        (unwind-protect
+             (is (eql size (graph-db::graph-log-keep-size g)))
+          (%cs-close g))))))

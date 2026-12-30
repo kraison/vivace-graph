@@ -299,7 +299,8 @@ applied-op-id dedup lhash (opened when MODE is :OPEN and it already exists)."
                             export-predicate device-registry merge-policy
                             reference-classes (peer-schema-version '(1 0))
                             (system-clock *system-clock*)
-                            (durability :flushed))
+                            (durability :flushed)
+                            (log-keep-size :default))
   "Create a brand-new in-memory graph named NAME.  LOCATION is used for the
 commit log, the image and the schema (the RAM structures are rebuilt from
 them on OPEN-MEMORY-GRAPH).  With :PEER-ROLE (:HUB or :DEVICE, a :DEVICE also
@@ -308,10 +309,12 @@ replication path is wired.  With :LAZY, the graph uses the VG-native image forma
 and materializes nodes on first touch (fault-on-access) for a near-instant open.
 :SYSTEM-CLOCK (default *SYSTEM-CLOCK*) attaches the graph to the image-level
 epoch clock, exactly as MAKE-GRAPH does (GH #176).  :DURABILITY is the
-level of its commits, as MAKE-GRAPH's (GH #10079).
+level of its commits, as MAKE-GRAPH's (GH #10079), and :LOG-KEEP-SIZE
+what a hub keeps of its log (GH #10080).
 Registers the graph and returns it."
   (%validate-peer-role peer-role origin-id)
   (check-durability durability)
+  (check-log-keep-size log-keep-size)
   ;; A slashless namestring keeps LOCATION a FILE pathname, so every
   ;; MERGE-PATHNAMES sidecar (tx/, applied-ops/, ...) lands in the
   ;; store's PARENT directory.  Normalize once, before any use
@@ -352,6 +355,7 @@ Registers the graph and returns it."
           (setf (transaction-manager graph)
                 (make-instance 'transaction-manager :graph graph)
                 (graph-durability graph) durability)
+          (note-log-keep-size graph log-keep-size)
           (ensure-directories-exist
            (persistent-transaction-directory graph))
           (init-replication-log graph)
@@ -371,6 +375,10 @@ Registers the graph and returns it."
           ;; through the NORMAL close path (same intent as GH #212).
           (when system-clock
             (attach-to-system-clock graph system-clock))
+          ;; A store killed before its first checkpoint has an image to
+          ;; be refused by (GH #10080).
+          (unless (files-engine-p graph)
+            (%write-memory-checkpoint graph))
           (start-replication graph :package package)
           (setf done t)
           graph)
@@ -719,6 +727,24 @@ lookups return the live object).  Returns the node."
     (and (>= (file-length s) 4)
          (loop for b across *native-image-magic* always (eql b (read-byte s))))))
 
+(defun %image-version (file)
+  "The version in the head of the image FILE: the four octets after the
+native format's four.  NIL for a file that does not begin with those: the
+cl-store image of an engine before GH #10080."
+  (with-open-file (s file :element-type '(unsigned-byte 8))
+    (and (>= (file-length s) 8)
+         (loop for b across *native-image-magic*
+               always (eql b (read-byte s)))
+         (loop for i below 4 sum (ash (read-byte s) (* 8 i))))))
+
+(defun image-stamped-p (file)
+  "True when the image FILE is one that an engine before the commit log
+refuses: versions 10 and 11 (the spec's section 17)."
+  (and (probe-file file)
+       (member (%image-version file)
+               (list +native-image-version+ +store-image-version+))
+       t))
+
 ;;; ---- spatial: per-(owner . slot) index records ----
 ;;;
 ;;; The image carries one record per (owner . slot) index (%DUMP-MEM-SPATIAL-INDEXES),
@@ -756,9 +782,10 @@ lookups return the live object).  Returns the node."
     (nreverse acc)))
 
 (defun write-memory-image-native (graph file)
-  "Write to FILE GRAPH's full state in the VG-native (v9) format: per-node
-blob records plus the same structural derived dumps.  Untouched LZNODEs pass
-their blob through."
+  "Write to FILE GRAPH's full state in the VG-native format: per-node blob
+records plus the same structural derived dumps.  Untouched LZNODEs pass
+their blob through.  Version 10; 9, the same layout, for a store that a
+test made as an engine before the commit log would have."
   (let ((buf (ni-mkbuf)))
     ;; v4 added :unique; v5 = composite-key spatial pairs; v6 = one spatial record
     ;; per (owner . slot), each with its own precision/cap/histogram.  v7 is
@@ -768,9 +795,10 @@ their blob through."
     ;; (GH #104).  v8 is v7's layout with type-id widened 2 -> 4 bytes (#187);
     ;; v9 is v8's layout and bumps because a node is now indexed under every
     ;; geometry slot (#60): a v8 spatial section is incomplete.  v5-v8 are
-    ;; still read, so an older image is never orphaned.
+    ;; still read, so an older image is never orphaned.  v10 is v9's
+    ;; layout, and is what an engine before the log refuses (GH #10080).
     (ni-bytes buf *native-image-magic*)
-    (ni-uint buf +native-image-version+ 4)
+    (ni-uint buf (if (files-engine-p graph) 9 +native-image-version+) 4)
     (ni-uint buf (load-highest-transaction-id graph) 8)
     (let ((vt (mem-table-data (vertex-table graph)))
           (et (mem-table-data (edge-table graph))))
@@ -799,10 +827,11 @@ journal is cleared on checkpoint (GH #65) -- so the old advice to delete it and
 recover from the journal was actively wrong (it discards the graph and 'succeeds'
 onto an empty one).  Say what remedies actually exist instead."
   (error "Unsupported memory-image format v~D at ~A (this build reads v5, v6, ~
-v7, v8 and v9, writing v9).  This image is the ONLY durable record of a ~
-cleanly-closed memory graph -- the journal is cleared after every ~
-checkpoint, so deleting the image discards the graph, it does not recover ~
-it.  Open it with a build that reads v~D, or migrate it to v9 first."
+v7, v8, v9, v10 and v11, writing v10 and v11).  This image is the ONLY ~
+durable record of a cleanly-closed memory graph -- the commit log's ~
+segments that it holds are retired after every checkpoint, so deleting ~
+the image discards the graph, ~
+it does not recover it.  Open it with a build that reads v~D."
          ver file ver))
 
 (defun %custom-node-geometry-classes ()
@@ -896,7 +925,7 @@ its persisted precision and over-covered at the old grid."
       (%create-missing-spatial-indexes graph missing))))
 
 (defun restore-memory-image-native (graph file)
-  "Restore a VG-native image, v5 through v9.  When GRAPH is LAZY, node tables
+  "Restore a VG-native image, v5 through v10.  When GRAPH is LAZY, node tables
 receive LZNODE blobs (no MAKE-INSTANCE -- fault-on-access); otherwise each
 node is materialized now.  The ve/vev/type indexes and the views are restored
 STRUCTURALLY either way.  v6's per-(owner . slot) spatial records are also
@@ -923,7 +952,7 @@ was filed for).  Returns :STRUCTURAL and stashes the view dump in
     ;; the spatial section per-(owner . slot); v7 shares v6's layout exactly
     ;; and differs only in what a spatial entry's value holds (GH #104).  Both
     ;; v5 and v6 are migrated below.
-    (unless (member ver '(5 6 7 8 9))
+    (unless (member ver '(5 6 7 8 9 10))
       (%signal-unsupported-memory-image-version ver file))
     (setf (image-position graph) (ri-uint rc 8))    ; highest-tx-id
     ;; v8 widened type-id 2 -> 4 bytes (#187).  Every record and index key
@@ -1007,9 +1036,23 @@ structures (vs rebuilding on open) is what keeps OPEN-MEMORY-GRAPH fast."
        (lambda (file) (write-memory-image-native graph file))
        (lambda (file) (%write-memory-image-cl-store graph file)))))
 
+(defun %store-with-image-head (object file)
+  "CL-STORE:STORE OBJECT in FILE behind the native format's four octets
+and +STORE-IMAGE-VERSION+ in four more."
+  (with-open-file (out file :direction :output :if-exists :supersede
+                            :if-does-not-exist :create
+                            :element-type '(unsigned-byte 8))
+    (write-sequence *native-image-magic* out)
+    (dotimes (i 4)
+      (write-byte (ldb (byte 8 (* 8 i)) +store-image-version+) out))
+    (cl-store:store object out)))
+
 (defun %write-memory-image-cl-store (graph file)
-  "Write GRAPH's full state to FILE in the cl-store format."
-  (cl-store:store
+  "Write GRAPH's full state to FILE in the cl-store format, behind a
+head that an engine before the commit log refuses (GH #10080); without
+one for a store that a test made as such an engine would have."
+  (funcall
+   (if (files-engine-p graph) #'cl-store:store #'%store-with-image-head)
    ;; v4: per-(owner . slot) spatial records (v3 wrote :spatial NIL).  v5 is
    ;; v4's shape with a type tag on each spatial entry (GH #104); v6 is
    ;; v5's shape with every geometry slot indexed (#60).
@@ -1054,7 +1097,12 @@ for (GH #135).  The single implementation of that escape: also called by
 tests/multi-graph-tests.lisp, which restores a raw image directly to inspect
 its shape."
   (let ((*initializing-node* t))
-    (cl-store:restore file)))
+    (if (%image-version file)
+        ;; Past the head that an engine before the log refuses.
+        (with-open-file (in file :element-type '(unsigned-byte 8))
+          (file-position in 8)
+          (cl-store:restore in))
+        (cl-store:restore file))))
 
 (defun restore-memory-image (graph)
   "Populate GRAPH's mem-tables -- and, for a current-version image, its derived
@@ -1067,8 +1115,12 @@ RESTORE-VIEWS."
   (setf *memory-image-view-dump* :none)
   (let ((file (memory-image-file (location graph))))
     (when (probe-file file)
-      (when (%native-image-p file)
-        (return-from restore-memory-image (restore-memory-image-native graph file)))
+      ;; A cl-store image, with its head or without one, or a native
+      ;; one, which also refuses a version it does not know.
+      (unless (member (%image-version file)
+                      (list nil +store-image-version+))
+        (return-from restore-memory-image
+          (restore-memory-image-native graph file)))
       (destructuring-bind (&key version highest-tx-id vertices edges
                                 type-vertex type-edge ve-in ve-out vev spatial views
                                 unique
@@ -1138,25 +1190,30 @@ would be replayed over the image (GH #10027, #10037)."
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline write-memory-image))
 
-(defun %retire-imaged-segments (log position)
-  "Go on in a new segment of LOG and delete the ones before it, whose
-records the image at POSITION holds.  A segment that cannot be made is
-logged: the records stay, an open leaves them out, and the next append
-makes the segment first."
-  (handler-case (holding-off-interrupts
-                  (commit-log-begin-segment log)
-                  (commit-log-retire log position))
-    (log-append-error (c)
-      (log:warn "The commit log in ~A keeps what its image holds: ~A"
-                (commit-log-directory log) c))))
+(defun %retire-imaged-segments (graph log)
+  "Go on in a new segment of GRAPH's LOG and let go of the ones before it
+whose records its image holds, as far as RETIRE-LOG may: not past a
+reader, nor past what a device has yet to push.  When nothing may go,
+no segment is begun.  A segment that cannot be made is logged: the
+records stay, an open leaves them out, and the next append makes the
+segment first."
+  (when (with-recursive-lock-held ((log-readers-lock graph))
+          (log-retire-floor graph))
+    (handler-case (holding-off-interrupts
+                    (commit-log-begin-segment log)
+                    (retire-log graph))
+      (log-append-error (c)
+        (log:warn "The commit log in ~A keeps what its image holds: ~A"
+                  (commit-log-directory log) c)))))
 
-(defun %write-memory-checkpoint (graph)
+(defun %write-memory-checkpoint (graph &key opening)
   "Write GRAPH's image and let go of what it holds, with the manager lock:
 a commit meanwhile would be in neither, a pulled write would lose its
 marker (GH #573).  In this order: the log is flushed; the image, with
-the highest id applied as its position; a device's pull-pending marker;
-an older engine's .txn files; and, unless the log feeds, the segments
-before a new one (GH #10079; the spec's section 8).  Signals
+the highest id applied as its position; a device's pull-pending marker,
+unless this is an open's (OPENING); an older engine's .txn files; and
+the segments before a new one that RETIRE-LOG lets go of (GH #10079,
+#10080; the spec's sections 8 and 17).  Signals
 STORE-NOT-ACCEPTING-ERROR for a store that has stopped."
   (with-transaction-manager-lock ((transaction-manager graph))
     ;; Part of a commit may be in its tables.
@@ -1170,11 +1227,15 @@ STORE-NOT-ACCEPTING-ERROR for a store that has stopped."
         (commit-log-flush log))
       (write-memory-image graph)
       (setf (image-position graph) position)
-      (when (and (peer-graph-p graph) (eq (peer-role graph) :device))
+      ;; Not an open's: what a kill took of a pull is not in this
+      ;; image, and START-REPLICATION has yet to see the marker
+      ;; (GH #573, #10080).
+      (when (and (peer-graph-p graph) (eq (peer-role graph) :device)
+                 (not opening))
         (clear-peer-pull-pending graph))
       (clear-memory-journal graph)
-      (when (and log (not (feeds-from-log-p graph)))
-        (%retire-imaged-segments log position)))))
+      (when log
+        (%retire-imaged-segments graph log)))))
 
 (defun checkpoint-memory-graph (graph)
   "Persist GRAPH's current in-RAM state to its image now, then let go of the
@@ -1197,7 +1258,8 @@ PEER-SYNC is a full resync (GH #573).  Cheap: ~0.06 s / 0.2 MB for ~800 nodes."
                                regenerate-views export-predicate
                                device-registry merge-policy reference-classes
                                peer-schema-version system-clock
-                               (durability :flushed))
+                               (durability :flushed)
+                               (log-keep-size :default))
   "Private body of OPEN-MEMORY-GRAPH (GH #230): every step that opens a
 stream, registers GRAPH, or starts a thread runs here, inside the
 caller's abort guard.  Returns GRAPH."
@@ -1223,6 +1285,7 @@ caller's abort guard.  Returns GRAPH."
     ;; tolerates the unbound slot); the retain hook keeps the journal.
     (let ((image-restore-result (restore-memory-image graph)))
       (setf (graph-durability graph) durability)
+      (note-log-keep-size graph log-keep-size)
       ;; The next id is drawn above the mark, which a power loss can
       ;; leave below the image (docs/tla/README.md, "PastImage").
       (persist-highest-transaction-id (image-position graph) graph)
@@ -1246,8 +1309,9 @@ caller's abort guard.  Returns GRAPH."
                ;; than any record.
                (recover-transactions graph)
                (replay-commit-log graph)
-               (unless (uses-commit-log-p graph)
-                 (close-store-log graph))))
+               (if (uses-commit-log-p graph)
+                   (retire-log-at-open graph)
+                   (close-store-log graph))))
         (if (eq image-restore-result :structural)
             ;; v2 image: views/indexes/spatial were restored structurally.
             ;; Create + populate the views from the image dump, THEN replay
@@ -1318,6 +1382,11 @@ caller's abort guard.  Returns GRAPH."
   ;; comment.
   (when system-clock
     (attach-to-system-clock graph system-clock))
+  ;; The first open of an older engine's store, or of one without an
+  ;; image: one that such an engine refuses is written, once (GH #10080).
+  (unless (or (files-engine-p graph)
+              (image-stamped-p (memory-image-file (location graph))))
+    (%write-memory-checkpoint graph :opening t))
   (start-replication graph :package package)
   graph)
 
@@ -1327,7 +1396,8 @@ caller's abort guard.  Returns GRAPH."
                             export-predicate device-registry merge-policy
                             reference-classes (peer-schema-version '(1 0))
                             (system-clock *system-clock*)
-                            (durability :flushed))
+                            (durability :flushed)
+                            (log-keep-size :default))
   "Reopen the in-memory graph NAME from LOCATION: restore the schema, restore the
 image checkpoint (if any), then apply the commit log above it.  Tolerates a
 .dirty marker (a memory-graph always rebuilds from its image and its log, so
@@ -1338,6 +1408,7 @@ as deferred blobs and materialize on first touch (needs a VG-native image).
 as OPEN-GRAPH does (GH #176)."
   (%validate-peer-role peer-role origin-id)
   (check-durability durability)
+  (check-log-keep-size log-keep-size)
   ;; Normalize a slashless LOCATION before any use, as MAKE-MEMORY-GRAPH
   ;; does (GH #222/#230).
   (setq location (namestring (%directory-pathname location)))
@@ -1367,7 +1438,8 @@ as OPEN-GRAPH does (GH #176)."
                                   :reference-classes reference-classes
                                   :peer-schema-version peer-schema-version
                                   :system-clock system-clock
-                                  :durability durability)
+                                  :durability durability
+                                  :log-keep-size log-keep-size)
           (setf done t))
       (unless done
         (%abort-memory-graph-open graph dirty-preexisted)))))
