@@ -46,17 +46,20 @@ directory -- see the design's §8.1."
   "Persist VALUE as the durable ceiling.  Every id issued is < VALUE.
 :OVERWRITE, not :SUPERSEDE: the file is always 8 bytes, so a crash
 mid-write can't leave it short or absent (cf. transactions.lisp:939)."
-  (let ((buf (make-byte-vector 8)))
+  (let* ((buf (make-byte-vector 8))
+         (file (%clock-counter-file (system-clock-location clock)))
+         (new (not (probe-file file))))
     (serialize-uint64 buf value 0)
-    (with-open-file (s (%clock-counter-file (system-clock-location clock))
+    (with-open-file (s file
                        :direction :output
                        :element-type '(unsigned-byte 8)
                        :if-does-not-exist :create
                        :if-exists :overwrite)
       (write-sequence buf s)
-      ;; Flushes to the OS, not FSYNC: survives a process crash, not a
-      ;; power loss -- same limitation as the other counter writers.
-      (finish-output s)))
+      (finish-output s))
+    ;; On the disk before an id below VALUE is issued: a power loss
+    ;; then takes back no id (GH #10118; the checkpoint design, 9).
+    (%flush-written file :new-p new))
   (setf (system-clock-ceiling clock) value))
 
 (defun %read-clock-ceiling (location)
@@ -157,6 +160,9 @@ the written record always reads back package-independently (GH #178)."
         (with-sidecar-output ()
           (format s "~S~%" record))
         (finish-output s))
+      ;; On the disk before what it records is acted on (GH #10118).
+      (%flush-written (%clock-journal-file (system-clock-location clock))
+                      :new-p t)
       record)))
 
 (define-condition system-journal-corrupt (error)
@@ -233,9 +239,13 @@ multibyte test pins (GH #191)."
                              :if-exists :supersede)
       (write-sequence buf out)
       (finish-output out))
+    ;; On the disk before it takes the name (GH #10118).
+    (%posix-fsync-file tmp)
     ;; rename(2), not CL:RENAME-FILE: the target always exists here, and
     ;; ECL/CCL's RENAME-FILE signal on an existing target (GH #313).
-    (%rename-file tmp file)))
+    (%rename-file tmp file)
+    (%posix-fsync-directory
+     (uiop:pathname-directory-pathname (pathname file)))))
 
 (defun %read-journal (file)
   "FILE's records, oldest first, and the byte a torn final one starts at,

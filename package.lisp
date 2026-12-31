@@ -135,7 +135,12 @@
            ;; .dirty refusal (GH #246)
            #:store-not-closed-cleanly-error
            #:store-not-closed-location
+           #:store-not-closed-found
+           #:files-not-trusted-warning
+           #:files-not-trusted-location
+           #:files-not-trusted-found
            #:store-closed-cleanly-p
+           #:store-stop-kind
            #:dirty-marker-already-gone-warning
            #:store-already-exists-error                  ; GH #587
            #:store-already-exists-location

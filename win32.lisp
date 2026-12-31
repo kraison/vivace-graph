@@ -498,11 +498,21 @@ are smaller, 4096."
          (%win32-checked ("FlushFileBuffers" :path name) :int64 fd :int)
       (%posix-close fd))))
 
+(defun %posix-openable-file-p (path)
+  "True when the file at PATH opens as %FLUSH-PATH opens it.  Never
+signals.  Not run on a Windows host yet (GH #10118)."
+  (handler-case
+      (let ((fd (%open-existing (%native-path path) +generic-write+)))
+        (%posix-close fd)
+        t)
+    (error () nil)))
+
 (declaim (notinline %posix-fsync-file))
 (defun %posix-fsync-file (path)
   "What was written to the file at PATH is on disk before what follows."
   (%flush-path path))
 
+(declaim (notinline %posix-fsync-directory))
 (defun %posix-fsync-directory (path)
   "What was renamed or created in the directory at PATH is on disk before
 what follows."

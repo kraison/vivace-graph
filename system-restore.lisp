@@ -624,6 +624,7 @@ R1/R2)."
     ;; macro, whose defaults match both choices (GH #234).
     (with-sidecar-output ()
       (prin1 manifest out)))
+  (%flush-written (%manifest-file clock (getf manifest :at)) :new-p t)
   manifest)
 
 (defun read-restore-manifest (path)

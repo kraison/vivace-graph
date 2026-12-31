@@ -160,6 +160,8 @@ caller must not report 'another process holds this' for EBADF or ENOLCK."
 (defun %posix-close (fd)
   (cffi:foreign-funcall "close" :int fd :int))
 
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %posix-fsync-directory))
 (defun %posix-fsync-directory (path)
   "fsync(2) on the directory at PATH: what was renamed or created in it is
 on disk before what follows."
@@ -178,6 +180,22 @@ what follows."
          (when (minusp (cffi:foreign-funcall "fsync" :int fd :int))
            (error "posix fsync failed: ~A (errno ~A)" path (%errno)))
       (%posix-close fd))))
+
+(defun %posix-openable-file-p (path)
+  "True when the file at PATH opens for reading and can be sought in:
+not one this process may not read, nor a pipe, a socket or a name that
+is gone.  Never blocks and never signals (GH #10118)."
+  (let ((fd (cffi:foreign-funcall
+             "open" :string (%native-path path)
+             ;; O_RDONLY and O_NONBLOCK: a pipe opens at once.
+             :int #+graph-db-posix-linux #o4000
+                  #-graph-db-posix-linux #x0004
+             :int)))
+    (unless (minusp fd)
+      (unwind-protect
+           (not (minusp (cffi:foreign-funcall
+                         "lseek" :int fd :long 0 :int 1 :long)))
+        (%posix-close fd)))))
 
 (defun %posix-lseek (fd offset whence)
   (let ((r (cffi:foreign-funcall "lseek" :int fd :long offset :int whence :long)))

@@ -20,6 +20,9 @@
   (next-edge   1 :type (unsigned-byte 32))
   ;; Oldest-first; rebuilt alongside the hash tables.
   (entries nil :type list)
+  ;; True from an append until its flush: no id is given out meanwhile
+  ;; (GH #10118).
+  (unflushed nil)
   (lock (make-recursive-lock "type registry")))
 
 (define-condition type-registry-busy (error)
@@ -180,12 +183,22 @@ in ~A: ~A" file e))))))))
   "Append RECORD (a plist) as one `~S' line and flush.  Caller holds the
 append lock."
   (let ((file (%registry-file (type-registry-location registry))))
+    (setf (type-registry-unflushed registry) t)
     (with-open-file (s file :direction :output
                             :if-exists :append
                             :if-does-not-exist :create)
       (with-sidecar-output (:package :keyword)
         (format s "~S~%" record))
-      (finish-output s))))
+      (finish-output s))
+    (%registry-flush registry)))
+
+(defun %registry-flush (registry)
+  "REGISTRY's file is on the disk before an id in it is used (GH #10118;
+the checkpoint design, 9).  With its directory: the lock makes the file
+empty.  Signals when the flush fails, and the registry stays unflushed."
+  (%flush-written (%registry-file (type-registry-location registry))
+                  :new-p t)
+  (setf (type-registry-unflushed registry) nil))
 
 (defun %registry-assign (registry symbol parent)
   "Assign SYMBOL a fresh id under PARENT and persist it.  Caller holds the
@@ -301,8 +314,13 @@ call signals TYPE-REGISTRY-BUSY against itself (GH #186)."
 append runs under an exclusive flock: two images that both find SYMBOL absent
 would otherwise assign it different ids, or one id to two symbols (#186)."
   (with-recursive-lock-held ((type-registry-lock registry))
-    (or (registry-id-for registry symbol parent)
+    (or (and (not (type-registry-unflushed registry))
+             (registry-id-for registry symbol parent))
         (with-registry-append-lock (registry)
+          ;; A line of ours whose flush failed is flushed before any
+          ;; id is given (GH #10118).
+          (when (type-registry-unflushed registry)
+            (%registry-flush registry))
           (or (registry-id-for registry symbol parent)
               (%registry-assign registry symbol parent))))))
 

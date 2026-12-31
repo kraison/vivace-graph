@@ -209,9 +209,7 @@ MEMORY-PEER-GRAPH.  With LAZY, the node tables materialize on first touch."
     graph))
 
 (defun %write-dirty-marker (path)
-  (with-open-file (out (format nil "~A/.dirty" path) :direction :output
-                                                     :if-exists :supersede)
-    (format out "~S" (get-universal-time))))
+  (%write-marker path))
 
 (defun %abort-memory-graph-open (graph dirty-preexisted)
   "Best-effort teardown for a MAKE-MEMORY-GRAPH/OPEN-MEMORY-GRAPH
@@ -254,10 +252,10 @@ NIL; never signals."
                          (lhash-p (applied-op-ids graph)))
                 (close-lhash (applied-op-ids graph))))
             (ignore-errors (close-peer-logs graph))
+            ;; Flushed first; a flush that fails leaves it (GH #10118).
             (ignore-errors
               (unless dirty-preexisted
-                (let ((f (format nil "~A/.dirty" (location graph))))
-                  (when (probe-file f) (%delete-file f)))))))
+                (%take-marker-away (location graph))))))
     (serious-condition () nil))
   nil)
 
@@ -326,7 +324,8 @@ Registers the graph and returns it."
   ;; OPEN-MEMORY-GRAPH supersedes the marker: an open always rebuilds
   ;; from the durable journal, so there an unclean shutdown is recovered.
   (when (probe-file (format nil "~A.dirty" location))
-    (error 'store-not-closed-cleanly-error :location location))
+    (error 'store-not-closed-cleanly-error
+           :location location :found (store-stop-kind location)))
   (%refuse-a-store-at location)               ; a closed store (GH #587)
   (ensure-directories-exist location)
   (let* ((path (pathname location))
@@ -343,8 +342,9 @@ Registers the graph and returns it."
         (progn
           (let ((*graph* graph))
             (init-schema graph)
-            (update-schema graph)
+            ;; Before the schema's file is written (GH #10118).
             (%write-dirty-marker path)
+            (update-schema graph)
             (setf (gethash name *graphs*) graph)
             (%register-open-store graph))
           (when peer-role
@@ -1266,8 +1266,11 @@ caller's abort guard.  Returns GRAPH."
           (restore-schema-locks (schema graph)))
         (init-schema graph))
     (setf (schema-lock (schema graph)) (make-recursive-lock))
+    ;; Before the schema's file is written.  One that is there stays
+    ;; as it is until the open is done (GH #10118).
+    (unless (probe-file (%marker-path path))
+      (%write-dirty-marker path))
     (update-schema graph)
-    (%write-dirty-marker path)
     (setf (gethash name *graphs*) graph)
     (%register-open-store graph)
     ;; A peer's state, before the replay, as in OPEN-GRAPH (GH #555).
@@ -1419,6 +1422,13 @@ as OPEN-GRAPH does (GH #176)."
                  :replication-key replication-key
                  :replication-port replication-port))
          (done nil))
+    ;; The image and the log are flushed; the schema, a peer's files
+    ;; and the segments are not, and no checkpoint holds them yet
+    ;; (GH #10118; the checkpoint design, section 16, point 4).
+    (when (and dirty-preexisted
+               (eq :power-loss (store-stop-kind location)))
+      (warn 'files-not-trusted-warning :location location
+                                       :found :power-loss))
     ;; GH #230: abort guard, as in MAKE-MEMORY-GRAPH.
     (unwind-protect
         (prog1
@@ -1436,6 +1446,9 @@ as OPEN-GRAPH does (GH #176)."
                                   :system-clock system-clock
                                   :durability durability
                                   :log-keep-size log-keep-size)
+          ;; Recovered: the marker found becomes this open's own.
+          (when dirty-preexisted
+            (%write-dirty-marker path))
           (setf done t))
       (unless done
         (%abort-memory-graph-open graph dirty-preexisted)))))

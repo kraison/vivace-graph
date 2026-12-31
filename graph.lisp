@@ -423,8 +423,10 @@ over).  MUTATED is set just before the first step that can write real
 data against an EXISTING store's heap (recovery/rebuild on OPEN-GRAPH,
 WAL replay on MAKE-GRAPH) -- see %ABORT-GRAPH-OPEN, GH #224 review C1.
 INHERITED-MARKER is set when a recovering open found a .dirty marker
-already there (GH #518): an abort must leave that one."
-  raw graph mutated inherited-marker)
+already there (GH #518): an abort must leave that one.  MARKER is the
+location whose marker this open or make wrote where none was, before
+its first write (GH #10118)."
+  raw graph mutated inherited-marker marker)
 
 (defun %close-open-resource (r)
   "Best-effort close of one fd-bearing resource R of unknown runtime
@@ -521,11 +523,11 @@ condition unchanged."
                    (slot-boundp graph 'applied-op-ids)
                    (lhash-p (applied-op-ids graph)))
           (close-lhash (applied-op-ids graph))))
-      (ignore-errors (close-peer-logs graph))
-      (ignore-errors
-        (unless mutated
-          (let ((dirty-file (format nil "~A/.dirty" (location graph))))
-            (when (probe-file dirty-file) (%delete-file dirty-file)))))))
+      (ignore-errors (close-peer-logs graph)))
+    ;; With or without a graph: the marker is written first (GH #10118).
+    ;; A flush that fails leaves it.
+    (when (and (%gos-marker state) (not mutated))
+      (ignore-errors (%take-marker-away (%gos-marker state)))))
   nil)
 
 (defun %make-graph-1
@@ -546,10 +548,13 @@ condition unchanged."
   ;; updates as it goes, so an abort mid-way still knows what to tear
   ;; down -- see %ABORT-GRAPH-OPEN.
   (ensure-directories-exist location)
-  (let* ((path (pathname location))
-         (dirty-file (format nil "~A/.dirty" location)))
+  (let* ((path (pathname location)))
     (unless (probe-file path)
       (error "Unable to open graph location ~A" path))
+    ;; The marker first, and on the disk: without one a store has to
+    ;; be whole (GH #10118; the checkpoint design, section 6).
+    (setf (%gos-marker state) location)
+    (%write-marker location)
     ;; GH #170 Task 4: persisted once, at create, before anything else
     ;; touches LOCATION -- SET-STORE-RECOVERY-POLICY validates the value.
     (when recovery-policy
@@ -642,8 +647,6 @@ condition unchanged."
         ;; itself once it finishes; a trailing save here would just be a redundant
         ;; duplicate of the exact same state.
         (rebuild-spatial-indexes graph)
-        (with-open-file (out dirty-file :direction :output)
-          (format out "~S" (get-universal-time)))
         (setf (gethash name *graphs*) graph)
         (%register-open-store graph))
       (when slave-p
@@ -904,7 +907,8 @@ remove it, or make the graph elsewhere." location))
   ;; (GH #246); previously this surfaced as a raw FILE-ERROR after
   ;; heap/table/index files had already been created.
   (when (probe-file (format nil "~A.dirty" location))
-    (error 'store-not-closed-cleanly-error :location location))
+    (error 'store-not-closed-cleanly-error
+           :location location :found (store-stop-kind location)))
   ;; A cleanly closed store has no .dirty: building over it reset its
   ;; heap's allocation, and the next open wrote over its nodes (GH #587).
   (%refuse-a-store-at location)
@@ -1005,13 +1009,30 @@ policy.dat's ~S; the file wins."
       (error 'log-behind-data-error
              :location (format nil "~A/tx/" location)))
     (when (probe-file dirty-file)
-      (unless (eq if-not-closed :recover)
-        (error 'store-not-closed-cleanly-error :location location))
-      ;; GH #518: the caller vouches that no live process holds the
-      ;; store.  The marker stays until this open writes its own.
-      (log:warn "~A was not closed cleanly; opening it to recover."
-                location)
+      (let ((found (store-stop-kind location)))
+        (unless (eq if-not-closed :recover)
+          (error 'store-not-closed-cleanly-error :location location
+                                                 :found found))
+        ;; GH #518: the caller vouches that no live process holds the
+        ;; store.  The marker stays until this open writes its own.
+        (log:warn "~A was not closed cleanly; opening it to recover."
+                  location)
+        ;; No checkpoint to restore yet: the open says so and goes on
+        ;; (GH #10118; the checkpoint design, section 16, point 4).
+        (when (eq found :power-loss)
+          (warn 'files-not-trusted-warning :location location
+                                           :found found)))
       (setf (%gos-inherited-marker state) t))
+    ;; The marker before this open's first write, and on the disk: an
+    ;; open rewrites the schema and may build indexes again before it
+    ;; recovers (GH #10118; the checkpoint design, section 16).
+    ;; Not where no store is: that open fails below, and leaves the
+    ;; folder as it found it.  The slot first: a write that fails part
+    ;; way is taken away by the abort.
+    (when (and (not (%gos-inherited-marker state))
+               (probe-file (%store-file location "heap.dat")))
+      (setf (%gos-marker state) location)
+      (%write-marker location))
     (log:info "Opening graph.")
     (when buffer-pool-p
       (log:info "Initializing buffer pool.")
@@ -1169,10 +1190,12 @@ policy.dat's ~S; the file wins."
         ;; the spatial index.  Runs after UPDATE-SCHEMA so node classes are
         ;; instantiated/finalized, and before the graph starts taking writes.
         (restore-vector-segments graph)
-        ;; :SUPERSEDE for a recovering open's inherited marker (GH #518).
-        (with-open-file (out dirty-file :direction :output
-                                        :if-exists :supersede)
-          (format out "~S" (get-universal-time)))
+        ;; Before recovery writes, if no marker is there yet.  One a
+        ;; recovering open found stays as it is until the open is done:
+        ;; an open that fails leaves what it said (GH #518, #10118).
+        (unless (or (%gos-inherited-marker state) (%gos-marker state))
+          (setf (%gos-marker state) location)
+          (%write-marker location))
         ;; The TM must exist BEFORE this graph is published to *GRAPHS*/
         ;; the open-store vector below (GH #170, I4) -- but it starts at
         ;; :OPENING, not INITIAL-ACCEPTING-STATE directly (review round
@@ -1373,6 +1396,9 @@ policy.dat's ~S; the file wins."
       ;; GRAPH-OPEN-P is T and every rebuild/recovery step above has run
       ;; -- the mid-open window closes here, last, not at construction
       ;; (GH #170, review round 3).
+      ;; Recovered: the marker found becomes this open's own (GH #10118).
+      (when (%gos-inherited-marker state)
+        (%write-marker location))
       (%set-accepting-p (transaction-manager graph) initial-accepting-state)
       graph)))
 
@@ -1432,9 +1458,11 @@ earlier with MAKE-GRAPH; the keyword arguments mirror MAKE-GRAPH's, including
 highest id (the spec §6 watermark).
 
 Signals STORE-NOT-CLOSED-CLEANLY-ERROR if LOCATION holds a .dirty marker,
-which means the graph was not closed cleanly and must be recovered first:
-delete the marker and reopen -- OPEN-GRAPH then runs recovery itself (see
-RECOVER-TRANSACTIONS and the backup/recovery chapter).  With
+which means the graph was not closed cleanly and must be recovered first.
+After a killed process: delete the marker and reopen -- OPEN-GRAPH then
+runs recovery itself (see RECOVER-TRANSACTIONS and the backup/recovery
+chapter).  After a power loss (STORE-STOP-KIND says which) the files may
+be torn, and a marker deleted by hand vouches for them (GH #10118).  With
 :IF-NOT-CLOSED :RECOVER (the default is :ERROR) the open proceeds over
 the marker instead and recovers; STORE-CLOSED-CLEANLY-P asks beforehand.
 Trap: the caller then vouches that no live process holds the store --
@@ -1633,6 +1661,18 @@ above its mark, and would apply it unfiltered (GH #10078)."
 (defvar *unflushed-files* nil
   "The files the CLOSE-GRAPH that is running could not save.")
 
+(defun %flush-closed-store (graph)
+  "Flush the files of GRAPH, which is closed, that a checkpoint holds:
+without its marker a store has to be whole on the disk.  A flush that
+fails counts as lost writes, and the marker stays (GH #10118; the
+checkpoint design, section 6)."
+  (unless *unflushed-files*
+    (handler-case (flush-store-files (location graph))
+      (error (c)
+        (log:error "CLOSE-GRAPH ~A: its files could not be flushed: ~A"
+                   (location graph) c)
+        (push (namestring (location graph)) *unflushed-files*)))))
+
 (defun %settle-dirty-marker (graph)
   "Delete the .dirty marker of GRAPH, which is closed, unless the close lost
 writes.  Returns the error CLOSE-GRAPH is to signal, or NIL."
@@ -1647,7 +1687,14 @@ writes.  Returns the error CLOSE-GRAPH is to signal, or NIL."
                           :files (reverse *unflushed-files*)))
         ;; Attempt-and-catch, not probe-then-delete, so there is no TOCTOU
         ;; window (GH #246).
-        (handler-case (progn (%delete-file dirty-file) nil)
+        (handler-case
+            (progn (%delete-file dirty-file)
+                   ;; If this fails the marker may come back with the
+                   ;; power: the safe side (GH #10118).
+                   (ignore-errors
+                    (%posix-fsync-directory
+                     (%store-root (location graph))))
+                   nil)
           (error (c)
             (cond ((probe-file dirty-file)
                    (make-condition 'dirty-marker-left-error
@@ -1672,7 +1719,8 @@ that is closed already is left alone: its store may be open again."
                                (muffle-warning c))))
                         (call-next-method))))
              (snapshot-problem (second values))
-             (problem (%settle-dirty-marker graph)))
+             (problem (progn (%flush-closed-store graph)
+                             (%settle-dirty-marker graph))))
         ;; Warn only after the close is COMPLETE, so it cannot be mistaken
         ;; for the close having failed -- and never swallow it silently: the
         ;; caller asked for a snapshot and did not get one.

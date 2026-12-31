@@ -13,6 +13,63 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **A store's marker knows the boot it was written in** (#10118, the
+  first unit of the checkpoint work, #10082). `.dirty` now holds a
+  second line, the machine's boot identity, and is flushed to the disk
+  with its directory. `store-stop-kind` reads how a store was last
+  left, from its files alone: `:clean`, `:killed` (a marker of this
+  boot, or an older engine's without one), `:power-loss` (a marker of
+  another boot, or a machine with no boot identity: the files may be
+  torn) or `:log-in-doubt`. `store-closed-cleanly-p` answers as
+  before. An older engine that opens the store writes a marker
+  without the second line, which reads as `:killed`.
+- **An open and a make write their marker first** (#10118). The
+  marker is on the disk before a make creates a file and before an
+  open rewrites `schema.dat` or builds an index again, where it used
+  to follow them. An open that is refused or fails before it changed
+  the store flushes the store's files, then deletes the marker it
+  wrote; if that flush fails the marker stays. A recovering open
+  keeps the marker it found until it has recovered, and then replaces
+  it by a rename, so that an open that fails leaves what the marker
+  said. An open of a folder that holds no store writes nothing there.
+- **A clean close puts the whole store on the disk** (#10118). Before
+  it takes the marker away, `close-graph` now flushes every file of
+  the store's directory outside `tx/`, `txn-log/` and `checkpoints/`,
+  then each directory, and the store's directory once more after the
+  marker is gone. It used to flush the mapped tables and the log's
+  records alone: the schema, the views, the index roots, the vector
+  segments, the mark and a peer's files were left to the system, and
+  a power loss soon after a close could leave a store that looked
+  closed and was not whole. A flush that fails keeps the marker and
+  signals `close-lost-writes-error`, as a failed flush of a table
+  does. What the process cannot open is not the store's and is passed
+  over: another user's file or folder, a pipe, a link that leads
+  nowhere. `snapshot` flushes a dump before it gives it its name.
+- **An open says when the machine went down** (#10118).
+  `store-not-closed-cleanly-error` carries what the marker said
+  (`store-not-closed-found`, `:killed` or `:power-loss`). For
+  `:power-loss` its report no longer tells the operator to delete the
+  marker, which would vouch for files that may be torn. Under
+  `:if-not-closed :recover` such an open signals
+  `files-not-trusted-warning` and goes on as after a killed process,
+  as it did before without a word: no checkpoint exists to restore
+  from yet. `open-memory-graph` warns the same way. A service that
+  is killed at shutdown and started after the boot reads as
+  `:power-loss` too: no file tells an orderly shutdown from a power
+  cut.
+- **The system directory's writes reach the disk** (#10118). The
+  clock's ceiling, each line of the type registry, the store registry,
+  the clock's journal and the schema manifest, and a restore's
+  manifest are flushed before what they record is used; a file made
+  there is flushed with its directory. Until now a power loss could
+  take back the ceiling, and ids below it were then issued a second
+  time. A ceiling or a registry line that cannot be flushed signals,
+  and the id it guarded is not handed out, by that call or a later
+  one, until a flush succeeds. The cost: one flush for each block of
+  4,096 ids and at each open and close of the clock; one of the file
+  and one of the directory for each new type or store name, and for
+  each line of the clock's journal, which every open and make with a
+  clock writes.
 - **A commit is on the disk when it returns** (#10077, the second unit
   of #10085). A plain store on disk keeps one commit log,
   `tx/log-<number>.vgl`: a commit's record is appended under the commit

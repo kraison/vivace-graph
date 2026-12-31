@@ -56,6 +56,8 @@
                ;; "posix" for %POSIX-GETTIMEOFDAY, the portable fallback arm of
                ;; GETTIMEOFDAY (GH #100).
                (:file "utilities" :depends-on ("globals" "posix"))
+               ;; What a checkpoint holds, and its flush (GH #10118).
+               (:file "store-flush" :depends-on ("utilities"))
                (:file "tried-lock" :depends-on ("utilities")) ; GH #10056
                (:file "crc32c" :depends-on ("utilities")) ; GH #10077
                (:file "queue" :depends-on ("utilities"))
@@ -916,6 +918,7 @@ cl-temporal-extent."
                (:file "peer-feed-tests")       ; GH #10078
                (:file "store-files-tests")     ; GH #10009
                (:file "open-hygiene-tests")    ; GH #222, #224
+               (:file "store-flush-tests")     ; GH #10118
                (:file "disk-room-tests")       ; GH #10008
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340
