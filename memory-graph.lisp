@@ -722,11 +722,6 @@ lookups return the live object).  Returns the node."
 
 (defparameter *native-image-magic* #(86 71 77 73)) ; "VGMI"
 
-(defun %native-image-p (file)
-  (with-open-file (s file :element-type '(unsigned-byte 8))
-    (and (>= (file-length s) 4)
-         (loop for b across *native-image-magic* always (eql b (read-byte s))))))
-
 (defun %image-version (file)
   "The version in the head of the image FILE: the four octets after the
 native format's four.  NIL for a file that does not begin with those: the

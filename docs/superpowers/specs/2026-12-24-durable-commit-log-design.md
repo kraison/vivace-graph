@@ -643,7 +643,9 @@ built. **An older engine's `replication-*.log` files** are the log's
 oldest part and go first, by the same rule. **A store that has fed and
 is opened in a role that does not feed retires nothing**: the note
 `tx/log-feeds` stays, and such an open does not know the store's
-readers.
+readers. An older engine wrote no note: its store has fed when one of
+those files holds something. It made an empty one at every open of any
+store, which says nothing (#10114).
 
 **When.** Never by a commit. The log's own thread is asked to look
 when a segment is begun, when a session ends or reads on into another

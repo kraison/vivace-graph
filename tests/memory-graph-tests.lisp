@@ -824,7 +824,7 @@ derivable, and whose loss is unrecoverable) comes through the wire untouched."
         ;; close doesn't overwrite it with today's v6 format.
         (%write-v5-test-image g)
         (close-graph g :snapshot-p nil))
-      (is-true (graph-db::%native-image-p (graph-db::memory-image-file loc))
+      (is-true (graph-db::%image-version (graph-db::memory-image-file loc))
                "the file on disk really is a v5/v6-shaped native image")
       (let ((g2 (graph-db::open-memory-graph *mem-test-graph-name* loc)))
         (unwind-protect

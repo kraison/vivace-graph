@@ -461,3 +461,32 @@ follows was then read as its size."
           (with-open-file (in log :element-type '(unsigned-byte 8))
             (graph-db::read-stream-packet in)
             (signals error (graph-db::read-stream-packet in))))))))
+
+;;; --- GH #10109: the first open is in a role that does not feed ------------
+
+(test a-plain-open-logs-what-a-killed-master-left
+  "The store of a master of the files' engine, killed in a commit, and
+opened first as a plain store by this engine: its replication logs end
+as the master's own recovery leaves them, whatever the kill left of the
+transaction there, and a slave is sent it."
+  (dolist (kill (list (lambda (g) (%rl-commit-cut g 0))
+                      (lambda (g) (%rl-commit-cut g 60))
+                      (lambda (g) (%rl-commit-cut g +rl-whole+))))
+    (%rl-with-store (path)
+      (let ((due (%rl-killed-master path kill)))
+        (%rl-with-graph (g (%rl-open path))
+          (is (equalp due (%rl-logs g))))
+        (%rl-with-graph (g (apply #'%rl-open path *rl-master*))
+          (is (equalp due (%rl-logs g)))
+          (is (equal '((1 2) (3 4)) (%rl-logged-ids g)))
+          (is (equalp (second due) (%rl-sent g 2))))))))
+
+(test the-last-id-of-a-growing-log-is-read-each-time
+  "A store without a commit log writes its replication log at each
+commit: what GH #10110 remembers is not for it."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%rl-make-master path))
+      (%sv-commit "one")
+      (is (= 1 (graph-db::older-feed-end g)))
+      (%sv-commit "two")
+      (is (= 2 (graph-db::older-feed-end g))))))
