@@ -82,7 +82,10 @@ commit figure's side note; the lines cited in `memory-graph.lisp` are
 as of that branch), and against the #10080 branch, 2026-12-30 (#10080:
 a log that feeds lets go of what its readers have had, and the log's
 own thread does the retiring: that thread in the threads figure, and
-`tx/` in the disk table).
+`tx/` in the disk table), and against the #10118 branch, 2026-12-31
+(#10118: the marker holds its boot and is written first, and a close
+flushes every file of the store: `.dirty` in the disk table; no figure
+changes).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -199,7 +202,7 @@ migration signal.
 | `tx/` | a store on disk: `log-<number>.vgl`, the commit log's segments (the one that is appended to is longer than its records, by zeros, until a roll or a close cuts it: #10090), `log-in-doubt` while a flush of it has failed, and `log-feeds` once a master, a hub or a device has opened it; `replication-*.log` and `<id>.txn` where an older engine left them | a commit appends its record and flushes the log before it returns; a slave appends each record its master sends; an open applies the records above `transaction-id.dat`'s id, after the `.txn` files of an older engine (#10077). A master's session, a hub's pull and a device's push read the log up to its flushed id, after an older engine's replication logs (#10078). The log's thread, an open and a close delete the segments below the mark but the last; a master and a hub keep what a reader they serve has not had and a size for those away (a master: every segment unless told), a device what its hub has not acknowledged, and a store that has fed keeps all in a role that does not feed. An older engine's replication logs go first (#10080). A memory graph's open applies the records above its image's position, and its checkpoint deletes the segments the image holds, by the same rules, and an older engine's `.txn` files (#10079). Its image begins with eight octets that an engine before the log refuses (#10080) |
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
 | `transaction-id.dat` | the highest id applied whole: the mark a store's replay goes by | commits, and a slave's applies, as the last write of each |
-| `.dirty` | the open marker; refuses a second opener | open; removed by `close-graph` as the last thing it does, unless some of the store could not be saved (#10021) |
+| `.dirty` | the open marker; refuses a second opener. Two lines: the time and the machine's boot identity, by which an open tells a killed process from a machine that went down (`store-stop-kind`, #10118) | a make and an open, before their first other write, flushed with the directory; removed by `close-graph` as the last thing it does, after every file here outside `tx/`, `txn-log/` and `checkpoints/` is flushed (`store-flush.lisp`), unless some of the store could not be saved (#10021) |
 | `policy.dat` | the recovery policy | only with `:recovery-policy` |
 | `migrations.sexp` | the store migration steps the store has had, each at its fingerprint, and a run under way with the copy that is its way back (#636) | `make-graph` (every declared step done); `open-graph :if-migration-pending :migrate` and `migrate-store`, via `.tmp` and rename; a plain open never writes it |
 | peer sidecars, `applied-ops/`, `disclosed/` | Lamport counters, stamps and origins (each with a log of its changes until a clean close, #10041), conflicts, rejections; on a hub, what each device was sent (#569) | the peer roles |

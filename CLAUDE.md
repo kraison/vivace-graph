@@ -29,7 +29,7 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, 298 `.lisp` files across `tests/`
+**There IS an automated test framework** — FiveAM, 301 `.lisp` files across `tests/`
 and its subdirectories, in thirteen test systems (`graph-db/test`,
 `/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
 `/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
@@ -208,6 +208,11 @@ Scratch locations differ between the two generations of tests:
   - a test that swaps an engine function with `(setf fdefinition)` needs it
     declaimed `notinline`, or ECL compiles same-file calls directly and the
     swap never fires (`mmap.lisp`, 2277ee8);
+  - a test cannot cut the power: it copies a store's directory while
+    the store is open and opens the copy under another boot identity
+    (`with-cj-boot`; `with-sfl-copy` in `tests/store-flush-tests.lisp`),
+    and it sees a flush only by swapping `%posix-fsync-file` and
+    `%posix-fsync-directory` (`with-flushes-recorded`, #10118);
   - a test that fabricates a crash of a store on disk leaves its last
     commit's record above the mark (`leave-last-commit-to-replay`,
     `tests/suite.lisp`), or copies the store where the kill would come
@@ -251,9 +256,9 @@ path. Each cites the lines it was drawn from, and it is kept true at
 every `/wrap` (the `diagrams` skill). The short version:
 
 - **A dozen systems, one engine.** `graph-db/core` is the embeddable
-  engine: 83 files in one `:serial` chain in `graph-db.asd`. In load
+  engine: 84 files in one `:serial` chain in `graph-db.asd`. In load
   order: the storage primitives (`mmap.lisp`, `posix.lisp`,
-  `tried-lock.lisp`, `crc32c.lisp`, `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
+  `store-flush.lisp`, `tried-lock.lisp`, `crc32c.lisp`, `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
   every graph of a system directory shares (`system-clock.lisp`,
   `type-registry.lisp`, `store-registry.lisp`, `type-occupancy.lisp`),
   the on-disk collections (`linear-hash.lisp`, `allocator.lisp`,
@@ -314,7 +319,7 @@ sidecars alone, and its replay goes by the image's position
 the log refuses (#10080). The registries live outside it, in
 `*system-directory*`.
 
-**The `.dirty` file is the crash sentinel.** It is written on open and deleted on clean `close-graph`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals `store-not-closed-cleanly-error`, unless it was given `:if-not-closed :recover`, which proceeds and recovers (#518; the caller vouches that no live process holds the store). Otherwise recovery (`recover-transactions`, and possibly `snapshot`/`replay`) is by hand. Always `close-graph` to release mmaps and remove `.dirty`.
+**The `.dirty` file is the crash sentinel.** It is the first thing a make or an open writes, flushed, and a clean `close-graph` deletes it after flushing every file of the store (`store-flush.lisp`, #10118). It holds the boot's identity: `store-stop-kind` answers `:clean`, `:killed`, `:power-loss` (a marker of another boot: the files may be torn) or `:log-in-doubt`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals `store-not-closed-cleanly-error`, unless it was given `:if-not-closed :recover`, which proceeds and recovers (#518; the caller vouches that no live process holds the store), with a `files-not-trusted-warning` after a power loss: no checkpoint exists to restore from yet (#10082). Otherwise recovery (`recover-transactions`, and possibly `snapshot`/`replay`) is by hand. Always `close-graph` to release mmaps and remove `.dirty`.
 
 ### Defining and using a graph (public API shape)
 

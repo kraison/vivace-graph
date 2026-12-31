@@ -341,6 +341,16 @@ engine traps, these are the ones a test author meets.
   (`%pk-apply-unrecorded`, `tests/peer-recovery-tests.lisp`).
   `tests/run-suite.sh` exits 3 when a run ends without a verdict; the
   other runners do not yet (#10117).
+- **A test cannot cut the power, and cannot see a flush.** For a power
+  loss, copy a store's directory while the store is open
+  (`graph-db::%copy-directory-tree`) and open the copy under another
+  boot identity (`with-cj-boot`, `tests/count-journal-tests.lisp`;
+  `with-sfl-copy`, `tests/store-flush-tests.lisp`): its marker then
+  reads as `:power-loss`. For a flush, swap the two primitives every
+  flush goes through, `%posix-fsync-file` and `%posix-fsync-directory`
+  (`with-flushes-recorded`, `with-failing-flush`, `%sfl-events` in
+  `tests/store-flush-tests.lisp`), and assert on the order of what was
+  flushed, renamed and deleted (#10118).
 - **ECL's `random` is deterministic per process:** two runs draw the
   same sequence, so a test that relies on random keys differing between
   processes must seed `*random-state*` itself.
