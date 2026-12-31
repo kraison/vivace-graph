@@ -208,6 +208,15 @@ Scratch locations differ between the two generations of tests:
   - a test that swaps an engine function with `(setf fdefinition)` needs it
     declaimed `notinline`, or ECL compiles same-file calls directly and the
     swap never fires (`mmap.lisp`, 2277ee8);
+  - a path in a string is one of two things, and they differ where a
+    folder's name holds `[`, `*` or, on Windows, `^`: a Lisp namestring,
+    for `open`, `probe-file` and `%delete-file`, or the system's own
+    string, for the `%posix-*` calls, which take a string as it is
+    (`%native-path`). Hand Lisp's functions a pathname
+    (`%store-file`, `store-flush.lisp`) and the system a pathname or
+    a native string; a `format ~A` of a location is a Lisp namestring
+    (#10118's review; `tests/store-files-tests.lisp` has the folders,
+    on Windows alone);
   - a test cannot cut the power: it copies a store's directory while
     the store is open and opens the copy under another boot identity
     (`with-cj-boot`; `with-sfl-copy` in `tests/store-flush-tests.lisp`),
