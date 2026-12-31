@@ -217,6 +217,11 @@ Scratch locations differ between the two generations of tests:
     store made under `graph-db::*commits-to-files-p*`, on disk or in
     memory, as an engine before the commit log made it: that is how
     the tests get an older engine's store (#10078, #10079);
+  - release 5.3.1 and before left an empty `tx/replication-*.log` in
+    every store it opened, a plain one's too: a rule that reads a
+    store's files for what an older engine did there is tested on a
+    plain store's as well as a master's (#10114; `%fd-age` in
+    `tests/commit-feed-tests.lisp` makes a master's only);
   - a store's log lets go of segments from a thread of its own
     (`retire-log`, #10080): a test that counts a store's segments or
     reads its log waits for that, or calls `graph-db::retire-log`
