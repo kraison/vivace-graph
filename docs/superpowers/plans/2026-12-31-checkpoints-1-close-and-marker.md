@@ -667,5 +667,22 @@ and close of a store costs about 0.08 s more; the close after writes
 and the commit rate show no change; of three suites timed, one is a
 tenth slower.
 
+**Numbers on the production host** (2026-12-31, on its data volume,
+the machine idle; `tests/perf/close-flush-bench.lisp` on the tree
+before and the unit's tip by turns, three rounds, seconds):
+
+| | before | after |
+|---|---|---|
+| one open and close | 0.142, 0.141, 0.137 | 0.141, 0.142, 0.143 |
+| the close after 2,000 commits | 0.007, 0.007, 0.008 | 0.009, 0.009, 0.009 |
+| 12,288 commits | 3.58, 3.61, 3.65 | 3.65, 3.64, 3.60 |
+
+An open and close costs about 2 ms more there, the close after writes
+1 to 2 ms, and the commit rate does not change. One flush of a 4 KiB
+write takes 0.16 ms on that volume (its write cache is protected) and
+0.95 ms on the development host's, which is where the 0.08 s came
+from. Not measured there: the suites' wall time, and a close of a
+store as large as its largest.
+
 **Not run:** Windows (`tests/windows.sh` on `store-files-suite` and
 `store-flush-suite` is owed), ECL, CCL, the whole main suite.
