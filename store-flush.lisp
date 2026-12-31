@@ -70,3 +70,72 @@ what was written is on the disk before what follows (spec 9)."
   (when new-p
     (%posix-fsync-directory
      (uiop:pathname-directory-pathname (pathname path)))))
+
+;;; The marker: .dirty, written by an open and taken away by a clean
+;;; close.  It holds the boot it was written in, so that an open can
+;;; tell a killed process from a machine that went down (spec 6).
+
+(defun %marker-path (location)
+  (concatenate 'string (%store-root location) ".dirty"))
+
+(defun %write-marker (location)
+  "Write LOCATION's marker for this boot and flush it, and LOCATION:
+the marker is on the disk before what follows.  => its path."
+  (let ((path (%marker-path location)))
+    (with-open-file (out path :direction :output :if-exists :supersede)
+      (with-standard-io-syntax
+        (format out "~S~%~S~%" (get-universal-time) (boot-identity))))
+    (%posix-fsync-file path)
+    (%posix-fsync-directory (%store-root location))
+    path))
+
+(defun %read-marker (location)
+  "=> whether LOCATION holds a marker; the boot identity in it, a string
+or NIL; and whether it has an identity line at all.  An older engine's
+has none, nor has one that cannot be read.  Never signals, and reads
+no form but a string."
+  (let ((path (%marker-path location))
+        (none (list nil)))
+    (if (not (probe-file path))
+        (values nil nil nil)
+        (let ((identity
+                (handler-case
+                    (with-open-file (in path)
+                      (let ((time (read-line in nil nil))
+                            (line (read-line in nil nil)))
+                        (cond ((not (and time line
+                                         (ignore-errors
+                                          (parse-integer time))))
+                               none)
+                              ((string= line "NIL") nil)
+                              ((and (> (length line) 1)
+                                    (char= #\" (char line 0))
+                                    (char= #\" (char line
+                                                     (1- (length line)))))
+                               (with-standard-io-syntax
+                                 (let ((*read-eval* nil))
+                                   (read-from-string line))))
+                              (t none))))
+                  (error () none))))
+          (if (eq identity none)
+              (values t nil nil)
+              (values t identity t))))))
+
+(defun store-stop-kind (location)
+  "How the store under directory LOCATION was last left, by its files
+alone: :CLEAN (no marker), :KILLED (a marker of this boot, or one
+without a boot), :POWER-LOSS (a marker of another boot, or no boot
+identity to compare: the files may be torn), or :LOG-IN-DOUBT (a
+flush of its log failed).  A store that a live process holds reads as
+:KILLED (GH #10118)."
+  (if (probe-file (concatenate 'string (%store-root location) "tx/"
+                               *log-in-doubt-name*))
+      :log-in-doubt
+      (multiple-value-bind (present identity line-p)
+          (%read-marker location)
+        (cond ((not present) :clean)
+              ((not line-p) :killed)
+              ((let ((now (boot-identity)))
+                 (and now identity (equal now identity)))
+               :killed)
+              (t :power-loss)))))

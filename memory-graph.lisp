@@ -209,9 +209,7 @@ MEMORY-PEER-GRAPH.  With LAZY, the node tables materialize on first touch."
     graph))
 
 (defun %write-dirty-marker (path)
-  (with-open-file (out (format nil "~A/.dirty" path) :direction :output
-                                                     :if-exists :supersede)
-    (format out "~S" (get-universal-time))))
+  (%write-marker path))
 
 (defun %abort-memory-graph-open (graph dirty-preexisted)
   "Best-effort teardown for a MAKE-MEMORY-GRAPH/OPEN-MEMORY-GRAPH

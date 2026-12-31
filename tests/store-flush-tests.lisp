@@ -173,3 +173,111 @@
         (graph-db::%flush-written file :new-p t))
       (is (equal (list (list :file file) (list :directory root))
                  (reverse events))))))
+
+;;; The marker and its kinds (spec 6; the plan's task 3).
+
+(defun %sf-marker (root)
+  (concatenate 'string root ".dirty"))
+
+(defun %sf-write-octets (file octets)
+  (with-open-file (out file :direction :output :if-exists :supersede
+                            :element-type '(unsigned-byte 8))
+    (write-sequence octets out)))
+
+(test a-marker-of-this-boot-reads-as-a-kill
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (is (eq :clean (graph-db:store-stop-kind root)))
+      (with-cj-boot ("boot-a")
+        (is (equal (%sf-marker root)
+                   (namestring (graph-db::%write-marker root))))
+        (is (eq :killed (graph-db:store-stop-kind root))))
+      (with-cj-boot ("boot-b")
+        (is (eq :power-loss (graph-db:store-stop-kind root)))))))
+
+(test a-machine-without-an-identity-reads-as-a-power-loss
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (with-cj-boot (nil) (graph-db::%write-marker root))
+      (with-cj-boot ("boot-a")
+        (is (eq :power-loss (graph-db:store-stop-kind root))))
+      (with-cj-boot (nil)
+        (is (eq :power-loss (graph-db:store-stop-kind root))))
+      (with-cj-boot ("boot-a") (graph-db::%write-marker root))
+      (with-cj-boot (nil)
+        (is (eq :power-loss (graph-db:store-stop-kind root)))))))
+
+(test an-older-engine-s-marker-reads-as-a-kill
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (%oh-leave-marker root)
+      (with-cj-boot ("boot-a")
+        (is (eq :killed (graph-db:store-stop-kind root))))
+      (with-cj-boot (nil)
+        (is (eq :killed (graph-db:store-stop-kind root)))))))
+
+(test a-marker-that-cannot-be-read-reads-as-a-kill
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (dolist (octets (list #()
+                            (map 'vector #'char-code "#<")
+                            (map 'vector #'char-code
+                                 (format nil "12~%#<"))
+                            (map 'vector #'char-code
+                                 (format nil "12~%(1 2"))
+                            (make-array 4096 :initial-element #xFF)))
+        (%sf-write-octets (%sf-marker root) octets)
+        (with-cj-boot ("boot-a")
+          (is (eq :killed (graph-db:store-stop-kind root))
+              "a marker of ~D octets" (length octets)))))))
+
+(test a-marker-s-identity-is-never-evaluated
+  (with-temp-directory (dir)
+    (let ((root (namestring dir))
+          (flag (intern "*SF-READ-EVAL-RAN*" :graph-db/test)))
+      (setf (symbol-value flag) nil)
+      (%sf-write-octets
+       (%sf-marker root)
+       (map 'vector #'char-code
+            (format nil "12~%#.(setf graph-db/test::*sf-read-eval-ran* t)")))
+      (with-cj-boot ("boot-a")
+        (is (eq :killed (graph-db:store-stop-kind root))))
+      (is-false (symbol-value flag)))))
+
+(test a-log-in-doubt-comes-before-the-marker
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (%sf-touch root (concatenate 'string "tx/"
+                                   graph-db::*log-in-doubt-name*))
+      (is (eq :log-in-doubt (graph-db:store-stop-kind root)))
+      (with-cj-boot ("boot-a") (graph-db::%write-marker root))
+      (is (eq :log-in-doubt (graph-db:store-stop-kind root))))))
+
+(test the-marker-is-flushed-with-its-directory
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)) (events '()))
+      (with-flushes-recorded (events)
+        (graph-db::%write-marker root))
+      (is (equal (list (list :file (%sf-marker root))
+                       (list :directory root))
+                 (reverse events))))))
+
+(test a-marker-holds-the-time-and-the-boot
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (with-cj-boot ("boot-a") (graph-db::%write-marker root))
+      (with-open-file (in (%sf-marker root))
+        (is (integerp (read in)))
+        (is (equal "boot-a" (read in))))
+      (multiple-value-bind (present identity line-p)
+          (graph-db::%read-marker root)
+        (is-true present)
+        (is (equal "boot-a" identity))
+        (is-true line-p)))))
+
+(test a-memory-graph-s-marker-holds-the-boot
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (with-cj-boot ("boot-a") (graph-db::%write-dirty-marker root))
+      (with-cj-boot ("boot-b")
+        (is (eq :power-loss (graph-db:store-stop-kind root)))))))

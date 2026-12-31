@@ -136,6 +136,7 @@
            #:store-not-closed-cleanly-error
            #:store-not-closed-location
            #:store-closed-cleanly-p
+           #:store-stop-kind
            #:dirty-marker-already-gone-warning
            #:store-already-exists-error                  ; GH #587
            #:store-already-exists-location

@@ -13,6 +13,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **A store's marker knows the boot it was written in** (#10118, the
+  first unit of the checkpoint work, #10082). `.dirty` now holds a
+  second line, the machine's boot identity, and is flushed to the disk
+  with its directory. `store-stop-kind` reads how a store was last
+  left, from its files alone: `:clean`, `:killed` (a marker of this
+  boot, or an older engine's without one), `:power-loss` (a marker of
+  another boot, or a machine with no boot identity: the files may be
+  torn) or `:log-in-doubt`. `store-closed-cleanly-p` answers as
+  before. An older engine that opens the store writes a marker
+  without the second line, which reads as `:killed`.
 - **A commit is on the disk when it returns** (#10077, the second unit
   of #10085). A plain store on disk keeps one commit log,
   `tx/log-<number>.vgl`: a commit's record is appended under the commit
