@@ -4837,6 +4837,45 @@ the newest file's count work can be in doubt (GH #521, design C3)."
                                   (%posix-reopen transaction-file +o-wronly+)
                                   (transaction-manager graph))))))
 
+(defun transaction-file-op-p (file)
+  "True when FILE, a .txn file, has an op's identity after its writes: a
+peer's, since GH #555."
+  (with-open-file (stream file :element-type '(unsigned-byte 8))
+    (let ((header (make-tx-header-vector)))
+      (when (= (read-sequence header stream) +tx-header-size+)
+        (let ((end (+ +tx-header-size+
+                      (write-size (deserialize-tx-header-vector header)))))
+          (when (<= end (file-length stream))
+            (file-position stream end)
+            (and (read-op-identity stream) t)))))))
+
+(defun unfinished-peer-op (graph)
+  "=> the id of the first op of a hub or a device that an open of GRAPH
+is to finish, or NIL: a .txn file with an op's identity, or a record of
+its commit log above the replay's floor."
+  (or (loop for file in (recovery-transaction-files graph)
+            when (transaction-file-op-p file)
+              return (transaction-file-id file))
+      (let ((log (commit-log graph)))
+        (when log
+          (map-commit-log (lambda (id kind body)
+                            (declare (ignore body))
+                            (when (= kind +log-peer-op+)
+                              (return-from unfinished-peer-op id)))
+                          log :above (replay-floor graph))
+          nil))))
+
+(defun check-replay-role (graph)
+  "Signal UNFINISHED-PEER-OP-ERROR, with a CONTINUE restart, when GRAPH
+is not being opened as a peer and has a peer's op to finish.  Before an
+open applies anything (GH #10115)."
+  (unless (peer-graph-p graph)
+    (let ((id (unfinished-peer-op graph)))
+      (when id
+        (cerror "Finish it as a store that is no peer's does."
+                'unfinished-peer-op-error
+                :name (graph-name graph) :id id)))))
+
 (defgeneric recover-transactions (graph)
   (:method (graph)
     (let* ((files (recovery-transaction-files graph))

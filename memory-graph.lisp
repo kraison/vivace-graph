@@ -1299,6 +1299,7 @@ caller's abort guard.  Returns GRAPH."
       (unless (lazy-p graph)
         (restore-vector-segments graph))
       (open-store-log graph)
+      (check-replay-role graph)
       (flet ((replay ()
                ;; An older engine's .txn files first: they are older
                ;; than any record.

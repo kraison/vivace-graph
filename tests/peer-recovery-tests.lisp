@@ -259,12 +259,18 @@ goes on with the same one."
     (%rl-with-graph (g (%pk-make path :hub nil))
       (%rl-kill-at g 0 (lambda () (%pk-commit "one"))))
     (%oh-leave-marker path)
-    (%rl-with-graph (g (apply #'open-graph *pu-graph-name* path
-                              :buffer-pool-size 1000
-                              :if-not-closed :recover *rl-master*))
-      ;; The peer's log alone: a master's open makes no replication log
-      ;; of its own since GH #10078.
-      (is (equal '((1)) (%rl-logged-ids g))))))
+    (flet ((open-master ()
+             (apply #'open-graph *pu-graph-name* path
+                    :buffer-pool-size 1000
+                    :if-not-closed :recover *rl-master*)))
+      ;; Refused, unless the caller asks (GH #10115).
+      (signals graph-db:unfinished-peer-op-error (open-master))
+      (%rl-with-graph (g (handler-bind ((graph-db:unfinished-peer-op-error
+                                          #'continue))
+                           (open-master)))
+        ;; The peer's log alone: a master's open makes no replication
+        ;; log of its own since GH #10078.
+        (is (equal '((1)) (%rl-logged-ids g)))))))
 
 ;;; --- A conflict a re-homed op surfaces (GH #558) ---------------------------
 
