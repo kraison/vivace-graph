@@ -503,6 +503,7 @@ are smaller, 4096."
   "What was written to the file at PATH is on disk before what follows."
   (%flush-path path))
 
+(declaim (notinline %posix-fsync-directory))
 (defun %posix-fsync-directory (path)
   "What was renamed or created in the directory at PATH is on disk before
 what follows."

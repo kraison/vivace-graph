@@ -160,6 +160,8 @@ caller must not report 'another process holds this' for EBADF or ENOLCK."
 (defun %posix-close (fd)
   (cffi:foreign-funcall "close" :int fd :int))
 
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %posix-fsync-directory))
 (defun %posix-fsync-directory (path)
   "fsync(2) on the directory at PATH: what was renamed or created in it is
 on disk before what follows."
