@@ -44,17 +44,17 @@ last.  A link is a file here and is never followed."
 
 (defun flush-store-files (location)
   "Flush every file under LOCATION that a checkpoint holds, then each
-directory, LOCATION last.  => how many files.  A file that went away
-meanwhile, or a link that cannot be opened, is passed over; any other
-failure signals, and then nothing is known to be on the disk."
+directory, LOCATION last.  => how many files.  What this process cannot
+open is not its own and is passed over: another user's file, a pipe, a
+link that leads nowhere, a file that went away meanwhile.  A flush that
+fails signals, and then nothing is known to be on the disk."
   (multiple-value-bind (files directories) (%held-files location)
     (let ((count 0))
       (dolist (file files)
-        (handler-case (progn (%posix-fsync-file file) (incf count))
-          (error (c)
-            (when (and (%still-there-p file)
-                       (not (%posix-readlink file)))
-              (error c)))))
+        (when (%posix-openable-file-p file)
+          (handler-case (progn (%posix-fsync-file file) (incf count))
+            (error (c)
+              (when (%still-there-p file) (error c))))))
       (dolist (directory directories)
         (%posix-fsync-directory directory))
       count)))
@@ -70,18 +70,32 @@ what was written is on the disk before what follows (spec 9)."
 ;;; The marker: .dirty, written by an open and taken away by a clean
 ;;; close.  It holds the boot it was written in, so that an open can
 ;;; tell a killed process from a machine that went down (spec 6).
+;;; Lisp's file functions get pathnames here, never the system's
+;;; strings: a folder's name may hold what a namestring escapes.
+
+(defun %store-file (location name)
+  "The pathname of NAME, a relative path, in the store at LOCATION."
+  (merge-pathnames name (%directory-pathname location)))
 
 (defun %marker-path (location)
-  (concatenate 'string (%store-root location) ".dirty"))
+  (%store-file location ".dirty"))
+
+(defun %write-marker-to (path)
+  (with-open-file (out path :direction :output :if-exists :supersede)
+    (with-standard-io-syntax
+      (format out "~S~%~S~%" (get-universal-time) (boot-identity))))
+  (%posix-fsync-file path))
 
 (defun %write-marker (location)
   "Write LOCATION's marker for this boot and flush it, and LOCATION:
-the marker is on the disk before what follows.  => its path."
+the marker is on the disk before what follows.  One that is there is
+replaced by a rename, so that it is never cut short.  => its path."
   (let ((path (%marker-path location)))
-    (with-open-file (out path :direction :output :if-exists :supersede)
-      (with-standard-io-syntax
-        (format out "~S~%~S~%" (get-universal-time) (boot-identity))))
-    (%posix-fsync-file path)
+    (if (probe-file path)
+        (let ((tmp (%store-file location ".dirty.tmp")))
+          (%write-marker-to tmp)
+          (%rename-file tmp path))
+        (%write-marker-to path))
     (%posix-fsync-directory (%store-root location))
     path))
 
@@ -133,8 +147,9 @@ without a boot), :POWER-LOSS (a marker of another boot, or no boot
 identity to compare: the files may be torn), or :LOG-IN-DOUBT (a
 flush of its log failed).  A store that a live process holds reads as
 :KILLED (GH #10118)."
-  (if (probe-file (concatenate 'string (%store-root location) "tx/"
-                               *log-in-doubt-name*))
+  (if (probe-file (%store-file location
+                               (concatenate 'string "tx/"
+                                            *log-in-doubt-name*)))
       :log-in-doubt
       (multiple-value-bind (present identity line-p)
           (%read-marker location)

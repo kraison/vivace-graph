@@ -29,7 +29,9 @@ between releases; cutting a release renames it to the new version and dates it.
   to follow them. An open that is refused or fails before it changed
   the store flushes the store's files, then deletes the marker it
   wrote; if that flush fails the marker stays. A recovering open
-  keeps the marker it found until it recovers.
+  keeps the marker it found until it has recovered, and then replaces
+  it by a rename, so that an open that fails leaves what the marker
+  said. An open of a folder that holds no store writes nothing there.
 - **A clean close puts the whole store on the disk** (#10118). Before
   it takes the marker away, `close-graph` now flushes every file of
   the store's directory outside `tx/`, `txn-log/` and `checkpoints/`,
@@ -40,7 +42,9 @@ between releases; cutting a release renames it to the new version and dates it.
   a power loss soon after a close could leave a store that looked
   closed and was not whole. A flush that fails keeps the marker and
   signals `close-lost-writes-error`, as a failed flush of a table
-  does. `snapshot` flushes a dump before it gives it its name.
+  does. What the process cannot open is not the store's and is passed
+  over: another user's file or folder, a pipe, a link that leads
+  nowhere. `snapshot` flushes a dump before it gives it its name.
 - **An open says when the machine went down** (#10118).
   `store-not-closed-cleanly-error` carries what the marker said
   (`store-not-closed-found`, `:killed` or `:power-loss`). For
@@ -60,8 +64,12 @@ between releases; cutting a release renames it to the new version and dates it.
   there is flushed with its directory. Until now a power loss could
   take back the ceiling, and ids below it were then issued a second
   time. A ceiling or a registry line that cannot be flushed signals,
-  and the id it guarded is not handed out. The cost is one flush for
-  each block of 4,096 ids and one for each new type or store name.
+  and the id it guarded is not handed out, by that call or a later
+  one, until a flush succeeds. The cost: one flush for each block of
+  4,096 ids and at each open and close of the clock; one of the file
+  and one of the directory for each new type or store name, and for
+  each line of the clock's journal, which every open and make with a
+  clock writes.
 - **A commit is on the disk when it returns** (#10077, the second unit
   of #10085). A plain store on disk keeps one commit log,
   `tx/log-<number>.vgl`: a commit's record is appended under the commit

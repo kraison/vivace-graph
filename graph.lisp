@@ -553,8 +553,8 @@ condition unchanged."
       (error "Unable to open graph location ~A" path))
     ;; The marker first, and on the disk: without one a store has to
     ;; be whole (GH #10118; the checkpoint design, section 6).
-    (%write-marker location)
     (setf (%gos-marker state) location)
+    (%write-marker location)
     ;; GH #170 Task 4: persisted once, at create, before anything else
     ;; touches LOCATION -- SET-STORE-RECOVERY-POLICY validates the value.
     (when recovery-policy
@@ -1026,9 +1026,13 @@ policy.dat's ~S; the file wins."
     ;; The marker before this open's first write, and on the disk: an
     ;; open rewrites the schema and may build indexes again before it
     ;; recovers (GH #10118; the checkpoint design, section 16).
-    (unless (%gos-inherited-marker state)
-      (%write-marker location)
-      (setf (%gos-marker state) location))
+    ;; Not where no store is: that open fails below, and leaves the
+    ;; folder as it found it.  The slot first: a write that fails part
+    ;; way is taken away by the abort.
+    (when (and (not (%gos-inherited-marker state))
+               (probe-file (%store-file location "heap.dat")))
+      (setf (%gos-marker state) location)
+      (%write-marker location))
     (log:info "Opening graph.")
     (when buffer-pool-p
       (log:info "Initializing buffer pool.")
@@ -1186,9 +1190,11 @@ policy.dat's ~S; the file wins."
         ;; the spatial index.  Runs after UPDATE-SCHEMA so node classes are
         ;; instantiated/finalized, and before the graph starts taking writes.
         (restore-vector-segments graph)
-        ;; A recovering open's inherited marker becomes its own here,
-        ;; and not before (GH #518, #10118).
-        (when (%gos-inherited-marker state)
+        ;; Before recovery writes, if no marker is there yet.  One a
+        ;; recovering open found stays as it is until the open is done:
+        ;; an open that fails leaves what it said (GH #518, #10118).
+        (unless (or (%gos-inherited-marker state) (%gos-marker state))
+          (setf (%gos-marker state) location)
           (%write-marker location))
         ;; The TM must exist BEFORE this graph is published to *GRAPHS*/
         ;; the open-store vector below (GH #170, I4) -- but it starts at
@@ -1390,6 +1396,9 @@ policy.dat's ~S; the file wins."
       ;; GRAPH-OPEN-P is T and every rebuild/recovery step above has run
       ;; -- the mid-open window closes here, last, not at construction
       ;; (GH #170, review round 3).
+      ;; Recovered: the marker found becomes this open's own (GH #10118).
+      (when (%gos-inherited-marker state)
+        (%write-marker location))
       (%set-accepting-p (transaction-manager graph) initial-accepting-state)
       graph)))
 
@@ -1449,9 +1458,11 @@ earlier with MAKE-GRAPH; the keyword arguments mirror MAKE-GRAPH's, including
 highest id (the spec §6 watermark).
 
 Signals STORE-NOT-CLOSED-CLEANLY-ERROR if LOCATION holds a .dirty marker,
-which means the graph was not closed cleanly and must be recovered first:
-delete the marker and reopen -- OPEN-GRAPH then runs recovery itself (see
-RECOVER-TRANSACTIONS and the backup/recovery chapter).  With
+which means the graph was not closed cleanly and must be recovered first.
+After a killed process: delete the marker and reopen -- OPEN-GRAPH then
+runs recovery itself (see RECOVER-TRANSACTIONS and the backup/recovery
+chapter).  After a power loss (STORE-STOP-KIND says which) the files may
+be torn, and a marker deleted by hand vouches for them (GH #10118).  With
 :IF-NOT-CLOSED :RECOVER (the default is :ERROR) the open proceeds over
 the marker instead and recovers; STORE-CLOSED-CLEANLY-P asks beforehand.
 Trap: the caller then vouches that no live process holds the store --

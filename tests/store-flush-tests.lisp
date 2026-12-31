@@ -1048,3 +1048,160 @@ BOOT, and copy it to COPY while it is open.  => COPY's name."
                (graph-db::%write-manifest c '(:at 5 :stores ())))
              (is-true (%sfl-flushed-p events :file ".manifest")))
         (close-system-clock c)))))
+
+;;; What the review of the whole branch found (#10118's final review).
+
+(defun %sfl-odd-folder (dir)
+  "A folder under DIR whose name a Lisp namestring has to escape."
+  (namestring
+   (ensure-directories-exist
+    (merge-pathnames
+     (make-pathname :directory '(:relative "odd[1]*name")) dir))))
+
+;; A whole store in such a folder opens on Windows alone, where
+;; tests/store-files-tests.lisp makes, dumps and opens one (GH #10009):
+;; here the marker's own functions, which every system can run.
+(test a-marker-in-an-oddly-named-folder-is-written-read-and-taken-away
+  (with-temp-directory (dir)
+    (let ((root (%sfl-odd-folder dir)))
+      (is (eq :clean (graph-db:store-stop-kind root)))
+      (with-cj-boot ("boot-a")
+        (graph-db::%write-marker root)
+        (is (eq :killed (graph-db:store-stop-kind root)))
+        ;; A second time: the replacement by a rename.
+        (graph-db::%write-marker root)
+        (is (eq :killed (graph-db:store-stop-kind root))))
+      (with-cj-boot ("boot-b")
+        (is (eq :power-loss (graph-db:store-stop-kind root))))
+      (%sfl-touch root "heap.dat")
+      (is (= 1 (graph-db::flush-store-files root)))
+      (graph-db::%take-marker-away root)
+      (is (eq :clean (graph-db:store-stop-kind root)))
+      (%sfl-touch root (concatenate 'string "tx/"
+                                    graph-db::*log-in-doubt-name*))
+      (is (eq :log-in-doubt (graph-db:store-stop-kind root))))))
+
+(test a-recovering-open-that-fails-keeps-the-power-loss-verdict
+  (with-sfl-copy (copy "boot-a")
+    (with-cj-boot ("boot-b")
+      (handler-bind ((graph-db:files-not-trusted-warning #'muffle-warning))
+        (%oh-with-injected-failure 'graph-db::retire-log-at-open
+          (signals error
+            (open-graph :sfl-graph copy :buffer-pool-size 1000
+                                        :if-not-closed :recover))))
+      (is (eq :power-loss (graph-db:store-stop-kind copy))
+          "the next open is told of the power loss again"))))
+
+(test a-memory-open-that-fails-keeps-the-power-loss-verdict
+  (with-temp-directory (dir)
+    (with-temp-directory (lost)
+      (%sfl-reset)
+      (let ((root (namestring dir)) (copy (namestring lost)))
+        (with-cj-boot ("boot-a")
+          (let ((g (graph-db::make-memory-graph :sfl-mem-graph root)))
+            (graph-db::%copy-directory-tree root lost)
+            (close-graph g)))
+        (with-cj-boot ("boot-b")
+          (handler-bind ((graph-db:files-not-trusted-warning
+                           #'muffle-warning))
+            (%oh-with-injected-failure 'graph-db::install-views
+              (signals error
+                (graph-db::open-memory-graph :sfl-mem-graph copy))))
+          (is (eq :power-loss (graph-db:store-stop-kind copy))))
+        (collect-garbage)))))
+
+(test a-marker-is-replaced-by-a-rename
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (%oh-leave-marker root)
+      (let* ((events (%sfl-events
+                      (lambda () (graph-db::%write-marker root))))
+             (tmp (%sfl-position events :file ".dirty.tmp"))
+             (renamed (%sfl-position events :rename ".dirty")))
+        (is-true (and tmp renamed (< tmp renamed))
+                 "written beside it, flushed, then renamed: ~S" events)
+        (is (equal (list :directory root) (car (last events)))))
+      (is-true (nth-value 2 (graph-db::%read-marker root))))))
+
+(test an-open-whose-marker-cannot-be-flushed-leaves-the-store-clean
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (%sfl-store root)
+      (signals error
+        (with-failing-flush (".dirty")
+          (open-graph :sfl-graph root :buffer-pool-size 1000)))
+      (is (eq :clean (graph-db:store-stop-kind root)))
+      (let ((g (open-graph :sfl-graph root :buffer-pool-size 1000)))
+        (is (equal '("kept") (%sfl-labels g)))
+        (close-graph g :snapshot-p nil))
+      (collect-garbage))))
+
+(test an-open-of-a-folder-that-holds-no-store-writes-nothing-there
+  (with-temp-directory (dir)
+    (%sfl-reset)
+    (let ((root (namestring dir)) (events '()))
+      (%sfl-touch root "someone/elses.dat")
+      (signals error
+        (with-flushes-recorded (events)
+          (open-graph :sfl-graph root :buffer-pool-size 1000)))
+      (is (equal '("someone")
+                 (graph-db::%posix-directory-names root))
+          "no marker, and nothing else, is left there")
+      (is (null events) "and nothing there was flushed: ~S" events)
+      (collect-garbage))))
+
+#+(and sbcl (not win32))
+(test a-close-passes-over-what-it-cannot-open
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (g (%sfl-rich-store root))
+           (closed-dir (concatenate 'string root "lost+found"))
+           (closed-file (%sfl-touch root "not-ours.dat"))
+           (pipe (concatenate 'string root "a-pipe")))
+      (if (zerop (sb-posix:getuid))
+          (progn (close-graph g :snapshot-p nil)
+                 (skip "root opens everything"))
+          (unwind-protect
+               (progn
+                 (ensure-directories-exist
+                  (concatenate 'string closed-dir "/"))
+                 (sb-posix:chmod closed-dir 0)
+                 (sb-posix:chmod closed-file 0)
+                 (sb-posix:mkfifo pipe #o600)
+                 (finishes (close-graph g :snapshot-p nil))
+                 (is (eq :clean (graph-db:store-stop-kind root))))
+            (sb-posix:chmod closed-dir #o700)
+            (sb-posix:chmod closed-file #o600)))
+      (collect-garbage))))
+
+(test a-type-s-line-found-after-a-failed-flush-is-flushed-first
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (r (graph-db::open-type-registry root))
+           (events '()))
+      (signals error
+        (with-failing-flush ("type-registry.log")
+          (graph-db::registry-intern r 'sfl-reg-d :vertex)))
+      (signals error
+        (with-failing-flush ("type-registry.log")
+          (graph-db::registry-intern r 'sfl-reg-d :vertex)))
+      (with-flushes-recorded (events)
+        (graph-db::registry-intern r 'sfl-reg-d :vertex))
+      (is-true (%sfl-flushed-p events :file "type-registry.log")
+               "the line the retry found in the file is flushed before ~
+                its id is given"))))
+
+(test a-store-s-line-found-after-a-failed-flush-is-flushed-first
+  (with-temp-directory (sys)
+    (let ((graph-db::*system-directory* (namestring sys))
+          (graph-db::*store-registry* nil)
+          (events '()))
+      (signals error
+        (with-failing-flush ("store-registry.log")
+          (store-registry-intern :sfl-store-d)))
+      (signals error
+        (with-failing-flush ("store-registry.log")
+          (store-registry-intern :sfl-store-d)))
+      (with-flushes-recorded (events)
+        (store-registry-intern :sfl-store-d))
+      (is-true (%sfl-flushed-p events :file "store-registry.log")))))

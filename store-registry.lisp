@@ -14,6 +14,9 @@
   ;; content (cf. the strchk fixtures), symbols by identity.
   (names (make-hash-table :test 'equal))
   (next 1 :type (unsigned-byte 16))
+  ;; True from an append until its flush: no id is given out meanwhile
+  ;; (GH #10118).
+  (unflushed nil)
   (lock (make-recursive-lock "store registry")))
 
 (define-condition store-registry-full (error)
@@ -125,7 +128,8 @@ hold independent, non-conflicting locks and could both mint an id for
 the same name (a defect the type-registry idiom this mirrors avoids via
 REGISTRY-INTERN's outer WITH-RECURSIVE-LOCK-HELD -- #186)."
   (with-recursive-lock-held ((store-registry-lock registry))
-    (or (store-registry-id-for name registry)
+    (or (and (not (store-registry-unflushed registry))
+             (store-registry-id-for name registry))
         (let ((fd (%posix-open (%store-registry-lock-file
                                  (store-registry-location registry))
                                 (logior +o-creat+ +o-rdwr+))))
@@ -133,12 +137,21 @@ REGISTRY-INTERN's outer WITH-RECURSIVE-LOCK-HELD -- #186)."
                (progn
                  (%posix-flock fd +lock-ex+)
                  (%store-registry-load registry)
+                 ;; A line of ours whose flush failed is flushed
+                 ;; before any id is given (GH #10118).
+                 (when (store-registry-unflushed registry)
+                   (%flush-written
+                    (%store-registry-file
+                     (store-registry-location registry))
+                    :new-p t)
+                   (setf (store-registry-unflushed registry) nil))
                  (or (store-registry-id-for name registry)
                      (let ((id (store-registry-next registry)))
                        (when (> id +max-store-tag+)
                          (error 'store-registry-full
                                 :location (store-registry-location
                                            registry)))
+                       (setf (store-registry-unflushed registry) t)
                        (with-open-file
                            (s (%store-registry-file
                                (store-registry-location registry))
@@ -157,6 +170,7 @@ REGISTRY-INTERN's outer WITH-RECURSIVE-LOCK-HELD -- #186)."
                         (%store-registry-file
                          (store-registry-location registry))
                         :new-p t)
+                       (setf (store-registry-unflushed registry) nil)
                        (setf (gethash name (store-registry-names registry))
                              id)
                        (setf (store-registry-next registry) (1+ id))

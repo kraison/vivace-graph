@@ -25,6 +25,12 @@ sections 0, 6, 9, and 16 (points 1 to 5). The facts this plan argues
 from are in `docs/superpowers/notes/2026-12-31-checkpoints-audits.md`,
 Part 2.
 
+**Status:** approved by Kevin, 2026-12-31 ("build it"); built in the
+session (superpowers:executing-plans) on the branch
+`checkpoints-1-10118`, tasks 1 to 8, then one review of the whole
+branch by a fresh reviewer. What that found, and what was decided on
+the way, is at the end of this plan.
+
 **The units after this one** each get a plan of their own, as the
 commit log's did: #10119 (the gate and the checkpoint), #10120 (the
 restore and the count), #10121 (a device, after a decision of
@@ -613,3 +619,53 @@ in the task named:
 - [ ] **Step 7:** Commit. Post `Ready for review:` on #10118 with
   `git diff experiment...<branch>`, what was not run (Windows, ECL,
   the whole main suite), and the numbers.
+
+
+---
+
+## Built, 2026-12-31
+
+**Decided on the way** (each was a ruling in the build's ledger):
+
+- The reader parses the marker's two lines by hand and reads no form
+  but a string; `READ` would intern symbols from a file anyone can
+  write.
+- The state's `marker` slot holds the store's location, and one
+  function, `%take-marker-away`, serves the disk and the memory
+  abort.
+- The registries, the clock's journal and the manifests flush their
+  directory at every write: the type registry's lock creates its log
+  empty, so "new" cannot be read from the file's absence. The
+  clock's ceiling flushes its directory only when its file is new.
+- The makes' refusals carry the kind too.
+- The new tests' helpers are `%sfl-*`: `tests/store-files-tests.lisp`
+  owns `sf-thing`.
+- A make that is refused early is not retried in the same folder by
+  its test: such a retry fails today on the hash tables the first
+  make left. Not this unit's.
+
+**The review of the whole branch** found the core right on Linux, and:
+
+| Finding | What was done |
+|---|---|
+| A native string went to Lisp's file functions, and a Lisp namestring to the flush primitives in `snapshot`: a store in a folder whose name needs escaping could not be made or opened (Windows, where such stores open) | fixed: pathnames to Lisp, native strings to the system |
+| A recovering open gave the marker this boot's identity before it had recovered, and wrote it in place | fixed: the marker found stays until the open is done, and is replaced by a rename |
+| A marker write that failed part way left a marker on a clean store | fixed: the abort takes it away |
+| An open of a folder with no store wrote a marker there and flushed the whole tree | fixed: no marker where no `heap.dat` is |
+| The close's walk failed on what it could not open (another user's folder, a pipe) | fixed: such a file is passed over (`%posix-openable-file-p`; its Windows twin was not run) |
+| A registry line whose flush failed was handed out by the next call | fixed: a registry stays unflushed until a flush succeeds, and gives no id meanwhile |
+| A whole-directory copy is never flushed | unit 2 (#10119), which changes that function |
+
+Deferred, minor: a hub's session threads and the walk; the order of
+`clear-peer-pull-pending`; two marker touches without a directory
+flush; the bench has no clock; three gaps in the tests; a make's
+refusal with a log in doubt; a restore's manifest; which file a
+failed flush names. They are listed on #10118.
+
+**Numbers** (the development host; #10118 has the tables): one open
+and close of a store costs about 0.08 s more; the close after writes
+and the commit rate show no change; of three suites timed, one is a
+tenth slower.
+
+**Not run:** Windows (`tests/windows.sh` on `store-files-suite` and
+`store-flush-suite` is owed), ECL, CCL, the whole main suite.

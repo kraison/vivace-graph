@@ -1266,8 +1266,10 @@ caller's abort guard.  Returns GRAPH."
           (restore-schema-locks (schema graph)))
         (init-schema graph))
     (setf (schema-lock (schema graph)) (make-recursive-lock))
-    ;; Before the schema's file is written (GH #10118).
-    (%write-dirty-marker path)
+    ;; Before the schema's file is written.  One that is there stays
+    ;; as it is until the open is done (GH #10118).
+    (unless (probe-file (%marker-path path))
+      (%write-dirty-marker path))
     (update-schema graph)
     (setf (gethash name *graphs*) graph)
     (%register-open-store graph)
@@ -1444,6 +1446,9 @@ as OPEN-GRAPH does (GH #176)."
                                   :system-clock system-clock
                                   :durability durability
                                   :log-keep-size log-keep-size)
+          ;; Recovered: the marker found becomes this open's own.
+          (when dirty-preexisted
+            (%write-dirty-marker path))
           (setf done t))
       (unless done
         (%abort-memory-graph-open graph dirty-preexisted)))))
