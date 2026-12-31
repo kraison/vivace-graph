@@ -60,7 +60,10 @@ The first four change what the design said or what he was told.
    copies. So the checkpoint does not copy the mark's file: it writes
    the copy's own, with the mark it read once the writers were held.
    Without this every `with-transaction` that only reads would wait
-   for the copy, against the design's choice 5.
+   for the copy, against the design's choice 5. Such a commit writes
+   one more file today, on a store with a count declaration: a record
+   in `count-journal.dat`, of a plan that is empty. It stops writing
+   that record (task 4).
 2. **No read grows a file.** A scan that asks the type index for a
    type id past its table answers "none" and extends nothing (R1);
    only a write grows the table. Of the two reads that I said would
@@ -69,7 +72,7 @@ The first four change what the design said or what he was told.
 3. **A hub's `disclosed/` is not held by a checkpoint**, and each of
    its writes is flushed (the design's point 14, moved here from unit
    3, since it decides whether a hub's serving of a pull waits at the
-   gate: it does not).
+   gate: it does not). A served pull then pays two flushes.
 4. **The log above a checkpoint is kept without a bound in this
    unit.** The rule that gives a checkpoint up, and the store's own
    thread, are unit 5's. Until then no store takes a checkpoint unless
@@ -92,24 +95,41 @@ The first four change what the design said or what he was told.
    after the copy, which catches a writer of any kind. Nothing is
    added to `linear-hash.lisp` or `bplus-tree.lisp`.
 8. **One checkpoint of a store at a time; a close waits for it.** A
-   checkpoint asked for when none of the store's commits has a record
-   above the last one returns that one's id and copies nothing.
-9. **An open deletes `checkpoints/*.tmp/`** and reads the id of the
-   whole one. It restores nothing (unit 3).
+   checkpoint asked for when no writer has passed the gate since the
+   last one returns that one's id and copies nothing. One whose id is
+   the last one's (the writers since had no record) takes its place.
+9. **An open clears `checkpoints/` of all but the newest whole
+   one**, before its log lets go of anything, and reads that one's
+   id. It restores nothing (unit 3).
 10. **Two files are written outside the gate:** the mark of a commit
     without a record (1), and `policy.dat`, whose writer takes a
-    location and no store; it becomes a whole-file replace.
+    location and no store; it becomes a whole-file replace. A copy
+    leaves out names that end in `.tmp`.
 11. **A whole-directory copy leaves `checkpoints/` out and is
     flushed** (`%copy-directory-tree`; unit 1's review, point 7).
-12. **A memory graph's checkpoint also copies its other files**, at
-    every checkpoint and so at every close. Task 1 measures a close
-    before; if a close gets more than a tenth slower, the numbers go
-    to Kevin.
+12. **A memory graph has a gate too**, against the design's section
+    5. Its checkpoint also copies its other files, at every checkpoint
+    and so at every close, and several writers of those files hold no
+    manager lock (the schema, the views, a peer's files, the segment
+    rebuilds). Its checkpoint closes the gate and then takes the
+    manager's lock, as it does today; nobody waits who does not wait
+    now. `checkpoint-graph` on a memory graph is
+    `checkpoint-memory-graph`. Task 1 measures a close before; if a
+    close gets more than a tenth slower, the numbers go to Kevin.
 13. **The rates are measured on the production host too**, before the
     handoff: the gate is in every commit. His approval of this plan is
     asked as his word for that run, as for unit 1's.
 14. **TLA+ and the model-based test wait for unit 3**: their rule is
     about the store after a restore.
+15. **The room is asked through a new function**, `%volume-room`.
+    `%disk-room` stays as it is: every commit calls it, and on Linux
+    and macOS it answers "not known" today, so a real answer there
+    would add a check, and a refusal below 256 MiB free, to every
+    commit.
+16. **A device's sync can time out during a long checkpoint**: its
+    writer thread waits at the gate, and the sync gives up after 300 s
+    without progress. It is tried again by its caller as today. No
+    store of the production host is a device.
 
 ## Review Focus
 
@@ -121,15 +141,18 @@ Each line is pinned by a test in the task named.
 2. A writer killed, or cut by a time limit, while it waits at the gate
    or is past it leaves the gate's count right (task 2:
    `gate-count-survives-an-interrupt`).
-3. A checkpoint asked for from inside a write (a transaction's body
-   after its first gated write, an after-apply hook) signals and does
-   not wait for itself (task 2: `gate-close-from-inside-signals`).
+3. A checkpoint asked for from inside a write (an after-apply hook,
+   a view's map function during a rebuild), or by a thread that holds
+   the manager's lock, signals and does not wait for itself (task 2:
+   `gate-close-from-inside-signals`,
+   `gate-close-under-the-manager-lock-signals`).
 4. A store that stops, or whose log falls in doubt, while its files
    are copied yields no checkpoint (task 7:
    `checkpoint-of-a-store-that-stops-fails`).
 5. A second checkpoint of an idle store, and a checkpoint cut after
-   each step, leave exactly one whole directory or the one before
-   (task 7: `checkpoint-cut-at-each-step`).
+   each step followed by an open, leave exactly one whole directory:
+   the new one or the one before (task 7:
+   `checkpoint-cut-at-each-step`).
 
 ## Files
 
@@ -180,10 +203,11 @@ modify `graph-db.asd`, `graph-class.lisp`, `memory-graph.lisp`,
 (defstruct (store-gate (:constructor make-store-gate ())) ...)
 ;; slots: lock, opened (condition), drained (condition),
 ;; inside (fixnum, writers past it), closed-by (thread or NIL)
+;; and passes (writers that entered from outside, ever)
 (defvar *gates-entered* '())   ; the gates this thread is past
-(defgeneric graph-gate (graph)) ; a store on disk: its gate.
-                                ; NIL, a memory graph, a graph
-                                ; without the slot bound: NIL
+(defun graph-gate (graph))      ; its gate, on disk or in memory;
+                                ; NIL for NIL and for a graph
+                                ; whose slot is not bound
 (defun call-with-store-gate (function graph))
 (defmacro with-store-gate ((graph) &body body))
 (defun close-store-gate (gate))  ; waits for the writers past it
@@ -203,12 +227,14 @@ modify `graph-db.asd`, `graph-class.lisp`, `memory-graph.lisp`,
 - A thread that closed the gate and then enters it signals an `error`:
   the checkpoint writes none of the store's files.
 - `close-store-gate` from a thread that is past the gate signals
-  `checkpoint-inside-write-error`. Otherwise it sets `closed-by`
+  `checkpoint-inside-write-error`; `checkpoint-graph` signals the same
+  when its thread holds the store's manager lock (SBCL:
+  `sb-thread:holding-mutex-p` on `(tried-lock-mutex (lock tm))`),
+  with or without the tripwire. Otherwise it sets `closed-by`
   (waiting for another closer first) and waits until `inside` is zero.
   If its wait is cut, it opens the gate again.
 - `graph` gets a slot `gate`, initform `(make-store-gate)`, and a slot
-  `checkpoint-lock`, a recursive lock. `memory-graph-mixin`'s method
-  of `graph-gate` answers NIL.
+  `checkpoint-lock`, a recursive lock. A memory graph has both.
 
 - [ ] **Step 1: the failing tests** (`store-gate-suite`), each with
   real threads and a timeout of 10 s on every wait:
@@ -226,10 +252,12 @@ modify `graph-db.asd`, `graph-class.lisp`, `memory-graph.lisp`,
     one past the gate likewise; after an open, `inside` is 0 and a new
     close returns at once.
   - `gate-close-from-inside-signals`: `checkpoint-inside-write-error`.
+  - `gate-counts-its-passes`: an entry from outside raises `passes`
+    by one, an entry from inside by none.
   - `gate-closer-may-not-write`: entering from the closing thread
     signals.
-  - `gate-of-a-memory-graph-is-none`: `graph-gate` is NIL and
-    `with-store-gate` runs its body.
+  - `gate-without-a-graph-is-none`: for NIL and for a graph whose
+    slot is not bound, `with-store-gate` runs its body.
 - [ ] **Step 2:** `tests/run-suite.sh store-gate-suite`. Expected: the
   file does not load (no `make-store-gate`).
 - [ ] **Step 3:** write `store-gate.lisp` to the interfaces above, the
@@ -264,8 +292,9 @@ modify `graph-db.asd`, `graph-class.lisp`, `memory-graph.lisp`,
 
 - **The order check.** With the switch on, on SBCL, a thread that
   enters a gate it is not past signals `gate-order-error` when it
-  holds any of `%gate-order-locks`: the manager's lock, and the
-  graph's `schema-lock`, `views-lock`, `watermark-lock`, `txn-lock`
+  holds any of `%gate-order-locks`: the manager's lock (its
+  `tried-lock-mutex`), the `schema-lock` of the graph's schema, and
+  the graph's `views-lock`, `watermark-lock`, `txn-lock`
   and, on a peer, `lamport-lock`, `peer-conflicts-lock`,
   `peer-rejections-lock`, `field-stamps-lock`, `node-origins-lock`,
   `disclosures-lock` (each where the slot is bound;
@@ -279,9 +308,11 @@ modify `graph-db.asd`, `graph-class.lisp`, `memory-graph.lisp`,
   tasks 5 and 6 gate (`%atomic-cl-store`, `replace-peer-file`,
   `append-to-peer-log`, the writers of the lamport, cursor and ack
   files, `write-store-migration-record`).
-- **The switch.** `tests/scratch.lisp` sets `graph-db::*gate-tripwire*`
-  to T when it is loaded and the symbol exists, so every test system
-  runs with it on.
+- **The switch.** `graph-db/test-scratch` depends on `graph-db/core`
+  on every system (today on Windows alone), and `tests/scratch.lisp`
+  sets `graph-db::*gate-tripwire*` to T when it is loaded, so every
+  test system runs with it on. `graph-db/perf-test`'s first file sets
+  it back to NIL: a bench measures the engine as a consumer runs it.
 
 - [ ] **Step 1: the failing tests:**
   - `tripwire-order-names-the-lock`: with the manager's lock held and
@@ -300,7 +331,8 @@ modify `graph-db.asd`, `graph-class.lisp`, `memory-graph.lisp`,
     fingerprint is `equal` to itself taken again; after one octet of
     `heap.dat` changes, after a file is added, and after a file grows
     by a hole, it is not.
-  - `tripwire-is-on-in-the-suites`: `*gate-tripwire*` is T.
+  - `tripwire-is-on-in-the-suites`: `*gate-tripwire*` is T. And in
+    `tests/perf/`, a check in `run-perf`'s start that it is NIL.
 - [ ] **Step 2:** run; expected: undefined names.
 - [ ] **Step 3:** implement. `%tripwire-check` compares the path's
   head with each root and passes a path whose next name is in
@@ -328,6 +360,7 @@ under the lock.
 | `call-with-commits-held-off` (F1, F2, G1, G2, G4, G5, G7 to G9) | the gate, then the lock |
 | `%count-refresh`'s repair (R2) | the gate, then the lock |
 | `regenerate-vector-segments`, `reset-vector-segment` (G10, G11) | the gate, then the lock |
+| `prepare-count-pass` | an apply without writes records nothing in `count-journal.dat`, and does not make the file |
 
 - [ ] **Step 1: the failing tests.** A helper
   `(%sg-held-p graph thunk)` closes GRAPH's gate, runs THUNK in a
@@ -341,7 +374,12 @@ under the lock.
     `-a-segment-reset`: each is held.
   - `gate-lets-a-reading-transaction-commit`: a `with-transaction`
     that reads one node returns while the gate is closed, and the
-    store's mark has moved.
+    store's mark has moved. Its twin on a store with a count
+    declaration: the same, and `count-journal.dat` is octet for octet
+    as it was (and is not made by a reading commit on a fresh store).
+  - Each "held" test has its twin on a memory graph where the path
+    exists there (a commit, an index build, a view rebuild, a segment
+    reset).
   - `gate-lets-a-snapshot-read`: `map-vertices` outside a transaction
     returns while the gate is closed.
   - `commit-waits-inside-its-deadline`: a commit under
@@ -353,7 +391,9 @@ under the lock.
 - [ ] **Step 4:** `store-gate-suite`; then the suites that take these
   paths, each green with the order check on: `store-flush-suite`,
   `open-hygiene-suite`, `commit-feed-suite`, `peer-feed-suite`,
-  `peer-recovery-suite`, `count-journal-suite`, `detach-suite`. A
+  `peer-recovery-suite`, `count-journal-suite` (its kill tests are the
+  guard for the count journal's change), `memory-graph-suite`,
+  `memory-log-suite`, `detach-suite`. A
   `gate-order-error` from any of them names a path this table missed:
   add it here, with a line in the plan's "Built" section.
 - [ ] **Step 5:** CHANGELOG (Unreleased, Added: the gate); commit.
@@ -368,7 +408,7 @@ lock, the gate moves out to the caller.
 
 | Writer (audit row) | Gate |
 |---|---|
-| `save-schema` (E1, E2) | whole |
+| `instantiate-node-type`, `%ensure-type-in-store`, `update-schema` (E1, E2) | before each takes the schema's lock: every caller of `save-schema` holds it |
 | `save-views`, `delete-view`; `install-view`'s first save (F1, F3, F4) | whole; `install-view` enters before its first `get-view-table-for-class` |
 | `rebuild-secondary-indexes`, `rebuild-unique-indexes`, `drop-unique-indexes` (G3, G6) | whole |
 | `rebuild-vector-segment`, `presize-vector-segment` (G10, G13) | whole |
@@ -376,14 +416,16 @@ lock, the gate moves out to the caller.
 | `gc-heap` (H1) | each run of at most 1,024 frees |
 | `compact-vertices`, `compact-edges` (H2, H3) | whole |
 | `recreate-graph` (K1) | each batch of applies; `replay`'s delete of `migrations.sexp` |
-| `write-store-migration-record` (L1) | whole |
+| `migrate-store`, `stamp-store-migration-record` (L1) | around each write of the record: the writer takes a location, and the open's own calls come before the store is open |
 | `peer-observe-lamport`, `record-peer-rejection`, `resolve-peer-conflict`, `clear-resolved-peer-conflicts`, `clear-peer-rejections` (A9, D1) | whole |
 | `persist-peer-pull-cursor`, `persist-peer-push-ack`, the delete of `resync-needed.dat` in `peer-sync` (B4 to B6) | whole |
 | `set-store-recovery-policy` (M1) | none: written to `policy.dat.tmp`, flushed, renamed |
 | `write-disclosure` (C1) | none: flushed (`.tmp`, fsync, rename, directory fsync), and `"disclosed"` joins `*unheld-names*` |
 
 - [ ] **Step 1: the failing tests.** `gate-holds-<writer>` for each
-  row that says whole or each, with `%sg-held-p`; for a row "each",
+  row that says whole, before, around or each, with `%sg-held-p`, and
+  its twin on a memory graph for the schema, the views, the segment
+  rows and the peer rows; for a row "each",
   also that a close returns while the writer is between two pieces
   (the writer is given 5,000 pieces of work and the close returns
   before it ends). `policy-is-replaced-whole`: no moment of a
@@ -441,7 +483,10 @@ modify `graph.lisp`, `graph-class.lisp`, `posix.lisp`, `win32.lisp`,
 (defun %sweep-checkpoints (location))  ; deletes *.tmp; => the
                                        ; highest whole id or NIL
 (defun %held-octets (location))        ; octets of data in held files
-(defun %disk-room (path))              ; posix.lisp: statvfs
+(defun %volume-room (path))            ; posix.lisp: statvfs;
+                                       ; win32.lisp: %DISK-ROOM
+(defmethod checkpoint-graph ((graph memory-graph-mixin)))
+  ;; CHECKPOINT-MEMORY-GRAPH, => the image's position (task 9)
 (defvar *checkpoint-cut* nil)          ; tests: a function called
                                        ; with a step's number
 ```
@@ -449,41 +494,55 @@ modify `graph.lisp`, `graph-class.lisp`, `posix.lisp`, `win32.lisp`,
 `checkpoint-graph`, with the store's `checkpoint-lock` held
 throughout, by the design's section 5:
 
-1. `check-store-not-stopped`; a log in doubt signals the same error.
-   A graph without a gate (a memory graph) signals a `type-error`:
-   it has `checkpoint-memory-graph`. `%disk-room`, when it answers,
-   must be at least `%held-octets` and a tenth more, or
-   `disk-room-low-error`.
+1. The thread holds the manager's lock: `checkpoint-inside-write-
+   error`. The manager is not accepting (a closed store, a shadow
+   being loaded): `store-not-accepting-error`. The store keeps no
+   commit log (one made under `*commits-to-files-p*`): an `error` that
+   says so. `check-store-not-stopped`; a log in doubt signals the same
+   error. `%volume-room`, when it answers, must be at least
+   `%held-octets` and a tenth more, or `disk-room-low-error`.
 2. `close-store-gate`.
 3. `commit-log-flush`.
-4. Read the mark, under the `watermark-lock`. If it equals
-   `graph-checkpoint-id` and no commit with a record came since,
-   open the gate and return it. Else delete a `<id>.tmp/` left there,
-   and copy each of `%held-files` but `transaction-id.dat` with
-   `%copy-file-sparse` into `<id>.tmp/`; write the mark into the
-   copy's `transaction-id.dat`. With the tripwire on: the store's root
-   is in `*tripwire-roots*` for the copy's time, and
-   `%held-fingerprint` (but `transaction-id.dat`) is taken before and
-   after; a difference signals `gate-passed-error` with the names.
+4. If the gate's `passes` is what it was at the last checkpoint of
+   this open, open the gate and return `graph-checkpoint-id`. Else
+   read the mark, under the `watermark-lock`; delete a `<id>.tmp/`
+   left there; copy each of `%held-files` but `transaction-id.dat`
+   and names that end in `.tmp` with `%copy-file-sparse` into
+   `<id>.tmp/`; write the mark into the copy's `transaction-id.dat`.
+   With the tripwire on: the store's root is in `*tripwire-roots*`
+   for the copy's time, and `%held-fingerprint` (but
+   `transaction-id.dat`, `policy.dat` and `.tmp` names) is taken
+   before and after; a difference signals `gate-passed-error` with
+   the names.
 5. Open the gate: on every way out of steps 2 to 4.
 6. `check-store-not-stopped` and the log's doubt again;
    `flush-store-files` on `<id>.tmp/`.
 7. Rename to `<id>/`; flush `checkpoints/`, and the store's directory
-   when `checkpoints/` was made here.
-8. Set the slot; delete the whole checkpoints below it; flush
-   `checkpoints/`; `commit-log-retire-soon`.
+   when `checkpoints/` was made here. When `<id>/` is there already
+   (the last one's id): it is renamed to `<id>.old/` first and deleted
+   after.
+8. Set the slot and the `passes` it was taken at; delete the whole
+   checkpoints below it; flush `checkpoints/`;
+   `commit-log-retire-soon`.
 
 A failure after step 2 deletes `<id>.tmp/` and signals what failed.
 `*checkpoint-cut*`, when set, is called after each step with its
 number; a test's function leaves by `throw`, as a kill would.
 
-`%disk-room` in `posix.lisp`: `statvfs` through CFFI, `f_frsize` times
-`f_bavail`; Linux reads them at octets 8 and 32 (each 8 octets),
-macOS at 8 (8 octets) and 24 (4 octets); another system answers NIL.
+`%volume-room` in `posix.lisp`: `statvfs` through CFFI, `f_frsize`
+times `f_bavail`; Linux reads them at octets 8 and 32 (each 8 octets),
+macOS at 8 (8 octets) and 24 (4 octets; from memory of the header:
+CI's macOS lane runs `volume-room-is-near-df`); another system answers
+NIL. In `win32.lisp` it calls `%disk-room`.
 
-The open (`%open-graph-1`, after the marker is written):
-`%sweep-checkpoints`, and the slot is set. `close-graph`'s `:around`
-takes the `checkpoint-lock` first.
+`%sweep-checkpoints`: deletes each `*.tmp/`; renames an `<id>.old/`
+back when there is no `<id>/`, and deletes it otherwise; deletes every
+whole checkpoint below the highest; flushes `checkpoints/`.
+
+The open (`%open-graph-1` and the memory graph's): `%sweep-checkpoints`
+and the slot, as soon as the graph object is there and before its log
+is opened: `retire-log-at-open` must find the id, on a recovering open
+too. `close-graph`'s `:around` takes the `checkpoint-lock` first.
 
 - [ ] **Step 1: the failing tests** (`checkpoint-suite`). A helper
   `(%ck-open-copy graph id)` copies `checkpoints/<id>/` to a scratch
@@ -507,11 +566,21 @@ takes the `checkpoint-lock` first.
   - `checkpoint-cut-at-each-step`: for each step 2 to 8, a cut there;
     the gate is open, a commit goes through, an open afterwards finds
     the checkpoint it should (none or the one before for 2 to 6, the
-    new one for 7 and 8) and no `.tmp`.
+    new one for 7 and 8), one directory in `checkpoints/` and no
+    more. The same with the last one's id (writers without a record
+    between the two): a cut between the two renames leaves the old
+    one, put back by the open.
+  - `checkpoint-after-an-unlogged-change-is-new`: after `ensure-index`
+    alone, a checkpoint has the same id and holds the index.
+  - `checkpoint-under-the-manager-lock-signals`,
+    `checkpoint-of-a-closed-store-refuses`,
+    `checkpoint-without-a-log-refuses`.
   - `checkpoint-of-a-stopped-store-refuses`,
     `checkpoint-of-a-store-that-stops-fails` (the store is stopped by
     `*checkpoint-cut*` at step 4), `checkpoint-without-room-refuses`
-    (`%disk-room` swapped), `checkpoint-of-a-memory-graph-refuses`.
+    (`%volume-room` swapped), and `commits-do-not-ask-volume-room`
+    (a commit with `%volume-room` swapped for a function that signals
+    goes through).
   - `checkpoint-with-readers`: 4 threads read in `with-transaction`
     while a checkpoint of a store of 20,000 nodes runs with a sleep of
     0.5 s at step 4; each completes at least one read during it.
@@ -520,12 +589,12 @@ takes the `checkpoint-lock` first.
     writers' check switched off for it, `gate-passed-error`.
   - `open-sweeps-tmp-checkpoints`, `open-reads-the-checkpoint-id`,
     `close-waits-for-a-checkpoint`.
-  - `disk-room-is-near-df`: within a tenth of `df --output=avail`'s
-    answer for the scratch directory (Linux; skipped elsewhere).
+  - `volume-room-is-near-df`: within a tenth of `df -k`'s available
+    column for the scratch directory (Linux and macOS; skipped
+    elsewhere).
 - [ ] **Step 2:** run; expected: undefined names.
 - [ ] **Step 3:** implement `checkpoint.lisp`, the open's sweep, the
-  close's lock, `%disk-room` (and Windows' unchanged twin's
-  docstring), the exports.
+  close's lock, `%volume-room` and its Windows twin, the exports.
 - [ ] **Step 4:** `checkpoint-suite`, `store-gate-suite`,
   `store-flush-suite`, `open-hygiene-suite`, `store-files-suite`,
   and the suite of `migrate-graph` (an open leaves a store's files as
@@ -549,7 +618,8 @@ takes the `checkpoint-lock` first.
     the id are gone after `retire-log`.
   - `open-keeps-the-log-above-a-checkpoint`: a close and an open of a
     plain store leave those records (today an open leaves a plain
-    store's log empty).
+    store's log empty); and its twin, a copy of the open store opened
+    with `:if-not-closed :recover`.
   - `a-newer-checkpoint-lets-the-log-go`.
   - the same first test for a master, a hub and a device (the
     device's floor is also its hub's acknowledgement).
@@ -578,10 +648,14 @@ takes the `checkpoint-lock` first.
 - The shadow's copy and the migration's way back pass
   `:except '("checkpoints") :flush t`. The tests that copy an open
   store pass neither.
-- `%write-memory-checkpoint`, in its hold of the manager's lock and
-  after the image: copies every held file but `graph.img` to
-  `checkpoints/<position, 16 hex>.tmp/`, flushes, renames, deletes
-  the ones before (task 7's steps 4 and 6 to 8, the same functions).
+- `%write-memory-checkpoint` closes the gate, then takes the
+  manager's lock. After the image it copies every held file but
+  `graph.img` and `.tmp` names to `checkpoints/<position, 16
+  hex>.tmp/`, flushes, renames, deletes the ones before (task 7's
+  steps 4 and 6 to 8, the same functions). A caller that holds the
+  manager's lock or is past the gate gets `checkpoint-inside-write-
+  error`; each engine caller is read for that first.
+- `checkpoint-graph`'s method for a memory graph.
 - `compact-device` leaves no `checkpoints/`, on disk and in memory.
 
 - [ ] **Step 1: the failing tests:**
@@ -593,8 +667,11 @@ takes the `checkpoint-lock` first.
   `memory-checkpoint-copies-its-other-files` (the schema, a vector
   segment, and on a memory device the peer files, each equal to the
   store's), `memory-checkpoint-keeps-one`,
-  `memory-close-takes-one`, `compact-device-leaves-no-checkpoint`
-  (both backends).
+  `memory-close-takes-one`, `memory-close-of-a-hub-in-session`
+  (a close while a stubbed device session writes a rejection and the
+  Lamport counter in a loop: the close returns and its checkpoint is
+  whole), `checkpoint-graph-of-a-memory-graph`,
+  `compact-device-leaves-no-checkpoint` (both backends).
 - [ ] **Step 2:** run; expected: each fails.
 - [ ] **Step 3:** implement.
 - [ ] **Step 4:** `checkpoint-suite`, `memory-graph-suite`,
@@ -627,7 +704,9 @@ takes the `checkpoint-lock` first.
   for a store of 500,000 small nodes: `held` (steps 2 to 5), `whole`
   (steps 1 to 8), and `commits-meanwhile`, how many reading
   transactions completed during `held`.
-- [ ] **Step 4: the numbers after,** by turns with task 1's tree,
+- [ ] **Step 4: the numbers after,** with the tripwire off (step 3
+  of task 3 sees to `run-perf`; the standalone benches never load the
+  tests' system), by turns with task 1's tree,
   three rounds, on the development host: `bench-commit-writers`,
   `close-flush-bench`, the memory graph's close. Then the same three,
   and `checkpoint-bench`, on the production host's data volume, by
