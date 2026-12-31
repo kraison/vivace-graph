@@ -7,7 +7,8 @@ commit is applied (#10083). Designed 2026-12-31 with Kevin. The
 decisions in section 1 are his; the choices in section 13 are mine,
 for him to confirm or change. A reviewer read it as its builder would
 and checked its claims against the code; what that changed is on
-#10082. Not approved yet. Nothing here is built.
+#10082. Approved by Kevin on 2026-12-31 with section 13's choices as
+written. Section 16 is what the audits of unit 0 changed afterwards.
 
 ## 0. The problem
 
@@ -529,3 +530,98 @@ Left to the plan, with this as a start:
    the architecture figures, the CHANGELOG.
 
 No release says that a store survives a power loss before unit 5.
+
+## 16. What the audits changed (2026-12-31)
+
+Unit 0's audits are whole in
+`../notes/2026-12-31-checkpoints-audits.md`; the callers' audit is a
+comment on #10082. Each point below is my reading of them, and binds
+the plan of the unit it names. The ones marked **for Kevin** change
+what section 2 promises or what section 10 left open.
+
+**Unit 1 (the close, the marker, the system directory):**
+
+1. **An open writes before its marker today.** `schema.dat` is
+   rewritten by every open, each vector segment's header is stamped,
+   and a store whose declarations changed while it was closed has its
+   views, its spatial index and its segments rebuilt, all before
+   `.dirty`. So the marker is written, and flushed with its directory,
+   before the first of those, and a make writes it first of all.
+2. **A clean close flushes the mapped tables and the log alone.** The
+   close flushes every file a checkpoint holds by walking the
+   directory, not from a list of writers: a list would miss the next
+   file someone adds.
+3. **A dump is flushed too** (`snapshot`'s file, before its rename).
+   The design left `txn-log/` out; a consumer that restores from dumps
+   after a power loss reads the newest one.
+4. **The refusal of section 6 is switched on in unit 5**, with the
+   store's own checkpoints. Until then an open that sees a power loss
+   under `:recover` warns and goes on as today (the callers' audit).
+5. **The engine's own report tells the operator to delete `.dirty`.**
+   After a power loss that vouches for files nobody checked; the
+   report for that case says so instead.
+
+**Unit 2 (the gate, the checkpoint):**
+
+6. **The gate closes before `plan-writes`, not before the append.** A
+   commit writes the store's files before its log record: a declared
+   index's first map and its root file, a vector segment's growth, a
+   peer's Lamport counter and conflicts.
+7. **A file replaced by a rename is not safe by that alone.** The root
+   files (`views.dat`, the four index root files) hold addresses into
+   `indexes.dat`; one renamed in during the copy can name a root the
+   copied `indexes.dat` lacks. Section 5's rule becomes: every write
+   to a held file is made past the gate.
+8. **For Kevin: a read that has to write waits at the gate.** Two
+   reads write today: a scan that asks the type index for a type id
+   past its file's capacity extends the file, and a count lookup
+   rebuilds stale counts. Section 2 says readers do not wait; those
+   two do, for the copy's time, and no other read does.
+9. **The tripwire sits lower than `set-byte`.** `serialize-uint64` on
+   a mapped file, the B+ tree's page copy, the hash table's journal
+   copy and the growth of a mapped file all pass the three generic
+   writes by.
+10. **About twenty writers hold no lock a commit takes** (the notes,
+    Part 1, list 2): `gc-heap`, the compactions, the batched segment
+    rebuild, schema and view saves, a peer's cursors and its lists.
+    Each gets the gate by hand, and the tripwire is how a missed one
+    is found.
+11. **`%copy-directory-tree` gets the exclusion as an argument.** Its
+    two engine callers leave `checkpoints/` out; the tests that copy
+    an open store to stand for a kill want it copied.
+12. **A memory device's `compact-device` deletes `checkpoints/`**: it
+    promises that nothing from before it survives.
+
+**Unit 3 (the restore, the count):**
+
+13. **The replay raises a peer's Lamport counter** from each record it
+    applies. Today no replay does, and a restored counter can be below
+    ops that are in the log.
+14. **A file that says what the other side holds is not restored**: a
+    hub's `disclosed/`. It joins `tx/` among what a checkpoint leaves
+    out, and its writes are flushed. A hub restored without it would
+    never purge what it shipped since the checkpoint.
+15. **To sort into section 8's kinds, beyond its list:** a type a
+    store adopts from another store's declaration at its first node
+    (`schema.dat` changes and the open does not redo it; a replayed
+    node of that type would not decode); `replay` on an open store
+    (no lock and no record today); `conflicts.dat` and
+    `rejections.dat`; `delete-view`, `reset-vector-segment`, a
+    migration's record, `policy.dat`.
+
+**Unit 4 (a device), for Kevin:**
+
+16. **A device on disk does not stand the replay of its own op on a
+    node that only a lost pull brought**: the update's apply signals,
+    and every open fails at the same record. A memory device stands it
+    because its apply is a plain put. Section 10's "a memory device
+    meets the same case today" does not carry over. The ways I see: the
+    replay of a restored device reconciles as a filtered slave's apply
+    does (an update of an absent node becomes a create, a delete of
+    one is dropped) and the full sync mends the rest; a pull becomes a
+    change of kind 3; or a pull gets a log record. To be decided with
+    the test's result before unit 4.
+
+**Found on the way, with issues of their own:** opening a count
+journal writes a zero at its last octet; a path's flush on macOS is a
+plain `fsync`, not `F_FULLFSYNC`.
