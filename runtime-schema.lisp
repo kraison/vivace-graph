@@ -51,6 +51,8 @@ the lock exactly once (GH #172, review round 2)."
                 (with-sidecar-output ()
                   (format s "~S~%" plist))
                 (finish-output s))
+              ;; A flush that fails degrades as a write does (GH #10118).
+              (%flush-written file :new-p t)
               t)
           (error () nil)))))
 

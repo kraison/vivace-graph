@@ -152,6 +152,11 @@ REGISTRY-INTERN's outer WITH-RECURSIVE-LOCK-HELD -- #186)."
                                                 :readably t)
                            (format s "~S~%" (list :name name :id id)))
                          (finish-output s))
+                       ;; On the disk before the id is used (GH #10118).
+                       (%flush-written
+                        (%store-registry-file
+                         (store-registry-location registry))
+                        :new-p t)
                        (setf (gethash name (store-registry-names registry))
                              id)
                        (setf (store-registry-next registry) (1+ id))

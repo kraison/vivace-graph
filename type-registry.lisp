@@ -185,7 +185,10 @@ append lock."
                             :if-does-not-exist :create)
       (with-sidecar-output (:package :keyword)
         (format s "~S~%" record))
-      (finish-output s))))
+      (finish-output s))
+    ;; On the disk before the id is used (GH #10118; the checkpoint
+    ;; design, 9).  With its directory: the lock makes the file empty.
+    (%flush-written file :new-p t)))
 
 (defun %registry-assign (registry symbol parent)
   "Assign SYMBOL a fresh id under PARENT and persist it.  Caller holds the

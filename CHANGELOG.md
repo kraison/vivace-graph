@@ -53,6 +53,15 @@ between releases; cutting a release renames it to the new version and dates it.
   is killed at shutdown and started after the boot reads as
   `:power-loss` too: no file tells an orderly shutdown from a power
   cut.
+- **The system directory's writes reach the disk** (#10118). The
+  clock's ceiling, each line of the type registry, the store registry,
+  the clock's journal and the schema manifest, and a restore's
+  manifest are flushed before what they record is used; a file made
+  there is flushed with its directory. Until now a power loss could
+  take back the ceiling, and ids below it were then issued a second
+  time. A ceiling or a registry line that cannot be flushed signals,
+  and the id it guarded is not handed out. The cost is one flush for
+  each block of 4,096 ids and one for each new type or store name.
 - **A commit is on the disk when it returns** (#10077, the second unit
   of #10085). A plain store on disk keeps one commit log,
   `tx/log-<number>.vgl`: a commit's record is appended under the commit

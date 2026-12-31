@@ -846,3 +846,181 @@ BOOT, and copy it to COPY while it is open.  => COPY's name."
             (is (= 1 (warnings-of "boot-b" lost)))
             (is (= 0 (warnings-of "boot-a" killed))))
           (collect-garbage))))))
+
+;;; The system directory (spec 9; the plan's task 7): each write there
+;;; is on the disk before what it records is used.
+
+(defun %sfl-flushed-p (events kind suffix)
+  (and (%sfl-position events kind suffix) t))
+
+(test the-clock-s-ceiling-is-flushed-each-time-it-moves
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (c (open-system-clock root :block-size 4))
+           (events '()))
+      (unwind-protect
+           (progn
+             (with-flushes-recorded (events)
+               (dotimes (i 10) (clock-next-epoch c)))
+             (is (<= 2 (count-if
+                        (lambda (e)
+                          (and (eq :file (first e))
+                               (%sfl-ends-with "system-clock.dat"
+                                               (second e))))
+                        events))
+                 "ten ids over blocks of four move the ceiling twice ~
+                  at least: ~S" events))
+        (close-system-clock c)))))
+
+(test a-ceiling-that-cannot-be-flushed-issues-no-id
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (c (open-system-clock root :block-size 4))
+           (issued '()))
+      (unwind-protect
+           (let ((ceiling (graph-db::system-clock-ceiling c)))
+             (signals error
+               (with-failing-flush ("system-clock.dat")
+                 (dotimes (i 20) (push (clock-next-epoch c) issued))))
+             (is (= ceiling (graph-db::system-clock-ceiling c))
+                 "the ceiling in memory did not move")
+             (is (every (lambda (id) (< id ceiling)) issued)
+                 "no id at or above the ceiling was issued: ~S" issued)
+             (is (> (clock-next-epoch c) (reduce #'max issued))))
+        (close-system-clock c)))))
+
+(test a-new-clock-s-file-is-flushed-with-its-directory
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)) (events '()) c)
+      (with-flushes-recorded (events)
+        (setf c (open-system-clock root)))
+      (close-system-clock c)
+      (setf events (reverse events))
+      (let ((file (%sfl-position events :file "system-clock.dat")))
+        (is-true file)
+        (is-true (and file
+                      (position (list :directory root) events
+                                :test #'equal :start file)))))))
+
+(test the-clock-s-journal-is-flushed-at-each-line
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (c (open-system-clock root))
+           (events '()))
+      (unwind-protect
+           (progn
+             (with-flushes-recorded (events)
+               (graph-db::journal-append c :attach :store :sfl-a)
+               (graph-db::journal-append c :detach :store :sfl-a))
+             (setf events (reverse events))
+             (is (= 2 (count-if
+                       (lambda (e)
+                         (and (eq :file (first e))
+                              (%sfl-ends-with "system-journal.log"
+                                              (second e))))
+                       events)))
+             (is-true (position (list :directory root) events
+                                :test #'equal)
+                      "the journal's first line flushes its directory"))
+        (close-system-clock c)))))
+
+(test a-journal-cut-short-is-flushed-before-it-takes-the-name
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (c (open-system-clock root)))
+      (unwind-protect
+           (progn
+             (graph-db::journal-append c :attach :store :sfl-a)
+             (graph-db::journal-append c :detach :store :sfl-a)
+             (let* ((file (graph-db::%clock-journal-file root))
+                    (events (%sfl-events
+                             (lambda ()
+                               (graph-db::%journal-truncate-to
+                                c file 8))))
+                    (tmp (%sfl-position events :file "system-journal.tmp"))
+                    (renamed (%sfl-position events :rename
+                                            "system-journal.log")))
+               (is-true (and tmp renamed (< tmp renamed)))
+               (is-true (and renamed
+                             (position (list :directory root) events
+                                       :test #'equal :start renamed)))))
+        (close-system-clock c)))))
+
+(test a-new-type-s-registry-line-is-flushed
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (r (graph-db::open-type-registry root))
+           (events '()))
+      (with-flushes-recorded (events)
+        (graph-db::registry-intern r 'sfl-reg-a :vertex))
+      (setf events (reverse events))
+      (let ((file (%sfl-position events :file "type-registry.log")))
+        (is-true file)
+        (is-true (and file
+                      (position (list :directory root) events
+                                :test #'equal :start file))
+                 "a line in the system directory flushes it too")))))
+
+(test a-type-s-line-that-cannot-be-flushed-is-not-handed-out
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (r (graph-db::open-type-registry root)))
+      (signals error
+        (with-failing-flush ("type-registry.log")
+          (graph-db::registry-intern r 'sfl-reg-b :vertex)))
+      (let ((b (graph-db::registry-intern r 'sfl-reg-b :vertex))
+            (c (graph-db::registry-intern r 'sfl-reg-c :vertex)))
+        (is (integerp b))
+        (is (/= b c))))))
+
+(test a-new-store-s-registry-line-is-flushed
+  (with-temp-directory (sys)
+    (let ((graph-db::*system-directory* (namestring sys))
+          (graph-db::*store-registry* nil)
+          (events '()))
+      (with-flushes-recorded (events)
+        (store-registry-intern :sfl-store-a))
+      (is-true (%sfl-flushed-p events :file "store-registry.log"))
+      (is-true (position (list :directory (namestring sys)) events
+                         :test #'equal)))))
+
+(test a-store-s-line-that-cannot-be-flushed-is-not-handed-out
+  (with-temp-directory (sys)
+    (let ((graph-db::*system-directory* (namestring sys))
+          (graph-db::*store-registry* nil))
+      (signals error
+        (with-failing-flush ("store-registry.log")
+          (store-registry-intern :sfl-store-b)))
+      (is-false (gethash :sfl-store-b
+                         (graph-db::store-registry-names
+                          (graph-db::ensure-store-registry)))
+                "the id is not in memory before its line is flushed")
+      (let ((b (store-registry-intern :sfl-store-b))
+            (c (store-registry-intern :sfl-store-c)))
+        (is (integerp b))
+        (is (/= b c))))))
+
+(test the-schema-manifest-is-flushed-or-answers-nil
+  (with-temp-directory (sys)
+    (let ((graph-db::*system-directory* (namestring sys))
+          (graph-db::*type-registry* nil)
+          (events '()))
+      (is-true (with-flushes-recorded (events)
+                 (graph-db::%write-schema-manifest-record
+                  '(:kind :sfl :name "a"))))
+      (is-true (%sfl-flushed-p events :file "schema-manifest.dat"))
+      (is-false (with-failing-flush ("schema-manifest.dat")
+                  (graph-db::%write-schema-manifest-record
+                   '(:kind :sfl :name "b")))))))
+
+(test a-restore-s-manifest-is-flushed
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (c (open-system-clock root))
+           (events '()))
+      (unwind-protect
+           (progn
+             (with-flushes-recorded (events)
+               (graph-db::%write-manifest c '(:at 5 :stores ())))
+             (is-true (%sfl-flushed-p events :file ".manifest")))
+        (close-system-clock c)))))
