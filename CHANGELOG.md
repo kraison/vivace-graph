@@ -23,6 +23,13 @@ between releases; cutting a release renames it to the new version and dates it.
   torn) or `:log-in-doubt`. `store-closed-cleanly-p` answers as
   before. An older engine that opens the store writes a marker
   without the second line, which reads as `:killed`.
+- **An open and a make write their marker first** (#10118). The
+  marker is on the disk before a make creates a file and before an
+  open rewrites `schema.dat` or builds an index again, where it used
+  to follow them. An open that is refused or fails before it changed
+  the store flushes the store's files, then deletes the marker it
+  wrote; if that flush fails the marker stays. A recovering open
+  keeps the marker it found until it recovers.
 - **A commit is on the disk when it returns** (#10077, the second unit
   of #10085). A plain store on disk keeps one commit log,
   `tx/log-<number>.vgl`: a commit's record is appended under the commit

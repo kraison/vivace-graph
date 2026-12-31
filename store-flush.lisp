@@ -89,6 +89,15 @@ the marker is on the disk before what follows.  => its path."
     (%posix-fsync-directory (%store-root location))
     path))
 
+(defun %take-marker-away (location)
+  "Flush what LOCATION holds, delete its marker, flush LOCATION: a
+store without its marker is whole on the disk (spec 6).  Signals
+when a flush fails, and then the marker stays."
+  (flush-store-files location)
+  (let ((path (%marker-path location)))
+    (when (probe-file path) (%delete-file path)))
+  (%posix-fsync-directory (%store-root location)))
+
 (defun %read-marker (location)
   "=> whether LOCATION holds a marker; the boot identity in it, a string
 or NIL; and whether it has an identity line at all.  An older engine's

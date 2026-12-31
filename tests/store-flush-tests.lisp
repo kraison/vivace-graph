@@ -14,7 +14,7 @@
 
 (in-suite store-flush-suite)
 
-(defun %sf-call-with-flushes (note thunk)
+(defun %sfl-call-with-flushes (note thunk)
   "Run THUNK with both flush primitives calling NOTE, with :FILE or
 :DIRECTORY and the path, before they flush."
   (let ((file (fdefinition 'graph-db::%posix-fsync-file))
@@ -36,20 +36,20 @@
 (defmacro with-flushes-recorded ((var) &body body)
   "BODY with each flush pushed onto VAR as (:FILE PATH) or
 (:DIRECTORY PATH), the newest first."
-  `(%sf-call-with-flushes
+  `(%sfl-call-with-flushes
     (lambda (kind path) (push (list kind (namestring path)) ,var))
     (lambda () ,@body)))
 
 (defmacro with-failing-flush ((substring) &body body)
   "BODY with a flush of a path that holds SUBSTRING signalling."
-  `(%sf-call-with-flushes
+  `(%sfl-call-with-flushes
     (lambda (kind path)
       (declare (ignore kind))
       (when (search ,substring (namestring path))
         (error "a flush made to fail: ~A" path)))
     (lambda () ,@body)))
 
-(defun %sf-touch (root name)
+(defun %sfl-touch (root name)
   "Make the file NAME, a relative path, under ROOT, with one line."
   (let ((file (concatenate 'string root name)))
     (ensure-directories-exist file)
@@ -57,7 +57,7 @@
       (write-line "x" out))
     file))
 
-(defun %sf-relative (root paths)
+(defun %sfl-relative (root paths)
   "PATHS without ROOT in front, in their order."
   (mapcar (lambda (path)
             (let ((path (namestring path)))
@@ -67,29 +67,29 @@
                   path)))
           paths))
 
-(defparameter *sf-names*
+(defparameter *sfl-names*
   '("heap.dat" ".dirty" "vertex/table.dat" "applied-ops/config.dat"
     "tx/log-1.vgl" "txn-log/snap-1" "checkpoints/0001/heap.dat"
     "deep/tx/kept.dat")
   "A store's directory in small: held and unheld names.")
 
-(defparameter *sf-held*
+(defparameter *sfl-held*
   '("applied-ops/config.dat" "deep/tx/kept.dat" "heap.dat"
     "vertex/table.dat")
   "The names of *SF-NAMES* that a checkpoint holds, sorted.")
 
-(defun %sf-populate (root)
-  (dolist (name *sf-names*) (%sf-touch root name)))
+(defun %sfl-populate (root)
+  (dolist (name *sfl-names*) (%sfl-touch root name)))
 
 (test the-walk-holds-all-but-the-unheld-names
   (with-temp-directory (dir)
     (let ((root (namestring dir)))
-      (%sf-populate root)
+      (%sfl-populate root)
       (multiple-value-bind (files directories)
           (graph-db::%held-files root)
-        (is (equal *sf-held*
-                   (sort (%sf-relative root files) #'string<)))
-        (let ((relative (%sf-relative root directories)))
+        (is (equal *sfl-held*
+                   (sort (%sfl-relative root files) #'string<)))
+        (let ((relative (%sfl-relative root directories)))
           (is (equal "" (car (last relative)))
               "the store's own directory comes last: ~S" relative)
           (is (equal '("applied-ops/" "deep/" "deep/tx/" "vertex/")
@@ -101,9 +101,9 @@
 (test the-walk-takes-a-location-without-its-last-slash
   (with-temp-directory (dir)
     (let ((root (namestring dir)))
-      (%sf-populate root)
-      (is (equal *sf-held*
-                 (sort (%sf-relative
+      (%sfl-populate root)
+      (is (equal *sfl-held*
+                 (sort (%sfl-relative
                         root (graph-db::%held-files
                               (string-right-trim "/" root)))
                        #'string<))))))
@@ -111,13 +111,13 @@
 (test the-flush-reaches-every-held-file-then-every-directory
   (with-temp-directory (dir)
     (let ((root (namestring dir)) (events '()))
-      (%sf-populate root)
+      (%sfl-populate root)
       (is (= 4 (with-flushes-recorded (events)
                  (graph-db::flush-store-files root))))
       (let* ((events (reverse events))
              (first-directory (position :directory events :key #'first)))
-        (is (equal *sf-held*
-                   (sort (%sf-relative
+        (is (equal *sfl-held*
+                   (sort (%sfl-relative
                           root
                           (mapcar #'second
                                   (subseq events 0 first-directory)))
@@ -132,8 +132,8 @@
   (with-temp-directory (dir)
     (let* ((root (namestring dir))
            (gone (concatenate 'string root "heap.dat")))
-      (%sf-populate root)
-      (is (= 3 (%sf-call-with-flushes
+      (%sfl-populate root)
+      (is (= 3 (%sfl-call-with-flushes
                 (lambda (kind path)
                   (declare (ignore kind))
                   (when (equal (namestring path) gone)
@@ -144,18 +144,18 @@
 (test the-walk-does-not-follow-a-link-to-a-directory
   (with-temp-directory (dir)
     (let ((root (namestring dir)))
-      (%sf-populate root)
+      (%sfl-populate root)
       (uiop:run-program (list "ln" "-s" root
                               (concatenate 'string root "loop")))
       (multiple-value-bind (files directories)
           (graph-db::%held-files root)
-        (is (member "loop" (%sf-relative root files) :test #'equal))
+        (is (member "loop" (%sfl-relative root files) :test #'equal))
         (is (= 5 (length directories)))))))
 
 (test a-flush-error-goes-on-to-the-caller
   (with-temp-directory (dir)
     (let ((root (namestring dir)))
-      (%sf-populate root)
+      (%sfl-populate root)
       (signals error
         (with-failing-flush ("vertex")
           (graph-db::flush-store-files root))))))
@@ -163,7 +163,7 @@
 (test a-written-file-is-flushed-and-a-new-one-with-its-directory
   (with-temp-directory (dir)
     (let* ((root (namestring dir))
-           (file (%sf-touch root "a.dat"))
+           (file (%sfl-touch root "a.dat"))
            (events '()))
       (with-flushes-recorded (events)
         (graph-db::%flush-written file))
@@ -176,10 +176,10 @@
 
 ;;; The marker and its kinds (spec 6; the plan's task 3).
 
-(defun %sf-marker (root)
+(defun %sfl-marker (root)
   (concatenate 'string root ".dirty"))
 
-(defun %sf-write-octets (file octets)
+(defun %sfl-write-octets (file octets)
   (with-open-file (out file :direction :output :if-exists :supersede
                             :element-type '(unsigned-byte 8))
     (write-sequence octets out)))
@@ -189,7 +189,7 @@
     (let ((root (namestring dir)))
       (is (eq :clean (graph-db:store-stop-kind root)))
       (with-cj-boot ("boot-a")
-        (is (equal (%sf-marker root)
+        (is (equal (%sfl-marker root)
                    (namestring (graph-db::%write-marker root))))
         (is (eq :killed (graph-db:store-stop-kind root))))
       (with-cj-boot ("boot-b")
@@ -226,7 +226,7 @@
                             (map 'vector #'char-code
                                  (format nil "12~%(1 2"))
                             (make-array 4096 :initial-element #xFF)))
-        (%sf-write-octets (%sf-marker root) octets)
+        (%sfl-write-octets (%sfl-marker root) octets)
         (with-cj-boot ("boot-a")
           (is (eq :killed (graph-db:store-stop-kind root))
               "a marker of ~D octets" (length octets)))))))
@@ -234,12 +234,12 @@
 (test a-marker-s-identity-is-never-evaluated
   (with-temp-directory (dir)
     (let ((root (namestring dir))
-          (flag (intern "*SF-READ-EVAL-RAN*" :graph-db/test)))
+          (flag (intern "*SFL-READ-EVAL-RAN*" :graph-db/test)))
       (setf (symbol-value flag) nil)
-      (%sf-write-octets
-       (%sf-marker root)
+      (%sfl-write-octets
+       (%sfl-marker root)
        (map 'vector #'char-code
-            (format nil "12~%#.(setf graph-db/test::*sf-read-eval-ran* t)")))
+            (format nil "12~%#.(setf graph-db/test::*sfl-read-eval-ran* t)")))
       (with-cj-boot ("boot-a")
         (is (eq :killed (graph-db:store-stop-kind root))))
       (is-false (symbol-value flag)))))
@@ -247,7 +247,7 @@
 (test a-log-in-doubt-comes-before-the-marker
   (with-temp-directory (dir)
     (let ((root (namestring dir)))
-      (%sf-touch root (concatenate 'string "tx/"
+      (%sfl-touch root (concatenate 'string "tx/"
                                    graph-db::*log-in-doubt-name*))
       (is (eq :log-in-doubt (graph-db:store-stop-kind root)))
       (with-cj-boot ("boot-a") (graph-db::%write-marker root))
@@ -258,7 +258,7 @@
     (let ((root (namestring dir)) (events '()))
       (with-flushes-recorded (events)
         (graph-db::%write-marker root))
-      (is (equal (list (list :file (%sf-marker root))
+      (is (equal (list (list :file (%sfl-marker root))
                        (list :directory root))
                  (reverse events))))))
 
@@ -266,7 +266,7 @@
   (with-temp-directory (dir)
     (let ((root (namestring dir)))
       (with-cj-boot ("boot-a") (graph-db::%write-marker root))
-      (with-open-file (in (%sf-marker root))
+      (with-open-file (in (%sfl-marker root))
         (is (integerp (read in)))
         (is (equal "boot-a" (read in))))
       (multiple-value-bind (present identity line-p)
@@ -281,3 +281,228 @@
       (with-cj-boot ("boot-a") (graph-db::%write-dirty-marker root))
       (with-cj-boot ("boot-b")
         (is (eq :power-loss (graph-db:store-stop-kind root)))))))
+
+;;; The marker comes first (spec 16, point 1; the plan's task 4).
+
+(def-vertex sfl-thing () ((label :type string)) :sfl-graph)
+(def-vertex sfl-mem-thing () ((label :type string)) :sfl-mem-graph)
+
+(defun %sfl-call-noting (symbol note thunk)
+  "Run THUNK with the engine function SYMBOL calling NOTE on its
+arguments before it runs."
+  (let ((orig (fdefinition symbol)))
+    (unwind-protect
+         (progn
+           (setf (fdefinition symbol)
+                 (lambda (&rest args)
+                   (apply note args)
+                   (apply orig args)))
+           (funcall thunk))
+      (setf (fdefinition symbol) orig))))
+
+(defun %sfl-events (thunk)
+  "Run THUNK.  => what it flushed, renamed and deleted, the oldest
+first: (:FILE PATH), (:DIRECTORY PATH), (:RENAME NEW), (:DELETE PATH)."
+  (let ((events '()))
+    (%sfl-call-noting
+     'graph-db::%delete-file
+     (lambda (path &rest keys)
+       (declare (ignore keys))
+       (push (list :delete (namestring path)) events))
+     (lambda ()
+       (%sfl-call-noting
+        'graph-db::%rename-file
+        (lambda (old new)
+          (declare (ignore old))
+          (push (list :rename (namestring new)) events))
+        (lambda ()
+          (with-flushes-recorded (events) (funcall thunk))))))
+    (reverse events)))
+
+(defun %sfl-ends-with (suffix string)
+  (let ((start (- (length string) (length suffix))))
+    (and (>= start 0) (string= suffix string :start2 start))))
+
+(defun %sfl-position (events kind suffix &key from-end)
+  "Where EVENTS has an event of KIND whose path ends with SUFFIX."
+  (position-if (lambda (event)
+                 (and (eq kind (first event))
+                      (%sfl-ends-with suffix (second event))))
+               events :from-end from-end))
+
+(defun %sfl-reset ()
+  "Close what an earlier test that failed left open, so that one
+failure is not reported as many."
+  (dolist (name '(:sfl-graph :sfl-mem-graph))
+    (let ((left (graph-db:lookup-graph name)))
+      (when left
+        (ignore-errors (close-graph left :snapshot-p nil))))))
+
+(defun %sfl-store (root &optional (labels '("kept")))
+  "A cleanly closed store of SF-THINGs under ROOT."
+  (%sfl-reset)
+  (let ((g (make-graph :sfl-graph root :buffer-pool-size 1000)))
+    (let ((*graph* g))
+      (dolist (label labels)
+        (with-transaction () (make-sfl-thing :label label))))
+    (close-graph g :snapshot-p nil)))
+
+(defun %sfl-labels (g)
+  "The sorted labels of G's SF-THING vertices."
+  (sort (map-vertices (lambda (v) (slot-value v 'label)) g
+                      :collect-p t :vertex-type 'sfl-thing)
+        #'string<))
+
+(defun %sfl-names-at-the-marker (root thunk)
+  "Run THUNK.  => the names ROOT held when its marker was first
+flushed, or :NEVER."
+  (let ((names :never))
+    (%sfl-call-with-flushes
+     (lambda (kind path)
+       (when (and (eq kind :file) (eq names :never)
+                  (%sfl-ends-with ".dirty" (namestring path)))
+         (setf names (graph-db::%posix-directory-names root))))
+     thunk)
+    names))
+
+(test a-make-writes-its-marker-before-any-other-file
+  (with-temp-directory (dir)
+    (%sfl-reset)
+    (let ((root (namestring dir)) g)
+      (is (equal '(".dirty")
+                 (%sfl-names-at-the-marker
+                  root (lambda ()
+                         (setf g (make-graph :sfl-graph root
+                                             :buffer-pool-size 1000))))))
+      (close-graph g :snapshot-p nil)
+      (collect-garbage))))
+
+(test an-open-writes-its-marker-before-it-rewrites-the-schema
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)) g)
+      (%sfl-store root)
+      (let* ((events (%sfl-events
+                      (lambda ()
+                        (setf g (open-graph :sfl-graph root
+                                            :buffer-pool-size 1000)))))
+             (marker (%sfl-position events :file ".dirty"))
+             (schema (%sfl-position events :rename "schema.dat")))
+        (is-true schema "an open still rewrites schema.dat: ~S" events)
+        (is-true marker "the marker was flushed")
+        (is-true (and marker schema (< marker schema)))
+        (is-true (and marker
+                 (equal (list :directory root) (nth (1+ marker) events)))
+            "the store's directory is flushed right after the marker"))
+      (close-graph g :snapshot-p nil)
+      (collect-garbage))))
+
+(test a-memory-make-writes-its-marker-before-any-other-file
+  (with-temp-directory (dir)
+    (%sfl-reset)
+    (let ((root (namestring dir)) g)
+      (is (equal '(".dirty")
+                 (%sfl-names-at-the-marker
+                  root (lambda ()
+                         (setf g (graph-db::make-memory-graph
+                                  :sfl-mem-graph root))))))
+      (close-graph g :snapshot-p nil)
+      (collect-garbage))))
+
+(test a-memory-open-writes-its-marker-before-it-rewrites-the-schema
+  (with-temp-directory (dir)
+    (%sfl-reset)
+    (let ((root (namestring dir)) g)
+      (close-graph (graph-db::make-memory-graph :sfl-mem-graph root))
+      (let* ((events (%sfl-events
+                      (lambda ()
+                        (setf g (graph-db::open-memory-graph
+                                 :sfl-mem-graph root)))))
+             (marker (%sfl-position events :file ".dirty"))
+             (schema (%sfl-position events :rename "schema.dat")))
+        (is-true schema "a memory open still rewrites schema.dat")
+        (is-true (and marker schema (< marker schema))))
+      (close-graph g :snapshot-p nil)
+      (collect-garbage))))
+
+(test a-recovering-open-keeps-the-marker-it-found-until-it-recovers
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)) g (line-at-the-schema :never))
+      (%sfl-store root)
+      (%oh-leave-marker root)
+      (%sfl-call-noting
+       'graph-db::%rename-file
+       (lambda (old new)
+         (declare (ignore old))
+         (when (and (eq line-at-the-schema :never)
+                    (%sfl-ends-with "schema.dat" (namestring new)))
+           (setf line-at-the-schema
+                 (nth-value 2 (graph-db::%read-marker root)))))
+       (lambda ()
+         (setf g (open-graph :sfl-graph root :buffer-pool-size 1000
+                             :if-not-closed :recover))))
+      (is (eq nil line-at-the-schema)
+          "the marker found is as it was when the schema is rewritten")
+      (is-true (nth-value 2 (graph-db::%read-marker root))
+               "the open's own marker is there once it returns")
+      (is (equal '("kept") (%sfl-labels g)))
+      (close-graph g :snapshot-p nil)
+      (collect-garbage))))
+
+(test an-aborted-open-flushes-before-it-deletes-its-marker
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (%sfl-store root)
+      (let* ((events (%sfl-events
+                      (lambda ()
+                        (%oh-with-injected-failure
+                            'graph-db::%register-open-store
+                          (signals error
+                            (open-graph :sfl-graph root
+                                        :buffer-pool-size 1000))))))
+             (gone (%sfl-position events :delete ".dirty"))
+             (schema (%sfl-position events :file "schema.dat"))
+             (heap (%sfl-position events :file "heap.dat")))
+        (is-true gone "the marker this open wrote is deleted")
+        (is-true (and gone schema (< schema gone))
+            "schema.dat, which the open rewrote, is flushed first")
+        (is-true (and gone heap (< heap gone)))
+        (is (equal (list :directory root) (car (last events)))
+            "and the directory after the deletion: ~S"
+            (last events 3)))
+      (is-false (probe-file (%sfl-marker root)))
+      (collect-garbage))))
+
+(test an-aborted-open-whose-flush-fails-keeps-its-marker
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (%sfl-store root)
+      (with-failing-flush ("schema.dat")
+        (%oh-with-injected-failure 'graph-db::%register-open-store
+          (signals error
+            (open-graph :sfl-graph root :buffer-pool-size 1000))))
+      (is-true (probe-file (%sfl-marker root))
+               "what the open wrote is not known to be on the disk")
+      (collect-garbage))))
+
+(test an-open-refused-before-its-graph-exists-leaves-no-marker
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (%sfl-store root)
+      (%oh-with-injected-failure 'graph-db::open-type-index
+        (signals error
+          (open-graph :sfl-graph root :buffer-pool-size 1000)))
+      (is-false (probe-file (%sfl-marker root)))
+      (let ((g (open-graph :sfl-graph root :buffer-pool-size 1000)))
+        (is (equal '("kept") (%sfl-labels g)))
+        (close-graph g :snapshot-p nil))
+      (collect-garbage))))
+
+(test a-make-refused-before-its-graph-exists-leaves-no-marker
+  (with-temp-directory (dir)
+    (%sfl-reset)
+    (let ((root (namestring dir)))
+      (%oh-with-injected-failure 'graph-db::make-vev-index
+        (signals error
+          (make-graph :sfl-graph root :buffer-pool-size 1000)))
+      (is-false (probe-file (%sfl-marker root)))
+      (collect-garbage))))

@@ -423,8 +423,10 @@ over).  MUTATED is set just before the first step that can write real
 data against an EXISTING store's heap (recovery/rebuild on OPEN-GRAPH,
 WAL replay on MAKE-GRAPH) -- see %ABORT-GRAPH-OPEN, GH #224 review C1.
 INHERITED-MARKER is set when a recovering open found a .dirty marker
-already there (GH #518): an abort must leave that one."
-  raw graph mutated inherited-marker)
+already there (GH #518): an abort must leave that one.  MARKER is the
+location whose marker this open or make wrote where none was, before
+its first write (GH #10118)."
+  raw graph mutated inherited-marker marker)
 
 (defun %close-open-resource (r)
   "Best-effort close of one fd-bearing resource R of unknown runtime
@@ -521,11 +523,11 @@ condition unchanged."
                    (slot-boundp graph 'applied-op-ids)
                    (lhash-p (applied-op-ids graph)))
           (close-lhash (applied-op-ids graph))))
-      (ignore-errors (close-peer-logs graph))
-      (ignore-errors
-        (unless mutated
-          (let ((dirty-file (format nil "~A/.dirty" (location graph))))
-            (when (probe-file dirty-file) (%delete-file dirty-file)))))))
+      (ignore-errors (close-peer-logs graph)))
+    ;; With or without a graph: the marker is written first (GH #10118).
+    ;; A flush that fails leaves it.
+    (when (and (%gos-marker state) (not mutated))
+      (ignore-errors (%take-marker-away (%gos-marker state)))))
   nil)
 
 (defun %make-graph-1
@@ -546,10 +548,13 @@ condition unchanged."
   ;; updates as it goes, so an abort mid-way still knows what to tear
   ;; down -- see %ABORT-GRAPH-OPEN.
   (ensure-directories-exist location)
-  (let* ((path (pathname location))
-         (dirty-file (format nil "~A/.dirty" location)))
+  (let* ((path (pathname location)))
     (unless (probe-file path)
       (error "Unable to open graph location ~A" path))
+    ;; The marker first, and on the disk: without one a store has to
+    ;; be whole (GH #10118; the checkpoint design, section 6).
+    (%write-marker location)
+    (setf (%gos-marker state) location)
     ;; GH #170 Task 4: persisted once, at create, before anything else
     ;; touches LOCATION -- SET-STORE-RECOVERY-POLICY validates the value.
     (when recovery-policy
@@ -642,8 +647,6 @@ condition unchanged."
         ;; itself once it finishes; a trailing save here would just be a redundant
         ;; duplicate of the exact same state.
         (rebuild-spatial-indexes graph)
-        (with-open-file (out dirty-file :direction :output)
-          (format out "~S" (get-universal-time)))
         (setf (gethash name *graphs*) graph)
         (%register-open-store graph))
       (when slave-p
@@ -1012,6 +1015,12 @@ policy.dat's ~S; the file wins."
       (log:warn "~A was not closed cleanly; opening it to recover."
                 location)
       (setf (%gos-inherited-marker state) t))
+    ;; The marker before this open's first write, and on the disk: an
+    ;; open rewrites the schema and may build indexes again before it
+    ;; recovers (GH #10118; the checkpoint design, section 16).
+    (unless (%gos-inherited-marker state)
+      (%write-marker location)
+      (setf (%gos-marker state) location))
     (log:info "Opening graph.")
     (when buffer-pool-p
       (log:info "Initializing buffer pool.")
@@ -1169,10 +1178,10 @@ policy.dat's ~S; the file wins."
         ;; the spatial index.  Runs after UPDATE-SCHEMA so node classes are
         ;; instantiated/finalized, and before the graph starts taking writes.
         (restore-vector-segments graph)
-        ;; :SUPERSEDE for a recovering open's inherited marker (GH #518).
-        (with-open-file (out dirty-file :direction :output
-                                        :if-exists :supersede)
-          (format out "~S" (get-universal-time)))
+        ;; A recovering open's inherited marker becomes its own here,
+        ;; and not before (GH #518, #10118).
+        (when (%gos-inherited-marker state)
+          (%write-marker location))
         ;; The TM must exist BEFORE this graph is published to *GRAPHS*/
         ;; the open-store vector below (GH #170, I4) -- but it starts at
         ;; :OPENING, not INITIAL-ACCEPTING-STATE directly (review round

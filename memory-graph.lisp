@@ -252,10 +252,10 @@ NIL; never signals."
                          (lhash-p (applied-op-ids graph)))
                 (close-lhash (applied-op-ids graph))))
             (ignore-errors (close-peer-logs graph))
+            ;; Flushed first; a flush that fails leaves it (GH #10118).
             (ignore-errors
               (unless dirty-preexisted
-                (let ((f (format nil "~A/.dirty" (location graph))))
-                  (when (probe-file f) (%delete-file f)))))))
+                (%take-marker-away (location graph))))))
     (serious-condition () nil))
   nil)
 
@@ -341,8 +341,9 @@ Registers the graph and returns it."
         (progn
           (let ((*graph* graph))
             (init-schema graph)
-            (update-schema graph)
+            ;; Before the schema's file is written (GH #10118).
             (%write-dirty-marker path)
+            (update-schema graph)
             (setf (gethash name *graphs*) graph)
             (%register-open-store graph))
           (when peer-role
@@ -1264,8 +1265,9 @@ caller's abort guard.  Returns GRAPH."
           (restore-schema-locks (schema graph)))
         (init-schema graph))
     (setf (schema-lock (schema graph)) (make-recursive-lock))
-    (update-schema graph)
+    ;; Before the schema's file is written (GH #10118).
     (%write-dirty-marker path)
+    (update-schema graph)
     (setf (gethash name *graphs*) graph)
     (%register-open-store graph)
     ;; A peer's state, before the replay, as in OPEN-GRAPH (GH #555).
