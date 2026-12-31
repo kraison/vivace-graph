@@ -5,7 +5,9 @@ first is the log (`2026-12-24-durable-commit-log-design.md`, called
 "the log's design" here), the third is what a reader sees while a
 commit is applied (#10083). Designed 2026-12-31 with Kevin. The
 decisions in section 1 are his; the choices in section 13 are mine,
-for him to confirm or change. Nothing here is built.
+for him to confirm or change. A reviewer read it as its builder would
+and checked its claims against the code; what that changed is on
+#10082. Not approved yet. Nothing here is built.
 
 ## 0. The problem
 
@@ -22,6 +24,13 @@ commit returns. It does not make the store survive a power loss:
   store was open.
 - **A store whose log is in doubt stays shut** (the log's design,
   section 5): nothing opens it but a backup.
+- **A clean close does not put everything on the disk.** It flushes
+  the mapped tables, but not a vector segment
+  (`close-vector-segment`), not the files that are written and not
+  mapped (the schema, the views, the roots, the mark, a peer's
+  files), and not the marker's own removal. A power loss in the half
+  minute after a close can leave a store that looks closed and is not
+  whole.
 - **The system directory is not flushed either.** The clock's ceiling
   and the registries' lines survive a killed process and not a power
   loss (`%write-clock-ceiling` says so). Ids can then be issued twice.
@@ -62,10 +71,11 @@ Once a store has a whole checkpoint:
 - **A checkpoint never looks whole when it is not**, and one that
   could not be finished leaves the one before it in place.
 
-A store without a whole checkpoint is where every store is today, with
-one difference: an open that sees that the machine went down refuses,
-and says so, where today it goes on with files that may be torn
-(section 6).
+A store gets its first checkpoint a minute after the first open that
+finds none (section 5). Until it is whole the store is where every
+store is today, with one difference: an open that sees that the
+machine went down refuses, and says so, where today it goes on with
+files that may be torn (section 6).
 
 ## 3. What was measured
 
@@ -132,11 +142,21 @@ weak point is that the wait grows with the store, 2 to 5 s a GiB.
 - **Not open to this store: a dump from a forked child**, as Redis
   takes it. A fork does not freeze a shared file mapping.
 
-How others do it, from memory, to be looked up before this is
-approved: MongoDB's mapped engine was backed up as A is taken, by
-blocking writes and copying the files (`fsyncLock`); PostgreSQL copies
-while writes go on and mends the copy from page images in its log,
-which was not chosen here (#10051).
+How others do it (looked up 2026-12-31):
+
+- **MongoDB's mapped engine (MMAPv1)** was backed up as A is taken:
+  `db.fsyncLock()` flushes and blocks writes "to ensure that the data
+  files are safe to copy" with `cp` or `tar`, since files copied
+  while writes are in progress "reflect an inconsistent state". Its
+  lock may block reads too, which the gate of section 5 does not.
+  (mongodb.com/docs/manual/reference/method/db.fsyncLock, and the
+  v3.0 manual's "Back Up with Filesystem Snapshots".)
+- **Redis** forks, and the child writes the dump from memory that
+  copy-on-write freezes (redis.io, "Redis persistence"). A shared
+  file mapping stays shared across a fork (`mmap(2)`), so a child of
+  this engine would see every later write.
+- **PostgreSQL** copies while writes go on and mends the copy from
+  page images in its log (from memory; not chosen, #10051).
 
 ## 5. A checkpoint
 
@@ -153,7 +173,7 @@ whole.
 
 | | Step | A failure, a kill or a power loss here leaves |
 |---|---|---|
-| 1 | Refuse a store that has stopped or whose log is in doubt. Ask for room: the octets the store's files hold | nothing |
+| 1 | Refuse a store that has stopped or whose log is in doubt. Ask for room: the octets the store's files hold, and a tenth more | nothing |
 | 2 | Close the writers' gate (below) and wait for the writers that are past it | nothing |
 | 3 | Flush the log, at every level: no checkpoint may hold a commit that a power loss takes from the log | nothing |
 | 4 | Read the mark. Copy the files to `<id>.tmp/`, holes left out, through the system's own cache | a `.tmp` directory, which an open deletes |
@@ -166,9 +186,21 @@ whole.
   signals; the store goes on, with the checkpoint it had.
 - **One is kept.** While the next is written there are two, so a store
   needs room for twice its data beside itself.
-- **A memory graph has its own** (the log's design, section 8): its
-  image, flushed and renamed, with its position. Nothing here changes
-  it.
+- **The room is asked of the system.** `%disk-room` answers on Windows
+  alone today; it gets its Linux and macOS twin (`statvfs`).
+- **`checkpoints/` is left out wherever a store's directory is copied
+  whole**: a shadow, a migration's way back, a replacement
+  (`%copy-directory-tree`'s callers).
+
+**A memory graph.** Its image is its checkpoint already: flushed,
+renamed, with its position (the log's design, section 8). What that
+design left is its other files: the schema, a peer's files and the
+vector segments are not flushed, and a segment is written in place.
+So `checkpoint-memory-graph` also copies those files to
+`checkpoints/<position>/`, in the same hold of the manager lock as the
+image, by steps 4 and 6 to 8 above. Its open takes them from there
+when section 6 says the files are not trusted. A memory graph has no
+gate: its checkpoint holds the manager lock now, and still does.
 
 **The writers' gate.** A checkpoint must find the files as a kill at
 that moment would leave them, since the open of a restored checkpoint
@@ -189,11 +221,23 @@ files while they are copied.
   refused by it as it would be by a long wait for the lock.
 
 **When.** `checkpoint-graph` takes one and returns its id. A store
-also takes one by itself, from a thread of its own, when the log
-above its last checkpoint passes a size or an age (section 13 has the
-defaults), and not at all when it is opened with `:checkpoints nil`. A
+also takes one by itself, from a thread of its own:
+
+- **the first**, a minute after an open that finds none, so that a
+  store which lives for seconds, as a test's does, never pays;
+- **the next**, when the log above the last passes a size or an age
+  (section 13 has the defaults).
+
+A store opened with `:checkpoints nil` takes none by itself. A
 consumer that wants the wait at a quiet hour calls `checkpoint-graph`
 then; that starts the size and the age again.
+
+**A checkpoint that is not followed.** The log is kept above the last
+checkpoint (section 7), so a store that takes no newer one would fill
+its disk: no room for the copy, or `:checkpoints nil` and no call.
+When the log above a checkpoint is four times the size that starts
+one, the store warns, deletes that checkpoint, and lets its log go as
+a store without one does.
 
 ## 6. The open
 
@@ -206,13 +250,24 @@ open decides before it maps anything:
 | no marker | closed cleanly | as now |
 | a marker of this boot | a killed process | as now: `:if-not-closed` decides, and the replay is above the mark |
 | a marker of another boot, or no identity to compare | the machine went down | does not trust the files |
-| `tx/log-in-doubt` | a flush of the log failed | does not trust the files |
-| a mark above the log's last record | the log lost what the store applied: the moment between a failed flush and its note (#10082's first comment, point 2) | does not trust the files |
+| `tx/log-in-doubt` | a flush of the log failed: the files may be ahead of the log | does not trust the files |
 | `checkpoints/restoring` | a restore was cut | goes on with it |
 | a marker without an identity, from an older engine | not known | as a killed process (section 13) |
 
-A clean close flushes every mapped file before it takes the marker
-away (`msync` with `MS_SYNC`), so a store without a marker is whole.
+**A store without a marker has to be whole**, and today it need not
+be (section 0). So a close flushes every file of the store that a
+checkpoint holds, mapped or not, and the directory, and only then
+takes the marker away.
+
+**Not closed by this design:** a kill in the moment between a flush
+of the log that failed and the note that says so (#10082's first
+comment, point 2). The open after it sees a marker of this boot and
+trusts the files, which may be ahead of the log. "The mark is above
+the log's last record" does not tell it: a device's pull, a store put
+back from a dump, `compact-device` and a shadow's load all raise the
+mark without a record. Closing it needs the store to note what it
+logged apart from what it applied; it is left, and named in the
+manual.
 
 **When the files are not trusted:**
 
@@ -222,22 +277,29 @@ away (`msync` with `MS_SYNC`), so a store without a marker is whole.
   (the log starts at or below the id): the restore below.
 - With it, and no such checkpoint: `no-whole-checkpoint-error`. Its
   restart `trust-files` goes on as after a killed process, which is
-  what every such open does today without saying so.
+  what an open after a power loss does today without saying so.
+- **A store whose log is in doubt has no such restart.** Without a
+  checkpoint it refuses as now (`log-behind-data-error`): going on
+  would leave files that are ahead of the log, and readers that are
+  never sent those commits.
 
 **The restore:**
 
 | | Step |
 |---|---|
+| 0 | Refuse if the files were changed outside the log since the checkpoint (section 8) |
 | 1 | Write `checkpoints/restoring` with the checkpoint's id; flush it |
 | 2 | Delete the store's files that a checkpoint holds |
 | 3 | Copy the checkpoint's files in; flush each, and the directory |
-| 4 | Delete `restoring`; flush. Write `.dirty` for this boot |
-| 5 | Go on as the open after a kill: replay the log above the mark, and what else such an open does |
-| 6 | A device: mark it for a full sync (`resync-needed.dat`), as a memory device that lost a pull is (#573) |
+| 4 | Delete `tx/log-in-doubt` if it is there, then `restoring`; flush. Write `.dirty` for this boot |
+| 5 | Go on as the open after a kill: replay the log above the mark, and what else such an open does (the heap's collection, the counts' scan, a spatial index rebuilt) |
+| 6 | A device: section 10 |
 
 - The checkpoint is copied, not moved: a store always has a whole one.
 - A power loss in steps 1 to 4 leaves `restoring`, and the next open
-  starts at step 2.
+  starts at step 2. A kill in step 5 leaves a marker of this boot, and
+  the next open goes on with the replay; a power loss there restores
+  again.
 - The log is never restored and never cut by this: it is the record.
 - After step 5 the store is at its log's end, and its files are in
   the system's cache alone until the next checkpoint. Another power
@@ -254,6 +316,8 @@ away (`msync` with `MS_SYNC`), so a store without a marker is whole.
   checkpoint bounds it and the replay.
 - **No checkpoint record is written to the log.** The log's design
   kept a record kind for one; the directory's name carries the id.
+- **A checkpoint that is not followed is given up** before its log
+  fills the disk (section 5).
 - **An older engine that opens the store** ignores `checkpoints/` and
   lets go of segments below its mark. A restore then finds a log that
   starts above the checkpoint's id, and refuses (section 6).
@@ -262,23 +326,36 @@ away (`msync` with `MS_SYNC`), so a store without a marker is whole.
 
 A restore brings back the files as they were at the checkpoint, and
 the replay brings back what the log has. What changed a store's files
-since, without a log record, is not brought back: a schema change, a
-view or an index made or dropped, a store migration, `gc-heap`,
-`compact-device`, a device's pull, a hub's notes of what it sent.
+since, without a log record, is not brought back:
+
+- a schema change, a view or an index made or dropped, a store
+  migration, `gc-heap`;
+- a commit that writes no record: a device's pull, a shadow's load
+  with the log set aside, a store put back from a dump;
+- files put in place whole: a shadow swapped in, `compact-device`'s
+  replacement, `restore-system`, a migration's way back. The
+  checkpoint the store had is then of other files, and is deleted
+  with the swap.
+
+**The count.** A store counts such changes in two places: in a file
+among those a checkpoint holds, and in `tx/`, which no restore
+touches. A change raises the one in `tx/` first, flushed, then makes
+its change past the gate, then raises the other. A restore compares
+the checkpoint's count with the one in `tx/`: equal, and nothing was
+changed outside the log since the checkpoint. An open after a kill
+sets the file's count to `tx/`'s, since a kill loses nothing.
 
 Each such change is one of three kinds, and the plan's first task
 sorts every one:
 
 1. **The open does it again**, from what the program declares or from
    what the other side holds. A declared index that a store lacks is
-   built by its open now; a device is synced whole (section 6).
+   built by its open now. It does not count.
 2. **It ends with a checkpoint**, and is not reported done before
-   that checkpoint is whole.
-3. **It leaves a barrier**: a record of a new kind in the log, which
-   says that the files were changed outside the log here. A replay
-   from a checkpoint below a barrier refuses to pass it, with a
-   restart for the caller who knows better. A change of kind 2 leaves
-   one too, for a power loss before its checkpoint is whole.
+   that checkpoint is whole. It counts, for a power loss before then.
+3. **It counts, and no more.** A restore from a checkpoint with a
+   lower count refuses, and says so, with a restart for the caller
+   who knows that the change can be made again.
 
 Nothing is of a fourth kind: a change that a restore loses unseen.
 
@@ -288,8 +365,10 @@ Every write there is flushed before what it records is used: the
 clock's ceiling (one flush for each block of 4,096 ids), a line of the
 type registry or the store registry, the clock's journal, the schema
 manifest. Each is rare. The edge-occupancy file is a hint and stays
-as it is. An open already takes the higher of the clock and its own
-log for the next id; a test says so.
+as it is. An open draws the next id above its mark and its pull
+cursor, and raises the clock above them (`transactions.lisp`); after
+a restore's replay the mark is at the log's end, so no id of the log
+is issued again. A test says so.
 
 ## 10. Roles
 
@@ -298,8 +377,16 @@ log for the next id; a test says so.
   ahead of it.
 - **A slave:** its applies are in its own log. It replays them and
   asks its master for what is above.
-- **A device:** its own ops are in its log; what it pulled is not, so
-  it is synced whole (section 6).
+- **A device:** its own ops are in its log; what it pulled since the
+  checkpoint is not. So it is marked for a full sync
+  (`resync-needed.dat`), as a memory device that lost a pull is now
+  (#573). **The least settled part of this design:** the replay may
+  meet one of the device's own ops on a node that only a lost pull
+  brought. A memory device after a lost pull meets the same case
+  today; the plan's audit reads what its replay does with it, and a
+  test makes the case, before the device's restore is built. If the
+  replay cannot stand it, a pull becomes a change of kind 3, and the
+  device's part comes back to Kevin.
 - **A plain store in a peer's directory**, and each role opened in
   another: by the rules of #10115, unchanged.
 
@@ -334,38 +421,60 @@ log for the next id; a test says so.
 
 ## 13. Choices to check
 
-Mine, for Kevin to confirm or change:
+Mine, for Kevin to confirm or change. The first four change the most.
 
-1. **Readers go on during a checkpoint**; a gate stops writers only
+1. **A restore copies the checkpoint**, so one always exists (section
+   6). For the largest production store that is a read and a write of
+   47 GiB on one pair of disks: my estimate is 8 minutes, not
+   measured, and the open after a kill that follows (the replay, the
+   heap's collection, the counts) is not measured either. That is
+   above "a few minutes". Moving the checkpoint into place would take
+   no time and leave the store without one until the next.
+2. **A device's restore** rests on what a memory device does after a
+   lost pull, which has yet to be read (section 10).
+3. **Without a checkpoint an open that sees a power loss refuses**,
+   where today it goes on (section 6). That changes what `open-graph`
+   answers, so the callers' audit comes before the code. A first look
+   (2026-12-31, every branch of the consumers checked out on the
+   development host): three pass `:recover` where a service starts.
+   After a power loss before a store's first checkpoint, such a
+   service would not start until someone chose `trust-files` or a
+   backup.
+4. **The first checkpoint comes a minute after the first open that
+   finds none** (section 5). At the upgrade the largest production
+   store then holds its writers for the copy's time, a minute after
+   its service starts.
+5. **Readers go on during a checkpoint**; a gate stops writers only
    (section 5). I told him "commits wait"; holding the manager lock
    would have stopped every transaction's start as well.
-2. **Checkpoints are in the store's directory, and one is kept.** The
+6. **Checkpoints are in the store's directory, and one is kept.** The
    largest production store then needs 47 GiB more, and 94 GiB while
-   one is written.
-3. **A store takes one by itself** when the log above its last is
-   256 MiB or 24 hours old, and a consumer sets the hour by calling
-   `checkpoint-graph`. The size is a guess until the replay's rate is
-   measured.
-4. **A restore copies the checkpoint**, so one always exists. For the
-   largest store that is a read and a write of 47 GiB on one pair of
-   disks: my estimate is 8 minutes, not measured, and above "a few".
-   Moving it into place instead would be instant and leave no
-   checkpoint until the next.
-5. **The restore is the open's own work under `:if-not-closed
+   one is written; its volume had 6.3 TiB free on 2026-12-24
+   (#10051).
+7. **A store takes the next by itself** when the log above its last
+   is 256 MiB or 24 hours old, and a consumer sets the hour by
+   calling `checkpoint-graph`. The size is a guess until the replay's
+   rate is measured.
+8. **A checkpoint that is not followed is given up** when its log is
+   four times that size, with a warning (section 5): the store goes
+   on without one sooner than it fills its disk.
+9. **The restore is the open's own work under `:if-not-closed
    :recover`**, not a call of its own.
-6. **Without a checkpoint such an open refuses**, where today it goes
-   on (section 6). That changes what `open-graph` answers, so the
-   callers' audit comes before the code.
-7. **The files that were not trusted are deleted.**
-8. **An older engine's marker, without an identity, counts as a
-   killed process.** It can be met once, at the first open after the
-   upgrade.
-9. **A device is synced whole after a restore.**
-10. **A change without a log record that the open cannot do again
-    leaves a barrier and ends with a checkpoint** (section 8). For the
-    largest store a schema change at run time then holds writers for
+10. **The files that were not trusted are deleted.**
+11. **An older engine's marker, without an identity, counts as a
+    killed process.** It can be met once, at the first open after the
+    upgrade.
+12. **A change without a log record that the open cannot do again is
+    counted, and a restore from before it refuses** (section 8). One
+    that ends with a checkpoint holds the largest store's writers for
     the copy's time.
-11. **The system directory's writes are flushed** (section 9).
+13. **A close flushes every file before it takes the marker away**
+    (section 6). A close gets slower by those flushes; not measured.
+14. **A memory graph's other files are copied at its checkpoint**
+    (section 5).
+15. **The moment between a failed flush and its note stays open**
+    (section 6).
+16. **The system directory's writes are flushed** (section 9).
 
 ## 14. Tests
 
@@ -383,6 +492,12 @@ Mine, for Kevin to confirm or change:
 - **Each row of section 6's table**, and each role and backend of
   section 10: plain, master, slave, hub, device; on disk and in
   memory; the real pairs in `tests/replication-runs.sh`.
+- **A power loss after a clean close**: each file a checkpoint holds
+  put back as it was before the session, with no marker; and the same
+  for the system directory's files.
+- **Each kind of section 8**: a change that the open does again, one
+  that ends with a checkpoint cut before it, and one that a restore
+  refuses for.
 - **The tripwire** on in every suite, and a stress run with
   checkpoints taken under every kind of write.
 - **TLA+:** `Commit.tla` gets the checkpoint, a power loss that also
@@ -399,13 +514,17 @@ Mine, for Kevin to confirm or change:
 
 Left to the plan, with this as a start:
 
-0. The audits: `open-graph`'s callers (choice 6); every writer of a
-   store's files outside a commit, for the gate and for section 8.
-1. The boot's identity in the marker, the table of section 6, and the
-   refusal. No restore yet.
-2. The gate, the checkpoint, the log's floor.
-3. The restore.
-4. The barrier, and the system directory's flushes.
+0. The audits: `open-graph`'s callers (choice 3); every writer of a
+   store's files outside a commit or without a record, for the gate
+   and for section 8; a memory device's replay after a lost pull
+   (choice 2).
+1. The close's flushes, and the system directory's. The boot's
+   identity in the marker, the table of section 6, and the refusal.
+   No restore yet.
+2. The gate, the checkpoint, the log's floor, a memory graph's other
+   files.
+3. The restore, and the count of section 8.
+4. A device's restore.
 5. The store's own thread and its defaults; the rates; the manual,
    the architecture figures, the CHANGELOG.
 
