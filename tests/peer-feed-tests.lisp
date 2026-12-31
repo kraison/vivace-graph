@@ -1150,7 +1150,11 @@ memory."
              (%rl-with-graph (g (%pk-make path role memory-p))
                (%pk-commit "one")
                (%pk-commit "two")
-               (is (= 2 (length (%pk-feed g))) "~A ~A" role memory-p))
+               (is (= 2 (length (%pk-feed g))) "~A ~A" role memory-p)
+               ;; Closed with its image: a journal still to apply is
+               ;; a peer's to finish (GH #10115).
+               (when memory-p
+                 (graph-db::checkpoint-memory-graph g)))
              (is (not (probe-file
                        (merge-pathnames
                         (format nil "tx/~A" graph-db::*log-feed-name*)
@@ -1169,6 +1173,154 @@ memory."
                         (%ml-open-peer path role)
                         (%pf-open path role)))
                (is (= 2 (length (%pk-feed g))) "~A ~A" role memory-p)
+               (when (eq role :device)
+                 (is (= 2 (length (%pf-unpushed g :upto :appended)))
+                     "memory ~A" memory-p))))))
+
+;;; --- GH #10115: a peer's op is finished by a peer -------------------------
+
+(defun %pf-open-as (path how)
+  "Open the store at PATH in a role that is no peer's: :PLAIN, :MASTER,
+or :MEMORY for a memory graph."
+  (ecase how
+    (:plain (open-graph *pu-graph-name* path :buffer-pool-size 1000
+                                             :if-not-closed :recover))
+    (:master (apply #'open-graph *pu-graph-name* path
+                    :buffer-pool-size 1000 :if-not-closed :recover
+                    *rl-master*))
+    (:memory (graph-db::open-memory-graph *pu-graph-name* path))))
+
+(defun %pf-refused-p (path how)
+  "The UNFINISHED-PEER-OP-ERROR that %PF-OPEN-AS signals, or NIL.  A
+store that it opened is closed."
+  (handler-case (let ((g (%pf-open-as path how)))
+                  (close-graph g :snapshot-p nil)
+                  nil)
+    (graph-db:unfinished-peer-op-error (c) c)))
+
+(defun %pf-txn-names (path)
+  (sort (mapcar #'file-namestring
+                (directory (merge-pathnames "tx/*.txn" path)))
+        #'string<))
+
+(defun %pf-kill-older-peer (path role memory-p)
+  "Leave at PATH a peer of the files' engine, killed in its second
+commit with nothing of it logged."
+  (%rl-with-graph (g (%pk-make path role memory-p))
+    (%pk-commit "one")
+    (%rl-kill-at g 0 (lambda () (%pk-commit "two"))))
+  (unless memory-p (%oh-leave-marker path)))
+
+(test an-open-that-is-no-peer-s-refuses-an-older-peer-s-file
+  "A device and a hub of the files' engine, killed in a commit.  An open
+as a plain store or as a master applies nothing, and the peer's own open
+then finishes the op: it is in the feed, and known when it comes back.
+On disk and in memory."
+  (loop for (role how) in '((:device :plain) (:hub :plain)
+                            (:device :master)
+                            (:device :memory) (:hub :memory))
+        for memory-p = (eq how :memory)
+        do (%rl-with-store (path)
+             (%pf-kill-older-peer path role memory-p)
+             (let ((files (%pf-txn-names path)))
+               (is (not (null files)))
+               (is-true (%pf-refused-p path how) "~A ~A" role how)
+               (is (equal files (%pf-txn-names path)) "~A ~A" role how))
+             (%rl-with-graph
+                 (g (if memory-p
+                        (%ml-open-peer path role)
+                        (%pf-open path role)))
+               (let ((feed (%pk-feed g)))
+                 (is (equal '("one" "two") (%pk-codes g))
+                     "~A ~A" role how)
+                 (is (equal '(1 2) (mapcar #'first feed))
+                     "~A ~A" role how)
+                 (is (every (lambda (op)
+                              (graph-db::op-applied-p g (second op)))
+                            feed)
+                     "~A ~A" role how))))))
+
+(test an-open-that-is-no-peer-s-refuses-a-peer-s-record
+  "The same of this engine's peers, whose op is a record above the mark:
+a hub stopped while it re-homed a device's op, and a memory device
+killed after its commits."
+  (%rl-with-store (path)
+    (let ((op nil))
+      (%rl-with-graph (g (%pf-make path :hub))
+        (%pk-commit "one")
+        (setf op (%pk-rehomed g "two"))
+        (%pf-call-failing-once
+         'graph-db::record-committed-op
+         (lambda ()
+           (signals error (graph-db::rehome-authored-op g op)))))
+      (dolist (how '(:plain :master))
+        (let ((refusal (%pf-refused-p path how)))
+          (is-true refusal "~A" how)
+          ;; It says which op, and how to go on all the same.
+          (is (eql 2 (graph-db:unfinished-peer-op-error-id refusal)))
+          (is (eq *pu-graph-name*
+                  (graph-db:unfinished-peer-op-error-name refusal)))
+          (is (search "transaction 2" (princ-to-string refusal)))
+          (is (search "APPLY-UNRECORDED" (princ-to-string refusal)))))
+      (%rl-with-graph (g (%pf-open path :hub))
+        (is (equal '("one" "two") (%pk-codes g)))
+        (is (equalp *pk-author*
+                    (graph-db::get-node-origin g (id (%pf-user "two")))))
+        (is (null (graph-db::rehome-authored-op g op))
+            "the second push is known")
+        (is (= 2 (length (%pf-ops g)))))))
+  (%ml-with-peer-store (path)
+    (let ((copy nil))
+      (%rl-with-graph (g (%ml-make-peer path :device))
+        (%pk-commit "one")
+        (%pk-commit "two")
+        (setf copy (%ml-crash g)))
+      (is-true (%pf-refused-p copy :memory))
+      (%rl-with-graph (g (%ml-open-peer copy :device))
+        (is (equal '("one" "two") (%pk-codes g)))
+        (is (= 2 (length (%pk-feed g))))
+        (is (= 2 (length (%pf-unpushed g :upto :appended))))))))
+
+(test a-file-cut-short-has-no-op-to-finish
+  "The look before the replay, at a .txn file that damage cut in its
+header or in its writes: no identity is read past its end.  The replay
+is what signals on such a file."
+  (%rl-with-store (path)
+    (%rl-with-graph (g (%pk-make path :device nil))
+      (%rl-uncleaned (lambda () (%pk-commit "one")))
+      (let* ((file (first (%rl-files g "txn")))
+             (octets (%rl-octets file)))
+        (is-true (graph-db::transaction-file-op-p file))
+        (dolist (cut (list 10 (1- (%pk-writes-end octets))))
+          (%sv-write-file file (subseq octets 0 cut))
+          (is-false (graph-db::transaction-file-op-p file) "~D" cut))
+        (%sv-write-file file octets)))))
+
+(test a-peer-s-op-is-finished-by-another-role-when-asked
+  "The restart APPLY-UNRECORDED, for a copy that will not be a peer's
+again: the
+op's writes are applied, and an older engine's file is put in the feed
+with its identity (GH #10109).  On disk and in memory."
+  (loop for (role memory-p) in '((:device nil) (:hub nil)
+                                 (:device t) (:hub t))
+        do (%rl-with-store (path)
+             (%pf-kill-older-peer path role memory-p)
+             (%rl-with-graph
+                 (g (handler-bind ((graph-db:unfinished-peer-op-error
+                                     #'%pk-apply-unrecorded))
+                      (%pf-open-as path (if memory-p :memory :plain))))
+               (is (equal '("one" "two") (%pk-codes g))
+                   "~A ~A" role memory-p))
+             (%rl-with-graph
+                 (g (if memory-p
+                        (%ml-open-peer path role)
+                        (%pf-open path role)))
+               (let ((feed (%pk-feed g)))
+                 (is (equal '(1 2) (mapcar #'first feed))
+                     "~A ~A" role memory-p)
+                 (is (every (lambda (op) (equalp *pu-dev-origin* (third op)))
+                            feed)
+                     "~A ~A" role memory-p))
                (when (eq role :device)
                  (is (= 2 (length (%pf-unpushed g :upto :appended)))
                      "memory ~A" memory-p))))))

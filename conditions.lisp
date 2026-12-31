@@ -109,6 +109,23 @@ Run recovery -- the procedure is: delete ~A and reopen; OPEN-GRAPH ~
 then runs recovery itself.  A caller that knows no live process holds ~
 the store may instead reopen with :IF-NOT-CLOSED :RECOVER." dirty dirty)))))
 
+(define-condition unfinished-peer-op-error (error)
+  ;; An open that is no peer's cannot record a peer's op as applied, nor
+  ;; keep its stamps and its author (GH #10115).  The restart
+  ;; APPLY-UNRECORDED finishes it all the same.
+  ((name :initarg :name :reader unfinished-peer-op-error-name)
+   (id :initarg :id :reader unfinished-peer-op-error-id))
+  (:report (lambda (error stream)
+             (format stream "~A has an op of a hub or a device to ~
+finish, transaction ~D, and is not being opened as a peer.  Open it in ~
+its own role first, with :IF-NOT-CLOSED :RECOVER.  This open would apply ~
+the op's writes and not record it as applied, so it would be applied ~
+again when it is pushed again, and its field stamps would be lost.  For ~
+a copy that will not be a peer's again, the restart APPLY-UNRECORDED ~
+does that."
+                     (unfinished-peer-op-error-name error)
+                     (unfinished-peer-op-error-id error)))))
+
 ;; A store's files under LOCATION: MAKE-GRAPH and MAKE-MEMORY-GRAPH
 ;; refuse rather than build over it (GH #587).
 (define-condition store-already-exists-error (error)

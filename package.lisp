@@ -167,6 +167,10 @@
            #:older-transaction-unsettled-error
            #:commit-log-damaged-error
            #:log-behind-data-error
+           #:unfinished-peer-op-error
+           #:unfinished-peer-op-error-name
+           #:unfinished-peer-op-error-id
+           #:apply-unrecorded
            #:commit-not-durable
            #:commit-not-durable-transaction-id
            #:commit-not-durable-store

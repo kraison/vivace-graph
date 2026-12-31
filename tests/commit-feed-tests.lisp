@@ -1656,7 +1656,9 @@ time, with all after it."
                  (is (equal (rest both) (older)))
                  (is (= (second old) (graph-db::feed-starts-above g)))))
               (graph-db::retire-log g)
-              (is (null (older))))))))))
+              (is (null (older)))
+              ;; Read again, not remembered (GH #10110).
+              (is (= 0 (graph-db::older-feed-end g))))))))))
 
 ;;; --- What the review of #10080 found --------------------------------------
 
@@ -1726,3 +1728,117 @@ logs go."
                  (is (= (first (last new))
                         (first (last (%fd-log-ids g)))))))))))
       nil)))
+
+;;; --- An older store opened first in a role that does not feed -------------
+;;; GH #10109, and what its reading found.
+
+(defun %fd-open-plain (dir &rest keys)
+  (apply #'open-graph *ix-graph-name* (namestring dir)
+         :buffer-pool-size 1000 keys))
+
+(test a-leftover-file-that-a-plain-open-applies-is-fed
+  "An older master's .txn file that no replication log holds, and a
+first open as a plain store: its slave is sent it all the same."
+  (with-temp-directory (dir)
+    (let ((old nil) (plain nil))
+      (%fd-with-opened (g (%fd-make-master dir))
+        (dotimes (i 3) (%sv-commit (format nil "o~D" i)))
+        (%fd-close g)
+        (setf old (%fd-age g :logged 2)))
+      (%fd-with-opened (g (%fd-open-plain dir))
+        (is (= (third old) (%fd-mark g)))
+        (setf plain (%fd-commits 2)))
+      (%fd-with-opened (g (%fd-open-master dir))
+        (%fd-call-with-session
+         g (second old)
+         (lambda (client session)
+           (declare (ignore session))
+           (is (equal (append (last old) plain)
+                      (%fd-take client 3 2)))))))))
+
+(test an-older-plain-store-lets-go-of-its-segments
+  "An engine before the commit log made a replication log at each open
+of any store, and wrote in a master's and a peer's alone: an empty one
+is no feed, and keeps no segment."
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (%fd-with-opened (g (make-graph *ix-graph-name* (namestring dir)
+                                      :buffer-pool-size 1000))
+        (%sv-commit "o0")
+        (%fd-close g)
+        (dolist (file (uiop:directory-files
+                       (graph-db::persistent-transaction-directory g)))
+          (delete-file file))
+        (dolist (id '(1 2))
+          (%sv-write-file (graph-db::replication-log-pathname g id)
+                          (graph-db::make-byte-vector 0))))
+      (%fd-with-opened (g (%fd-open-plain dir))
+        (let ((new (%fd-commits 40)))
+          (graph-db::retire-log g)
+          ;; Five of them before the fix.
+          (is (= 1 (length (%fd-segments g))))
+          (is (= (first (last new)) (first (last (%fd-log-ids g)))))
+          ;; And the empty files with them.
+          (is (not (find-if (lambda (name) (search "replication-" name))
+                            (%fd-tx-names g)))))))))
+
+(test an-older-slave-lets-go-of-its-segments
+  "The twin of the plain store above: a slave feeds nobody, and an older
+engine left it an empty replication log all the same."
+  (multiple-value-bind (handshake txs)
+      (%sv-recording (make-list 40 :initial-element 3))
+    (let ((last (first (first (last txs)))))
+      (with-temp-directory (dir)
+        (%tl-with ((graph-db::*log-segment-size* 4096))
+          (%fd-with-slave (g stub ended-by dir) (handshake #'identity)
+            (%sv-write-file (graph-db::replication-log-pathname g 1)
+                            (graph-db::make-byte-vector 0)))
+          (%fd-with-slave (g stub ended-by dir)
+              (handshake (lambda (s) (apply #'%fd-send s txs)))
+            (is-true (%sv-reaches g last))
+            (is-true (%lg-wait-until
+                      (lambda ()
+                        (plusp (graph-db::commit-log-starts-above
+                                (graph-db::commit-log g))))
+                      5))
+            (is (not (find-if (lambda (name) (search "replication-" name))
+                              (%fd-tx-names g))))))))))
+
+(test the-older-logs-are-read-through-once
+  "GH #10110: their last id is read at the first call, and again only
+after an open has logged a file it recovers, or a retirement has deleted
+one of them."
+  (with-temp-directory (dir)
+    (let ((old nil) (reads 0))
+      (%fd-with-opened (g (%fd-make-master dir))
+        (dotimes (i 3) (%sv-commit (format nil "o~D" i)))
+        (%fd-close g)
+        (setf old (%fd-age g)))
+      (%af-call-swapping
+       'graph-db::read-older-feed-end
+       (lambda (read)
+         (lambda (graph) (incf reads) (funcall read graph)))
+       (lambda ()
+         (%fd-with-opened (g (%fd-open-master dir))
+           (dotimes (i 5)
+             (is (= (1- (first old)) (graph-db::feed-starts-above g))))
+           (%fd-call-with-session
+            g 0
+            (lambda (client session)
+              (declare (ignore session))
+              (is (equal old (%fd-take client 3)))))
+           (is (= 1 reads))
+           ;; A file that an open recovers is logged there.
+           (let* ((id (1+ (third old)))
+                  (logs (graph-db::all-replication-logs g))
+                  (packets (rest (first (last (%sv-log-transactions
+                                               (first logs))))))
+                  (file (make-pathname
+                         :name (format nil "~16,'0X" id) :type "txn"
+                         :defaults (first logs))))
+             (%sv-write-file file (%fd-with-id id (%sv-octets packets)))
+             (graph-db::log-recovered-transactions g (list file))
+             (delete-file file)
+             (is (= id (graph-db::older-feed-end g)))
+             (is (= id (graph-db::older-feed-end g)))
+             (is (= 2 reads)))))))))

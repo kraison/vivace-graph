@@ -213,7 +213,7 @@ kills a process while its log retires. The rules are
 | | Step | Done by | A kill before it leaves |
 |---|---|---|---|
 | 1 | Take the readers' lock: no reader is taken on until the last delete | `log-readers-lock` | |
-| 2 | The floor: the highest id the store's files hold; for a master and a hub no further than what each reader has had, with the size they keep; for a device no further than its push-ack; nothing for a store that has fed (its note, or an older engine's replication logs), in a role that does not | `log-retire-floor`, `feeds-from-log-p` | |
+| 2 | The floor: the highest id the store's files hold; for a master and a hub no further than what each reader has had, with the size they keep; for a device no further than its push-ack; nothing for a store that has fed (its note, or an older engine's replication logs that hold something: #10114), in a role that does not | `log-retire-floor`, `feeds-from-log-p` | |
 | 3 | Delete an older engine's replication logs at or below the floor, the oldest first, while what is kept is the size or more; the last of them only when the commit log goes on where it ends; all of them once the commit log's own start is past their end, since the feed no longer starts with them | `retire-older-logs` | the later ones, which the feed starts with |
 | 4 | Delete the segments that hold nothing above the floor, but the last and the size, the oldest first | `commit-log-retire` | the later ones: a log that opens, and starts where its oldest segment's header says |
 

@@ -4545,12 +4545,13 @@ older format, which MIGRATE-GRAPH opens to read, gets none (GH #543)."
   "True when GRAPH's commit log is one that slaves or devices are sent
 from, by this role or an earlier one: a role that does not feed lets
 none of its segments go (LOG-RETIRE-FLOOR).  The note says so, and so do
-the replication logs of an engine before the commit log, which wrote no
-note: a store of such a master, hub or device may be opened first in a
-role that does not feed (GH #10080)."
+the replication logs of an engine before the commit log that hold
+something (OLDER-FEED-P): it wrote no note, and a store of such a
+master, hub or device may be opened first in a role that does not feed
+(GH #10080, #10114)."
   (and (commit-log graph)
        (or (commit-log-feed-p (commit-log-directory (commit-log graph)))
-           (all-replication-logs graph))
+           (older-feed-p graph))
        t))
 
 ;; A test swaps it; ECL would compile a same-file call directly.
@@ -4836,13 +4837,59 @@ the newest file's count work can be in doubt (GH #521, design C3)."
                                   (%posix-reopen transaction-file +o-wronly+)
                                   (transaction-manager graph))))))
 
+(defun transaction-file-op-p (file)
+  "True when FILE, a .txn file, has an op's identity after its writes: a
+peer's, since GH #555."
+  (with-open-file (stream file :element-type '(unsigned-byte 8))
+    (let ((header (make-tx-header-vector)))
+      (when (= (read-sequence header stream) +tx-header-size+)
+        (let ((end (+ +tx-header-size+
+                      (write-size (deserialize-tx-header-vector header)))))
+          (when (<= end (file-length stream))
+            (file-position stream end)
+            (and (read-op-identity stream) t)))))))
+
+(defun unfinished-peer-op (graph)
+  "=> the id of the first op of a hub or a device that an open of GRAPH
+is to finish, or NIL: a .txn file with an op's identity, or a record of
+its commit log above the replay's floor."
+  (or (loop for file in (recovery-transaction-files graph)
+            when (transaction-file-op-p file)
+              return (transaction-file-id file))
+      (let ((log (commit-log graph)))
+        (when log
+          (map-commit-log (lambda (id kind body)
+                            (declare (ignore body))
+                            (when (= kind +log-peer-op+)
+                              (return-from unfinished-peer-op id)))
+                          log :above (replay-floor graph))
+          nil))))
+
+(defun check-replay-role (graph)
+  "Signal UNFINISHED-PEER-OP-ERROR when GRAPH is not being opened as a
+peer and has a peer's op to finish.  Before an open applies anything.
+The restart APPLY-UNRECORDED goes on as an engine before GH #10115 did.
+Not CONTINUE: a handler that finds none here takes the top level's."
+  (unless (peer-graph-p graph)
+    (let ((id (unfinished-peer-op graph)))
+      (when id
+        (restart-case (error 'unfinished-peer-op-error
+                             :name (graph-name graph) :id id)
+          (apply-unrecorded ()
+            :report "Apply the op's writes and record nothing of it."
+            nil))))))
+
 (defgeneric recover-transactions (graph)
   (:method (graph)
     (let* ((files (recovery-transaction-files graph))
            (newest (car (last files))))
       (when files
         (check-disk-room graph (reduce #'+ files :key #'%file-size)))
-      (when (and files (journals-own-feed-p graph))
+      ;; A store that an older engine fed from, too, in whatever role
+      ;; it is opened: a later feed would lack the file's transaction
+      ;; (GH #10109).
+      (when (and files
+                 (or (journals-own-feed-p graph) (older-feed-p graph)))
         (log-recovered-transactions graph files))
       (dolist (transaction-file files)
         (%recover-transaction-file graph transaction-file

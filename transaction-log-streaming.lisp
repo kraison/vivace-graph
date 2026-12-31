@@ -156,14 +156,30 @@ and its id: 0 and NIL when there is none."
         (incf end (+ head-size size))
         (setf id (transaction-id tx-header))))))
 
-(defun older-feed-end (graph)
-  "The last id in the replication logs that an older engine left GRAPH,
-or 0.  The commit log goes on above it."
+(defun older-feed-p (graph)
+  "True when an engine before the commit log left GRAPH a replication
+log that holds something: a master's or a peer's.  It made an empty one
+at each open of any store (GH #10114)."
+  (some (lambda (log) (plusp (%file-size log)))
+        (all-replication-logs graph)))
+
+;; A test counts its calls; ECL would compile a same-file call directly.
+(declaim (notinline read-older-feed-end))
+(defun read-older-feed-end (graph)
   (or (loop for log in (reverse (all-replication-logs graph))
             thereis (with-open-file (stream log
                                             :element-type '(unsigned-byte 8))
                       (nth-value 1 (replication-log-end stream))))
       0))
+
+(defun older-feed-end (graph)
+  "The last id in the replication logs that an older engine left GRAPH,
+or 0.  The commit log goes on above it.  A store with a commit log
+writes them at its open alone, and reads them through once (GH #10110)."
+  (if (commit-log graph)
+      (or (older-feed-end-cache graph)
+          (setf (older-feed-end-cache graph) (read-older-feed-end graph)))
+      (read-older-feed-end graph)))
 
 (defun retire-older-logs (graph log mark keep)
   "Delete the replication logs that an older engine left GRAPH and that
@@ -198,6 +214,8 @@ how many went.  GH #10080; the spec's section 17."
                      ;; Held by another program: the next time tries.
                      (error () (return)))
                    (incf went)))))
+    (when (plusp went)
+      (setf (older-feed-end-cache graph) nil))
     went))
 
 (defun add-op-identity (file size graph)
@@ -213,8 +231,9 @@ identity."
 
 (defun transaction-file-octets (file graph)
   "The octets GRAPH logs for the transaction in FILE, a .txn file: for a
-peer, the op's identity comes first.  Signals what the replay would when
-FILE is damaged."
+peer, the op's identity comes first, and for a peer's file that a role
+which does not feed recovers (GH #10109).  Signals what the replay would
+when FILE is damaged."
   (let ((transaction (load-recovery-transaction file)))
     (with-open-file (stream file :element-type '(unsigned-byte 8))
       (let ((header (make-tx-header-vector)))
@@ -226,7 +245,9 @@ FILE is damaged."
                        (write-size (deserialize-tx-header-vector
                                     header)))))
           (read-sequence writes stream)
-          (if (peer-graph-p graph)
+          (if (or (peer-graph-p graph)
+                  (and (tx-op transaction)
+                       (not (journals-own-feed-p graph))))
               (join-octets (op-identity-packet
                             (or (tx-op transaction)
                                 (add-op-identity
@@ -278,6 +299,7 @@ no slave will be sent that transaction"
 FILES, the .txn files its open is about to replay.  Before the replay,
 which removes them: killed here again, GRAPH still has the one or the
 other."
+  (setf (older-feed-end-cache graph) nil)
   (complete-replication-log (or (first (last (all-replication-logs graph)))
                                 (replication-log-pathname
                                  graph (transaction-file-id (first files))))

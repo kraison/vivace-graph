@@ -1280,6 +1280,7 @@ policy.dat's ~S; the file wins."
         ;; The log is opened by any role: a store that was a plain one
         ;; may hold a record that is not applied (GH #10077).
         (open-store-log graph)
+        (check-replay-role graph)
         (let ((crash-recovery-p (and (or (if (%gos-inherited-marker state)
                                              (transaction-files graph)
                                              (recovery-transaction-files

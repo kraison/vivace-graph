@@ -334,6 +334,13 @@ engine traps, these are the ones a test author meets.
   through `uiop:quit` with the code (`tests/run-suite.sh`); a shell that
   pipes SBCL's output (`sbcl ... | tee log`) reports the pipe's status,
   not SBCL's, unless `set -o pipefail` is on. CI gates on that status.
+- **Never call `continue` from a test's handler.** Where the engine
+  offers no such restart, SBCL's own for `--load` and `--eval` is
+  taken: the rest of the script is skipped, no summary prints and the
+  status is 0. Ask for a restart by its own name with `invoke-restart`
+  (`%pk-apply-unrecorded`, `tests/peer-recovery-tests.lisp`).
+  `tests/run-suite.sh` exits 3 when a run ends without a verdict; the
+  other runners do not yet (#10117).
 - **ECL's `random` is deterministic per process:** two runs draw the
   same sequence, so a test that relies on random keys differing between
   processes must seed `*random-state*` itself.
