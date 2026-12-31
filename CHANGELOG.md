@@ -191,6 +191,22 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **An open that is no peer's refuses a store with a peer's op to
+  finish** (#10115). A hub's or a device's store with a record above
+  its highest id applied, or with a `.txn` file that an older engine's
+  kill left, opened as a plain store, a master or a slave: the open
+  applied the op's writes and recorded nothing of it, so the op was not
+  known when its device pushed it again, and a hub then failed on it;
+  its field stamps and its author were lost too. `open-graph` and
+  `open-memory-graph` now signal `unfinished-peer-op-error` there and
+  apply nothing. **Open such a store in its own role first**, with
+  `:if-not-closed :recover`. A store that was closed opens in any role,
+  as before. Every commit of a hub is a peer's op, so a copy of a
+  running hub's store that is started where the hub is off is refused:
+  for a copy that will not be a peer's again, the restart
+  `apply-unrecorded` goes on as before. The manual, chapter 16, "A peer
+  that is killed".
+
 - **A commit log lets go of what nobody needs any more, and a reader
   that is behind is told** (#10080, the fifth unit of #10085). Until
   now a log that slaves or devices are sent from kept every segment,
@@ -699,6 +715,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A test run that ends without a verdict is no pass**
+  (`tests/run-suite.sh`, #10117). A test's handler that called
+  `continue` where the engine offered no such restart took SBCL's own,
+  which skips the rest of the script: the run printed no summary and
+  exited 0. It exits 3 now. CI's own runners have the same shape and no
+  such test; #10117 has what is left.
+
 - **A store that 5.3.1 or an earlier release opened lets go of its
   commit log again** (#10114). Those releases made a replication log at
   every open of every store, an empty one for a store that feeds nobody,
@@ -714,8 +737,8 @@ between releases; cutting a release renames it to the new version and dates it.
   does not feed: the open applied the `.txn` file and logged it
   nowhere, so a slave was later sent the transactions after it and not
   that one. Such an open now completes the replication log as the
-  store's own role does. For a peer's file this is the feed alone:
-  #10115.
+  store's own role does. A peer's file is refused first (#10115,
+  under Changed).
 
 - **The last id of an older engine's replication logs is read once**
   (#10110). A master that kept such logs read the last of them through

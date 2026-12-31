@@ -254,6 +254,11 @@ goes on with the same one."
         (is (equalp *pu-dev-origin* origin))
         (is (= 2 lamport) "the second stamp: the kill took the first")))))
 
+(defun %pk-apply-unrecorded (condition)
+  "A handler of UNFINISHED-PEER-OP-ERROR that asks for the open."
+  (declare (ignore condition))
+  (invoke-restart 'graph-db:apply-unrecorded))
+
 (test a-peers-file-recovered-by-a-master-is-logged-without-the-identity
   (%rl-with-store (path)
     (%rl-with-graph (g (%pk-make path :hub nil))
@@ -266,7 +271,7 @@ goes on with the same one."
       ;; Refused, unless the caller asks (GH #10115).
       (signals graph-db:unfinished-peer-op-error (open-master))
       (%rl-with-graph (g (handler-bind ((graph-db:unfinished-peer-op-error
-                                          #'continue))
+                                          #'%pk-apply-unrecorded))
                            (open-master)))
         ;; The peer's log alone: a master's open makes no replication
         ;; log of its own since GH #10078.

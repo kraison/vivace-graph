@@ -4866,15 +4866,18 @@ its commit log above the replay's floor."
           nil))))
 
 (defun check-replay-role (graph)
-  "Signal UNFINISHED-PEER-OP-ERROR, with a CONTINUE restart, when GRAPH
-is not being opened as a peer and has a peer's op to finish.  Before an
-open applies anything (GH #10115)."
+  "Signal UNFINISHED-PEER-OP-ERROR when GRAPH is not being opened as a
+peer and has a peer's op to finish.  Before an open applies anything.
+The restart APPLY-UNRECORDED goes on as an engine before GH #10115 did.
+Not CONTINUE: a handler that finds none here takes the top level's."
   (unless (peer-graph-p graph)
     (let ((id (unfinished-peer-op graph)))
       (when id
-        (cerror "Finish it as a store that is no peer's does."
-                'unfinished-peer-op-error
-                :name (graph-name graph) :id id)))))
+        (restart-case (error 'unfinished-peer-op-error
+                             :name (graph-name graph) :id id)
+          (apply-unrecorded ()
+            :report "Apply the op's writes and record nothing of it."
+            nil))))))
 
 (defgeneric recover-transactions (graph)
   (:method (graph)

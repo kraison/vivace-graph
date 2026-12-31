@@ -111,8 +111,8 @@ the store may instead reopen with :IF-NOT-CLOSED :RECOVER." dirty dirty)))))
 
 (define-condition unfinished-peer-op-error (error)
   ;; An open that is no peer's cannot record a peer's op as applied, nor
-  ;; keep its stamps and its author (GH #10115).  CONTINUE finishes it
-  ;; all the same.
+  ;; keep its stamps and its author (GH #10115).  The restart
+  ;; APPLY-UNRECORDED finishes it all the same.
   ((name :initarg :name :reader unfinished-peer-op-error-name)
    (id :initarg :id :reader unfinished-peer-op-error-id))
   (:report (lambda (error stream)
@@ -120,7 +120,9 @@ the store may instead reopen with :IF-NOT-CLOSED :RECOVER." dirty dirty)))))
 finish, transaction ~D, and is not being opened as a peer.  Open it in ~
 its own role first, with :IF-NOT-CLOSED :RECOVER.  This open would apply ~
 the op's writes and not record it as applied, so it would be applied ~
-again when it is pushed again, and its field stamps would be lost."
+again when it is pushed again, and its field stamps would be lost.  For ~
+a copy that will not be a peer's again, the restart APPLY-UNRECORDED ~
+does that."
                      (unfinished-peer-op-error-name error)
                      (unfinished-peer-op-error-id error)))))
 

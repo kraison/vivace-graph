@@ -16,8 +16,9 @@
 # RUN_SUITE_CORE names an SBCL core with GRAPH-DB/TEST already loaded, to
 # start from instead of loading it: tests/windows.sh makes one.
 #
-# It exits 0 when every check passed, 1 when one failed, and 2 when SUITE
-# names no FiveAM suite (or no argument was given).
+# It exits 0 when every check passed, 1 when one failed, 2 when SUITE
+# names no FiveAM suite (or no argument was given), and 3 when the run
+# ended without a verdict.
 
 set -u
 
@@ -98,6 +99,9 @@ cat > "$WORK/run-suite.lisp" <<'LISP'
     (uiop:quit code)))
 LISP
 
+# The script quits with its verdict.  Reached only when its load was
+# left without one, as by a restart of the top level's (GH #10117).
 sbcl ${RUN_SUITE_CORE:+--core "$RUN_SUITE_CORE"} \
   --dynamic-space-size "$TEST_HEAP" --non-interactive \
-  --load "$HERE/tests/features.lisp" --load "$WORK/run-suite.lisp"
+  --load "$HERE/tests/features.lisp" --load "$WORK/run-suite.lisp" \
+  --eval '(sb-ext:exit :code 3 :abort t)'
