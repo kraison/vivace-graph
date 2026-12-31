@@ -11,12 +11,8 @@ not hold: the log, the dumps, the checkpoints, the marker (spec 5).")
 
 (defun %store-root (location)
   "LOCATION, with or without its last slash, as the system reads it and
-with one."
-  (let ((native (%native-path (%directory-pathname location))))
-    (if (and (plusp (length native))
-             (char= #\/ (char native (1- (length native)))))
-        native
-        (concatenate 'string native "/"))))
+with one: a directory's native name ends in it."
+  (%native-path (%directory-pathname location)))
 
 (defun %held-files (location)
   "=> the files under LOCATION that a checkpoint holds, at any depth,

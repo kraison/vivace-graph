@@ -152,6 +152,15 @@
         (is (member "loop" (%sfl-relative root files) :test #'equal))
         (is (= 5 (length directories)))))))
 
+#-win32
+(test the-flush-passes-a-link-that-leads-nowhere
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (%sfl-populate root)
+      (uiop:run-program (list "ln" "-s" "/nowhere/at/all"
+                              (concatenate 'string root "dangling")))
+      (is (= 4 (graph-db::flush-store-files root))))))
+
 (test a-flush-error-goes-on-to-the-caller
   (with-temp-directory (dir)
     (let ((root (namestring dir)))
@@ -261,6 +270,18 @@
       (is (equal (list (list :file (%sfl-marker root))
                        (list :directory root))
                  (reverse events))))))
+
+(test taking-away-a-marker-that-is-gone-flushes-all-the-same
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)) (events '()))
+      (%sfl-populate root)
+      (delete-file (%sfl-marker root))
+      (with-flushes-recorded (events)
+        (graph-db::%take-marker-away root))
+      (is (= 10 (length events))
+          "four files, five directories, and the store's own again: ~S"
+          events)
+      (is (equal (list :directory root) (first events))))))
 
 (test a-marker-holds-the-time-and-the-boot
   (with-temp-directory (dir)
@@ -747,6 +768,9 @@ BOOT, and copy it to COPY while it is open.  => COPY's name."
           (is (equal copy (namestring
                            (graph-db:files-not-trusted-location
                             (first warnings))))))
+        (when warnings
+          (is-true (search "machine went down"
+                           (princ-to-string (first warnings)))))
         (is (equal '("kept") (%sfl-labels g)))
         (is (eq :killed (graph-db:store-stop-kind copy))
             "the open's own marker is of this boot")
