@@ -699,6 +699,30 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A store that 5.3.1 or an earlier release opened lets go of its
+  commit log again** (#10114). Those releases made a replication log at
+  every open of every store, an empty one for a store that feeds nobody,
+  and since #10080 any such file was read as "this store has fed": a
+  plain store or a slave then kept every segment of its log for good,
+  and its disk filled. An empty replication log is no feed now, and
+  goes with the first retirement.
+
+- **A transaction that a plain open recovers for an older master, hub
+  or device reaches its slaves and devices** (#10109). A store of an
+  engine before the commit log, killed in a commit before its
+  replication log had the transaction, and opened first in a role that
+  does not feed: the open applied the `.txn` file and logged it
+  nowhere, so a slave was later sent the transactions after it and not
+  that one. Such an open now completes the replication log as the
+  store's own role does. For a peer's file this is the feed alone:
+  #10115.
+
+- **The last id of an older engine's replication logs is read once**
+  (#10110). A master that kept such logs read the last of them through
+  at each slave's handshake, each pull and each retirement; on Windows a
+  log that another program held without sharing reads made each
+  retirement log an error.
+
 - **`visualize` renders in a folder of any name on Windows** (#10113).
   Graphviz could not open a path with letters outside the system's code
   page, a user's own temporary folder for instance, and what it said of

@@ -1172,3 +1172,38 @@ memory."
                (when (eq role :device)
                  (is (= 2 (length (%pf-unpushed g :upto :appended)))
                      "memory ~A" memory-p))))))
+
+;;; --- GH #10109: a leftover file that a plain open applies -----------------
+
+(test a-peer-s-leftover-file-that-a-plain-open-applies-is-in-its-feed
+  "A device and a hub of the files' engine, killed in the second commit
+with nothing of it logged, and opened first as a plain store: the op is
+in the feed, with its identity.  On disk and in memory."
+  (loop for (role memory-p) in '((:device nil) (:hub nil)
+                                 (:device t) (:hub t))
+        do (%rl-with-store (path)
+             (%rl-with-graph (g (%pk-make path role memory-p))
+               (%pk-commit "one")
+               (%rl-kill-at g 0 (lambda () (%pk-commit "two"))))
+             (unless memory-p (%oh-leave-marker path))
+             (%rl-with-graph
+                 (g (if memory-p
+                        (graph-db::open-memory-graph *pu-graph-name* path)
+                        (open-graph *pu-graph-name* path
+                                    :buffer-pool-size 1000
+                                    :if-not-closed :recover)))
+               (is (equal '("one" "two") (%pk-codes g))
+                   "~A ~A" role memory-p))
+             (%rl-with-graph
+                 (g (if memory-p
+                        (%ml-open-peer path role)
+                        (%pf-open path role)))
+               (let ((feed (%pk-feed g)))
+                 (is (equal '(1 2) (mapcar #'first feed))
+                     "~A ~A" role memory-p)
+                 (is (every (lambda (op) (equalp *pu-dev-origin* (third op)))
+                            feed)
+                     "~A ~A" role memory-p))
+               (when (eq role :device)
+                 (is (= 2 (length (%pf-unpushed g :upto :appended)))
+                     "memory ~A" memory-p))))))

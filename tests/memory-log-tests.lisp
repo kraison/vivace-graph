@@ -1207,3 +1207,23 @@ opens with every commit."
                          "before ~A" step)))
           (is (member 'graph-db::%delete-journal-file
                       (mapcar #'car crashes))))))))
+
+;;; --- An older engine's empty replication logs (GH #10114) -----------------
+
+(test an-older-memory-graph-lets-go-of-its-segments
+  "An engine before the commit log made a replication log at each open
+of a memory graph too.  Empty, it is no feed: a checkpoint lets go of
+the segments its image holds, and of the file."
+  (%tl-with ((graph-db::*log-segment-size* 200))
+    (%ml-with-store (loc)
+      (%ml-with-graph (g (%ml-make loc))
+        (%ml-person "a")
+        (%sv-write-file (graph-db::replication-log-pathname g 1)
+                        (graph-db::make-byte-vector 0)))
+      (%ml-with-graph (g (%ml-open loc))
+        (mapc #'%ml-person '("b" "c" "d" "e"))
+        (is (< 1 (length (%ml-segments loc))))
+        (graph-db::checkpoint-memory-graph g)
+        (is (= 1 (length (%ml-segments loc))))
+        (is (null (%ml-files loc "tx/replication-*.log")))
+        (is (equal '("a" "b" "c" "d" "e") (%m-names g)))))))

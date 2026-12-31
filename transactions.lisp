@@ -4545,12 +4545,13 @@ older format, which MIGRATE-GRAPH opens to read, gets none (GH #543)."
   "True when GRAPH's commit log is one that slaves or devices are sent
 from, by this role or an earlier one: a role that does not feed lets
 none of its segments go (LOG-RETIRE-FLOOR).  The note says so, and so do
-the replication logs of an engine before the commit log, which wrote no
-note: a store of such a master, hub or device may be opened first in a
-role that does not feed (GH #10080)."
+the replication logs of an engine before the commit log that hold
+something (OLDER-FEED-P): it wrote no note, and a store of such a
+master, hub or device may be opened first in a role that does not feed
+(GH #10080, #10114)."
   (and (commit-log graph)
        (or (commit-log-feed-p (commit-log-directory (commit-log graph)))
-           (all-replication-logs graph))
+           (older-feed-p graph))
        t))
 
 ;; A test swaps it; ECL would compile a same-file call directly.
@@ -4842,7 +4843,11 @@ the newest file's count work can be in doubt (GH #521, design C3)."
            (newest (car (last files))))
       (when files
         (check-disk-room graph (reduce #'+ files :key #'%file-size)))
-      (when (and files (journals-own-feed-p graph))
+      ;; A store that an older engine fed from, too, in whatever role
+      ;; it is opened: a later feed would lack the file's transaction
+      ;; (GH #10109).
+      (when (and files
+                 (or (journals-own-feed-p graph) (older-feed-p graph)))
         (log-recovered-transactions graph files))
       (dolist (transaction-file files)
         (%recover-transaction-file graph transaction-file

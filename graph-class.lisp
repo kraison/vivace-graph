@@ -294,6 +294,8 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    ;; The octets of its log that a master or a hub keeps for readers
    ;; that are away, or NIL: every segment.  An option of the open.
    (log-keep-size :accessor graph-log-keep-size :initform nil)
+   ;; OLDER-FEED-END, once read, or NIL (GH #10110).
+   (older-feed-end-cache :accessor older-feed-end-cache :initform nil)
    ;; NIL, or why the store commits nothing more until it is closed
    ;; and opened (STOP-STORE).  Not ACCEPTING-P: a detach's or a
    ;; shadow's window puts that back.
