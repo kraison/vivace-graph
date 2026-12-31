@@ -1642,6 +1642,18 @@ above its mark, and would apply it unfiltered (GH #10078)."
 (defvar *unflushed-files* nil
   "The files the CLOSE-GRAPH that is running could not save.")
 
+(defun %flush-closed-store (graph)
+  "Flush the files of GRAPH, which is closed, that a checkpoint holds:
+without its marker a store has to be whole on the disk.  A flush that
+fails counts as lost writes, and the marker stays (GH #10118; the
+checkpoint design, section 6)."
+  (unless *unflushed-files*
+    (handler-case (flush-store-files (location graph))
+      (error (c)
+        (log:error "CLOSE-GRAPH ~A: its files could not be flushed: ~A"
+                   (location graph) c)
+        (push (namestring (location graph)) *unflushed-files*)))))
+
 (defun %settle-dirty-marker (graph)
   "Delete the .dirty marker of GRAPH, which is closed, unless the close lost
 writes.  Returns the error CLOSE-GRAPH is to signal, or NIL."
@@ -1656,7 +1668,14 @@ writes.  Returns the error CLOSE-GRAPH is to signal, or NIL."
                           :files (reverse *unflushed-files*)))
         ;; Attempt-and-catch, not probe-then-delete, so there is no TOCTOU
         ;; window (GH #246).
-        (handler-case (progn (%delete-file dirty-file) nil)
+        (handler-case
+            (progn (%delete-file dirty-file)
+                   ;; If this fails the marker may come back with the
+                   ;; power: the safe side (GH #10118).
+                   (ignore-errors
+                    (%posix-fsync-directory
+                     (%store-root (location graph))))
+                   nil)
           (error (c)
             (cond ((probe-file dirty-file)
                    (make-condition 'dirty-marker-left-error
@@ -1681,7 +1700,8 @@ that is closed already is left alone: its store may be open again."
                                (muffle-warning c))))
                         (call-next-method))))
              (snapshot-problem (second values))
-             (problem (%settle-dirty-marker graph)))
+             (problem (progn (%flush-closed-store graph)
+                             (%settle-dirty-marker graph))))
         ;; Warn only after the close is COMPLETE, so it cannot be mistaken
         ;; for the close having failed -- and never swallow it silently: the
         ;; caller asked for a snapshot and did not get one.

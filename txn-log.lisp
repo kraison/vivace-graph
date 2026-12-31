@@ -76,8 +76,13 @@ list deleted (GH #441)."
                        (setq count (backup graph tmp-file
                                            :include-deleted-p
                                            include-deleted-p))
+                       ;; On the disk before it bears the name, and
+                       ;; the name after (GH #10118).
+                       (%posix-fsync-file tmp-file)
                        (%rename-file tmp-file snap-file)
-                       (setq renamed t))
+                       (setq renamed t)
+                       (%posix-fsync-directory
+                        (format nil "~A/txn-log/" (location graph))))
                   (when (and (not renamed) (probe-file tmp-file))
                     (ignore-errors (%delete-file tmp-file))))
                 ;; Only once this snapshot is in place: a failed write

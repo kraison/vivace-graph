@@ -30,6 +30,17 @@ between releases; cutting a release renames it to the new version and dates it.
   the store flushes the store's files, then deletes the marker it
   wrote; if that flush fails the marker stays. A recovering open
   keeps the marker it found until it recovers.
+- **A clean close puts the whole store on the disk** (#10118). Before
+  it takes the marker away, `close-graph` now flushes every file of
+  the store's directory outside `tx/`, `txn-log/` and `checkpoints/`,
+  then each directory, and the store's directory once more after the
+  marker is gone. It used to flush the mapped tables and the log's
+  records alone: the schema, the views, the index roots, the vector
+  segments, the mark and a peer's files were left to the system, and
+  a power loss soon after a close could leave a store that looked
+  closed and was not whole. A flush that fails keeps the marker and
+  signals `close-lost-writes-error`, as a failed flush of a table
+  does. `snapshot` flushes a dump before it gives it its name.
 - **A commit is on the disk when it returns** (#10077, the second unit
   of #10085). A plain store on disk keeps one commit log,
   `tx/log-<number>.vgl`: a commit's record is appended under the commit

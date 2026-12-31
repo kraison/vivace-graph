@@ -506,3 +506,173 @@ flushed, or :NEVER."
           (make-graph :sfl-graph root :buffer-pool-size 1000)))
       (is-false (probe-file (%sfl-marker root)))
       (collect-garbage))))
+
+;;; The close flushes, and so does a dump (spec 6 and 16, points 2 and
+;;; 3; the plan's task 5).
+
+(def-vertex sfl-rich ()
+  ((label :type string :index t)
+   (key :type string :unique t)
+   (embedding :vector-index t))
+  :sfl-rich-graph)
+
+(def-view sfl-rich-by-label :lessp (sfl-rich :sfl-rich-graph)
+  (:map (lambda (v) (yield (slot-value v 'label) nil))))
+
+(defun %sfl-rich-store (root)
+  "An open store with a view, an index, a unique slot and a vector
+segment, after ten commits."
+  (let ((left (graph-db:lookup-graph :sfl-rich-graph)))
+    (when left (ignore-errors (close-graph left :snapshot-p nil))))
+  ;; Made, closed and opened: the open is what installs the view.
+  (close-graph (make-graph :sfl-rich-graph root :buffer-pool-size 1000)
+               :snapshot-p nil)
+  (let ((g (open-graph :sfl-rich-graph root :buffer-pool-size 1000)))
+    (let ((*graph* g))
+      (dotimes (i 10)
+        (with-transaction ()
+          (make-sfl-rich :label (format nil "l~D" i)
+                         :key (format nil "k~D" i)
+                         :embedding (%oh-embedding 4 (float i))))))
+    g))
+
+(defun %sfl-flushed-before (events path limit)
+  "True when EVENTS flushes the file PATH before position LIMIT."
+  (let ((at (position (list :file path) events :test #'equal)))
+    (and at (< at limit))))
+
+(defun %sfl-check-close (root events)
+  "The checks every clean close meets: each held file flushed before
+the marker goes, the directory before it and after it."
+  (let ((gone (%sfl-position events :delete ".dirty"))
+        (files (graph-db::%held-files root)))
+    (is-true gone "the marker is deleted")
+    (is (> (length files) 5))
+    (when gone
+      (dolist (file files)
+        (is-true (%sfl-flushed-before events file gone)
+                 "~A is flushed before the marker goes"
+                 (subseq file (length root))))
+      (is-true (position (list :directory root) events
+                         :test #'equal :end gone)
+               "the directory is flushed before the marker goes")
+      (is-true (position (list :directory root) events
+                         :test #'equal :start gone)
+               "and after it"))
+    files))
+
+(test a-clean-close-flushes-every-held-file-before-the-marker-goes
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (g (%sfl-rich-store root))
+           (events (%sfl-events
+                    (lambda () (close-graph g :snapshot-p nil))))
+           (names (%sfl-relative root (%sfl-check-close root events))))
+      (dolist (name '("heap.dat" "schema.dat" "views.dat"
+                      "transaction-id.dat" "unique-indexes.dat"
+                      "secondary-indexes.dat" "vertex/struct.dat"))
+        (is (member name names :test #'equal)
+            "~A is among the store's files: ~S" name names))
+      (is-true (find-if (lambda (name) (search "vseg-" name)) names)
+               "a vector segment is among them")
+      (is-false (probe-file (%sfl-marker root)))
+      (collect-garbage))))
+
+(test a-device-s-close-flushes-its-peer-files
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (g (pv-open #'make-graph root)))
+      (let ((*graph* g))
+        (with-transaction ()
+          (make-pv-doc :title "own" :embedding (pv-vec 0.1 0.2))))
+      (let* ((events (%sfl-events
+                      (lambda () (close-graph g :snapshot-p nil))))
+             (names (%sfl-relative
+                     root (%sfl-check-close root events))))
+        (dolist (name '("lamport.dat" "field-stamps.dat"
+                        "applied-ops/table.dat"))
+          (is (member name names :test #'equal)
+              "~A is among a device's files: ~S" name names)))
+      (collect-garbage))))
+
+(test a-hub-s-close-flushes-its-peer-files
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (g (make-graph *pv-graph-name* root
+                          :peer-role :hub :origin-id *pv-hub-origin*
+                          :replication-port 0 :buffer-pool-size 1000)))
+      (let ((*graph* g))
+        (with-transaction ()
+          (make-pv-doc :title "own" :embedding (pv-vec 0.1 0.2))))
+      (let* ((events (%sfl-events
+                      (lambda () (close-graph g :snapshot-p nil))))
+             (names (%sfl-relative
+                     root (%sfl-check-close root events))))
+        (is (member "lamport.dat" names :test #'equal)))
+      (collect-garbage))))
+
+(test a-memory-graph-s-close-flushes-its-other-files
+  (with-temp-directory (dir)
+    (%sfl-reset)
+    (let* ((root (namestring dir))
+           (g (graph-db::make-memory-graph :sfl-mem-graph root)))
+      (let ((*graph* g))
+        (with-transaction () (make-sfl-mem-thing :label "kept")))
+      (let* ((events (%sfl-events (lambda () (close-graph g))))
+             (gone (%sfl-position events :delete ".dirty")))
+        (is-true gone)
+        (dolist (name '("schema.dat" "graph.img" "transaction-id.dat"))
+          (is-true (and gone
+                        (%sfl-flushed-before
+                         events (concatenate 'string root name) gone))
+                   "~A is flushed before the marker goes" name))
+        (is-true (and gone
+                      (position (list :directory root) events
+                                :test #'equal :start gone))))
+      (collect-garbage))))
+
+(test a-close-whose-flush-fails-keeps-the-marker-and-says-so
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (g (%sfl-rich-store root)))
+      (signals graph-db:close-lost-writes-error
+        (with-failing-flush ("views.dat")
+          (close-graph g :snapshot-p nil)))
+      (is-true (probe-file (%sfl-marker root)))
+      (is (eq :killed (graph-db:store-stop-kind root)))
+      (let ((again (open-graph :sfl-rich-graph root
+                               :buffer-pool-size 1000
+                               :if-not-closed :recover)))
+        (is (= 10 (length (map-vertices #'identity again :collect-p t
+                                        :vertex-type 'sfl-rich))))
+        (close-graph again :snapshot-p nil))
+      (is-false (probe-file (%sfl-marker root)))
+      (collect-garbage))))
+
+(test a-dump-is-flushed-before-it-is-renamed
+  (with-temp-directory (dir)
+    (let* ((root (namestring dir))
+           (g (%sfl-rich-store root))
+           (events (%sfl-events (lambda () (graph-db::snapshot g))))
+           (file (position-if
+                  (lambda (e)
+                    (and (eq :file (first e))
+                         (search "txn-log/in-progress/snap-" (second e))))
+                  events))
+           (renamed (position-if
+                     (lambda (e)
+                       (and (eq :rename (first e))
+                            (search "txn-log/snap-" (second e))))
+                     events)))
+      (is-true file "the dump's file is flushed: ~S" events)
+      (is-true renamed)
+      (is-true (and file renamed (< file renamed)))
+      (is-true (and renamed
+                    (position-if
+                     (lambda (e)
+                       (and (eq :directory (first e))
+                            (%sfl-ends-with "txn-log/" (second e))))
+                     events :start renamed))
+               "the dumps' directory is flushed after the rename")
+      (close-graph g :snapshot-p nil)
+      (collect-garbage))))
