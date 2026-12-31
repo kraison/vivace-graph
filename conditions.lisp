@@ -99,15 +99,37 @@ store cannot be created or opened without it.  Bind or SETF ~
 (define-condition store-not-closed-cleanly-error (error)
   ;; A .dirty marker under LOCATION means a live holder or a crashed
   ;; store; OPEN-GRAPH and MAKE-GRAPH both refuse on it (GH #246).
+  ;; FOUND is what STORE-STOP-KIND read there (GH #10118).
   ((location :initarg :location
-             :reader store-not-closed-location))
+             :reader store-not-closed-location)
+   (found :initarg :found :initform :killed
+          :reader store-not-closed-found))
   (:report (lambda (error stream)
              (let ((dirty (format nil "~A.dirty"
                                   (store-not-closed-location error))))
-               (format stream "~A exists; graph not closed properly.  ~
+               (if (eq :power-loss (store-not-closed-found error))
+                   (format stream "~A exists, and is of another boot: the ~
+machine went down while the store was open.  Its files may be torn, and ~
+taking the marker away by hand would vouch for them.  Restore the store ~
+from a backup; or, to go on with the files as they are, reopen with ~
+:IF-NOT-CLOSED :RECOVER." dirty)
+                   (format stream "~A exists; graph not closed properly.  ~
 Run recovery -- the procedure is: delete ~A and reopen; OPEN-GRAPH ~
 then runs recovery itself.  A caller that knows no live process holds ~
-the store may instead reopen with :IF-NOT-CLOSED :RECOVER." dirty dirty)))))
+the store may instead reopen with :IF-NOT-CLOSED :RECOVER."
+                           dirty dirty))))))
+
+(define-condition files-not-trusted-warning (warning)
+  ;; An open goes on with files that a power loss may have torn: there
+  ;; is no checkpoint to restore yet (GH #10118; the checkpoint design,
+  ;; section 16, point 4).
+  ((location :initarg :location :reader files-not-trusted-location)
+   (found :initarg :found :reader files-not-trusted-found))
+  (:report (lambda (c stream)
+             (format stream "~A was open when the machine went down (its ~
+marker is of another boot, or this machine has no boot identity).  Its ~
+files may be torn; the open goes on with them as after a killed process."
+                     (files-not-trusted-location c)))))
 
 (define-condition unfinished-peer-op-error (error)
   ;; An open that is no peer's cannot record a peer's op as applied, nor

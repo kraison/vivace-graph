@@ -676,3 +676,173 @@ the marker goes, the directory before it and after it."
                "the dumps' directory is flushed after the rename")
       (close-graph g :snapshot-p nil)
       (collect-garbage))))
+
+;;; The open says what it found (spec 6 and 16, points 4 and 5; the
+;;; plan's task 6).  A power loss is made up: a store's directory is
+;;; copied while it is open, and the copy is opened under another boot.
+
+(defun %sfl-leave-open (boot root copy)
+  "Make a store of one SFL-THING under ROOT on a machine whose boot is
+BOOT, and copy it to COPY while it is open.  => COPY's name."
+  (%sfl-reset)
+  (with-cj-boot (boot)
+    (let ((g (make-graph :sfl-graph root :buffer-pool-size 1000)))
+      (let ((*graph* g))
+        (with-transaction () (make-sfl-thing :label "kept")))
+      (graph-db::%copy-directory-tree root copy)
+      (close-graph g :snapshot-p nil)))
+  (namestring copy))
+
+(defun %sfl-warnings (thunk)
+  "Run THUNK.  => the FILES-NOT-TRUSTED-WARNINGs it signalled."
+  (let ((seen '()))
+    (handler-bind ((graph-db:files-not-trusted-warning
+                     (lambda (c) (push c seen) (muffle-warning c))))
+      (funcall thunk))
+    seen))
+
+(defmacro with-sfl-copy ((copy boot) &body body)
+  "BODY with COPY naming a store left open under BOOT."
+  (let ((dir (gensym "DIR")) (other (gensym "COPY")))
+    `(with-temp-directory (,dir)
+       (with-temp-directory (,other)
+         (let ((,copy (%sfl-leave-open ,boot (namestring ,dir) ,other)))
+           ,@body
+           (collect-garbage))))))
+
+(test an-open-after-a-power-loss-refuses-and-says-so
+  (with-sfl-copy (copy "boot-a")
+    (with-cj-boot ("boot-b")
+      (let ((refusal (handler-case
+                         (progn (close-graph
+                                 (open-graph :sfl-graph copy
+                                             :buffer-pool-size 1000)
+                                 :snapshot-p nil)
+                                nil)
+                       (store-not-closed-cleanly-error (c) c))))
+        (is-true refusal)
+        (when refusal
+          (is (eq :power-loss (graph-db:store-not-closed-found refusal)))
+          (let ((report (princ-to-string refusal)))
+            (is-true (search "machine went down" report) "~A" report)
+            (is-false (search "delete" (string-downcase report))
+                      "the report must not say to delete the marker")
+            (is-true (search ":IF-NOT-CLOSED :RECOVER" report)))))
+      (is-true (probe-file (%sfl-marker copy))))))
+
+(test a-recovering-open-after-a-power-loss-warns-and-goes-on
+  (with-sfl-copy (copy "boot-a")
+    (with-cj-boot ("boot-b")
+      (let* (g
+             (warnings
+               (%sfl-warnings
+                (lambda ()
+                  (setf g (open-graph :sfl-graph copy
+                                      :buffer-pool-size 1000
+                                      :if-not-closed :recover))))))
+        (is (= 1 (length warnings)))
+        (when warnings
+          (is (eq :power-loss
+                  (graph-db:files-not-trusted-found (first warnings))))
+          (is (equal copy (namestring
+                           (graph-db:files-not-trusted-location
+                            (first warnings))))))
+        (is (equal '("kept") (%sfl-labels g)))
+        (is (eq :killed (graph-db:store-stop-kind copy))
+            "the open's own marker is of this boot")
+        (close-graph g :snapshot-p nil)
+        (is (eq :clean (graph-db:store-stop-kind copy)))))))
+
+(test a-recovering-open-after-a-kill-does-not-warn
+  (with-sfl-copy (copy "boot-a")
+    (with-cj-boot ("boot-a")
+      (let (g)
+        (is (null (%sfl-warnings
+                   (lambda ()
+                     (setf g (open-graph :sfl-graph copy
+                                         :buffer-pool-size 1000
+                                         :if-not-closed :recover))))))
+        (is (equal '("kept") (%sfl-labels g)))
+        (close-graph g :snapshot-p nil)))))
+
+(test a-machine-without-an-identity-still-opens-under-recover
+  (with-sfl-copy (copy nil)
+    (with-cj-boot (nil)
+      (let* (g
+             (warnings
+               (%sfl-warnings
+                (lambda ()
+                  (setf g (open-graph :sfl-graph copy
+                                      :buffer-pool-size 1000
+                                      :if-not-closed :recover))))))
+        (is (= 1 (length warnings)))
+        (is (equal '("kept") (%sfl-labels g)))
+        (close-graph g :snapshot-p nil)))))
+
+(test a-refusal-after-a-kill-reads-as-before
+  (with-sfl-copy (copy "boot-a")
+    (with-cj-boot ("boot-a")
+      (let ((refusal (handler-case
+                         (progn (close-graph
+                                 (open-graph :sfl-graph copy
+                                             :buffer-pool-size 1000)
+                                 :snapshot-p nil)
+                                nil)
+                       (store-not-closed-cleanly-error (c) c))))
+        (is-true refusal)
+        (when refusal
+          (is (eq :killed (graph-db:store-not-closed-found refusal)))
+          (is-true (search "graph not closed properly"
+                           (princ-to-string refusal))))))))
+
+(test a-refusal-made-by-hand-reads-as-a-kill
+  (let ((c (make-condition 'store-not-closed-cleanly-error
+                           :location "/nowhere/")))
+    (is (eq :killed (graph-db:store-not-closed-found c)))
+    (is-true (search "graph not closed properly" (princ-to-string c)))))
+
+(test a-make-over-a-store-left-by-a-power-loss-says-so
+  (with-sfl-copy (copy "boot-a")
+    (with-cj-boot ("boot-b")
+      (let ((refusal (handler-case
+                         (progn (make-graph :sfl-graph copy
+                                            :buffer-pool-size 1000)
+                                nil)
+                       (store-not-closed-cleanly-error (c) c))))
+        (is-true refusal)
+        (when refusal
+          (is (eq :power-loss
+                  (graph-db:store-not-closed-found refusal))))))))
+
+(test a-memory-graph-s-open-after-a-power-loss-warns
+  (with-temp-directory (dir)
+    (with-temp-directory (lost)
+      (with-temp-directory (killed)
+        (%sfl-reset)
+        (let ((root (namestring dir)))
+          (with-cj-boot ("boot-a")
+            (let ((g (graph-db::make-memory-graph :sfl-mem-graph root)))
+              (let ((*graph* g))
+                (with-transaction ()
+                  (make-sfl-mem-thing :label "kept")))
+              (graph-db::%copy-directory-tree root lost)
+              (graph-db::%copy-directory-tree root killed)
+              (close-graph g)))
+          (flet ((warnings-of (boot copy)
+                   (with-cj-boot (boot)
+                     (let* (g
+                            (warnings
+                              (%sfl-warnings
+                               (lambda ()
+                                 (setf g (graph-db::open-memory-graph
+                                          :sfl-mem-graph
+                                          (namestring copy)))))))
+                       (is (= 1 (length
+                                 (map-vertices
+                                  #'identity g :collect-p t
+                                  :vertex-type 'sfl-mem-thing))))
+                       (close-graph g :snapshot-p nil)
+                       (length warnings)))))
+            (is (= 1 (warnings-of "boot-b" lost)))
+            (is (= 0 (warnings-of "boot-a" killed))))
+          (collect-garbage))))))

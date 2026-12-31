@@ -324,7 +324,8 @@ Registers the graph and returns it."
   ;; OPEN-MEMORY-GRAPH supersedes the marker: an open always rebuilds
   ;; from the durable journal, so there an unclean shutdown is recovered.
   (when (probe-file (format nil "~A.dirty" location))
-    (error 'store-not-closed-cleanly-error :location location))
+    (error 'store-not-closed-cleanly-error
+           :location location :found (store-stop-kind location)))
   (%refuse-a-store-at location)               ; a closed store (GH #587)
   (ensure-directories-exist location)
   (let* ((path (pathname location))
@@ -1419,6 +1420,13 @@ as OPEN-GRAPH does (GH #176)."
                  :replication-key replication-key
                  :replication-port replication-port))
          (done nil))
+    ;; The image and the log are flushed; the schema, a peer's files
+    ;; and the segments are not, and no checkpoint holds them yet
+    ;; (GH #10118; the checkpoint design, section 16, point 4).
+    (when (and dirty-preexisted
+               (eq :power-loss (store-stop-kind location)))
+      (warn 'files-not-trusted-warning :location location
+                                       :found :power-loss))
     ;; GH #230: abort guard, as in MAKE-MEMORY-GRAPH.
     (unwind-protect
         (prog1

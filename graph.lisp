@@ -907,7 +907,8 @@ remove it, or make the graph elsewhere." location))
   ;; (GH #246); previously this surfaced as a raw FILE-ERROR after
   ;; heap/table/index files had already been created.
   (when (probe-file (format nil "~A.dirty" location))
-    (error 'store-not-closed-cleanly-error :location location))
+    (error 'store-not-closed-cleanly-error
+           :location location :found (store-stop-kind location)))
   ;; A cleanly closed store has no .dirty: building over it reset its
   ;; heap's allocation, and the next open wrote over its nodes (GH #587).
   (%refuse-a-store-at location)
@@ -1008,12 +1009,19 @@ policy.dat's ~S; the file wins."
       (error 'log-behind-data-error
              :location (format nil "~A/tx/" location)))
     (when (probe-file dirty-file)
-      (unless (eq if-not-closed :recover)
-        (error 'store-not-closed-cleanly-error :location location))
-      ;; GH #518: the caller vouches that no live process holds the
-      ;; store.  The marker stays until this open writes its own.
-      (log:warn "~A was not closed cleanly; opening it to recover."
-                location)
+      (let ((found (store-stop-kind location)))
+        (unless (eq if-not-closed :recover)
+          (error 'store-not-closed-cleanly-error :location location
+                                                 :found found))
+        ;; GH #518: the caller vouches that no live process holds the
+        ;; store.  The marker stays until this open writes its own.
+        (log:warn "~A was not closed cleanly; opening it to recover."
+                  location)
+        ;; No checkpoint to restore yet: the open says so and goes on
+        ;; (GH #10118; the checkpoint design, section 16, point 4).
+        (when (eq found :power-loss)
+          (warn 'files-not-trusted-warning :location location
+                                           :found found)))
       (setf (%gos-inherited-marker state) t))
     ;; The marker before this open's first write, and on the disk: an
     ;; open rewrites the schema and may build indexes again before it

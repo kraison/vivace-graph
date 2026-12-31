@@ -41,6 +41,18 @@ between releases; cutting a release renames it to the new version and dates it.
   closed and was not whole. A flush that fails keeps the marker and
   signals `close-lost-writes-error`, as a failed flush of a table
   does. `snapshot` flushes a dump before it gives it its name.
+- **An open says when the machine went down** (#10118).
+  `store-not-closed-cleanly-error` carries what the marker said
+  (`store-not-closed-found`, `:killed` or `:power-loss`). For
+  `:power-loss` its report no longer tells the operator to delete the
+  marker, which would vouch for files that may be torn. Under
+  `:if-not-closed :recover` such an open signals
+  `files-not-trusted-warning` and goes on as after a killed process,
+  as it did before without a word: no checkpoint exists to restore
+  from yet. `open-memory-graph` warns the same way. A service that
+  is killed at shutdown and started after the boot reads as
+  `:power-loss` too: no file tells an orderly shutdown from a power
+  cut.
 - **A commit is on the disk when it returns** (#10077, the second unit
   of #10085). A plain store on disk keeps one commit log,
   `tx/log-<number>.vgl`: a commit's record is appended under the commit
