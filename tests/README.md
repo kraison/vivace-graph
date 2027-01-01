@@ -370,8 +370,26 @@ engine traps, these are the ones a test author meets.
   off for their run (`with-gate-tripwire-off`, `tests/perf/suite.lisp`):
   do not call a bench's entry point from a test, it deletes the run's
   scratch.
-- **A checkpoint is read by opening a copy of it.** Nothing restores
-  from one yet (#10120): copy `checkpoints/<id>/` aside, close the
+- **A power loss is a copy, damaged, opened in another boot.** Copy
+  the store's directory while the store is open, damage the copy's
+  held files (`%rst-tear`, `%rst-zero`, `%rst-cut`), and open it with
+  `:if-not-closed :recover` under `with-cj-boot` with another
+  identity: the open restores it from its checkpoint (#10120;
+  `with-rst-store`, `with-rst-power-loss` in
+  `tests/store-restore-tests.lisp`). The open of a copy closes the
+  store of the same name, so take every copy of a test from the first
+  one (`%rst-left`). To cut a restore where a power loss would come,
+  copy the directory from `graph-db::*restore-cut*` and leave by
+  `throw` (`%rst-cut-restore`).
+- **`restore-model-suite` runs a store against a model** through
+  commits, checkpoints, kills and made-up power losses drawn from a
+  seed, on disk and in memory (`tests/restore-model-tests.lisp`,
+  #10120): after every step the store holds what was committed, and
+  that alone. A failure names its seed and steps;
+  `tests/restore-model-run.sh SEED STEPS` runs that one again, or a
+  longer one.
+- **A checkpoint is read by opening a copy of it**: copy
+  `checkpoints/<id>/` aside, close the
   store, write a marker into the copy and open it with
   `:if-not-closed :recover` under the store's own name (`%ck-open`,
   `with-ck-copy`). To cut a checkpoint where a kill would come, copy

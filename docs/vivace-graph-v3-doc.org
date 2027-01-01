@@ -599,7 +599,7 @@ This mechanism prevents the use of a potentially corrupted database, safeguardin
 
 *A log lets go of the segments its store no longer needs* (#10080). A segment that is not the last goes, the oldest first, once the store's own files hold every transaction in it: those at or below the highest id applied (for a memory graph, its image's position). The log's own thread looks whenever a segment is begun, and an open and a close look too; no commit waits for it. So a plain store and a slave keep little more than the segment they append to. A store that others are sent from keeps more: a master and a hub keep what a reader they are serving has not had, and a size for readers that are away (~:log-keep-size~); a device keeps what its hub has not acknowledged. Chapters 10 and 16 have those rules. A store that has fed says so in ~tx/log-feeds~ (one that an engine before the commit log wrote, by a ~tx/replication-*.log~ file that holds something: such an engine made an empty one at every open of any store, and those say nothing and go with the first retirement, #10114), and an open in a role that does not feed, as a plain store for instance, lets nothing go: such an open does not know who reads. An open reads every segment through, in pieces of a mebibyte: about half a second for 64 MiB of small records on the development machine (~docs/perf-baselines.md~), so the size a store keeps is also what each of its opens reads.
 
-*A killed process, or a machine that went down* (#10118; the first unit of the checkpoint work, #10082). The marker's boot identity lets an open tell the two apart, and ~(store-stop-kind location)~ reads it from the files alone: ~:clean~ (no marker); ~:killed~ (a marker of this boot, or an older engine's marker, which has no identity); ~:power-loss~ (a marker of another boot, or a machine that has no boot identity to compare); ~:log-in-doubt~ (a flush of the log failed). After a killed process the system still holds every page the store wrote, and the files are whole. After a power loss they may be torn: the tables are written in place, in any order. ~store-not-closed-cleanly-error~ carries the kind (~store-not-closed-found~), and for ~:power-loss~ its report does not offer the deletion of the marker: *a marker taken away by hand vouches for the files*, and the engine cannot see that it was done. Under ~:if-not-closed :recover~ an open of such a store signals ~files-not-trusted-warning~ (~files-not-trusted-location~, ~files-not-trusted-found~) and goes on as after a killed process, which is what it did before without a word; the marker it found stays as it was until the open has recovered, so an open that fails is told of the power loss again; ~open-memory-graph~ warns likewise, for the files beside its image. *No checkpoint exists to restore from yet*: until the later units of #10082 land, the answer to a power loss is still the last backup, and the warning is how a program learns that it needs one. Two things follow from reading the boot alone: a service that is killed at shutdown and started after the boot reads as ~:power-loss~, though the system had written its files; and a store moved to another machine while its marker is in place reads as ~:power-loss~ there.
+*A killed process, or a machine that went down* (#10118; the first unit of the checkpoint work, #10082). The marker's boot identity lets an open tell the two apart, and ~(store-stop-kind location)~ reads it from the files alone: ~:clean~ (no marker); ~:killed~ (a marker of this boot, or an older engine's marker, which has no identity); ~:power-loss~ (a marker of another boot, or a machine that has no boot identity to compare); ~:log-in-doubt~ (a flush of the log failed). After a killed process the system still holds every page the store wrote, and the files are whole. After a power loss they may be torn: the tables are written in place, in any order. ~store-not-closed-cleanly-error~ carries the kind (~store-not-closed-found~), and for ~:power-loss~ its report does not offer the deletion of the marker: *a marker taken away by hand vouches for the files*, and the engine cannot see that it was done. Under ~:if-not-closed :recover~ an open of such a store signals ~files-not-trusted-warning~ (~files-not-trusted-location~, ~files-not-trusted-found~) and goes on as after a killed process, which is what it did before without a word; the marker it found stays as it was until the open has recovered, so an open that fails is told of the power loss again; ~open-memory-graph~ warns likewise, for the files beside its image. *An open restores such a store from its checkpoint* when it has one (#10120; Chapter 11, "The restore at an open"): under ~:if-not-closed :recover~ the files are put back from ~checkpoints/<id>/~ and the log replayed above it, and the open signals ~store-restored-warning~ in the place of this one. ~(store-open-finding location)~ says beforehand what an open will find. A store without a checkpoint that can be used is opened as described here, and for it the answer to a power loss is still the last backup: no store takes a checkpoint unless its program calls ~checkpoint-graph~, until the unit that gives a store checkpoints of its own (#10122).
 
 A program that must come back by itself after a crash can skip the manual step: ~(open-graph name location :if-not-closed :recover)~ proceeds over the marker and recovers, and ~(store-closed-cleanly-p location)~ says beforehand whether it will have to. The default, ~:error~, is the refusal above. *The caller vouches for exclusion:* the marker cannot tell a crashed process from a live one, and two processes holding one store corrupt it. A program can know: for instance, it holds the system clock's directory lock for the directory the store lives beside, and opens its stores only after the clock. An open that aborts before it has changed anything leaves the marker it found (GH #518).
 
@@ -4181,14 +4181,14 @@ Here is a complete, end-to-end example.
 
 *** Checkpoints (~checkpoint-graph~, GH #10119)
 
-A *checkpoint* is a whole copy of a store's files, taken while the store is in use, that the store could be put back from after a power cut. It is the second unit of that work (#10082), and *nothing restores from a checkpoint yet*: that is the next unit (#10120). Until it lands, the answer to a power cut is still the last backup (~snapshot~ above, or a copy of a closed store), and a checkpoint is of use only to a program that copies it away itself.
+A *checkpoint* is a whole copy of a store's files, taken while the store is in use, that the store could be put back from after a power cut. An open under ~:if-not-closed :recover~ restores from it ("The restore at an open", below; #10120). *No store takes one by itself yet* (#10122): a program calls ~checkpoint-graph~, and for a store that never had one the answer to a power cut is still the last backup (~snapshot~ above, or a copy of a closed store).
 
 #+BEGIN_SRC lisp
   (checkpoint-graph *graph*)        ; => the checkpoint's id, an integer
   (graph-checkpoint-id *graph*)     ; => that id again, or NIL when there is none
 #+END_SRC
 
-~checkpoint-graph~ leaves the copy in ~checkpoints/<id>/~ under the store's directory, ~<id>~ being the store's highest transaction id at the copy, in 16 hex digits. The copy holds every file of the store but its log (~tx/~), its dumps (~txn-log/~), its checkpoints, a hub's ~disclosed/~ and the ~.dirty~ marker, and a ~transaction-id.dat~ of its own that holds the id. It is sparse where the store's files are, so it takes the room of the store's data, not of the address space the store reserves.
+~checkpoint-graph~ leaves the copy in ~checkpoints/<id>/~ under the store's directory, ~<id>~ being the store's highest transaction id at the copy, in 16 hex digits. The copy holds every file of the store but its log (~tx/~), its dumps (~txn-log/~), its checkpoints, the ~.dirty~ marker, and the store's records of what is in no log: a hub's ~disclosed/~, ~conflicts.dat~ and ~rejections.dat~, the recovery policy (~policy.dat~) and the migration record (~migrations.sexp~). Those five are flushed at each write instead, and no restore puts an older one back. The copy has a ~transaction-id.dat~ of its own that holds the id. It is sparse where the store's files are, so it takes the room of the store's data, not of the address space the store reserves.
 
 *What the call does, in order.* It refuses a store that cannot be checkpointed (below). It closes the store's gate and waits for the writers that are past it (Chapter 5, "Who waits during a checkpoint"). It flushes the commit log. It copies the files into ~checkpoints/<id>.tmp/~ and opens the gate: commits go on from here. It flushes every file and directory of the copy to the disk, renames the directory to ~checkpoints/<id>/~, flushes ~checkpoints/~, and deletes the checkpoint before. So the time writers wait is the time of the copy, at the speed memory is copied; the flush, which waits for the disk, comes after.
 
@@ -4209,11 +4209,54 @@ A store that stops while its files are copied yields no checkpoint: the copy is 
 
 *What a cut leaves.* A process killed, or a machine that goes down, during a checkpoint leaves either the checkpoint before, whole, or the new one, whole: the rename is what puts a checkpoint in place, and it comes after the flush. What the cut checkpoint left behind (~<id>.tmp/~, or a checkpoint set aside while one of the same id replaced it) is cleared by the next ~open-graph~, which also reads the id of the whole one. An open of a store that has no ~checkpoints/~ makes none.
 
-*A memory graph* (Chapter 15) has its image, which is written whole and flushed at each ~checkpoint-memory-graph~ and at a close. The files beside the image (the schema, the views, the vector segments, a peer's files) are written in place as a store on disk's are, and each such checkpoint now copies them to ~checkpoints/<position>/~ in the same way, with writers held at the gate. ~checkpoint-graph~ on a memory graph is ~checkpoint-memory-graph~ and returns the image's position.
+*A memory graph* (Chapter 15) has its image, which is written whole and flushed at each ~checkpoint-memory-graph~ and at a close. The files beside the image (the schema, the views, the vector segments, a peer's files) are written in place as a store on disk's are, and each such checkpoint copies them to ~checkpoints/<position>/~ in the same way, with writers held at the gate, *before* it writes the image: a cut between the two leaves those files ahead of the image, which is how a kill leaves a memory graph at any time (#10120). ~checkpoint-graph~ on a memory graph is ~checkpoint-memory-graph~ and returns the image's position.
 
 *Other copies of a store leave ~checkpoints/~ out*, and are flushed to the disk before they are used: the copy ~shadow-store~ makes (Chapter 17), and the backup that ~open-graph :migration-backup~ takes before a migration runs. ~compact-device~ (Chapter 16) leaves no checkpoint: a checkpoint's copies would hold what the compaction is there to remove.
 
 *What it costs* is in ~tests/perf/checkpoint-bench.sh~: for a store of a given size it prints how long writers waited, how long the whole call took, and how many reading transactions finished meanwhile. Not run on Windows (#10127).
+
+*** The restore at an open (GH #10120)
+
+An open that has reason not to trust a store's files puts the store back from its checkpoint and replays the commit log above it. It is the third unit of the checkpoint work (#10082).
+
+#+BEGIN_SRC lisp
+  (store-open-finding "/data/g/")   ; => :power-loss, by the files alone
+  (handler-bind ((store-restored-warning
+                   (lambda (w)
+                     (log:warn "~A" w)
+                     (muffle-warning w))))
+    (open-graph :g "/data/g/" :if-not-closed :recover))
+#+END_SRC
+
+*What an open finds.* ~(store-open-finding location)~ reads the store's files and answers the first of these that holds:
+
+| Finding | The files say |
+|---------+---------------|
+| ~:restoring~ | A restore was cut: ~checkpoints/restoring~ is there. The second value is the checkpoint's id. |
+| ~:log-in-doubt-now~ | A flush of the commit log failed in this boot of the machine. |
+| ~:power-loss~ | The marker is of another boot, or the machine has no boot identity: the files may be torn. |
+| ~:log-in-doubt~ | A flush of the log failed in an earlier boot. |
+| ~:killed~ | A marker of this boot: the files are what the process wrote. |
+| ~:clean~ | No marker. |
+
+*When an open restores.* All of these hold: its caller gave ~:if-not-closed :recover~; the finding is ~:power-loss~, ~:log-in-doubt~ or ~:restoring~; the store has a whole checkpoint whose own mark file holds its id and whose tables are there; the log reaches back to the checkpoint's id; and no change without a log record was begun since the checkpoint (below). ~open-memory-graph~ never asked for a word to recover, and restores the files beside its image under the same conditions.
+
+*What it does, in order.* It asks for the room the checkpoint's files need beyond what the files they replace give back (~disk-room-low-error~, with nothing touched). It writes ~checkpoints/restoring~ and flushes it. It deletes the store's files that a checkpoint holds, copies the checkpoint's in, and flushes each with its directory. It writes the marker of this boot, and takes away the log's note of doubt and its own note. The open then goes on as after a killed process: it replays the log's records above the checkpoint, each as it is read, scans the counts, and builds every vector segment again from the nodes. It signals ~store-restored-warning~ last, with the store open: ~store-restored-checkpoint~ is the id and ~store-restored-replayed~ the number of records. A power loss or a kill during the restore leaves the note, and the next open restores again.
+
+*What it leaves as it was:* the log and the dumps, the checkpoint itself, and the five files that no checkpoint holds (above). A hub restored from a checkpoint has every conflict and rejection it recorded, and its Lamport counter is raised by the replay and to the highest stamp among its rejections.
+
+*What it refuses.*
+
+| Condition | When |
+|-----------+------|
+| ~store-not-closed-cleanly-error~ | No ~:if-not-closed :recover~. ~store-not-closed-found~ is ~:restoring~ for a restore that was cut. |
+| ~log-behind-data-error~ | The log is in doubt and the machine has not restarted since, or the store has no checkpoint that can be used. In the boot in which a flush failed the system may still show records it never wrote, and a replay would build on them. |
+| ~unlogged-change-error~ | The checkpoint is older than a change without a log record. The restart ~restore-anyway~ restores all the same. |
+| ~no-whole-checkpoint-error~ | Only under ~*refuse-untrusted-files*~, which is ~nil~ until #10122: after a power loss the store has no checkpoint that can be used (~no-whole-checkpoint-why~: ~:none~, ~:damaged~, ~:log-starts-above~). The restart ~trust-files~ goes on with the files as they are. With the variable ~nil~ the open warns (~files-not-trusted-warning~) and goes on, as before this unit. |
+
+*Changes without a log record.* A replay above a checkpoint can redo only what the log holds. What an open does again by itself needs no record: a declared index, constraint or view is built when the files lack it, a class is instantiated from its declaration, and a class that the store adopted from another store's declaration is adopted again by the replay. Three operations are neither in the log nor done again, and each *ends with a checkpoint*, so that none older stands: ~reset-vector-segment~, ~delete-view~, and ~replay~ of a dump into an open store. Writers of the store wait for that checkpoint's copy, and from inside a write of the same store each signals ~checkpoint-inside-write-error~. The store counts them in ~tx/unlogged~, raised and flushed before the change, and in ~unlogged.dat~, which a checkpoint copies; a power loss between such a change and its checkpoint is what ~unlogged-change-error~ reports.
+
+*Not yet, and traps.* A device's store is not restored (#10121): its open warns and goes on. A machine with no boot identity reads every marker as a power loss, and so restores after every kill. A file of the store that was a symbolic link comes back as a plain file. A checkpoint file that was cut short after the checkpoint was flushed is not detected: a checkpoint keeps no list of lengths. The time a restore takes for a large store is not measured (#10122).
 
 *** Migrating an older graph (~migrate-graph~)
 
@@ -8923,6 +8966,21 @@ This chapter provides a categorized reference for the most important exported sy
 
 - ~graph-checkpoint-id (graph)~ ::
   The id of ~graph~'s whole checkpoint, or ~nil~ when its store has none. Set by ~checkpoint-graph~, and by an open, which reads it from ~checkpoints/~.
+
+- ~store-open-finding (location)~ ::
+  What an open of the store under directory ~location~ would find, by its files alone: ~:restoring~, ~:log-in-doubt-now~, ~:power-loss~, ~:log-in-doubt~, ~:killed~ or ~:clean~ (Chapter 11, "The restore at an open"). For ~:restoring~ the second value is the id of the checkpoint the cut restore was made from.
+
+- ~store-restored-warning~ ::
+  Signalled last by ~open-graph~ and ~open-memory-graph~ when they restored the store from its checkpoint: ~store-restored-location~, ~store-restored-checkpoint~ (the id) and ~store-restored-replayed~ (how many log records were replayed above it).
+
+- ~unlogged-change-error~ ::
+  Signalled by an open that would restore from a checkpoint older than a change without a log record (~reset-vector-segment~, ~delete-view~, ~replay~ into an open store). Readers ~unlogged-change-location~, ~unlogged-change-checkpoint~ and ~unlogged-change-now~ (the two counts). The restart ~restore-anyway~ restores from the checkpoint all the same.
+
+- ~no-whole-checkpoint-error~ ::
+  Signalled under ~*refuse-untrusted-files*~ by an open whose store's files may be torn and that has no checkpoint it can restore from, and by an open that finds a restore cut and its checkpoint gone. Readers ~no-whole-checkpoint-location~, ~no-whole-checkpoint-found~ and ~no-whole-checkpoint-why~. After a power loss the restart ~trust-files~ goes on with the files as they are.
+
+- ~*refuse-untrusted-files*~ ::
+  When true, an open under ~:if-not-closed :recover~ refuses a store after a power loss that has no usable checkpoint (~no-whole-checkpoint-error~) where it otherwise warns and goes on. ~nil~ until a store takes checkpoints by itself (#10122).
 
 - ~checkpoint-inside-write-error~ ::
   Signalled by ~checkpoint-graph~ and ~checkpoint-memory-graph~ when they are called from inside a write of the same store (a view's ~:map~ function during a rebuild, a commit validator) or by a thread that holds the store's manager lock: a checkpoint waits for every writer, and would wait for itself.

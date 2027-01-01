@@ -29,7 +29,7 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, 304 `.lisp` files across `tests/`
+**There IS an automated test framework** — FiveAM, 306 `.lisp` files across `tests/`
 and its subdirectories, in thirteen test systems (`graph-db/test`,
 `/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
 `/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
@@ -229,6 +229,14 @@ Scratch locations differ between the two generations of tests:
     a `gate-holds-` test (`tests/store-gate-tests.lisp`); a read must
     not write a store's file at all (#10119; `docs/codebase-notes.md`,
     "A new writer of a store's file");
+  - a change of a store's files that no log record says and no open
+    does again is lost by a restore from an older checkpoint: it runs
+    under `with-unlogged-change` (`store-gate.lisp`), which counts it
+    and ends it with a checkpoint, as `reset-vector-segment`,
+    `delete-view` and a dump's `replay` do; and a file that records
+    what is in no log goes on `*unheld-names*` and is flushed at each
+    write, as `policy.dat` is (#10120; the manual's "The restore at
+    an open");
   - a test reads every engine file for a delete, rename or copy by
     Lisp's or UIOP's own function (`store-deletes-go-through-one-
     function`, `posix-suite`): a new engine file, or a new delete in
@@ -236,7 +244,9 @@ Scratch locations differ between the two generations of tests:
     merge went red on `checkpoint.lisp`);
   - a test cannot cut the power: it copies a store's directory while
     the store is open and opens the copy under another boot identity
-    (`with-cj-boot`; `with-sfl-copy` in `tests/store-flush-tests.lisp`),
+    (`with-cj-boot`; `with-sfl-copy` in `tests/store-flush-tests.lisp`;
+    with damage and a restore, `with-rst-power-loss` in
+    `tests/store-restore-tests.lisp`, #10120),
     and it sees a flush only by swapping `%posix-fsync-file` and
     `%posix-fsync-directory` (`with-flushes-recorded`, #10118);
   - a test that fabricates a crash of a store on disk leaves its last
@@ -282,7 +292,7 @@ path. Each cites the lines it was drawn from, and it is kept true at
 every `/wrap` (the `diagrams` skill). The short version:
 
 - **A dozen systems, one engine.** `graph-db/core` is the embeddable
-  engine: 86 files in one `:serial` chain in `graph-db.asd`. In load
+  engine: 87 files in one `:serial` chain in `graph-db.asd`. In load
   order: the storage primitives (`mmap.lisp`, `posix.lisp`,
   `store-flush.lisp`, `store-gate.lisp`, `tried-lock.lisp`, `crc32c.lisp`, `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
   every graph of a system directory shares (`system-clock.lisp`,
@@ -341,15 +351,17 @@ and `edge-index.dat`; `schema.dat`, `views.dat` and the index sidecars;
 logs an older engine left), `txn-log/` and `transaction-id.dat`, the
 mark a replay goes by; the peer sidecars for a peer role;
 `checkpoints/<id>/`, a whole copy of the files that
-`checkpoint-graph` takes (#10119; nothing restores from it yet,
-#10120); and the `.dirty` marker. A memory graph has `graph.img`,
+`checkpoint-graph` takes (#10119) and an open restores the store
+from after a power loss (`store-restore.lisp`, #10120), with
+`unlogged.dat` and `tx/unlogged`, the count of changes that have no
+log record; and the `.dirty` marker. A memory graph has `graph.img`,
 `tx/`, the sidecars and a `checkpoints/<position>/` of the
 sidecars alone, and its replay goes by the image's position
 (#10079); its image begins with eight octets that an engine before
 the log refuses (#10080). The registries live outside it, in
 `*system-directory*`.
 
-**The `.dirty` file is the crash sentinel.** It is the first thing a make or an open writes, flushed, and a clean `close-graph` deletes it after flushing every file of the store (`store-flush.lisp`, #10118). It holds the boot's identity: `store-stop-kind` answers `:clean`, `:killed`, `:power-loss` (a marker of another boot: the files may be torn) or `:log-in-doubt`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals `store-not-closed-cleanly-error`, unless it was given `:if-not-closed :recover`, which proceeds and recovers (#518; the caller vouches that no live process holds the store), with a `files-not-trusted-warning` after a power loss: no checkpoint exists to restore from yet (#10082). Otherwise recovery (`recover-transactions`, and possibly `snapshot`/`replay`) is by hand. Always `close-graph` to release mmaps and remove `.dirty`.
+**The `.dirty` file is the crash sentinel.** It is the first thing a make or an open writes, flushed, and a clean `close-graph` deletes it after flushing every file of the store (`store-flush.lisp`, #10118). It holds the boot's identity: `store-stop-kind` answers `:clean`, `:killed`, `:power-loss` (a marker of another boot: the files may be torn) or `:log-in-doubt`. If it exists when you call `open-graph`, the graph was not closed properly and `open-graph` signals `store-not-closed-cleanly-error`, unless it was given `:if-not-closed :recover`, which proceeds and recovers (#518; the caller vouches that no live process holds the store). After a power loss that open restores the store from its checkpoint and replays the log above it (`store-restored-warning`; `store-open-finding` says beforehand what it will find, #10120); a store with no checkpoint that can be used is opened on its files with a `files-not-trusted-warning`, until a store takes checkpoints by itself (#10122). Otherwise recovery (`recover-transactions`, and possibly `snapshot`/`replay`) is by hand. Always `close-graph` to release mmaps and remove `.dirty`.
 
 ### Defining and using a graph (public API shape)
 

@@ -310,7 +310,7 @@ def fig_system():
 # files and sidecars at the right, and the files outside the directory
 # in the last column.  Gaps of 86 and 70 px carry the pointer arrows.
 def fig_disk():
-    f = Fig("f3", 1240, 780,
+    f = Fig("f3", 1240, 800,
             "the files of one graph directory, what each holds and "
             "which point into heap.dat and indexes.dat; the files "
             "outside it at the right")
@@ -336,12 +336,13 @@ def fig_disk():
           ["snap-<time>-<uuid>: a plist per node,",
            "written under in-progress/, renamed",
            "close-graph takes one; :keep prunes"], "store")
-    f.box(C0, 590, W0, 114, "sidecars; checkpoints/",
+    f.box(C0, 590, W0, 132, "sidecars; checkpoints/",
           [".dirty  while open; refuses a 2nd opener",
            "transaction-id.dat  the mark: highest id",
            "policy.dat  with :recovery-policy only",
            "migrations.sexp  migration steps had",
-           "checkpoints/<id>/  a copy of all but tx/"])
+           "checkpoints/<id>/  an open restores it",
+           "unlogged.dat  changes with no log record"])
     # the two allocator regions
     f.cyl(C1, 60, W1, 156, "heap.dat",
           ["the binned allocator: magic; version 4,",
@@ -414,11 +415,11 @@ def fig_disk():
     f.edge([(C2, 440), (650, 440), (650, 400), (C1 + W1, 400)],
            cls="soft")
     f.label(636, 394, "roots", "middle")
-    f.text(24, 726, "Heavy black: a file or directory the engine maps or "
+    f.text(24, 752, "Heavy black: a file or directory the engine maps or "
            "appends to; a dotted box is optional or per variant. A solid "
            "arrow is a pointer stored in the file; a dashed one is a root",
            "t3")
-    f.text(24, 740, "address that names a map. Not drawn: the legacy "
+    f.text(24, 766, "address that names a map. Not drawn: the legacy "
            "spatial-index.root, read only as a migration signal.", "t3")
     return f.svg()
 
@@ -931,8 +932,8 @@ def fig_commit():
            "what it is sent before it applies it. A",
            "memory graph's open replays above its",
            "image; its checkpoint flushes the log,",
-           "writes graph.img, copies the files beside",
-           "it to checkpoints/, then retires (#10079)"])
+           "copies the files beside the image to",
+           "checkpoints/, writes graph.img, retires"])
     f.text(24, bottom + 28, "The teal band is held under the "
            "transaction-manager lock; everything else runs on the "
            "committing thread without it. A read-only with-transaction "
