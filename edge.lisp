@@ -779,6 +779,11 @@ one -- :TRUST-TAGS would delete edges to reattachable stores ~
 (GH #208, #209)."
              (compact-trust-tags-registry-graph c)))))
 
+(defmethod compact-edges :around ((graph graph) &key policy)
+  ;; As COMPACT-VERTICES: past the gate, whole (GH #10119).
+  (declare (ignore policy))
+  (with-store-gate (graph) (call-next-method)))
+
 (defmethod compact-edges ((graph graph) &key (policy :conservative))
   "Delete and de-index GRAPH's edges whose endpoints are disproved.
 :POLICY :CONSERVATIVE (default) compacts only tag-free disproof --

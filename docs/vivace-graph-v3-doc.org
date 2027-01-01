@@ -1220,12 +1220,37 @@ A read-write lock enforces a simple but powerful rule:
 
 VivaceGraph uses locks to protect critical, shared data structures:
 - *The Transaction Manager:* a recursive mutex (the manager's ~lock~ slot in ~transactions.lisp~), not a read-write lock, serializes transaction-id assignment and the commit itself; commit is the only critical section, so nothing reads under it. On SBCL a thread that finds it taken tries for it before it sleeps on it (~tried-lock.lisp~, #10056); see "Tuning the manager lock" below. CCL, ECL and LispWorks have the plain lock.
+- *The store's gate:* what every writer of the store's files passes, and a checkpoint closes (~store-gate.lisp~, #10119). It is the outermost lock of a store: a writer enters it before the manager's lock and before the lock of any one structure. See "Who waits during a checkpoint" below.
 - *Heap Allocation:* a recursive mutex per allocator region (~heap.dat~, ~indexes.dat~) is held while a block is allocated or the region closed, and one mutex per bin of its free list while a block is taken from the list or freed (~allocator.lisp~).
 - *Hash Table Buckets:* each on-disk linear hash table keeps a vector of per-bucket mutexes for writes, and read-write locks on its count, split and overflow state (~linear-hash.lisp~).
 - *View Groups:* a read-write lock per view group (~with-read-locked-view-group~ / ~with-write-locked-view-group~), so a reader never sees a half-updated index. It comes after the transaction manager's: a commit updates the views with the manager's lock held, so code that holds a view's lock must not open a snapshot or a transaction. ~map-view~ and ~map-reduced-view~ therefore let go of it before they call their function (#568).  A commit waits in the lock's queue, and holds off new readers while it waits, so readers cannot keep it out (#575).
 
 The per-class read-write locks that ~schema.lisp~ creates for each node type have macros (~with-write-locked-class~ / ~with-read-locked-class~) but no caller; nothing takes them (GH #503). The public API for the locks themselves is the ~with-read-lock~ and ~with-write-lock~ macros. As an application developer, you will rarely, if ever, need them directly: the transaction system and the view manager handle the necessary locking for you. Their existence is key to understanding how VivaceGraph guarantees thread safety at the lowest levels of the storage engine; =docs/architecture.md= draws every thread and lock of a running process.
 
+
+*** Who waits during a checkpoint (~store-gate.lisp~, GH #10119)
+
+A checkpoint (~checkpoint-graph~, Chapter 11) copies a store's files while the store is in use. The files are written in place, so a copy taken while a commit is part-way through them would be as torn as a power cut leaves them. Each store therefore has a *gate*. A writer of the store's files enters it, and a checkpoint closes it, waits for the writers that are past it, copies, and opens it again.
+
+*Who waits* while the gate is closed:
+
+- a commit that writes (a transaction that created, changed or deleted a node), and a transaction that has used up ~*maximum-transaction-attempts*~ and runs under the manager's lock, whether or not it writes;
+- a slave's apply of what its master sends, a device's apply of what it pulls, and a hub's recording of a device's push;
+- the building, dropping and rebuilding of an index, a unique constraint, a view, a count index or a vector segment; a class or a view declared on the open store; ~gc-heap~, ~compact-vertices~, ~compact-edges~, ~migrate-store~ and ~replay~;
+- *one kind of read*: a count lookup (~count-index-lookup~, and a query that asks for a count) that finds the counts stale after a recovery and rebuilds them. Every other read is below.
+
+*Who does not wait:*
+
+- scans and lookups outside a transaction (~map-vertices~, ~lookup-vertex~, the traversal API, views, Prolog queries);
+- a transaction that only reads. Its commit still draws an id and writes the store's mark (~transaction-id.dat~); a checkpoint does not copy that file and writes its copy's own;
+- a hub's serving of a pull: the list of what each device was sent (~disclosed/~) is not part of a checkpoint, and is flushed at each write instead;
+- ~set-store-recovery-policy~, which replaces ~policy.dat~ by a rename.
+
+A writer's wait at the gate is open to its caller's time limit (~sb-sys:with-deadline~) and to an interrupt, and leaves nothing behind. The gate is fair to writers: each writer that waited while it was closed passes, or gives up, before it closes again, so a program that takes checkpoints in a loop does not starve its commits. An open gate costs a commit two short lock operations, about a quarter of a microsecond. Three writers that can run for minutes under no manager lock pass the gate piece by piece, so a checkpoint comes in between: ~gc-heap~ (runs of 1,024 frees), ~rebuild-vector-segment-batched~ (each vector) and ~replay~ (each batch of a dump).
+
+A checkpoint cannot be asked for from inside a write of the same store: it would wait for itself. From a view's ~:map~ function during a rebuild, a commit validator, or any code that holds the store's manager lock, ~checkpoint-graph~ signals ~checkpoint-inside-write-error~, and so does ~close-graph~ from there while a checkpoint is being taken, which waits for that very thread. An after-commit hook is outside the write and may ask.
+
+*For code that writes a store's file by itself* (an add-on, a new index): the rule, and the test switch that catches a writer which forgot it, are in ~docs/codebase-notes.md~, "A new writer of a store's file".
 
 * Part III: Querying and Indexing
 
@@ -4153,6 +4178,42 @@ Here is a complete, end-to-end example.
         
       (close-graph restored-graph)))
 #+END_SRC
+
+*** Checkpoints (~checkpoint-graph~, GH #10119)
+
+A *checkpoint* is a whole copy of a store's files, taken while the store is in use, that the store could be put back from after a power cut. It is the second unit of that work (#10082), and *nothing restores from a checkpoint yet*: that is the next unit (#10120). Until it lands, the answer to a power cut is still the last backup (~snapshot~ above, or a copy of a closed store), and a checkpoint is of use only to a program that copies it away itself.
+
+#+BEGIN_SRC lisp
+  (checkpoint-graph *graph*)        ; => the checkpoint's id, an integer
+  (graph-checkpoint-id *graph*)     ; => that id again, or NIL when there is none
+#+END_SRC
+
+~checkpoint-graph~ leaves the copy in ~checkpoints/<id>/~ under the store's directory, ~<id>~ being the store's highest transaction id at the copy, in 16 hex digits. The copy holds every file of the store but its log (~tx/~), its dumps (~txn-log/~), its checkpoints, a hub's ~disclosed/~ and the ~.dirty~ marker, and a ~transaction-id.dat~ of its own that holds the id. It is sparse where the store's files are, so it takes the room of the store's data, not of the address space the store reserves.
+
+*What the call does, in order.* It refuses a store that cannot be checkpointed (below). It closes the store's gate and waits for the writers that are past it (Chapter 5, "Who waits during a checkpoint"). It flushes the commit log. It copies the files into ~checkpoints/<id>.tmp/~ and opens the gate: commits go on from here. It flushes every file and directory of the copy to the disk, renames the directory to ~checkpoints/<id>/~, flushes ~checkpoints/~, and deletes the checkpoint before. So the time writers wait is the time of the copy, at the speed memory is copied; the flush, which waits for the disk, comes after.
+
+*One checkpoint is kept*, the newest. A checkpoint asked for when no writer has passed the gate since the last one of this open returns that one's id and copies nothing. One whose id is the last one's, because the writers since had no record in the log (an index that was built), takes its place.
+
+*The store's commit log is kept above its checkpoint*, in every role and at an open and a close too: the records above the id are what a restore goes on with. A plain store, which otherwise lets go of its log up to what its files hold, keeps what it wrote since its last checkpoint. *Nothing bounds that yet*: the rule that gives a checkpoint up when the log above it grows too long, and the store's own thread that takes checkpoints, are a later unit (#10122). Until then no store takes a checkpoint unless its program calls ~checkpoint-graph~, and a program that calls it once should call it again, or the log grows with every commit. A newer checkpoint lets the log below it go.
+
+*What it refuses*, before it copies anything:
+
+| Condition | When |
+|-----------+------|
+| ~checkpoint-inside-write-error~ | The call comes from inside a write of the same store, or from a thread that holds its manager lock. |
+| ~store-not-accepting-error~ | The store is closed, has stopped (its commit log failed, or is in doubt), or is being detached or swapped. |
+| ~disk-room-low-error~ | The volume is known to have less room than the store's data and a tenth more. Where the system does not say (neither Linux, macOS nor Windows), the copy goes on. |
+| an ~error~ | The store keeps no commit log: one of an older storage format, which ~migrate-graph~ has open to read. |
+
+A store that stops while its files are copied yields no checkpoint: the copy is deleted and the condition is signalled. One checkpoint of a store runs at a time, and ~close-graph~ waits for it.
+
+*What a cut leaves.* A process killed, or a machine that goes down, during a checkpoint leaves either the checkpoint before, whole, or the new one, whole: the rename is what puts a checkpoint in place, and it comes after the flush. What the cut checkpoint left behind (~<id>.tmp/~, or a checkpoint set aside while one of the same id replaced it) is cleared by the next ~open-graph~, which also reads the id of the whole one. An open of a store that has no ~checkpoints/~ makes none.
+
+*A memory graph* (Chapter 15) has its image, which is written whole and flushed at each ~checkpoint-memory-graph~ and at a close. The files beside the image (the schema, the views, the vector segments, a peer's files) are written in place as a store on disk's are, and each such checkpoint now copies them to ~checkpoints/<position>/~ in the same way, with writers held at the gate. ~checkpoint-graph~ on a memory graph is ~checkpoint-memory-graph~ and returns the image's position.
+
+*Other copies of a store leave ~checkpoints/~ out*, and are flushed to the disk before they are used: the copy ~shadow-store~ makes (Chapter 17), and the backup that ~open-graph :migration-backup~ takes before a migration runs. ~compact-device~ (Chapter 16) leaves no checkpoint: a checkpoint's copies would hold what the compaction is there to remove.
+
+*What it costs* is in ~tests/perf/checkpoint-bench.sh~: for a store of a given size it prints how long writers waited, how long the whole call took, and how many reading transactions finished meanwhile. Not run on Windows (#10127).
 
 *** Migrating an older graph (~migrate-graph~)
 
@@ -8658,7 +8719,7 @@ This chapter provides a categorized reference for the most important exported sy
   Reopens an in-memory graph, restoring it from its checkpoint image and applying the commit log's records above it. The first open of a graph that an engine before the commit log wrote also writes its image again (Chapter 15). Tolerates a ~.dirty~ marker (it always rebuilds from the image and the log). Pass ~:lazy t~ to restore nodes as deferred blobs, and ~:system-clock~ (default ~*system-clock*~) to rejoin the image-level epoch clock (GH #176).
 
 - ~checkpoint-memory-graph (graph)~ ::
-  Forces an in-memory graph to write its checkpoint image *now*, without closing, and to delete the commit log's segments the image holds (of a hub's or a device's, those it may let go of: Chapter 16). Call after a ~peer-sync~ on a device so pulled state, which has no record in the log, survives a restart. Signals ~store-not-accepting-error~ on a graph that has stopped.
+  Forces an in-memory graph to write its checkpoint image *now*, without closing, and to delete the commit log's segments the image holds (of a hub's or a device's, those it may let go of: Chapter 16). Call after a ~peer-sync~ on a device so pulled state, which has no record in the log, survives a restart. Signals ~store-not-accepting-error~ on a graph that has stopped. It also copies the files beside the image (the schema, the views, the vector segments, a peer's files) to ~checkpoints/<position>/~, with the store's writers held at its gate, and so signals ~checkpoint-inside-write-error~ from inside a write of the same store or under its manager lock (#10119; Chapter 11, "Checkpoints").
 
 - ~close-graph (graph &key snapshot-p snapshot-keep)~ ::
   Safely closes the graph database, ensuring all data is written to disk and all file locks are released. By default, it creates a final snapshot before closing; ~snapshot-keep~ (default ~*snapshot-keep*~) is that snapshot's ~:keep~, the number of complete snapshots to leave under ~txn-log/~ (vivace-graph#441). For an in-memory graph this writes the checkpoint image and clears the journal.
@@ -8857,6 +8918,15 @@ This chapter provides a categorized reference for the most important exported sy
   On a device, reconciles with the hub: pulls the current authority-scoped subgraph (creates for nodes that entered scope, purges for nodes that left) and pushes the ops authored locally since the last sync. With ~:full-resync~ the hub ships the whole scope as it is now, and with ~:purge-unshipped~ the device then purges every other node (Chapter 16, "What a hub takes back"). Returns a plist of lists of node ids: ~:created~, ~:purged~, and ~:deferred~ for nodes whose state on the hub is still to come (Chapter 16, "A node shipped over the device's own edits").
 
 **** Backup & Recovery
+- ~checkpoint-graph (graph)~ ::
+  Takes a checkpoint of ~graph~: a whole copy of its store's files in ~checkpoints/<id>/~, made while the store is in use, replacing the checkpoint before. Writers of the store wait while the files are copied; reads, and transactions that only read, go on. Returns the checkpoint's id, the store's highest transaction id at the copy; when nothing was written since the last checkpoint of this open, that one stands and its id is returned. Signals ~checkpoint-inside-write-error~, ~store-not-accepting-error~ or ~disk-room-low-error~ when it cannot (Chapter 11, "Checkpoints"). On a memory graph it is ~checkpoint-memory-graph~ and returns the image's position. *Nothing restores from a checkpoint yet* (#10120), and the store's commit log is kept above it (#10119).
+
+- ~graph-checkpoint-id (graph)~ ::
+  The id of ~graph~'s whole checkpoint, or ~nil~ when its store has none. Set by ~checkpoint-graph~, and by an open, which reads it from ~checkpoints/~.
+
+- ~checkpoint-inside-write-error~ ::
+  Signalled by ~checkpoint-graph~ and ~checkpoint-memory-graph~ when they are called from inside a write of the same store (a view's ~:map~ function during a rebuild, a commit validator) or by a thread that holds the store's manager lock: a checkpoint waits for every writer, and would wait for itself.
+
 - ~snapshot (graph &key ... )~ ::
   The primary, safe command for creating a full, consistent backup of the graph. Performs an integrity check by default.
 

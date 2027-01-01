@@ -388,11 +388,14 @@ durably via INSTANTIATE-NODE-TYPE's own SAVE-SCHEMA (GH #167, R3)."
         (unless meta
           (error "Node type ~S (~S) is not registered anywhere."
                  name kind))
-        (with-recursive-lock-held ((schema-lock (schema graph)))
-          (or (lookup-node-type-by-name name kind :graph graph)
-              (progn (instantiate-node-type meta graph)
-                     (lookup-node-type-by-name name kind
-                                                :graph graph)))))))
+        ;; It writes schema.dat: past the gate, then the schema's
+        ;; lock (store-gate.lisp, GH #10119).
+        (with-store-gate (graph)
+          (with-recursive-lock-held ((schema-lock (schema graph)))
+            (or (lookup-node-type-by-name name kind :graph graph)
+                (progn (instantiate-node-type meta graph)
+                       (lookup-node-type-by-name name kind
+                                                  :graph graph))))))))
 
 (defun %default-store-graph (class-name store-name explicit)
   "R1 resolution: EXPLICIT graph if given, else the OPEN graph named
@@ -1035,6 +1038,11 @@ is the only point at which that ordering is guaranteed."
           (%reconcile-claims registry claims stale
                              (ignore-errors (location graph))))))))
 
+(defmethod instantiate-node-type :around ((meta node-type) (graph graph))
+  ;; It writes schema.dat, under the schema's lock: the gate comes
+  ;; first (store-gate.lisp, GH #10119).
+  (with-store-gate (graph) (call-next-method)))
+
 (defmethod instantiate-node-type ((meta node-type) (graph graph))
   ;; R4 (GH #167): edge classes maintain a store-occupancy hint at the
   ;; moment they are instantiated into a store -- covers both the
@@ -1120,6 +1128,10 @@ is the only point at which that ordering is guaranteed."
     (if graph
         (update-schema graph)
         (error "Cannot update schema for graph ~A: graph not open!" graph-name))))
+
+(defmethod update-schema :around ((graph graph))
+  ;; As INSTANTIATE-NODE-TYPE: the gate, then the schema's lock.
+  (with-store-gate (graph) (call-next-method)))
 
 (defmethod update-schema ((graph graph))
   ;; *SCHEMA-UPDATE-SUPPRESSED* is bound by MIGRATE-GRAPH, which installs by

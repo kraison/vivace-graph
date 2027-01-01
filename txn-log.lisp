@@ -177,7 +177,8 @@ the cut and report success (GH #127, the #146 chain).  A legacy file
                    "migrations.sexp"
                    (%directory-pathname (location graph)))))
     (when (probe-file rec-path)
-      (%delete-file rec-path)))
+      (with-store-gate (graph)
+        (%delete-file rec-path))))
   (let ((snapshot (find-newest-snapshot txn-dir)))
     (when snapshot
       (recreate-graph graph snapshot :package-name package-name))

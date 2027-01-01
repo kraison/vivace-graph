@@ -636,8 +636,29 @@ fails."
 (declaim (notinline %disk-room))
 (defun %disk-room (path)
   "The octets free on the disk of the directory PATH, or NIL: not known
-here.  win32.lisp asks."
+here.  win32.lisp asks.  Every commit calls it (CHECK-DISK-ROOM): what
+asks the system here is %VOLUME-ROOM."
   (declare (ignore path))
+  nil)
+
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %volume-room))
+(defun %volume-room (path)
+  "The octets this user may still write to the volume of PATH, or NIL
+where the system does not say: statvfs(3)'s f_frsize times f_bavail.
+A checkpoint asks before it copies a store (checkpoint.lisp, GH
+#10119).  The places in struct statvfs are those of 64-bit Linux and
+of macOS; another system answers NIL."
+  (declare (ignorable path))
+  #+(or linux darwin)
+  (cffi:with-foreign-object (buffer :uint8 512)
+    (when (zerop (cffi:foreign-funcall "statvfs"
+                                       :string (%native-path path)
+                                       :pointer buffer :int))
+      (* (cffi:mem-ref buffer :uint64 8)
+         #+linux (cffi:mem-ref buffer :uint64 32)
+         #+darwin (cffi:mem-ref buffer :uint32 24))))
+  #-(or linux darwin)
   nil)
 
 ;; Tests swap it with (SETF FDEFINITION).

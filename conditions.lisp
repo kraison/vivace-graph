@@ -131,6 +131,42 @@ marker is of another boot, or this machine has no boot identity).  Its ~
 files may be torn; the open goes on with them as after a killed process."
                      (files-not-trusted-location c)))))
 
+(define-condition checkpoint-inside-write-error (error)
+  ;; A checkpoint waits for every writer, so one asked for by a writer
+  ;; would wait for itself (GH #10119; the checkpoint design, 5).
+  ()
+  (:report (lambda (c stream)
+             (declare (ignore c))
+             (format stream "A checkpoint, or a close while one is ~
+being taken, was asked for from inside a write of the same store (a ~
+view's map function during a rebuild, a commit's validator), or by a ~
+thread that holds the store's transaction manager lock.  Ask for it ~
+once the write is done."))))
+
+(define-condition gate-order-error (error)
+  ;; The tests' tripwire: a thread entered a store's gate with one of
+  ;; the store's locks in hand (store-gate.lisp, GH #10119).
+  ((lock :initarg :lock :reader gate-order-lock)
+   (graph :initarg :graph :reader gate-order-graph))
+  (:report (lambda (c stream)
+             (format stream "A thread entered the gate of ~A while it ~
+held the store's ~A.  The gate is entered first: a thread that waited ~
+there with that lock would stop the store's readers."
+                     (gate-order-graph c) (gate-order-lock c)))))
+
+(define-condition gate-passed-error (error)
+  ;; The tests' tripwire: a held file of a store was written while a
+  ;; checkpoint held the store's gate closed (GH #10119).
+  ((path :initarg :path :initform nil :reader gate-passed-path)
+   (files :initarg :files :initform nil :reader gate-passed-files))
+  (:report (lambda (c stream)
+             (format stream "A store's file was written while a ~
+checkpoint held the store's gate closed: ~A.  Its writer does not ~
+enter the gate (docs/codebase-notes.md)."
+                     (or (gate-passed-path c)
+                         (format nil "~{~A~^, ~}"
+                                 (gate-passed-files c)))))))
+
 (define-condition unfinished-peer-op-error (error)
   ;; An open that is no peer's cannot record a peer's op as applied, nor
   ;; keep its stamps and its author (GH #10115).  The restart

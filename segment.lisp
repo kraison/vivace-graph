@@ -545,6 +545,12 @@ for segments."
     old-cap))                                  ; first fresh slot index
 
 (defun presize-vector-segment (segment n)
+  "%PRESIZE-VECTOR-SEGMENT past the gate of the store SEGMENT is of: it grows
+the segment's file (store-gate.lisp, GH #10119)."
+  (with-store-gate ((%segment-graph segment))
+    (%presize-vector-segment segment n)))
+
+(defun %presize-vector-segment (segment n)
   "Grow SEGMENT under its write lock, via the same doubling path SEGMENT-PUT
 uses (%SEG-GROW), until SEGMENT-CAPACITY >= N.  A no-op if already there.
 
@@ -629,6 +635,13 @@ an edge-owned segment always rebuilds empty (GH #57)."
       (map-vertices fn graph :vertex-type owner-name)))
 
 (defun rebuild-vector-segment (graph owner-name slot-name &key dimension)
+  "%REBUILD-VECTOR-SEGMENT past GRAPH's gate: called directly it holds
+no lock (store-gate.lisp, GH #10119)."
+  (with-store-gate (graph)
+    (%rebuild-vector-segment graph owner-name slot-name
+                             :dimension dimension)))
+
+(defun %rebuild-vector-segment (graph owner-name slot-name &key dimension)
   "Rebuild the (OWNER-NAME, SLOT-NAME) segment from live nodes: drop any current
 segment/file, create a fresh one whose dimension comes from the first conforming
 vector and whose capacity is (MAX 1024 LIVE-COUNT) -- the corpus size, but never
@@ -780,7 +793,7 @@ widths for a while, when its hub has changed to another (GH #567)."
   "Build every vector segment of GRAPH again from its nodes.  Returns how many
 vectors they hold.  Commits to GRAPH wait until it is done.  For a device that
 synced with an engine that left its segments out (GH #567)."
-  (call-with-transaction-manager-lock
+  (%call-with-gate-and-manager-lock
    (lambda ()
      ;; As committed now, whatever is open around this.
      (let ((*transaction* nil)
@@ -790,7 +803,7 @@ synced with an engine that left its segments out (GH #567)."
              for new = (rebuild-vector-segment-as-it-was graph owner slot old)
              when new
                sum (segment-live-count new))))
-   (transaction-manager graph)))
+   graph))
 
 (define-condition vector-segment-in-use (error)
   ((owner :initarg :owner :reader vector-segment-in-use-owner)
@@ -823,9 +836,9 @@ a scan in flight and a reader holding the old object gets SEGMENT-CLOSED
       (error 'query-precondition-error
              :reason (format nil "~A.~A is not a :vector-index slot"
                              class-name slot-name)))
-    ;; The function, not WITH-TRANSACTION-MANAGER-LOCK: that macro lives
-    ;; in transactions.lisp, compiled after this file.
-    (call-with-transaction-manager-lock
+    ;; The function, not its macro: that lives in transactions.lisp,
+    ;; compiled after this file.  Past the gate: it deletes the file.
+    (%call-with-gate-and-manager-lock
      (lambda ()
        (let ((held 0))
          (%sweep-vector-index-owner
@@ -842,7 +855,7 @@ a scan in flight and a reader holding the old object gets SEGMENT-CLOSED
          (when old (close-vector-segment old))
          (ignore-errors (%delete-file path))
          (and old t)))
-     (transaction-manager graph))))
+     graph)))
 
 (defun rebuild-vector-segment-batched (graph owner-name slot-name
                                        &key (batch-size 5000) progress-fn)
@@ -949,12 +962,18 @@ looks hung."
          (let ((v (%node-segment-value node slot-name)))
            (when v
              (incf seen)
+             ;; Past the gate for each insertion, and outside it
+             ;; between two: it runs for minutes, under no manager
+             ;; lock, and a checkpoint comes in between (GH #10119).
              (unless seg
-               (setf seg (%ensure-segment graph owner slot-name (length v))))
+               (with-store-gate (graph)
+                 (setf seg (%ensure-segment graph owner slot-name
+                                            (length v)))))
              (if (segment-get seg (id node))
                  (incf skipped)
                  (progn
-                   (segment-put seg (id node) v)
+                   (with-store-gate (graph)
+                     (segment-put seg (id node) v))
                    (incf inserted)
                    (incf since-progress)
                    (when (and progress-fn (>= since-progress batch-size))

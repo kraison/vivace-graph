@@ -510,7 +510,7 @@ Binds what RUN-PERF binds (benchmarks.lisp).  Returns T."
             *lisp-impl* scale)
     (finish-output)
     (unwind-protect
-         (progn
+         (with-gate-tripwire-off
            (if only
                (funcall only)
                (progn

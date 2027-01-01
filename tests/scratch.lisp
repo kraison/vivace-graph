@@ -236,3 +236,9 @@ folder's link is a junction on Windows."
          (%windows-link (%bare target) (%bare link) 2))
         (junction (%windows-junction (%bare target) (%bare link)))
         (t (%windows-link (%bare target) (%bare link) 3))))
+
+;; Every test system runs with the engine's tripwire on: a writer of a
+;; store's file that does not enter the store's gate signals
+;; (store-gate.lisp, GH #10119).  The benches turn it off for their
+;; run (tests/perf/suite.lisp).
+(setf graph-db::*gate-tripwire* t)

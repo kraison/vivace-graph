@@ -49,6 +49,7 @@ same directory, then rename(2) (%RENAME-FILE) into place.  A crash mid-write
 leaves only the .tmp file behind; PATH itself is always either the previous
 complete sidecar or the new one, never a partial write.  Shared by the
 index sidecar writers, SAVE-SCHEMA and SAVE-VIEWS (GH #10036)."
+  (when *tripwire-roots* (%tripwire-check path))
   (let ((tmp (format nil "~A.tmp" (namestring path))))
     (with-recursive-lock-held (*sidecar-write-lock*)
       (cl-store:store object tmp)
@@ -1301,7 +1302,11 @@ policy.dat's ~S; the file wins."
         ;; A flagged file is one of a kill's traces only where the store
         ;; was not closed (GH #10027).
         ;; The log is opened by any role: a store that was a plain one
-        ;; may hold a record that is not applied (GH #10077).
+        ;; may hold a record that is not applied (GH #10077).  The
+        ;; checkpoint's id first: the log is kept above it, by this
+        ;; open's retirement too (checkpoint.lisp, GH #10119).
+        (setf (graph-checkpoint-id graph)
+              (%sweep-checkpoints (location graph)))
         (open-store-log graph)
         (check-replay-role graph)
         (let ((crash-recovery-p (and (or (if (%gos-inherited-marker state)
@@ -1421,7 +1426,8 @@ those apart (GH #518)."
          (ftype (function (t &key (:phase t)) t) pending-store-migrations)
          (ftype (function (t &key (:phase t) (:limit t)) t) migrate-store)
          (ftype (function (t t t) t) %set-store-migration-in-progress)
-         (ftype (function (t t) t) %copy-directory-tree))
+         (ftype (function (t t &key (:except t) (:flush t)) t)
+                %copy-directory-tree))
 
 (defun open-graph (name location &key master-p slave-p master-host replication-port
                    replication-key package (buffer-pool-p t)
@@ -1628,16 +1634,22 @@ above its mark, and would apply it unfiltered (GH #10078)."
                             migration-backup)))
                  (%close-and-clear-marker graph :snapshot-p nil)
                  (when migration-backup
-                   (%copy-directory-tree location migration-backup))
+                   ;; The way back, on the disk before a step runs;
+                   ;; a checkpoint is of no use to it.
+                   (%copy-directory-tree location migration-backup
+                                         :except '("checkpoints")
+                                         :flush t))
                  (setf graph (do-open if-not-closed))
                  (let ((bak-str (when migration-backup
                                   (namestring
                                    (%directory-pathname
                                     migration-backup)))))
-                   (%set-store-migration-in-progress
-                    location
-                    (store-migration-name (first pending))
-                    bak-str)))
+                   ;; The store is open and registered: past its gate.
+                   (with-store-gate (graph)
+                     (%set-store-migration-in-progress
+                      location
+                      (store-migration-name (first pending))
+                      bak-str))))
                ;; Step 7: :IN-PROGRESS already present.
                (when (and in-prog migration-backup-p)
                  (let ((rec-bak (getf in-prog :backup))
@@ -1651,7 +1663,8 @@ above its mark, and would apply it unfiltered (GH #10078)."
                            arg-bak rec-bak))))
                ;; Step 8: run :before-serving migrations and clear :in-progress.
                (migrate-store graph :phase :before-serving)
-               (%clear-store-migration-in-progress location)
+               (with-store-gate (graph)
+                 (%clear-store-migration-in-progress location))
                (setf returned t)
                graph))
         (unless returned
@@ -1707,31 +1720,35 @@ writes.  Returns the error CLOSE-GRAPH is to signal, or NIL."
 (defmethod close-graph :around ((graph graph) &key)
   "Settle the .dirty marker once every other method has run, a peer's
 :AFTER among them, and only then signal what was lost (GH #10021).  A graph
-that is closed already is left alone: its store may be open again."
-  (if (graph-open-p graph)
-      (let* ((*unflushed-files* nil)
-             (values (multiple-value-list
-                      (handler-bind
-                          ((flush-failed-warning
-                             (lambda (c)
-                               (push (namestring (flush-failed-path c))
-                                     *unflushed-files*)
-                               (muffle-warning c))))
-                        (call-next-method))))
-             (snapshot-problem (second values))
-             (problem (progn (%flush-closed-store graph)
-                             (%settle-dirty-marker graph))))
-        ;; Warn only after the close is COMPLETE, so it cannot be mistaken
-        ;; for the close having failed -- and never swallow it silently: the
-        ;; caller asked for a snapshot and did not get one.
-        (when (and snapshot-problem (null *unflushed-files*))
-          (warn "CLOSE-GRAPH: ~A closed cleanly, but its snapshot did not ~
-                 complete: ~A.  The graph's on-disk data is intact; the next ~
-                 REPLAY will start from an older snapshot plus more journal."
-                (graph-name graph) snapshot-problem))
-        (when problem (error problem))
-        (values-list values))
-      (values graph nil)))
+that is closed already is left alone: its store may be open again.  A
+checkpoint that is being taken is waited for, but from inside a write of
+the store, which that checkpoint waits for: then
+CHECKPOINT-INSIDE-WRITE-ERROR (CALL-WITH-CHECKPOINT-LOCK, GH #10119)."
+  (with-checkpoint-lock (graph)
+    (if (graph-open-p graph)
+        (let* ((*unflushed-files* nil)
+               (values (multiple-value-list
+                        (handler-bind
+                            ((flush-failed-warning
+                               (lambda (c)
+                                 (push (namestring (flush-failed-path c))
+                                       *unflushed-files*)
+                                 (muffle-warning c))))
+                          (call-next-method))))
+               (snapshot-problem (second values))
+               (problem (progn (%flush-closed-store graph)
+                               (%settle-dirty-marker graph))))
+          ;; Warn only after the close is COMPLETE, so it cannot be mistaken
+          ;; for the close having failed -- and never swallow it silently: the
+          ;; caller asked for a snapshot and did not get one.
+          (when (and snapshot-problem (null *unflushed-files*))
+            (warn "CLOSE-GRAPH: ~A closed cleanly, but its snapshot did not ~
+                   complete: ~A.  The graph's on-disk data is intact; the next ~
+                   REPLAY will start from an older snapshot plus more journal."
+                  (graph-name graph) snapshot-problem))
+          (when problem (error problem))
+          (values-list values))
+        (values graph nil))))
 
 (defun %close-and-clear-marker (graph &key (snapshot-p t))
   "CLOSE-GRAPH, for a caller that goes on with the closed store's files: a

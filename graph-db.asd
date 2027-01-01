@@ -58,6 +58,9 @@
                (:file "utilities" :depends-on ("globals" "posix"))
                ;; What a checkpoint holds, and its flush (GH #10118).
                (:file "store-flush" :depends-on ("utilities"))
+               ;; What a checkpoint closes (GH #10119).
+               (:file "store-gate"
+                :depends-on ("utilities" "conditions" "store-flush"))
                (:file "tried-lock" :depends-on ("utilities")) ; GH #10056
                (:file "crc32c" :depends-on ("utilities")) ; GH #10077
                (:file "queue" :depends-on ("utilities"))
@@ -65,9 +68,10 @@
                #+(or sbcl lispworks ecl) (:file "rw-lock" :depends-on ("queue"))
                #+win32 (:file "win32-map" :depends-on ("posix"))
                #+(or sbcl lispworks ecl)
-               (:file "mmap" :depends-on ("rw-lock" "posix"
+               (:file "mmap" :depends-on ("rw-lock" "posix" "store-gate"
                                           #+win32 "win32-map"))
-               #-(or sbcl lispworks ecl) (:file "mmap" :depends-on ("queue" "posix"))
+               #-(or sbcl lispworks ecl)
+               (:file "mmap" :depends-on ("queue" "posix" "store-gate"))
                (:file "pcons" :depends-on ("mmap"))
                (:file "node-id" :depends-on ("package" "globals" "posix"))
                (:file "buffer-pool" :depends-on ("pcons" "node-id"))
@@ -137,6 +141,9 @@
                (:file "commit-log" :depends-on ("serialize" "crc32c" "posix"))
                (:file "transactions" :depends-on ("graph-class" "type-index" "vev-index" "ve-index" "edge" "vertex" "gc" "spatial-index" "posix" "system-clock" "commit-log"))
                (:file "tx-overlay" :depends-on ("transactions")) ; GH #408
+               ;; A whole copy of a store's files (GH #10119).
+               (:file "checkpoint"
+                :depends-on ("transactions" "store-gate" "store-flush"))
                ;; GH #10043: a commit's changes to the views.
                (:file "view-plan" :depends-on ("views" "transactions"))
                (:file "transaction-restore" :depends-on ("transactions"))
@@ -403,8 +410,9 @@ and read-only neighborhood exploration."
 (defsystem graph-db/test-scratch
   :name "VivaceGraph shared test scratch-space manager"
   :description "Per-run scratch parent + stale sweep for all suites (GH #214)."
-  ;; On Windows only the engine can tell a link (GH #10010).
-  :depends-on ((:feature :win32 :graph-db/core))
+  ;; It turns the engine's tripwire on for every test system (GH
+  ;; #10119); on Windows only the engine can tell a link (GH #10010).
+  :depends-on (:graph-db/core)
   :pathname "tests/"
   :components ((:file "scratch")))
 
@@ -746,7 +754,9 @@ cl-temporal-extent."
   ;; :graph-db/perf-test is load-only here: perf/check-tests exercises the
   ;; pure check-perf comparison logic (GH #253); no benchmark ever runs.
   :depends-on (:graph-db :graph-db/test-scratch :graph-db/perf-test
-               :fiveam :drakma)
+               :fiveam :drakma
+               ;; who uses a macro (store-gate-tests, GH #10119)
+               (:feature :sbcl (:require "sb-introspect")))
   :pathname "tests/"
   :serial t
   :components ((:file "package")
@@ -919,6 +929,8 @@ cl-temporal-extent."
                (:file "store-files-tests")     ; GH #10009
                (:file "open-hygiene-tests")    ; GH #222, #224
                (:file "store-flush-tests")     ; GH #10118
+               (:file "store-gate-tests")      ; GH #10119
+               (:file "checkpoint-tests")      ; GH #10119
                (:file "disk-room-tests")       ; GH #10008
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340

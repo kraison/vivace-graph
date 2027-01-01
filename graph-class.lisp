@@ -299,7 +299,36 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    ;; NIL, or why the store commits nothing more until it is closed
    ;; and opened (STOP-STORE).  Not ACCEPTING-P: a detach's or a
    ;; shadow's window puts that back.
-   (store-stopped :accessor store-stopped :initform nil)))
+   (store-stopped :accessor store-stopped :initform nil)
+   ;; What every writer of the held files passes and a checkpoint
+   ;; closes: GRAPH-GATE reads it (store-gate.lisp, GH #10119).
+   (gate :initform (make-store-gate))
+   ;; One checkpoint of a store at a time; a close waits for it.
+   (checkpoint-lock :reader checkpoint-lock
+                    :initform (make-recursive-lock "checkpoint"))
+   ;; The id of the store's whole checkpoint, or NIL: set by the open
+   ;; and by CHECKPOINT-GRAPH.  The log is kept above it
+   ;; (LOG-RETIRE-FLOOR).
+   (checkpoint-id :accessor graph-checkpoint-id :initform nil)
+   ;; The gate's PASSES at the last checkpoint of this open, or NIL:
+   ;; when no writer has passed since, that checkpoint stands.
+   (checkpoint-passes :accessor checkpoint-passes :initform nil)
+   ;; The id of a checkpoint that is being taken, from its copy until
+   ;; it is in place or given up, or NIL: the log is kept above it
+   ;; too, since commits go on as soon as the gate opens.
+   (checkpoint-pending :accessor checkpoint-pending-id :initform nil)))
+
+(defun checkpoint-log-floor (graph)
+  "The id above which GRAPH's log is kept for a checkpoint, the whole
+one or one being taken, whichever is lower; NIL when it has neither."
+  ;; In this order, under no lock: a checkpoint sets its id and then
+  ;; stops being pending, so one that comes into place between the two
+  ;; reads is seen by one of them.
+  (let* ((pending (checkpoint-pending-id graph))
+         (whole (graph-checkpoint-id graph)))
+    (if (and whole pending)
+        (min whole pending)
+        (or whole pending))))
 
 (defun check-durability (level)
   "LEVEL, or an error when it is no level of a commit."
@@ -351,19 +380,34 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
 ;; Here for its callers, some of which are compiled before
 ;; transactions.lisp.
 (defmacro with-commits-held-off ((graph) &body body)
-  "BODY with no commit of GRAPH under way.  GRAPH may be NIL, or have no
-transaction manager yet, in an open.  A commit has looked its indexes up
+  "BODY, past GRAPH's gate, with no commit of GRAPH under way.  GRAPH may
+be NIL, or have no transaction manager yet, in an open.  A commit has
+looked its indexes up
 before it stores: one that is made, dropped or built again must not come in
 between (GH #10061)."
   `(call-with-commits-held-off (lambda () ,@body) ,graph))
 
 (defun call-with-commits-held-off (function graph)
+  ;; Its callers write the store's files: past the gate first, then
+  ;; the manager's lock (store-gate.lisp, GH #10119).
   (let ((tm (and graph
                  (slot-boundp graph 'transaction-manager)
                  (transaction-manager graph))))
     (if tm
-        (call-with-transaction-manager-lock function tm)
+        (call-with-store-gate
+         (lambda () (call-with-transaction-manager-lock function tm))
+         graph)
         (funcall function))))
+
+(defun %segment-graph (segment)
+  "The open graph that SEGMENT is a vector segment of, or NIL."
+  (loop for graph being the hash-values of *graphs*
+        when (and (slot-boundp graph 'vector-segments)
+                  (vector-segments graph)
+                  (loop for held being the hash-values
+                          of (vector-segments graph)
+                        thereis (eq held segment)))
+          return graph))
 
 (defgeneric replication-ended-by (graph)
   (:documentation

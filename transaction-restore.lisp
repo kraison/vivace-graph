@@ -174,7 +174,10 @@ symbols of ~A in (GH #611)." package-name snapshot-file)))
              (error "RESTORE: ~A holds a record of kind ~S, which this ~
 version cannot restore; the batches before it stay restored (GH #610)."
                     snapshot-file (car plist)))))
-        (apply-transaction *transaction* graph)))
+        ;; Past the gate for each batch: no manager lock is held
+        ;; (store-gate.lisp, GH #10119).
+        (with-store-gate (graph)
+          (apply-transaction *transaction* graph))))
     (when tx-id
       (persist-highest-transaction-id tx-id graph))
     (let ((elapsed-time (- (get-universal-time) start-time)))

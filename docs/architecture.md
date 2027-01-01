@@ -85,7 +85,13 @@ own thread does the retiring: that thread in the threads figure, and
 `tx/` in the disk table), and against the #10118 branch, 2026-12-31
 (#10118: the marker holds its boot and is written first, and a close
 flushes every file of the store: `.dirty` in the disk table; no figure
-changes).
+changes), and against the #10119 branch, 2027-01-01 (#10119: a store
+has a gate that its writers enter before any other lock and that a
+checkpoint closes, and `checkpoint-graph` copies the store's files to
+`checkpoints/<id>/`: the gate in the lock column and the checkpoint
+among the caller's steps in the threads figure; the gate as the last
+step off the lock, the fallback's note and the memory graph's note in
+the commit figure; `checkpoints/` in the disk figure and its table).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -203,7 +209,8 @@ migration signal.
 | `txn-log/` | `snap-<time>-<uuid>` under `in-progress/` until complete | `snapshot`; `close-graph` by default |
 | `transaction-id.dat` | the highest id applied whole: the mark a store's replay goes by | commits, and a slave's applies, as the last write of each |
 | `.dirty` | the open marker; refuses a second opener. Two lines: the time and the machine's boot identity, by which an open tells a killed process from a machine that went down (`store-stop-kind`, #10118) | a make and an open, before their first other write, flushed with the directory; removed by `close-graph` as the last thing it does, after every file here outside `tx/`, `txn-log/` and `checkpoints/` is flushed (`store-flush.lisp`), unless some of the store could not be saved (#10021) |
-| `policy.dat` | the recovery policy | only with `:recovery-policy` |
+| `policy.dat` | the recovery policy | only with `:recovery-policy`; replaced by a rename of a flushed `.tmp` (#10119) |
+| `checkpoints/<id>/` | a whole copy of every file here but `tx/`, `txn-log/`, `checkpoints/`, `disclosed/` and `.dirty`, with a `transaction-id.dat` of its own that holds `<id>`, the mark at the copy in 16 hex digits; `<id>.tmp/` while it is made. One is kept, the newest. A memory graph's holds the files beside its image, and `<id>` is the image's position. Nothing restores from it yet (#10120); the log is kept above it | `checkpoint-graph`, with the store's gate closed (`checkpoint.lisp`, #10119); a memory graph's checkpoint and its close; an open deletes what a cut one left |
 | `migrations.sexp` | the store migration steps the store has had, each at its fingerprint, and a run under way with the copy that is its way back (#636) | `make-graph` (every declared step done); `open-graph :if-migration-pending :migrate` and `migrate-store`, via `.tmp` and rename; a plain open never writes it |
 | peer sidecars, `applied-ops/`, `disclosed/` | Lamport counters, stamps and origins (each with a log of its changes until a clean close, #10041), conflicts, rejections; on a hub, what each device was sent (#569) | the peer roles |
 | `pull-pending.dat`, `resync-needed.dat` | on a device, a pull not yet safe, and in memory a pull lost; an open that finds the first repairs the device (#573) | a device's pull and open |
@@ -214,7 +221,10 @@ Outside the directory, `*system-directory*` holds `type-registry.log`,
 `schema-manifest.dat`; the clock directory holds `system-clock.lock`,
 `system-clock.dat`, `system-journal.log` and the restore manifests.
 
-*Drawn from:* `commit-log.lisp` (its head, `open-commit-log`,
+*Drawn from:* `checkpoint.lisp` (`%checkpoint-root`,
+`%copy-held-files`, `%sweep-checkpoints`) and `store-flush.lisp`
+(`*unheld-names*`) at the #10119 branch; `commit-log.lisp` (its head,
+`open-commit-log`,
 `%retire-one`) and `transactions.lisp` (`open-store-log`,
 `close-store-log`, `log-retire-floor`, `retire-log`) at the #10080
 branch;
@@ -339,7 +349,12 @@ first time a threshold is scheduled; HTTP threads exist only after
 when, and the lock domains](architecture/threads.svg)
 
 Teal: a thread of this process. The lock column is the order the
-commit path takes them, outermost first: the transaction-manager lock
+commit path takes them, outermost first. The gate comes before every
+other lock of a store: a writer of the store's files enters it, a
+commit that has a record among them, and a checkpoint closes it, waits
+for the writers that are past it and copies the files; a reader never
+takes it, and a writer that waited passes before it closes again
+(`store-gate.lisp`, #10119). The transaction-manager lock
 is a recursive mutex, one per store, and the retry fallback holds it
 for a whole body. On SBCL a thread tries for it before it sleeps on it,
 and a sleeper that was passed too often is handed it (`tried-lock.lisp`,
@@ -357,7 +372,9 @@ application's appender), and the per-implementation differences in what
 is recursive (`utilities.lisp:602-612`,
 `rw-lock.lisp:257-264`, `linear-hash.lisp:337-340`).
 
-*Drawn from:* `commit-log.lisp` (`%flusher-loop`,
+*Drawn from:* `store-gate.lisp` (`%call-with-gate`,
+`close-store-gate`, `open-store-gate`) and `checkpoint.lisp`
+(`%take-checkpoint`) at the #10119 branch; `commit-log.lisp` (`%flusher-loop`,
 `commit-log-flush-soon`, `commit-log-retire-soon`, `%end-flusher`,
 `commit-log-wait-flushed`, the struct's `lock`) and `transactions.lisp`
 (`retire-log`, `call-as-log-reader`) at the #10080 branch; `transaction-streaming.lisp`
@@ -390,7 +407,10 @@ is recursive (`utilities.lisp:602-612`,
 Every write passes through one path, and the manual's Chapter 5 tells
 it in prose; this is the same path with its lock boundary drawn. Off
 the lock, a transaction registers, runs its body against the versions
-visible at its start epoch, and serializes its writes. Under the
+visible at its start epoch, and serializes its writes. A commit that
+has a record then enters its store's gate, where it waits while a
+checkpoint copies the store's files; one that only read does not
+(#10119). Under the
 transaction-manager lock it is validated against every transaction
 committed since it started, and planned: the application's functions
 are called and every index entry is worked out, and an error there
@@ -438,7 +458,10 @@ drawn: `tx-overlay`, the `:committing` count that keeps the lagging
 version a concurrent committer may still need, and the Lamport,
 conflict and field-stamp steps a peer adds to the journal write.
 
-*Drawn from:* for a commit on the log, at the #10077 and #10078
+*Drawn from:* for the gate, at the #10119 branch: `transactions.lisp`
+(`%call-with-commit-lock`, `%commit-has-record-p`) and
+`memory-graph.lisp` (`%write-memory-checkpoint`); for a commit on the
+log, at the #10077 and #10078
 branches: `transactions.lisp` (`with-transaction`,
 `call-with-transaction`, `%commit`, `transaction-log`, `commit-peer-op`,
 `append-log-record`, `record-committed-op`, `tx-level`,

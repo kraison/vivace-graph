@@ -770,7 +770,10 @@ before its scan rather than after (GH #361)."
       (let ((tm (and (slot-boundp graph 'transaction-manager)
                      (transaction-manager graph))))
         (if tm
-            (with-transaction-manager-lock (tm) (repair))
+            ;; It writes the maps: past the gate, then the lock (GH
+            ;; #10119).  The one read that waits for a checkpoint.
+            (with-store-gate (graph)
+              (with-transaction-manager-lock (tm) (repair)))
             (repair))))))
 
 (defun %require-count-index (graph class-name slot-name)

@@ -22,6 +22,15 @@
 (defparameter *lisp-impl*
   (format nil "~A ~A" (lisp-implementation-type) (lisp-implementation-version)))
 
+(defmacro with-gate-tripwire-off (&body body)
+  "BODY with the tests' tripwire off in every thread, and put back
+after: a bench measures the engine as a consumer runs it (GH #10119)."
+  (let ((was (gensym "WAS")))
+    `(let ((,was graph-db::*gate-tripwire*))
+       (setf graph-db::*gate-tripwire* nil)
+       (unwind-protect (progn ,@body)
+         (setf graph-db::*gate-tripwire* ,was)))))
+
 (defparameter *perf-suite-generation* 5
   "Suite generation for baseline comparability (GH #253).  Bump when any
 change alters an existing bench's work or its labels; adding a new bench

@@ -2732,6 +2732,8 @@ Bound too while a peer's recovery replays a .txn file, to the op in it.")
 
 (defgeneric persist-lamport-counter (graph)
   (:method ((graph peer-graph))
+    (when *tripwire-roots*
+      (%tripwire-check (lamport-counter-file graph)))
     (let ((serialized (make-byte-vector 8)))
       (serialize-uint64 serialized (lamport-counter graph) 0)
       (with-open-file (stream (lamport-counter-file graph)
@@ -2765,7 +2767,13 @@ Bound too while a peer's recovery replays a .txn file, to the op in it.")
     (make-pathname :name "pull-cursor" :type "dat" :defaults (location graph))))
 
 (defgeneric persist-peer-pull-cursor (cursor graph)
+  ;; No lock of its own: past the gate (store-gate.lisp, GH #10119).
+  (:method :around (cursor (graph peer-graph))
+    (declare (ignorable cursor))
+    (with-store-gate (graph) (call-next-method)))
   (:method (cursor (graph peer-graph))
+    (when *tripwire-roots*
+      (%tripwire-check (peer-pull-cursor-file graph)))
     (let ((serialized (make-byte-vector 8)))
       (serialize-uint64 serialized cursor 0)
       (with-open-file (stream (peer-pull-cursor-file graph)
@@ -2840,7 +2848,13 @@ pulled write that failed part way has left GRAPH to repair."
     (make-pathname :name "push-ack" :type "dat" :defaults (location graph))))
 
 (defgeneric persist-peer-push-ack (ack graph)
+  ;; As the pull cursor: past the gate (GH #10119).
+  (:method :around (ack (graph peer-graph))
+    (declare (ignorable ack))
+    (with-store-gate (graph) (call-next-method)))
   (:method (ack (graph peer-graph))
+    (when *tripwire-roots*
+      (%tripwire-check (peer-push-ack-file graph)))
     (let ((serialized (make-byte-vector 8)))
       (serialize-uint64 serialized ack 0)
       (with-open-file (stream (peer-push-ack-file graph)
@@ -2873,11 +2887,15 @@ PEER-OBSERVE-LAMPORT on another thread."
 applied op), so the replica's next mint is causally after everything it has seen
 (PT-8: on receipt, advance to MAX(local,received); the +1 happens at the next
 mint).  Persists if it moved.  A NIL/zero RECEIVED is a no-op."
-  (when (and received (> received 0) (typep graph 'peer-graph))
-    (with-recursive-lock-held ((lamport-lock graph))
-      (when (> received (lamport-counter graph))
-        (setf (lamport-counter graph) received)
-        (persist-lamport-counter graph))))
+  (when (and received (> received 0) (typep graph 'peer-graph)
+             ;; A look without the lock: one that moves nothing
+             ;; writes nothing and enters no gate (GH #10119).
+             (> received (lamport-counter graph)))
+    (with-store-gate (graph)
+      (with-recursive-lock-held ((lamport-lock graph))
+        (when (> received (lamport-counter graph))
+          (setf (lamport-counter graph) received)
+          (persist-lamport-counter graph)))))
   graph)
 
 (defun peer-observe-epoch (graph epoch)
@@ -3541,6 +3559,20 @@ that cannot be cut back takes no entry until it can."
   `(call-with-transaction-manager-lock (lambda () ,@body)
                                        ,transaction-manager))
 
+(defun %call-with-gate-and-manager-lock (function graph)
+  "Call FUNCTION, which writes GRAPH's files, past its gate and then
+under its manager's lock: the order every writer takes them in
+(store-gate.lisp, GH #10119)."
+  (call-with-store-gate
+   (lambda ()
+     (call-with-transaction-manager-lock function
+                                         (transaction-manager graph)))
+   graph))
+
+(defmacro %with-gate-and-manager-lock ((graph) &body body)
+  "BODY under %CALL-WITH-GATE-AND-MANAGER-LOCK."
+  `(%call-with-gate-and-manager-lock (lambda () ,@body) ,graph))
+
 (defun %log-skipped-hooks (tx)
   "Log that TX has taken effect and its thread leaves before the hooks."
   (when (and *after-commit-hooks* (transaction-committed-p tx))
@@ -3592,8 +3624,10 @@ the disk: none of them is called for it"
            (multiple-value-prog1
                (loop
                  (when (<= *maximum-transaction-attempts* attempt-count)
-                   (with-transaction-manager-lock (transaction-manager)
-                     (return (call-transaction-fun))))
+                   ;; The gate first: its commit is under the lock.
+                   (with-store-gate ((graph transaction-manager))
+                     (with-transaction-manager-lock (transaction-manager)
+                       (return (call-transaction-fun)))))
                  (handler-case
                      (return (call-transaction-fun))
                    (validation-conflict ()
@@ -4155,15 +4189,35 @@ known, and for a memory graph, which maps no nodes."
         (error 'disk-room-low-error :location (location graph)
                                     :room room :needed needed)))))
 
+(defun %commit-has-record-p (tx)
+  "Does TX's commit write a record?  One that only read has none.  An
+op that a hub re-homes has, though the merge left it nothing to write:
+its conflicts are recorded, and it is known when it is pushed again
+(GH #558)."
+  (or (writes tx)
+      (and *peer-rehome-op* (peer-graph-p (graph tx)))))
+
+(defun %call-with-commit-lock (tx function)
+  "FUNCTION under the lock of TX's manager, and past its store's gate
+first when the commit has a record.  One that only read writes the
+mark alone, which a checkpoint does not copy, and waits for no
+checkpoint (store-gate.lisp, GH #10119)."
+  (flet ((locked ()
+           (call-with-transaction-manager-lock
+            function (transaction-manager tx))))
+    (if (%commit-has-record-p tx)
+        (call-with-store-gate #'locked (graph tx))
+        (locked))))
+
 (defmacro with-commit-lock ((tx) &body body)
-  "BODY, the commit of TX, under its manager's lock.  Its warnings are put on
-TX, for after the commit."
+  "BODY, the commit of TX, under its manager's lock, and past its
+store's gate when it writes.  Its warnings are put on TX, for after the
+commit."
   (let ((kept (gensym "KEPT")))
     `(let ((,kept '()))
        (multiple-value-prog1
            (keeping-warnings ((lambda (c) (push c ,kept)))
-             (with-transaction-manager-lock ((transaction-manager ,tx))
-               ,@body))
+             (%call-with-commit-lock ,tx (lambda () ,@body)))
          (setf (kept-warnings ,tx) (nreverse ,kept))))))
 
 (defvar *committing* '()
@@ -4207,12 +4261,7 @@ the log would come before those of the commit around it."
                     ;; A bulk load without a log file has no size to go by.
                     (when (and fd (writes tx))
                       (check-disk-room (graph tx) (length (bytes tx)))))
-                   ;; One that only read has no record.  An op that
-                   ;; a hub re-homes has, though the merge left it
-                   ;; nothing to write: its conflicts are recorded, and
-                   ;; it is known when it is pushed again (GH #558).
-                   ((or (writes tx)
-                        (and *peer-rehome-op* (peer-graph-p (graph tx))))
+                   ((%commit-has-record-p tx)
                     (let ((octets (assemble-tx-bytes tx)))
                       (check-disk-room (graph tx) (length octets))
                       (setf crc (crc32c octets)))))
@@ -4565,8 +4614,13 @@ readers' lock held.  The spec's section 17:
   and the size the store keeps for readers that are away;
 - a device: that, no further than what its hub has acknowledged;
 - a store that has fed, in a role that does not: nothing, since such an
-  open does not know the store's readers."
-  (let ((mark (log-retire-mark graph :closing closing)))
+  open does not know the store's readers.
+In each, what the store's files hold is no further than its checkpoint:
+the records above that are what goes on from it (CHECKPOINT-LOG-FLOOR,
+GH #10119; the checkpoint design, section 7)."
+  (let ((mark (let ((mark (log-retire-mark graph :closing closing))
+                    (floor (checkpoint-log-floor graph)))
+                (if floor (min mark floor) mark))))
     (cond ((not (journals-own-feed-p graph))
            (unless (feeds-from-log-p graph)
              (values mark 0)))

@@ -109,6 +109,7 @@ folded into its .dat file, once it is also the larger of the two.")
   "Add OCTETS, a record, at the end of LOG, a PEER-LOG, which stays open.
 => its new size.  A record that is not written whole is taken out again:
 what follows a part of one is never read."
+  (when *tripwire-roots* (%tripwire-check (peer-log-file log)))
   (let* ((fd (or (peer-log-fd log)
                  (setf (peer-log-fd log)
                        (%posix-open (peer-log-file log)
@@ -157,6 +158,9 @@ signals: the op the changes are of is committed."
             (when (and (> size *peer-log-limit*)
                        (> size (peer-file-size file)))
               (funcall persist graph))))
+    ;; The tests' tripwire is not a failed write: it goes on out
+    ;; (store-gate.lisp, GH #10119).
+    (gate-passed-error (c) (error c))
     (error (c)
       (setf (peer-log-unlogged-p log) t)
       (log:error "~A: ~A was not written (~A); a kill before the next ~
@@ -252,7 +256,8 @@ caller has it, is PEER-RECORD's of CHANGES."
 (defun replace-peer-file (file form)
   "Make FORM, printed, the contents of FILE.  A peer killed here has the
 old contents or the new: a part cannot be read (GH #558).  The caller
-holds the lock of what FILE keeps."
+holds the lock of what FILE keeps, and is past the store's gate."
+  (when *tripwire-roots* (%tripwire-check file))
   (let ((tmp (format nil "~A.tmp" (namestring file))))
     (with-open-file (s tmp :direction :output
                            :if-exists :supersede :if-does-not-exist :create)
@@ -647,17 +652,20 @@ one NODE-ID and/or SLOT, and -- with INCLUDE-RESOLVED nil -- to the open ones on
 
 (defun resolve-peer-conflict (graph conflict)
   "Mark CONFLICT resolved (the app has adjudicated it) and persist.  Returns CONFLICT."
-  (with-recursive-lock-held ((peer-conflicts-lock graph))
-    (setf (peer-conflict-resolved-p conflict) t)
-    (persist-peer-conflicts graph))
+  ;; The gate, then the lock of what the file keeps (GH #10119).
+  (with-store-gate (graph)
+    (with-recursive-lock-held ((peer-conflicts-lock graph))
+      (setf (peer-conflict-resolved-p conflict) t)
+      (persist-peer-conflicts graph)))
   conflict)
 
 (defun clear-resolved-peer-conflicts (graph)
   "Drop the resolved conflicts from the retained set and persist."
-  (with-recursive-lock-held ((peer-conflicts-lock graph))
-    (setf (peer-conflicts graph)
-          (remove-if #'peer-conflict-resolved-p (peer-conflicts graph)))
-    (persist-peer-conflicts graph)))
+  (with-store-gate (graph)
+    (with-recursive-lock-held ((peer-conflicts-lock graph))
+      (setf (peer-conflicts graph)
+            (remove-if #'peer-conflict-resolved-p (peer-conflicts graph)))
+      (persist-peer-conflicts graph))))
 
 ;;; Persistence (a printed snapshot; ids as hex, values serialized to hex).
 

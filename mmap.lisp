@@ -70,8 +70,16 @@ the mapping, which no retry mends (GH #619)."
 (defmethod mapped-file-length ((mapped-file mapped-file))
   (%posix-file-size-fd (m-fd mapped-file)))
 
+(defmacro %tripwire-mapped (mf)
+  "Under the tests' tripwire: signal when MF is a held file of a store
+whose gate a checkpoint holds closed (store-gate.lisp, GH #10119)."
+  `(when *tripwire-roots*
+     (when (mapped-file-p ,mf)
+       (%tripwire-check (m-path ,mf)))))
+
 (defmethod set-byte :around (mf offset byte)
   (declare (ignorable offset byte))
+  (%tripwire-mapped mf)
   (with-mmap-fault-retries (mf) (call-next-method)))
 
 ;; One 64-bit store (GH #527).  SERIALIZE-UINT64 writes a word a byte at
@@ -88,6 +96,7 @@ as one store; returns WORD."))
 
 (defmethod set-word :around (mf offset word)
   (declare (ignorable offset word))
+  (%tripwire-mapped mf)
   (with-mmap-fault-retries (mf) (call-next-method)))
 
 (defmethod set-word ((mapped-file mapped-file) offset word)
@@ -149,6 +158,7 @@ as one store; returns WORD."))
 
 (defmethod set-bytes :around (mf vec offset length)
   (declare (ignorable vec offset length))
+  (%tripwire-mapped mf)
   (with-mmap-fault-retries (mf) (call-next-method)))
 
 (defmethod set-bytes ((mapped-file mapped-file) vec offset length)
@@ -265,6 +275,7 @@ FLUSH-FAILED-WARNING, once it is closed, when that failed."
 ;; pointer is unchanged: no lock and no SEGV (docs/mmap-remap-race-plan.md).
 (defmethod extend-mapped-file ((mapped-file mapped-file) (length integer))
   (log:debug "EXTENDING MMAP ~A" mapped-file)
+  (%tripwire-mapped mapped-file)
   (let* ((old-len (mapped-file-length mapped-file))
          (new-len (+ old-len length)))
     (when (> new-len (m-reserved-size mapped-file))
@@ -512,6 +523,7 @@ usable at its current reservation."
 
 (defmethod serialize-uint64 ((mf mapped-file) int offset)
   (declare (type word int offset))
+  (%tripwire-mapped mf)
   ;;(log:debug "MMAP: SERIALIZING UINT64 ~A TO ADDR ~A" int offset)
   (dotimes (i 8)
     (%set-byte mf offset (ldb (byte 8 (* i 8)) int))

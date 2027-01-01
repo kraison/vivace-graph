@@ -13,6 +13,55 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **`checkpoint-graph` takes a whole copy of a store's files while
+  the store is in use** (#10119). The copy is the directory
+  `checkpoints/<id>/` of the store, `<id>` the store's highest
+  transaction id at the copy in 16 hex digits; it holds every file of
+  the store outside `tx/`, `txn-log/`, `checkpoints/` and a hub's
+  `disclosed/`, and a `transaction-id.dat` of its own. Writers wait at
+  the store's gate while the files are copied; scans, lookups and
+  transactions that only read go on. The copy is flushed to the disk
+  before it is renamed into place, and the checkpoint before it is
+  deleted after. `graph-checkpoint-id` answers the id of a store's
+  whole checkpoint, which an open reads again; an open also clears
+  what a checkpoint that was cut left behind. A checkpoint asked for
+  when nothing was written since the last one of this open returns
+  that one's id and copies nothing. It refuses a store that is
+  closed, stopped or being detached (`store-not-accepting-error`), a
+  call from inside a write of the same store
+  (`checkpoint-inside-write-error`, which `close-graph` signals too
+  from inside a write while a checkpoint is being taken), a store
+  without a commit log,
+  and a volume that is known to lack room for the copy and a tenth
+  more (`disk-room-low-error`). **A store's commit log is kept above
+  its checkpoint**, in every role and at an open and a close too: the
+  records above it are what a restore goes on with. A plain store,
+  which used to let go of its log up to what its files hold, now
+  keeps what it wrote since its last checkpoint, without a bound
+  until #10122 gives one; a newer checkpoint lets the log below it
+  go. **Nothing restores from a checkpoint
+  yet**: that is the next unit (#10120), and until a later one
+  (#10122) no store takes a checkpoint unless its program calls this.
+  Not run on Windows (#10127).
+- **A store has a gate that its writers pass** (#10119, the second
+  unit of the checkpoint work, #10082). A commit that has a record, a
+  slave's apply, a device's pull, an index or a view built again, a
+  count rebuild and a vector segment's reset each enter their store's
+  gate before they take the transaction manager's lock
+  (`store-gate.lisp`). A checkpoint closes the gate, so that it can
+  copy the store's files with no writer in them while readers go on. A transaction that only read is not a writer:
+  its commit still draws an id and writes the mark, and no longer
+  writes a record of an empty plan to `count-journal.dat`. Past
+  `*maximum-transaction-attempts*` a transaction enters the gate
+  before it takes the lock, whether or not it writes. The writers
+  that take no manager lock enter it too: a class or a view declared
+  on an open store, `save-views`, `delete-view`, the index and
+  segment rebuilds, `compact-vertices`, `compact-edges`, the
+  migration record, a peer's conflict, rejection, clock, cursor and
+  acknowledgement files. Three that run long pass it piece by piece,
+  so that a checkpoint can come in between: `gc-heap` in runs of
+  1,024 frees, `rebuild-vector-segment-batched` for each vector, and
+  a dump's replay (`recreate-graph`) for each batch.
 - **A store's marker knows the boot it was written in** (#10118, the
   first unit of the checkpoint work, #10082). `.dirty` now holds a
   second line, the machine's boot identity, and is flushed to the disk
@@ -248,6 +297,41 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A memory graph's checkpoint copies the files beside its image,
+  and holds writers at the gate** (#10119). `checkpoint-memory-graph`,
+  and each close that writes an image, now copy the schema, the views,
+  the vector segments and a peer's files to `checkpoints/<position>/`,
+  flushed before the rename, and delete the copy before: those files
+  are written in place, and the image, which is written whole, does
+  not hold them. `checkpoint-graph` on a memory graph does the same
+  and returns the image's position. The checkpoint closes the store's
+  gate before it takes the manager's lock, so a call from inside a
+  write of the same store, or under the manager's lock, now signals
+  `checkpoint-inside-write-error` where the recursive lock used to let
+  it through. `compact-device` deletes a memory device's
+  `checkpoints/`.
+- **A shadow copy and a migration's backup are on the disk when they
+  are used, and leave `checkpoints/` out** (#10119; #10118's review).
+  `shadow-store` and `open-graph :migration-backup` flush every file
+  and directory of the copy they make, and the directory that lists
+  it.
+- **A scan of a type that a store holds no node of no longer grows
+  the store's type index** (#10119). Type ids come from the registry
+  that every store of a system directory shares, so a store's type
+  index (`vertex-index.dat`, `edge-index.dat`) has room for the
+  highest id it holds a node of. A scan of a type whose id is past
+  that used to extend the file; it now finds nothing and writes
+  nothing. The first node of such a type extends it, as before.
+- **A hub's list of what each device was sent is flushed at each
+  write, and `policy.dat` is replaced whole** (#10119).
+  `disclosed/<origin>.dat` is written to a `.tmp` file that is
+  flushed, renamed into place and followed by a flush of its
+  directory; it used to be renamed without a flush. A pull that a hub
+  serves pays two flushes more, and a close no longer flushes
+  `disclosed/`. `set-store-recovery-policy` writes `policy.dat.tmp`,
+  flushes it and renames it, where it wrote `policy.dat` in place: a
+  reader, or a copy of the store taken meanwhile, has the old policy
+  or the new.
 - **An open that is no peer's refuses a store with a peer's op to
   finish** (#10115). A hub's or a device's store with a record above
   its highest id applied, or with a `.txn` file that an older engine's
