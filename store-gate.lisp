@@ -109,7 +109,10 @@ WAITING-P says it is already.  The caller holds interrupts off."
 
 (defun %gate-leave (gate)
   (bt:with-lock-held ((store-gate-lock gate))
-    (when (zerop (decf (store-gate-inside gate)))
+    ;; A closer alone waits for the last writer, and the wake is a
+    ;; call of the system: not one for every commit.
+    (when (and (zerop (decf (store-gate-inside gate)))
+               (store-gate-closed-by gate))
       (%gate-wake #+sbcl (store-gate-drained gate) #-sbcl nil))))
 
 (defun %gate-give-up (gate)
