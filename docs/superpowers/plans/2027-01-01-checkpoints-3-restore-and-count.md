@@ -719,8 +719,8 @@ On the Linux development host, SBCL, final tree:
   memory, hub, and a checkpoint's steps for a memory graph, a memory
   hub and a memory device: all pass (before the review's fixes).
 - The model-based test at 20,000 steps a backend, seed 424242:
-  passes (on the tree before the review's fixes; run again on the
-  final tree, see the handoff on #10120).
+  passes, before the review's fixes and again after them (about an
+  hour a run).
 - `docs/tla/check-commit.sh 2 checkpoint`: four cases pass (17,502,
   1,091,282, 14,797 and 73,408 states), and three must fail and do
   (`Reaches`, `NothingUndone`, `Durable`).  Existing cases run again:
