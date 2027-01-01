@@ -1275,3 +1275,200 @@ makes of COPY, a copy of ROOT as it was, damaged by DAMAGE."
                      (map-vertices (lambda (v) (slot-value v 'kind))
                                    again :collect-p t
                                    :vertex-type 'sg-counted))))))))
+
+;;; A memory graph (the plan's task 7): its image is written whole and
+;;; is trusted; the files beside it are restored from checkpoints/.
+
+(defun %rst-open-mem (copy)
+  "Open the memory graph at COPY.  => the graph, and its warnings."
+  (%ck-mem-reset)
+  (let ((warnings '()))
+    (values
+     (handler-bind ((warning (lambda (w)
+                               (push w warnings)
+                               (muffle-warning w))))
+       (graph-db::open-memory-graph :ck-mem-graph copy
+                                    :durability :relaxed))
+     (reverse warnings))))
+
+(defun %rst-mem-titles (g)
+  (sort (map-vertices (lambda (v) (slot-value v 'title)) g
+                      :collect-p t :vertex-type 'ck-mem-doc)
+        #'string<))
+
+(defun %rst-mem-hits (g)
+  (length (graph-db::vector-search g 'ck-mem-doc 'embedding
+                                   (%sg-embedding 1.0) 10)))
+
+(defun %rst-mem-tear (g)
+  "=> a function that damages the files beside the image in a copy of
+G's directory."
+  (let ((segment (file-namestring
+                  (graph-db::%segment-file g 'ck-mem-doc 'embedding))))
+    (lambda (copy)
+      (%rst-cut (concatenate 'string copy "schema.dat"))
+      (%rst-cut (concatenate 'string copy segment)))))
+
+(test a-memory-graphs-other-files-are-restored
+  (with-cj-boot ("boot-a")
+    (with-ck-memory-graph (g root)
+      (%ck-mem-doc "before")
+      (let ((id (graph-db:checkpoint-graph g))
+            (tear (%rst-mem-tear g)))
+        (%ck-mem-doc "after")
+        (with-rst-copy (copy root)
+          (funcall tear copy)
+          (with-cj-boot ("boot-b")
+            (multiple-value-bind (opened warnings) (%rst-open-mem copy)
+              (is (equal (list id 1) (%rst-restored warnings)))
+              (is (equal '("after" "before") (%rst-mem-titles opened)))
+              (is (= 2 (%rst-mem-hits opened)))
+              ;; It closes, with an image and a checkpoint of its own.
+              (close-graph opened)
+              (is (eq :clean (graph-db:store-stop-kind copy)))))))
+      ;; A kill's files are not restored: they are what was written.
+      (%ck-mem-reset))))
+
+(test a-killed-memory-graph-is-not-restored
+  (with-cj-boot ("boot-a")
+    (with-ck-memory-graph (g root)
+      (%ck-mem-doc "before")
+      (graph-db:checkpoint-graph g)
+      (%ck-mem-doc "after")
+      (with-rst-copy (copy root)
+        (multiple-value-bind (opened warnings) (%rst-open-mem copy)
+          (is (null (%rst-restored warnings)))
+          (is (equal '("after" "before") (%rst-mem-titles opened))))))))
+
+(test a-memory-checkpoint-cut-between-its-two
+  ;; The files beside the image are copied first: a cut before the
+  ;; image leaves them ahead of it, as a kill leaves them at any time.
+  (with-cj-boot ("boot-a")
+    (with-ck-memory-graph (g root)
+      (%ck-mem-doc "a")
+      (let ((first (graph-db:checkpoint-graph g))
+            (tear (%rst-mem-tear g)))
+        (%ck-mem-doc "b")
+        (with-temp-directory (left)
+          (catch 'rst-cut
+            (let ((graph-db::*checkpoint-cut*
+                    (lambda (step)
+                      (when (eq step :memory-image)
+                        (graph-db::%copy-directory-tree root left)
+                        (throw 'rst-cut nil)))))
+              (graph-db:checkpoint-graph g)))
+          (let* ((copy (namestring left))
+                 (second (graph-db::%checkpoint-id-of
+                          (first (%ck-names copy)))))
+            ;; The copy's checkpoint is the second's, its image the
+            ;; first's.
+            (is (= 1 (length (%ck-names copy))))
+            (is (< first second))
+            (funcall tear copy)
+            (with-cj-boot ("boot-b")
+              (multiple-value-bind (opened warnings)
+                  (%rst-open-mem copy)
+                (is (equal (list second 1)
+                           (%rst-restored warnings)))
+                (is (= first (graph-db::image-position opened))
+                    "the image was the older one")
+                (is (equal '("a" "b") (%rst-mem-titles opened)))
+                (is (= 2 (%rst-mem-hits opened)))))))))))
+
+(test a-memory-restore-cut-at-each-step
+  (with-cj-boot ("boot-a")
+    (with-ck-memory-graph (g root)
+      (%ck-mem-doc "before")
+      (let ((id (graph-db:checkpoint-graph g))
+            (tear (%rst-mem-tear g)))
+        (%ck-mem-doc "after")
+        (with-rst-copy (left root)
+          (dolist (step '(1 2 3 4))
+            (with-rst-copy (copy left)
+              (funcall tear copy)
+              (with-temp-directory (keep)
+                (with-cj-boot ("boot-b")
+                  (let ((cut nil))
+                    (catch 'rst-cut
+                      (let ((graph-db::*restore-cut*
+                              (lambda (at)
+                                (when (eql at step)
+                                  (graph-db::%copy-directory-tree
+                                   copy keep)
+                                  (setf cut t)
+                                  (throw 'rst-cut nil)))))
+                        (%rst-open-mem copy)))
+                    (is-true cut))
+                  (dolist (left-as (list (namestring keep) copy))
+                    (multiple-value-bind (opened warnings)
+                        (%rst-open-mem left-as)
+                      (is (equal '("after" "before")
+                                 (%rst-mem-titles opened))
+                          "after a cut at step ~D" step)
+                      (when (< step 4)
+                        (is (equal id (first (%rst-restored
+                                              warnings)))))
+                      (is (= 2 (%rst-mem-hits opened)))
+                      (close-graph opened :snapshot-p nil))))))))))))
+
+#-ecl
+(test a-memory-hub-restores
+  (with-cj-boot ("boot-a")
+    (with-temp-directory (dir)
+      (let* ((root (namestring dir))
+             (g (%ml-make-peer root :hub :durability :relaxed))
+             (opened nil))
+        (unwind-protect
+             (let ((*graph* g))
+               (%pk-commit "before")
+               (let ((id (graph-db:checkpoint-graph g)))
+                 (%pk-commit "after")
+                 (let ((counter (graph-db::lamport-counter g)))
+                   (with-rst-copy (copy root)
+                     (%rst-cut (concatenate 'string copy "schema.dat"))
+                     (close-graph g :snapshot-p nil)
+                     (with-cj-boot ("boot-b")
+                       (let ((warnings '()))
+                         (setf opened
+                               (handler-bind
+                                   ((warning (lambda (w)
+                                               (push w warnings)
+                                               (muffle-warning w))))
+                                 (%ml-open-peer copy :hub)))
+                         (is (equal id (first (%rst-restored
+                                               warnings))))
+                         (is (equal '("after" "before")
+                                    (%pk-codes opened)))
+                         ;; The counter is not the checkpoint's.
+                         (is (<= counter (graph-db::lamport-counter
+                                          opened)))))))))
+          (when opened
+            (ignore-errors (close-graph opened :snapshot-p nil)))
+          (ignore-errors (close-graph g :snapshot-p nil)))))))
+
+#-ecl
+(test a-memory-device-is-not-restored-yet
+  (with-cj-boot ("boot-a")
+    (with-temp-directory (dir)
+      (let* ((root (namestring dir))
+             (g (%ml-make-peer root :device))
+             (opened nil))
+        (unwind-protect
+             (progn
+               (graph-db:checkpoint-graph g)
+               (with-rst-copy (copy root)
+                 (close-graph g :snapshot-p nil)
+                 (let ((names (%ck-names copy))
+                       (warnings '()))
+                   (with-cj-boot ("boot-b")
+                     (setf opened
+                           (handler-bind
+                               ((warning (lambda (w)
+                                           (push w warnings)
+                                           (muffle-warning w))))
+                             (%ml-open-peer copy :device))))
+                   (is (null (%rst-restored warnings)))
+                   (is (equal names (%ck-names copy))))))
+          (when opened
+            (ignore-errors (close-graph opened :snapshot-p nil)))
+          (ignore-errors (close-graph g :snapshot-p nil)))))))

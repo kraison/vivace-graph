@@ -330,6 +330,19 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A memory graph's checkpoint copies the files beside its image
+  first, then writes the image, and its open restores those files
+  after a power loss** (#10120). The image is written whole and is
+  trusted; its schema, views, vector segments and a peer's files are
+  written in place, as a store on disk's are. `open-memory-graph` now
+  puts them back from `checkpoints/<position>/` when the store's
+  marker is of another boot, or a flush of its log failed in an
+  earlier one, and replays the log above the image as before; it
+  signals `store-restored-warning`. The other order of the checkpoint
+  could leave an image ahead of those files, holding ops whose stamps
+  and ids were in no file. A memory device's store is not restored yet
+  (#10121).
+
 - **An open's replay applies each record of the commit log as it reads
   it** (#10120), where it gathered every record above the store's mark
   in memory first: above a checkpoint the log has no bound. A replayed

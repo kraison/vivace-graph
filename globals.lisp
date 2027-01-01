@@ -190,6 +190,11 @@ vector of another width than its segment's signals.")
 the store's schema lacks is then adopted from the registry, as its
 first write adopted it (ADOPT-NODE-TYPE-BY-ID, GH #10120).")
 
+(defvar *replay-count-cell* nil
+  "A cons whose car an open of a memory graph sets to the number of
+log records it replayed, when it restored the files beside its image
+(OPEN-MEMORY-GRAPH, GH #10120); NIL at any other time.")
+
 (defvar *refuse-untrusted-files* nil
   "True when an open under :IF-NOT-CLOSED :RECOVER refuses a store whose
 files may be torn and that has no checkpoint to restore from
