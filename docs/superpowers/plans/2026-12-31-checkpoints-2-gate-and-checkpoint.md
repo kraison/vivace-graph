@@ -853,6 +853,17 @@ apart on that host differs by as much, the gate costs a commit 0.25
 µs, and the committing thread's CPU time on the development host does
 not differ.
 
+**A second run there, on Kevin's word** (six rounds, the order of the
+trees swapped every other round, the branch's tip): the two lines did
+not move again (+0.2% each; the tree before alone ranged from 3.46 to
+3.66 s). The committing thread's CPU time for 4,000 creating commits
+is the same (-0.1%). A steady open and close of a warm store costs
+about 1.5 ms more CPU (18.3 ms to 19.8 ms), in every round; which
+change costs it was not found by reading. The writers' rates read 0.6%
+to 2.5% lower in five rows and 4.2% in one whose own spread is 17%:
+about 1% or less to a commit, not resolved further. The tables are on
+#10119.
+
 ### What the tests show, and what they do not
 
 - `store-gate-suite` 362 checks, `checkpoint-suite` about 2,700 (the
