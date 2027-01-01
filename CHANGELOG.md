@@ -856,6 +856,17 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A checkpoint deletes its directories with the store's own
+  delete** (`checkpoint.lisp`, #10119). It used UIOP's, which the
+  rule that a store's deletes go through one function forbids
+  (`posix-suite`, #10008).
+
+- **The tests' tripwire knows a store that is reached through a
+  link** (`store-gate.lisp`, #10128). It compared a written file's
+  true name with the store's directory as given, so under a linked
+  temporary folder, as on macOS, it saw no write at all. The engine
+  outside the tests is unchanged.
+
 - **A test run that ends without a verdict is no pass**
   (`tests/run-suite.sh`, #10117). A test's handler that called
   `continue` where the engine offered no such restart took SBCL's own,
