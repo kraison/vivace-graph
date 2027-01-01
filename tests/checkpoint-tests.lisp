@@ -1085,7 +1085,9 @@ readers: without a checkpoint it lets go of all but its last segment."
     (%ck-commit "a" 1)
     (close-graph g :snapshot-p nil)
     (with-temp-directory (parent)
-      (let* ((copy (merge-pathnames "copy/" parent))
+      ;; By their truenames, as the copy knows them: macOS's temporary
+      ;; folder is reached through a link (run 110).
+      (let* ((copy (merge-pathnames "copy/" (truename parent)))
              (native (graph-db::%native-path copy))
              (events '()))
         (with-flushes-recorded (events)
@@ -1104,7 +1106,8 @@ readers: without a checkpoint it lets go of all but its last segment."
                             events))
           (is-true (flushed-p :directory "tx/"))
           (is-true (member (list :directory
-                                 (graph-db::%native-path parent))
+                                 (graph-db::%native-path
+                                  (truename parent)))
                            events :test #'equal)))))))
 
 (defun %ck-copies-made (thunk)
