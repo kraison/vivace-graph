@@ -1491,3 +1491,24 @@ G's directory."
         (is (eq :killed (graph-db::%marker-stop-kind root))))
       (with-cj-boot ("boot-y")
         (is (eq :power-loss (graph-db::%marker-stop-kind root)))))))
+
+(test a-restore-flushes-what-it-copied
+  ;; Before its note goes, each file it put in place is on the disk,
+  ;; and the store's directory.
+  (with-rst-store (g root work)
+    (let ((id (%rst-fill g work)))
+      (with-rst-power-loss (copy root :damage #'%rst-tear)
+        (let ((events '()))
+          (with-flushes-recorded (events)
+            (graph-db::restore-from-checkpoint copy id))
+          (flet ((flushed-p (kind name)
+                   (member (list kind (concatenate 'string copy name))
+                           events :test #'equal)))
+            (is-true (flushed-p :file "heap.dat"))
+            (is-true (flushed-p :file "vertex/table.dat"))
+            (is-true (flushed-p :file "schema.dat"))
+            (is-true (flushed-p :directory "vertex/"))
+            (is-true (flushed-p :directory ""))
+            ;; The marker that was there is replaced by a rename.
+            (is-true (or (flushed-p :file ".dirty")
+                         (flushed-p :file ".dirty.tmp")))))))))
