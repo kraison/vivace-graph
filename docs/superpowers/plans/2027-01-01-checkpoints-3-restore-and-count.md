@@ -480,8 +480,9 @@ asked from the segments' sizes.
 - [ ] **Step 3:** implement.
 - [ ] **Step 4:** `store-restore-suite`, `checkpoint-suite`,
   `store-flush-suite`, `open-hygiene-suite`, `commit-feed-suite`,
-  `recovered-log-suite`, `count-journal-suite`, `segment-suite`,
-  `commit-kill`'s suite: green.
+  `recovered-log-suite`, `count-journal-suite`, `segment-suite`:
+  green; `tests/commit-kill.sh` for the plain role and the memory
+  one (a real kill at each step of a commit, with the new replay).
 - [ ] **Step 5:** CHANGELOG; commit.
 
 ### Task 6: A peer's counter, and a class the replay adopts
