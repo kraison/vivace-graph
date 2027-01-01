@@ -31,8 +31,7 @@ numbers are old: find each function by name), in the comment on
 #10120 of 2027-01-01 (what unit 2 set aside for this unit), and in
 the builder's check of this plan, also on #10120.
 
-**Status:** written 2027-01-01, revised after a builder's check
-against the code; waits for Kevin's approval.
+**Status:** built 2027-01-01; see "Built" at the end.
 
 ## Global Constraints
 
@@ -627,3 +626,167 @@ asked from the segments' sizes.
   #10127; ECL; CCL; macOS; the whole main suite) and what was not
   measured (the restore's time for a large store, which is unit 5's
   with the rates).
+
+## Built (2027-01-01)
+
+Built in one session, task by task, with the plan's tests first where
+the ledger does not say otherwise, and one fresh review of the whole
+branch at the end.
+
+### What differs from the plan
+
+1. **The restore is called at the head of `%open-graph-1`**, not in
+   `open-graph` before the migration record is read. The record is no
+   held file any more (decision 4), so it is never torn, and `do-open`
+   hands the caller's own `:if-not-closed` down as `:restore-p`.
+2. **The findings' order** is `:restoring`, `:log-in-doubt-now`,
+   `:power-loss`, `:log-in-doubt`, `:killed`, `:clean`: a flush that
+   failed in this boot refuses whatever the marker says.
+3. **A store with no whole log segment has no usable checkpoint**
+   (`:log-starts-above`). An opened log always keeps a segment, so
+   none means an engine without the log.
+4. **Vector segments are rebuilt before the replay, as after any
+   kill, and again after it only where a replayed vector did not
+   fit** (`vector-dimension-mismatch`, `rebuild-mismatched-segments`).
+   The plan said "after it". A restore that is cut and finished by a
+   later plain open has no flag to go by, and this way needs none.
+   The case it exists for is `restore-anyway` across a reset.
+5. **The counts needed no code.** A restore always runs in a later
+   boot than the one that stamped the checkpoint's count journal: the
+   marker, or the log's note, must be of an earlier boot. So
+   `prepare-count-recovery` scans already. `a-restored-stores-counts-
+   are-a-scans` pins it and cannot be made to fail by this unit's
+   code.
+6. **One counted change of a store runs at a time**, under a lock of
+   the graph held to the end of its checkpoint; and a counted change
+   from inside a write of the store signals
+   `checkpoint-inside-write-error` before anything is done.
+7. **A migrating open that recovers by itself does not restore** and
+   goes on as before, with the warning. The plan's test line said
+   "refuses".
+8. **A slave's restore is tested on its files**, not by an open
+   against a stub master: its open after a restore is its open after
+   a kill, which `commit-feed-suite` has.
+9. **The adoption at a replay is bound to the replay's decode**
+   (`*adopt-types-at-decode*`): a read must not write `schema.dat`.
+   No "kill alone" twin: after a kill the schema's file holds the
+   class.
+10. **Three of the older units' tests state what decisions 4 and 12
+    change**, beside the two the plan named:
+    `tripwire-catches-a-whole-file-write` (the migration record and
+    the rejections are no longer gated), and
+    `a-memory-graph-s-open-after-a-power-loss-warns` and
+    `a-memory-open-that-fails-keeps-the-power-loss-verdict`, each of
+    which keeps its old case on a copy without `checkpoints/`.
+11. **Tasks 4, 5's second batch and 7 were not seen red before their
+    code**; each is seen to fail by mutation (below).
+
+### What the tests found
+
+- **A marker written under a base-string boot identity read as one
+  with no boot** (`%write-marker-to`, unit 1's), so a power loss read
+  as a kill. Found by the model-based test on its first run, on every
+  seed. The machine's own identity is not such a string.
+- **The TLA+ model's first run** found a `Kill` enabled in the torn
+  state: a fault of the model as I had written it.
+- **The first neighbouring run of task 2** found a third test of unit
+  2 that stated the old answer (point 10).
+
+### What CI found of unit 2 while this was built
+
+`experiment` at 09da3376 is red on both lanes. Linux: one check,
+`posix-suite`'s rule that every store delete goes through the store's
+own function, on `checkpoint.lisp` (fixed: 241f9124 here, and on the
+branch `fix-checkpoint-delete-10119`). The arm64 mac lane: 19 checks
+in 8 tests; two are the tests' paths through a link (fixed: 83729acf,
+same branch), and the rest is one thing, a checkpoint of a store on
+disk that takes about 20 s there (#10128, open).
+
+### Numbers
+
+On the Linux development host, SBCL, final tree:
+
+- `store-restore-suite`: 373 checks; `restore-model-suite`: 12 runs
+  of 120 steps (six seeds, disk and memory).
+- Sixteen neighbouring suites green on the final tree: posix 117,
+  store-gate 364, store-flush 296, commit-log 424, segment 234,
+  view 73, count-journal 322, memory-log 331, memory-graph 181,
+  peer-recovery 234, peer-feed 291, open-hygiene 261, commit-feed
+  309, store-migration 95, checkpoint 3,407.  Before the review's
+  fixes also recovered-log 98, peer-compact 141, multi-graph 130 and
+  runtime-schema 162.
+- `tests/commit-kill.sh`, a real kill before each step: plain,
+  memory, hub, and a checkpoint's steps for a memory graph, a memory
+  hub and a memory device: all pass (before the review's fixes).
+- The model-based test at 20,000 steps a backend, seed 424242:
+  passes (on the tree before the review's fixes; run again on the
+  final tree, see the handoff on #10120).
+- `docs/tla/check-commit.sh 2 checkpoint`: four cases pass (17,502,
+  1,091,282, 14,797 and 73,408 states), and three must fail and do
+  (`Reaches`, `NothingUndone`, `Durable`).  Existing cases run again:
+  the built one, a memory graph beside a slave, and the seven of the
+  retirement.
+- `tests/check-build-warnings.sh`: none.
+- Mutations: 40 of this unit's fixes and orderings removed in three
+  runs; each made its test fail, but the restore's delete step, for
+  which a test was then written and seen to fail.
+
+### What the review of the whole branch found
+
+One fresh reviewer, who ran scratch experiments.  All of these are
+fixed, each with a test seen to fail first:
+
+1. **Critical: the restore replaced the store's files before it knew
+   that the log above the checkpoint could be read.**  A fault in a
+   segment that is not the last left the checkpoint's commits alone.
+   `check-commit-log-readable` now reads the log through, with no
+   write, before a file is replaced (`:log-damaged`).
+2. **The counts after a restore in the boot that stamped the
+   checkpoint's journal** (a volume opened on another machine and
+   brought back): my ruling that they needed no code was wrong.
+   `prepare-count-recovery :untrusted`.
+3. **A device's store opened in another role was restored.**  A
+   device is now known by its files once it has pulled or pushed.
+4. **A restore whose open then failed left no trace.**  A second
+   note, `checkpoints/restored`, and a line in the log; the open that
+   completes says so.
+5. **A change that was refused still counted**, and the only way on
+   was `restore-anyway`.  A look before the count; `trust-files`
+   beside it; `restore-anyway` lowers the count.
+6. **A memory graph could be restored from a checkpoint older than
+   its image** (unit 2's order could leave one).
+7. **Tests that proved less than their names said**: the counts'
+   (now with a count index, in the journal's own boot), the slave's
+   (renamed for what it is), the log-in-doubt branch through an open,
+   the reason an open gives, the order of the restore's flushes.
+8. **The manual and the CHANGELOG** said five things the code did
+   not do; corrected.
+
+And the callers' audit, which the review found missing: two
+recoveries replay a dump into a store they have just made.  As first
+built each would have ended with a copy of the whole store.  **A
+change without a log record now counts, and ends with a checkpoint,
+only in a store that has a checkpoint.**
+
+Left as they are, by ruling:
+
+- **A log in doubt on a full disk is not restored**: the note cannot
+  take its boot there and reads as this boot's.  The open refuses, as
+  before this unit.
+- **A device that has never pulled or pushed is restored when opened
+  in another role**: nothing of it is outside its log.
+- **The soundness check of a checkpoint is "its mark and its files
+  are there"**; a file cut short after the flush is not seen.
+
+### What has no test, and why
+
+- The order inside the restore's last step (the marker before the
+  notes go): no hook parts the two.
+- A slave's open after a restore, against a master.
+- `a-restored-stores-counts-are-a-scans` with a B+ tree backend; the
+  reviewer ran five kinds of index on both backends by hand.
+- Windows (#10127), macOS (#10128), ECL and CCL: not run.  By
+  reading, on Windows `%flush-written` and `unlogged-count` are
+  handed native strings in two places each, which a folder named
+  with `^` would misread (#10127).
+- The time a restore takes for a large store: #10122.
