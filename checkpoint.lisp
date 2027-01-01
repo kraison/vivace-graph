@@ -267,6 +267,9 @@ checkpoint lock held.  => the id."
                  (graph-checkpoint-id graph)))
              (setf id (with-recursive-lock-held ((watermark-lock graph))
                         (load-highest-transaction-id graph)))
+             ;; With the gate still closed: no record is above ID yet,
+             ;; and none that comes may leave the log (LOG-RETIRE-FLOOR).
+             (setf (checkpoint-pending-id graph) id)
              (let ((tmp (%checkpoint-root location id ".tmp")))
                (when (%posix-directory-p tmp)
                  (%delete-checkpoint-tree tmp))
@@ -292,6 +295,7 @@ checkpoint lock held.  => the id."
            (commit-log-retire-soon log)
            (%checkpoint-step 8)
            id)
+      (setf (checkpoint-pending-id graph) nil)
       ;; What failed is signalled; its half-made copy goes.
       (when (and id (not in-place))
         (ignore-errors

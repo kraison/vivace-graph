@@ -312,7 +312,20 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    (checkpoint-id :accessor graph-checkpoint-id :initform nil)
    ;; The gate's PASSES at the last checkpoint of this open, or NIL:
    ;; when no writer has passed since, that checkpoint stands.
-   (checkpoint-passes :accessor checkpoint-passes :initform nil)))
+   (checkpoint-passes :accessor checkpoint-passes :initform nil)
+   ;; The id of a checkpoint that is being taken, from its copy until
+   ;; it is in place or given up, or NIL: the log is kept above it
+   ;; too, since commits go on as soon as the gate opens.
+   (checkpoint-pending :accessor checkpoint-pending-id :initform nil)))
+
+(defun checkpoint-log-floor (graph)
+  "The id above which GRAPH's log is kept for a checkpoint, the whole
+one or one being taken, whichever is lower; NIL when it has neither."
+  (let ((whole (graph-checkpoint-id graph))
+        (pending (checkpoint-pending-id graph)))
+    (if (and whole pending)
+        (min whole pending)
+        (or whole pending))))
 
 (defun check-durability (level)
   "LEVEL, or an error when it is no level of a commit."

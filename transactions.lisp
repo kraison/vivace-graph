@@ -4614,8 +4614,13 @@ readers' lock held.  The spec's section 17:
   and the size the store keeps for readers that are away;
 - a device: that, no further than what its hub has acknowledged;
 - a store that has fed, in a role that does not: nothing, since such an
-  open does not know the store's readers."
-  (let ((mark (log-retire-mark graph :closing closing)))
+  open does not know the store's readers.
+In each, what the store's files hold is no further than its checkpoint:
+the records above that are what goes on from it (CHECKPOINT-LOG-FLOOR,
+GH #10119; the checkpoint design, section 7)."
+  (let ((mark (let ((mark (log-retire-mark graph :closing closing))
+                    (floor (checkpoint-log-floor graph)))
+                (if floor (min mark floor) mark))))
     (cond ((not (journals-own-feed-p graph))
            (unless (feeds-from-log-p graph)
              (values mark 0)))

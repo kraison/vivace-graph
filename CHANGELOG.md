@@ -31,7 +31,13 @@ between releases; cutting a release renames it to the new version and dates it.
   call from inside a write of the same store
   (`checkpoint-inside-write-error`), a store without a commit log,
   and a volume that is known to lack room for the copy and a tenth
-  more (`disk-room-low-error`). **Nothing restores from a checkpoint
+  more (`disk-room-low-error`). **A store's commit log is kept above
+  its checkpoint**, in every role and at an open and a close too: the
+  records above it are what a restore goes on with. A plain store,
+  which used to let go of its log up to what its files hold, now
+  keeps what it wrote since its last checkpoint, without a bound
+  until #10122 gives one; a newer checkpoint lets the log below it
+  go. **Nothing restores from a checkpoint
   yet**: that is the next unit (#10120), and until a later one
   (#10122) no store takes a checkpoint unless its program calls this.
   Not run on Windows (#10127).

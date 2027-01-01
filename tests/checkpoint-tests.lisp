@@ -649,3 +649,144 @@ store holds.  With SAME-ID the second has the first's id."
       (is-false (probe-file (merge-pathnames "checkpoints/" root)))
       (close-graph o :snapshot-p nil))
     (is-false (probe-file (merge-pathnames "checkpoints/" root)))))
+
+;;; The log is kept above a checkpoint (the plan's task 8): what a
+;;; store wrote since its checkpoint is in no other place.
+
+(defun %ck-above (id ids)
+  (remove-if (lambda (other) (<= other id)) ids))
+
+(defun %ck-claims-store (dir &rest keys)
+  "A plain store of IX-CLAIMs in DIR that keeps none of its log for
+readers: without a checkpoint it lets go of all but its last segment."
+  (apply #'make-graph *ix-graph-name* (namestring dir)
+         :buffer-pool-size 1000 :log-keep-size 0 keys))
+
+(test log-is-kept-above-a-checkpoint
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (%fd-with-opened (g (%ck-claims-store dir))
+        (%fd-commits 10)
+        (let* ((id (graph-db:checkpoint-graph g))
+               (due (%fd-commits 60)))
+          (is (< 5 (length (%fd-segments g))))
+          (graph-db::retire-log g)
+          (is (equal due (%ck-above id (%fd-log-ids g))))
+          (is (< 5 (length (%fd-segments g)))))))))
+
+(test log-below-a-checkpoint-goes
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (%fd-with-opened (g (%ck-claims-store dir))
+        (%fd-commits 3)
+        (graph-db:checkpoint-graph g)
+        (let* ((before (%fd-commits 30))
+               (id (graph-db:checkpoint-graph g))
+               (after (%fd-commits 30)))
+          (graph-db::retire-log g)
+          (let ((kept (%fd-log-ids g)))
+            (is (equal after (%ck-above id kept)))
+            ;; What was wholly below the second one is gone: a
+            ;; segment holds seven commits or so.
+            (is (< (nth 10 before) (first kept)))))))))
+
+(test a-newer-checkpoint-lets-the-log-go
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (%fd-with-opened (g (%ck-claims-store dir))
+        (%fd-commits 3)
+        (graph-db:checkpoint-graph g)
+        (%fd-commits 60)
+        (graph-db::retire-log g)
+        (is (< 5 (length (%fd-segments g))))
+        (graph-db:checkpoint-graph g)
+        (is-true (%lg-wait-until
+                  (lambda () (>= 2 (length (%fd-segments g)))) 5))))))
+
+(test log-is-kept-while-a-checkpoint-is-taken
+  ;; The store's first: its id is on no slot until it is in place,
+  ;; and commits go on from the moment the gate opens.
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (%fd-with-opened (g (%ck-claims-store dir))
+        (%fd-commits 3)
+        (let* ((due nil)
+               (id (let ((graph-db::*checkpoint-cut*
+                           (lambda (step)
+                             (when (eql step 5)
+                               (setf due (%fd-commits 60))
+                               (graph-db::retire-log g)))))
+                     (graph-db:checkpoint-graph g))))
+          (is (= 60 (length due)))
+          (is (equal due (%ck-above id (%fd-log-ids g))))
+          (is (null (graph-db::checkpoint-pending-id g))))
+        ;; One that fails leaves nothing held back.
+        (%fd-commits 1)
+        (let ((graph-db::*checkpoint-cut*
+                (lambda (step)
+                  (when (eql step 5) (error "a test cut it")))))
+          (signals error (graph-db:checkpoint-graph g)))
+        (is (null (graph-db::checkpoint-pending-id g)))))))
+
+(test open-keeps-the-log-above-a-checkpoint
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-temp-directory (dir)
+      (with-temp-directory (copy)
+        (let (id due)
+          (%fd-with-opened (g (%ck-claims-store dir))
+            (%fd-commits 3)
+            (setf id (graph-db:checkpoint-graph g)
+                  due (%fd-commits 30))
+            ;; As a kill would leave it, for the recovering open.
+            (graph-db::%copy-directory-tree (namestring dir) copy))
+          ;; A clean close and open of a plain store.
+          (%fd-with-opened (g (open-graph *ix-graph-name* (namestring dir)
+                                          :buffer-pool-size 1000
+                                          :log-keep-size 0))
+            (is (eql id (graph-db:graph-checkpoint-id g)))
+            (is (equal due (%ck-above id (%fd-log-ids g)))))
+          (%fd-with-opened (g (open-graph *ix-graph-name*
+                                          (namestring copy)
+                                          :buffer-pool-size 1000
+                                          :log-keep-size 0
+                                          :if-not-closed :recover))
+            (is (eql id (graph-db:graph-checkpoint-id g)))
+            (is (equal due (%ck-above id (%fd-log-ids g))))))))))
+
+(test a-master-keeps-its-log-above-a-checkpoint
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (%fd-with-master (g dir :log-keep-size 0)
+      (%fd-commits 3)
+      (let* ((id (graph-db:checkpoint-graph g))
+             (due (%fd-commits 60)))
+        (graph-db::retire-log g)
+        (is (equal due (%ck-above id (%fd-log-ids g))))))))
+
+(test a-hub-keeps-its-log-above-a-checkpoint
+  (%tl-with ((graph-db::*log-segment-size* 400)
+             (graph-db::*log-keep-size* 0))
+    (with-ds-hub (hub restart)
+      (is-true (functionp #'restart))
+      (let* ((person (toy-person "p"))
+             (id (graph-db:checkpoint-graph hub)))
+        (dolist (age '(2 3 4 5 6 7 8 9)) (toy-set person 'age age))
+        (is (< 3 (length (%fd-segments hub))))
+        (graph-db::retire-log hub)
+        (is (= 8 (length (%ck-above id (%fd-log-ids hub)))))
+        (is (>= id (%pf-starts-above hub)))))))
+
+(test a-device-keeps-its-log-above-a-checkpoint
+  (%tl-with ((graph-db::*log-segment-size* 100))
+    (%rl-with-store (path)
+      (%rl-with-graph (g (%pf-device-with-ops path 2))
+        (let ((id (graph-db:checkpoint-graph g)))
+          (dotimes (i 3) (%pk-commit (format nil "v~D" i)))
+          (let ((ids (mapcar #'first (%pf-ops g))))
+            (is (= 5 (length ids)))
+            ;; Its hub has all of them: without the checkpoint all
+            ;; but the last segment would go.
+            (graph-db::persist-peer-push-ack (first (last ids)) g)
+            (graph-db::retire-log g)
+            (is (equal (%ck-above id ids)
+                       (%ck-above id (mapcar #'first (%pf-ops g)))))
+            (is (= 3 (length (%ck-above id ids))))))))))
