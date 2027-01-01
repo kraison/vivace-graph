@@ -259,6 +259,59 @@ value, or NIL."
       (is-true second)
       (is-false (graph-db::store-gate-closed-p gate)))))
 
+(test gate-closers-do-not-starve-writers
+  ;; A closer that closes again as soon as it has opened: the writers
+  ;; that waited pass before it may.  Without that, four threads that
+  ;; commit under a loop of checkpoints barely move (a memory hub's,
+  ;; tests/memory-log-tests.lisp).
+  (let* ((gate (graph-db::make-store-gate))
+         (stop nil) (closes 0)
+         (closer (%sg-thread
+                  (lambda ()
+                    (loop until stop
+                          do (graph-db::close-store-gate gate)
+                             (incf closes)
+                             (sleep 0.002)
+                             (graph-db::open-store-gate gate)))))
+         (writers
+           (loop repeat 4
+                 collect (%sg-thread
+                          (lambda ()
+                            (dotimes (i 50)
+                              (graph-db::%call-with-gate
+                               (lambda () (sleep 0.0005)) gate)))))))
+    (is-true (every (lambda (writer) (%sg-ended-p writer 10)) writers))
+    (setf stop t)
+    (is-true (%sg-ended-p closer))
+    (is (< 3 closes))
+    (is (= 0 (%sg-inside gate)))
+    (is (= 0 (graph-db::store-gate-waiting gate)))
+    (is (= 0 (graph-db::store-gate-owed gate)))
+    (is (= 200 (graph-db::store-gate-passes gate)))))
+
+(test gate-writer-that-gives-up-is-not-waited-for
+  ;; A writer that waited and was cut is owed nothing: a close after
+  ;; the open does not wait for it.
+  (let ((gate (graph-db::make-store-gate)))
+    (graph-db::close-store-gate gate)
+    (let ((waiter (%sg-thread
+                   (lambda ()
+                     (catch 'sg-out
+                       (graph-db::%call-with-gate
+                        (lambda () nil) gate))))))
+      (is-true (%sg-eventually
+                (lambda () (= 1 (graph-db::store-gate-waiting gate)))))
+      (bt:interrupt-thread waiter (lambda () (throw 'sg-out nil)))
+      (is-true (%sg-ended-p waiter))
+      (is (= 0 (graph-db::store-gate-waiting gate)))
+      (graph-db::open-store-gate gate)
+      (is (= 0 (graph-db::store-gate-owed gate)))
+      (let ((closer (%sg-thread
+                     (lambda ()
+                       (graph-db::close-store-gate gate)
+                       (graph-db::open-store-gate gate)))))
+        (is-true (%sg-ended-p closer 2))))))
+
 (test gate-close-from-inside-signals
   (let ((gate (graph-db::make-store-gate)))
     (graph-db::%call-with-gate

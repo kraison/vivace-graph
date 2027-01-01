@@ -18,6 +18,12 @@
   (inside 0 :type fixnum)
   ;; The thread that holds it closed, or NIL.
   (closed-by nil)
+  ;; The writers that found it closed and have neither passed nor
+  ;; given up; and, of those that waited at the last opening, how many
+  ;; a close still waits for: a closer that comes straight back does
+  ;; not pass the writers it kept waiting.
+  (waiting 0 :type fixnum)
+  (owed 0 :type fixnum)
   ;; The entries from outside, ever: what a checkpoint compares to
   ;; know that nothing was written since the last one.
   (passes 0 :type fixnum))
@@ -76,20 +82,40 @@ with GATE's lock held, answers true.  The caller looks again."
   #+sbcl (sb-thread:condition-broadcast queue)
   #-sbcl nil)
 
-(defun %gate-try-enter (gate)
-  "Count this thread past GATE unless it is closed.  => true when
-counted.  The caller holds interrupts off."
+(defun %gate-settle (gate)
+  "One writer that waited at GATE waits no more.  With GATE's lock."
+  (decf (store-gate-waiting gate))
+  (when (and (plusp (store-gate-owed gate))
+             (zerop (decf (store-gate-owed gate))))
+    ;; A closer may be waiting for the last of them.
+    (%gate-wake #+sbcl (store-gate-opened gate) #-sbcl nil)))
+
+(defun %gate-try-enter (gate waiting-p)
+  "Count this thread past GATE unless it is closed: => :ENTERED, or
+:WAITING, and then it is counted among the writers that wait, unless
+WAITING-P says it is already.  The caller holds interrupts off."
   (holding-off-interrupts
     (bt:with-lock-held ((store-gate-lock gate))
-      (unless (store-gate-closed-by gate)
-        (incf (store-gate-inside gate))
-        (incf (store-gate-passes gate))
-        t))))
+      (cond ((store-gate-closed-by gate)
+             (unless waiting-p
+               (incf (store-gate-waiting gate)))
+             :waiting)
+            (t
+             (incf (store-gate-inside gate))
+             (incf (store-gate-passes gate))
+             (when waiting-p
+               (%gate-settle gate))
+             :entered)))))
 
 (defun %gate-leave (gate)
   (bt:with-lock-held ((store-gate-lock gate))
     (when (zerop (decf (store-gate-inside gate)))
       (%gate-wake #+sbcl (store-gate-drained gate) #-sbcl nil))))
+
+(defun %gate-give-up (gate)
+  "A writer that waited at GATE leaves without having passed."
+  (bt:with-lock-held ((store-gate-lock gate))
+    (%gate-settle gate)))
 
 (defun %call-with-gate (function gate)
   "Call FUNCTION past GATE: after waiting while it is closed, and
@@ -102,11 +128,12 @@ GATE already, and a NIL gate, go straight on.  => FUNCTION's values."
      (error "A thread that holds a store's gate closed may not write ~
 the store's files (GH #10119)."))
     (t
-     (let ((entered nil))
+     ;; NIL, :WAITING or :ENTERED: what the gate counts this thread as.
+     (let ((state nil))
        (%gate-surely
            ((loop
-              (when (%gate-try-enter gate)
-                (setf entered t)
+              (setf state (%gate-try-enter gate (eq state :waiting)))
+              (when (eq state :entered)
                 (return))
               ;; The wait is open to interrupts and time limits.
               (%gate-openly
@@ -116,8 +143,9 @@ the store's files (GH #10119)."))
             (%gate-openly
               (let ((*gates-entered* (cons gate *gates-entered*)))
                 (funcall function))))
-         (when entered
-           (%gate-leave gate)))))))
+         (case state
+           (:entered (%gate-leave gate))
+           (:waiting (%gate-give-up gate))))))))
 
 (defun call-with-store-gate (function graph)
   "Call FUNCTION past GRAPH's gate (%CALL-WITH-GATE).  Under the
@@ -136,25 +164,31 @@ it before the manager's lock and before any lock of one structure
   `(call-with-store-gate (lambda () ,@body) ,graph))
 
 (defun open-store-gate (gate)
-  "Let the writers that wait at GATE go on."
+  "Let the writers that wait at GATE go on.  The next close waits for
+each of them to pass or to give up."
   (holding-off-interrupts
     (bt:with-lock-held ((store-gate-lock gate))
-      (setf (store-gate-closed-by gate) nil)
+      (when (store-gate-closed-by gate)
+        (setf (store-gate-closed-by gate) nil
+              (store-gate-owed gate) (store-gate-waiting gate)))
       (%gate-wake #+sbcl (store-gate-opened gate) #-sbcl nil)))
   gate)
 
 (defun close-store-gate (gate)
   "Close GATE and wait for the writers past it: on return no thread
 writes the store's held files until OPEN-STORE-GATE.  Another closer
-is waited for first.  From a thread that is past GATE, signals
-CHECKPOINT-INSIDE-WRITE-ERROR.  A wait that is cut leaves GATE open."
+is waited for first, and so are the writers that the last close kept
+waiting: each passes once between two closes.  From a thread that is
+past GATE, signals CHECKPOINT-INSIDE-WRITE-ERROR.  A wait that is cut
+leaves GATE open."
   (when (member gate *gates-entered* :test #'eq)
     (error 'checkpoint-inside-write-error))
   (let ((me (bt:current-thread)) (closed nil) (drained nil))
     (flet ((try-close ()
              (holding-off-interrupts
                (bt:with-lock-held ((store-gate-lock gate))
-                 (unless (store-gate-closed-by gate)
+                 (unless (or (store-gate-closed-by gate)
+                             (plusp (store-gate-owed gate)))
                    (setf (store-gate-closed-by gate) me)))))
            (empty-p ()
              (bt:with-lock-held ((store-gate-lock gate))
@@ -167,7 +201,9 @@ CHECKPOINT-INSIDE-WRITE-ERROR.  A wait that is cut leaves GATE open."
              (%gate-openly
                (%gate-wait gate #+sbcl (store-gate-opened gate)
                                 #-sbcl nil
-                           (lambda () (store-gate-closed-by gate)))))
+                           (lambda ()
+                             (or (store-gate-closed-by gate)
+                                 (plusp (store-gate-owed gate)))))))
            (%gate-openly
              (loop until (empty-p)
                    do (%gate-wait
