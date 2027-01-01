@@ -351,6 +351,33 @@ engine traps, these are the ones a test author meets.
   (`with-flushes-recorded`, `with-failing-flush`, `%sfl-events` in
   `tests/store-flush-tests.lisp`), and assert on the order of what was
   flushed, renamed and deleted (#10118).
+- **Every test system runs with the engine's tripwire on**
+  (`graph-db::*gate-tripwire*`, set by `tests/scratch.lisp`; #10119).
+  A thread that enters a store's gate (`with-store-gate`) while it
+  holds one of that store's locks signals `gate-order-error`, whether
+  or not a checkpoint is being taken: a test that takes the manager's
+  lock, the schema's or a peer's by hand and then calls a writer
+  enters the gate first, as the engine's callers do
+  (`a-close-writes-what-was-recorded-while-it-waited`,
+  `tests/peer-recovery-tests.lisp`). While a checkpoint copies a
+  store, a write to one of its held files signals `gate-passed-error`,
+  in the writer where `mmap.lisp` or a whole-file writer sees it, and
+  at the checkpoint otherwise, by a fingerprint of the files before
+  and after. A new writer of a store's file gets a `gate-holds-` test
+  (`%sg-held-p`, `tests/store-gate-tests.lisp`), and
+  `checkpoints-under-every-writer` (`tests/checkpoint-tests.lisp`)
+  runs the writers against checkpoints. The benches turn the switch
+  off for their run (`with-gate-tripwire-off`, `tests/perf/suite.lisp`):
+  do not call a bench's entry point from a test, it deletes the run's
+  scratch.
+- **A checkpoint is read by opening a copy of it.** Nothing restores
+  from one yet (#10120): copy `checkpoints/<id>/` aside, close the
+  store, write a marker into the copy and open it with
+  `:if-not-closed :recover` under the store's own name (`%ck-open`,
+  `with-ck-copy`). To cut a checkpoint where a kill would come, copy
+  the store's directory from `graph-db::*checkpoint-cut*` and leave by
+  `throw` (`%ck-cut-at`): the throw alone runs the engine's cleanup,
+  which a kill does not.
 - **ECL's `random` is deterministic per process:** two runs draw the
   same sequence, so a test that relies on random keys differing between
   processes must seed `*random-state*` itself.

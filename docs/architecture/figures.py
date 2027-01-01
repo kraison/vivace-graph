@@ -336,11 +336,12 @@ def fig_disk():
           ["snap-<time>-<uuid>: a plist per node,",
            "written under in-progress/, renamed",
            "close-graph takes one; :keep prunes"], "store")
-    f.box(C0, 590, W0, 100, "small sidecars",
+    f.box(C0, 590, W0, 114, "sidecars; checkpoints/",
           [".dirty  while open; refuses a 2nd opener",
            "transaction-id.dat  the mark: highest id",
            "policy.dat  with :recovery-policy only",
-           "migrations.sexp  migration steps had"])
+           "migrations.sexp  migration steps had",
+           "checkpoints/<id>/  a copy of all but tx/"])
     # the two allocator regions
     f.cyl(C1, 60, W1, 156, "heap.dat",
           ["the binned allocator: magic; version 4,",
@@ -594,6 +595,7 @@ CALLER = [
         ("snapshot", "txn-log/snap-*; close-graph's default"),
         ("replay", "a snapshot into a fresh store"),
         ("peer-sync", "a device pulls, flushes, then pushes"),
+        ("checkpoint", "the gate closed: checkpoints/<id>/"),
         ("link sweep", "claim endpoints, under a graph lock"),
         ("forward-step", "with :drain :caller, on this thread")]),
 ]
@@ -637,6 +639,10 @@ THREADS = [
 ]
 
 LOCKS = [
+    ("the gate", "a store's outermost lock: a writer of its files",
+     "enters it before the TM lock and any lock below; a",
+     "checkpoint closes it to copy them. No reader takes it,",
+     "and no commit that only read (store-gate.lisp)"),
     ("TM lock", "a recursive mutex per store: create-transaction,",
      "all of %commit; the retry fallback holds it for the body"),
     ("under it, in order", "system-clock lock (tm-next-epoch) ·",
@@ -775,7 +781,10 @@ COMMIT = [
                     "write-set; nothing touches the store yet"]),
         ("%commit: prepare", ["state :committing; assemble-tx-bytes",
                               "serializes the writes; the CRC-32C of the",
-                              "record's body. No file is written"])]),
+                              "record's body. No file is written"]),
+        ("the gate", ["a commit that has a record enters its store's",
+                      "gate, and waits there while a checkpoint copies",
+                      "the files; one that only read does not enter"])]),
     ("UNDER THE TM LOCK  (a recursive mutex, one per store)", [
         ("finish-tx-id", ["= the current epoch"]),
         ("validate", ["an empty write-set passes; else every committed",
@@ -890,8 +899,8 @@ def fig_commit():
     f.box(SX, 40, SW, 124, "the retry and the fallback",
           ["each validation-conflict runs the body",
            "again; at *maximum-transaction-attempts*",
-           "(8) it runs once more under the TM lock",
-           "with no handler: nothing can conflict,",
+           "(8) it runs once more, past the gate and",
+           "under the TM lock: nothing can conflict,",
            "and nothing else can start meanwhile",
            "any other error propagates at once"])
     f.box(SX, 200, SW, 214, "a read at an epoch (with-as-of)",
@@ -914,7 +923,7 @@ def fig_commit():
            "handed out; the .txn files of an older",
            "engine first. A torn last record is cut",
            "off; the log is flushed before the replay"])
-    f.box(SX, 610, SW, 154, "what leaves, and a memory graph",
+    f.box(SX, 610, SW, 168, "what leaves, and a memory graph",
           ["a master's session, a hub's pull and its",
            "ack of a push, and a device's push read",
            "the commit log up to its flushed id, or",
@@ -922,13 +931,15 @@ def fig_commit():
            "what it is sent before it applies it. A",
            "memory graph's open replays above its",
            "image; its checkpoint flushes the log,",
-           "writes graph.img, then retires (#10079)"])
+           "writes graph.img, copies the files beside",
+           "it to checkpoints/, then retires (#10079)"])
     f.text(24, bottom + 28, "The teal band is held under the "
            "transaction-manager lock; everything else runs on the "
            "committing thread without it. A read-only with-transaction "
            "takes the same path:", "t3")
     f.text(24, bottom + 42, "it takes the lock and consumes an epoch, "
-           "but appends no record and waits for no flush.", "t3")
+           "but enters no gate, appends no record and waits for no "
+           "flush.", "t3")
     f.h = max(bottom + 60, 820)
     return f.svg()
 

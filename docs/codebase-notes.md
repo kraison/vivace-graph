@@ -78,6 +78,27 @@ work for a before-serving step unless told `:if-migration-pending
 the stored value of a slot a class no longer declares, which a save
 otherwise carries along.
 
+**A new writer of a store's file enters the store's gate.** Code that
+writes a file under a store's directory outside a commit (an index
+sidecar, a rebuild, a maintenance pass) wraps the write in
+`graph-db::with-store-gate`. It enters before the manager's lock
+(`graph-db::with-transaction-manager-lock`) and before the lock of the
+structure it writes: a checkpoint (`graph-db:checkpoint-graph`) closes
+the gate to copy the files, and a thread that waited there with a lock
+in hand would stop the store's readers. A writer that holds commits off
+(`graph-db::with-commits-held-off`) is past the gate by that. One that
+runs long passes it piece by piece, as `graph-db::gc-heap` does. Not
+the gate's: the log, the dumps, the checkpoints, a hub's disclosed
+lists and the marker (`graph-db::*unheld-names*`), and the two files of
+`graph-db::*gate-free-names*`, each written so that a copy taken
+meanwhile has the old contents or the new. The test systems run with
+`graph-db::*gate-tripwire*` on: a thread that enters the gate with one
+of the store's locks in hand signals `graph-db::gate-order-error`, and
+a write to a held file while a checkpoint copies signals
+`graph-db::gate-passed-error`. `tests/store-gate-tests.lisp` has a
+`gate-holds-` test for each writer, by `%sg-held-p`; a new writer gets
+one (#10119; manual Chapter 5, "Who waits during a checkpoint").
+
 ## Efficient choices
 
 - **Name the type.** A typed or adjacency scan goes through an index and

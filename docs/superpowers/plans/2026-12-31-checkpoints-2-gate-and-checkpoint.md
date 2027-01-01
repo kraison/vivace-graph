@@ -28,7 +28,10 @@ argues from are in
 rows (A1 to P1, R1 to R5) are named below. Its line numbers are those
 of 8b4e72f1; find each function by name.
 
-**Status:** written 2026-12-31; waits for Kevin's approval.
+**Status:** approved by Kevin 2027-01-01 ("All approved, proceed"), with
+the production host's run of task 10; built 2027-01-01 on the branch
+`checkpoints-2-10119`. What was built, and where it differs from what
+is written below, is in "Built" at the end.
 
 ## Global Constraints
 
@@ -741,3 +744,105 @@ too. `close-graph`'s `:around` takes the `checkpoint-lock` first.
   the copy reads files that are mapped, and `tests/windows.sh` on
   `checkpoint-suite` and `store-gate-suite` is owed; ECL; CCL; the
   whole main suite).
+
+---
+
+## Built (2027-01-01)
+
+The commits on `checkpoints-2-10119` above the plan's two: one a
+task, three fixes that later tasks found, one of tests that the
+coverage asked for, one of the documentation. The tasks are as written
+above but where this section says otherwise.
+
+### Where the build differs from the plan
+
+1. **The gate is fair to writers** (task 2's gate, found in task 9).
+   A closer that came straight back closed the gate before the
+   writers it had let go could wake: `memory-log-suite` hung on four
+   threads committing under a loop of a memory hub's checkpoints. The
+   gate counts the writers that wait, and a close waits until each of
+   those has passed or given up.
+2. **A writer wakes a closer only when there is one** (task 2's gate,
+   found by task 10's numbers). Every writer that left woke the
+   closers' condition, a system call: 1.9 µs a pass of an open gate,
+   0.25 µs after.
+3. **The log is also kept above a checkpoint that is being taken**
+   (task 8). The plan set `graph-checkpoint-id` at step 8; on a
+   store's first checkpoint the log's thread could let go of records
+   written between the gate's opening and that step.
+4. **The perf system does not switch the tripwire off at load** (task
+   3): the test system loads it. Its four entry points run under
+   `with-gate-tripwire-off`.
+5. **The batched segment rebuild enters the gate for each vector**,
+   not for each batch (task 5): the sweep hands it nodes one by one.
+6. **One existing test changed** (task 5):
+   `a-close-writes-what-was-recorded-while-it-waited`
+   (`tests/peer-recovery-tests.lisp`) took a peer's lock by hand and
+   then called a writer. It enters the gate first now; its assertions
+   are as they were. No engine path takes that order.
+7. **`checkpoint-memory-graph` from inside a write of the same store
+   signals** `checkpoint-inside-write-error` (task 9), where the
+   recursive lock let it through. No repository checked out here
+   calls it but the engine and its tests.
+8. **A checkpoint of the last one's id that fails between its two
+   renames puts the old one back** (task 7), for an error as for a
+   kill.
+9. **The peer log's handler lets the tripwire's error through**
+   (`log-peer-changes`): it took it for a failed write.
+10. **The tests open a checkpoint after closing the store**, under the
+    store's own name; the stress test copies each checkpoint aside as
+    it is taken and opens the copies once its threads have ended.
+11. **`%sg-held-p` goes by the gate's count of who waits**, not by
+    0.3 s: under coverage a slow writer had read as held.
+12. **A view declared before `make-graph` is not installed until the
+    store's next open** (#10126, commented): the view tests make,
+    close and open.
+
+### The numbers
+
+On #10119, two comments (before, after). The commit rate by 1, 4 and
+16 writers is unchanged beyond its spread on both hosts, and a memory
+graph's close is not slower. On the production host a checkpoint of a
+store of 186 MiB held writers 0.16 s, took 0.21 to 0.45 s in all, and
+3,400 to 3,750 reading transactions finished meanwhile. **Two lines
+are above the plan's 2% there** and are Kevin's to rule on: 12,288
+commits that each create an indexed vertex (3.42 s to 3.65 s) and one
+open and close (0.135 s to 0.145 s). The same tree measured a day
+apart on that host differs by as much, the gate costs a commit 0.25
+µs, and the committing thread's CPU time on the development host does
+not differ.
+
+### What the tests show, and what they do not
+
+- `store-gate-suite` 356 checks, `checkpoint-suite` 2,820 (the count
+  moves with the stress test's length), and twenty neighbouring
+  suites, each green with the tripwire on.
+- **Seen to fail with the fix removed** (three runs, each of many
+  changes at once, read by the failing check): every gate of tasks 4
+  and 5 but three, task 6's read, the tripwire's four checks in
+  `mmap.lisp`, every step of task 7 that a test names, task 8's
+  floor, task 9's arguments, a memory graph's side copy, its open's
+  sweep and a memory device's compaction. The close's wait for a
+  checkpoint was removed alone: the close and the checkpoint then
+  collide and the run ends.
+- **No test of its own:** the gate at `peer-sync`'s delete of
+  `resync-needed.dat` (one image cannot hold a hub and its device);
+  the gate at `migrate-store`'s last write of a run under way;
+  `compact-edges`' own gate, which its commits' gate hides (with that
+  one removed it is still held).
+- **Changed lines that no test runs** (`tests/coverage.sh` on sixteen
+  suites, `coverage-report.py changed`), each with its reason: the
+  `log:debug` of a freed pointer in `gc-heap`; a file system without
+  SEEK_DATA and a file that shrinks while it is read, in
+  `%fingerprint-file`; `%copy-directory-tree`'s refusal of a
+  self-copy, which was there and is only moved; `%segment-graph` and
+  `%gate-order-locks` for a graph without the slot; `peer-sync`'s
+  delete, above; `win32.lisp`, not loaded here.
+
+### Not run
+
+Windows (#10127: the copy reads files that the process has mapped,
+renames directories and deletes a tree while the store is open), ECL,
+CCL, macOS (`%volume-room`'s places in `struct statvfs` there are from
+the header's text; CI's macOS lane runs `volume-room-is-near-df`), and
+the whole main suite (CI's at the push).

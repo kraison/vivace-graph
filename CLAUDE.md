@@ -29,7 +29,7 @@ Dependencies (bordeaux-threads, alexandria, cffi, uuid, cl-store, hunchentoot, n
 
 ## Tests
 
-**There IS an automated test framework** — FiveAM, 301 `.lisp` files across `tests/`
+**There IS an automated test framework** — FiveAM, 304 `.lisp` files across `tests/`
 and its subdirectories, in thirteen test systems (`graph-db/test`,
 `/fast-test`, `/query-test`, `/rules-test`, `/spacetime-test`,
 `/algorithms-test`, `/geos-test`, `/gui-test`, `/concurrency-test`,
@@ -217,6 +217,18 @@ Scratch locations differ between the two generations of tests:
     a native string; a `format ~A` of a location is a Lisp namestring
     (#10118's review; `tests/store-files-tests.lisp` has the folders,
     on Windows alone);
+  - a writer of a store's file enters the store's gate
+    (`with-store-gate`, `store-gate.lisp`) before the manager's lock
+    and before the lock of the structure it writes: a checkpoint
+    (`checkpoint-graph`, `checkpoint.lisp`) closes the gate to copy
+    the files, and a thread that waited there with a lock in hand
+    would stop the store's readers. The test systems run with
+    `*gate-tripwire*` on: the wrong order signals `gate-order-error`
+    in any suite, and a write that no gate holds signals
+    `gate-passed-error` while a checkpoint copies. A new writer gets
+    a `gate-holds-` test (`tests/store-gate-tests.lisp`); a read must
+    not write a store's file at all (#10119; `docs/codebase-notes.md`,
+    "A new writer of a store's file");
   - a test cannot cut the power: it copies a store's directory while
     the store is open and opens the copy under another boot identity
     (`with-cj-boot`; `with-sfl-copy` in `tests/store-flush-tests.lisp`),
@@ -265,9 +277,9 @@ path. Each cites the lines it was drawn from, and it is kept true at
 every `/wrap` (the `diagrams` skill). The short version:
 
 - **A dozen systems, one engine.** `graph-db/core` is the embeddable
-  engine: 84 files in one `:serial` chain in `graph-db.asd`. In load
+  engine: 86 files in one `:serial` chain in `graph-db.asd`. In load
   order: the storage primitives (`mmap.lisp`, `posix.lisp`,
-  `store-flush.lisp`, `tried-lock.lisp`, `crc32c.lisp`, `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
+  `store-flush.lisp`, `store-gate.lisp`, `tried-lock.lisp`, `crc32c.lisp`, `buffer-pool.lisp`, `serialize.lisp`, `pcons.lisp`), the registries
   every graph of a system directory shares (`system-clock.lisp`,
   `type-registry.lisp`, `store-registry.lisp`, `type-occupancy.lisp`),
   the on-disk collections (`linear-hash.lisp`, `allocator.lisp`,
@@ -283,7 +295,8 @@ every `/wrap` (the `diagrams` skill). The short version:
   store's one append-only log, flushed before a commit returns, and
   what its slaves and devices are sent from, #10077, #10078; its own
   thread lets go of the segments that the store and its readers no
-  longer need, #10080), on-disk logging, backup and recovery
+  longer need, #10080; `checkpoint.lisp`, after it, takes a whole copy
+  of a store's files with its writers held, #10119), on-disk logging, backup and recovery
   (`transaction-restore.lisp`, `transaction-log-streaming.lisp`,
   `shadow-store.lisp`, `system-restore.lisp`, `backup.lisp`,
   `replication.lisp`, `txn-log.lisp`; none of them opens a socket), the
@@ -321,8 +334,11 @@ the linear-hash directories `vertex/`, `edge/`, `ve-index-in/`,
 and `edge-index.dat`; `schema.dat`, `views.dat` and the index sidecars;
 `tx/` (the commit log, `log-*.vgl`; the `.txn` files and replication
 logs an older engine left), `txn-log/` and `transaction-id.dat`, the
-mark a replay goes by; the peer sidecars for a peer role; and the
-`.dirty` marker. A memory graph has `graph.img`, `tx/` and the
+mark a replay goes by; the peer sidecars for a peer role;
+`checkpoints/<id>/`, a whole copy of the files that
+`checkpoint-graph` takes (#10119; nothing restores from it yet,
+#10120); and the `.dirty` marker. A memory graph has `graph.img`,
+`tx/`, the sidecars and a `checkpoints/<position>/` of the
 sidecars alone, and its replay goes by the image's position
 (#10079); its image begins with eight octets that an engine before
 the log refuses (#10080). The registries live outside it, in
@@ -340,5 +356,6 @@ the log refuses (#10080). The registries live outside it, in
 ## Conventions / gotchas
 
 - The compatibility note in `README.md` (2016-12-12) records a breaking change to the UUID/hash scheme: graphs created before commit `58f87d6` are incompatible and must be re-loaded via snapshot + `replay`.
+- A store's outermost lock is its gate (`store-gate.lisp`, #10119): every writer of its files enters it before any other lock of the store, and a checkpoint closes it. Readers never take it.
 - Concurrency uses bordeaux-threads plus a custom `rw-lock.lisp` (SBCL/LispWorks/ECL; CCL wraps its native `make-read-write-lock` in a reader gate in `utilities.lisp`, #118); per-view rw-locks are taken via `with-*-locked-view-group`. The per-class locks `schema.lisp` creates have macros (`with-write-locked-class` / `with-read-locked-class`) but no caller, and the transaction manager's lock is a recursive mutex, not an rw-lock (`transactions.lisp`; #503), which a thread tries for before it sleeps on it, on SBCL, and which is kept for a sleeper that was passed too often (`tried-lock.lisp`, #10056, #10063; a thread asleep on it waits on a semaphore, so SBCL's deadlock detector does not see it).
 - Logging is log4cl (`log:info`, `log:error`, …); `examples/example.lisp` shows configuring it to `graph.log` under its scratch root (`/var/tmp/` by default).
