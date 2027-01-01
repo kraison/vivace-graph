@@ -227,10 +227,14 @@ could: only where a checkpoint stands to restore them from."
              (%rm-move-to m left))))
        :restore-cut))))
 
+(defparameter *rm-opens*
+  '(:close-and-open :kill :power-loss :checkpoint-cut :restore-cut)
+  "The steps that end with an open of the store.")
+
 (defun %rm-run (seed steps memory)
   "A run of STEPS steps from SEED.  => NIL when the store held the
-model after every step, else a list: the step, what was done, what the
-store held and what it should have."
+model after every open, every fiftieth step and the last, else a list:
+the step, what was done, what the store held and what it should have."
   (let* ((orig (fdefinition 'graph-db::boot-identity))
          (dir (make-temp-directory))
          (m (make-%rm :memory memory :seed seed :state (1+ seed)
@@ -255,11 +259,16 @@ store held and what it should have."
                               (list i (reverse (%rm-done m))
                                     (princ-to-string c) nil))))))
                (push did (%rm-done m))
-               (let ((held (%rm-held m))
-                     (expected (%rm-expected m)))
-                 (unless (equal held expected)
-                   (return (list i (reverse (%rm-done m))
-                                 held expected)))))))
+               ;; After every open, and now and then between: the
+               ;; whole store is read each time.
+               (when (or (member did *rm-opens*)
+                         (zerop (mod (1+ i) 50))
+                         (= (1+ i) steps))
+                 (let ((held (%rm-held m))
+                       (expected (%rm-expected m)))
+                   (unless (equal held expected)
+                     (return (list i (reverse (%rm-done m))
+                                   held expected))))))))
       (%rm-close m)
       (setf (fdefinition 'graph-db::boot-identity) orig))))
 

@@ -748,7 +748,14 @@ to KEEP first: what a power loss there leaves.  => true when cut."
   (with-rst-store (g root work)
     (let ((id (%rst-fill g work)))
       (graph-db::set-store-recovery-policy root :derivable)
-      (with-rst-power-loss (copy root :damage #'%rst-tear)
+      (with-rst-power-loss
+          (copy root
+           :damage (lambda (copy)
+                     (%rst-tear copy)
+                     ;; Files the checkpoint lacks: a sidecar written
+                     ;; since would name places in files that are gone.
+                     (%sfl-touch copy "stale-roots.dat")
+                     (%sfl-touch copy "vertex/stale.dat")))
         (let ((log (%rst-log-print copy))
               (checkpoint (%ck-print (%ck-root copy id)))
               (policy (graph-db::%fingerprint-file
@@ -1512,3 +1519,34 @@ G's directory."
             ;; The marker that was there is replaced by a rename.
             (is-true (or (flushed-p :file ".dirty")
                          (flushed-p :file ".dirty.tmp")))))))))
+
+(test a-cut-restore-goes-on-without-asking-again
+  ;; RESTORE-ANYWAY was the caller's word for this restore: cut, it is
+  ;; made again by the note alone, and the files it had deleted are
+  ;; not asked about.
+  (with-rst-store (g root work)
+    (multiple-value-bind (id above) (%rst-fill g work)
+      (with-rst-power-loss
+          (copy root :damage (lambda (copy)
+                               (%rst-tear copy)
+                               (graph-db::%write-unlogged copy nil 1)))
+        (let ((cut nil))
+          (catch 'rst-cut
+            (let ((graph-db::*restore-cut*
+                    (lambda (at)
+                      (when (eql at 2)
+                        (setf cut t)
+                        (throw 'rst-cut nil)))))
+              (handler-bind
+                  ((graph-db:unlogged-change-error
+                     (lambda (c)
+                       (declare (ignore c))
+                       (invoke-restart 'graph-db:restore-anyway))))
+                (%rst-open copy))))
+          (is-true cut)
+          (is (equal (list :restoring id)
+                     (multiple-value-list
+                      (graph-db:store-open-finding copy))))
+          (multiple-value-bind (opened warnings) (%rst-open copy)
+            (is (equal (list id above) (%rst-restored warnings)))
+            (is (equal (%rst-held work) (%ck-things opened)))))))))
