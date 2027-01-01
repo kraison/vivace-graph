@@ -185,6 +185,11 @@ SLOT), that a replayed vector did not fit: each is built again from the
 nodes after the replay (GH #10120).  :NONE at any other time: then a
 vector of another width than its segment's signals.")
 
+(defvar *adopt-types-at-decode* nil
+  "True while an open's replay decodes a record: a node of a type that
+the store's schema lacks is then adopted from the registry, as its
+first write adopted it (ADOPT-NODE-TYPE-BY-ID, GH #10120).")
+
 (defvar *refuse-untrusted-files* nil
   "True when an open under :IF-NOT-CLOSED :RECOVER refuses a store whose
 files may be torn and that has no checkpoint to restore from

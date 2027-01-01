@@ -924,6 +924,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A replay raises a peer's Lamport counter, and adopts a class the
+  store's schema lacks** (#10120). Neither is in a log record of its
+  own, and a schema or a counter restored from a checkpoint is older
+  than the log above it. A replayed op now raises the counter to its
+  stamp, and an open raises it to the highest stamp among the
+  rejections the store kept: a hub raises it for an op it refuses,
+  which has no record. A replayed node of a class that the store
+  adopted from another store's declaration after the checkpoint is
+  adopted again from the type registry, where the open failed on it.
+
 - **A test run that ends without a verdict is no pass**
   (`tests/run-suite.sh`, #10117). A test's handler that called
   `continue` where the engine offered no such restart took SBCL's own,

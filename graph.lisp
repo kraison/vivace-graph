@@ -1289,7 +1289,8 @@ policy.dat's ~S; the file wins."
                 (let ((loc (format nil "~A/applied-ops/" path)))
                   (if (probe-file (format nil "~Astruct.dat" loc))
                       (open-lhash loc)
-                      (make-lhash :location loc :buckets 8)))))
+                      (make-lhash :location loc :buckets 8))))
+          (peer-observe-rejections graph))
         ;; The unique and ordered indexes are reopened BEFORE the replay
         ;; below: a replayed write is applied to the registry's indexes,
         ;; and with the registry still empty it went into fresh ones that

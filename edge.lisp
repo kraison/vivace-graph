@@ -93,8 +93,11 @@
       (funcall *node-head-reader* mf offset)
     (let* ((subclass (if (eq type-id 0)
                          'edge
-                         (let ((type-meta (lookup-node-type-by-id
-                                           type-id :edge)))
+                         (let ((type-meta
+                                 (or (lookup-node-type-by-id
+                                      type-id :edge)
+                                     (adopt-node-type-by-id
+                                      type-id :edge))))
                            (node-type-name type-meta))))
            ;; The reader sets the id; none is drawn for it (GH #10028).
            (e (%make-edge

@@ -1208,3 +1208,70 @@ makes of COPY, a copy of ROOT as it was, damaged by DAMAGE."
                    (multiple-value-list
                     (graph-db::store-open-finding copy))))
         (is (equal (%ck-print (%ck-root copy id)) (%ck-print copy)))))))
+
+;;; A peer's counter, and a class the replay adopts (the plan's task 6).
+
+(test a-replay-raises-the-lamport-counter
+  (with-cj-boot ("boot-a")
+    (with-rst-hub (g root)
+      (with-transaction ()
+        (make-pv-doc :title "before" :embedding (pv-vec 0.1 0.2)))
+      (graph-db:checkpoint-graph g)
+      (let ((at-checkpoint (graph-db::lamport-counter g)))
+        (dotimes (i 5)
+          (with-transaction ()
+            (make-pv-doc :title (format nil "after~D" i)
+                         :embedding (pv-vec 0.3 0.4))))
+        (let ((at-the-end (graph-db::lamport-counter g)))
+          (is (< at-checkpoint at-the-end))
+          (with-rst-copy (copy root)
+            (%rst-zero (concatenate 'string copy "heap.dat") 0 65536)
+            (with-cj-boot ("boot-b")
+              (multiple-value-bind (opened warnings) (%rst-open-hub copy)
+                (is-true (%rst-restored warnings))
+                ;; Not the checkpoint's: the next op is stamped above
+                ;; every one the log holds.
+                (is (<= at-the-end (graph-db::lamport-counter opened)))
+                (is (<= at-the-end (graph-db::load-lamport-counter
+                                    opened)))))))))))
+
+(test a-rejection-raises-the-lamport-counter-at-an-open
+  ;; A hub raises its counter for an op it refuses, which has no
+  ;; record: the rejection it kept says how far.
+  (with-cj-boot ("boot-a")
+    (with-rst-hub (g root)
+      (with-transaction ()
+        (make-pv-doc :title "before" :embedding (pv-vec 0.1 0.2)))
+      (graph-db:checkpoint-graph g)
+      (let ((far (+ 500 (graph-db::lamport-counter g))))
+        (graph-db::peer-observe-lamport g far)
+        (%rst-rejection g 9 far)
+        (with-rst-copy (copy root)
+          (%rst-zero (concatenate 'string copy "heap.dat") 0 65536)
+          (with-cj-boot ("boot-b")
+            (multiple-value-bind (opened warnings) (%rst-open-hub copy)
+              (is-true (%rst-restored warnings))
+              (is (<= far (graph-db::lamport-counter opened))))))))))
+
+(test a-replay-adopts-a-class-of-another-store
+  ;; SG-COUNTED is declared for another store: this one adopted it at
+  ;; the first write of such a node, after its checkpoint.
+  (with-rst-store (g root work)
+    (%rst-fill g work)
+    (with-transaction () (make-sg-counted :kind "adopted" :graph g))
+    (with-rst-power-loss (copy root :damage #'%rst-tear)
+      (multiple-value-bind (opened warnings) (%rst-open copy)
+        (is-true (%rst-restored warnings))
+        (is (equal (%rst-held work) (%ck-things opened)))
+        (is (equal '("adopted")
+                   (map-vertices (lambda (v) (slot-value v 'kind))
+                                 opened :collect-p t
+                                 :vertex-type 'sg-counted)))
+        ;; And the schema it wrote holds the class: the next open
+        ;; reads the node with no replay.
+        (close-graph opened :snapshot-p nil)
+        (let ((again (%rst-open copy)))
+          (is (equal '("adopted")
+                     (map-vertices (lambda (v) (slot-value v 'kind))
+                                   again :collect-p t
+                                   :vertex-type 'sg-counted))))))))

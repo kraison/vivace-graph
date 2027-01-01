@@ -289,7 +289,9 @@ applied-op-id dedup lhash (opened when MODE is :OPEN and it already exists)."
         (let ((loc (format nil "~A/applied-ops/" path)))
           (if (and (eq mode :open) (probe-file (format nil "~Astruct.dat" loc)))
               (open-lhash loc)
-              (make-lhash :location loc :buckets 8)))))
+              (make-lhash :location loc :buckets 8))))
+  (when (eq mode :open)
+    (peer-observe-rejections graph)))
 
 (defun make-memory-graph (name location
                           &key package replication-port replication-key

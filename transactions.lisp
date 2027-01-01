@@ -2923,6 +2923,18 @@ mint).  Persists if it moved.  A NIL/zero RECEIVED is a no-op."
           (persist-lamport-counter graph)))))
   graph)
 
+(defun peer-observe-rejections (graph)
+  "Raise GRAPH's Lamport counter to the highest stamp among the
+rejections it keeps.  A hub raises its counter for an op it refuses,
+which has no log record: a counter restored from a checkpoint is
+raised by this at the open (GH #10120, decision 14)."
+  (peer-observe-lamport
+   graph (reduce #'max (peer-rejections graph)
+                 :key (lambda (rejection)
+                        (or (peer-rejection-lamport rejection) 0))
+                 :initial-value 0))
+  graph)
+
 (defun peer-observe-epoch (graph epoch)
   "Advance GRAPH's epoch source so it STRICTLY EXCEEDS EPOCH -- the MVCC
 commit epoch of an op this peer just APPLIED from a remote origin (a pulled
@@ -4788,10 +4800,15 @@ newest's count work can be in doubt (GH #521)."
       (if (= kind +log-peer-op+)
           (load-peer-tail body)
           (values nil nil))
+    ;; A counter restored from a checkpoint is below this op's stamp.
+    ;; Before the id file's lock: the gate comes first (GH #10120).
+    (when (and op (peer-graph-p graph))
+      (peer-observe-lamport graph (third op)))
     (let* ((transaction (make-instance
                          'recovery-transaction
                          :transaction-id id
-                         :writes (writes (load-tx-octets body))
+                         :writes (let ((*adopt-types-at-decode* t))
+                                   (writes (load-tx-octets body)))
                          :op op :stamps stamps))
            (*peer-rehome-op* op)
            (*add-to-indexes-unless-present-p* t)
