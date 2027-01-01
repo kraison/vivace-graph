@@ -1114,3 +1114,435 @@ readers: without a checkpoint it lets go of all but its last segment."
              (is-false (probe-file
                         (merge-pathnames "checkpoints/" dir))))
         (ignore-errors (close-graph g :snapshot-p nil))))))
+
+;;; Checkpoints under every kind of write (the plan's task 10).  The
+;;; tripwire is on: a writer that the gate missed signals in its own
+;;; thread, or at the checkpoint, and either ends the test.  Each
+;;; checkpoint is copied aside as it is taken; once the threads have
+;;; ended and the store is closed, each copy is opened and must hold
+;;; what the commits at or below its id wrote, and no more.
+
+(defparameter *cks-seconds* 20
+  "How long the writers of CHECKPOINTS-UNDER-EVERY-WRITER run.")
+
+(def-vertex cks-thing ()
+  ((label :type string)
+   (n :type integer))
+  :ck-stress-graph)
+
+(def-vertex cks-rich ()
+  ((tag :type string :index t)
+   (key :type string :unique t)
+   (kind :type string)
+   (spot :type graph-db:geometry)
+   (embedding :vector-index t))
+  :ck-stress-graph)
+
+(defmethod node-geometry ((node cks-rich))
+  (slot-value node 'spot))
+
+(def-view cks-rich-by-tag :lessp (cks-rich :ck-stress-graph)
+  (:map (lambda (rich) (yield (slot-value rich 'tag) nil))))
+
+(def-count-index cks-rich (kind) :ck-stress-graph :name cks-rich-kinds)
+
+(defvar *cks-last* nil
+  "In a writer's thread, a cons whose car the commit hook sets to the
+id of the thread's last commit.")
+
+(defun %cks-note-commit (tx)
+  (when *cks-last*
+    (setf (car *cks-last*) (graph-db::transaction-id tx))))
+
+(defstruct (%cks-run (:conc-name %cks-))
+  graph
+  (stop nil)
+  (lock (bt:make-lock "cks"))
+  (errors '())
+  ;; (ID LABEL . N-OR-NIL), of every commit to a CKS-THING.
+  (entries '())
+  ;; (ID . DIRECTORY), of each checkpoint kept.
+  (kept '()))
+
+(defun %cks-spawn (run name function)
+  "A thread of RUN that calls FUNCTION until the run stops; what it
+signals is kept, and stops the run."
+  (let ((*graph* (%cks-graph run)))
+    (%sg-thread
+     (lambda ()
+       (let ((*cks-last* (list nil)))
+         (handler-case (loop until (%cks-stop run) do (funcall function))
+           (error (c)
+             (bt:with-lock-held ((%cks-lock run))
+               (push (format nil "~A: ~A: ~A" name (type-of c) c)
+                     (%cks-errors run)))
+             (setf (%cks-stop run) t))))))))
+
+(defun %cks-thing-writer (run k)
+  "Create, update and delete the CKS-THINGs of writer K, and note each
+commit with its id."
+  (let ((mine (make-hash-table :test 'equal)) (state (make-random-state t)))
+    (lambda ()
+      (let* ((label (format nil "t~D-~2,'0D" k (random 40 state)))
+             (id (gethash label mine))
+             (value nil))
+        (setf (car *cks-last*) nil)
+        (cond ((null id)
+               (setf value (random 1000 state))
+               (setf (gethash label mine)
+                     (id (with-transaction ()
+                           (make-cks-thing :label label :n value)))))
+              ((zerop (random 4 state))
+               (with-transaction ()
+                 (graph-db:mark-deleted (lookup-vertex id)))
+               (remhash label mine))
+              (t
+               (setf value (random 1000 state))
+               (with-transaction ()
+                 (let ((thing (copy (lookup-vertex id))))
+                   (setf (slot-value thing 'n) value)
+                   (save thing)))))
+        (let ((commit (car *cks-last*)))
+          (unless commit
+            (error "a commit of ~A called no hook" label))
+          (bt:with-lock-held ((%cks-lock run))
+            (push (list* commit label value) (%cks-entries run))))))))
+
+(defun %cks-rich-writer (k)
+  "Commits to a type with an index, a unique slot, a count, a view, a
+spatial slot and a vector slot."
+  (let ((i 0) (ids '()) (state (make-random-state t)))
+    (lambda ()
+      (incf i)
+      (cond ((and ids (zerop (random 3 state)))
+             (with-transaction ()
+               (graph-db:mark-deleted (lookup-vertex (pop ids)))))
+            ((and ids (zerop (random 2 state)))
+             (with-transaction ()
+               (let ((rich (copy (lookup-vertex (first ids)))))
+                 (setf (slot-value rich 'tag)
+                       (format nil "g~D" (random 7 state))
+                       (slot-value rich 'kind)
+                       (format nil "k~D" (random 3 state)))
+                 (save rich))))
+            (t
+             (push (id (with-transaction ()
+                         (make-cks-rich
+                          :tag (format nil "g~D" (random 7 state))
+                          :key (format nil "key-~D-~D" k i)
+                          :kind (format nil "k~D" (random 3 state))
+                          :spot (graph-db:make-point
+                                 (float (random 90 state) 1d0) 50d0)
+                          :embedding (%sg-embedding
+                                      (float (random 9 state))))))
+                   ids))))))
+
+(defun %cks-checkpointer (run keep-directory &key (most 20) before)
+  "Take checkpoints of RUN's store, and copy each aside under
+KEEP-DIRECTORY, MOST of them at most.  BEFORE is called before each,
+and its value is kept with the copy."
+  (let ((taken 0))
+    (lambda ()
+      (let* ((g (%cks-graph run))
+             (noted (and before (funcall before)))
+             (id (graph-db:checkpoint-graph g)))
+        (when (and (< taken most)
+                   (not (assoc id (%cks-kept run))))
+          (let ((copy (merge-pathnames (format nil "~D/" (incf taken))
+                                       keep-directory)))
+            (graph-db::%copy-directory-tree
+             (%ck-root (graph-db::location g) id) copy)
+            (bt:with-lock-held ((%cks-lock run))
+              (push (list id (namestring copy) noted)
+                    (%cks-kept run)))))
+        (sleep 0.2)))))
+
+(defun %cks-expected (entries id)
+  "((LABEL . N) ...), sorted: what the commits of ENTRIES at or below ID
+leave."
+  (let ((last (make-hash-table :test 'equal)))
+    ;; Ids rise with the commits of one label: its writer is one thread.
+    (dolist (entry (sort (copy-list entries) #'< :key #'first))
+      (when (<= (first entry) id)
+        (setf (gethash (second entry) last) (cddr entry))))
+    (sort (loop for label being the hash-keys of last
+                  using (hash-value n)
+                when n collect (cons label n))
+          #'string< :key #'car)))
+
+(defun %cks-things (g)
+  (sort (map-vertices (lambda (v)
+                        (cons (slot-value v 'label) (slot-value v 'n)))
+                      g :collect-p t :vertex-type 'cks-thing)
+        #'string< :key #'car))
+
+(defun %cks-check-rich (g)
+  "What the indexes of CKS-RICH say agrees with a scan."
+  (let ((rich (map-vertices #'identity g :collect-p t
+                                         :vertex-type 'cks-rich)))
+    (let ((keys (mapcar (lambda (r) (slot-value r 'key)) rich)))
+      (is (= (length keys)
+             (length (remove-duplicates keys :test #'string=)))))
+    (dolist (kind '("k0" "k1" "k2"))
+      (is (eql (count kind rich :test #'string=
+                                :key (lambda (r) (slot-value r 'kind)))
+               (or (graph-db:count-index-lookup g 'cks-rich '(kind) kind)
+                   0))
+          "the count of ~A differs from a scan" kind))
+    (is (= (length rich)
+           (length (graph-db:map-view #'list 'cks-rich 'cks-rich-by-tag
+                                      :graph g :collect-p t)))
+        "the view differs from a scan")))
+
+(defun %cks-open (root)
+  "Open ROOT as a store of the stress test's name that was killed."
+  (unless (probe-file (graph-db::%marker-path root))
+    (graph-db::%write-marker root))
+  (open-graph :ck-stress-graph root :buffer-pool-size 1000
+              :durability :relaxed :if-not-closed :recover))
+
+(test checkpoints-under-every-writer
+  (with-temp-directory (dir)
+    (with-temp-directory (keep)
+      (let* ((root (namestring dir))
+             ;; Made, closed and opened: the open installs the view
+             ;; (GH #10126).
+             (g (progn
+                  (close-graph (make-graph :ck-stress-graph root
+                                           :buffer-pool-size 1000)
+                               :snapshot-p nil)
+                  (open-graph :ck-stress-graph root
+                              :buffer-pool-size 1000
+                              :durability :relaxed)))
+             (run (make-%cks-run :graph g))
+             (hooks graph-db::*after-commit-hooks*)
+             (late 0))
+        (unwind-protect
+             (progn
+               (setf graph-db::*after-commit-hooks*
+                     (cons #'%cks-note-commit hooks))
+               (is (eq t graph-db::*gate-tripwire*))
+               (let ((threads
+                       (list
+                        (%cks-spawn run "things 0"
+                                    (%cks-thing-writer run 0))
+                        (%cks-spawn run "things 1"
+                                    (%cks-thing-writer run 1))
+                        (%cks-spawn run "rich 0" (%cks-rich-writer 0))
+                        (%cks-spawn run "rich 1" (%cks-rich-writer 1))
+                        (%cks-spawn
+                         run "index"
+                         (lambda ()
+                           (graph-db:ensure-index 'cks-thing 'n
+                                                  :ck-stress-graph)
+                           (sleep 0.05)
+                           (graph-db:undef-index cks-thing
+                                                 :ck-stress-graph
+                                                 :slots (n))
+                           (sleep 0.05)))
+                        (%cks-spawn
+                         run "view"
+                         (lambda ()
+                           (graph-db::regenerate-view g 'cks-rich
+                                                      'cks-rich-by-tag)
+                           (sleep 0.05)))
+                        (%cks-spawn
+                         run "schema"
+                         (lambda ()
+                           (eval `(def-vertex
+                                      ,(intern (format nil "CKS-LATE-~D"
+                                                       (incf late))
+                                               :graph-db/test)
+                                      ()
+                                    ((note :type string))
+                                    :ck-stress-graph))
+                           (sleep 0.3)))
+                        (%cks-spawn
+                         run "reader"
+                         (lambda ()
+                           (with-transaction ()
+                             (map-vertices #'identity g
+                                           :vertex-type 'cks-thing))))
+                        (%cks-spawn
+                         run "scan"
+                         (lambda () (%cks-things g)))
+                        (%cks-spawn run "checkpoints"
+                                    (%cks-checkpointer run keep)))))
+                 (loop repeat (* 10 *cks-seconds*)
+                       until (%cks-stop run)
+                       do (sleep 0.1))
+                 (setf (%cks-stop run) t)
+                 (is-true (every (lambda (thread)
+                                   (%sg-ended-p thread 60))
+                                 threads)))
+               (is (null (%cks-errors run)) "~{~A~%~}" (%cks-errors run))
+               ;; The store at rest: the heap's collection and the
+               ;; compaction, which are for one, under checkpoints.
+               (setf (%cks-stop run) nil)
+               (let ((threads
+                       (list
+                        (%cks-spawn run "collect"
+                                    (lambda ()
+                                      (graph-db::gc-heap g)
+                                      (graph-db::compact-vertices g)
+                                      (sleep 0.05)))
+                        (%cks-spawn run "checkpoints at rest"
+                                    (%cks-checkpointer run keep
+                                                       :most 0)))))
+                 (sleep 3)
+                 (setf (%cks-stop run) t)
+                 (is-true (every (lambda (thread)
+                                   (%sg-ended-p thread 60))
+                                 threads)))
+               (is (null (%cks-errors run)) "~{~A~%~}" (%cks-errors run))
+               (is (< 20 (length (%cks-entries run))))
+               (is (< 2 (length (%cks-kept run))))
+               ;; As it stands, then each checkpoint that was kept.
+               (let ((last (graph-db::load-highest-transaction-id g)))
+                 (is (equal (%cks-expected (%cks-entries run) last)
+                            (%cks-things g)))
+                 (%cks-check-rich g))
+               (close-graph g :snapshot-p nil)
+               (loop for (id copy) in (%cks-kept run)
+                     do (let ((c (%cks-open copy)))
+                          (unwind-protect
+                               (progn
+                                 (is (equal (%cks-expected
+                                             (%cks-entries run) id)
+                                            (%cks-things c))
+                                     "the checkpoint ~D differs from ~
+what the commits up to it wrote" id)
+                                 (%cks-check-rich c))
+                            (close-graph c :snapshot-p nil)))))
+          (setf (%cks-stop run) t
+                graph-db::*after-commit-hooks* hooks)
+          (let ((left (graph-db:lookup-graph :ck-stress-graph)))
+            (when left
+              (ignore-errors (close-graph left :snapshot-p nil))))
+          (collect-garbage))))))
+
+(test checkpoints-under-a-hubs-session
+  ;; Commits, and a device's session as it writes the hub's files
+  ;; outside any commit.
+  (with-temp-directory (dir)
+    (with-temp-directory (keep)
+      (let* ((root (namestring dir))
+             (g (%pf-make root :hub))
+             (run (make-%cks-run :graph g))
+             (codes '()) (i 0) (j 0))
+        (unwind-protect
+             (let ((threads
+                     (list
+                      (%cks-spawn
+                       run "commits"
+                       (lambda ()
+                         (let ((code (format nil "h~D" (incf i))))
+                           (%pk-commit code)
+                           (bt:with-lock-held ((%cks-lock run))
+                             (push code codes)))))
+                      (%cks-spawn
+                       run "session"
+                       (lambda ()
+                         (incf j)
+                         (graph-db::record-peer-rejection
+                          g (graph-db::make-peer-rejection
+                             :op-id (id16 (1+ (mod j 200)))
+                             :origin (id16 1) :lamport j
+                             :device-seq j :condition "C"
+                             :message "M"))
+                         (graph-db::peer-observe-lamport
+                          g (1+ (graph-db::lamport-counter g)))
+                         (when (zerop (mod j 50))
+                           (graph-db::clear-peer-rejections g))))
+                      (%cks-spawn
+                       run "checkpoints"
+                       (%cks-checkpointer
+                        run keep :most 6
+                        :before (lambda ()
+                                  (bt:with-lock-held ((%cks-lock run))
+                                    (copy-list codes))))))))
+               (loop repeat 60 until (%cks-stop run) do (sleep 0.1))
+               (setf (%cks-stop run) t)
+               (is-true (every (lambda (thread) (%sg-ended-p thread 60))
+                               threads))
+               (is (null (%cks-errors run)) "~{~A~%~}" (%cks-errors run))
+               (is (< 1 (length (%cks-kept run))))
+               (close-graph g :snapshot-p nil)
+               ;; Each holds at least what was committed before it
+               ;; began, and its peer files read.
+               (loop for (id copy before) in (%cks-kept run)
+                     do (unless (probe-file
+                                 (graph-db::%marker-path copy))
+                          (graph-db::%write-marker copy))
+                        (let ((c (%pf-open copy :hub)))
+                          (unwind-protect
+                               (let ((held (%pk-codes c)))
+                                 (is (null (set-difference
+                                            before held
+                                            :test #'string=))
+                                     "the checkpoint ~D lacks a commit"
+                                     id)
+                                 (is (listp (graph-db::get-peer-rejections
+                                             c))))
+                            (close-graph c :snapshot-p nil)))))
+          (setf (%cks-stop run) t)
+          (ignore-errors (close-graph g :snapshot-p nil))
+          (collect-garbage))))))
+
+(test checkpoints-under-a-devices-pull
+  ;; What a hub ships and streams, the cursor, and the device's own
+  ;; commits.
+  (with-pv-device (g dir)
+    (with-temp-directory (keep)
+      (let ((run (make-%cks-run :graph g))
+            (shipped '()) (cursor 0))
+        (let ((threads
+                (list
+                 (%cks-spawn
+                  run "pull"
+                  (lambda ()
+                    (let ((id (gen-id)))
+                      (pv-ship g id (pv-data "s" 0.5 0.5))
+                      (pv-edit g id (pv-data "s" 0.5 0.5)
+                               (pv-data "t" 0.4 0.6))
+                      (graph-db::persist-peer-pull-cursor (incf cursor)
+                                                          g)
+                      (bt:with-lock-held ((%cks-lock run))
+                        (push id shipped)))))
+                 (%cks-spawn
+                  run "commits"
+                  (lambda ()
+                    (with-transaction ()
+                      (make-pv-doc :title "mine"
+                                   :embedding (pv-vec 1 0)))))
+                 (%cks-spawn
+                  run "checkpoints"
+                  (%cks-checkpointer
+                   run keep :most 6
+                   :before (lambda ()
+                             (bt:with-lock-held ((%cks-lock run))
+                               (copy-list shipped))))))))
+          (loop repeat 60 until (%cks-stop run) do (sleep 0.1))
+          (setf (%cks-stop run) t)
+          (is-true (every (lambda (thread) (%sg-ended-p thread 60))
+                          threads)))
+        (is (null (%cks-errors run)) "~{~A~%~}" (%cks-errors run))
+        (is (< 1 (length (%cks-kept run))))
+        (close-graph g :snapshot-p nil)
+        (loop for (id copy before) in (%cks-kept run)
+              do (unless (probe-file (graph-db::%marker-path copy))
+                   (graph-db::%write-marker copy))
+                 (let ((c (pv-open (lambda (&rest arguments)
+                                     (apply #'open-graph
+                                            (append arguments
+                                                    '(:if-not-closed
+                                                      :recover))))
+                                   copy)))
+                   (unwind-protect
+                        (dolist (node-id before)
+                          (is-true (lookup-vertex node-id :graph c)
+                                   "the checkpoint ~D lacks a node that ~
+was shipped before it" id))
+                     (close-graph c :snapshot-p nil))))
+        ;; For the fixture's close.
+        (setf g (pv-open #'open-graph dir))))))
