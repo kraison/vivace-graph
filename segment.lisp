@@ -545,6 +545,12 @@ for segments."
     old-cap))                                  ; first fresh slot index
 
 (defun presize-vector-segment (segment n)
+  "%PRESIZE-VECTOR-SEGMENT past the gate of the store SEGMENT is of: it grows
+the segment's file (store-gate.lisp, GH #10119)."
+  (with-store-gate ((%segment-graph segment))
+    (%presize-vector-segment segment n)))
+
+(defun %presize-vector-segment (segment n)
   "Grow SEGMENT under its write lock, via the same doubling path SEGMENT-PUT
 uses (%SEG-GROW), until SEGMENT-CAPACITY >= N.  A no-op if already there.
 
@@ -629,6 +635,13 @@ an edge-owned segment always rebuilds empty (GH #57)."
       (map-vertices fn graph :vertex-type owner-name)))
 
 (defun rebuild-vector-segment (graph owner-name slot-name &key dimension)
+  "%REBUILD-VECTOR-SEGMENT past GRAPH's gate: called directly it holds
+no lock (store-gate.lisp, GH #10119)."
+  (with-store-gate (graph)
+    (%rebuild-vector-segment graph owner-name slot-name
+                             :dimension dimension)))
+
+(defun %rebuild-vector-segment (graph owner-name slot-name &key dimension)
   "Rebuild the (OWNER-NAME, SLOT-NAME) segment from live nodes: drop any current
 segment/file, create a fresh one whose dimension comes from the first conforming
 vector and whose capacity is (MAX 1024 LIVE-COUNT) -- the corpus size, but never
@@ -949,12 +962,18 @@ looks hung."
          (let ((v (%node-segment-value node slot-name)))
            (when v
              (incf seen)
+             ;; Past the gate for each insertion, and outside it
+             ;; between two: it runs for minutes, under no manager
+             ;; lock, and a checkpoint comes in between (GH #10119).
              (unless seg
-               (setf seg (%ensure-segment graph owner slot-name (length v))))
+               (with-store-gate (graph)
+                 (setf seg (%ensure-segment graph owner slot-name
+                                            (length v)))))
              (if (segment-get seg (id node))
                  (incf skipped)
                  (progn
-                   (segment-put seg (id node) v)
+                   (with-store-gate (graph)
+                     (segment-put seg (id node) v))
                    (incf inserted)
                    (incf since-progress)
                    (when (and progress-fn (>= since-progress batch-size))

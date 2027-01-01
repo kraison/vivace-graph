@@ -1026,7 +1026,11 @@ nothing at open."
 (:UNIQUE) and multi-slot (DEF-UNIQUE, GH #107) forms -- by scanning live nodes
 once.  Runs off the commit path (at open), so no lock contention.  NOTE: on a
 lazy memory-graph this materializes the scanned nodes; persistence (v1.1)
-removes it."
+removes it.  Past GRAPH's gate: it takes no lock of its own (GH #10119)."
+  (with-store-gate (graph)
+    (%rebuild-unique-indexes graph)))
+
+(defun %rebuild-unique-indexes (graph)
   (when (%graph-has-unique-slots-p graph)
     (let ((*graph* graph))
       (flet ((index-node (node)
@@ -1062,7 +1066,11 @@ removes it."
 (defun drop-unique-indexes (graph)
   "Free every on-disk unique index of GRAPH and forget it.  Trap: until a
 rebuild, nothing enforces a unique constraint, and a close then saves an
-empty sidecar that a reopen trusts."
+empty sidecar that a reopen trusts.  Past GRAPH's gate (GH #10119)."
+  (with-store-gate (graph)
+    (%drop-unique-indexes graph)))
+
+(defun %drop-unique-indexes (graph)
   (when (unique-indexes graph)
     (maphash (lambda (k uix)
                (declare (ignore k))

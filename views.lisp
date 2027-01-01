@@ -165,6 +165,11 @@ that is declared; the caller must regenerate one that is not (GH
     (values (setf (views graph) view-table)
             (nreverse interrupted))))
 
+(defmethod save-views :around ((graph graph))
+  ;; It writes views.dat: the gate, then the views' lock
+  ;; (store-gate.lisp, GH #10119).
+  (with-store-gate (graph) (call-next-method)))
+
 (defmethod save-views ((graph graph))
   (with-recursive-lock-held ((views-lock graph))
     (let ((views-file (format nil "~A/views.dat" (location graph)))
@@ -197,6 +202,11 @@ that is declared; the caller must regenerate one that is not (GH
       ;;(log:debug "SAVING VIEWS: ~S" blob)
       (%atomic-cl-store blob views-file)
       blob)))
+
+(defmethod delete-view :around ((graph graph) (class-name symbol)
+                                (view-name symbol))
+  ;; It frees the index's pages: the gate, then the group's lock.
+  (with-store-gate (graph) (call-next-method)))
 
 (defmethod delete-view ((graph graph) (class-name symbol) (view-name symbol))
   "Delete this view's index"
@@ -720,6 +730,10 @@ stored keyword-package-printed, so STRING= is an exact comparison."
              :reduce-code (view-spec-reduce-code spec)
              :map-fn nil :reduce-fn nil
              :sort-order (view-spec-sort-order spec)))
+
+(defmethod install-view :around ((spec view-spec) (graph graph))
+  ;; Its first save of views.dat comes before the rebuild's locks.
+  (with-store-gate (graph) (call-next-method)))
 
 (defmethod install-view ((spec view-spec) (graph graph))
   "Phase-2 reconcile of one registered view SPEC against GRAPH (issue #49): KEEP an

@@ -41,7 +41,10 @@ one that has overlapped with no other, or NIL."
 ;; NOTINLINE for the test that has it fail, as REHOME-AUTHORED-OP is.
 (declaim (notinline write-disclosure))
 (defun write-disclosure (disclosure)
-  "Put DISCLOSURE on disk.  A hub killed here has the old list or the new."
+  "Put DISCLOSURE on disk.  A hub killed here has the old list or the new,
+and so has one that lost power: a checkpoint does not hold disclosed/,
+so that serving a pull waits for none, and the list is flushed here
+instead (the checkpoint design, section 16, point 14; GH #10119)."
   (let* ((file (disclosure-file disclosure))
          (tmp (format nil "~A.tmp" (namestring file))))
     (ensure-directories-exist file)
@@ -50,7 +53,10 @@ one that has overlapped with no other, or NIL."
                              :if-exists :supersede :if-does-not-exist :create)
       (loop for id being the hash-keys of (disclosure-ids disclosure)
             do (write-sequence id out)))
-    (%rename-file tmp file)))
+    (%flush-written (%native-path (pathname tmp)))
+    (%rename-file tmp file)
+    (%posix-fsync-directory
+     (%native-path (uiop:pathname-directory-pathname (pathname file))))))
 
 (defun device-disclosure (hub origin-id)
   "HUB's DISCLOSURE for the device ORIGIN-ID, read when it is first asked for.

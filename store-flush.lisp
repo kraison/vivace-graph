@@ -5,9 +5,12 @@
 
 (in-package :graph-db)
 
-(defparameter *unheld-names* '("tx" "txn-log" "checkpoints" ".dirty")
+(defparameter *unheld-names*
+  '("tx" "txn-log" "checkpoints" "disclosed" ".dirty")
   "The names at the top of a store's directory that a checkpoint does
-not hold: the log, the dumps, the checkpoints, the marker (spec 5).")
+not hold: the log, the dumps, the checkpoints, a hub's lists of what
+each device was sent, which are flushed at each write
+(peer-disclosure.lisp), and the marker (spec 5 and 16, point 14).")
 
 (defun %store-root (location)
   "LOCATION, with or without its last slash, as the system reads it and

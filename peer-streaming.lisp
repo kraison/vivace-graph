@@ -2289,7 +2289,8 @@ the hub's state of them is still to come"
                 (length deferred) *peer-sync-sessions*))
     ;; A deferred node holds back the purge of the full resync.
     (when (and lost-p (null deferred))
-      (%delete-file lost-p))
+      (with-store-gate (graph)
+        (%delete-file lost-p)))
     (list :created created :purged purged :deferred deferred)))
 
 (defun repair-cut-pull (graph)
@@ -2451,13 +2452,15 @@ read it with *READ-EVAL* off, exactly as the plist channel reads itself."
   "Retain REJECTION -- idempotently by op-id, so a device that re-streams an
 op before it has read the ack records it once -- and durably: in memory only
 once it is on disk, as RECORD-PEER-CONFLICTS.  Returns the retained record."
-  (with-recursive-lock-held ((peer-rejections-lock graph))
-    (or (find (peer-rejection-op-id rejection) (peer-rejections graph)
-              :key #'peer-rejection-op-id :test #'equalp)
-        (let ((all (cons rejection (peer-rejections graph))))
-          (persist-peer-rejections graph all)
-          (setf (peer-rejections graph) all)
-          rejection))))
+  ;; The gate, then the lock of what the file keeps (GH #10119).
+  (with-store-gate (graph)
+    (with-recursive-lock-held ((peer-rejections-lock graph))
+      (or (find (peer-rejection-op-id rejection) (peer-rejections graph)
+                :key #'peer-rejection-op-id :test #'equalp)
+          (let ((all (cons rejection (peer-rejections graph))))
+            (persist-peer-rejections graph all)
+            (setf (peer-rejections graph) all)
+            rejection)))))
 
 (defun get-peer-rejections (graph &key origin)
   "A snapshot list of the refused ops (newest first), optionally those
@@ -2471,6 +2474,7 @@ authored by ORIGIN.  NIL on a graph that has refused nothing."
 
 (defun clear-peer-rejections (graph)
   "Forget every recorded rejection (the operator has dealt with them)."
-  (with-recursive-lock-held ((peer-rejections-lock graph))
-    (setf (peer-rejections graph) nil)
-    (persist-peer-rejections graph)))
+  (with-store-gate (graph)
+    (with-recursive-lock-held ((peer-rejections-lock graph))
+      (setf (peer-rejections graph) nil)
+      (persist-peer-rejections graph))))

@@ -165,9 +165,17 @@ GRAPH."
     (map-all-graph-allocations (lambda (pointer)
                                  (remhash pointer allocation-table))
                                graph)
-    (maphash (lambda (pointer _)
-               (declare (ignore _))
-               (log:debug "Freeing ~A" pointer)
-               (free heap pointer))
-             allocation-table))
+    ;; Past the gate in runs of at most 1,024 frees: it holds no
+    ;; manager lock, and a checkpoint comes in between two runs
+    ;; (store-gate.lisp, GH #10119).
+    (let ((pointers (loop for pointer being the hash-keys
+                            of allocation-table
+                          collect pointer)))
+      (loop while pointers
+            do (with-store-gate (graph)
+                 (loop repeat 1024
+                       while pointers
+                       do (let ((pointer (pop pointers)))
+                            (log:debug "Freeing ~A" pointer)
+                            (free heap pointer)))))))
   (log:debug "gc complete"))

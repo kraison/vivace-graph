@@ -375,6 +375,16 @@ between (GH #10061)."
          graph)
         (funcall function))))
 
+(defun %segment-graph (segment)
+  "The open graph that SEGMENT is a vector segment of, or NIL."
+  (loop for graph being the hash-values of *graphs*
+        when (and (slot-boundp graph 'vector-segments)
+                  (vector-segments graph)
+                  (loop for held being the hash-values
+                          of (vector-segments graph)
+                        thereis (eq held segment)))
+          return graph))
+
 (defgeneric replication-ended-by (graph)
   (:documentation
    "=> the error that ended a replication thread of GRAPH: a slave's

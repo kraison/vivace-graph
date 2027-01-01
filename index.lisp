@@ -719,7 +719,12 @@ MOP-only guard silently makes REBUILD/REGENERATE a no-op for it.  Mirrors
 (defun rebuild-secondary-indexes (graph)
   "(Re)populate the secondary indexes by scanning live nodes once, off the commit
 path (at open).  The fallback when there is no sidecar to reopen from (fresh graph,
-or a crash before the roots were saved)."
+or a crash before the roots were saved).  Past GRAPH's gate: it takes no
+lock of its own (GH #10119)."
+  (with-store-gate (graph)
+    (%rebuild-secondary-indexes graph)))
+
+(defun %rebuild-secondary-indexes (graph)
   (when (%graph-has-indexed-slots-p graph)
     (let ((*graph* graph))
       (flet ((index-node (node)

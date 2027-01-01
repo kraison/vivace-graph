@@ -125,6 +125,7 @@ steps, phase inversions, or cycles (spec 4.1)."
   (let* ((path (%migrations-record-path location))
          (tmp (make-pathname :name "migrations.sexp.tmp" :type nil
                              :defaults path)))
+    (when *tripwire-roots* (%tripwire-check path))
     (with-open-file (out tmp :direction :output
                              :if-exists :supersede
                              :if-does-not-exist :create)
@@ -162,7 +163,10 @@ steps, phase inversions, or cycles (spec 4.1)."
 (defun %store-migration-epoch (graph)
   (or (ignore-errors (load-highest-transaction-id graph)) 0))
 
-(defun %record-step-done (location record step counts epoch)
+(defun %record-step-done (location record step counts epoch
+                          &optional graph)
+  "With GRAPH, the open store at LOCATION, the record is written past
+its gate (store-gate.lisp, GH #10119)."
   (let* ((name (store-migration-name step))
          (entry (list name
                       :fingerprint (%step-fingerprint step)
@@ -172,7 +176,8 @@ steps, phase inversions, or cycles (spec 4.1)."
          (done (remove name (getf record :done) :key #'car :test #'equal))
          (new-rec (list :done (append done (list entry))
                         :in-progress (getf record :in-progress))))
-    (write-store-migration-record location new-rec)
+    (with-store-gate (graph)
+      (write-store-migration-record location new-rec))
     new-rec))
 
 (defun %sum-counts (total more)
@@ -202,7 +207,7 @@ each call's counts; the record keeps their sum (spec 4.2)."
             (if (not (funcall (store-migration-pending-p step) graph))
                 (setf record (%record-step-done
                               loc record step nil
-                              (%store-migration-epoch graph)))
+                              (%store-migration-epoch graph) graph))
                 (let ((counts nil))
                   (loop
                     (multiple-value-bind (done-p step-counts)
@@ -213,7 +218,7 @@ each call's counts; the record keeps their sum (spec 4.2)."
                       (when done-p (return))))
                   (setf record (%record-step-done
                                 loc record step counts
-                                (%store-migration-epoch graph)))))
+                                (%store-migration-epoch graph) graph))))
           (error (e)
             (error 'store-migration-failed
                    :step (store-migration-name step)
@@ -225,7 +230,8 @@ each call's counts; the record keeps their sum (spec 4.2)."
                          (eq (store-migration-phase step) :before-serving))
                        (store-migration-candidates loc)))
       (setf record (list :done (getf record :done) :in-progress nil))
-      (write-store-migration-record loc record))
+      (with-store-gate (graph)
+        (write-store-migration-record loc record)))
     record))
 
 (defun stamp-store-migration-record (graph)
@@ -241,7 +247,9 @@ each call's counts; the record keeps their sum (spec 4.2)."
                                  :epoch epoch
                                  :counts nil))
                          (store-migration-order))))
-      (write-store-migration-record loc (list :done done :in-progress nil)))))
+      (with-store-gate (graph)
+        (write-store-migration-record
+         loc (list :done done :in-progress nil))))))
 
 (defun %set-store-migration-in-progress (location step-name backup-dir)
   "Record :IN-PROGRESS in LOCATION's migrations.sexp (#636)."

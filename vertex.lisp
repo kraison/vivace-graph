@@ -362,6 +362,11 @@ was reaped; :IF-REAPED :SKIP skips those reads and counts them
                    (vertex-table graph))))))))
     (when collect-p (nreverse result))))
 
+(defmethod compact-vertices :around ((graph graph))
+  ;; It writes the type index under no manager lock: past the gate,
+  ;; whole (store-gate.lisp, GH #10119).
+  (with-store-gate (graph) (call-next-method)))
+
 (defmethod compact-vertices ((graph graph))
   (map-vertices (lambda (vertex)
                   (when (deleted-p vertex)

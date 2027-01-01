@@ -24,7 +24,15 @@ between releases; cutting a release renames it to the new version and dates it.
   its commit still draws an id and writes the mark, and no longer
   writes a record of an empty plan to `count-journal.dat`. Past
   `*maximum-transaction-attempts*` a transaction enters the gate
-  before it takes the lock, whether or not it writes.
+  before it takes the lock, whether or not it writes. The writers
+  that take no manager lock enter it too: a class or a view declared
+  on an open store, `save-views`, `delete-view`, the index and
+  segment rebuilds, `compact-vertices`, `compact-edges`, the
+  migration record, a peer's conflict, rejection, clock, cursor and
+  acknowledgement files. Three that run long pass it piece by piece,
+  so that a checkpoint can come in between: `gc-heap` in runs of
+  1,024 frees, `rebuild-vector-segment-batched` for each vector, and
+  a dump's replay (`recreate-graph`) for each batch.
 - **A store's marker knows the boot it was written in** (#10118, the
   first unit of the checkpoint work, #10082). `.dirty` now holds a
   second line, the machine's boot identity, and is flushed to the disk
@@ -260,6 +268,16 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A hub's list of what each device was sent is flushed at each
+  write, and `policy.dat` is replaced whole** (#10119).
+  `disclosed/<origin>.dat` is written to a `.tmp` file that is
+  flushed, renamed into place and followed by a flush of its
+  directory; it used to be renamed without a flush. A pull that a hub
+  serves pays two flushes more, and a close no longer flushes
+  `disclosed/`. `set-store-recovery-policy` writes `policy.dat.tmp`,
+  flushes it and renames it, where it wrote `policy.dat` in place: a
+  reader, or a copy of the store taken meanwhile, has the old policy
+  or the new.
 - **An open that is no peer's refuses a store with a peer's op to
   finish** (#10115). A hub's or a device's store with a record above
   its highest id applied, or with a `.txn` file that an older engine's

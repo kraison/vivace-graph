@@ -49,6 +49,7 @@ same directory, then rename(2) (%RENAME-FILE) into place.  A crash mid-write
 leaves only the .tmp file behind; PATH itself is always either the previous
 complete sidecar or the new one, never a partial write.  Shared by the
 index sidecar writers, SAVE-SCHEMA and SAVE-VIEWS (GH #10036)."
+  (when *tripwire-roots* (%tripwire-check path))
   (let ((tmp (format nil "~A.tmp" (namestring path))))
     (with-recursive-lock-held (*sidecar-write-lock*)
       (cl-store:store object tmp)

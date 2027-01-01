@@ -158,12 +158,21 @@ silently authorize the WAL-free path (GH #170)."
   (unless (member policy '(:derivable :authored))
     (error "SET-STORE-RECOVERY-POLICY: POLICY must be :DERIVABLE or ~
 :AUTHORED, got ~S." policy))
-  (with-open-file (out (%policy-file location)
-                       :direction :output :if-exists :supersede
-                       :if-does-not-exist :create)
-    ;; Full printer-control set (GH #234).
-    (with-sidecar-output ()
-      (prin1 policy out)))
+  ;; Replaced whole, and on the disk before it is in place: it is
+  ;; written outside the store's gate, and a checkpoint that copies it
+  ;; meanwhile has the old policy or the new (GH #10119).
+  (let* ((file (%policy-file location))
+         (tmp (make-pathname :name "policy.dat.tmp" :type nil
+                             :defaults file)))
+    (with-open-file (out tmp :direction :output :if-exists :supersede
+                             :if-does-not-exist :create)
+      ;; Full printer-control set (GH #234).
+      (with-sidecar-output ()
+        (prin1 policy out)))
+    (%flush-written (%native-path tmp))
+    (%rename-file tmp file)
+    (%posix-fsync-directory
+     (%native-path (uiop:pathname-directory-pathname file))))
   policy)
 
 (define-condition fast-load-requires-derivable (error)

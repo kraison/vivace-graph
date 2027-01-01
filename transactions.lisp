@@ -2732,6 +2732,8 @@ Bound too while a peer's recovery replays a .txn file, to the op in it.")
 
 (defgeneric persist-lamport-counter (graph)
   (:method ((graph peer-graph))
+    (when *tripwire-roots*
+      (%tripwire-check (lamport-counter-file graph)))
     (let ((serialized (make-byte-vector 8)))
       (serialize-uint64 serialized (lamport-counter graph) 0)
       (with-open-file (stream (lamport-counter-file graph)
@@ -2765,7 +2767,13 @@ Bound too while a peer's recovery replays a .txn file, to the op in it.")
     (make-pathname :name "pull-cursor" :type "dat" :defaults (location graph))))
 
 (defgeneric persist-peer-pull-cursor (cursor graph)
+  ;; No lock of its own: past the gate (store-gate.lisp, GH #10119).
+  (:method :around (cursor (graph peer-graph))
+    (declare (ignorable cursor))
+    (with-store-gate (graph) (call-next-method)))
   (:method (cursor (graph peer-graph))
+    (when *tripwire-roots*
+      (%tripwire-check (peer-pull-cursor-file graph)))
     (let ((serialized (make-byte-vector 8)))
       (serialize-uint64 serialized cursor 0)
       (with-open-file (stream (peer-pull-cursor-file graph)
@@ -2840,7 +2848,13 @@ pulled write that failed part way has left GRAPH to repair."
     (make-pathname :name "push-ack" :type "dat" :defaults (location graph))))
 
 (defgeneric persist-peer-push-ack (ack graph)
+  ;; As the pull cursor: past the gate (GH #10119).
+  (:method :around (ack (graph peer-graph))
+    (declare (ignorable ack))
+    (with-store-gate (graph) (call-next-method)))
   (:method (ack (graph peer-graph))
+    (when *tripwire-roots*
+      (%tripwire-check (peer-push-ack-file graph)))
     (let ((serialized (make-byte-vector 8)))
       (serialize-uint64 serialized ack 0)
       (with-open-file (stream (peer-push-ack-file graph)
@@ -2873,11 +2887,15 @@ PEER-OBSERVE-LAMPORT on another thread."
 applied op), so the replica's next mint is causally after everything it has seen
 (PT-8: on receipt, advance to MAX(local,received); the +1 happens at the next
 mint).  Persists if it moved.  A NIL/zero RECEIVED is a no-op."
-  (when (and received (> received 0) (typep graph 'peer-graph))
-    (with-recursive-lock-held ((lamport-lock graph))
-      (when (> received (lamport-counter graph))
-        (setf (lamport-counter graph) received)
-        (persist-lamport-counter graph))))
+  (when (and received (> received 0) (typep graph 'peer-graph)
+             ;; A look without the lock: one that moves nothing
+             ;; writes nothing and enters no gate (GH #10119).
+             (> received (lamport-counter graph)))
+    (with-store-gate (graph)
+      (with-recursive-lock-held ((lamport-lock graph))
+        (when (> received (lamport-counter graph))
+          (setf (lamport-counter graph) received)
+          (persist-lamport-counter graph)))))
   graph)
 
 (defun peer-observe-epoch (graph epoch)

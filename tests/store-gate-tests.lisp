@@ -772,3 +772,355 @@ waited for; an error of its is signalled here."
       (is (null (%sg-labels g)))
       (with-transaction () (make-sg-thing :label "after"))
       (is (equal '("after") (%sg-labels g))))))
+
+;;; The writers that hold no manager lock (the plan's task 5).  Each is
+;;; held at a closed gate; one that works in pieces passes the gate
+;;; once for each piece, so that a checkpoint comes in between.
+
+(def-vertex sg-item ()
+  ((tag :type string :index t)
+   (key :type string :unique t))
+  :sg-graph)
+
+(defun %sg-passes (g)
+  (graph-db::store-gate-passes (graph-db::graph-gate g)))
+
+(test gate-holds-a-schema-write
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      ;; A class declared while the store is open.
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (eval '(def-vertex sg-late ()
+                            ((note :type string))
+                            :sg-graph)))))
+      (is-true (graph-db::lookup-node-type-by-name 'sg-late :vertex
+                                                   :graph g))
+      ;; A class of another store, at its first node here.
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (graph-db::%ensure-type-in-store 'sg-counted
+                                                     :vertex g))))
+      (is-true (graph-db::lookup-node-type-by-name 'sg-counted :vertex
+                                                   :graph g))
+      (is-true (%sg-held-p g (lambda () (graph-db::update-schema g)))))))
+
+(test gate-holds-the-views-file
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      (is-true (%sg-held-p g (lambda () (graph-db:save-views g))))
+      ;; The first install of a declared view (GH #10126).
+      (let ((spec (find 'sg-by-label
+                        (gethash :sg-graph
+                                 graph-db::*schema-view-metadata*)
+                        :key #'graph-db::view-spec-name)))
+        (is-true spec)
+        (is-true (%sg-held-p
+                  g (lambda () (graph-db::install-view spec g))))
+        (is-true (graph-db::lookup-view g 'sg-thing 'sg-by-label)))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (graph-db:delete-view g 'sg-thing 'sg-by-label)))))))
+
+(test gate-holds-an-index-rebuild
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      (with-transaction () (make-sg-item :tag "t" :key "k"))
+      (dolist (rebuild (list #'graph-db::rebuild-secondary-indexes
+                             #'graph-db::rebuild-unique-indexes
+                             #'graph-db::drop-unique-indexes))
+        (is-true (%sg-held-p g (lambda () (funcall rebuild g)))))
+      ;; Dropped above: built again, it refuses a second "k".
+      (graph-db::rebuild-unique-indexes g)
+      (signals error
+        (with-transaction () (make-sg-item :tag "u" :key "k"))))))
+
+(defun %sg-docs (count)
+  (with-transaction ()
+    (dotimes (i count)
+      (make-sg-doc :title (format nil "d~D" i)
+                   :embedding (%sg-embedding (float i))))))
+
+(test gate-holds-a-segment-rebuild
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      (%sg-docs 3)
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (graph-db::rebuild-vector-segment g 'sg-doc
+                                                      'embedding))))
+      (let ((segment (gethash (cons 'sg-doc 'embedding)
+                              (graph-db::vector-segments g))))
+        (is-true segment)
+        (is-true (%sg-held-p
+                  g (lambda ()
+                      (graph-db:presize-vector-segment segment
+                                                       5000))))
+        (is (<= 5000 (graph-db::segment-capacity segment)))))))
+
+(test the-batched-segment-rebuild-passes-the-gate-in-pieces
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      (%sg-docs 40)
+      (let ((key (cons 'sg-doc 'embedding)))
+        ;; As a store that never filled the segment.
+        (let ((old (gethash key (graph-db::vector-segments g))))
+          (remhash key (graph-db::vector-segments g))
+          (graph-db::close-vector-segment old)
+          (graph-db::%delete-file
+           (graph-db::%segment-file g 'sg-doc 'embedding)))
+        (is-true (%sg-held-p
+                  g (lambda ()
+                      (graph-db:rebuild-vector-segment-batched
+                       g 'sg-doc 'embedding))))
+        ;; Nothing left to insert, so nothing is held.
+        (is-false (%sg-held-p
+                   g (lambda ()
+                       (graph-db:rebuild-vector-segment-batched
+                        g 'sg-doc 'embedding))))
+        ;; Again from nothing, with a checkpoint's close and open
+        ;; between two insertions: the writer is outside the gate.
+        (let ((old (gethash key (graph-db::vector-segments g))))
+          (remhash key (graph-db::vector-segments g))
+          (graph-db::close-vector-segment old)
+          (graph-db::%delete-file
+           (graph-db::%segment-file g 'sg-doc 'embedding)))
+        (let* ((gate (graph-db::graph-gate g))
+               (passes (%sg-passes g))
+               (between (bt:make-semaphore))
+               (go-on (bt:make-semaphore))
+               (calls 0)
+               (writer
+                 (%sg-thread
+                  (lambda ()
+                    (graph-db:rebuild-vector-segment-batched
+                     g 'sg-doc 'embedding :batch-size 10
+                     :progress-fn
+                     (lambda (done seen)
+                       (declare (ignore done seen))
+                       (when (= 1 (incf calls))
+                         (bt:signal-semaphore between)
+                         (bt:wait-on-semaphore go-on
+                                               :timeout 10))))))))
+          (is-true (bt:wait-on-semaphore between :timeout 10))
+          (let ((closer (%sg-thread
+                         (lambda ()
+                           (graph-db::close-store-gate gate)
+                           (graph-db::open-store-gate gate)))))
+            (is-true (%sg-ended-p closer 2)))
+          (bt:signal-semaphore go-on)
+          (is-true (%sg-ended-p writer))
+          (is (<= 40 (- (%sg-passes g) passes))))))))
+
+(test gc-heap-passes-the-gate-in-pieces
+  (with-sg-graph (g)
+    (with-transaction () (make-sg-thing :label "kept"))
+    ;; 3,000 allocations that nothing refers to.
+    (dotimes (i 3000)
+      (graph-db::allocate (graph-db::heap g) 64))
+    (let ((passes (%sg-passes g)))
+      (is-true (%sg-held-p g (lambda () (graph-db::gc-heap g))))
+      ;; Runs of at most 1,024 frees.
+      (is (<= 3 (- (%sg-passes g) passes)))
+      (is (equal '("kept") (%sg-labels g))))
+    ;; With nothing to free it enters no gate.
+    (let ((passes (%sg-passes g)))
+      (is-false (%sg-held-p g (lambda () (graph-db::gc-heap g))))
+      (is (= passes (%sg-passes g))))))
+
+(def-edge sg-link ()
+  ()
+  :sg-graph)
+
+(test gate-holds-a-compaction
+  (with-sg-graph (g)
+    (let (a b)
+      (with-transaction ()
+        (setf a (make-sg-thing :label "a")
+              b (make-sg-thing :label "b"))
+        (make-sg-link :from a :to b))
+      (with-transaction () (graph-db:mark-deleted b)))
+    (is-true (%sg-held-p g (lambda () (graph-db::compact-edges g))))
+    (is-true (%sg-held-p g (lambda () (graph-db::compact-vertices g))))
+    (is (equal '("a") (%sg-labels g)))))
+
+(test a-dump-replay-passes-the-gate-in-pieces
+  (with-temp-directory (source)
+    (let ((from (make-graph :sg-other (namestring source)
+                            :buffer-pool-size 1000))
+          (dump nil))
+      (unwind-protect
+           (let ((*graph* from))
+             (with-transaction ()
+               (dotimes (i 25)
+                 (make-sg-thing :label (format nil "l~2,'0D" i)
+                                :graph from)))
+             (graph-db:snapshot from)
+             (setf dump (graph-db::find-newest-snapshot
+                         (format nil "~Atxn-log/" (namestring source)))))
+        (close-graph from :snapshot-p nil))
+      (is-true dump)
+      (with-sg-graph (g)
+        (let ((passes (%sg-passes g)))
+          (is-true (%sg-held-p
+                    g (lambda ()
+                        (let ((graph-db::*restore-objects-per-transaction*
+                                10))
+                          (graph-db::recreate-graph
+                           g dump :package-name :graph-db/test)))))
+          ;; Three batches of ten at most.
+          (is (<= 3 (- (%sg-passes g) passes)))
+          (is (= 25 (length (%sg-labels g)))))))))
+
+(test gate-holds-the-migration-record
+  (with-sg-graph (g)
+    ;; Steps of its own, bound in each writer's thread too.
+    (let ((steps (make-hash-table :test 'equal)))
+      (let ((graph-db:*store-migrations* steps))
+        (def-store-migration "sg-step" :phase :before-serving
+          :pending-p (constantly nil) :run (constantly t)))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (let ((graph-db:*store-migrations* steps))
+                      (graph-db::stamp-store-migration-record g)))))
+      (graph-db::%delete-file
+       (merge-pathnames "migrations.sexp" (graph-db::location g)))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (let ((graph-db:*store-migrations* steps))
+                      (graph-db:migrate-store g)))))
+      (is (equal '("sg-step")
+                 (mapcar #'first
+                         (getf (graph-db::read-store-migration-record
+                                (graph-db::location g))
+                               :done)))))))
+
+(defun %sg-peer (path role memory)
+  (if memory
+      (%ml-make-peer path role)
+      (%pf-make path role)))
+
+(defmacro with-sg-peer ((g role memory) &body body)
+  (let ((dir (gensym "DIR")))
+    `(with-temp-directory (,dir)
+       (let ((,g (%sg-peer (namestring ,dir) ,role ,memory)))
+         (unwind-protect (let ((*graph* ,g)) ,@body)
+           (ignore-errors
+            (graph-db::open-store-gate (graph-db::graph-gate ,g)))
+           (ignore-errors (close-graph ,g :snapshot-p nil))
+           (collect-garbage))))))
+
+(test gate-holds-a-peers-sidecars
+  (dolist (memory '(nil t))
+    (with-sg-peer (g :hub memory)
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (graph-db::peer-observe-lamport
+                     g (+ 100 (graph-db::lamport-counter g))))))
+      ;; One that moves nothing writes nothing, and is not held.
+      (is-false (%sg-held-p
+                 g (lambda () (graph-db::peer-observe-lamport g 1))))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (graph-db::record-peer-rejection
+                     g (graph-db::make-peer-rejection
+                        :op-id (id16 1) :origin (id16 1) :lamport 1
+                        :device-seq 1 :condition "C" :message "M")))))
+      (is (= 1 (length (graph-db::get-peer-rejections g))))
+      (is-true (%sg-held-p
+                g (lambda () (graph-db::clear-peer-rejections g))))
+      (graph-db::record-peer-conflict
+       g (graph-db::make-peer-conflict
+          :node-id (id16 7) :slot :name :bucket :safety
+          :kept-value "a" :loser-value "b" :op-id (id16 8)))
+      (let ((conflict (first (graph-db::get-peer-conflicts g))))
+        (is-true conflict)
+        (is-true (%sg-held-p
+                  g (lambda ()
+                      (graph-db::resolve-peer-conflict g conflict)))))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (graph-db::clear-resolved-peer-conflicts g))))
+      (is (= 0 (graph-db::count-peer-conflicts g
+                                               :include-resolved t))))))
+
+(test gate-holds-a-devices-cursor-and-ack
+  (dolist (memory '(nil t))
+    (with-sg-peer (g :device memory)
+      (is-true (%sg-held-p
+                g (lambda () (graph-db::persist-peer-pull-cursor 5 g))))
+      (is (= 5 (graph-db::load-peer-pull-cursor g)))
+      (is-true (%sg-held-p
+                g (lambda () (graph-db::persist-peer-push-ack 6 g))))
+      (is (= 6 (graph-db::load-peer-push-ack g))))))
+
+;;; Two files are written outside the gate, each so that a copy taken
+;;; meanwhile has the old contents or the new.
+
+(test policy-is-replaced-whole
+  (with-sg-graph (g)
+    (let* ((root (graph-db::location g))
+           (file (graph-db::%policy-file root))
+           (stop nil) (short nil) (reads 0))
+      (graph-db:set-store-recovery-policy root :authored)
+      (let ((reader (%sg-thread
+                     (lambda ()
+                       (loop until stop
+                             do (let ((octets (%sg-octets file)))
+                                  (incf reads)
+                                  (unless (member (length octets)
+                                                  '(9 10))
+                                    (setf short (length octets)))))))))
+        ;; ":AUTHORED" and ":DERIVABLE", nothing between.
+        (dotimes (i 300)
+          (graph-db:set-store-recovery-policy
+           root (if (evenp i) :derivable :authored)))
+        (setf stop t)
+        (is-true (%sg-ended-p reader))
+        (is (null short))
+        (is (plusp reads)))
+      ;; It enters no gate.
+      (is-false (%sg-held-p
+                 g (lambda ()
+                     (graph-db:set-store-recovery-policy root
+                                                         :derivable))))
+      (is (eq :derivable (graph-db:store-recovery-policy root)))
+      (is-false (probe-file (format nil "~A.tmp" (namestring file)))))))
+
+(test disclosure-is-flushed
+  (with-ds-hub (hub restart)
+    (is-true (functionp #'restart))
+    (ds-register hub)
+    (let ((events '())
+          (id (id (with-transaction ()
+                    (make-g-person :name "n" :age 5)))))
+      (with-flushes-recorded (events)
+        (is-false (%sg-held-p
+                   hub (lambda ()
+                         (graph-db::disclose-nodes hub *ds-origin*
+                                                   (list id))))))
+      ;; Its .tmp, before the rename puts it in place.
+      (is-true (find-if (lambda (event)
+                          (and (eq :file (first event))
+                               (search "disclosed/" (second event))))
+                        events)
+               "the list itself is not flushed: ~S" events)
+      (is-true (find-if (lambda (event)
+                          (and (eq :directory (first event))
+                               (search "disclosed" (second event))))
+                        events)
+               "its directory is not flushed: ~S" events))))
+
+(test close-does-not-walk-disclosed
+  (with-ds-hub (hub restart)
+    (is-true (functionp #'restart))
+    (ds-register hub)
+    (let ((id (id (with-transaction ()
+                    (make-g-person :name "n" :age 5)))))
+      (graph-db::disclose-nodes hub *ds-origin* (list id)))
+    (let ((root (graph-db::location hub)))
+      (is-true (probe-file (merge-pathnames "disclosed/" root)))
+      (is-false (find-if (lambda (file) (search "disclosed/" file))
+                         (graph-db::%held-files root)))
+      (is-true (member "disclosed" graph-db::*unheld-names*
+                       :test #'string=)))))

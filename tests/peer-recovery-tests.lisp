@@ -575,12 +575,16 @@ two are equal, and a merge has nothing to surface."
     (%rl-with-graph (g (%pk-policy-hub path))
       (flet ((check (lock persist record load count)
                (let ((thread nil))
-                 (bordeaux-threads:with-recursive-lock-held ((funcall lock g))
-                   (setf thread (bordeaux-threads:make-thread
-                                 (lambda () (funcall persist g))))
-                   ;; Long enough for it to come to the lock.
-                   (sleep 0.3)
-                   (funcall record))
+                 ;; The gate before the lock, as every writer of a
+                 ;; store's file takes them (GH #10119).
+                 (graph-db::with-store-gate (g)
+                   (bordeaux-threads:with-recursive-lock-held
+                       ((funcall lock g))
+                     (setf thread (bordeaux-threads:make-thread
+                                   (lambda () (funcall persist g))))
+                     ;; Long enough for it to come to the lock.
+                     (sleep 0.3)
+                     (funcall record)))
                  (bordeaux-threads:join-thread thread)
                  (funcall load g)
                  (is (= 1 (length (funcall count g)))))))
