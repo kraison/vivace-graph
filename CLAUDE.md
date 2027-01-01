@@ -229,6 +229,11 @@ Scratch locations differ between the two generations of tests:
     a `gate-holds-` test (`tests/store-gate-tests.lisp`); a read must
     not write a store's file at all (#10119; `docs/codebase-notes.md`,
     "A new writer of a store's file");
+  - a test reads every engine file for a delete, rename or copy by
+    Lisp's or UIOP's own function (`store-deletes-go-through-one-
+    function`, `posix-suite`): a new engine file, or a new delete in
+    one, is not done until `posix-suite` has run on it (#10119's
+    merge went red on `checkpoint.lisp`);
   - a test cannot cut the power: it copies a store's directory while
     the store is open and opens the copy under another boot identity
     (`with-cj-boot`; `with-sfl-copy` in `tests/store-flush-tests.lisp`),

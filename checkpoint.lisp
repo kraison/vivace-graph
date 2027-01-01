@@ -67,12 +67,12 @@ digits and SUFFIX, or NIL."
         #'>))
 
 (defun %delete-checkpoint-tree (root)
-  "Delete the directory ROOT, under a checkpoints/, and all in it."
-  (let ((path (uiop:parse-native-namestring root :ensure-directory t)))
-    (unless (search "/checkpoints/" root)
-      (error "~A is not under a checkpoints directory" root))
-    (uiop:delete-directory-tree path :validate t
-                                     :if-does-not-exist :ignore)))
+  "Delete the directory ROOT, under a checkpoints/, and all in it, by
+the store's own delete (GH #10008): nothing when it is not there."
+  (unless (search "/checkpoints/" root)
+    (error "~A is not under a checkpoints directory" root))
+  (%delete-store-tree
+   (uiop:parse-native-namestring root :ensure-directory t)))
 
 (defun %unslashed (root)
   "ROOT, a directory's name, without its last slash: rename(2)'s."
