@@ -517,7 +517,7 @@ value, or NIL."
                       "schema.dat.tmp" "vertex/table.dat.tmp"))
         (is-false (passed-p name) "~A signalled" name))
       (dolist (name '("heap.dat" "vertex/table.dat" "schema.dat"
-                      "/heap.dat" "txn.dat" "vertex/tx"))
+                      "/heap.dat" "txn.dat" "vertex/tx" "x"))
         (is-true (passed-p name) "~A did not signal" name))
       ;; A pathname, a root without its slash, a path elsewhere.
       (is-true (%sg-passed-error
@@ -581,6 +581,13 @@ value, or NIL."
                                    (string= name "added.dat")))))
         (delete-file (merge-pathnames "added.dat" dir))
         (is (equal before (graph-db::%held-fingerprint root)))
+        ;; A file that cannot be read is one that is gone.
+        (when (graph-db-test-scratch:make-symlink
+               "/no/such/file" (merge-pathnames "dangling" dir))
+          (is (equal '("dangling" :gone nil)
+                     (find "dangling" (graph-db::%held-fingerprint root)
+                           :key #'first :test #'string=)))
+          (delete-file (merge-pathnames "dangling" dir)))
         ;; A file grows by a hole and a zero.
         (with-open-file (io (merge-pathnames "schema.dat" dir)
                             :direction :io :if-exists :overwrite
@@ -606,10 +613,12 @@ value, or NIL."
 
 (def-count-index sg-counted (kind) :sg-count-graph :name sg-count-kind)
 
-(defun %sg-held-p (graph thunk &optional (seconds 0.3))
-  "Close GRAPH's gate and run THUNK in a thread.  => true when it was
-still running SECONDS later.  Then the gate is opened and THUNK is
-waited for; an error of its is signalled here."
+(defun %sg-held-p (graph thunk)
+  "Close GRAPH's gate and run THUNK in a thread.  => true when the
+thread came to wait at the gate, NIL when it ended without: the gate
+counts who waits at it, so nothing here goes by the clock.  Then the
+gate is opened and THUNK is waited for; an error of its is signalled
+here."
   (let ((gate (graph-db::graph-gate graph))
         (failure nil) (thread nil) (held nil)
         (*graph* graph))
@@ -620,8 +629,14 @@ waited for; an error of its is signalled here."
                          (lambda ()
                            (handler-case (funcall thunk)
                              (error (c) (setf failure c))))))
-           (sleep seconds)
-           (setf held (bt:thread-alive-p thread)))
+           (unless (%sg-eventually
+                    (lambda ()
+                      (or (setf held
+                                (plusp (graph-db::store-gate-waiting
+                                        gate)))
+                          (not (bt:thread-alive-p thread))))
+                    60)
+             (error "A writer neither ended nor came to the gate.")))
       (graph-db::open-store-gate gate))
     (unless (%sg-ended-p thread)
       (error "A writer did not end once the gate was open."))
@@ -810,16 +825,22 @@ waited for; an error of its is signalled here."
 #+sbcl
 (test commit-waits-inside-its-deadline
   (with-sg-graph (g)
-    (let ((result nil))
-      (%sg-held-p
-       g (lambda ()
-           (setf result
-                 (handler-case
-                     (sb-sys:with-deadline (:seconds 0.1)
-                       (with-transaction ()
-                         (make-sg-thing :label "late"))
-                       :committed)
-                   (sb-sys:deadline-timeout () :cut)))))
+    (let ((result nil) (gate (graph-db::graph-gate g)))
+      ;; Closed for as long as the writer lives: its limit ends it.
+      (graph-db::close-store-gate gate)
+      (unwind-protect
+           (is-true
+            (%sg-ended-p
+             (%sg-thread
+              (lambda ()
+                (setf result
+                      (handler-case
+                          (sb-sys:with-deadline (:seconds 0.1)
+                            (with-transaction ()
+                              (make-sg-thing :label "late"))
+                            :committed)
+                        (sb-sys:deadline-timeout () :cut)))))))
+        (graph-db::open-store-gate gate))
       (is (eq :cut result))
       (is (= 0 (%sg-inside (graph-db::graph-gate g))))
       (is (null (%sg-labels g)))
@@ -1222,3 +1243,88 @@ waited for; an error of its is signalled here."
                                 (get-type-index-list index past))))))))
       (is (= length (length (%sg-octets file))))
       (is (equal '("a") (%sg-labels g))))))
+
+;;; The tripwire's check in the writers of whole files, and what the
+;;; three conditions say.
+
+(test tripwire-catches-a-whole-file-write
+  (with-sg-graph (g)
+    (let ((graph-db::*tripwire-roots*
+            (list (graph-db::%store-root (graph-db::location g))))
+          (steps (make-hash-table :test 'equal)))
+      (let ((graph-db:*store-migrations* steps))
+        (def-store-migration "sg-trip" :phase :before-serving
+          :pending-p (constantly nil) :run (constantly t))
+        (dolist (write (list (lambda () (graph-db:save-views g))
+                             (lambda ()
+                               (graph-db::save-schema
+                                (graph-db::schema g) g))
+                             (lambda ()
+                               (graph-db::stamp-store-migration-record
+                                g))))
+          (is-true (%sg-passed-error write))))))
+  (with-sg-peer (g :device nil)
+    (let ((graph-db::*tripwire-roots*
+            (list (graph-db::%store-root (graph-db::location g)))))
+      (loop for (name write)
+              in (list
+                  (list "the cursor"
+                        (lambda ()
+                          (graph-db::persist-peer-pull-cursor 5 g)))
+                  (list "the ack"
+                        (lambda ()
+                          (graph-db::persist-peer-push-ack 6 g)))
+                  (list "the clock"
+                        (lambda ()
+                          (graph-db::peer-observe-lamport
+                           g (+ 100 (graph-db::lamport-counter g)))))
+                  (list "the rejections"
+                        (lambda ()
+                          (graph-db::clear-peer-rejections g)))
+                  (list "the stamps' log"
+                        (lambda ()
+                          (graph-db::apply-stamp-changes
+                           g (list (list (id16 9) 1 (id16 1)
+                                         :title))))))
+            do (is-true (%sg-passed-error write)
+                        "a write of ~A passed" name))))
+  ;; With no root listed each of them writes.
+  (with-sg-peer (g :device nil)
+    (graph-db::persist-peer-pull-cursor 5 g)
+    (is (= 5 (graph-db::load-peer-pull-cursor g)))))
+
+(test the-gates-conditions-say-what-to-do
+  (with-sg-graph (g)
+    (flet ((says (condition &rest words)
+             (let ((text (princ-to-string condition)))
+               (every (lambda (word) (search word text)) words))))
+      (is-true (says (make-condition
+                      'graph-db:checkpoint-inside-write-error)
+                     "inside a write" "manager lock"))
+      (is-true (says (make-condition 'graph-db::gate-order-error
+                                     :lock 'graph-db::views-lock
+                                     :graph g)
+                     "VIEWS-LOCK" "entered first"))
+      (is-true (says (make-condition 'graph-db::gate-passed-error
+                                     :path "/a/heap.dat")
+                     "/a/heap.dat" "gate"))
+      (is-true (says (make-condition 'graph-db::gate-passed-error
+                                     :files '("heap.dat" "views.dat"))
+                     "heap.dat, views.dat")))))
+
+(test gate-holds-a-replays-delete
+  ;; REPLAY on an open store first deletes its migration record.
+  (with-sg-graph (g)
+    (with-temp-directory (empty)
+      (let ((steps (make-hash-table :test 'equal))
+            (record (merge-pathnames "migrations.sexp"
+                                     (graph-db::location g))))
+        (let ((graph-db:*store-migrations* steps))
+          (graph-db::stamp-store-migration-record g))
+        (is-true (probe-file record))
+        (is-true (%sg-held-p
+                  g (lambda ()
+                      (graph-db:replay g (namestring empty)
+                                       :graph-db/test
+                                       :check-integrity-p nil))))
+        (is-false (probe-file record))))))

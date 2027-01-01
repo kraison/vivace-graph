@@ -320,7 +320,11 @@ oldest first: (:FILE PATH), (:DIRECTORY PATH), (:RENAME NEW)."
       (unwind-protect
            (let ((*graph* g))
              (%ck-commit "a" 1)
-             (signals error (graph-db:checkpoint-graph g))
+             ;; Its own refusal, before the gate is closed.
+             (is-true (search "keeps no commit log"
+                              (handler-case
+                                  (progn (graph-db:checkpoint-graph g) "")
+                                (error (c) (princ-to-string c)))))
              (is (null (%ck-names (namestring dir))))
              (is-false (graph-db::store-gate-closed-p
                         (graph-db::graph-gate g))))
@@ -416,6 +420,64 @@ a function."
       (is (< (abs (- room available)) (max (floor available 10)
                                            (* 64 1024 1024)))
           "%VOLUME-ROOM says ~D, df says ~D" room available))))
+
+;;; More refusals, and what a checkpoint finds in its way.
+
+(test checkpoint-of-a-store-that-takes-no-work-refuses
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (let ((manager (graph-db::transaction-manager g)))
+      ;; As while a shadow of it is loaded.
+      (setf (graph-db::accepting-p manager) :read-only)
+      (unwind-protect
+           (is (eq :shadow-load
+                   (handler-case (progn (graph-db:checkpoint-graph g)
+                                        nil)
+                     (graph-db:store-not-accepting-error (c)
+                       (graph-db::store-not-accepting-reason c)))))
+        (setf (graph-db::accepting-p manager) t)))
+    ;; Its log in doubt, and the store not stopped yet.
+    (let ((log (graph-db::commit-log g)))
+      (setf (graph-db::commit-log-in-doubt log) t)
+      (unwind-protect
+           (signals graph-db:store-not-accepting-error
+             (graph-db:checkpoint-graph g))
+        (setf (graph-db::commit-log-in-doubt log) nil)))
+    (is (null (%ck-names root)))
+    (is (integerp (graph-db:checkpoint-graph g)))))
+
+(test checkpoint-without-the-tripwire
+  ;; As a consumer runs it: the suites have the switch on.
+  (with-ck-graph (g root)
+    (dotimes (i 20) (%ck-commit (format nil "n~2,'0D" i) i))
+    (let ((id (let ((graph-db::*gate-tripwire* nil))
+                (graph-db:checkpoint-graph g))))
+      (is (null graph-db::*tripwire-roots*))
+      (is (equal (%ck-print root) (%ck-print (%ck-root root id))))
+      (is (= id (%ck-mark-of (%ck-root root id)))))))
+
+(test checkpoint-clears-what-is-in-its-way
+  ;; A directory of its own id's left by one that was cut, and a file
+  ;; of the store's with a short name.
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (with-open-file (out (merge-pathnames "x" root) :direction :output)
+      (write-string "short" out))
+    (let ((id (graph-db::load-highest-transaction-id g)))
+      (%ck-make-directory root (concatenate 'string (%ck-name id) ".tmp")
+                          "junk")
+      (is (eql id (graph-db:checkpoint-graph g)))
+      (is (equal (list (%ck-name id)) (%ck-names root)))
+      (let ((names (graph-db::%posix-directory-names (%ck-root root id))))
+        (is-false (member "junk" names :test #'string=))
+        (is-true (member "x" names :test #'string=))))
+    (signals error
+      (graph-db::%delete-checkpoint-tree (graph-db::%store-root root)))
+    (is-true (probe-file (merge-pathnames "heap.dat" root)))))
+
+#-win32
+(test volume-room-of-no-place-is-not-known
+  (is (null (graph-db::%volume-room "/no/such/place/at/all"))))
 
 ;;; With the store in use.
 
@@ -1114,6 +1176,33 @@ readers: without a checkpoint it lets go of all but its last segment."
              (is-false (probe-file
                         (merge-pathnames "checkpoints/" dir))))
         (ignore-errors (close-graph g :snapshot-p nil))))))
+
+(test memory-checkpoint-that-fails-leaves-no-half-copy
+  (with-ck-memory-graph (g root)
+    (%ck-mem-doc "a")
+    (let ((made (%ck-names root)))
+      (%sfl-call-noting
+       'graph-db::flush-store-files
+       (lambda (location &rest keys)
+         (declare (ignore keys))
+         (when (search ".tmp" (graph-db::%native-path location))
+           (error "a flush made to fail")))
+       (lambda ()
+         (signals error (graph-db::checkpoint-memory-graph g))))
+      (is (equal made (%ck-names root)))
+      (is-false (graph-db::store-gate-closed-p (graph-db::graph-gate g)))
+      ;; A directory left by one that was cut is cleared by the next.
+      (%ck-make-directory
+       root (concatenate 'string
+                         (%ck-name
+                          (graph-db::load-highest-transaction-id g))
+                         ".tmp")
+       "junk")
+      (let ((id (graph-db:checkpoint-graph g)))
+        (is (equal (list (%ck-name id)) (%ck-names root)))
+        (is-false (member "junk" (graph-db::%posix-directory-names
+                                  (%ck-root root id))
+                          :test #'string=))))))
 
 ;;; Checkpoints under every kind of write (the plan's task 10).  The
 ;;; tripwire is on: a writer that the gate missed signals in its own

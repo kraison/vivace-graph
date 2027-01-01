@@ -158,6 +158,9 @@ signals: the op the changes are of is committed."
             (when (and (> size *peer-log-limit*)
                        (> size (peer-file-size file)))
               (funcall persist graph))))
+    ;; The tests' tripwire is not a failed write: it goes on out
+    ;; (store-gate.lisp, GH #10119).
+    (gate-passed-error (c) (error c))
     (error (c)
       (setf (peer-log-unlogged-p log) t)
       (log:error "~A: ~A was not written (~A); a kill before the next ~
