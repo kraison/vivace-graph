@@ -1613,6 +1613,16 @@ G's directory."
                     'graph-db:no-whole-checkpoint-error
                     :location "/a/" :found :power-loss :why :damaged)
                    "damaged"))
+    (is-true (says (make-condition
+                    'graph-db:no-whole-checkpoint-error
+                    :location "/a/" :found :power-loss
+                    :why :log-damaged)
+                   "cannot be read through"))
+    (is-true (says (make-condition
+                    'graph-db:no-whole-checkpoint-error
+                    :location "/a/" :found :power-loss
+                    :why :older-than-image)
+                   "older than its image"))
     (is-true (says (make-condition 'graph-db::vector-dimension-mismatch
                                    :length 8 :dimension 4)
                    "8" "4" "dimension"))))
@@ -1787,19 +1797,43 @@ G's directory."
 (test the-log-is-checked-without-being-written
   (%tl-with ((graph-db::*log-segment-size* 4096))
     (with-ck-graph (g root)
-      (dotimes (i 200) (%ck-commit (format nil "b~D" i) i))
+      ;; A checkpoint first: the log is kept above it.
+      (%ck-commit "a" 1)
       (graph-db:checkpoint-graph g)
+      (dotimes (i 200) (%ck-commit (format nil "b~D" i) i))
       (with-rst-copy (copy root)
         (let ((before (%rst-log-print copy)))
           (is (integerp (graph-db::check-commit-log-readable
                          (%rst-tx copy))))
           (is (equal before (%rst-log-print copy))))
         (let ((segments (graph-db::%segment-files (%rst-tx copy))))
-          ;; A missing segment in the middle.
-          (when (< 2 (length segments))
-            (delete-file (cdr (second segments)))
-            (signals graph-db::commit-log-damaged-error
-              (graph-db::check-commit-log-readable (%rst-tx copy)))))))))
+          (is (< 3 (length segments)))
+          ;; A segment in the middle with no header.
+          (%rst-cut (cdr (third segments)))
+          (signals graph-db::commit-log-damaged-error
+            (graph-db::check-commit-log-readable (%rst-tx copy)))
+          ;; And one that is gone.
+          (delete-file (cdr (third segments)))
+          (signals graph-db::commit-log-damaged-error
+            (graph-db::check-commit-log-readable (%rst-tx copy))))))))
+
+(test a-memory-images-position-is-read-from-either-format
+  (with-ck-memory-graph (g root)
+    (%ck-mem-doc "a")
+    (let ((position (graph-db:checkpoint-graph g)))
+      ;; The cl-store image, which is read whole for it.
+      (is (eql position (graph-db::%memory-image-position-at root)))
+      ;; A native one has it in its head.
+      (with-temp-directory (dir)
+        (graph-db::write-memory-image-native
+         g (merge-pathnames "graph.img" dir))
+        (is (eql position
+                 (graph-db::%memory-image-position-at
+                  (namestring dir)))))
+      ;; None, or one that cannot be read.
+      (with-temp-directory (dir)
+        (is (null (graph-db::%memory-image-position-at
+                   (namestring dir))))))))
 
 (def-vertex rst-counted ()
   ((kind :type string))

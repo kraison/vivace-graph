@@ -706,7 +706,7 @@ disk that takes about 20 s there (#10128, open).
 
 On the Linux development host, SBCL, final tree:
 
-- `store-restore-suite`: 373 checks; `restore-model-suite`: 12 runs
+- `store-restore-suite`: 381 checks; `restore-model-suite`: 12 runs
   of 120 steps (six seeds, disk and memory).
 - Sixteen neighbouring suites green on the final tree: posix 117,
   store-gate 364, store-flush 296, commit-log 424, segment 234,
