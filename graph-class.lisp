@@ -357,18 +357,22 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
 ;; Here for its callers, some of which are compiled before
 ;; transactions.lisp.
 (defmacro with-commits-held-off ((graph) &body body)
-  "BODY with no commit of GRAPH under way.  GRAPH may be NIL, or have no
-transaction manager yet, in an open.  A commit has looked its indexes up
+  "BODY, past GRAPH's gate, with no commit of GRAPH under way.  GRAPH may
+be NIL, or have no transaction manager yet, in an open.  A commit has looked its indexes up
 before it stores: one that is made, dropped or built again must not come in
 between (GH #10061)."
   `(call-with-commits-held-off (lambda () ,@body) ,graph))
 
 (defun call-with-commits-held-off (function graph)
+  ;; Its callers write the store's files: past the gate first, then
+  ;; the manager's lock (store-gate.lisp, GH #10119).
   (let ((tm (and graph
                  (slot-boundp graph 'transaction-manager)
                  (transaction-manager graph))))
     (if tm
-        (call-with-transaction-manager-lock function tm)
+        (call-with-store-gate
+         (lambda () (call-with-transaction-manager-lock function tm))
+         graph)
         (funcall function))))
 
 (defgeneric replication-ended-by (graph)

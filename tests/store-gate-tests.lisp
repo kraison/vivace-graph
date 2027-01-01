@@ -21,15 +21,28 @@
   ((label :type string))
   :sg-graph)
 
-(defmacro with-sg-graph ((g &key memory) &body body)
+(defun %sg-make (dir memory reopen)
+  "A fresh store named *SG-GRAPH-NAME* in DIR.  With REOPEN it is
+closed and opened: the open is what installs a declared view (GH
+#10126)."
+  (flet ((make ()
+           (if memory
+               (graph-db::make-memory-graph *sg-graph-name* dir)
+               (make-graph *sg-graph-name* dir :buffer-pool-size 1000)))
+         (reopen ()
+           (if memory
+               (graph-db::open-memory-graph *sg-graph-name* dir)
+               (open-graph *sg-graph-name* dir
+                           :buffer-pool-size 1000))))
+    (let ((g (make)))
+      (cond (reopen (close-graph g) (reopen))
+            (t g)))))
+
+(defmacro with-sg-graph ((g &key memory reopen) &body body)
   "A fresh store named *SG-GRAPH-NAME*, on disk or in memory."
   (let ((dir (gensym "DIR")))
     `(with-temp-directory (,dir)
-       (let ((,g (if ,memory
-                     (graph-db::make-memory-graph *sg-graph-name*
-                                                  (namestring ,dir))
-                     (make-graph *sg-graph-name* (namestring ,dir)
-                                 :buffer-pool-size 1000))))
+       (let ((,g (%sg-make (namestring ,dir) ,memory ,reopen)))
          (unwind-protect (let ((*graph* ,g)) ,@body)
            (ignore-errors
             (graph-db::open-store-gate (graph-db::graph-gate ,g)))
@@ -47,7 +60,18 @@ value, or NIL."
         do (sleep 0.005)))
 
 (defun %sg-thread (function)
-  (bt:make-thread function :name "store gate test"))
+  "A thread that calls FUNCTION with this thread's store bindings."
+  (let ((graph *graph*)
+        (directory graph-db::*system-directory*)
+        (registry graph-db::*type-registry*)
+        (clock graph-db:*system-clock*))
+    (bt:make-thread (lambda ()
+                      (let ((*graph* graph)
+                            (graph-db::*system-directory* directory)
+                            (graph-db::*type-registry* registry)
+                            (graph-db:*system-clock* clock))
+                        (funcall function)))
+                    :name "store gate test")))
 
 (defun %sg-ended-p (thread &optional (seconds 10))
   "True when THREAD ends within SECONDS; one that does not is destroyed."
@@ -511,3 +535,240 @@ value, or NIL."
           (file-position io (+ (file-length io) 65535))
           (write-byte 0 io))
         (is-false (equal before (graph-db::%held-fingerprint root)))))))
+
+;;; Who is held at a closed gate, and who is not (the plan's task 4:
+;;; the writers that take the manager's lock).
+
+(def-vertex sg-doc ()
+  ((title :type string)
+   (embedding :vector-index t))
+  :sg-graph)
+
+(def-view sg-by-label :lessp (sg-thing :sg-graph)
+  (:map (lambda (thing) (yield (slot-value thing 'label) nil))))
+
+(def-vertex sg-counted ()
+  ((kind :type string))
+  :sg-count-graph)
+
+(def-count-index sg-counted (kind) :sg-count-graph :name sg-count-kind)
+
+(defun %sg-held-p (graph thunk &optional (seconds 0.3))
+  "Close GRAPH's gate and run THUNK in a thread.  => true when it was
+still running SECONDS later.  Then the gate is opened and THUNK is
+waited for; an error of its is signalled here."
+  (let ((gate (graph-db::graph-gate graph))
+        (failure nil) (thread nil) (held nil)
+        (*graph* graph))
+    (graph-db::close-store-gate gate)
+    (unwind-protect
+         (progn
+           (setf thread (%sg-thread
+                         (lambda ()
+                           (handler-case (funcall thunk)
+                             (error (c) (setf failure c))))))
+           (sleep seconds)
+           (setf held (bt:thread-alive-p thread)))
+      (graph-db::open-store-gate gate))
+    (unless (%sg-ended-p thread)
+      (error "A writer did not end once the gate was open."))
+    (when failure (error failure))
+    held))
+
+(defun %sg-labels (g)
+  (sort (map-vertices (lambda (v) (slot-value v 'label)) g
+                      :collect-p t :vertex-type 'sg-thing)
+        #'string<))
+
+(defun %sg-embedding (base)
+  (let ((v (make-array 4 :element-type 'single-float)))
+    (dotimes (i 4 v)
+      (setf (aref v i) (coerce (+ base (* 0.1 i)) 'single-float)))))
+
+(test gate-holds-a-commit
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      (is-true (%sg-held-p g (lambda ()
+                               (with-transaction ()
+                                 (make-sg-thing :label "a")))))
+      (is (equal '("a") (%sg-labels g)))
+      (is (= 0 (%sg-inside (graph-db::graph-gate g)))))))
+
+(test gate-holds-the-attempt-under-the-manager-lock
+  ;; Past its attempts a transaction runs under the manager's lock:
+  ;; it takes the gate first, so its commit does not enter it there.
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (let ((graph-db::*maximum-transaction-attempts* 0))
+                      (with-transaction ()
+                        (make-sg-thing :label "b"))))))
+      (is (equal '("b") (%sg-labels g))))))
+
+(test gate-holds-a-slave-apply
+  (multiple-value-bind (handshake txs) (%sv-recording '(1))
+    (with-temp-directory (dir)
+      (%fd-with-slave (g stub ended-by dir)
+          (handshake)
+        (let ((tx (first txs)))
+          (is-true (%sg-held-p
+                    g (lambda ()
+                        (graph-db::apply-received-record
+                         g (first tx) (%fd-body tx)))))
+          (is (equal (list (first tx)) (%fd-log-ids g))))))))
+
+(test gate-holds-a-pull
+  (with-pv-device (g dir)
+    (let ((shipped (gen-id)) (streamed (gen-id)))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (pv-ship g shipped (pv-data "shipped" 0.9 0.1)))))
+      (is-true (lookup-vertex shipped))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (pv-stream g (make-instance
+                                  'graph-db::tx-create
+                                  :node (pv-node g streamed
+                                                 (pv-data "s" 0 1)))))))
+      (is-true (lookup-vertex streamed))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (graph-db::apply-peer-purge g (list shipped)))))
+      (is-false (lookup-vertex shipped)))))
+
+(test gate-holds-an-index-build
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      (with-transaction () (make-sg-thing :label "a"))
+      (unwind-protect
+           (is-true (%sg-held-p
+                     g (lambda ()
+                         (graph-db:ensure-index 'sg-thing 'label
+                                                :sg-graph))))
+        (graph-db:undef-index sg-thing :sg-graph :slots (label))))))
+
+(test gate-holds-a-view-rebuild
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory :reopen t)
+      (with-transaction () (make-sg-thing :label "a"))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (graph-db::regenerate-view g 'sg-thing
+                                               'sg-by-label)))))))
+
+(defmacro with-sg-count-graph ((g) &body body)
+  (let ((dir (gensym "DIR")))
+    `(with-temp-directory (,dir)
+       (let ((,g (make-graph :sg-count-graph (namestring ,dir)
+                             :buffer-pool-size 1000)))
+         (unwind-protect (let ((*graph* ,g)) ,@body)
+           (ignore-errors
+            (graph-db::open-store-gate (graph-db::graph-gate ,g)))
+           (ignore-errors (close-graph ,g :snapshot-p nil))
+           (collect-garbage))))))
+
+(test gate-holds-a-count-rebuild
+  (with-sg-count-graph (g)
+    (with-transaction () (make-sg-counted :kind "k"))
+    ;; A lookup of counts that are right is a read.
+    (is-false (%sg-held-p
+               g (lambda ()
+                   (graph-db:count-index-lookup g 'sg-counted '(kind)
+                                                "k"))))
+    (setf (graph-db::count-indexes-stale-p g) t)
+    (let ((found nil))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (setf found (graph-db:count-index-lookup
+                                 g 'sg-counted '(kind) "k")))))
+      (is (eql 1 found))
+      (is-false (graph-db::count-indexes-stale-p g)))))
+
+(test gate-holds-a-segment-reset
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      (let ((doc (with-transaction ()
+                   (make-sg-doc :title "d"
+                                :embedding (%sg-embedding 1.0)))))
+        (with-transaction () (graph-db:mark-deleted doc)))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (graph-db::reset-vector-segment g 'sg-doc
+                                                    'embedding))))
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (graph-db::regenerate-vector-segments g)))))))
+
+(defun %sg-octets (file)
+  "FILE's octets, or NIL when it is not there."
+  (when (probe-file file)
+    (with-open-file (in file :element-type '(unsigned-byte 8))
+      (let ((octets (make-array (file-length in)
+                                :element-type '(unsigned-byte 8))))
+        (read-sequence octets in)
+        octets))))
+
+(test gate-lets-a-reading-transaction-commit
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      (let ((id (id (with-transaction () (make-sg-thing :label "a"))))
+            (mark (graph-db::load-highest-transaction-id g))
+            (label nil))
+        (is-false (%sg-held-p
+                   g (lambda ()
+                       (setf label
+                             (with-transaction ()
+                               (slot-value (lookup-vertex id)
+                                           'label))))))
+        (is (equal "a" label))
+        ;; It drew an id and wrote the mark, as before.
+        (is (< mark (graph-db::load-highest-transaction-id g)))))))
+
+(test a-reading-commit-leaves-the-count-journal
+  (with-sg-count-graph (g)
+    (let ((journal (graph-db::count-journal-file g)))
+      ;; On a fresh store it is not made.
+      (with-transaction () (map-vertices #'identity g))
+      (is-false (probe-file journal))
+      (let ((id (id (with-transaction () (make-sg-counted :kind "k")))))
+        (is-true (probe-file journal))
+        (let ((before (%sg-octets journal))
+              (mark (graph-db::load-highest-transaction-id g)))
+          (is-false (%sg-held-p
+                     g (lambda ()
+                         (with-transaction () (lookup-vertex id)))))
+          (is (< mark (graph-db::load-highest-transaction-id g)))
+          (is (equalp before (%sg-octets journal))))
+        ;; The counts are right after a commit that wrote again.
+        (with-transaction () (make-sg-counted :kind "k"))
+        (is (eql 2 (graph-db:count-index-lookup g 'sg-counted '(kind)
+                                                "k")))))))
+
+(test gate-lets-a-snapshot-read
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      (with-transaction () (make-sg-thing :label "a"))
+      (let ((labels nil))
+        (is-false (%sg-held-p g (lambda ()
+                                  (setf labels (%sg-labels g)))))
+        (is (equal '("a") labels))))))
+
+#+sbcl
+(test commit-waits-inside-its-deadline
+  (with-sg-graph (g)
+    (let ((result nil))
+      (%sg-held-p
+       g (lambda ()
+           (setf result
+                 (handler-case
+                     (sb-sys:with-deadline (:seconds 0.1)
+                       (with-transaction ()
+                         (make-sg-thing :label "late"))
+                       :committed)
+                   (sb-sys:deadline-timeout () :cut)))))
+      (is (eq :cut result))
+      (is (= 0 (%sg-inside (graph-db::graph-gate g))))
+      (is (null (%sg-labels g)))
+      (with-transaction () (make-sg-thing :label "after"))
+      (is (equal '("after") (%sg-labels g))))))

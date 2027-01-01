@@ -723,7 +723,7 @@ when nothing was appended."
     (with-warnings-after
       ;; The lock keeps the append out of what a failed flush writes
       ;; again (commit-log.lisp, %REWRITE-UNFLUSHED).
-      (with-transaction-manager-lock ((transaction-manager graph))
+      (%with-gate-and-manager-lock (graph)
         (check-store-not-stopped graph)
         (cond ((<= id (max (load-highest-transaction-id graph)
                            (commit-log-highest-id log)))

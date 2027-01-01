@@ -1269,11 +1269,11 @@ until an open has repaired GRAPH (GH #573)."
            (setf (pull-damaged-p ,g) t))))))
 
 (defmacro with-pull-lock ((graph) &body body)
-  "BODY, which applies what GRAPH is sent, under its manager lock.  Its
-warnings come once the lock is released, and the pull is whole by then
-(GH #10029)."
+  "BODY, which applies what GRAPH is sent, past its gate and under its
+manager lock.  Its warnings come once the lock is released, and the
+pull is whole by then (GH #10029)."
   `(with-warnings-after
-     (with-transaction-manager-lock ((transaction-manager ,graph))
+     (%with-gate-and-manager-lock (,graph)
        ;; Not over a commit that is in the log and was not applied
        ;; whole (GH #10078).
        (check-store-not-stopped ,graph)

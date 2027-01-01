@@ -277,8 +277,12 @@ replay.  Returns what FINISH-COUNT-PASS takes."
        (let ((plan (if commit
                        (write-plan-counts commit)
                        (%count-plan writes graph))))
-         (%cj-write-record (%open-count-journal graph :create t)
-                           (transaction-id transaction) plan)
+         ;; One that wrote nothing has no record in the log either,
+         ;; and nothing replays it: it is not held at the gate, so it
+         ;; writes no file but the mark (GH #10119).
+         (when writes
+           (%cj-write-record (%open-count-journal graph :create t)
+                             (transaction-id transaction) plan))
          (cons :plan plan)))
       (:direct
        (if commit

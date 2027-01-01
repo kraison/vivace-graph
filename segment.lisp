@@ -780,7 +780,7 @@ widths for a while, when its hub has changed to another (GH #567)."
   "Build every vector segment of GRAPH again from its nodes.  Returns how many
 vectors they hold.  Commits to GRAPH wait until it is done.  For a device that
 synced with an engine that left its segments out (GH #567)."
-  (call-with-transaction-manager-lock
+  (%call-with-gate-and-manager-lock
    (lambda ()
      ;; As committed now, whatever is open around this.
      (let ((*transaction* nil)
@@ -790,7 +790,7 @@ synced with an engine that left its segments out (GH #567)."
              for new = (rebuild-vector-segment-as-it-was graph owner slot old)
              when new
                sum (segment-live-count new))))
-   (transaction-manager graph)))
+   graph))
 
 (define-condition vector-segment-in-use (error)
   ((owner :initarg :owner :reader vector-segment-in-use-owner)
@@ -823,9 +823,9 @@ a scan in flight and a reader holding the old object gets SEGMENT-CLOSED
       (error 'query-precondition-error
              :reason (format nil "~A.~A is not a :vector-index slot"
                              class-name slot-name)))
-    ;; The function, not WITH-TRANSACTION-MANAGER-LOCK: that macro lives
-    ;; in transactions.lisp, compiled after this file.
-    (call-with-transaction-manager-lock
+    ;; The function, not its macro: that lives in transactions.lisp,
+    ;; compiled after this file.  Past the gate: it deletes the file.
+    (%call-with-gate-and-manager-lock
      (lambda ()
        (let ((held 0))
          (%sweep-vector-index-owner
@@ -842,7 +842,7 @@ a scan in flight and a reader holding the old object gets SEGMENT-CLOSED
          (when old (close-vector-segment old))
          (ignore-errors (%delete-file path))
          (and old t)))
-     (transaction-manager graph))))
+     graph)))
 
 (defun rebuild-vector-segment-batched (graph owner-name slot-name
                                        &key (batch-size 5000) progress-fn)

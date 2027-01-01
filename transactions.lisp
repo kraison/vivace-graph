@@ -3541,6 +3541,20 @@ that cannot be cut back takes no entry until it can."
   `(call-with-transaction-manager-lock (lambda () ,@body)
                                        ,transaction-manager))
 
+(defun %call-with-gate-and-manager-lock (function graph)
+  "Call FUNCTION, which writes GRAPH's files, past its gate and then
+under its manager's lock: the order every writer takes them in
+(store-gate.lisp, GH #10119)."
+  (call-with-store-gate
+   (lambda ()
+     (call-with-transaction-manager-lock function
+                                         (transaction-manager graph)))
+   graph))
+
+(defmacro %with-gate-and-manager-lock ((graph) &body body)
+  "BODY under %CALL-WITH-GATE-AND-MANAGER-LOCK."
+  `(%call-with-gate-and-manager-lock (lambda () ,@body) ,graph))
+
 (defun %log-skipped-hooks (tx)
   "Log that TX has taken effect and its thread leaves before the hooks."
   (when (and *after-commit-hooks* (transaction-committed-p tx))
@@ -3592,8 +3606,10 @@ the disk: none of them is called for it"
            (multiple-value-prog1
                (loop
                  (when (<= *maximum-transaction-attempts* attempt-count)
-                   (with-transaction-manager-lock (transaction-manager)
-                     (return (call-transaction-fun))))
+                   ;; The gate first: its commit is under the lock.
+                   (with-store-gate ((graph transaction-manager))
+                     (with-transaction-manager-lock (transaction-manager)
+                       (return (call-transaction-fun)))))
                  (handler-case
                      (return (call-transaction-fun))
                    (validation-conflict ()
@@ -4155,15 +4171,35 @@ known, and for a memory graph, which maps no nodes."
         (error 'disk-room-low-error :location (location graph)
                                     :room room :needed needed)))))
 
+(defun %commit-has-record-p (tx)
+  "Does TX's commit write a record?  One that only read has none.  An
+op that a hub re-homes has, though the merge left it nothing to write:
+its conflicts are recorded, and it is known when it is pushed again
+(GH #558)."
+  (or (writes tx)
+      (and *peer-rehome-op* (peer-graph-p (graph tx)))))
+
+(defun %call-with-commit-lock (tx function)
+  "FUNCTION under the lock of TX's manager, and past its store's gate
+first when the commit has a record.  One that only read writes the
+mark alone, which a checkpoint does not copy, and waits for no
+checkpoint (store-gate.lisp, GH #10119)."
+  (flet ((locked ()
+           (call-with-transaction-manager-lock
+            function (transaction-manager tx))))
+    (if (%commit-has-record-p tx)
+        (call-with-store-gate #'locked (graph tx))
+        (locked))))
+
 (defmacro with-commit-lock ((tx) &body body)
-  "BODY, the commit of TX, under its manager's lock.  Its warnings are put on
-TX, for after the commit."
+  "BODY, the commit of TX, under its manager's lock, and past its
+store's gate when it writes.  Its warnings are put on TX, for after the
+commit."
   (let ((kept (gensym "KEPT")))
     `(let ((,kept '()))
        (multiple-value-prog1
            (keeping-warnings ((lambda (c) (push c ,kept)))
-             (with-transaction-manager-lock ((transaction-manager ,tx))
-               ,@body))
+             (%call-with-commit-lock ,tx (lambda () ,@body)))
          (setf (kept-warnings ,tx) (nreverse ,kept))))))
 
 (defvar *committing* '()
@@ -4207,12 +4243,7 @@ the log would come before those of the commit around it."
                     ;; A bulk load without a log file has no size to go by.
                     (when (and fd (writes tx))
                       (check-disk-room (graph tx) (length (bytes tx)))))
-                   ;; One that only read has no record.  An op that
-                   ;; a hub re-homes has, though the merge left it
-                   ;; nothing to write: its conflicts are recorded, and
-                   ;; it is known when it is pushed again (GH #558).
-                   ((or (writes tx)
-                        (and *peer-rehome-op* (peer-graph-p (graph tx))))
+                   ((%commit-has-record-p tx)
                     (let ((octets (assemble-tx-bytes tx)))
                       (check-disk-room (graph tx) (length octets))
                       (setf crc (crc32c octets)))))

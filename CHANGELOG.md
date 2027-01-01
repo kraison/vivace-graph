@@ -13,6 +13,18 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **A store has a gate that its writers pass** (#10119, the second
+  unit of the checkpoint work, #10082). A commit that has a record, a
+  slave's apply, a device's pull, an index or a view built again, a
+  count rebuild and a vector segment's reset each enter their store's
+  gate before they take the transaction manager's lock
+  (`store-gate.lisp`). Nothing closes the gate yet: a checkpoint
+  will, so that it can copy the store's files with no writer in them
+  while readers go on. A transaction that only read is not a writer:
+  its commit still draws an id and writes the mark, and no longer
+  writes a record of an empty plan to `count-journal.dat`. Past
+  `*maximum-transaction-attempts*` a transaction enters the gate
+  before it takes the lock, whether or not it writes.
 - **A store's marker knows the boot it was written in** (#10118, the
   first unit of the checkpoint work, #10082). `.dirty` now holds a
   second line, the machine's boot identity, and is flushed to the disk
