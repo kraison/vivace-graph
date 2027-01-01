@@ -193,16 +193,17 @@ here, by what the files hold before and after."
                          :element-type '(unsigned-byte 8))
       (write-sequence octets out))))
 
-(defun %copy-held-files (location to mark)
+(defun %copy-held-files (location to mark &key except)
   "Copy each file under LOCATION that a checkpoint holds into TO, a
 directory's name with its last slash, but the mark's, which a commit
 without a record writes meanwhile: TO's is written here, with MARK.
 Names that end in .tmp are left out: a rename puts such a file in
-place, and it is whole before or after."
+place, and it is whole before or after.  So are the names of EXCEPT."
   (let ((root (%store-root location)))
     (dolist (file (%held-files location))
       (let ((name (subseq file (length root))))
         (unless (or (string= name "transaction-id.dat")
+                    (member name except :test #'string=)
                     (and (> (length name) 4)
                          (string= ".tmp" name
                                   :start2 (- (length name) 4))))
@@ -301,6 +302,42 @@ checkpoint lock held.  => the id."
         (ignore-errors
          (%delete-checkpoint-tree
           (%checkpoint-root location id ".tmp")))))))
+
+(defun %checkpoint-side-files (graph position)
+  "Copy the files of GRAPH, a memory graph, that its image does not
+hold to checkpoints/<POSITION>/, and delete the ones before: its
+schema, its views, its vector segments, a peer's files.  They are
+written in place as a store on disk's are, and the image, written
+whole, is the rest of its checkpoint (the checkpoint design, section
+16, point 12).  The caller holds GRAPH's gate closed.  => POSITION."
+  (let* ((location (location graph))
+         (made-root-p (not (%posix-directory-p
+                            (%checkpoints-root location))))
+         (tmp (%checkpoint-root location position ".tmp"))
+         (in-place nil))
+    (when (%posix-directory-p tmp)
+      (%delete-checkpoint-tree tmp))
+    (unwind-protect
+         (progn
+           (%call-tripwired
+            location
+            (lambda ()
+              (%copy-held-files location tmp position
+                                :except '("graph.img"))))
+           (flush-store-files tmp)
+           (%put-checkpoint-in-place location position)
+           (setf in-place t)
+           (when made-root-p
+             (%posix-fsync-directory (%store-root location)))
+           (setf (graph-checkpoint-id graph) position
+                 (checkpoint-passes graph)
+                 (store-gate-passes (graph-gate graph)))
+           (dolist (below (rest (%whole-checkpoint-ids location)))
+             (%delete-checkpoint-tree (%checkpoint-root location below)))
+           (%posix-fsync-directory (%checkpoints-root location))
+           position)
+      (unless in-place
+        (ignore-errors (%delete-checkpoint-tree tmp))))))
 
 (defgeneric checkpoint-graph (graph)
   (:documentation "Take a checkpoint of GRAPH: a whole copy of its

@@ -17,14 +17,15 @@ each device was sent, which are flushed at each write
 with one: a directory's native name ends in it."
   (%native-path (%directory-pathname location)))
 
-(defun %held-files (location)
+(defun %held-files (location &key all)
   "=> the files under LOCATION that a checkpoint holds, at any depth,
 and the directories walked, each after those inside it and LOCATION
-last.  A link is a file here and is never followed."
+last.  A link is a file here and is never followed.  With ALL, every
+file: the log, the dumps and the rest of *UNHELD-NAMES* too."
   (let ((files '()) (directories '()))
     (labels ((walk (directory top-p)
                (dolist (name (%posix-directory-names directory))
-                 (unless (and top-p
+                 (unless (and top-p (not all)
                               (member name *unheld-names* :test #'string=))
                    (let ((path (concatenate 'string directory name)))
                      (if (and (not (%posix-readlink path))
@@ -45,13 +46,15 @@ last.  A link is a file here and is never followed."
                  :test #'string=)
          t)))
 
-(defun flush-store-files (location)
+(defun flush-store-files (location &key all)
   "Flush every file under LOCATION that a checkpoint holds, then each
 directory, LOCATION last.  => how many files.  What this process cannot
 open is not its own and is passed over: another user's file, a pipe, a
 link that leads nowhere, a file that went away meanwhile.  A flush that
-fails signals, and then nothing is known to be on the disk."
-  (multiple-value-bind (files directories) (%held-files location)
+fails signals, and then nothing is known to be on the disk.  With ALL,
+every file under LOCATION (%HELD-FILES)."
+  (multiple-value-bind (files directories)
+      (%held-files location :all all)
     (let ((count 0))
       (dolist (file files)
         (when (%posix-openable-file-p file)
@@ -61,6 +64,12 @@ fails signals, and then nothing is known to be on the disk."
       (dolist (directory directories)
         (%posix-fsync-directory directory))
       count)))
+
+(defun flush-directory-tree (location)
+  "Flush every file under LOCATION, its log among them, then each
+directory, LOCATION last: a copy of a whole store, which is of no use
+in part (GH #10119).  => how many files."
+  (flush-store-files location :all t))
 
 (defun %flush-written (path &key new-p)
   "Flush the file at PATH, and with NEW-P the directory that lists it:

@@ -790,3 +790,327 @@ readers: without a checkpoint it lets go of all but its last segment."
             (is (equal (%ck-above id ids)
                        (%ck-above id (mapcar #'first (%pf-ops g)))))
             (is (= 3 (length (%ck-above id ids))))))))))
+
+;;; Whole-directory copies (the plan's task 9): a copy of a store for
+;;; another use leaves its checkpoints behind and is on the disk when
+;;; it is used.  The tests' own copies, of a store that is open, take
+;;; everything and flush nothing.
+
+(defun %ck-top-names (dir)
+  (sort (graph-db::%posix-directory-names
+         (graph-db::%native-path (graph-db::%directory-pathname dir)))
+        #'string<))
+
+(test copy-of-a-store-takes-what-it-is-told
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (let ((id (graph-db:checkpoint-graph g)))
+      (close-graph g :snapshot-p nil)
+      ;; All of it, and nothing flushed.
+      (with-temp-directory (copy)
+        (let ((events '()))
+          (with-flushes-recorded (events)
+            (graph-db::%copy-directory-tree root copy))
+          (is (null events)))
+        (is (equal (%ck-top-names root) (%ck-top-names copy)))
+        (is-true (probe-file
+                  (merge-pathnames
+                   (format nil "checkpoints/~A/heap.dat" (%ck-name id))
+                   copy))))
+      ;; Without its checkpoints, and a file of its own.
+      (with-temp-directory (copy)
+        (graph-db::%copy-directory-tree
+         root copy :except '("checkpoints" "schema.dat"))
+        (is (equal (remove-if (lambda (name)
+                                (member name
+                                        '("checkpoints" "schema.dat")
+                                        :test #'string=))
+                              (%ck-top-names root))
+                   (%ck-top-names copy)))
+        ;; A name is left out at the top alone.
+        (is-true (probe-file (merge-pathnames "vertex/table.dat" copy)))
+        (is-true (probe-file (merge-pathnames "tx/" copy)))))))
+
+(test copy-of-a-store-is-flushed-when-asked
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (close-graph g :snapshot-p nil)
+    (with-temp-directory (parent)
+      (let* ((copy (merge-pathnames "copy/" parent))
+             (native (graph-db::%native-path copy))
+             (events '()))
+        (with-flushes-recorded (events)
+          (graph-db::%copy-directory-tree root copy :flush t))
+        (flet ((flushed-p (kind name)
+                 (member (list kind (concatenate 'string native name))
+                         events :test #'equal)))
+          (is-true (flushed-p :file "heap.dat"))
+          (is-true (flushed-p :file "vertex/table.dat"))
+          (is-true (flushed-p :directory "vertex/"))
+          (is-true (flushed-p :directory ""))
+          ;; The log too, and the directory that lists the copy.
+          (is-true (find-if (lambda (event)
+                              (and (eq :file (first event))
+                                   (search "copy/tx/log-" (second event))))
+                            events))
+          (is-true (flushed-p :directory "tx/"))
+          (is-true (member (list :directory
+                                 (graph-db::%native-path parent))
+                           events :test #'equal)))))))
+
+(defun %ck-copies-made (thunk)
+  "Run THUNK.  => the arguments of each %COPY-DIRECTORY-TREE it made."
+  (let ((calls '()))
+    (%sfl-call-noting 'graph-db::%copy-directory-tree
+                      (lambda (&rest arguments) (push arguments calls))
+                      thunk)
+    (reverse calls)))
+
+(test shadow-copy-leaves-checkpoints-out-and-is-flushed
+  (with-clocked-store (g clock sys)
+    clock sys
+    (with-transaction ((graph-db::transaction-manager g))
+      (graph-db:make-vertex :generic nil :graph g))
+    (is (integerp (graph-db:checkpoint-graph g)))
+    (let ((shadow nil) (g2 nil))
+      (unwind-protect
+           (let ((calls (%ck-copies-made
+                         (lambda ()
+                           (multiple-value-setq (shadow g2)
+                             (graph-db:shadow-store g))))))
+             (is (= 1 (length calls)))
+             (is (equal '("checkpoints") (getf (cddr (first calls))
+                                               :except)))
+             (is-true (getf (cddr (first calls)) :flush))
+             (is-true (probe-file (merge-pathnames "heap.dat" shadow)))
+             (is-false (probe-file
+                        (merge-pathnames "checkpoints/" shadow)))
+             ;; The store it was copied from keeps its own.
+             (is (= 1 (length (%ck-names (graph-db::location g2))))))
+        (when g2
+          (let ((graph-db:*graph* g2))
+            (ignore-errors (close-graph g2 :snapshot-p nil))))
+        (when shadow
+          (ignore-errors (graph-db::discard-shadow shadow)))))))
+
+(test migration-backup-leaves-checkpoints-out-and-is-flushed
+  (with-temp-directory (dir)
+    (with-temp-directory (bak)
+      (graph-db-test-scratch:delete-scratch-tree bak)
+      (let ((graph-db:*store-migrations* (make-hash-table :test 'equal)))
+        (let ((g (make-graph :sm-mig-g (namestring dir))))
+          (%sm-add-item g "a")
+          (is (integerp (graph-db:checkpoint-graph g)))
+          (close-graph g))
+        (%sm-define-item-step "ck-mig")
+        (let* ((g nil)
+               (calls (%ck-copies-made
+                       (lambda ()
+                         (setf g (open-graph
+                                  :sm-mig-g (namestring dir)
+                                  :if-migration-pending :migrate
+                                  :migration-backup (namestring bak)))))))
+          (unwind-protect
+               (progn
+                 (is (= 1 (length calls)))
+                 (is (equal '("checkpoints")
+                            (getf (cddr (first calls)) :except)))
+                 (is-true (getf (cddr (first calls)) :flush))
+                 (is-true (probe-file (merge-pathnames "schema.dat" bak)))
+                 (is-false (probe-file
+                            (merge-pathnames "checkpoints/" bak)))
+                 (is (= 1 (length (%ck-names (namestring dir))))))
+            (when g (close-graph g))))))))
+
+;;; A memory graph's other files (the plan's task 9): its image is
+;;; written whole, and the files beside it are copied at each
+;;; checkpoint, with the gate closed.
+
+(def-vertex ck-mem-doc ()
+  ((title :type string)
+   (embedding :vector-index t))
+  :ck-mem-graph)
+
+(defun %ck-mem-reset ()
+  (let ((left (graph-db:lookup-graph :ck-mem-graph)))
+    (when left
+      (ignore-errors
+       (graph-db::open-store-gate (graph-db::graph-gate left)))
+      (ignore-errors (close-graph left :snapshot-p nil)))))
+
+(defmacro with-ck-memory-graph ((g root) &body body)
+  (let ((dir (gensym "DIR")))
+    `(with-temp-directory (,dir)
+       (%ck-mem-reset)
+       (let* ((,root (namestring ,dir))
+              (,g (graph-db::make-memory-graph :ck-mem-graph ,root
+                                               :durability :relaxed)))
+         (declare (ignorable ,root))
+         (unwind-protect (let ((*graph* ,g)) ,@body)
+           (%ck-mem-reset)
+           (collect-garbage))))))
+
+(defun %ck-mem-doc (title)
+  (id (with-transaction ()
+        (make-ck-mem-doc :title title
+                         :embedding (%sg-embedding 1.0)))))
+
+(defun %ck-side-print (location)
+  "What the held files at LOCATION hold, but the image and the mark's."
+  (graph-db::%held-fingerprint
+   location :except '("graph.img" "transaction-id.dat")))
+
+(test memory-checkpoint-copies-its-other-files
+  (with-ck-memory-graph (g root)
+    (%ck-mem-doc "a")
+    (%ck-mem-doc "b")
+    (let ((id (graph-db:checkpoint-graph g)))
+      (is (integerp id))
+      (is (= id (graph-db::image-position g)))
+      (is (eql id (graph-db:graph-checkpoint-id g)))
+      (is (equal (list (%ck-name id)) (%ck-names root)))
+      (let* ((there (%ck-root root id))
+             (names (graph-db::%posix-directory-names there)))
+        (is-true (member "schema.dat" names :test #'string=))
+        (is-true (find-if (lambda (name) (search "vseg" name)) names)
+                 "no vector segment in ~S" names)
+        (is-false (member "graph.img" names :test #'string=))
+        (is (= id (%ck-mark-of there)))
+        (is (equal (%ck-side-print root) (%ck-side-print there))))))
+  ;; A memory device: its peer files.
+  (with-temp-directory (dir)
+    (let ((g (%ml-make-peer (namestring dir) :device)))
+      (unwind-protect
+           (let ((*graph* g))
+             (%pk-commit "u0")
+             (graph-db::persist-peer-pull-cursor 7 g)
+             (let* ((id (graph-db:checkpoint-graph g))
+                    (there (%ck-root (namestring dir) id))
+                    (names (graph-db::%posix-directory-names there)))
+               (dolist (name '("pull-cursor.dat" "lamport.dat"))
+                 (is-true (member name names :test #'string=)
+                          "~A is not in ~S" name names))
+               (is (equal (%ck-side-print (namestring dir))
+                          (%ck-side-print there)))))
+        (ignore-errors (close-graph g :snapshot-p nil))))))
+
+(test memory-checkpoint-keeps-one
+  (with-ck-memory-graph (g root)
+    (%ck-mem-doc "a")
+    (let ((first (graph-db:checkpoint-graph g)))
+      ;; Again with nothing written: the same position, in its place.
+      (is (eql first (graph-db:checkpoint-graph g)))
+      (is (equal (list (%ck-name first)) (%ck-names root)))
+      (%ck-mem-doc "b")
+      (let ((second (graph-db:checkpoint-graph g)))
+        (is (< first second))
+        (is (equal (list (%ck-name second)) (%ck-names root)))))))
+
+(test memory-close-takes-one
+  (with-ck-memory-graph (g root)
+    ;; The make took one, of a store that holds nothing.
+    (is (equal (list (%ck-name 0)) (%ck-names root)))
+    (%ck-mem-doc "a")
+    (close-graph g)
+    (let ((names (%ck-names root)))
+      (is (= 1 (length names)))
+      (is-false (equal (list (%ck-name 0)) names))
+      (let ((o (graph-db::open-memory-graph :ck-mem-graph root)))
+        (is (equal names
+                   (list (%ck-name (graph-db:graph-checkpoint-id o)))))
+        (is (= (graph-db::image-position o)
+               (graph-db:graph-checkpoint-id o)))
+        ;; A close that writes no image takes none.
+        (let ((*graph* o)) (%ck-mem-doc "b"))
+        (close-graph o :snapshot-p nil)
+        (is (equal names (%ck-names root)))))))
+
+(test checkpoint-graph-of-a-memory-graph-from-inside-a-write
+  (with-ck-memory-graph (g root)
+    (%ck-mem-doc "a")
+    (graph-db::with-transaction-manager-lock
+        ((graph-db::transaction-manager g))
+      (signals graph-db:checkpoint-inside-write-error
+        (graph-db:checkpoint-graph g)))
+    (graph-db::with-store-gate (g)
+      (signals graph-db:checkpoint-inside-write-error
+        (graph-db::checkpoint-memory-graph g)))
+    ;; The make's stands.
+    (is (equal (list (%ck-name 0)) (%ck-names root)))
+    (is-false (graph-db::store-gate-closed-p (graph-db::graph-gate g)))
+    ;; Writers are held while it copies, and go on after.
+    (is (integerp (graph-db:checkpoint-graph g)))
+    (%ck-mem-doc "b")
+    (is (= 2 (length (map-vertices #'identity g :collect-p t))))))
+
+(test memory-close-of-a-hub-in-session
+  ;; A device's session writes the hub's files under no manager lock:
+  ;; the close's checkpoint holds it at the gate, and is whole.
+  (with-temp-directory (dir)
+    (let* ((g (%ml-make-peer (namestring dir) :hub))
+           (stop nil) (written 0)
+           (session
+             (let ((*graph* g))
+               (%sg-thread
+                (lambda ()
+                  (loop for i from 1
+                        until stop
+                        do (ignore-errors
+                            (graph-db::record-peer-rejection
+                             g (graph-db::make-peer-rejection
+                                :op-id (id16 (1+ (mod i 200)))
+                                :origin (id16 1) :lamport i
+                                :device-seq i :condition "C"
+                                :message "M"))
+                            (graph-db::peer-observe-lamport
+                             g (+ i (graph-db::lamport-counter g)))
+                            (incf written))))))))
+      (unwind-protect
+           (progn
+             (is-true (%sg-eventually (lambda () (< 20 written))))
+             (let ((closer (%sg-thread (lambda () (close-graph g)))))
+               (is-true (%sg-ended-p closer 30)))
+             (setf stop t)
+             (is-true (%sg-ended-p session))
+             (let* ((root (namestring dir))
+                    (names (%ck-names root)))
+               (is (= 1 (length names)))
+               (let ((there (merge-pathnames
+                             (format nil "checkpoints/~A/" (first names))
+                             dir)))
+                 ;; Each whole: the list reads, the counter is 8 octets.
+                 (is (listp (with-open-file
+                                (in (merge-pathnames "rejections.dat"
+                                                     there))
+                              (with-standard-io-syntax
+                                (let ((*package*
+                                        (find-package :graph-db))
+                                      (*read-eval* nil))
+                                  (read in))))))
+                 (is (= 8 (length (%sg-octets
+                                   (merge-pathnames "lamport.dat"
+                                                    there))))))))
+        (setf stop t)
+        (ignore-errors (close-graph g :snapshot-p nil))))))
+
+(test compact-device-leaves-no-checkpoint
+  ;; On disk the store is made again; in memory its files stay.
+  (with-pv-device (g dir)
+    (pv-ship g (gen-id) (pv-data "kept" 0.5 0.5))
+    (is (integerp (graph-db:checkpoint-graph g)))
+    (is (= 1 (length (%ck-names dir))))
+    (graph-db::compact-device g)
+    (is (null (%ck-names dir)))
+    (setf g (pv-open #'open-graph dir))
+    (is (null (graph-db:graph-checkpoint-id g))))
+  (with-temp-directory (dir)
+    (let ((g (%ml-make-peer (namestring dir) :device)))
+      (unwind-protect
+           (progn
+             (is (integerp (graph-db:checkpoint-graph g)))
+             (is (= 1 (length (%ck-names (namestring dir)))))
+             (graph-db::compact-device g)
+             (is (null (%ck-names (namestring dir))))
+             (is-false (probe-file
+                        (merge-pathnames "checkpoints/" dir))))
+        (ignore-errors (close-graph g :snapshot-p nil))))))

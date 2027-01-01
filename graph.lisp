@@ -1426,7 +1426,8 @@ those apart (GH #518)."
          (ftype (function (t &key (:phase t)) t) pending-store-migrations)
          (ftype (function (t &key (:phase t) (:limit t)) t) migrate-store)
          (ftype (function (t t t) t) %set-store-migration-in-progress)
-         (ftype (function (t t) t) %copy-directory-tree))
+         (ftype (function (t t &key (:except t) (:flush t)) t)
+                %copy-directory-tree))
 
 (defun open-graph (name location &key master-p slave-p master-host replication-port
                    replication-key package (buffer-pool-p t)
@@ -1633,7 +1634,11 @@ above its mark, and would apply it unfiltered (GH #10078)."
                             migration-backup)))
                  (%close-and-clear-marker graph :snapshot-p nil)
                  (when migration-backup
-                   (%copy-directory-tree location migration-backup))
+                   ;; The way back, on the disk before a step runs;
+                   ;; a checkpoint is of no use to it.
+                   (%copy-directory-tree location migration-backup
+                                         :except '("checkpoints")
+                                         :flush t))
                  (setf graph (do-open if-not-closed))
                  (let ((bak-str (when migration-backup
                                   (namestring

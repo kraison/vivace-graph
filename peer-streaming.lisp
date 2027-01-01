@@ -1898,6 +1898,12 @@ replication logs an older engine left."
   (let ((location (%directory-pathname (location graph))))
     (checkpoint-memory-graph graph)
     (%close-and-clear-marker graph :snapshot-p nil)
+    ;; The checkpoint's copies of the peer's files hold what was
+    ;; purged as those files did (GH #10119).
+    (let ((checkpoints (%checkpoints-root location)))
+      (when (%posix-directory-p checkpoints)
+        (%delete-checkpoint-tree checkpoints)
+        (%posix-fsync-directory (%store-root location))))
     ;; The oldest first: a kill leaves a log that opens (GH #10079).
     (delete-commit-log-segments (merge-pathnames "tx/" location))
     (dolist (log (directory (merge-pathnames "tx/replication-*.log"

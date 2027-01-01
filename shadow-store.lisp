@@ -79,11 +79,17 @@ length (GH #170)."
             (write-byte 0 out))))
       destination)))
 
-(defun %copy-directory-tree (source destination)
+(defun %copy-directory-tree (source destination &key except flush)
   "Recursive file copy, SOURCE to DESTINATION, preserving sparse holes
 via %COPY-FILE-SPARSE.  Called only while the store is closed, so there
 are no mmap hazards.  NO shell-outs -- UIOP:COLLECT-SUB*DIRECTORIES
 walks SOURCE.
+
+EXCEPT lists names at the top of SOURCE to leave out, files or
+directories with all in them: a copy of a store for another use leaves
+its checkpoints/ behind.  With FLUSH, every file and directory of the
+copy is flushed, and the directory that lists DESTINATION: the copy is
+on the disk when this returns (GH #10119; #10118's review, point 7).
 
 Load-bearing, not an optimization: a fresh, empty store already reserves
 twelve ~1000MB mmap regions (heap.dat, indexes.dat, and a table.dat +
@@ -103,21 +109,37 @@ outright (GH #170)."
         (destination (%directory-pathname destination)))
     (ensure-directories-exist destination)
     (setf destination (truename destination))
-    (flet ((%rel (path)
-             (let ((rel (uiop:enough-pathname path source)))
-               (when (uiop:absolute-pathname-p rel)
-                 (error "~A did not relativize against ~A; refusing a ~
+    (labels ((%rel (path)
+               (let ((rel (uiop:enough-pathname path source)))
+                 (when (uiop:absolute-pathname-p rel)
+                   (error "~A did not relativize against ~A; refusing a ~
 self-copy (GH #307)." path source))
-               rel)))
+                 rel))
+             (left-out-p (path)
+               ;; By its first name under SOURCE.
+               (and except
+                    (let* ((rel (%rel path))
+                           (under (rest (pathname-directory rel))))
+                      (member (if under
+                                  (first under)
+                                  (file-namestring rel))
+                              except :test #'equal)))))
       (uiop:collect-sub*directories
-       source t t
+       source t
+       (lambda (dir) (not (left-out-p dir)))
        (lambda (dir)
          (ensure-directories-exist
           (merge-pathnames (%rel dir) destination))
          (dolist (file (uiop:directory-files dir))
-           (%copy-file-sparse
-            file
-            (merge-pathnames (%rel file) destination))))))
+           (unless (left-out-p file)
+             (%copy-file-sparse
+              file
+              (merge-pathnames (%rel file) destination)))))))
+    (when flush
+      (flush-directory-tree destination)
+      (%posix-fsync-directory
+       (%native-path
+        (uiop:pathname-parent-directory-pathname destination))))
     destination))
 
 ;;; Recovery policy (GH #170 Task 4).  A store's policy.dat records
@@ -305,7 +327,10 @@ via ATTACH-TO-SYSTEM-CLOCK, which needs one."))
             ;; #170, review finding I2).
             (when (probe-file shadow-location)
               (discard-shadow shadow-location))
-            (%copy-directory-tree location shadow-location)
+            ;; Not its checkpoints: a shadow is loaded and swapped
+            ;; in, and takes its own.  On the disk before it is used.
+            (%copy-directory-tree location shadow-location
+                                  :except '("checkpoints") :flush t)
             (let ((reopened (%reopen-and-resume name location clock
                                                 :read-only)))
               (values shadow-location reopened)))

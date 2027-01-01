@@ -1209,28 +1209,45 @@ the highest id applied as its position; a device's pull-pending marker,
 unless this is an open's (OPENING); an older engine's .txn files; and
 the segments before a new one that RETIRE-LOG lets go of (GH #10079,
 #10080; the spec's sections 8 and 17).  Signals
-STORE-NOT-ACCEPTING-ERROR for a store that has stopped."
-  (with-transaction-manager-lock ((transaction-manager graph))
-    ;; Part of a commit may be in its tables.
-    (check-store-not-stopped graph)
-    (let ((log (commit-log graph))
-          ;; The id the image is given: nothing is applied meanwhile.
-          (position (load-highest-transaction-id graph)))
-      ;; Or the image holds a commit that a power loss takes from the
-      ;; log (docs/tla/README.md, "SealImage").
-      (when log
-        (commit-log-flush log))
-      (write-memory-image graph)
-      (setf (image-position graph) position)
-      ;; Not an open's: what a kill took of a pull is not in this
-      ;; image, and START-REPLICATION has yet to see the marker
-      ;; (GH #573, #10080).
-      (when (and (peer-graph-p graph) (eq (peer-role graph) :device)
-                 (not opening))
-        (clear-peer-pull-pending graph))
-      (clear-memory-journal graph)
-      (when log
-        (%retire-imaged-segments graph log)))))
+STORE-NOT-ACCEPTING-ERROR for a store that has stopped.
+
+The gate is closed first, and then the manager's lock taken: the files
+beside the image are copied to checkpoints/<position>/ once the image
+is written, and several of their writers hold no manager lock
+(%CHECKPOINT-SIDE-FILES, GH #10119).  From inside a write of the same
+store, or under its manager's lock, signals
+CHECKPOINT-INSIDE-WRITE-ERROR."
+  (with-recursive-lock-held ((checkpoint-lock graph))
+    (when (or (member (graph-gate graph) *gates-entered* :test #'eq)
+              #+sbcl (sb-thread:holding-mutex-p
+                      (tried-lock-mutex
+                       (lock (transaction-manager graph)))))
+      (error 'checkpoint-inside-write-error))
+    (with-store-gate-closed ((graph-gate graph))
+      (with-transaction-manager-lock ((transaction-manager graph))
+        ;; Part of a commit may be in its tables.
+        (check-store-not-stopped graph)
+        (let ((log (commit-log graph))
+              ;; The id the image is given: nothing is applied meanwhile.
+              (position (load-highest-transaction-id graph)))
+          ;; Or the image holds a commit that a power loss takes from the
+          ;; log (docs/tla/README.md, "SealImage").
+          (when log
+            (commit-log-flush log))
+          (write-memory-image graph)
+          (setf (image-position graph) position)
+          ;; Not an open's: what a kill took of a pull is not in this
+          ;; image, and START-REPLICATION has yet to see the marker
+          ;; (GH #573, #10080).
+          (when (and (peer-graph-p graph) (eq (peer-role graph) :device)
+                     (not opening))
+            (clear-peer-pull-pending graph))
+          ;; After the marker, which the copy then lacks as the image's
+          ;; directory does; before the log lets go of anything.
+          (%checkpoint-side-files graph position)
+          (clear-memory-journal graph)
+          (when log
+            (%retire-imaged-segments graph log)))))))
 
 (defun checkpoint-memory-graph (graph)
   "Persist GRAPH's current in-RAM state to its image now, then let go of the
@@ -1247,6 +1264,12 @@ PEER-SYNC is a full resync (GH #573).  Cheap: ~0.06 s / 0.2 MB for ~800 nodes."
   (check-type graph memory-graph-mixin)
   (%write-memory-checkpoint graph)
   graph)
+
+(defmethod checkpoint-graph ((graph memory-graph-mixin))
+  "CHECKPOINT-MEMORY-GRAPH.  => the image's position, which is also
+the id of the checkpoint of the files beside it."
+  (checkpoint-memory-graph graph)
+  (image-position graph))
 
 (defun %open-memory-graph-1 (graph name path schema-file
                              &key package peer-role origin-id peer-host
@@ -1301,6 +1324,8 @@ caller's abort guard.  Returns GRAPH."
       ;; skipped below: a rebuild sweep would materialize every LZNODE blob.
       (unless (lazy-p graph)
         (restore-vector-segments graph))
+      ;; As OPEN-GRAPH: the checkpoint's id, before the log is opened.
+      (setf (graph-checkpoint-id graph) (%sweep-checkpoints path))
       (open-store-log graph)
       (check-replay-role graph)
       (flet ((replay ()

@@ -296,6 +296,24 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A memory graph's checkpoint copies the files beside its image,
+  and holds writers at the gate** (#10119). `checkpoint-memory-graph`,
+  and each close that writes an image, now copy the schema, the views,
+  the vector segments and a peer's files to `checkpoints/<position>/`,
+  flushed before the rename, and delete the copy before: those files
+  are written in place, and the image, which is written whole, does
+  not hold them. `checkpoint-graph` on a memory graph does the same
+  and returns the image's position. The checkpoint closes the store's
+  gate before it takes the manager's lock, so a call from inside a
+  write of the same store, or under the manager's lock, now signals
+  `checkpoint-inside-write-error` where the recursive lock used to let
+  it through. `compact-device` deletes a memory device's
+  `checkpoints/`.
+- **A shadow copy and a migration's backup are on the disk when they
+  are used, and leave `checkpoints/` out** (#10119; #10118's review).
+  `shadow-store` and `open-graph :migration-backup` flush every file
+  and directory of the copy they make, and the directory that lists
+  it.
 - **A scan of a type that a store holds no node of no longer grows
   the store's type index** (#10119). Type ids come from the registry
   that every store of a system directory shares, so a store's type
