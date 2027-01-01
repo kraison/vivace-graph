@@ -427,7 +427,10 @@ INHERITED-MARKER is set when a recovering open found a .dirty marker
 already there (GH #518): an abort must leave that one.  MARKER is the
 location whose marker this open or make wrote where none was, before
 its first write (GH #10118)."
-  raw graph mutated inherited-marker marker)
+  raw graph mutated inherited-marker marker
+  ;; (ID RECORDS) once this open restored the store from its checkpoint
+  ;; ID and replayed RECORDS of its log above it (GH #10120).
+  restored)
 
 (defun %close-open-resource (r)
   "Best-effort close of one fd-bearing resource R of unknown runtime
@@ -996,7 +999,7 @@ policy.dat's ~S; the file wins."
                               spatial-max-cells system-clock shadow-p
                               recovery-policy initial-accepting-state
                               if-not-closed durability replication-filter
-                              log-keep-size)
+                              log-keep-size restore-p)
   ;; Private body of OPEN-GRAPH (GH #224): everything that opens an fd
   ;; or registers the graph lives here, wrapped by OPEN-GRAPH's
   ;; UNWIND-PROTECT.  STATE is a (RAW . GRAPH) cons this function
@@ -1008,6 +1011,17 @@ policy.dat's ~S; the file wins."
         (schema-file (format nil "~A/schema.dat" location)))
     (unless (probe-file path)
       (error "Unable to open graph location ~A" path))
+    ;; Files that are not trusted are put back from the store's
+    ;; checkpoint before one of them is read, on the caller's own
+    ;; word to recover (store-restore.lisp, GH #10120).  What follows
+    ;; then finds this boot's marker: the open after a kill.
+    (unless shadow-p
+      (let ((id (restore-at-open location
+                                 (and restore-p
+                                      (eq if-not-closed :recover))
+                                 :device-p (eq peer-role :device))))
+        (when id
+          (setf (%gos-restored state) (list id 0)))))
     ;; Before anything is touched: the next open is told the same.
     (when (probe-file (format nil "~A/tx/~A" location *log-in-doubt-name*))
       (error 'log-behind-data-error
@@ -1326,8 +1340,12 @@ policy.dat's ~S; the file wins."
                 (prepare-count-recovery graph crash-recovery-p))
           (delete-left-files (transaction-manager graph) :wait t)
           ;; The .txn files first: where both are, the files are older.
-          (recover-transactions graph)
-          (replay-commit-log graph)
+          (let ((*replay-segment-rebuilds* '()))
+            (recover-transactions graph)
+            (let ((replayed (replay-commit-log graph)))
+              (when (%gos-restored state)
+                (setf (second (%gos-restored state)) replayed)))
+            (rebuild-mismatched-segments graph))
           ;; What the store holds now may go from its log (GH #10080).
           (if (uses-commit-log-p graph)
               (retire-log-at-open graph)
@@ -1581,9 +1599,18 @@ above its mark, and would apply it unfiltered (GH #10078)."
                         :recovery-policy recovery-policy
                         :initial-accepting-state initial-accepting-state
                         :if-not-closed inc
+                        :restore-p (eq if-not-closed :recover)
                         :durability durability
                         :log-keep-size log-keep-size)
-                     (setf done t))
+                     (setf done t)
+                     ;; Last, with the store open: a handler that
+                     ;; leaves has the store all the same.
+                     (let ((restored (%gos-restored state)))
+                       (when restored
+                         (warn 'store-restored-warning
+                               :location location
+                               :checkpoint (first restored)
+                               :replayed (second restored)))))
                  (unless done (%abort-graph-open state))))))
     ;; Step 1: :SLAVE-P or :SHADOW-P skips the migration check (#636).
     (when (or slave-p shadow-p)

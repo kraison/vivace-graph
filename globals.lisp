@@ -179,6 +179,12 @@ CALL-WITH-TRANSACTION is about to begin; NIL: the store's.")
 commit log did: a .txn file for each commit, and replication logs.  The
 store stays so until it is closed.  Not for an application (GH #10078).")
 
+(defvar *replay-segment-rebuilds* :none
+  "A list, during an open's replay, of the vector segments, (OWNER .
+SLOT), that a replayed vector did not fit: each is built again from the
+nodes after the replay (GH #10120).  :NONE at any other time: then a
+vector of another width than its segment's signals.")
+
 (defvar *refuse-untrusted-files* nil
   "True when an open under :IF-NOT-CLOSED :RECOVER refuses a store whose
 files may be torn and that has no checkpoint to restore from

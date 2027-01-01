@@ -13,6 +13,30 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **An open restores a store from its checkpoint after a power loss**
+  (#10120). With `:if-not-closed :recover` from its caller,
+  `open-graph` now looks before it reads a file of the store. When the
+  store's marker is of another boot of the machine, or a flush of its
+  commit log failed in an earlier boot, and the store has a whole
+  checkpoint that its log reaches back to, the open replaces the
+  store's files by the checkpoint's, replays the log above it, and
+  signals `store-restored-warning` with the checkpoint's id and the
+  number of records replayed. The restore notes itself in
+  `checkpoints/restoring` first, so a power loss or a kill during it
+  is met by the next open, which restores again. It leaves the log,
+  the dumps, the checkpoint, and a store's conflicts, rejections,
+  policy and migration record as they were, and asks for the room it
+  needs before it touches anything (`disk-room-low-error`). A store
+  whose checkpoint is older than a change without a log record
+  refuses with `unlogged-change-error` (restart `restore-anyway`). A
+  store with no checkpoint that can be used is opened as before, with
+  `files-not-trusted-warning`; under `*refuse-untrusted-files*`, which
+  is off until a store takes checkpoints by itself (#10122), it
+  refuses with `no-whole-checkpoint-error` (restart `trust-files`). A
+  device's store is not restored yet (#10121). A store whose log was
+  in doubt could not be opened at all before; after a restart it now
+  can, when it has a checkpoint.
+
 - **`store-open-finding` says what an open of a store would find, by
   its files alone** (#10120): `:restoring` (a restore from a
   checkpoint was cut), `:log-in-doubt-now` and `:log-in-doubt` (a
@@ -305,6 +329,15 @@ between releases; cutting a release renames it to the new version and dates it.
   `docs/windows.md`, "REST users", says how to do without `htpasswd`.
 
 ### Changed
+
+- **An open's replay applies each record of the commit log as it reads
+  it** (#10120), where it gathered every record above the store's mark
+  in memory first: above a checkpoint the log has no bound. A replayed
+  vector of another width than its segment's, which a restore across a
+  `reset-vector-segment` can meet, no longer fails the open: the
+  segment is built again from the nodes after the replay.
+  `segment-put` signals `vector-dimension-mismatch`, an `error` as
+  before.
 
 - **`reset-vector-segment`, `delete-view` and `replay` of a dump into
   an open store each end with a checkpoint** (#10120). No log record

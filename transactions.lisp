@@ -1995,7 +1995,32 @@ process is out of address space."
        new-ids))))
 
 (defgeneric apply-tx-write-to-vector-segments (write graph)
-  (:method (write graph) (declare (ignore write graph)) nil))
+  (:method (write graph) (declare (ignore write graph)) nil)
+  ;; In an open's replay a segment may be of another width than the
+  ;; vectors the log holds for it: one restored from before a reset
+  ;; that the caller chose to restore across.  It is built again from
+  ;; the nodes after the replay (REBUILD-MISMATCHED-SEGMENTS).
+  (:method :around (write graph)
+    (declare (ignorable graph))
+    (if (eq *replay-segment-rebuilds* :none)
+        (call-next-method)
+        (handler-case (call-next-method)
+          (vector-dimension-mismatch ()
+            (let ((node (node write)))
+              (dolist (slot (node-vector-index-slots (class-of node)))
+                (pushnew (%segment-key node slot)
+                         *replay-segment-rebuilds* :test #'equal))))))))
+
+(defun rebuild-mismatched-segments (graph)
+  "Build again each vector segment of GRAPH that the replay marked, at
+the width its nodes have now.  => how many."
+  (let ((keys (if (listp *replay-segment-rebuilds*)
+                  *replay-segment-rebuilds*
+                  '())))
+    (dolist (key keys (length keys))
+      (log:warn "Vector segment ~A was of another width than the ~
+vectors the log holds for it; building it again from the nodes." key)
+      (rebuild-vector-segment graph (car key) (cdr key) :dimension t))))
 
 (defmethod apply-tx-write-to-vector-segments ((write tx-create) graph)
   (let ((node (node write)))
@@ -4786,21 +4811,31 @@ newest's count work can be in doubt (GH #521)."
 (defun replay-commit-log (graph)
   "Apply the records of GRAPH's commit log above its REPLAY-FLOOR, the
 highest id applied, in order, and nothing else (GH #10077; spec, section
-6).  At most the first of them was applied in part."
-  (let ((log (commit-log graph)))
+6).  At most the first of them was applied in part.  The log is read
+twice, and each record applied as it is read the second time: above a
+checkpoint it has no bound (GH #10120).  => how many were applied."
+  (let ((log (commit-log graph))
+        (count 0))
     (when log
-      (let ((records '()))
-        (map-commit-log (lambda (id kind body)
-                          (when (or (= kind +log-transaction+)
-                                    (= kind +log-peer-op+))
-                            (push (list id kind body) records)))
-                        log :above (replay-floor graph))
-        (when records
-          (check-disk-room graph (reduce #'+ records
-                                         :key (lambda (record)
-                                                (length (third record))))))
-        (loop for ((id kind body) . more) on (nreverse records)
-              do (%replay-record graph id kind body (null more)))))))
+      (let ((floor (replay-floor graph))
+            (last 0) (octets 0))
+        (flet ((ours-p (kind)
+                 (or (= kind +log-transaction+) (= kind +log-peer-op+))))
+          (map-commit-log (lambda (id kind body)
+                            (when (ours-p kind)
+                              (setf last id)
+                              (incf octets (length body))))
+                          log :above floor)
+          (when (plusp last)
+            (check-disk-room graph octets)
+            ;; UPTO: nothing the replay itself appends is read.
+            (map-commit-log (lambda (id kind body)
+                              (when (ours-p kind)
+                                (%replay-record graph id kind body
+                                                (= id last))
+                                (incf count)))
+                            log :above floor :upto last)))))
+    count))
 
 
 ;;; Recovering/restoring transactions

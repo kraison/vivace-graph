@@ -584,6 +584,15 @@ exhausted."
               (%seg-grow segment)              ; returns old-cap = first fresh slot
               live)))))
 
+(define-condition vector-dimension-mismatch (error)
+  ((length :initarg :length :reader vector-mismatch-length)
+   (dimension :initarg :dimension :reader vector-mismatch-dimension))
+  (:report (lambda (c s)
+             (format s "vector length ~D does not match segment ~
+dimension ~D"
+                     (vector-mismatch-length c)
+                     (vector-mismatch-dimension c)))))
+
 (defun segment-put (segment id vector)
   "Store VECTOR under the 16-byte ID.  Overwrites if ID is present; else takes a
 free slot (or the next free index, growing the segment if necessary).  Returns
@@ -598,8 +607,9 @@ run under this lock."
   (with-write-lock ((segment-lock segment))
     (check-type vector (simple-array single-float (*)))
     (unless (= (length vector) (segment-dimension segment))
-      (error "vector length ~D does not match segment dimension ~D"
-             (length vector) (segment-dimension segment)))
+      (error 'vector-dimension-mismatch
+             :length (length vector)
+             :dimension (segment-dimension segment)))
     (%seg-check-id id)
     (let ((existing (%seg-slot-of segment id)))
       (if existing
