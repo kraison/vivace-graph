@@ -1386,6 +1386,10 @@ policy.dat's ~S; the file wins."
           ;; replay could not settle them, then any declaration the
           ;; sidecar did not cover is built.
           (finish-count-recovery graph count-scan-p)))
+      ;; A kill between the two raises of a change without a record
+      ;; left tx/'s count ahead (store-gate.lisp, GH #10120).
+      (when (%gos-inherited-marker state)
+        (settle-unlogged-count location))
       (when slave-p
         (setf (master-host graph) master-host))
       ;; TRANSACTION-MANAGER is already installed -- see above, before the

@@ -409,3 +409,92 @@ cannot be read is (NAME :GONE NIL)."
                   (error () (list name :gone nil)))
                 prints))))
     (sort prints #'string< :key #'first)))
+
+;;; The count of changes that have no log record (GH #10120; the
+;;; checkpoint design, section 8).  tx/unlogged, which no restore
+;;; touches, is raised and flushed before such a change; unlogged.dat,
+;;; a held file, is raised after it, past the gate.  A checkpoint whose
+;;; copy of the second is below the first lacks a change, or has half
+;;; of one: no restore is made from it (USABLE-CHECKPOINT).
+
+(defun %unlogged-file (location held)
+  (%store-file location (if held "unlogged.dat" "tx/unlogged")))
+
+(defun unlogged-count (location &key held)
+  "How many changes without a log record the store at LOCATION has
+begun, by tx/unlogged, or with HELD by unlogged.dat, which a
+checkpoint copies: LOCATION may be a checkpoint's directory.  0 for a
+file that is not there, or that was cut before its first flush."
+  (let ((file (%unlogged-file location held))
+        (octets (make-byte-vector 8)))
+    (if (and (probe-file file)
+             (= 8 (with-open-file (in file
+                                      :element-type '(unsigned-byte 8))
+                    (read-sequence octets in))))
+        (deserialize-uint64 octets 0)
+        0)))
+
+(defun %write-unlogged (location held count)
+  "Make COUNT the count of LOCATION in tx/, flushed, or with HELD in
+unlogged.dat, which the caller writes past the gate."
+  (let* ((file (%unlogged-file location held))
+         (new-p (not (probe-file file)))
+         (octets (make-byte-vector 8)))
+    (serialize-uint64 octets count 0)
+    (when (and held *tripwire-roots*) (%tripwire-check file))
+    (ensure-directories-exist file)
+    (with-open-file (out file :direction :output :if-exists :overwrite
+                              :if-does-not-exist :create
+                              :element-type '(unsigned-byte 8))
+      (write-sequence octets out))
+    (unless held
+      (%flush-written (%native-path file) :new-p new-p))
+    count))
+
+(defun settle-unlogged-count (location)
+  "Make the held count of LOCATION the one in its tx/: an open after a
+kill, and a restore.  A kill between the two raises left the first
+ahead, and every later checkpoint would hold the lower one."
+  (let ((count (unlogged-count location)))
+    (unless (= count (unlogged-count location :held t))
+      (%write-unlogged location t count))
+    count))
+
+(defun %counts-changes-p (graph)
+  "True when GRAPH is an open store that can take a checkpoint: a make
+has none to be behind (a replay at a make), nor has a shadow."
+  (and (graph-open-p graph)
+       (commit-log graph)
+       (not (graph-shadow-p graph))
+       t))
+
+(defun call-with-unlogged-change (function graph)
+  "Call FUNCTION, which changes GRAPH's files in a way no log record
+says and no open does again.  The count in tx/ is raised and flushed
+first; the held one after, past the gate, on every way out; and on a
+normal return a checkpoint is taken before this returns, so that none
+older stands.  One such change of a store runs at a time.  Signals
+CHECKPOINT-INSIDE-WRITE-ERROR from inside a write of the store, before
+anything is done.  Trap: writers of the store wait for the
+checkpoint's copy; a checkpoint that signals leaves the change made,
+and the one before it is not restored from (GH #10120, decision 6)."
+  (if (not (%counts-changes-p graph))
+      (funcall function)
+      (let ((location (location graph)))
+        ;; Before the lock, as CHECKPOINT-GRAPH: the lock's holder
+        ;; waits for the gate.
+        (when (inside-store-write-p graph)
+          (error 'checkpoint-inside-write-error))
+        (with-recursive-lock-held ((unlogged-lock graph))
+          (%write-unlogged location nil (1+ (unlogged-count location)))
+          (multiple-value-prog1
+              (unwind-protect (funcall function)
+                (with-store-gate (graph)
+                  (%write-unlogged location t
+                                   (unlogged-count location))))
+            (checkpoint-graph graph))))))
+
+(defmacro with-unlogged-change ((graph) &body body)
+  "BODY as a change of GRAPH that has no log record
+(CALL-WITH-UNLOGGED-CHANGE)."
+  `(call-with-unlogged-change (lambda () ,@body) ,graph))

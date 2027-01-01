@@ -153,3 +153,130 @@
        (lambda () (%rst-migration-record g root)))
       (is (eql 0 behind)
           "the log was ~A octets behind at the record's flush" behind))))
+
+;;; The count of changes without a log record (the plan's task 3).
+
+(defun %rst-counts (root)
+  "(TX HELD): the count in ROOT's tx/ and the one among its held files."
+  (list (graph-db::unlogged-count root)
+        (graph-db::unlogged-count root :held t)))
+
+(defun %rst-root (g)
+  (namestring (graph-db::location g)))
+
+(test count-starts-at-nothing
+  (with-ck-graph (g root)
+    (is (equal '(0 0) (%rst-counts root)))
+    (%ck-commit "a" 1)
+    (graph-db:checkpoint-graph g)
+    (is (equal '(0 0) (%rst-counts root)))
+    (is-false (probe-file (concatenate 'string root "tx/unlogged")))))
+
+(test an-unlogged-change-raises-both-and-ends-with-a-checkpoint
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (let ((before (graph-db:checkpoint-graph g))
+          (events '()) (seen nil))
+      (with-flushes-recorded (events)
+        (graph-db::with-unlogged-change (g)
+          ;; tx/'s is raised, and on the disk, before the change begins.
+          (setf seen (list (%rst-counts root)
+                           (and (find-if (lambda (event)
+                                           (search "tx/unlogged"
+                                                   (second event)))
+                                         events)
+                                t)))
+          (%ck-commit "b" 2)))
+      (is (equal '((1 0) t) seen))
+      (is (equal '(1 1) (%rst-counts root)))
+      ;; It returned after a checkpoint that holds the new count.
+      (let ((id (graph-db:graph-checkpoint-id g)))
+        (is (> id before))
+        (is (equal (list (%ck-name id)) (%ck-names root)))
+        (is (= 1 (graph-db::unlogged-count (%ck-root root id)
+                                           :held t)))))))
+
+(test a-change-that-fails-leaves-the-counts-equal
+  (with-ck-graph (g root)
+    (signals simple-error
+      (graph-db::with-unlogged-change (g) (error "no")))
+    (is (equal '(1 1) (%rst-counts root)))
+    ;; And takes no checkpoint: the next one holds what it left.
+    (is (null (%ck-names root)))))
+
+(test a-counted-change-refuses-from-inside-a-write
+  (with-ck-graph (g root)
+    (signals graph-db:checkpoint-inside-write-error
+      (graph-db::with-store-gate (g)
+        (graph-db::with-unlogged-change (g) nil)))
+    (is (equal '(0 0) (%rst-counts root)))))
+
+(test each-counted-change-counts
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory :reopen t)
+      (let ((root (%rst-root g)))
+        (flet ((tx () (first (%rst-counts root))))
+          ;; What the open does again does not count.
+          (let ((doc (with-transaction ()
+                       (make-sg-doc :title "d"
+                                    :embedding (%sg-embedding 1.0)))))
+            (with-transaction () (make-sg-thing :label "a"))
+            (with-transaction () (graph-db:mark-deleted doc)))
+          (unless memory (graph-db::gc-heap g))
+          (graph-db::set-store-recovery-policy root :derivable)
+          (is (= 0 (tx)))
+          ;; Nor a reset with no segment to drop.
+          (is-true (graph-db::reset-vector-segment g 'sg-doc 'embedding))
+          (is (= 1 (tx)))
+          (is-false (graph-db::reset-vector-segment g 'sg-doc
+                                                    'embedding))
+          (is (= 1 (tx)))
+          (graph-db:delete-view g 'sg-thing 'sg-by-label)
+          (is (= 2 (tx)))
+          (let ((n 2))
+            (unless memory
+              (with-temp-directory (empty)
+                (graph-db:replay g (namestring empty) :graph-db/test
+                                 :check-integrity-p nil))
+              (setf n 3))
+            (is (equal (list n n) (%rst-counts root)))
+            ;; Each ended with a checkpoint: the last holds the count.
+            (let ((id (graph-db:graph-checkpoint-id g)))
+              (is-true id)
+              (is (= n (graph-db::unlogged-count (%ck-root root id)
+                                                 :held t))))))))))
+
+(test a-store-that-is-not-open-counts-nothing
+  ;; A replay at a make runs before the store can take a checkpoint,
+  ;; and has none to be behind.
+  (with-ck-graph (g root)
+    (let ((ran nil))
+      (setf (graph-db::graph-open-p g) nil)
+      (unwind-protect
+           (graph-db::with-unlogged-change (g) (setf ran t))
+        (setf (graph-db::graph-open-p g) t))
+      (is-true ran)
+      (is (equal '(0 0) (%rst-counts root)))
+      (is (null (%ck-names root))))))
+
+(test an-open-after-a-kill-settles-the-count
+  ;; A kill between the two raises leaves tx/'s ahead: every later
+  ;; checkpoint would hold the lower one.
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (graph-db::%write-unlogged root nil 3)
+    (is (equal '(3 0) (%rst-counts root)))
+    (with-temp-directory (dir)
+      (let ((copy (namestring dir)))
+        (graph-db::%copy-directory-tree root dir)
+        (let ((*graph* (%ck-open copy)))
+          (is (equal '(3 3) (%rst-counts copy)))
+          (is (equal '(("a" . 1)) (%ck-things *graph*))))))))
+
+(test gate-holds-a-counted-change
+  (dolist (memory '(nil t))
+    (with-sg-graph (g :memory memory)
+      (is-true (%sg-held-p
+                g (lambda ()
+                    (graph-db::with-unlogged-change (g) nil))))
+      (is (equal '(1 1) (%rst-counts (%rst-root g)))))))

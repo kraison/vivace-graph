@@ -1348,6 +1348,8 @@ caller's abort guard.  Returns GRAPH."
             ;; (rebuild-on-open fallback).
             (progn (replay)
                    (restore-views graph)))))
+    ;; As OPEN-GRAPH after a kill (store-gate.lisp, GH #10120).
+    (settle-unlogged-count path)
     ;; A changed :SPATIAL-PRECISION declaration re-grids its index here, as
     ;; INSTALL-SPATIAL-INDEXES does on disk; after the journal replay so the
     ;; rebuild sees every node (GH #66).

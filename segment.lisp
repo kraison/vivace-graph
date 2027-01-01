@@ -818,6 +818,29 @@ still hold a vector in the slot; clear them first"
                      (vector-segment-in-use-slot c)
                      (vector-segment-in-use-count c)))))
 
+(defun %drop-vector-segment (graph owner slot-name key path)
+  "RESET-VECTOR-SEGMENT's work on the segment KEY of OWNER at PATH."
+  ;; The function, not its macro: that lives in transactions.lisp,
+  ;; compiled after this file.  Past the gate: it deletes the file.
+  (%call-with-gate-and-manager-lock
+   (lambda ()
+     (let ((held 0))
+       (%sweep-vector-index-owner
+        (lambda (node)
+          (unless (deleted-p node)
+            (when (%node-segment-value node slot-name)
+              (incf held))))
+        graph owner)
+       (when (plusp held)
+         (error 'vector-segment-in-use :owner owner :slot slot-name
+                                       :count held)))
+     (let ((old (gethash key (vector-segments graph))))
+       (remhash key (vector-segments graph))
+       (when old (close-vector-segment old))
+       (ignore-errors (%delete-file path))
+       (and old t)))
+   graph))
+
 (defun reset-vector-segment (graph class-name slot-name)
   "Drop the (owner of CLASS-NAME, SLOT-NAME) segment so the next conforming
 write recreates it, at that write's dimension: the supported way to change
@@ -836,26 +859,14 @@ a scan in flight and a reader holding the old object gets SEGMENT-CLOSED
       (error 'query-precondition-error
              :reason (format nil "~A.~A is not a :vector-index slot"
                              class-name slot-name)))
-    ;; The function, not its macro: that lives in transactions.lisp,
-    ;; compiled after this file.  Past the gate: it deletes the file.
-    (%call-with-gate-and-manager-lock
-     (lambda ()
-       (let ((held 0))
-         (%sweep-vector-index-owner
-          (lambda (node)
-            (unless (deleted-p node)
-              (when (%node-segment-value node slot-name)
-                (incf held))))
-          graph owner)
-         (when (plusp held)
-           (error 'vector-segment-in-use :owner owner :slot slot-name
-                                         :count held)))
-       (let ((old (gethash key (vector-segments graph))))
-         (remhash key (vector-segments graph))
-         (when old (close-vector-segment old))
-         (ignore-errors (%delete-file path))
-         (and old t)))
-     graph)))
+    ;; No log record says a reset, and a restore from before one would
+    ;; bring the old width back: it counts, and ends with a checkpoint
+    ;; (GH #10120, decision 6).  Not where there is nothing to drop.
+    (flet ((drop ()
+             (%drop-vector-segment graph owner slot-name key path)))
+      (if (or (gethash key (vector-segments graph)) (probe-file path))
+          (call-with-unlogged-change #'drop graph)
+          (drop)))))
 
 (defun rebuild-vector-segment-batched (graph owner-name slot-name
                                        &key (batch-size 5000) progress-fn)

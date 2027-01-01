@@ -205,8 +205,11 @@ that is declared; the caller must regenerate one that is not (GH
 
 (defmethod delete-view :around ((graph graph) (class-name symbol)
                                 (view-name symbol))
-  ;; It frees the index's pages: the gate, then the group's lock.
-  (with-store-gate (graph) (call-next-method)))
+  ;; It frees the index's pages: the gate, then the group's lock.  No
+  ;; log record says it, and a restore from before it would bring the
+  ;; view back: it counts, and ends with a checkpoint (GH #10120).
+  (with-unlogged-change (graph)
+    (with-store-gate (graph) (call-next-method))))
 
 (defmethod delete-view ((graph graph) (class-name symbol) (view-name symbol))
   "Delete this view's index"

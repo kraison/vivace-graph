@@ -297,6 +297,20 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **`reset-vector-segment`, `delete-view` and `replay` of a dump into
+  an open store each end with a checkpoint** (#10120). No log record
+  says any of the three, so a restore from a checkpoint taken before
+  one would bring back the old segment width, the view, or a store
+  without the dump's nodes. Each now takes a checkpoint before it
+  returns, and writers of the store wait for its copy. A store counts
+  such changes in two files, `tx/unlogged`, raised and flushed before
+  the change, and `unlogged.dat`, which a checkpoint copies; a
+  checkpoint whose copy is behind is not restored from. From inside a
+  write of the same store each of the three now signals
+  `checkpoint-inside-write-error`, before anything is changed. A
+  reset with no segment to drop, and a `replay` at a make, do none of
+  this.
+
 - **A checkpoint no longer holds four files, and each is flushed at
   its write instead** (#10120): a hub's `conflicts.dat` and
   `rejections.dat`, a store's `policy.dat` and its `migrations.sexp`.
