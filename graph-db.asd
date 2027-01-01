@@ -67,9 +67,10 @@
                #+(or sbcl lispworks ecl) (:file "rw-lock" :depends-on ("queue"))
                #+win32 (:file "win32-map" :depends-on ("posix"))
                #+(or sbcl lispworks ecl)
-               (:file "mmap" :depends-on ("rw-lock" "posix"
+               (:file "mmap" :depends-on ("rw-lock" "posix" "store-gate"
                                           #+win32 "win32-map"))
-               #-(or sbcl lispworks ecl) (:file "mmap" :depends-on ("queue" "posix"))
+               #-(or sbcl lispworks ecl)
+               (:file "mmap" :depends-on ("queue" "posix" "store-gate"))
                (:file "pcons" :depends-on ("mmap"))
                (:file "node-id" :depends-on ("package" "globals" "posix"))
                (:file "buffer-pool" :depends-on ("pcons" "node-id"))
@@ -405,8 +406,9 @@ and read-only neighborhood exploration."
 (defsystem graph-db/test-scratch
   :name "VivaceGraph shared test scratch-space manager"
   :description "Per-run scratch parent + stale sweep for all suites (GH #214)."
-  ;; On Windows only the engine can tell a link (GH #10010).
-  :depends-on ((:feature :win32 :graph-db/core))
+  ;; It turns the engine's tripwire on for every test system (GH
+  ;; #10119); on Windows only the engine can tell a link (GH #10010).
+  :depends-on (:graph-db/core)
   :pathname "tests/"
   :components ((:file "scratch")))
 
@@ -748,7 +750,9 @@ cl-temporal-extent."
   ;; :graph-db/perf-test is load-only here: perf/check-tests exercises the
   ;; pure check-perf comparison logic (GH #253); no benchmark ever runs.
   :depends-on (:graph-db :graph-db/test-scratch :graph-db/perf-test
-               :fiveam :drakma)
+               :fiveam :drakma
+               ;; who uses a macro (store-gate-tests, GH #10119)
+               (:feature :sbcl (:require "sb-introspect")))
   :pathname "tests/"
   :serial t
   :components ((:file "package")

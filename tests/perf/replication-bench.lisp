@@ -645,7 +645,7 @@ for the replication threads, and set back at the end.  Leaves log4cl at
             *lisp-impl* scale)
     (finish-output)
     (unwind-protect
-         (progn
+         (with-gate-tripwire-off
            (%rb-globals (make-temp-directory))
            (dolist (bench (append only also))
              (funcall bench))

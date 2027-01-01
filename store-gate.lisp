@@ -25,6 +25,14 @@
 (defvar *gates-entered* '()
   "The gates this thread is past.")
 
+;; The tests' tripwire, below.
+(defvar *gate-tripwire* nil
+  "True in the test systems (tests/scratch.lisp); NIL for a consumer.")
+
+(defvar *tripwire-roots* '()
+  "The roots, as the system reads them, of the stores whose gate a
+checkpoint holds closed now, while *GATE-TRIPWIRE* is on.")
+
 (defmacro %gate-surely ((&body protected) &body cleanup)
   "PROTECTED, then CLEANUP, which no interrupt keeps from running
 whole.  PROTECTED is open to interrupts only inside %GATE-OPENLY.  On
@@ -112,8 +120,14 @@ the store's files (GH #10119)."))
            (%gate-leave gate)))))))
 
 (defun call-with-store-gate (function graph)
-  "Call FUNCTION past GRAPH's gate (%CALL-WITH-GATE)."
-  (%call-with-gate function (graph-gate graph)))
+  "Call FUNCTION past GRAPH's gate (%CALL-WITH-GATE).  Under the
+tests' tripwire, a thread that comes with one of the store's locks in
+hand signals GATE-ORDER-ERROR."
+  (let ((gate (graph-gate graph)))
+    (when (and *gate-tripwire* gate
+               (not (member gate *gates-entered* :test #'eq)))
+      (%check-gate-order graph))
+    (%call-with-gate function gate)))
 
 (defmacro with-store-gate ((graph) &body body)
   "BODY past GRAPH's gate: it may write the store's held files.  Enter
@@ -174,3 +188,146 @@ every way out."
             (%gate-openly ,@body))
          (when (eq (store-gate-closed-by ,g) (bt:current-thread))
            (open-store-gate ,g))))))
+
+;;; The tripwire: a switch for the tests that catches a writer the gate
+;;; missed (GH #10119; the plan's task 3).  Three parts: the order a
+;;; thread takes the gate in, a check in the writers that names the
+;;; writer, and a fingerprint of the held files around a copy
+;;; (checkpoint.lisp).
+
+(defparameter *gate-order-slots*
+  '(views-lock watermark-lock txn-lock lamport-lock peer-conflicts-lock
+    peer-rejections-lock field-stamps-lock node-origins-lock
+    disclosures-lock)
+  "The slots of a graph that hold a lock a thread may not have in hand
+when it enters the gate.")
+
+(defun %gate-order-locks (graph)
+  "=> the locks of GRAPH's store that a thread may not hold when it
+enters the gate, each as (NAME . LOCK): the manager's, the schema's and
+those of *GATE-ORDER-SLOTS* that GRAPH has."
+  (let ((locks '()))
+    (flet ((slot (name)
+             (and (slot-exists-p graph name)
+                  (slot-boundp graph name)
+                  (slot-value graph name))))
+      (let ((manager (slot 'transaction-manager)))
+        (when manager
+          (push (cons 'transaction-manager
+                      (tried-lock-mutex (lock manager)))
+                locks)))
+      (let ((schema (slot 'schema)))
+        (when (and schema (schema-lock schema))
+          (push (cons 'schema-lock (schema-lock schema)) locks)))
+      (dolist (name *gate-order-slots*)
+        (let ((lock (slot name)))
+          (when lock
+            (push (cons name lock) locks)))))
+    (nreverse locks)))
+
+(defun %check-gate-order (graph)
+  "Signal GATE-ORDER-ERROR when this thread holds a lock of GRAPH's
+store that is taken after the gate.  SBCL alone can tell."
+  (declare (ignorable graph))
+  #+sbcl
+  (loop for (name . lock) in (%gate-order-locks graph)
+        when (sb-thread:holding-mutex-p lock)
+          do (error 'gate-order-error :lock name :graph graph)))
+
+(defparameter *gate-free-names* '("transaction-id.dat" "policy.dat")
+  "The held files that are written outside the gate: the mark of a
+commit without a record, and the recovery policy, replaced whole.  A
+checkpoint writes its own copy of the first (checkpoint.lisp).")
+
+(defun %gate-free-name-p (relative)
+  "True when RELATIVE, a file's name under a store's root, may be
+written by a thread that is not past the gate: *GATE-FREE-NAMES*, and a
+name that ends in .tmp, which a rename puts in place."
+  (or (member relative *gate-free-names* :test #'string=)
+      (let ((at (- (length relative) 4)))
+        (and (plusp at) (string= ".tmp" relative :start2 at)))))
+
+(defun %gated-name-p (relative)
+  "True when RELATIVE names a file that a checkpoint holds and that
+only a thread past the gate may write."
+  (and (plusp (length relative))
+       (not (member (subseq relative 0 (position #\/ relative))
+                    *unheld-names* :test #'string=))
+       (not (%gate-free-name-p relative))))
+
+(defun %tripwire-normal (path)
+  "PATH as the system reads it, with each run of slashes made one."
+  (let ((native (%native-path path)))
+    (if (search "//" native)
+        (with-output-to-string (out)
+          (loop for last = nil then ch
+                for ch across native
+                unless (and (char= ch #\/) (eql last #\/))
+                  do (write-char ch out)))
+        native)))
+
+(defun %tripwire-check (path)
+  "Signal GATE-PASSED-ERROR when PATH is a gated file of a store in
+*TRIPWIRE-ROOTS*: its gate is closed, and something writes it."
+  (let ((native (%tripwire-normal path)))
+    (dolist (listed *tripwire-roots*)
+      (let* ((root (%tripwire-normal listed))
+             (length (length root))
+             (under (if (char= #\/ (char root (1- length)))
+                        length
+                        (1+ length))))
+        (when (and (> (length native) under)
+                   (string= root native :end2 length)
+                   (char= #\/ (char native (1- under)))
+                   (%gated-name-p (subseq native under)))
+          (error 'gate-passed-error :path native))))))
+
+(defun %fingerprint-file (path)
+  "=> PATH's length, and a CRC-32C of its blocks of 64 KiB that are
+not all zero, each with its place: what the file holds, however the
+system lays it out.  Reads data extents where the system tells them."
+  (multiple-value-bind (extents length supported)
+      (%posix-data-extents path)
+    (let* ((size 65536)
+           (buffer (make-array size :element-type '(unsigned-byte 8)))
+           (place (make-array 8 :element-type '(unsigned-byte 8)))
+           (crc 0)
+           (pos 0))
+      (with-open-file (in (uiop:parse-native-namestring path)
+                          :element-type '(unsigned-byte 8))
+        (loop for (start . end) in (if supported
+                                       extents
+                                       (list (cons 0 length)))
+              do (setf pos (max pos (* size (floor start size))))
+                 (loop while (< pos end)
+                       do (file-position in pos)
+                          (let ((n (read-sequence buffer in)))
+                            (when (zerop n) (return))
+                            (unless (%all-zero-p buffer n)
+                              (dotimes (i 8)
+                                (setf (aref place i)
+                                      (ldb (byte 8 (* 8 i)) pos)))
+                              (setf crc (crc32c place :crc crc)
+                                    crc (crc32c buffer :end n
+                                                       :crc crc))))
+                          (incf pos size))))
+      (values length crc))))
+
+(defun %held-fingerprint (location &key except)
+  "=> a list of (NAME LENGTH CRC), sorted by NAME, of the files under
+LOCATION that a checkpoint holds, NAME relative to LOCATION.  EXCEPT
+leaves names out: a list of them, or a function of one.  A file that
+cannot be read is (NAME :GONE NIL)."
+  (let ((root (%store-root location)) (prints '()))
+    (dolist (file (%held-files location))
+      (let ((name (subseq file (length root))))
+        (unless (if (functionp except)
+                    (funcall except name)
+                    (member name except :test #'string=))
+          (push (handler-case
+                    (multiple-value-bind (length crc)
+                        (%fingerprint-file file)
+                      (list name length crc))
+                  (error () (list name :gone nil)))
+                prints))))
+    (sort prints #'string< :key #'first)))

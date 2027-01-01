@@ -1073,8 +1073,9 @@ without the whole suite (GH #376).  Returns T."
     (format t "~&=== graph-db perf case (~A, scale ~A) ===~%" *lisp-impl* scale)
     (finish-output)
     (unwind-protect
-         (progn (funcall function)
-                (write-perf-report output :tag tag))
+         (with-gate-tripwire-off
+           (funcall function)
+           (write-perf-report output :tag tag))
       (graph-db-test-scratch:cleanup-scratch-run)))
   t)
 
@@ -1094,7 +1095,7 @@ Measurement-only; always returns T."
     (format t "~&=== graph-db perf (~A, scale ~A) ===~%" *lisp-impl* scale)
     (finish-output)
     (unwind-protect
-         (progn
+         (with-gate-tripwire-off
            (bench-crud)
            (bench-edges)
            (bench-tx-scan)
