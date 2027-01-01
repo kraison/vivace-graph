@@ -155,6 +155,11 @@ files may be torn; the open goes on with them as after a killed process."
                      (:log-starts-above
                       "Its log does not reach back to its checkpoint: ~
 an engine before checkpoints let the records between go.")
+                     (:log-damaged
+                      "Its log cannot be read through, so a restore ~
+could not bring back what the files hold.")
+                     (:older-than-image
+                      "Its checkpoint is older than its image.")
                      (:unlogged-change
                       "Its checkpoint is older than a change that no ~
 log record says."))))
@@ -185,9 +190,10 @@ on with the files as they are, invoke the restart TRUST-FILES."
 checkpoint was taken before a change that no log record says: a vector ~
 segment's reset, a deleted view, or a dump replayed into it (~D such ~
 change~:P begun, ~D in the checkpoint).  A restore would undo it and ~
-replay the log over the store as it was before.  Restore the store from ~
-a backup; or, to restore from the checkpoint all the same, invoke the ~
-restart RESTORE-ANYWAY."
+replay the log over the store as it was before.  Take a checkpoint ~
+after such a change to clear this.  Restore the store from a backup; or ~
+invoke the restart RESTORE-ANYWAY, to restore from the checkpoint all ~
+the same, or TRUST-FILES, to go on with the files as they are."
              (unlogged-change-location c)
              (unlogged-change-now c)
              (unlogged-change-checkpoint c)))))

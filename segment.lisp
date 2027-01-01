@@ -828,22 +828,27 @@ still hold a vector in the slot; clear them first"
                      (vector-segment-in-use-slot c)
                      (vector-segment-in-use-count c)))))
 
+(defun %check-segment-not-in-use (graph owner slot-name)
+  "Signal VECTOR-SEGMENT-IN-USE when a live node of OWNER holds a
+vector in SLOT-NAME."
+  (let ((held 0))
+    (%sweep-vector-index-owner
+     (lambda (node)
+       (unless (deleted-p node)
+         (when (%node-segment-value node slot-name)
+           (incf held))))
+     graph owner)
+    (when (plusp held)
+      (error 'vector-segment-in-use :owner owner :slot slot-name
+                                    :count held))))
+
 (defun %drop-vector-segment (graph owner slot-name key path)
   "RESET-VECTOR-SEGMENT's work on the segment KEY of OWNER at PATH."
   ;; The function, not its macro: that lives in transactions.lisp,
   ;; compiled after this file.  Past the gate: it deletes the file.
   (%call-with-gate-and-manager-lock
    (lambda ()
-     (let ((held 0))
-       (%sweep-vector-index-owner
-        (lambda (node)
-          (unless (deleted-p node)
-            (when (%node-segment-value node slot-name)
-              (incf held))))
-        graph owner)
-       (when (plusp held)
-         (error 'vector-segment-in-use :owner owner :slot slot-name
-                                       :count held)))
+     (%check-segment-not-in-use graph owner slot-name)
      (let ((old (gethash key (vector-segments graph))))
        (remhash key (vector-segments graph))
        (when old (close-vector-segment old))
@@ -872,6 +877,10 @@ a scan in flight and a reader holding the old object gets SEGMENT-CLOSED
     ;; No log record says a reset, and a restore from before one would
     ;; bring the old width back: it counts, and ends with a checkpoint
     ;; (GH #10120, decision 6).  Not where there is nothing to drop.
+    ;; A look before the count: a reset that is refused changes
+    ;; nothing, and must not read as a change (the drop looks again,
+    ;; under the lock).
+    (%check-segment-not-in-use graph owner slot-name)
     (flet ((drop ()
              (%drop-vector-segment graph owner slot-name key path)))
       (if (or (gethash key (vector-segments graph)) (probe-file path))

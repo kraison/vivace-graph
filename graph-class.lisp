@@ -306,10 +306,6 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    ;; One checkpoint of a store at a time; a close waits for it.
    (checkpoint-lock :reader checkpoint-lock
                     :initform (make-recursive-lock "checkpoint"))
-   ;; One change without a log record at a time, with the checkpoint
-   ;; it ends with (CALL-WITH-UNLOGGED-CHANGE, GH #10120).
-   (unlogged-lock :reader unlogged-lock
-                  :initform (make-recursive-lock "unlogged change"))
    ;; The id of the store's whole checkpoint, or NIL: set by the open
    ;; and by CHECKPOINT-GRAPH.  The log is kept above it
    ;; (LOG-RETIRE-FLOOR).

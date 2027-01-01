@@ -198,14 +198,45 @@
 
 (test a-change-that-fails-leaves-the-counts-equal
   (with-ck-graph (g root)
-    (signals simple-error
-      (graph-db::with-unlogged-change (g) (error "no")))
-    (is (equal '(1 1) (%rst-counts root)))
-    ;; And takes no checkpoint: the next one holds what it left.
-    (is (null (%ck-names root)))))
+    (%ck-commit "a" 1)
+    (let ((id (graph-db:checkpoint-graph g)))
+      (signals simple-error
+        (graph-db::with-unlogged-change (g) (error "no")))
+      (is (equal '(1 1) (%rst-counts root)))
+      ;; And takes no checkpoint: the one that stands is behind it,
+      ;; and the next holds what it left.
+      (is (equal (list (%ck-name id)) (%ck-names root)))
+      (is (= 0 (graph-db::unlogged-count (%ck-root root id) :held t)))
+      (is (equal (list nil :unlogged-change id) (%rst-usable root))))))
+
+(test a-store-without-a-checkpoint-counts-nothing
+  ;; It has none to be ahead of: its first checkpoint will hold the
+  ;; change.  A recovery that replays a dump into a new store takes no
+  ;; copy of it, and needs no room for one.
+  (with-sg-graph (g :reopen t)
+    (let ((root (%rst-root g)))
+      (let ((doc (with-transaction ()
+                   (make-sg-doc :title "d"
+                                :embedding (%sg-embedding 1.0)))))
+        (with-transaction () (graph-db:mark-deleted doc)))
+      (is-true (graph-db::reset-vector-segment g 'sg-doc 'embedding))
+      (graph-db:delete-view g 'sg-thing 'sg-by-label)
+      (with-temp-directory (empty)
+        (graph-db:replay g (namestring empty) :graph-db/test
+                         :check-integrity-p nil))
+      (is (equal '(0 0) (%rst-counts root)))
+      (is (null (%ck-names root)))
+      (is (null (graph-db:graph-checkpoint-id g)))
+      ;; Nor from inside a write of it.
+      (let ((ran nil))
+        (graph-db::with-store-gate (g)
+          (graph-db::with-unlogged-change (g) (setf ran t)))
+        (is-true ran)))))
 
 (test a-counted-change-refuses-from-inside-a-write
   (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (graph-db:checkpoint-graph g)
     (signals graph-db:checkpoint-inside-write-error
       (graph-db::with-store-gate (g)
         (graph-db::with-unlogged-change (g) nil)))
@@ -224,6 +255,8 @@
             (with-transaction () (graph-db:mark-deleted doc)))
           (unless memory (graph-db::gc-heap g))
           (graph-db::set-store-recovery-policy root :derivable)
+          ;; A checkpoint stands: from here such a change counts.
+          (graph-db:checkpoint-graph g)
           (is (= 0 (tx)))
           ;; Nor a reset with no segment to drop.
           (is-true (graph-db::reset-vector-segment g 'sg-doc 'embedding))
@@ -276,6 +309,8 @@
 (test gate-holds-a-counted-change
   (dolist (memory '(nil t))
     (with-sg-graph (g :memory memory)
+      (with-transaction () (make-sg-thing :label "a"))
+      (graph-db:checkpoint-graph g)
       (is-true (%sg-held-p
                 g (lambda ()
                     (graph-db::with-unlogged-change (g) nil))))
@@ -860,8 +895,8 @@ to KEEP first: what a power loss there leaves.  => true when cut."
                 (%rst-open copy))
             (is (equal (list id above) (%rst-restored warnings)))
             (is (equal (%rst-held work) (%ck-things opened)))
-            ;; The next checkpoint clears it.
-            (is (equal '(1 1) (%rst-counts copy)))))))))
+            ;; The change is undone with the files it was made in.
+            (is (equal '(0 0) (%rst-counts copy)))))))))
 
 (test a-restored-stores-counts-are-a-scans
   (dolist (boot '("boot-b" nil))
@@ -918,17 +953,25 @@ to KEEP first: what a power loss there leaves.  => true when cut."
        copy (list :done nil
                   :in-progress (list :step "a-step" :backup nil)))
       (%ck-reset)
-      (let ((restored nil))
+      (let ((restored nil) (warned nil))
         (handler-bind ((graph-db:store-restored-warning
                          (lambda (w)
                            (declare (ignore w))
                            (setf restored t)))
+                       (graph-db:files-not-trusted-warning
+                         (lambda (w)
+                           (declare (ignore w))
+                           (setf warned t)))
                        (warning #'muffle-warning))
           (ignore-errors
            (open-graph :ck-graph copy :buffer-pool-size 1000
                        :if-migration-pending :migrate
                        :migration-backup nil)))
-        (is-false restored)))))
+        (is-false restored)
+        ;; It came as far as the files, and went on with them.
+        (is-true warned)
+        (is-false (probe-file (merge-pathnames "checkpoints/restoring"
+                                               copy)))))))
 
 #+sbcl
 (test a-long-log-is-replayed-without-being-held
@@ -1101,9 +1144,7 @@ makes of COPY, a copy of ROOT as it was, damaged by DAMAGE."
                             key)
                           'sg-thing 'sg-by-label :collect-p t))))))))
 
-;;; The roles.  A slave's open after a restore is its open after a
-;;; kill, which tests/commit-feed-tests.lisp has against a stub master;
-;;; here its files alone are restored.
+;;; The roles.
 
 (defun %rst-peer-things (g)
   (sort (map-vertices (lambda (v) (slot-value v 'title)) g
@@ -1205,7 +1246,9 @@ makes of COPY, a copy of ROOT as it was, damaged by DAMAGE."
             (ignore-errors (close-graph opened :snapshot-p nil)))
           (ignore-errors (close-graph g :snapshot-p nil)))))))
 
-(test a-slaves-files-are-restored
+(test restore-at-open-puts-the-checkpoints-files-in-place
+  ;; What any role's open does first.  A slave's open after it is its
+  ;; open after a kill (tests/commit-feed-tests.lisp): not run here.
   (with-rst-store (g root work)
     (let ((id (%rst-fill g work)))
       (with-rst-power-loss (copy root :damage #'%rst-tear)
@@ -1550,3 +1593,460 @@ G's directory."
           (multiple-value-bind (opened warnings) (%rst-open copy)
             (is (equal (list id above) (%rst-restored warnings)))
             (is (equal (%rst-held work) (%ck-things opened)))))))))
+
+;;; What the coverage of this unit's lines found unrun.
+
+(test the-refusals-say-what-they-found
+  (flet ((says (condition &rest words)
+           (let ((text (princ-to-string condition)))
+             (every (lambda (word) (search word text)) words))))
+    (dolist (why '(:none :damaged :log-starts-above :unlogged-change))
+      (is-true (says (make-condition
+                      'graph-db:no-whole-checkpoint-error
+                      :location "/a/" :found :restoring :why why)
+                     "/a/" "restore" "was cut" "backup"))
+      (is-true (says (make-condition
+                      'graph-db:no-whole-checkpoint-error
+                      :location "/a/" :found :log-in-doubt :why why)
+                     "/a/" "flush of the commit log" "backup")))
+    (is-true (says (make-condition
+                    'graph-db:no-whole-checkpoint-error
+                    :location "/a/" :found :power-loss :why :damaged)
+                   "damaged"))
+    (is-true (says (make-condition 'graph-db::vector-dimension-mismatch
+                                   :length 8 :dimension 4)
+                   "8" "4" "dimension"))))
+
+(test a-counted-change-is-held-by-the-tripwire
+  ;; The held count is a held file: written outside the gate while a
+  ;; checkpoint copies, it signals.
+  (with-ck-graph (g root)
+    (let ((graph-db::*tripwire-roots* (list (graph-db::%store-root root))))
+      (is-true (%sg-passed-error
+                (lambda () (graph-db::%write-unlogged root t 1))))
+      ;; The one in tx/ is no checkpoint's.
+      (is-false (%sg-passed-error
+                 (lambda () (graph-db::%write-unlogged root nil 1)))))))
+
+(test a-shadow-counts-nothing
+  (with-ck-graph (g root)
+    (let ((ran nil))
+      (setf (graph-db::graph-shadow-p g) t)
+      (unwind-protect
+           (graph-db::with-unlogged-change (g) (setf ran t))
+        (setf (graph-db::graph-shadow-p g) nil))
+      (is-true ran)
+      (is (equal '(0 0) (%rst-counts root))))))
+
+(test a-log-whose-only-segment-has-no-header-starts-nowhere
+  (with-temp-directory (dir)
+    (let ((tx (merge-pathnames "tx/" dir)))
+      (ensure-directories-exist tx)
+      (with-open-file (out (merge-pathnames "log-0000000000000005.vgl"
+                                            tx)
+                           :direction :output)
+        out)
+      (is (null (graph-db::log-starts-above-at tx))))))
+
+(defun %rst-cut-at-two (copy)
+  "Open COPY, leaving its restore after step 2.  => true when cut."
+  (let ((cut nil))
+    (catch 'rst-cut
+      (let ((graph-db::*restore-cut*
+              (lambda (at)
+                (when (eql at 2)
+                  (setf cut t)
+                  (throw 'rst-cut nil)))))
+        (%rst-open copy)))
+    (%ck-reset)
+    cut))
+
+(test a-note-that-cannot-be-read-still-restores
+  (with-rst-store (g root work)
+    (multiple-value-bind (id above) (%rst-fill g work)
+      (with-rst-power-loss (copy root :damage #'%rst-tear)
+        (is-true (%rst-cut-at-two copy))
+        ;; The power went while the note was written.
+        (%rst-cut (concatenate 'string copy "checkpoints/restoring"))
+        (is (equal '(:restoring nil)
+                   (multiple-value-list
+                    (graph-db:store-open-finding copy))))
+        (multiple-value-bind (opened warnings) (%rst-open copy)
+          (is (equal (list id above) (%rst-restored warnings)))
+          (is (equal (%rst-held work) (%ck-things opened))))))))
+
+(test a-cut-restore-whose-checkpoint-is-gone-says-so
+  ;; Nothing here can mend it: the files are part deleted.
+  (with-rst-store (g root work)
+    (let ((id (%rst-fill g work)))
+      (with-rst-power-loss (copy root :damage #'%rst-tear)
+        (is-true (%rst-cut-at-two copy))
+        (uiop:delete-directory-tree
+         (uiop:parse-native-namestring (%ck-root copy id)
+                                       :ensure-directory t)
+         :validate t)
+        (let* ((offered :not-asked)
+               (c (handler-case
+                      (handler-bind
+                          ((graph-db:no-whole-checkpoint-error
+                             (lambda (c)
+                               (setf offered
+                                     (and (find-restart
+                                           'graph-db:trust-files c)
+                                          t)))))
+                        (%rst-open copy)
+                        nil)
+                    (graph-db:no-whole-checkpoint-error (c) c))))
+          (is-true c)
+          (when c
+            (is (eq :restoring (graph-db:no-whole-checkpoint-found c)))
+            (is (eq :none (graph-db:no-whole-checkpoint-why c))))
+          ;; And offers no way on.
+          (is (eq nil offered)))))))
+
+(test a-log-in-doubt-without-a-checkpoint-has-no-way-on
+  ;; Under the switch: the files are not known to go with the log, and
+  ;; TRUST-FILES is not offered.  Without it, the open refuses as it
+  ;; did before this unit.
+  (with-rst-store (g root work)
+    (dotimes (i 3) (%rst-put work (format nil "t~3,'0D" i) i))
+    ;; Closed: a marker of another boot would read as a power loss.
+    (close-graph g :snapshot-p nil)
+    (with-rst-copy (copy root)
+      (graph-db::%write-note (%rst-tx copy))
+      (with-cj-boot ("boot-b")
+        (signals graph-db:log-behind-data-error (%rst-open copy))
+        (let ((graph-db:*refuse-untrusted-files* t)
+              (offered :not-asked))
+          (let ((c (handler-case
+                       (handler-bind
+                           ((graph-db:no-whole-checkpoint-error
+                              (lambda (c)
+                                (setf offered
+                                      (and (find-restart
+                                            'graph-db:trust-files c)
+                                           t)))))
+                         (%rst-open copy)
+                         nil)
+                     (graph-db:no-whole-checkpoint-error (c) c))))
+            (is-true c)
+            (when c
+              (is (eq :log-in-doubt
+                      (graph-db:no-whole-checkpoint-found c))))
+            (is (eq nil offered))))))))
+
+(def-edge rst-other-link ()
+  ()
+  :sg-count-graph)
+
+(test a-replay-adopts-an-edge-class-of-another-store
+  ;; The twin of the vertex's: an edge's head is decoded by its own
+  ;; function.
+  (with-rst-store (g root work)
+    (%rst-fill g work)
+    (let ((from (gethash "t001" (%rw-ids work)))
+          (to (gethash "t002" (%rw-ids work))))
+      (with-transaction ()
+        (make-rst-other-link :from (lookup-vertex from)
+                             :to (lookup-vertex to) :graph g)))
+    (with-rst-power-loss (copy root :damage #'%rst-tear)
+      (multiple-value-bind (opened warnings) (%rst-open copy)
+        (is-true (%rst-restored warnings))
+        (is (= 1 (length (map-edges #'identity opened :collect-p t
+                                    :edge-type 'rst-other-link))))))))
+
+;;; What the review of the whole branch found (the plan's "Built").
+
+(test a-log-with-a-fault-is-found-before-the-restore
+  ;; C1: the restore must not put the checkpoint's files in place and
+  ;; then find that the log above it cannot be read: the files it
+  ;; replaced held those commits.
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-rst-store (g root work)
+      (dotimes (i 5) (%rst-put work (format nil "t~3,'0D" i) i))
+      (graph-db:checkpoint-graph g)
+      (dotimes (i 200) (%rst-put work (format nil "u~3,'0D" i) i))
+      (with-rst-power-loss (copy root)
+        (let ((segments (graph-db::%segment-files (%rst-tx copy))))
+          (is (< 3 (length segments)))
+          ;; A fault in a segment that is not the last.
+          (%rst-zero (cdr (second segments)) 200 64)
+          (is (equal '(nil :log-damaged) (%rst-usable copy)))
+          (signals graph-db::commit-log-damaged-error
+            (%rst-open copy))
+          ;; The files are the store's own still, which may hold the
+          ;; commits: not the checkpoint's, and the next open is told
+          ;; of the power loss again.
+          (is (< (graph-db:graph-checkpoint-id g) (%ck-mark-of copy)))
+          (is-false (probe-file (merge-pathnames "checkpoints/restored"
+                                                 copy)))
+          (is (equal '(:power-loss nil)
+                     (multiple-value-list
+                      (graph-db:store-open-finding copy)))))))))
+
+(test the-log-is-checked-without-being-written
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-ck-graph (g root)
+      (dotimes (i 200) (%ck-commit (format nil "b~D" i) i))
+      (graph-db:checkpoint-graph g)
+      (with-rst-copy (copy root)
+        (let ((before (%rst-log-print copy)))
+          (is (integerp (graph-db::check-commit-log-readable
+                         (%rst-tx copy))))
+          (is (equal before (%rst-log-print copy))))
+        (let ((segments (graph-db::%segment-files (%rst-tx copy))))
+          ;; A missing segment in the middle.
+          (when (< 2 (length segments))
+            (delete-file (cdr (second segments)))
+            (signals graph-db::commit-log-damaged-error
+              (graph-db::check-commit-log-readable (%rst-tx copy)))))))))
+
+(def-vertex rst-counted ()
+  ((kind :type string))
+  :rst-count-graph)
+
+(def-count-index rst-counted (kind) :rst-count-graph :name rst-count-kind)
+
+(defun %rst-count (g kind)
+  (graph-db:count-index-lookup g 'rst-counted '(kind) kind))
+
+(defun %rst-count-open (root)
+  "Open the store of RST-COUNTEDs at ROOT, recovering.  => the graph,
+and its warnings."
+  (let ((left (graph-db:lookup-graph :rst-count-graph))
+        (warnings '()))
+    (when left (ignore-errors (close-graph left :snapshot-p nil)))
+    (values
+     (handler-bind ((warning (lambda (w)
+                               (push w warnings)
+                               (muffle-warning w))))
+       (open-graph :rst-count-graph root :buffer-pool-size 1000
+                   :durability :relaxed :if-not-closed :recover))
+     (reverse warnings))))
+
+(test a-restore-in-the-journals-own-boot-scans-the-counts
+  ;; I1: a volume opened on another machine and brought back: the
+  ;; marker is of another boot, the checkpoint's count journal of this
+  ;; one, and the replay must not go by it.
+  (with-cj-boot ("boot-a")
+    (with-temp-directory (dir)
+      (let ((root (namestring dir)))
+        (close-graph (make-graph :rst-count-graph root
+                                 :buffer-pool-size 1000))
+        (let* ((g (%rst-count-open root)) (*graph* g))
+          (unwind-protect
+               (progn
+                 (dotimes (i 3)
+                   (with-transaction () (make-rst-counted :kind "a")))
+                 (graph-db:checkpoint-graph g)
+                 (dotimes (i 4)
+                   (with-transaction () (make-rst-counted :kind "a")))
+                 (dotimes (i 2)
+                   (with-transaction () (make-rst-counted :kind "b")))
+                 (is (eql 7 (%rst-count g "a")))
+                 (with-rst-copy (copy root)
+                   ;; The marker another machine's boot left.
+                   (with-cj-boot ("boot-elsewhere")
+                     (graph-db::%write-marker copy))
+                   (multiple-value-bind (opened warnings)
+                       (%rst-count-open copy)
+                     (is-true (%rst-restored warnings))
+                     (is (eql 7 (%rst-count opened "a")))
+                     (is (eql 2 (%rst-count opened "b"))))))
+            (let ((left (graph-db:lookup-graph :rst-count-graph)))
+              (when left
+                (ignore-errors
+                 (close-graph left :snapshot-p nil))))))))))
+
+#-ecl
+(test a-devices-store-is-not-restored-in-another-role
+  ;; I2: by the store's files, not by the role the caller names.
+  (with-cj-boot ("boot-a")
+    (with-temp-directory (dir)
+      (let* ((root (namestring dir))
+             (g (%pf-make root :device)))
+        (unwind-protect
+             (progn
+               (let ((*graph* g)) (%pk-commit "own"))
+               ;; It has pulled: what it pulled is in no log.
+               (graph-db::persist-peer-pull-cursor 5 g)
+               (graph-db:checkpoint-graph g)
+               (with-rst-copy (copy root)
+                 (close-graph g :snapshot-p nil)
+                 (with-cj-boot ("boot-b")
+                   (is (null (graph-db::restore-at-open copy t)))
+                   (is (equal '(:power-loss nil)
+                              (multiple-value-list
+                               (graph-db:store-open-finding copy)))))))
+          (ignore-errors (close-graph g :snapshot-p nil)))))))
+
+(test a-restore-whose-open-fails-is-told-by-the-next
+  ;; I3: the files were replaced; an open that fails after that must
+  ;; not leave the next one silent about it.
+  (with-rst-store (g root work)
+    (multiple-value-bind (id above) (%rst-fill g work)
+      (with-rst-power-loss (copy root :damage #'%rst-tear)
+        (%oh-with-injected-failure 'graph-db::install-views
+          (signals error (%rst-open copy)))
+        (%ck-reset)
+        (is (equal '(:killed nil)
+                   (multiple-value-list
+                    (graph-db:store-open-finding copy))))
+        (multiple-value-bind (opened warnings) (%rst-open copy)
+          (is (equal id (first (%rst-restored warnings))))
+          (is (equal (%rst-held work) (%ck-things opened)))
+          (close-graph opened :snapshot-p nil))
+        ;; Told once.
+        (multiple-value-bind (opened warnings) (%rst-open copy)
+          (declare (ignore opened))
+          (is (null (%rst-restored warnings))))
+        above))))
+
+(test a-change-that-is-refused-counts-nothing
+  ;; I4: a reset of a segment in use, and a delete of a view that is
+  ;; not there, change nothing: a later power loss must not be told
+  ;; of a change without a record.
+  (with-rst-sg-store (g root)
+    (%rst-doc "kept" (%sg-embedding 1.0))
+    (graph-db:checkpoint-graph g)
+    (signals graph-db::vector-segment-in-use
+      (graph-db::reset-vector-segment g 'sg-doc 'embedding))
+    (signals error
+      (graph-db:delete-view g 'sg-thing 'no-such-view))
+    (is (equal '(0 0) (%rst-counts root)))
+    (is (integerp (graph-db::usable-checkpoint root)))))
+
+(test an-unlogged-change-can-trust-the-files
+  ;; I4: the open before this unit went on with the files; that way is
+  ;; still offered, and a restore all the same clears the refusal.
+  (with-rst-store (g root work)
+    (multiple-value-bind (id above) (%rst-fill g work)
+      (declare (ignorable above))
+      (flet ((lost (copy) (graph-db::%write-unlogged copy nil 1)))
+        (with-rst-power-loss (copy root :damage #'lost)
+          (multiple-value-bind (opened warnings)
+              (handler-bind
+                  ((graph-db:unlogged-change-error
+                     (lambda (c)
+                       (declare (ignore c))
+                       (invoke-restart 'graph-db:trust-files))))
+                (%rst-open copy))
+            (is (null (%rst-restored warnings)))
+            (is (equal (%rst-held work) (%ck-things opened)))))
+        (with-rst-power-loss (copy root :damage (lambda (copy)
+                                                   (%rst-tear copy)
+                                                   (lost copy)))
+          (let ((opened (handler-bind
+                            ((graph-db:unlogged-change-error
+                               (lambda (c)
+                                 (declare (ignore c))
+                                 (invoke-restart
+                                  'graph-db:restore-anyway))))
+                          (%rst-open copy))))
+            (is (equal (%rst-held work) (%ck-things opened)))
+            ;; The change is undone: the checkpoint is not behind it.
+            (is (equal (list id) (%rst-usable copy)))))))))
+
+(test a-memory-checkpoint-older-than-its-image-is-not-used
+  ;; I5: an engine that wrote the image first could leave it so.
+  (with-cj-boot ("boot-a")
+    (with-ck-memory-graph (g root)
+      (%ck-mem-doc "a")
+      (let ((first (graph-db:checkpoint-graph g)))
+        (with-temp-directory (kept)
+          (graph-db::%copy-directory-tree (%ck-root root first) kept)
+          (%ck-mem-doc "b")
+          (let ((log (graph-db::%segment-files (%rst-tx root)))
+                (second nil))
+            (with-temp-directory (segments)
+              ;; The log as it reached back to the first checkpoint:
+              ;; the second lets it go.
+              (dolist (segment log)
+                (uiop:copy-file (cdr segment)
+                                (merge-pathnames
+                                 (file-namestring (cdr segment))
+                                 segments)))
+              (setf second (graph-db:checkpoint-graph g))
+              (is (< first second))
+              (with-rst-copy (copy root)
+                (uiop:delete-directory-tree
+                 (uiop:parse-native-namestring (%ck-root copy second)
+                                               :ensure-directory t)
+                 :validate t)
+                (graph-db::%copy-directory-tree
+                 kept (uiop:parse-native-namestring
+                       (%ck-root copy first) :ensure-directory t))
+                (dolist (segment log)
+                  (let ((name (file-namestring (cdr segment))))
+                    (unless (probe-file
+                             (merge-pathnames name (%rst-tx copy)))
+                      (uiop:copy-file
+                       (merge-pathnames name segments)
+                       (merge-pathnames name (%rst-tx copy))))))
+                (is (< first
+                       (graph-db::%memory-image-position-at copy)))
+                (is (equal '(nil :older-than-image)
+                           (%rst-usable copy)))
+                (with-cj-boot ("boot-b")
+                  (multiple-value-bind (opened warnings)
+                      (%rst-open-mem copy)
+                    (is (null (%rst-restored warnings)))
+                    (is (equal '("a" "b")
+                               (%rst-mem-titles opened)))))))))))))
+
+(test a-log-in-doubt-with-no-marker-is-restored-by-an-open
+  ;; I7: the :LOG-IN-DOUBT branch through a whole open.  The flush
+  ;; failed after the store's files were last whole on the disk: here,
+  ;; a store closed cleanly with the note left.
+  (with-rst-store (g root work)
+    (multiple-value-bind (id above) (%rst-fill g work)
+      (close-graph g :snapshot-p nil)
+      (with-rst-copy (copy root)
+        (graph-db::%write-note (%rst-tx copy))
+        (with-cj-boot ("boot-b")
+          (is (equal '(:log-in-doubt nil)
+                     (multiple-value-list
+                      (graph-db:store-open-finding copy))))
+          (%ck-reset)
+          ;; Without the word to recover it refuses, as before.
+          (signals graph-db:log-behind-data-error
+            (open-graph :ck-graph copy :buffer-pool-size 1000))
+          (multiple-value-bind (opened warnings) (%rst-open copy)
+            (is (equal (list id above) (%rst-restored warnings)))
+            (is (equal (%rst-held work) (%ck-things opened)))))))))
+
+(test the-open-says-why-a-checkpoint-is-not-used
+  ;; Review Focus 3, through an open: under the switch the refusal
+  ;; carries the reason.
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-rst-store (g root work)
+      (dotimes (i 3) (%rst-put work (format nil "t~3,'0D" i) i))
+      (graph-db:checkpoint-graph g)
+      (dotimes (i 200) (%rst-put work (format nil "u~3,'0D" i) i))
+      (with-rst-power-loss (copy root)
+        (let ((segments (graph-db::%segment-files (%rst-tx copy))))
+          (delete-file (cdr (first segments)))
+          (delete-file (cdr (second segments))))
+        (let* ((graph-db:*refuse-untrusted-files* t)
+               (c (handler-case (progn (%rst-open copy) nil)
+                    (graph-db:no-whole-checkpoint-error (c) c))))
+          (is-true c)
+          (when c
+            (is (eq :log-starts-above
+                    (graph-db:no-whole-checkpoint-why c)))))))))
+
+(test a-restores-flushes-come-before-its-note-goes
+  (with-rst-store (g root work)
+    (let ((id (%rst-fill g work)))
+      (with-rst-power-loss (copy root :damage #'%rst-tear)
+        (let ((note (merge-pathnames "checkpoints/restoring" copy))
+              (with-note 0) (without 0))
+          (%sfl-call-with-flushes
+           (lambda (kind path)
+             (when (and (eq kind :file)
+                        (search "heap.dat" (namestring path))
+                        (not (search "checkpoints" (namestring path))))
+               (if (probe-file note) (incf with-note) (incf without))))
+           (lambda () (graph-db::restore-from-checkpoint copy id)))
+          (is (= 1 with-note))
+          (is (= 0 without)))))))

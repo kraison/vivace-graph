@@ -18,7 +18,8 @@ between releases; cutting a release renames it to the new version and dates it.
   `open-graph` now looks before it reads a file of the store. When the
   store's marker is of another boot of the machine, or a flush of its
   commit log failed in an earlier boot, and the store has a whole
-  checkpoint that its log reaches back to, the open replaces the
+  checkpoint that its log reaches back to and can be read through
+  above, the open replaces the
   store's files by the checkpoint's, replays the log above it, and
   signals `store-restored-warning` with the checkpoint's id and the
   number of records replayed. The restore notes itself in
@@ -28,14 +29,17 @@ between releases; cutting a release renames it to the new version and dates it.
   policy and migration record as they were, and asks for the room it
   needs before it touches anything (`disk-room-low-error`). A store
   whose checkpoint is older than a change without a log record
-  refuses with `unlogged-change-error` (restart `restore-anyway`). A
+  refuses with `unlogged-change-error` (restarts `restore-anyway` and
+  `trust-files`). A
   store with no checkpoint that can be used is opened as before, with
   `files-not-trusted-warning`; under `*refuse-untrusted-files*`, which
   is off until a store takes checkpoints by itself (#10122), it
   refuses with `no-whole-checkpoint-error` (restart `trust-files`). A
-  device's store is not restored yet (#10121). A store whose log was
-  in doubt could not be opened at all before; after a restart it now
-  can, when it has a checkpoint.
+  device's store is not restored yet (#10121). An open that fails
+  after its restore leaves a note, and the next open signals the
+  warning. A store whose log was in doubt could not be opened at all
+  before; after a restart it now can, when it has a checkpoint and the
+  note of doubt could be written with its boot (not on a full disk).
 
 - **`store-open-finding` says what an open of a store would find, by
   its files alone** (#10120): `:restoring` (a restore from a
@@ -352,19 +356,21 @@ between releases; cutting a release renames it to the new version and dates it.
   `segment-put` signals `vector-dimension-mismatch`, an `error` as
   before.
 
-- **`reset-vector-segment`, `delete-view` and `replay` of a dump into
-  an open store each end with a checkpoint** (#10120). No log record
-  says any of the three, so a restore from a checkpoint taken before
-  one would bring back the old segment width, the view, or a store
-  without the dump's nodes. Each now takes a checkpoint before it
-  returns, and writers of the store wait for its copy. A store counts
+- **In a store that has a checkpoint, `reset-vector-segment`,
+  `delete-view` and `replay` of a dump into the open store each end
+  with a new one** (#10120). No log record says any of the three, so
+  a restore from a checkpoint taken before one would bring back the
+  old segment width, the view, or a store without the dump's nodes.
+  Each takes a checkpoint before it returns, and writers of the store
+  wait for its copy, which needs the room of the store's data. In a
+  store that has no checkpoint the three do what they did before. A store counts
   such changes in two files, `tx/unlogged`, raised and flushed before
   the change, and `unlogged.dat`, which a checkpoint copies; a
   checkpoint whose copy is behind is not restored from. From inside a
   write of the same store each of the three now signals
   `checkpoint-inside-write-error`, before anything is changed. A
-  reset with no segment to drop, and a `replay` at a make, do none of
-  this.
+  reset with no segment to drop or of a segment in use, a delete of a
+  view that is not there, and a `replay` at a make, do none of this.
 
 - **A checkpoint no longer holds four files, and each is flushed at
   its write instead** (#10120): a hub's `conflicts.dat` and

@@ -14,8 +14,9 @@
                 close-count-journal
                 install-spatial-indexes))
 ;; count-journal.lisp (GH #521).
-(declaim (ftype (function (t t) t)
-                prepare-count-recovery finish-count-recovery))
+(declaim (ftype (function (t t) t) finish-count-recovery)
+         (ftype (function (t t &key (:untrusted t)) t)
+                prepare-count-recovery))
 ;; transactions.lisp and tx-overlay.lisp load later too; VECTOR-SEARCH's
 ;; overlay half (GH #410) calls these.
 (declaim (ftype function current-overlay overlay-effective-write
@@ -1016,10 +1017,13 @@ policy.dat's ~S; the file wins."
     ;; word to recover (store-restore.lisp, GH #10120).  What follows
     ;; then finds this boot's marker: the open after a kill.
     (unless shadow-p
-      (let ((id (restore-at-open location
-                                 (and restore-p
-                                      (eq if-not-closed :recover))
-                                 :device-p (eq peer-role :device))))
+      ;; Or were put back by an open that then failed: its note says
+      ;; so, and this open is the one that tells.
+      (let ((id (or (restore-at-open location
+                                     (and restore-p
+                                          (eq if-not-closed :recover))
+                                     :device-p (eq peer-role :device))
+                    (%read-restored-note location))))
         (when id
           (setf (%gos-restored state) (list id 0)))))
     ;; Before anything is touched: the next open is told the same.
@@ -1338,7 +1342,9 @@ policy.dat's ~S; the file wins."
           ;; the count journal says whether the replay may settle the
           ;; counts or a scan must (GH #521).
           (setf count-scan-p
-                (prepare-count-recovery graph crash-recovery-p))
+                (prepare-count-recovery
+                 graph crash-recovery-p
+                 :untrusted (and (%gos-restored state) t)))
           (delete-left-files (transaction-manager graph) :wait t)
           ;; The .txn files first: where both are, the files are older.
           (let ((*replay-segment-rebuilds* '()))
@@ -1608,6 +1614,7 @@ above its mark, and would apply it unfiltered (GH #10078)."
                      ;; leaves has the store all the same.
                      (let ((restored (%gos-restored state)))
                        (when restored
+                         (%clear-restored-note location)
                          (warn 'store-restored-warning
                                :location location
                                :checkpoint (first restored)

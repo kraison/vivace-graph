@@ -1454,9 +1454,10 @@ as OPEN-GRAPH does (GH #176)."
          ;; it are put back from checkpoints/ where they are not, before
          ;; one of them is read.  This open never asked for a word to
          ;; recover (store-restore.lisp; GH #10120, decision 12).
-         (restored (restore-at-open location t
-                                    :device-p (eq peer-role :device)
-                                    :except '("graph.img")))
+         (restored (or (restore-at-open location t
+                                        :device-p (eq peer-role :device)
+                                        :except '("graph.img"))
+                       (%read-restored-note location)))
          (*replay-count-cell* (and restored (list 0)))
          (path (pathname location))
          (schema-file (format nil "~A/schema.dat" location))
@@ -1497,6 +1498,7 @@ as OPEN-GRAPH does (GH #176)."
             (%write-dirty-marker path))
           (setf done t)
           (when restored
+            (%clear-restored-note location)
             (warn 'store-restored-warning
                   :location location :checkpoint restored
                   :replayed (car *replay-count-cell*))))

@@ -8,17 +8,21 @@
 
 (in-package :graph-db)
 
-;;; The note of a restore under way: checkpoints/restoring, with the
-;;; checkpoint's id.  While it is there the held files are part old
-;;; and part the checkpoint's, and only the restore, again, mends them.
+;;; The notes of a restore, each with the checkpoint's id.
+;;; checkpoints/restoring: one is under way; while it is there the
+;;; held files are part old and part the checkpoint's, and only the
+;;; restore, again, mends them.  checkpoints/restored: the files are
+;;; the checkpoint's, and no open has completed on them yet; the one
+;;; that does says so, and takes the note away.
+
+(defun %restore-note (location name)
+  (concatenate 'string (%checkpoints-root location) name))
 
 (defun %restoring-note (location)
-  (concatenate 'string (%checkpoints-root location) "restoring"))
+  (%restore-note location "restoring"))
 
-(defun %write-restoring-note (location id)
-  "Say in LOCATION, on the disk, that a restore from its checkpoint ID
-has begun."
-  (let* ((note (%restoring-note location))
+(defun %write-restore-note (location name id)
+  (let* ((note (%restore-note location name))
          (path (uiop:parse-native-namestring note)))
     (ensure-directories-exist path)
     (with-open-file (out path :direction :output :if-exists :supersede)
@@ -26,10 +30,11 @@ has begun."
     (%flush-written note :new-p t)
     note))
 
-(defun %read-restoring-note (location)
-  "=> whether LOCATION holds the note of a restore, and the id in it,
-or NIL for one that cannot be read.  Never signals."
-  (let ((path (uiop:parse-native-namestring (%restoring-note location))))
+(defun %read-restore-note (location name)
+  "=> whether LOCATION holds the note NAME, and the id in it, or NIL
+for one that cannot be read.  Never signals."
+  (let ((path (uiop:parse-native-namestring
+               (%restore-note location name))))
     (if (not (probe-file path))
         (values nil nil)
         (values t (ignore-errors
@@ -37,6 +42,30 @@ or NIL for one that cannot be read.  Never signals."
                      (let ((line (read-line in nil "")))
                        (and (= 16 (length line))
                             (parse-integer line :radix 16)))))))))
+
+(defun %write-restoring-note (location id)
+  "Say in LOCATION, on the disk, that a restore from its checkpoint ID
+has begun."
+  (%write-restore-note location "restoring" id))
+
+(defun %read-restoring-note (location)
+  (%read-restore-note location "restoring"))
+
+(defun %read-restored-note (location)
+  "The id of the checkpoint that LOCATION's files were restored from
+with no open completed since, or NIL: 0 for a note that cannot be
+read."
+  (multiple-value-bind (there id)
+      (%read-restore-note location "restored")
+    (and there (or id 0))))
+
+(defun %clear-restored-note (location)
+  "An open has completed on LOCATION's restored files."
+  (let ((path (uiop:parse-native-namestring
+               (%restore-note location "restored"))))
+    (when (probe-file path)
+      (%delete-file path)
+      (%posix-fsync-directory (%checkpoints-root location)))))
 
 ;;; The log's note (commit-log.lisp) holds the boot a flush failed in.
 ;;; In that boot the system may show records it never wrote: a replay
@@ -144,7 +173,9 @@ flushed is not seen: a checkpoint keeps no list of lengths."
 from, or NIL and why not: :NONE, no whole checkpoint; :DAMAGED, it
 does not pass %CHECKPOINT-SOUND-P; :LOG-STARTS-ABOVE, the log does not
 reach back to it, or there is none: an engine before checkpoints let
-it go; :UNLOGGED-CHANGE, a change without a log record was begun since
+it go; :LOG-DAMAGED, the log cannot be read through; :OLDER-THAN-IMAGE,
+of a memory graph; :UNLOGGED-CHANGE, a change without a log record was
+begun since
 it was taken, and then the id is the third value.  Clears what a cut
 checkpoint left first (%SWEEP-CHECKPOINTS)."
   (let ((id (%sweep-checkpoints location)))
@@ -155,10 +186,49 @@ checkpoint left first (%SWEEP-CHECKPOINTS)."
                           (%store-file location "tx/"))))
              (or (null starts) (< id starts)))
            (values nil :log-starts-above))
+          ;; The whole log, before a file is replaced: the files may
+          ;; hold what a log with a fault cannot bring back.
+          ((handler-case
+               (progn (check-commit-log-readable
+                       (%store-file location "tx/"))
+                      nil)
+             (commit-log-damaged-error () t))
+           (values nil :log-damaged))
+          ;; A memory graph's replay starts at its image: files older
+          ;; than the image would lack what the image holds.
+          ((and (probe-file (%store-file location "graph.img"))
+                (let ((position (%memory-image-position-at location)))
+                  (or (null position) (< id position))))
+           (values nil :older-than-image))
           ((/= (unlogged-count (%checkpoint-root location id) :held t)
                (unlogged-count location))
            (values nil :unlogged-change id))
           (t id))))
+
+(defun %memory-image-position-at (location)
+  "The position of the memory graph's image at LOCATION, or NIL when it
+cannot be read.  A native image has it in its head, the eight octets
+after its magic and version; a cl-store image holds it inside, and is
+read whole for it: the open after a power loss reads such an image
+twice."
+  (let ((file (%store-file location "graph.img")))
+    (ignore-errors
+     (let ((version (%image-version file)))
+       (if (and version (/= version +store-image-version+))
+           (with-open-file (in file :element-type '(unsigned-byte 8))
+             (when (<= 16 (file-length in))
+               (file-position in 8)
+               (loop for i below 8
+                     sum (ash (read-byte in) (* 8 i)))))
+           (or (getf (%restore-node-image file) :highest-tx-id) 0))))))
+
+(defun %device-store-p (location)
+  "True when the files at LOCATION are a device's, whatever role its
+opener names: it has pulled, or pushed.  What a device pulled has no
+log record, and its restore is not built yet (GH #10121)."
+  (and (some (lambda (name) (probe-file (%store-file location name)))
+             '("pull-cursor.dat" "pull-pending.dat" "push-ack.dat"))
+       t))
 
 ;;; The restore (the design's section 6).
 
@@ -222,13 +292,16 @@ but the names of EXCEPT, by those of its checkpoint ID.  Nothing of the
 store is open or mapped, and no gate is there to enter.  1: the room is
 asked, and the note checkpoints/restoring written and flushed.  2: the
 files are deleted.  3: the checkpoint's are copied in, and each flushed
-with its directory.  4: the marker of this boot is written and flushed;
-then the log's note of doubt and the restore's note are taken away.
+with its directory.  4: the marker of this boot is written and flushed,
+and the note checkpoints/restored; then the log's note of doubt and
+the restore's first note are taken away.
 FROM-STEP 2 is for an open that found the note.  A power loss or a kill
 at any step is met by the next open, which restores again.  => ID.
 The log, the dumps, the checkpoint itself and the rest of
 *UNHELD-NAMES* are not touched."
   (let ((root (%store-root location)))
+    (log:warn "Restoring ~A from its checkpoint ~(~16,'0X~)."
+              location id)
     (when (<= from-step 1)
       (%check-restore-room location id except)
       (%write-restoring-note location id)
@@ -242,6 +315,9 @@ The log, the dumps, the checkpoint itself and the rest of
     ;; The marker first: a store whose log fell in doubt after a close
     ;; has none, and would read as closed cleanly once the notes go.
     (%write-marker location)
+    ;; For the open that completes on these files, this one or a
+    ;; later: it is the one that says they were restored.
+    (%write-restore-note location "restored" id)
     (let ((doubt (%store-file location
                               (concatenate 'string "tx/"
                                            *log-in-doubt-name*))))
@@ -276,10 +352,11 @@ loss, or with a log in doubt since an earlier boot, the store is
 restored from its checkpoint when it has one that can be used.  =>
 the checkpoint's id, or NIL when nothing was restored and the open goes
 on as it did before.  Signals STORE-NOT-CLOSED-CLEANLY-ERROR for a cut
-restore without RECOVER-P, UNLOGGED-CHANGE-ERROR (restart
-RESTORE-ANYWAY), and under *REFUSE-UNTRUSTED-FILES*
+restore without RECOVER-P, UNLOGGED-CHANGE-ERROR (restarts
+RESTORE-ANYWAY and TRUST-FILES), and under *REFUSE-UNTRUSTED-FILES*
 NO-WHOLE-CHECKPOINT-ERROR (restart TRUST-FILES, after a power loss).
-A device's store is not restored yet (DEVICE-P; GH #10121)."
+A device's store is not restored yet, by DEVICE-P or by its files
+(%DEVICE-STORE-P; GH #10121)."
   (multiple-value-bind (finding note-id) (store-open-finding location)
     (flet ((restore (id &optional (from-step 1))
              (restore-from-checkpoint location id :except except
@@ -291,7 +368,9 @@ A device's store is not restored yet (DEVICE-P; GH #10121)."
                                                   :found :restoring))
          (restore (%checkpoint-of-cut-restore location note-id) 2))
         ((:power-loss :log-in-doubt)
-         (when (and recover-p (not device-p))
+         (when (and recover-p
+                    (not device-p)
+                    (not (%device-store-p location)))
            (multiple-value-bind (id why behind)
                (usable-checkpoint location)
              (cond
@@ -307,7 +386,17 @@ A device's store is not restored yet (DEVICE-P; GH #10121)."
                            :now (unlogged-count location))
                   (restore-anyway ()
                     :report "Restore from the checkpoint all the same."
-                    (restore behind))))
+                    ;; The change is undone by it: the checkpoint is
+                    ;; behind nothing then.  First, so that a cut of
+                    ;; the restore does not ask again.
+                    (%write-unlogged
+                     location nil
+                     (unlogged-count (%checkpoint-root location behind)
+                                     :held t))
+                    (restore behind))
+                  (trust-files ()
+                    :report "Go on with the files as they are."
+                    nil)))
                ((not *refuse-untrusted-files*) nil)
                ((eq finding :log-in-doubt)
                 (error 'no-whole-checkpoint-error

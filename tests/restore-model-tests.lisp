@@ -164,8 +164,9 @@ could: only where a checkpoint stands to restore them from."
        (setf (%rm-checkpoint-p m) t)
        :checkpoint)
       ((< draw 72)
+       ;; It ends with a checkpoint where one stood, and with none
+       ;; where none did.
        (graph-db::with-unlogged-change ((%rm-graph m)) nil)
-       (setf (%rm-checkpoint-p m) t)
        :counted-change)
       ((< draw 78)
        (close-graph (%rm-graph m) :snapshot-p nil)

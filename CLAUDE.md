@@ -232,7 +232,8 @@ Scratch locations differ between the two generations of tests:
   - a change of a store's files that no log record says and no open
     does again is lost by a restore from an older checkpoint: it runs
     under `with-unlogged-change` (`store-gate.lisp`), which counts it
-    and ends it with a checkpoint, as `reset-vector-segment`,
+    and ends it with a checkpoint in a store that has one, as
+    `reset-vector-segment`,
     `delete-view` and a dump's `replay` do; and a file that records
     what is in no log goes on `*unheld-names*` and is flushed at each
     write, as `policy.dat` is (#10120; the manual's "The restore at

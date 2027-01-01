@@ -482,29 +482,44 @@ has none to be behind (a replay at a make), nor has a shadow."
 
 (defun call-with-unlogged-change (function graph)
   "Call FUNCTION, which changes GRAPH's files in a way no log record
-says and no open does again.  The count in tx/ is raised and flushed
-first; the held one after, past the gate, on every way out; and on a
-normal return a checkpoint is taken before this returns, so that none
-older stands.  One such change of a store runs at a time.  Signals
-CHECKPOINT-INSIDE-WRITE-ERROR from inside a write of the store, before
-anything is done.  Trap: writers of the store wait for the
-checkpoint's copy; a checkpoint that signals leaves the change made,
-and the one before it is not restored from (GH #10120, decision 6)."
-  (if (not (%counts-changes-p graph))
-      (funcall function)
-      (let ((location (location graph)))
-        ;; Before the lock, as CHECKPOINT-GRAPH: the lock's holder
-        ;; waits for the gate.
-        (when (inside-store-write-p graph)
-          (error 'checkpoint-inside-write-error))
-        (with-recursive-lock-held ((unlogged-lock graph))
-          (%write-unlogged location nil (1+ (unlogged-count location)))
-          (multiple-value-prog1
-              (unwind-protect (funcall function)
-                (with-store-gate (graph)
-                  (%write-unlogged location t
-                                   (unlogged-count location))))
-            (checkpoint-graph graph))))))
+says and no open does again.  For a store that has a checkpoint: the
+count in tx/ is raised and flushed first; the held one after, past the
+gate, on every way out; and on a normal return a checkpoint is taken
+before this returns, so that none older stands.  The store's
+checkpoint lock is held throughout: no checkpoint is taken meanwhile,
+and one such change runs at a time.  A store without a checkpoint has
+none to be ahead of, and FUNCTION is all that runs: its first
+checkpoint will hold the change.  Signals
+CHECKPOINT-INSIDE-WRITE-ERROR from inside a write of a store that has
+a checkpoint, before anything is done.  Trap: writers of the store
+wait for the checkpoint's copy, which needs the room of the store's
+data; a checkpoint that signals leaves the change made, and the one
+before it is not restored from until another is taken (GH #10120,
+decision 6)."
+  (cond
+    ((not (%counts-changes-p graph))
+     (funcall function))
+    ((inside-store-write-p graph)
+     ;; No lock can be waited for here: a checkpoint may hold it and
+     ;; wait for this thread.  One that is only now begun copies after
+     ;; this thread has left the gate, and so holds the change.
+     (when (or (graph-checkpoint-id graph)
+               (checkpoint-pending-id graph))
+       (error 'checkpoint-inside-write-error))
+     (funcall function))
+    (t
+     (with-recursive-lock-held ((checkpoint-lock graph))
+       (if (null (graph-checkpoint-id graph))
+           (funcall function)
+           (let ((location (location graph)))
+             (%write-unlogged location nil
+                              (1+ (unlogged-count location)))
+             (multiple-value-prog1
+                 (unwind-protect (funcall function)
+                   (with-store-gate (graph)
+                     (%write-unlogged location t
+                                      (unlogged-count location))))
+               (checkpoint-graph graph))))))))
 
 (defmacro with-unlogged-change ((graph) &body body)
   "BODY as a change of GRAPH that has no log record

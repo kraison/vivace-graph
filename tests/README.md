@@ -384,8 +384,9 @@ engine traps, these are the ones a test author meets.
 - **`restore-model-suite` runs a store against a model** through
   commits, checkpoints, kills and made-up power losses drawn from a
   seed, on disk and in memory (`tests/restore-model-tests.lisp`,
-  #10120): after every step the store holds what was committed, and
-  that alone. A failure names its seed and steps;
+  #10120): after every open, every fiftieth step and the last, the
+  store holds what was committed, and that alone. It has no edges,
+  indexes or peers, and its log does not roll. A failure names its seed and steps;
   `tests/restore-model-run.sh SEED STEPS` runs that one again, or a
   longer one.
 - **A checkpoint is read by opening a copy of it**: copy
