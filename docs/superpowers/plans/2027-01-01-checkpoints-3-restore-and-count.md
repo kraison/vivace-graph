@@ -8,28 +8,31 @@ replays the log above it, on disk and in memory, for a plain store, a
 master, a slave and a hub (#10120, unit 3 of the checkpoint design,
 #10082; tracker #10085). A device's restore is unit 4.
 
-**Architecture:** One new file, `store-restore.lisp`, holds the
-decision an open makes before it maps anything (which row of the
-design's table it found), the restore by the design's steps 0 to 4,
-and the count of changes that have no log record. The open calls it
-at its head and then goes on as the open after a kill, which is step
-5. The refusal for a store with no whole checkpoint is built here
-behind a switch that stays off until unit 5.
+**Architecture:** One new file, `store-restore.lisp`, holds what an
+open finds before it reads anything of the store, the check of a
+checkpoint, and the restore by the design's steps. `open-graph` and
+`open-memory-graph` call it at their head and then go on as the open
+after a kill, with two differences that this plan names: the counts
+are scanned, and a replay adopts a class the restored schema lacks.
+The count of changes without a log record sits in `store-gate.lisp`,
+beside the gate its writers pass. The refusal for a store with no
+whole checkpoint is built behind a switch that stays off until unit 5.
 
 **Tech Stack:** Common Lisp (SBCL first; `#+ccl`, `#+ecl` arms kept),
 FiveAM, unit 2's copy (`%copy-held-files`, `%held-files`,
-`flush-store-files`, `%whole-checkpoint-ids`), unit 1's marker
+`flush-store-files`, `%sweep-checkpoints`), unit 1's marker
 (`store-stop-kind`, `with-cj-boot` in the tests), TLA+ (`docs/tla/`).
 
 **Spec:** `docs/superpowers/specs/2026-12-31-checkpoints-design.md`,
 sections 6, 8, 9, 10, 14 and 16 (points 13 to 15). The facts are in
 `docs/superpowers/notes/2026-12-31-checkpoints-audits.md` (Part 1 for
 the changes without a record, Part 2 for the open's steps; its line
-numbers are old: find each function by name), and in the comment on
-#10120 of 2027-01-01, which lists the states unit 2's build and its
-review set aside for this unit.
+numbers are old: find each function by name), in the comment on
+#10120 of 2027-01-01 (what unit 2 set aside for this unit), and in
+the builder's check of this plan, also on #10120.
 
-**Status:** written 2027-01-01; waits for Kevin's approval.
+**Status:** written 2027-01-01, revised after a builder's check
+against the code; waits for Kevin's approval.
 
 ## Global Constraints
 
@@ -37,15 +40,17 @@ review set aside for this unit.
   spec or the issue.
 - No host names in any file, commit message or issue text.
 - Never weaken a test. Each new test is seen to fail with its fix
-  removed before it is trusted.
+  removed before it is trusted. Two of unit 2's tests state what
+  decisions 4 and 12 change, and are changed with them; task 2 and
+  task 7 name them.
 - Run the suites a task names with `tests/run-suite.sh SUITE`, one at
   a time; a run over ten minutes in `systemd-run --user`. Never the
   whole main suite by hand.
 - `linear-hash.lisp` and `bplus-tree.lisp` are not touched.
+- A special variable that `graph.lisp` reads is `defvar`ed in
+  `globals.lisp`; a macro that `views.lisp` or `txn-log.lisp` uses is
+  defined in `store-gate.lisp` or earlier.
 - A function added to `posix.lisp` gets its twin in `win32.lisp`.
-- A writer of a store's file enters the store's gate; the restore
-  runs before the store has a graph object, so it has none to enter,
-  and says so where it writes.
 - Windows, ECL, CCL and macOS are not run in this unit.
 - One commit per task, with the session's attribution lines. The
   CHANGELOG entry is written in the task that changes behaviour, the
@@ -54,132 +59,147 @@ review set aside for this unit.
 
 ## What this unit decides (mine, for Kevin to see)
 
-The first five change what an open answers or what the design said.
+The first seven change what an open answers, what the design said, or
+what unit 2 built.
 
 1. **An open restores when all of these hold:** it was given
-   `:if-not-closed :recover`; the files are not trusted (a marker of
-   another boot, a machine with no boot identity, `tx/log-in-doubt`,
-   or `checkpoints/restoring`); the store has a whole checkpoint; and
-   its log starts at or below that checkpoint's id. It then signals
-   `store-restored-warning` with the checkpoint's id and how many
-   records it replayed, and returns the store.
-2. **Without a whole checkpoint that the log reaches, nothing changes
-   yet.** The open warns (`files-not-trusted-warning`) and goes on as
-   after a killed process, as it has since unit 1; a store whose log
-   is in doubt refuses as now. The refusal
-   (`no-whole-checkpoint-error`, restart `trust-files`) is built and
-   tested here behind `*refuse-untrusted-files*`, NIL until unit 5
-   switches it on with the store's own checkpoints (the design's
-   section 16, point 4).
-3. **A store whose log is in doubt is restored too**, when it has a
-   whole checkpoint and `:recover` was given. Today every open of it
-   refuses (`log-behind-data-error`) and only a person can bring it
-   back. Without `:recover`, and without a checkpoint, it refuses as
-   now.
-4. **A hub's `conflicts.dat` and `rejections.dat` are not restored.**
-   They are the application's list of what to review, each is written
-   whole by a rename, and a replay does not make them again. Like
-   `disclosed/` they leave the set a checkpoint holds and are flushed
-   at each write. A restored hub then has every conflict and
-   rejection it recorded.
-5. **After a restore every vector segment is built again from its
-   nodes**, as after a kill: a segment in a checkpoint was copied
-   while in use and reads as not closed cleanly. On a store with
-   large segments that is the longest part of the restore. Not
-   measured.
-6. **The restore checks the checkpoint it is about to use**: each
-   file of it opens, its mark file holds its id, and a table's four
-   files are all there. One that fails is not used, and the open goes
-   by point 2. A checkpoint is not compared with the store's mark:
-   after a power loss the live mark can be behind (the comment on
-   #10120).
-7. **The files that were not trusted are deleted** before the copy
-   (the design's choice 10), and only the names a checkpoint holds:
-   `tx/`, `txn-log/`, `checkpoints/`, `disclosed/`, the two files of
-   point 4 and the marker stay.
-8. **Three changes count** (the design's section 8, kind 3), and a
-   restore from before one refuses with
-   `unlogged-change-error`, restart `restore-anyway`:
-   `set-store-recovery-policy`, a class created at run time that no
-   source declares (`create-vertex-type`, `create-edge-type`), and
-   `delete-view`. **One ends with a checkpoint** (kind 2): `replay` of
-   a dump into an open store. **The rest the open does again** (kind
-   1) and do not count; task 1 has the table.
-9. **A class that a store adopts from another store's declaration is
-   adopted again by the replay** (kind 1): a record of a node whose
-   type the restored schema lacks looks the type up in the registry
-   and instantiates it before it decodes the node. If task 1 finds
-   that the registry cannot name the class, the adoption counts
-   instead (kind 3), and the plan's record says so.
-10. **The count is two files of eight octets**: `unlogged.dat` among
-    the held files, and `tx/unlogged`, which no restore touches. A
-    change raises `tx/`'s first, flushed, makes its change past the
-    gate, then raises the other. An open after a kill, and a restore,
-    set the held file's to `tx/`'s.
-11. **A replay raises a peer's Lamport counter** from each record it
-    applies (the design's point 13), on every recovering open, not
-    only after a restore.
-12. **A memory graph restores the files beside its image**: its image
-    is written whole and is trusted; after a power loss, or with
-    `restoring` there, the files beside it are replaced from
-    `checkpoints/<id>/`, whose id may be below the image's position
-    (the image is written first). Its log is replayed above the
-    image's position as now.
-13. **A device is left as it is until unit 4**: an open of a device's
-    store that does not trust its files warns and goes on as today,
-    checkpoint or not.
-14. **The whole-store replacements leave no checkpoint behind**: a
-    shadow swapped in, `compact-device` on disk, `restore-system` and
-    a migration's way back put other files in place, and the
-    checkpoint the store had would be of the old ones. Task 6 checks
-    each and deletes `checkpoints/` where it survives.
-15. **A dump's header does not get the mark in this unit** (the
-    design's section 11): it is no part of the restore, and goes with
-    the manual in unit 5.
-16. **`Commit.tla` gets the disk's checkpoint, a power loss that
-    scrambles the files, and the restore**, and the model-based test
-    is new: commits, checkpoints, kills and made-up power losses in a
-    random order against a model, on disk and in memory. The test is
-    in the main suite at a length of seconds; a longer run is a
-    script.
+   `:if-not-closed :recover` by its caller; the files are not trusted;
+   the store has a whole checkpoint that passes a check; the log
+   starts at or below that checkpoint's id; and no change without a
+   record was begun since the checkpoint. The restore replaces the
+   store's files by the checkpoint's, and the open then replays the
+   log above it. It signals `store-restored-warning` last, with the
+   checkpoint's id and how many records it replayed.
+2. **"Not trusted" is:** a marker of another boot, or a machine with
+   no boot identity (unit 1's `:power-loss`); a log in doubt, once the
+   machine has restarted (decision 3); or `checkpoints/restoring`, the
+   note of a restore that was cut.
+3. **A store whose log is in doubt is restored only after the machine
+   has restarted.** The note gets the boot's identity, as the marker
+   has. In the boot in which a flush failed, the system may still show
+   records it never wrote, and a replay would build on them; there the
+   open refuses as now (`log-behind-data-error`). An older engine's
+   note, which is empty, reads as this boot's. Today no open of such a
+   store succeeds at all.
+4. **Four files are not restored, and leave the set a checkpoint
+   holds:** a hub's `conflicts.dat` and `rejections.dat`,
+   `policy.dat`, and `migrations.sexp`. Each is the store's record of
+   something that is not in the log, each is written whole by a
+   rename, and none names an address in another file. Like
+   `disclosed/` since unit 2, each write is flushed (the temporary
+   file, then the directory), and the migration record's write first
+   flushes the commit log, so that it never says more than the log
+   holds. A restored store then has them as the power loss left them.
+5. **After a restore the counts are scanned and every vector segment
+   is built again from its nodes, after the replay.** The open after a
+   kill trusts a count journal of this boot and skips the counts of
+   every replayed record but the last; after a restore neither holds.
+   A segment in a checkpoint was copied while in use and reads as not
+   closed cleanly. On a store with large segments this is the longest
+   part of a restore; not measured.
+6. **Three changes end with a checkpoint, and count until it is
+   whole** (the design's kind 2): `reset-vector-segment`,
+   `delete-view`, and `replay` of a dump into an open store. Each
+   holds the store's writers for a copy before it returns. A restore
+   from before one refuses (`unlogged-change-error`, restart
+   `restore-anyway`), which can only happen in the moments between
+   the change and its checkpoint. **Nothing is of kind 3** (counts,
+   and no more): `policy.dat` is not restored (decision 4), and a
+   class created at run time is brought back by the open, which the
+   builder's check showed. Task 1 has the table.
+7. **A memory graph's checkpoint copies the files beside its image
+   first, then writes the image** (unit 2 did it the other way
+   round). A cut between the two then leaves those files ahead of the
+   image, which is what a kill leaves a memory graph in at any time,
+   and its open's replay already stands it. The other order left the
+   image ahead, with ops in it whose stamps and ids were in no file.
+8. **A class that a store adopts from another store's declaration is
+   adopted again by the replay.** A record of a node whose type the
+   restored schema lacks looks the type up in the registry and
+   instantiates it before the node is decoded; today such a record
+   fails the open, at every open.
+9. **The restore checks the checkpoint it is about to use**: its mark
+   file holds its id, and `heap.dat`, `indexes.dat`, `schema.dat` and
+   each table's files are there and open. It cannot see a file that
+   was cut short after the checkpoint was flushed: a checkpoint has no
+   list of lengths. A checkpoint is not compared with the store's
+   mark, which after a power loss can be behind.
+10. **Without such a checkpoint nothing changes yet.** The open warns
+    (`files-not-trusted-warning`) and goes on as after a killed
+    process, as it has since unit 1. The refusal
+    (`no-whole-checkpoint-error`, restart `trust-files`) is built and
+    tested behind `*refuse-untrusted-files*`, NIL until unit 5.
+11. **The files that were not trusted are deleted before the copy**,
+    and only the names a checkpoint holds. The restore first asks for
+    the room the copy needs beyond what the deletion frees, and
+    refuses before it touches anything (`disk-room-low-error`).
+12. **The marker of this boot is written before the restore's note is
+    taken away**, not after (the design's step 4): a store with no
+    marker, whose log fell in doubt after a close, would otherwise
+    read as closed cleanly for a moment, and a clean open replays
+    nothing.
+13. **The replay applies each record as it reads it.** Today it
+    gathers every record above the mark in memory first, and the log
+    above a checkpoint has no bound until unit 5.
+14. **A replay raises a peer's Lamport counter** from each record it
+    applies, and an open raises it to the highest stamp among the
+    rejections it kept: a hub raises it for an op it refuses, which
+    has no record.
+15. **A make refuses a directory that holds `checkpoints/restoring`**:
+    a store put there over a half-restored one would be replaced by
+    the old checkpoint at its next open.
+16. **A device is left as it is until unit 4**, on disk and in
+    memory: an open of a device's store that does not trust its files
+    warns and goes on as today.
+17. **Not decided here, and named in the manual:** a machine with no
+    boot identity restores after every kill, since unit 1 reads that
+    as a power loss; a file of the store that was a link comes back
+    as a plain file; a dump's header does not get the mark (the
+    design's section 11), which goes with unit 5.
+18. **`Commit.tla` gets the disk's checkpoint, a power loss that
+    scrambles the files and is followed by an open, the restore and
+    the count; the model-based test is new.** The model's states grow
+    from about 84 million; its run time is measured in task 9 and a
+    smaller configuration is chosen if a run passes an hour.
 
 ## Review Focus
 
 Each line is pinned by a test in the task named.
 
 1. A power loss during the restore itself, after each of its steps,
-   is met by the next open, which ends with the same store (task 4:
+   is met by the next open, which ends with the same store (task 5:
    `restore-cut-at-each-step`).
-2. A checkpoint that is damaged (a file short, a file missing, a mark
-   file of another id) is not restored from (task 3:
-   `a-damaged-checkpoint-is-not-used`).
+2. The counts of a restored store are those of a scan, also when the
+   restore is made in the boot that stamped the checkpoint's journal
+   (task 5: `a-restored-stores-counts-are-a-scans`).
 3. The log starts above the checkpoint's id, because an older engine
    opened the store in between: no restore, and the open says why
-   (task 3: `a-log-that-starts-above-the-checkpoint-refuses`).
-4. No id of the log is issued again after a restore: the next commit's
-   id is above the log's last (task 4:
+   (task 4: `a-log-that-starts-above-the-checkpoint-is-not-used`).
+4. No id of the log is issued again after a restore (task 5:
    `a-restored-store-draws-ids-above-its-log`).
 5. A store restored twice from the same checkpoint, with commits
-   between the two, holds every commit (task 4:
+   between the two, holds every commit (task 5:
    `restore-again-after-more-commits`).
 
 ## Files
 
-- Create `store-restore.lisp` (after `"checkpoint"` in `graph-db.asd`):
-  what an open found, the checkpoint's check, the restore, the count.
+- Create `store-restore.lisp` (after `"checkpoint"` in `graph-db.asd`).
 - Create `tests/store-restore-tests.lisp` (suite
   `store-restore-suite`, registered after `"checkpoint-tests"`),
   `tests/restore-model-tests.lisp` (suite `restore-model-suite`),
   `tests/restore-model-run.sh`.
-- Modify: `graph.lisp`, `memory-graph.lisp`, `transactions.lisp`,
-  `store-flush.lisp`, `checkpoint.lisp`, `peer-merge.lisp`,
-  `peer-streaming.lisp`, `shadow-store.lisp`, `views.lisp`,
-  `runtime-schema.lisp`, `txn-log.lisp`, `backup.lisp`,
-  `system-restore.lisp`, `conditions.lisp`, `package.lisp`,
-  `graph-db.asd`, `docs/tla/Commit.tla`, `docs/tla/README.md`.
+- Modify: `globals.lisp`, `store-gate.lisp`, `store-flush.lisp`,
+  `checkpoint.lisp`, `commit-log.lisp`, `graph.lisp`,
+  `memory-graph.lisp`, `transactions.lisp`, `count-journal.lisp`,
+  `segment.lisp`, `vertex.lisp`, `edge.lisp`, `schema.lisp`,
+  `views.lisp`, `txn-log.lisp`, `store-migration.lisp`,
+  `shadow-store.lisp`, `peer-merge.lisp`, `peer-streaming.lisp`,
+  `conditions.lisp`, `package.lisp`, `graph-db.asd`,
+  `tests/checkpoint-tests.lisp`, `tests/store-gate-tests.lisp`,
+  `docs/tla/Commit.tla`, `docs/tla/README.md`.
 
-Helper names in the tests begin `%rs-` and `%rm-`; grep `tests/` for
-both before the first one is written.
+Helper names in the tests begin `%rst-` and `%rm-` (`%rs-` is taken);
+grep `tests/` for both before the first one is written.
 
 ---
 
@@ -188,43 +208,74 @@ both before the first one is written.
 **Files:** none changed; the table goes on #10120 and into this
 plan's "Built" section.
 
-- [ ] **Step 1:** For each row of the audit's Part 1 that is not a
-  commit with a record, and each item of the design's point 15, read
-  the function and answer: does an open of the restored store do it
-  again; if not, what is lost. The rows I expect, each to confirm or
-  correct against the code:
+- [ ] **Step 1:** The table below is mine after the builder's check.
+  For each row, read the function once more and confirm that an open
+  of the restored store, followed by the replay, leaves what the row
+  says. A row that turns out to lose something unseen stops the
+  unit: it goes to Kevin with the row.
 
-| Change | Kind | Why |
-|---|---|---|
-| a declared index, unique constraint, count index, view or spatial index built, rebuilt or dropped | 1 | the open builds what is declared and the files lack |
-| a class declared in source for this store | 1 | `update-schema` at the open |
-| a class adopted from another store's declaration | 1 | the replay adopts it (decision 9) |
-| a class created at run time | 3 | nothing declares it |
-| `delete-view` | 3 | the restore brings the view back and nothing drops it again |
-| a vector segment built, presized, reset or rebuilt | 1 | every segment is rebuilt after a restore (decision 5) |
-| `gc-heap`, `compact-vertices`, `compact-edges` | 1 | the open after a kill collects; a compaction lost is harmless |
-| a count rebuild | 1 | the open's scan |
-| the migration record | 1 | a step whose work is in the log is found done and recorded again |
-| `set-store-recovery-policy` | 3 | the restore brings the old policy back |
-| `replay` of a dump into an open store | 2 | its nodes have no record |
-| a peer's Lamport counter | 1 | the replay raises it (decision 11) |
-| a hub's conflicts and rejections | not restored | decision 4 |
-| a hub's `disclosed/` | not restored | unit 2 |
-| a peer's field stamps, node origins, applied ops | 1 | each is in the op's record |
-| a device's pull, its cursor and its ack | unit 4 | |
-| a shadow swapped in, `compact-device`, `restore-system`, a migration's way back | no checkpoint survives | decision 14 |
+| Change | What a restore does about it |
+|---|---|
+| a declared index, unique constraint, count index, view or spatial index built, rebuilt or dropped; a view moved to another backend | the open builds what is declared and the files lack; a root file names addresses in the `indexes.dat` of the same checkpoint |
+| a class declared in source, or created at run time with a default store | `update-schema` at the open, from the image's metadata; after a restart of the image, `materialize-schema` from the system directory's manifest |
+| a class adopted from another store's declaration | the replay adopts it (decision 8) |
+| `open-graph :keep-revisions` | the next open passes its own |
+| a vector segment built, presized or rebuilt | rebuilt after the replay (decision 5) |
+| `reset-vector-segment` | ends with a checkpoint (decision 6): a restore from before it would rebuild the segment at the old width and fail on the first vector of the new |
+| `delete-view` | ends with a checkpoint |
+| `replay` of a dump into an open store | ends with a checkpoint; at a make (`:replay-txn-dir`) there is no checkpoint to be behind |
+| `gc-heap`, `compact-vertices`, `compact-edges` | the open after a kill collects; a compaction lost is harmless |
+| the counts | scanned (decision 5) |
+| the migration record, the policy, a hub's conflicts and rejections, `disclosed/` | not restored (decision 4, unit 2) |
+| a peer's field stamps, node origins and applied ops | each is in the op's record, and the replay applies it |
+| a peer's Lamport counter | the replay, and the rejections kept (decision 14) |
+| a device's pull, its cursor and its ack | unit 4 |
+| a shadow swapped in; a migration's backup | the copy leaves `checkpoints/` out (unit 2) |
+| `restore-system` | the generation put in place has its own checkpoint, which goes with its own log: kept |
+| `compact-device` | on disk the store is made again; in memory `checkpoints/` is deleted (unit 2) |
 
-- [ ] **Step 2:** Post the table as found on #10120. A row that
-  turns out of a kind that loses something unseen stops the unit:
-  it goes to Kevin with the row.
+- [ ] **Step 2:** Post the table as confirmed on #10120.
 
-### Task 2: The count
+### Task 2: What is not restored
 
-**Files:** `store-restore.lisp`, `tests/store-restore-tests.lisp`,
-`graph-db.asd`, `store-flush.lisp`, `shadow-store.lisp`,
-`runtime-schema.lisp`, `views.lisp`, `txn-log.lisp`.
+**Files:** `store-flush.lisp`, `peer-merge.lisp`,
+`store-migration.lisp`, `store-gate.lisp`,
+`tests/store-restore-tests.lisp`, `tests/checkpoint-tests.lisp`,
+`tests/store-gate-tests.lisp`.
 
-**Interfaces, produced:**
+- `conflicts.dat`, `rejections.dat`, `policy.dat` and
+  `migrations.sexp` join `*unheld-names*`; `policy.dat` leaves
+  `*gate-free-names*`.
+- `replace-peer-file` and `write-store-migration-record` flush their
+  `.tmp` before the rename and the directory after, as
+  `write-disclosure` does. `write-store-migration-record` gets an
+  optional graph: with an open one it flushes the commit log first.
+- Unit 2's `memory-close-of-a-hub-in-session` reads
+  `checkpoints/<id>/rejections.dat`: it reads the store's own
+  instead, and `lamport.dat` from the checkpoint as now. Unit 2's
+  tests that list `policy.dat` among the gate-free names follow.
+
+- [ ] **Step 1: the failing tests:**
+  `four-files-are-not-in-a-checkpoint` (a hub with a conflict, a
+  rejection, a policy and a migration record: none is in
+  `checkpoints/<id>/`, and the close's walk passes them over);
+  `each-is-flushed-at-its-write` (`with-flushes-recorded`: the
+  temporary file, then the directory);
+  `the-migration-record-follows-the-log` (at `:relaxed`, the log's
+  flush comes before the record's rename).
+- [ ] **Step 2:** run; expected: each fails.
+- [ ] **Step 3:** implement.
+- [ ] **Step 4:** `store-restore-suite`, `checkpoint-suite`,
+  `store-gate-suite`, `store-flush-suite`, `store-migration-suite`,
+  `peer-conflict-suite`, `peer-recovery-suite`: green.
+- [ ] **Step 5:** CHANGELOG; commit.
+
+### Task 3: The count
+
+**Files:** `store-gate.lisp`, `checkpoint.lisp`, `segment.lisp`,
+`views.lisp`, `txn-log.lisp`, `tests/store-restore-tests.lisp`.
+
+**Interfaces, produced** (in `store-gate.lisp`):
 
 ```lisp
 (defun unlogged-count (location &key held))
@@ -232,304 +283,344 @@ plan's "Built" section.
 ;; file that is not there
 (defun call-with-unlogged-change (function graph))
 (defmacro with-unlogged-change ((graph) &body body))
-;; raises tx/'s count, flushed with tx/; BODY past GRAPH's gate;
-;; then the held file's, past the gate too
-(defun note-unlogged-change-at (location))
-;; for a writer that has a location and no graph: both counts, tx/'s
-;; first and flushed
+;; tx/'s count raised and flushed; BODY past GRAPH's gate; the held
+;; file's raised past the gate on every way out of BODY; then
+;; CHECKPOINT-GRAPH, and only then the return
 (defun settle-unlogged-count (location))
-;; the held file's := tx/'s; an open after a kill and a restore
+;; the held file's := tx/'s: an open after a kill, and a restore
 ```
 
+- `tx/unlogged` is eight octets written in place and flushed, with
+  `tx/` flushed when the file is made (as the log's notes are made).
+  `unlogged.dat` is a held file, written only past the gate.
+- A change that signals still raises the held count: what it wrote
+  part way is in the files, and the next checkpoint copies it.
+- `reset-vector-segment`, `delete-view` and `replay` on an open store
+  run under `with-unlogged-change`. `replay` at a make does not.
+- A `checkpoint-graph` that signals at the end of a counted change
+  (no room, a stopped store) lets its condition through: the change
+  is made, and the counts are equal.
+
 - [ ] **Step 1: the failing tests:** `count-starts-at-nothing`;
-  `an-unlogged-change-raises-both` (tx/'s is flushed, by
-  `with-flushes-recorded`, before the body runs, and the held one
-  after); `a-change-that-fails-leaves-tx-ahead` (the body signals:
-  tx/'s is one above the held one, which is the safe side);
-  `each-counted-change-counts`: `set-store-recovery-policy`,
-  `create-vertex-type`, `create-edge-type` and `delete-view` each
-  raise it by one, and an `ensure-index`, a `gc-heap` and a commit by
-  none; `a-checkpoint-holds-its-count` (the copy's `unlogged.dat` is
-  the held one's); `an-open-after-a-kill-settles-the-count`;
-  `gate-holds-a-counted-change` (`%sg-held-p`).
+  `an-unlogged-change-raises-both-and-ends-with-a-checkpoint` (tx/'s
+  is flushed before the body runs; the checkpoint's `unlogged.dat`
+  holds the new count; the function returns after the checkpoint is
+  whole); `a-change-that-fails-leaves-the-counts-equal`;
+  `each-counted-change-counts` (the three raise it by one; an
+  `ensure-index`, a `gc-heap`, `create-vertex-type`,
+  `set-store-recovery-policy` and a commit by none);
+  `a-replay-at-a-make-counts-nothing`;
+  `an-open-after-a-kill-settles-the-count`;
+  `gate-holds-a-counted-change`.
 - [ ] **Step 2:** run; expected: undefined names.
-- [ ] **Step 3:** implement, and call `with-unlogged-change` or
-  `note-unlogged-change-at` in the three writers of kind 3.
-  `tx/unlogged` is written to a `.tmp`, flushed and renamed, as the
-  log's own notes are.
+- [ ] **Step 3:** implement.
 - [ ] **Step 4:** `store-restore-suite`, `store-gate-suite`,
-  `checkpoint-suite`, `runtime-schema-suite`, `view-suite`: green.
+  `checkpoint-suite`, `segment-suite`, `view-suite`: green.
 - [ ] **Step 5:** CHANGELOG; commit.
 
-### Task 3: What an open found, and the checkpoint's check
+### Task 4: What an open found, and the checkpoint's check
 
-**Files:** `store-restore.lisp`, `conditions.lisp`, `package.lisp`,
-`commit-log.lisp`, `tests/store-restore-tests.lisp`.
+**Files:** `store-restore.lisp`, `globals.lisp`, `commit-log.lisp`,
+`conditions.lisp`, `package.lisp`, `graph.lisp`,
+`tests/store-restore-tests.lisp`.
 
 **Interfaces, produced:**
 
 ```lisp
 (defun store-open-finding (location))
-;; => :CLEAN, :KILLED, :POWER-LOSS, :LOG-IN-DOUBT or :RESTORING, and
-;; as a second value the id in checkpoints/restoring.  STORE-STOP-KIND
-;; with the restore's note, which comes first
+;; => :RESTORING, :POWER-LOSS, :LOG-IN-DOUBT, :LOG-IN-DOUBT-NOW,
+;; :KILLED or :CLEAN, the first that holds, and for :RESTORING the
+;; id in the note
 (defun log-starts-above-at (directory))
-;; => what COMMIT-LOG-STARTS-ABOVE would answer for the log in
-;; DIRECTORY, which is not open; 0 for none
+;; for the log in DIRECTORY, which is not open: what
+;; COMMIT-LOG-STARTS-ABOVE would answer, or NIL when it has no
+;; segment.  Reads; writes nothing
 (defun usable-checkpoint (location))
-;; => the id of LOCATION's whole checkpoint when it passes the check
-;; and the log reaches it; else NIL and, as a second value, why:
+;; after %SWEEP-CHECKPOINTS: the id of LOCATION's whole checkpoint
+;; when it passes decision 9's check, the log has no segment or
+;; starts at or below it, and the counts are equal; else NIL and why:
 ;; :NONE, :DAMAGED, :LOG-STARTS-ABOVE or :UNLOGGED-CHANGE
-(defvar *refuse-untrusted-files* nil)
+(defvar *refuse-untrusted-files* nil)      ; globals.lisp
 (define-condition no-whole-checkpoint-error (error) ...)
 ;; location, found, why; restart TRUST-FILES
 (define-condition unlogged-change-error (error) ...)
-;; location, checkpoint's count, tx/'s; restart RESTORE-ANYWAY
+;; location, the two counts; restart RESTORE-ANYWAY
 (define-condition store-restored-warning (warning) ...)
 ;; location, checkpoint id, records replayed
 ```
 
-- [ ] **Step 1: the failing tests**, each on a store copied while
-  open and opened under another boot (`with-cj-boot`):
-  `each-finding-is-told` (the five rows, and `restoring` before the
-  marker's kind); `log-start-is-read-without-opening` (equal to
-  `commit-log-starts-above` of the same log opened, for no log, one
-  segment, several, and after a retirement);
+- The log's note (`%write-note`) holds the boot's identity.
+  `:log-in-doubt` is a note of another boot; `:log-in-doubt-now` one
+  of this boot or an empty one.
+- `store-not-closed-cleanly-error`'s report for `:restoring` and for
+  `:power-loss` says what `:recover` now does, and never to delete
+  the marker.
+- `%refuse-a-store-at` also refuses for `checkpoints/restoring`.
+
+- [ ] **Step 1: the failing tests**, on stores copied while open and
+  opened under another boot (`with-cj-boot`):
+  `each-finding-is-told` (the six, and `:restoring` before the
+  rest); `the-logs-note-knows-its-boot`;
+  `log-start-is-read-without-opening` (equal to
+  `commit-log-starts-above` of the same log opened, for one segment,
+  several, and after a retirement; NIL for none; the directory's
+  files are octet for octet as before);
   `a-whole-checkpoint-is-usable`;
-  `a-damaged-checkpoint-is-not-used` (a file cut short, one of a
-  table's four files gone, a mark file that holds another id, a file
-  that cannot be opened: each `:damaged`);
-  `a-log-that-starts-above-the-checkpoint-refuses`
-  (`:log-starts-above`; the log is made to start above by an open
-  of the copy with `graph-db::checkpoint-log-floor` swapped for one
-  that answers NIL, as an engine before unit 2 would);
-  `an-unlogged-change-since-the-checkpoint-is-seen`
-  (`:unlogged-change`).
+  `a-damaged-checkpoint-is-not-used` (one of a table's files gone, a
+  mark file that holds another id, `heap.dat` that cannot be opened:
+  each `:damaged`);
+  `a-log-that-starts-above-the-checkpoint-is-not-used` (the log is
+  made to start above by an open of the copy with
+  `graph-db::checkpoint-log-floor` swapped for one that answers NIL,
+  as an engine before unit 2 would);
+  `an-unlogged-change-since-the-checkpoint-is-seen`;
+  `a-checkpoint-set-aside-is-found` (`<id>.old` and no `<id>`);
+  `a-make-refuses-a-half-restored-directory`.
 - [ ] **Step 2:** run; expected: undefined names.
 - [ ] **Step 3:** implement.
 - [ ] **Step 4:** `store-restore-suite`, `commit-log-suite`,
-  `store-flush-suite`: green.
+  `store-flush-suite`, `open-hygiene-suite`, `commit-feed-suite`:
+  green.
 - [ ] **Step 5:** commit.
 
-### Task 4: The restore of a store on disk
+### Task 5: The restore of a store on disk
 
 **Files:** `store-restore.lisp`, `graph.lisp`, `checkpoint.lisp`,
+`count-journal.lisp`, `transactions.lisp`,
 `tests/store-restore-tests.lisp`.
 
 **Interfaces, produced:**
 
 ```lisp
-(defun restore-from-checkpoint (location id))
-;; the design's steps 1 to 4: the note; the held files deleted; the
-;; checkpoint's copied in, each flushed, and the directory;
-;; tx/log-in-doubt and the note deleted, flushed; the marker of this
-;; boot.  => ID.  Called with nothing of the store mapped
+(defun restore-from-checkpoint (location id &key except from-step))
+;; nothing of the store is mapped.  1: the room is asked; the note
+;; checkpoints/restoring, with ID, flushed.  2: the held files but
+;; EXCEPT deleted.  3: the checkpoint's copied in, each flushed, and
+;; the directories.  4: the marker of this boot, flushed; then
+;; tx/log-in-doubt and the note deleted, flushed.  => ID
 (defvar *restore-cut* nil)   ; tests: called with a step's number
 ```
 
-In `%open-graph-1`, before the marker's test and before anything is
-mapped:
+In `open-graph`, with the caller's own `:if-not-closed`, after
+`%recover-store-replacement` and before the migration record is
+read:
 
 1. `store-open-finding`. `:clean` and `:killed`: as now.
+   `:log-in-doubt-now`: as now (`log-behind-data-error`).
 2. `:restoring`: without `:recover`,
    `store-not-closed-cleanly-error` whose `found` is `:restoring`;
-   with it, `restore-from-checkpoint` from step 2 with the note's id.
-3. `:power-loss` or `:log-in-doubt`, with `:recover`, and not a
-   device (decision 13): `usable-checkpoint`. An id: the restore,
-   then on as the open after a kill, with the marker it wrote as the
-   one it found. `:unlogged-change`: `unlogged-change-error`, whose
-   restart restores. Else: with `*refuse-untrusted-files*`,
-   `no-whole-checkpoint-error`, whose restart goes on as today; without
-   it, as today (`files-not-trusted-warning`, or
-   `log-behind-data-error` for a log in doubt).
-4. After the open's replay: `settle-unlogged-count`, and
-   `store-restored-warning` once the store is open.
+   with it, the restore from step 2 with the note's id.
+3. `:power-loss` or `:log-in-doubt`, with `:recover`, for a store
+   that is not a device's: `usable-checkpoint`. An id: the restore.
+   `:unlogged-change`: `unlogged-change-error`, whose restart
+   restores. Else, with `*refuse-untrusted-files*`:
+   `no-whole-checkpoint-error`, whose restart goes on as today; and
+   without it, as today.
+4. A store that was restored is opened as after a kill, with the
+   marker the restore wrote as the one found, and with: the counts
+   owed a scan (`count-journal.lisp`: the restore sets what the
+   journal's other boot sets); the vector segments not rebuilt before
+   the replay but after it, each at the width its nodes then have;
+   `settle-unlogged-count`; and `store-restored-warning` as the last
+   thing `open-graph` does.
 
-`checkpoint-graph`'s copy and the restore's share one function for a
-tree of held files (`%copy-held-files` takes its source and its
-destination).
+`replay-commit-log` applies each record as `map-commit-log` hands it
+over; the last is known by the log's highest id, and the room is
+asked from the segments' sizes.
 
 - [ ] **Step 1: the failing tests.** A helper
-  `(%rs-power-loss root copy &key damage)` copies an open store's
+  `(%rst-power-loss root copy &key damage)` copies an open store's
   directory, applies DAMAGE to the copy's held files (a function of
   the copy's root: ranges zeroed, a file cut short, a file put back
-  from an older copy, a file deleted), and answers the copy; it is
+  from an older copy, a file deleted), and answers the copy, which is
   then opened under another boot. With it:
   - `a-power-loss-is-restored-from`: 200 commits, a checkpoint, 50
-    more, a power loss that zeroes a megabyte of `heap.dat` and cuts
-    `vertex/table.dat`: the open holds all 250 with their last
-    values, and signals `store-restored-warning` with the id and 50.
-  - the same for each damage, and with none (files that happen to be
-    whole are restored all the same: the open cannot know).
-  - `a-log-in-doubt-is-restored-from`: the note is written into the
-    copy; after the open it is gone and the store commits.
-  - `restore-cut-at-each-step`: `*restore-cut*` leaves after each of
-    steps 1 to 4 by `throw`, after a copy of the directory where a
-    power loss would come; the copy's next open, and the store's,
-    each end with the 250.
+    more, a megabyte of `heap.dat` zeroed and `vertex/table.dat` cut:
+    the open holds all 250 with their last values, and signals
+    `store-restored-warning` with the id and 50.
+  - the same for each damage, and with none.
+  - `a-log-in-doubt-is-restored-after-a-restart`, and
+    `a-log-in-doubt-of-this-boot-refuses-as-before`.
+  - `restore-cut-at-each-step`: `*restore-cut*` leaves after each
+    step by `throw`, after a copy of the directory where a power loss
+    would come; the copy's next open, and the store's, each end with
+    the 250. Its twin for a store that had no marker.
   - `restore-again-after-more-commits`;
     `a-restored-store-draws-ids-above-its-log`;
     `a-restore-leaves-the-log-and-the-rest` (`tx/`, `txn-log/`,
-    `checkpoints/<id>/` and on a hub `disclosed/` are octet for octet
-    as they were; the checkpoint is still whole);
-    `a-restored-stores-checkpoint-is-the-same` and the next
-    `checkpoint-graph` takes a new one.
-  - `without-recover-nothing-is-restored` (the refusal as now, the
-    files untouched); `a-killed-store-is-not-restored` (this boot's
-    marker: the open after a kill, and `checkpoints/` untouched).
-  - `without-a-checkpoint-the-open-goes-on-as-today`, and with
-    `*refuse-untrusted-files*` T: `no-whole-checkpoint-error`, the
-    files untouched, and `trust-files` goes on.
-  - `an-unlogged-change-refuses-the-restore`, and `restore-anyway`.
-  - each role: a master, a slave (it asks its master for what is
+    `checkpoints/<id>/`, the four files of task 2 and on a hub
+    `disclosed/` are octet for octet as they were);
+    `a-restore-without-room-touches-nothing`.
+  - `a-restored-stores-counts-are-a-scans`, under the checkpoint's
+    own boot and under another.
+  - `a-restored-stores-segments-follow-its-nodes`: vectors added
+    after the checkpoint are found; and after a
+    `reset-vector-segment` and vectors of another width, a power loss
+    restores from the checkpoint that the reset took.
+  - `a-store-with-every-kind-of-index-restores`: a declared index, a
+    unique slot, a count, a view, a spatial slot and a vector slot
+    each answer as a scan does.
+  - `without-recover-nothing-is-restored`;
+    `a-killed-store-is-not-restored`;
+    `without-a-checkpoint-the-open-goes-on-as-today`, and with the
+    switch on, `no-whole-checkpoint-error` and `trust-files`;
+    `an-unlogged-change-refuses-the-restore`, and `restore-anyway`.
+  - `a-long-log-is-replayed-without-being-held`: 20,000 records
+    above the checkpoint are replayed with the most records alive at
+    once counted by a swapped `%replay-record`: one.
+  - each role: a master; a slave (it asks its master for what is
     above its log, through the stub of
-    `tests/commit-feed-tests.lisp`), a hub (its conflicts and
-    rejections are as the power loss left them, task 5).
+    `tests/commit-feed-tests.lisp`); a hub (its conflicts and
+    rejections are as the power loss left them).
   - `a-device-is-not-restored-yet`.
-  - a store with a declared index, a unique slot, a count, a view, a
-    spatial slot and a vector slot: after the restore each answers as
-    a scan does.
-- [ ] **Step 2:** run; expected: each restore test fails (the open
-  warns and goes on with damaged files, or signals from them).
+  - `a-migrating-open-does-not-restore-by-itself`: `open-graph` with
+    `:if-migration-pending :migrate` and no `:recover` of the
+    caller's refuses a store that is not trusted.
+- [ ] **Step 2:** run; expected: each restore test fails.
 - [ ] **Step 3:** implement.
 - [ ] **Step 4:** `store-restore-suite`, `checkpoint-suite`,
   `store-flush-suite`, `open-hygiene-suite`, `commit-feed-suite`,
-  `recovered-log-suite`, `count-journal-suite`: green.
+  `recovered-log-suite`, `count-journal-suite`, `segment-suite`,
+  `commit-kill`'s suite: green.
 - [ ] **Step 5:** CHANGELOG; commit.
 
-### Task 5: A peer's counter, a hub's lists, a class the replay adopts
+### Task 6: A peer's counter, and a class the replay adopts
 
-**Files:** `transactions.lisp`, `peer-merge.lisp`,
-`peer-streaming.lisp`, `store-flush.lisp`, `schema.lisp`,
+**Files:** `transactions.lisp`, `peer-streaming.lisp`, `vertex.lisp`,
+`edge.lisp`, `schema.lisp`, `memory-graph.lisp`,
 `tests/store-restore-tests.lisp`.
 
 - `%replay-record` of a peer's op raises the Lamport counter to the
-  op's stamp (`peer-observe-lamport`'s rule, without the gate: an
-  open has none to close).
-- `conflicts.dat` and `rejections.dat` join `*unheld-names*`;
-  `replace-peer-file` flushes its `.tmp` before the rename and the
-  directory after, for those two.
-- A replayed record of a node whose type the store's schema lacks
-  adopts the type first (decision 9).
+  op's stamp, outside the id file's lock and with no gate (an open
+  has none to close). An open of a hub raises it to the highest
+  stamp among its rejections.
+- Where a node's head is decoded for a replay
+  (`deserialize-vertex-head`, `deserialize-edge-head`, reached from
+  `load-tx-octets`; the twins are `%recover-transaction-file` and a
+  lazy image's `%lznode->node`): a type id the store's schema lacks
+  is looked up in the registry (`registry-ids-table`), its metadata
+  found (`%find-registered-node-type`) and instantiated
+  (`instantiate-node-type`), then decoded. An id the registry lacks
+  signals as now.
 
 - [ ] **Step 1: the failing tests:**
   `a-replay-raises-the-lamport-counter` (a hub's copy with
-  `lamport.dat` put back from before its last ops: after the open
-  the counter is at the last op's stamp, and the next op's is above
-  it; on disk and in memory);
-  `a-hubs-lists-are-not-in-a-checkpoint`,
-  `a-hubs-lists-are-flushed`,
-  `a-restored-hub-keeps-its-lists`;
+  `lamport.dat` put back from before its last ops; on disk and in
+  memory); `a-rejection-raises-the-lamport-counter-at-an-open`;
   `a-replay-adopts-a-class-of-another-store` (a node of a class
   declared for store B is committed to store A after A's checkpoint;
-  A is restored: the node is there and decodes).
+  A is restored: the node is there and decodes; and its twin with
+  no restore, a kill alone, which fails today).
 - [ ] **Step 2:** run; expected: each fails.
 - [ ] **Step 3:** implement.
 - [ ] **Step 4:** `store-restore-suite`, `peer-feed-suite`,
-  `peer-recovery-suite`, `peer-conflict-suite`, `store-gate-suite`,
-  `checkpoint-suite`, `multi-graph-suite`: green.
+  `peer-recovery-suite`, `multi-graph-suite`, `runtime-schema-suite`,
+  `memory-log-suite`: green.
 - [ ] **Step 5:** CHANGELOG; commit.
 
-### Task 6: A memory graph; a dump's replay; the replacements
+### Task 7: A memory graph
 
-**Files:** `memory-graph.lisp`, `store-restore.lisp`, `txn-log.lisp`,
-`shadow-store.lisp`, `backup.lisp`, `system-restore.lisp`,
-`graph.lisp`, `tests/store-restore-tests.lisp`.
+**Files:** `memory-graph.lisp`, `checkpoint.lisp`,
+`store-restore.lisp`, `tests/store-restore-tests.lisp`,
+`tests/checkpoint-tests.lisp`.
 
+- `%write-memory-checkpoint` copies the files beside the image
+  first, then writes the image (decision 7). Unit 2's
+  `memory-checkpoint-that-fails-leaves-no-half-copy` and
+  `memory-close-takes-one` state the other order where they say
+  which is written when: they follow.
 - `open-memory-graph`, before it reads the schema: the finding; for
-  `:power-loss` or `:restoring`, and a whole checkpoint that passes
-  the check, the files beside the image are replaced from it by the
-  restore's steps (the image, `tx/` and the rest of decision 7 stay).
-  A memory graph's open never refused an unclean store and does not
-  start to.
-- `replay` into an open store ends with `checkpoint-graph` (kind 2),
-  and returns after it is whole.
-- Each whole-store replacement leaves no `checkpoints/`: read
-  `swap-in-shadow`, `%replace-store`, `restore-system` and the
-  migration's way back; delete the directory where it survives, with
-  the store's directory flushed.
+  `:power-loss`, `:log-in-doubt` or `:restoring`, a caller's
+  `:recover` is not asked (a memory graph's open never refused an
+  unclean store), a device is left alone (decision 16), and with a
+  usable checkpoint the files beside the image are replaced from it
+  (`restore-from-checkpoint` with `graph.img` excepted). The log is
+  replayed above the image's position as now, over files that are at
+  or ahead of it. An unlogged change signals `unlogged-change-error`
+  here too.
 
 - [ ] **Step 1: the failing tests:**
   `a-memory-graphs-other-files-are-restored` (a power loss that cuts
   `schema.dat` and a vector segment: the open holds every commit and
-  the segment answers); its twin with the checkpoint's id below the
-  image's position; `a-memory-restore-cut-at-each-step`;
-  `a-memory-hub-and-a-memory-slave-restore` where the role exists in
-  memory; `a-dump-replay-ends-with-a-checkpoint` (and a power loss
-  after it restores the replayed nodes);
-  `no-replacement-leaves-a-checkpoint` for each of the four.
+  the segment answers); `a-memory-checkpoint-cut-between-its-two`
+  (the side copy is whole and the image is the older one: the open
+  holds every commit, and a peer's stamps and applied ops are those
+  of the log's end); `a-memory-restore-cut-at-each-step`;
+  `a-memory-hub-restores`; `a-memory-device-is-not-restored-yet`.
 - [ ] **Step 2:** run; expected: each fails.
 - [ ] **Step 3:** implement.
-- [ ] **Step 4:** `store-restore-suite`, `memory-graph-suite`,
-  `memory-log-suite`, `detach-suite`, `system-restore-suite`,
-  `store-migration-suite`, `peer-compact-suite`: green.
+- [ ] **Step 4:** `store-restore-suite`, `checkpoint-suite`,
+  `memory-graph-suite`, `memory-log-suite`, `peer-recovery-suite`,
+  `peer-compact-suite`: green.
 - [ ] **Step 5:** CHANGELOG; commit.
 
-### Task 7: The model-based test
+### Task 8: The model-based test
 
 **Files:** `tests/restore-model-tests.lisp`,
 `tests/restore-model-run.sh`.
 
-- A model is a list of committed values by label, and the list as it
-  was at each checkpoint. A run draws from: a commit (create, update,
-  delete), `checkpoint-graph`, a clean close and open, a kill (the
-  directory copied while open, opened under this boot), a power loss
-  (the same under another boot, with a damage drawn from task 4's),
-  an unlogged change of each kind, and a cut of a checkpoint or a
-  restore at a drawn step. After every open the store holds the
-  model's values, and those alone.
+- A model is the committed values by label. A run draws from: a
+  commit (create, update, delete), `checkpoint-graph`, a clean close
+  and open, a kill (the directory copied while open, opened under
+  this boot), a power loss (the same under another boot, with a
+  damage drawn from task 5's), a counted change, and a cut of a
+  checkpoint or of a restore at a drawn step. After every open the
+  store holds the model's values, and those alone.
 - The seed is printed, and a failing run's steps are written to a
   file that `restore-model-run.sh SEED STEPS` plays again.
 
-- [ ] **Step 1:** write the test at 200 steps a backend (disk,
-  memory), a fixed list of five seeds and one drawn; and the script
-  for a run of any length.
+- [ ] **Step 1:** the test at 200 steps a backend (disk, memory), a
+  fixed list of five seeds and one drawn; the script for a run of any
+  length.
 - [ ] **Step 2:** run it; a failure is a finding: a test of its own
   in `store-restore-suite`, the fix, and a line in "Built".
 - [ ] **Step 3:** a run of 20,000 steps a backend in `systemd-run`;
   its result in "Built".
 - [ ] **Step 4:** commit.
 
-### Task 8: The TLA+ model
+### Task 9: The TLA+ model
 
 **Files:** `docs/tla/Commit.tla`, `docs/tla/README.md`,
 `docs/tla/check-commit.sh`.
 
-- `Commit.tla` gets, for a store on disk: a checkpoint (the files and
-  the mark as they are with no commit under way), a power loss that
-  leaves the files any mix of old and new writes, the restore, and
-  the count. The rule stays: after any fault and an open, the store
-  holds the commits of the log on the disk, and those alone. A second
-  rule: a restore is never made from a checkpoint the log does not
-  reach.
+- For a store on disk: a checkpoint (the files and the mark with no
+  commit under way), a floor of the log that respects it, a power
+  loss that leaves the files any mix of old and new writes and is
+  followed by an open (today the model's disk store ends "lost"), the
+  restore in two steps (the files replaced; the marker and the note),
+  and a counted change as one flag. The rule stays: after any fault
+  and an open, the store holds the commits of the log on the disk,
+  and those alone. A second rule: no restore is made from a
+  checkpoint the log does not reach.
 - [ ] **Step 1:** write the actions and the two rules; run
   `docs/tla/check-commit.sh` at the sizes `docs/tla/README.md`
-  names; a violation is a finding, as in task 7.
+  names, timed; past an hour, a smaller configuration with its
+  bounds written in the README.
 - [ ] **Step 2:** a mutation of the model for each rule (a restore
-  that skips the count; a floor that ignores the checkpoint) is
-  seen to violate it.
+  that skips the count; a floor that ignores the checkpoint) is seen
+  to violate it.
 - [ ] **Step 3:** the README's table of what is modelled; commit.
 
-### Task 9: The manual, the figures, the handoff
+### Task 10: The manual, the figures, the handoff
 
 - [ ] **Step 1:** `docs/vivace-graph-v3-doc.org`: Chapter 11's
   "Checkpoints" gets the restore (what an open finds, when it
   restores, what it refuses and the two restarts, what is not
-  restored, what counts); Chapter 3's paragraph on the marker and the
+  restored, the three changes that end with a checkpoint, what
+  decision 17 leaves); Chapter 3's paragraph on the marker and the
   API reference's `open-graph` say what `:if-not-closed :recover` now
-  does; the three conditions and the variable in the reference.
+  does; the conditions and the variable in the reference.
   `docs/architecture.md`: `unlogged.dat`, `tx/unlogged` and
   `checkpoints/restoring` in the disk table, the restore among the
-  open's steps in the threads figure (the `diagrams` skill; render
-  and look). `CLAUDE.md`: the marker's paragraph, the file count, how
-  a test makes a power loss with damage. `tests/README.md`: the
-  model-based test and its script.
+  open's steps (the `diagrams` skill; render and look). `CLAUDE.md`:
+  the marker's paragraph, the file count, how a test makes a power
+  loss with damage. `tests/README.md`: the model-based test.
 - [ ] **Step 2:** `tests/coverage.sh` on the suites this unit
   touched, `tests/coverage-report.py changed DIR experiment`; each
   line it lists gets a test or a reason.
 - [ ] **Step 3:** each fix's test seen to fail with the fix removed:
-  each row of task 3's check, each step of task 4, task 5's three,
-  task 6's.
+  each row of task 4's check, each step of task 5, the scan of the
+  counts, the segments' order, task 6's three, task 7's order.
 - [ ] **Step 4:** the "Built" section of this plan; `Ready for
   review:` on #10120; the handoff, with what was not run (Windows:
   #10127; ECL; CCL; macOS; the whole main suite) and what was not
