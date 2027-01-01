@@ -130,6 +130,33 @@ log went on while it was away (`NotLeftBehind`); every commit reaches
 the slave in the end, unless the log went on without it (`CaughtUp`);
 and a pull is answered (`Answered`).
 
+The checkpoint's, of a store on disk (#10120). With `DiskCkpt` a
+checkpoint puts a copy of the store's places on the disk, whole, with
+its writers held, and the log is kept above it. A power loss then
+leaves the places torn, the disk's log and the checkpoint. An open
+puts the checkpoint's places back in two steps, which a kill or a
+power loss can part and the next open then repeats, and replays the
+log above it. A change of the files that no log record says is
+counted. The rules above hold through it, a commit that returned at
+`:strict` or `:flushed` being in the disk's log or in the checkpoint
+(`Durable`); the log reaches back to the checkpoint, so that a restore
+is never refused for the log (`Reaches`); and no restore undoes a
+change without a record (`NothingUndone`). Without a checkpoint a
+store on disk is lost by a power loss, as before: that is #10122's.
+
+| Case (`check-commit.sh 2 checkpoint`) | TLC, 2 transactions |
+|---|---|
+| a store on disk; every cause; it opens again; beside a slave | pass: 17,502, 1,091,282, 14,797 and 73,408 states |
+| a log that goes below its checkpoint (`KeepAbove=FALSE`) | `Reaches` fails in 12 steps |
+| a restore that skips the count (`CountChecked=FALSE`) | `NothingUndone` fails in 4 steps |
+| broken: a restore from where the log does not reach, both rules off | `Durable` fails in 12 steps: a commit that returned is gone |
+
+The seven take under a minute on eight cores (2027-01-01); "a store on
+disk" with 3 transactions passes in 240,745 states. Not modelled:
+which files a power loss tears (all of the places are taken as torn),
+a device's restore (#10121), and a memory graph's files beside its
+image.
+
 ```
 WORKERS=15 TLA2TOOLS=... docs/tla/check-commit.sh  # every case: 5 h 20 min
 TLA2TOOLS=... docs/tla/check-commit.sh 2            # 2 hours
@@ -138,6 +165,7 @@ SLAVE=none TLA2TOOLS=... docs/tla/check-commit.sh 4 'every cause'
 SLAVE=device TLA2TOOLS=... docs/tla/check-commit.sh 3 'no fault'
 TLA2TOOLS=... docs/tla/check-commit.sh 3 memory      # a memory graph's
 TLA2TOOLS=... docs/tla/check-commit.sh 3 retire      # the retirement's
+TLA2TOOLS=... docs/tla/check-commit.sh 2 checkpoint  # a disk store's
 TRACE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'without flushing a cut'
 COVERAGE=1 TLA2TOOLS=... docs/tla/check-commit.sh 2 'every cause'
 ```

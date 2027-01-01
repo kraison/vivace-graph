@@ -39,6 +39,7 @@ check() {
         Memory=FALSE ReplayFrom='"image"' SealImage=TRUE \
         RetireBy='"image"' PastImage=TRUE ImageAside=TRUE \
         RetireFed='"has"' Behind='"refused"' NoteFirst=TRUE NoteKept=TRUE \
+        DiskCkpt=FALSE KeepAbove=TRUE CountChecked=TRUE \
         levels="${LEVELS:-{\"flushed\"\}}" live='' \
         props='ComesBack Returns CaughtUp Answered' \
         slave="${SLAVE:-slave}" n="$n" break='' set='' c r
@@ -82,9 +83,12 @@ CONSTANTS
   Behind = $Behind
   NoteFirst = $NoteFirst
   NoteKept = $NoteKept
+  DiskCkpt = $DiskCkpt
+  KeepAbove = $KeepAbove
+  CountChecked = $CountChecked
 INVARIANTS Whole LogWhole SeenIsDone StrictUnseen ErrorMeansNothing
   OkMeansDone RefusedStaysOut Durable NoGaps NotSent SlaveWhole
-  SlaveLogWhole FreshIds NotLeftBehind
+  SlaveLogWhole FreshIds NotLeftBehind Reaches NothingUndone
 CFG
     [[ "$causes" == *fault* || "$causes" == *log* ]] ||
       echo 'INVARIANTS NeverStuck AlwaysSure'
@@ -231,4 +235,19 @@ check 'broken: a pull that waits for a flush nobody makes' Answered '' \
 check 'broken: a mark that a power loss takes back' NotSent "$all" \
   Memory=TRUE slave=device n=2 \
   break='s/h \\in low\.\.highest/h \\in 0..highest/'
+# A store on disk with checkpoints, restored after a power loss (#10120).
+ckpt='DiskCkpt=TRUE slave=none'
+check 'checkpoint: a store on disk' passes 'data stop kill power' $ckpt
+check 'checkpoint: every cause'  passes    "$all" $ckpt n=2
+check 'checkpoint: it opens again' passes  'kill power' $ckpt live=1 n=2 \
+  props='ComesBack Returns'
+check 'checkpoint: beside a slave' passes  'kill power' DiskCkpt=TRUE n=2
+check 'checkpoint: a log that goes below it' Reaches 'kill power' $ckpt \
+  KeepAbove=FALSE n=2
+check 'checkpoint: a restore that skips the count' NothingUndone \
+  'kill power' $ckpt CountChecked=FALSE n=2
+# Without the two rules that stop it, such a restore loses a commit.
+check 'broken: a restore from where the log does not reach' Durable \
+  'kill power' $ckpt KeepAbove=FALSE n=2 \
+  break='s/^CanRestore == \/\\ base <= img.pos$/CanRestore == \/\\ TRUE/;s/^Reaches == .*$/Reaches == TRUE/'
 exit "$failed"
