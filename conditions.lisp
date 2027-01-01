@@ -107,17 +107,26 @@ store cannot be created or opened without it.  Bind or SETF ~
   (:report (lambda (error stream)
              (let ((dirty (format nil "~A.dirty"
                                   (store-not-closed-location error))))
-               (if (eq :power-loss (store-not-closed-found error))
-                   (format stream "~A exists, and is of another boot: the ~
+               (case (store-not-closed-found error)
+                 (:restoring
+                  (format stream "A restore of the store at ~A from its ~
+checkpoint was cut.  Reopen it with :IF-NOT-CLOSED :RECOVER: the restore ~
+is made again, and the log replayed above the checkpoint."
+                          (store-not-closed-location error)))
+                 (:power-loss
+                  (format stream "~A exists, and is of another boot: the ~
 machine went down while the store was open.  Its files may be torn, and ~
-taking the marker away by hand would vouch for them.  Restore the store ~
-from a backup; or, to go on with the files as they are, reopen with ~
-:IF-NOT-CLOSED :RECOVER." dirty)
-                   (format stream "~A exists; graph not closed properly.  ~
+taking the marker away by hand would vouch for them.  Reopen with ~
+:IF-NOT-CLOSED :RECOVER: the store is then restored from its checkpoint ~
+and its log replayed above it.  Where it has no checkpoint that open goes ~
+on with the files as they are and says so (FILES-NOT-TRUSTED-WARNING); ~
+then a backup is the safe way." dirty))
+                 (t
+                  (format stream "~A exists; graph not closed properly.  ~
 Run recovery -- the procedure is: delete ~A and reopen; OPEN-GRAPH ~
 then runs recovery itself.  A caller that knows no live process holds ~
 the store may instead reopen with :IF-NOT-CLOSED :RECOVER."
-                           dirty dirty))))))
+                          dirty dirty)))))))
 
 (define-condition files-not-trusted-warning (warning)
   ;; An open goes on with files that a power loss may have torn: there
@@ -130,6 +139,73 @@ the store may instead reopen with :IF-NOT-CLOSED :RECOVER."
 marker is of another boot, or this machine has no boot identity).  Its ~
 files may be torn; the open goes on with them as after a killed process."
                      (files-not-trusted-location c)))))
+
+(define-condition no-whole-checkpoint-error (error)
+  ;; An open has reason not to trust a store's files and no checkpoint
+  ;; to restore them from (GH #10120; the checkpoint design, 6).
+  ((location :initarg :location :reader no-whole-checkpoint-location)
+   (found :initarg :found :reader no-whole-checkpoint-found)
+   (why :initarg :why :initform :none :reader no-whole-checkpoint-why))
+  (:report
+   (lambda (c stream)
+     (let ((location (no-whole-checkpoint-location c))
+           (reason (ecase (no-whole-checkpoint-why c)
+                     (:none "It has no checkpoint to restore from.")
+                     (:damaged "Its checkpoint is damaged.")
+                     (:log-starts-above
+                      "Its log does not reach back to its checkpoint: ~
+an engine before checkpoints let the records between go.")
+                     (:unlogged-change
+                      "Its checkpoint is older than a change that no ~
+log record says."))))
+       (case (no-whole-checkpoint-found c)
+         (:restoring
+          (format stream "A restore of the store at ~A was cut, and the ~
+checkpoint it was made from cannot be used again.  ~?  Restore the store ~
+from a backup." location reason nil))
+         (:log-in-doubt
+          (format stream "A flush of the commit log of ~A failed, and ~
+the log may be behind the store's files.  ~?  Restore the store from a ~
+backup." location reason nil))
+         (t
+          (format stream "~A was open when the machine went down, and ~
+its files may be torn.  ~?  Restore the store from a backup; or, to go ~
+on with the files as they are, invoke the restart TRUST-FILES."
+                  location reason nil)))))))
+
+(define-condition unlogged-change-error (error)
+  ;; A restore would undo a change that no log record says, and replay
+  ;; the log over the store as it was before it (the design, 8).
+  ((location :initarg :location :reader unlogged-change-location)
+   (checkpoint :initarg :checkpoint :reader unlogged-change-checkpoint)
+   (now :initarg :now :reader unlogged-change-now))
+  (:report
+   (lambda (c stream)
+     (format stream "~A was open when the machine went down, and its ~
+checkpoint was taken before a change that no log record says: a vector ~
+segment's reset, a deleted view, or a dump replayed into it (~D such ~
+change~:P begun, ~D in the checkpoint).  A restore would undo it and ~
+replay the log over the store as it was before.  Restore the store from ~
+a backup; or, to restore from the checkpoint all the same, invoke the ~
+restart RESTORE-ANYWAY."
+             (unlogged-change-location c)
+             (unlogged-change-now c)
+             (unlogged-change-checkpoint c)))))
+
+(define-condition store-restored-warning (warning)
+  ;; An open put a store back from its checkpoint (the design, 6).
+  ((location :initarg :location :reader store-restored-location)
+   (checkpoint :initarg :checkpoint :reader store-restored-checkpoint)
+   (replayed :initarg :replayed :reader store-restored-replayed))
+  (:report
+   (lambda (c stream)
+     (format stream "~A was restored from its checkpoint ~(~16,'0X~), ~
+and ~D record~:P of its log replayed above it: it was open when the ~
+machine went down, or a flush of its log had failed.  A restore left ~
+its conflicts, rejections, policy and migration record as they were."
+             (store-restored-location c)
+             (store-restored-checkpoint c)
+             (store-restored-replayed c)))))
 
 (define-condition checkpoint-inside-write-error (error)
   ;; A checkpoint waits for every writer, so one asked for by a writer

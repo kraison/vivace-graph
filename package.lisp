@@ -140,6 +140,22 @@
            #:files-not-trusted-location
            #:files-not-trusted-found
            #:checkpoint-inside-write-error               ; GH #10119
+           #:no-whole-checkpoint-error                   ; GH #10120
+           #:no-whole-checkpoint-location
+           #:no-whole-checkpoint-found
+           #:no-whole-checkpoint-why
+           #:trust-files
+           #:unlogged-change-error
+           #:unlogged-change-location
+           #:unlogged-change-checkpoint
+           #:unlogged-change-now
+           #:restore-anyway
+           #:store-restored-warning
+           #:store-restored-location
+           #:store-restored-checkpoint
+           #:store-restored-replayed
+           #:store-open-finding
+           #:*refuse-untrusted-files*
            #:checkpoint-graph
            #:graph-checkpoint-id
            #:store-closed-cleanly-p

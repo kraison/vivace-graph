@@ -414,8 +414,10 @@ one ends at BEFORE-END.  LOG is not changed.  => its LOG-SEGMENT."
   #-sbcl nil)
 
 (defun %write-note (directory)
-  "Say in DIRECTORY that its log is in doubt.  An error is logged: then
-nothing says so after a restart."
+  "Say in DIRECTORY that its log is in doubt, and in which boot of the
+machine: after a restart the store can be restored from its checkpoint
+(%LOG-NOTE-KIND, GH #10120).  An error is logged: then nothing says so
+after a restart."
   (let ((note (merge-pathnames *log-in-doubt-name* directory)))
     (flet ((try (function path)
              (handler-case (funcall function path)
@@ -424,8 +426,11 @@ nothing says so after a restart."
 says after a restart that the commit log may be behind the store's data"
                             note c)))))
       (try (lambda (note)
-             (%posix-close (%posix-open note
-                                        (logior +o-creat+ +o-wronly+))))
+             (with-open-file (out note :direction :output
+                                       :if-exists :supersede
+                                       :if-does-not-exist :create)
+               (let ((boot (boot-identity)))
+                 (when boot (write-line boot out)))))
            note)
       ;; Both, whatever the first did: POSIX keeps a name by its
       ;; directory's flush, and Windows does not say that it does

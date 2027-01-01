@@ -179,6 +179,12 @@ CALL-WITH-TRANSACTION is about to begin; NIL: the store's.")
 commit log did: a .txn file for each commit, and replication logs.  The
 store stays so until it is closed.  Not for an application (GH #10078).")
 
+(defvar *refuse-untrusted-files* nil
+  "True when an open under :IF-NOT-CLOSED :RECOVER refuses a store whose
+files may be torn and that has no checkpoint to restore from
+(NO-WHOLE-CHECKPOINT-ERROR), where NIL it warns and goes on.  NIL until
+a store takes checkpoints by itself (GH #10120, #10122).")
+
 (defvar *log-in-doubt-name* "log-in-doubt"
   "The file in tx/ that says a flush of the commit log failed, and that
 the log may be behind the store's data (GH #10077).")

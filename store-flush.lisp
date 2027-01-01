@@ -166,11 +166,16 @@ flush of its log failed).  A store that a live process holds reads as
                                (concatenate 'string "tx/"
                                             *log-in-doubt-name*)))
       :log-in-doubt
-      (multiple-value-bind (present identity line-p)
-          (%read-marker location)
-        (cond ((not present) :clean)
-              ((not line-p) :killed)
-              ((let ((now (boot-identity)))
-                 (and now identity (equal now identity)))
-               :killed)
-              (t :power-loss)))))
+      (%marker-stop-kind location)))
+
+(defun %marker-stop-kind (location)
+  "STORE-STOP-KIND by LOCATION's marker alone: :CLEAN, :KILLED or
+:POWER-LOSS."
+  (multiple-value-bind (present identity line-p)
+      (%read-marker location)
+    (cond ((not present) :clean)
+          ((not line-p) :killed)
+          ((let ((now (boot-identity)))
+             (and now identity (equal now identity)))
+           :killed)
+          (t :power-loss))))

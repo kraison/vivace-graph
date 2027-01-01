@@ -734,9 +734,12 @@ schema, a memory store's schema and image (GH #587).")
 (defun %refuse-a-store-at (location)
   "Signal STORE-ALREADY-EXISTS-ERROR when directory LOCATION holds any of
 +STORE-FILES+.  For the makes, before they write anything (GH #587)."
-  (when (some (lambda (name)
-                (probe-file (concatenate 'string location name)))
-              +store-files+)
+  ;; Or the note of a restore that was cut: the next open would put
+  ;; the old checkpoint over what is made here (GH #10120).
+  (when (or (some (lambda (name)
+                    (probe-file (concatenate 'string location name)))
+                  +store-files+)
+            (%read-restoring-note location))
     (error 'store-already-exists-error :location location)))
 
 (defun %remove-made-store-files (location)

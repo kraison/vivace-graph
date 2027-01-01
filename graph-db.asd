@@ -144,6 +144,8 @@
                ;; A whole copy of a store's files (GH #10119).
                (:file "checkpoint"
                 :depends-on ("transactions" "store-gate" "store-flush"))
+               ;; The restore from one at an open (GH #10120).
+               (:file "store-restore" :depends-on ("checkpoint"))
                ;; GH #10043: a commit's changes to the views.
                (:file "view-plan" :depends-on ("views" "transactions"))
                (:file "transaction-restore" :depends-on ("transactions"))

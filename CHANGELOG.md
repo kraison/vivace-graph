@@ -13,6 +13,15 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **`store-open-finding` says what an open of a store would find, by
+  its files alone** (#10120): `:restoring` (a restore from a
+  checkpoint was cut), `:log-in-doubt-now` and `:log-in-doubt` (a
+  flush of the commit log failed, in this boot of the machine or an
+  earlier one), `:power-loss`, `:killed` or `:clean`. The log's note
+  of doubt now holds the boot it was written in; an older engine's,
+  which is empty, reads as this boot's. A `make-graph` refuses a
+  directory that holds the note of a restore that was cut.
+
 - **`checkpoint-graph` takes a whole copy of a store's files while
   the store is in use** (#10119). The copy is the directory
   `checkpoints/<id>/` of the store, `<id>` the store's highest

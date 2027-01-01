@@ -280,3 +280,237 @@
                 g (lambda ()
                     (graph-db::with-unlogged-change (g) nil))))
       (is (equal '(1 1) (%rst-counts (%rst-root g)))))))
+
+;;; What an open finds, and the check of a checkpoint (the plan's
+;;; task 4).
+
+(defun %rst-finding (root &optional (boot "boot-a"))
+  "What an open of ROOT finds on a machine in the boot BOOT."
+  (with-cj-boot (boot)
+    (multiple-value-list (graph-db::store-open-finding root))))
+
+(defun %rst-tx (root)
+  (merge-pathnames "tx/" root))
+
+(test each-finding-is-told
+  (with-cj-boot ("boot-a")
+    (with-ck-graph (g root)
+      (%ck-commit "a" 1)
+      (is (equal '(:killed nil) (%rst-finding root)))
+      (is (equal '(:power-loss nil) (%rst-finding root "boot-b")))
+      ;; No identity to compare: as a power loss.
+      (is (equal '(:power-loss nil) (%rst-finding root nil)))
+      (close-graph g :snapshot-p nil)
+      (is (equal '(:clean nil) (%rst-finding root)))
+      (is (equal '(:clean nil) (%rst-finding root "boot-b")))
+      ;; A log in doubt, in the boot its flush failed in and after.
+      (graph-db::%write-note (%rst-tx root))
+      (is (equal '(:log-in-doubt-now nil) (%rst-finding root)))
+      (is (equal '(:log-in-doubt nil) (%rst-finding root "boot-b")))
+      ;; A restore that was cut comes before the rest.
+      (graph-db::%write-restoring-note root 42)
+      (is (equal '(:restoring 42) (%rst-finding root)))
+      (is (equal '(:restoring 42) (%rst-finding root "boot-b"))))))
+
+(test the-logs-note-knows-its-boot
+  (with-temp-directory (dir)
+    (let ((root (namestring dir))
+          (tx (merge-pathnames "tx/" dir)))
+      (flet ((kind (boot)
+               (with-cj-boot (boot) (graph-db::%log-note-kind root))))
+        (ensure-directories-exist tx)
+        (is (null (kind "boot-a")))
+        (with-cj-boot ("boot-a") (graph-db::%write-note tx))
+        (is (eq :now (kind "boot-a")))
+        (is (eq :before (kind "boot-b")))
+        ;; An older engine's note is empty, and a machine may have no
+        ;; identity: neither is known to be of an earlier boot.
+        (is (eq :now (kind nil)))
+        (with-open-file (out (merge-pathnames "log-in-doubt" tx)
+                             :direction :output :if-exists :supersede)
+          out)
+        (is (eq :now (kind "boot-b")))
+        (with-cj-boot (nil) (graph-db::%write-note tx))
+        (is (eq :now (kind "boot-b")))))))
+
+(defun %rst-log-print (root)
+  "What the files of ROOT's tx/ hold."
+  (graph-db::%held-fingerprint (%rst-tx root)))
+
+(test log-start-is-read-without-opening
+  (with-temp-directory (dir)
+    (is (null (graph-db::log-starts-above-at dir)))
+    (is (null (graph-db::log-starts-above-at
+               (merge-pathnames "tx/" dir)))))
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-ck-graph (g root :log-keep-size 0)
+      (flet ((agree ()
+               (let ((before (%rst-log-print root))
+                     (read (graph-db::log-starts-above-at
+                            (%rst-tx root))))
+                 (is (eql (graph-db::commit-log-starts-above
+                           (graph-db::commit-log g))
+                          read))
+                 (is (equal before (%rst-log-print root)))
+                 read)))
+        ;; One segment with no record, one with some, several.
+        (agree)
+        (%ck-commit "a" 1)
+        (agree)
+        ;; A checkpoint keeps the log above it.  The retirement it asks
+        ;; for is made here, not by the log's thread meanwhile.
+        (graph-db:checkpoint-graph g)
+        (graph-db::retire-log g)
+        (dotimes (i 200) (%ck-commit (format nil "b~D" i) i))
+        (is (< 3 (length (graph-db::%segment-files (%rst-tx root)))))
+        (let ((first (agree)))
+          ;; After a retirement it starts higher.
+          (graph-db:checkpoint-graph g)
+          (graph-db::retire-log g)
+          (is (< first (agree))))))))
+
+(defun %rst-store-with-a-checkpoint (g &key (before 5) (after 5))
+  "BEFORE commits to G, a checkpoint, AFTER more.  => its id."
+  (dotimes (i before) (%ck-commit (format nil "b~D" i) i))
+  (prog1 (graph-db:checkpoint-graph g)
+    (dotimes (i after) (%ck-commit (format nil "a~D" i) i))))
+
+(defun %rst-usable (root)
+  (multiple-value-list (graph-db::usable-checkpoint root)))
+
+(test a-whole-checkpoint-is-usable
+  (with-ck-graph (g root)
+    (is (equal '(nil :none) (%rst-usable root)))
+    (let ((id (%rst-store-with-a-checkpoint g)))
+      (is (equal (list id) (%rst-usable root))))))
+
+(defmacro with-rst-copy ((copy root) &body body)
+  "BODY with COPY the namestring of a copy of the directory ROOT as it
+is now: what a kill, or a power loss, would leave."
+  (let ((dir (gensym "DIR")))
+    `(with-temp-directory (,dir)
+       (graph-db::%copy-directory-tree ,root ,dir)
+       (let ((,copy (namestring ,dir)))
+         ,@body))))
+
+(test a-damaged-checkpoint-is-not-used
+  (with-ck-graph (g root)
+    (let ((id (%rst-store-with-a-checkpoint g)))
+      (flet ((damaged (damage)
+               (with-rst-copy (copy root)
+                 (funcall damage (%ck-root copy id))
+                 (%rst-usable copy))))
+        (is (equal '(nil :damaged)
+                   (damaged (lambda (there)
+                              (delete-file
+                               (concatenate 'string there
+                                            "vertex/table.dat"))))))
+        (is (equal '(nil :damaged)
+                   (damaged (lambda (there)
+                              (delete-file
+                               (concatenate 'string there
+                                            "schema.dat"))))))
+        (is (equal '(nil :damaged)
+                   (damaged (lambda (there)
+                              (graph-db::%write-mark-file
+                               (concatenate 'string there
+                                            "transaction-id.dat")
+                               (1+ id))))))
+        (is (equal '(nil :damaged)
+                   (damaged (lambda (there)
+                              (with-open-file
+                                  (out (concatenate 'string there
+                                                    "transaction-id.dat")
+                                       :direction :output
+                                       :if-exists :supersede)
+                                out)))))
+        ;; A file that is there and cannot be opened.
+        (let ((answer
+                (damaged
+                 (lambda (there)
+                   (let ((heap (concatenate 'string there "heap.dat")))
+                     (delete-file heap)
+                     (graph-db-test-scratch:make-symlink
+                      "/no/such/file" heap))))))
+          (is (equal '(nil :damaged) answer)))
+        ;; Untouched, it is usable.
+        (is (equal (list id) (damaged #'identity)))))))
+
+(test a-log-that-starts-above-the-checkpoint-is-not-used
+  ;; An engine before checkpoints let the log go below the store's
+  ;; mark, whatever checkpoint stood.
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-ck-graph (g root)
+      (let ((id (%rst-store-with-a-checkpoint g :after 200)))
+        (with-rst-copy (copy root)
+          (let ((segments (graph-db::%segment-files (%rst-tx copy))))
+            (is (< 3 (length segments)))
+            (is (equal (list id) (%rst-usable copy)))
+            ;; The oldest two go, as that engine's retirement did it.
+            (delete-file (cdr (first segments)))
+            (delete-file (cdr (second segments)))
+            (is (< id (graph-db::log-starts-above-at (%rst-tx copy))))
+            (is (equal '(nil :log-starts-above) (%rst-usable copy)))
+            ;; And a store without a log was never one of this engine's.
+            (dolist (segment (cddr segments))
+              (delete-file (cdr segment)))
+            (is (equal '(nil :log-starts-above)
+                       (%rst-usable copy)))))))))
+
+(test an-unlogged-change-since-the-checkpoint-is-seen
+  (with-ck-graph (g root)
+    (let ((id (%rst-store-with-a-checkpoint g)))
+      (with-rst-copy (copy root)
+        ;; As a kill leaves it after the first raise.
+        (graph-db::%write-unlogged copy nil 1)
+        (is (equal (list nil :unlogged-change id) (%rst-usable copy)))))))
+
+(test a-checkpoint-set-aside-is-found
+  ;; A replacement of the same id that was cut between its renames.
+  (with-ck-graph (g root)
+    (let ((id (%rst-store-with-a-checkpoint g)))
+      (with-rst-copy (copy root)
+        (rename-file (string-right-trim "/" (%ck-root copy id))
+                     (format nil "~A.old" (%ck-name id)))
+        (is (equal (list (format nil "~A.old" (%ck-name id)))
+                   (%ck-names copy)))
+        (is (equal (list id) (%rst-usable copy)))))))
+
+(test a-make-refuses-a-half-restored-directory
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (graph-db::%write-restoring-note root 7)
+      (%ck-reset)
+      (signals graph-db:store-already-exists-error
+        (make-graph :ck-graph root :buffer-pool-size 1000))
+      (is-true (probe-file (merge-pathnames "checkpoints/restoring"
+                                            dir))))))
+
+(test the-refusals-say-what-to-do
+  (flet ((says (condition &rest words)
+           (let ((text (princ-to-string condition)))
+             (every (lambda (word) (search word text)) words))))
+    (is-true (says (make-condition 'graph-db:no-whole-checkpoint-error
+                                   :location "/a/" :found :power-loss
+                                   :why :none)
+                   "/a/" "no checkpoint" "TRUST-FILES" "backup"))
+    (is-true (says (make-condition 'graph-db:no-whole-checkpoint-error
+                                   :location "/a/" :found :power-loss
+                                   :why :log-starts-above)
+                   "log" "does not reach"))
+    (is-true (says (make-condition 'graph-db:unlogged-change-error
+                                   :location "/a/" :checkpoint 1
+                                   :now 2)
+                   "/a/" "RESTORE-ANYWAY"))
+    (is-true (says (make-condition 'graph-db:store-restored-warning
+                                   :location "/a/" :checkpoint 255
+                                   :replayed 50)
+                   "/a/" "50"))
+    ;; Neither tells the operator to delete the marker.
+    (dolist (found '(:restoring :power-loss))
+      (let ((text (princ-to-string
+                   (make-condition
+                    'graph-db:store-not-closed-cleanly-error
+                    :location "/a/" :found found))))
+        (is-true (search ":IF-NOT-CLOSED :RECOVER" text))
+        (is-false (search "delete" text))))))
