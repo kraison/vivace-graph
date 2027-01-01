@@ -58,6 +58,8 @@
                (:file "utilities" :depends-on ("globals" "posix"))
                ;; What a checkpoint holds, and its flush (GH #10118).
                (:file "store-flush" :depends-on ("utilities"))
+               ;; What a checkpoint closes (GH #10119).
+               (:file "store-gate" :depends-on ("utilities" "conditions"))
                (:file "tried-lock" :depends-on ("utilities")) ; GH #10056
                (:file "crc32c" :depends-on ("utilities")) ; GH #10077
                (:file "queue" :depends-on ("utilities"))
@@ -919,6 +921,7 @@ cl-temporal-extent."
                (:file "store-files-tests")     ; GH #10009
                (:file "open-hygiene-tests")    ; GH #222, #224
                (:file "store-flush-tests")     ; GH #10118
+               (:file "store-gate-tests")      ; GH #10119
                (:file "disk-room-tests")       ; GH #10008
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340

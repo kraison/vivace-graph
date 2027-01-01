@@ -139,6 +139,7 @@
            #:files-not-trusted-warning
            #:files-not-trusted-location
            #:files-not-trusted-found
+           #:checkpoint-inside-write-error               ; GH #10119
            #:store-closed-cleanly-p
            #:store-stop-kind
            #:dirty-marker-already-gone-warning

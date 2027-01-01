@@ -299,7 +299,13 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
    ;; NIL, or why the store commits nothing more until it is closed
    ;; and opened (STOP-STORE).  Not ACCEPTING-P: a detach's or a
    ;; shadow's window puts that back.
-   (store-stopped :accessor store-stopped :initform nil)))
+   (store-stopped :accessor store-stopped :initform nil)
+   ;; What every writer of the held files passes and a checkpoint
+   ;; closes: GRAPH-GATE reads it (store-gate.lisp, GH #10119).
+   (gate :initform (make-store-gate))
+   ;; One checkpoint of a store at a time; a close waits for it.
+   (checkpoint-lock :reader checkpoint-lock
+                    :initform (make-recursive-lock "checkpoint"))))
 
 (defun check-durability (level)
   "LEVEL, or an error when it is no level of a commit."

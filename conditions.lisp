@@ -131,6 +131,17 @@ marker is of another boot, or this machine has no boot identity).  Its ~
 files may be torn; the open goes on with them as after a killed process."
                      (files-not-trusted-location c)))))
 
+(define-condition checkpoint-inside-write-error (error)
+  ;; A checkpoint waits for every writer, so one asked for by a writer
+  ;; would wait for itself (GH #10119; the checkpoint design, 5).
+  ()
+  (:report (lambda (c stream)
+             (declare (ignore c))
+             (format stream "A checkpoint was asked for from inside a ~
+write of the same store (a hook of a commit, a view's map function ~
+during a rebuild), or by a thread that holds the store's transaction ~
+manager lock.  Ask for it once the write is done."))))
+
 (define-condition unfinished-peer-op-error (error)
   ;; An open that is no peer's cannot record a peer's op as applied, nor
   ;; keep its stamps and its author (GH #10115).  The restart
