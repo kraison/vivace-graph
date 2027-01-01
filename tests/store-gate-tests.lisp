@@ -502,6 +502,30 @@ value, or NIL."
                  (is-false (%sg-passed-error write))))
           (ignore-errors (close-graph h :snapshot-p nil)))))))
 
+(test tripwire-catches-a-mapped-write-through-a-link
+  ;; A mapped file is known by its truename, and a store's root may be
+  ;; reached through a link: macOS's temporary folder is (run 110).
+  (with-sg-graph (g)
+    (with-temp-directory (dir)
+      (let ((link (merge-pathnames "a-link" dir))
+            (mine (graph-db::memory-mmap (graph-db::heap g))))
+        (when (graph-db-test-scratch:make-symlink
+               (string-right-trim
+                "/" (graph-db::%store-root (graph-db::location g)))
+               link)
+          (let ((graph-db::*tripwire-roots*
+                  (list (concatenate 'string (namestring link) "/"))))
+            (is-true (%sg-passed-error
+                      (lambda ()
+                        (graph-db::set-byte
+                         mine 4096 (graph-db::get-byte mine 4096)))))
+            ;; And a file named through the link, as before.
+            (is-true (%sg-passed-error
+                      (lambda ()
+                        (graph-db::%tripwire-check
+                         (concatenate 'string (namestring link)
+                                      "/schema.dat")))))))))))
+
 (test tripwire-leaves-the-log-alone
   (let* ((root "/a store/g/")
          (graph-db::*tripwire-roots* (list root)))
