@@ -342,21 +342,33 @@ only a thread past the gate may write."
                   do (write-char ch out)))
         native)))
 
+(defun %tripwire-root-names (listed)
+  "LISTED, a store's root, as the system reads it, and with its links
+resolved where that is another name: a mapped file is known by its
+truename (mmap.lisp), and a temporary folder of macOS is reached
+through a link."
+  (let* ((root (%tripwire-normal listed))
+         (real (ignore-errors (%posix-realpath root))))
+    (if (and real (string/= (string-right-trim "/" real)
+                            (string-right-trim "/" root)))
+        (list root real)
+        (list root))))
+
 (defun %tripwire-check (path)
   "Signal GATE-PASSED-ERROR when PATH is a gated file of a store in
 *TRIPWIRE-ROOTS*: its gate is closed, and something writes it."
   (let ((native (%tripwire-normal path)))
     (dolist (listed *tripwire-roots*)
-      (let* ((root (%tripwire-normal listed))
-             (length (length root))
-             (under (if (char= #\/ (char root (1- length)))
-                        length
-                        (1+ length))))
-        (when (and (> (length native) under)
-                   (string= root native :end2 length)
-                   (char= #\/ (char native (1- under)))
-                   (%gated-name-p (subseq native under)))
-          (error 'gate-passed-error :path native))))))
+      (dolist (root (%tripwire-root-names listed))
+        (let* ((length (length root))
+               (under (if (char= #\/ (char root (1- length)))
+                          length
+                          (1+ length))))
+          (when (and (> (length native) under)
+                     (string= root native :end2 length)
+                     (char= #\/ (char native (1- under)))
+                     (%gated-name-p (subseq native under)))
+            (error 'gate-passed-error :path native)))))))
 
 (defun %fingerprint-file (path)
   "=> PATH's length, and a CRC-32C of its blocks of 64 KiB that are
