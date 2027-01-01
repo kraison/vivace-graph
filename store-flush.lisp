@@ -98,7 +98,13 @@ what was written is on the disk before what follows (spec 9)."
 (defun %write-marker-to (path)
   (with-open-file (out path :direction :output :if-exists :supersede)
     (with-standard-io-syntax
-      (format out "~S~%~S~%" (get-universal-time) (boot-identity))))
+      (format out "~S~%~S~%" (get-universal-time)
+              ;; As a string of characters: a base string prints as an
+              ;; array, which %READ-MARKER takes for no identity, and a
+              ;; power loss then reads as a kill (GH #10120).
+              (let ((boot (boot-identity)))
+                (and boot
+                     (coerce boot '(simple-array character (*))))))))
   (%posix-fsync-file path))
 
 (defun %write-marker (location)

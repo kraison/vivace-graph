@@ -937,6 +937,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A store's marker holds its boot whatever kind of string names it**
+  (#10120). A boot identity that was a base string was printed as an
+  array, which the marker's reader takes for no identity: a power
+  loss then read as a kill. The machine's own identity is not such a
+  string, so no store was misread; the model-based test of restores
+  found it with a made-up one.
+
 - **A replay raises a peer's Lamport counter, and adopts a class the
   store's schema lacks** (#10120). Neither is in a log record of its
   own, and a schema or a counter restored from a checkpoint is older

@@ -1472,3 +1472,22 @@ G's directory."
           (when opened
             (ignore-errors (close-graph opened :snapshot-p nil)))
           (ignore-errors (close-graph g :snapshot-p nil)))))))
+
+;;; Found by tests/restore-model-tests.lisp: a boot identity that is a
+;;; base string was printed as an array, which the marker's reader
+;;; takes for no identity, and a power loss then read as a kill.
+
+(test a-marker-holds-its-boot-whatever-kind-of-string-names-it
+  (with-temp-directory (dir)
+    (let ((root (namestring dir))
+          (boot (coerce "boot-x" 'simple-base-string)))
+      (with-cj-boot (boot)
+        (graph-db::%write-marker root)
+        (is (equal '(t "boot-x" t)
+                   (multiple-value-list (graph-db::%read-marker root))))
+        (is (eq :killed (graph-db::%marker-stop-kind root)))
+        ;; Replaced, by a rename, it is the same.
+        (graph-db::%write-marker root)
+        (is (eq :killed (graph-db::%marker-stop-kind root))))
+      (with-cj-boot ("boot-y")
+        (is (eq :power-loss (graph-db::%marker-stop-kind root)))))))
