@@ -268,6 +268,13 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A scan of a type that a store holds no node of no longer grows
+  the store's type index** (#10119). Type ids come from the registry
+  that every store of a system directory shares, so a store's type
+  index (`vertex-index.dat`, `edge-index.dat`) has room for the
+  highest id it holds a node of. A scan of a type whose id is past
+  that used to extend the file; it now finds nothing and writes
+  nothing. The first node of such a type extends it, as before.
 - **A hub's list of what each device was sent is flushed at each
   write, and `policy.dat` is replaced whole** (#10119).
   `disclosed/<origin>.dat` is written to a `.tmp` file that is

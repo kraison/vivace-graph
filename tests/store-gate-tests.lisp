@@ -1124,3 +1124,48 @@ waited for; an error of its is signalled here."
                          (graph-db::%held-files root)))
       (is-true (member "disclosed" graph-db::*unheld-names*
                        :test #'string=)))))
+
+;;; No read grows the type index (the plan's task 6).  A scan of a
+;;; type whose id is past the table used to extend vertex-index.dat:
+;;; a read that writes, which a closed gate would have to hold.
+
+(test a-read-past-the-type-index-grows-nothing
+  (with-temp-type-index (idx heap)
+    (let* ((capacity (graph-db::type-index-capacity idx))
+           (table (graph-db::type-index-table idx))
+           (length (graph-db::mapped-file-length table))
+           (past (+ capacity 5)))
+      (let ((list (get-type-index-list idx past)))
+        (is-true list)
+        (is (null (index-list-keys list))))
+      (is (= capacity (graph-db::type-index-capacity idx)))
+      (is (= length (graph-db::mapped-file-length table)))
+      (is-false (gethash past (graph-db::type-index-cache idx)))
+      ;; A write grows it, and a later read sees what was written.
+      (let ((id (gen-id)))
+        (type-index-push id past idx)
+        (is (< capacity (graph-db::type-index-capacity idx)))
+        (is (< length (graph-db::mapped-file-length table)))
+        (is-true (key-in-list-p id (get-type-index-list idx past)))
+        ;; One below the table's end is read as before.
+        (is (null (index-list-keys
+                   (get-type-index-list idx (1- capacity)))))))))
+
+(test gate-lets-a-scan-past-the-table
+  ;; As while a checkpoint holds the gate closed: a write to the
+  ;; store's type index would signal.
+  (with-sg-graph (g)
+    (with-transaction () (make-sg-thing :label "a"))
+    (let* ((index (graph-db::vertex-index g))
+           (past (+ 5 (graph-db::type-index-capacity index)))
+           (file (merge-pathnames "vertex-index.dat"
+                                  (graph-db::location g)))
+           (length (length (%sg-octets file))))
+      (let ((graph-db::*tripwire-roots*
+              (list (graph-db::%store-root (graph-db::location g)))))
+        (is-false (%sg-passed-error
+                   (lambda ()
+                     (is (null (index-list-keys
+                                (get-type-index-list index past))))))))
+      (is (= length (length (%sg-octets file))))
+      (is (equal '("a") (%sg-labels g))))))

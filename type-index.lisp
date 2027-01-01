@@ -167,4 +167,10 @@ CACHE-LOCK slot comment for why other implementations need none."
         il))))
 
 (defmethod get-type-index-list ((idx type-index) (type-id integer))
-  (%ti-list idx type-id))
+  "The index-list of TYPE-ID in IDX, for a reader.  A type past the
+table has no node here: the answer is an empty list, not cached, and
+the table is not grown, so that no read writes the file (GH #10119).
+A write grows it (TYPE-INDEX-PUSH)."
+  (if (>= type-id (type-index-capacity idx))
+      (make-index-list (type-index-heap idx))
+      (%ti-list idx type-id)))
