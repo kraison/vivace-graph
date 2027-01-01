@@ -297,6 +297,18 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A checkpoint no longer holds four files, and each is flushed at
+  its write instead** (#10120): a hub's `conflicts.dat` and
+  `rejections.dat`, a store's `policy.dat` and its `migrations.sexp`.
+  Each is the store's record of something that is in no log, so a
+  restore from a checkpoint must not put an older one back. Each is
+  replaced whole by a rename, with the new file flushed before the
+  rename and the directory after; the migration record's write
+  flushes the store's commit log first, so that it never says a step
+  is done before the step's commits are on the disk.
+  `write-store-migration-record` takes the open store as an optional
+  third argument for that.
+
 - **A memory graph's checkpoint copies the files beside its image,
   and holds writers at the gate** (#10119). `checkpoint-memory-graph`,
   and each close that writes an image, now copy the schema, the views,

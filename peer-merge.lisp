@@ -253,10 +253,12 @@ caller has it, is PEER-RECORD's of CHANGES."
 ;;; Persistence (a printed snapshot at a close, and the log since; ids/origins
 ;;; as hex in the snapshot, so the form is portable + human-legible).
 
-(defun replace-peer-file (file form)
+(defun replace-peer-file (file form &key flush)
   "Make FORM, printed, the contents of FILE.  A peer killed here has the
 old contents or the new: a part cannot be read (GH #558).  The caller
-holds the lock of what FILE keeps, and is past the store's gate."
+holds the lock of what FILE keeps, and is past the store's gate.  With
+FLUSH so has one that lost power: for a file that no checkpoint holds
+(GH #10120)."
   (when *tripwire-roots* (%tripwire-check file))
   (let ((tmp (format nil "~A.tmp" (namestring file))))
     (with-open-file (s tmp :direction :output
@@ -264,7 +266,13 @@ holds the lock of what FILE keeps, and is past the store's gate."
       (with-standard-io-syntax
         (let ((*package* (find-package :graph-db)))
           (write form :stream s))))
-    (%rename-file tmp file)))
+    (when flush
+      (%flush-written (%native-path (pathname tmp))))
+    (%rename-file tmp file)
+    (when flush
+      (%posix-fsync-directory
+       (%native-path (uiop:pathname-directory-pathname
+                      (pathname file)))))))
 
 (defgeneric field-stamps-file (graph)
   (:method (graph)
@@ -707,7 +715,8 @@ one NODE-ID and/or SLOT, and -- with INCLUDE-RESOLVED nil -- to the open ones on
                        (mapcar #'peer-conflict->printable
                                (if given-p
                                    conflicts
-                                   (peer-conflicts graph)))))
+                                   (peer-conflicts graph)))
+                       :flush t))
   graph)
 
 (defun load-peer-conflicts (graph)

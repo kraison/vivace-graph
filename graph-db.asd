@@ -931,6 +931,7 @@ cl-temporal-extent."
                (:file "store-flush-tests")     ; GH #10118
                (:file "store-gate-tests")      ; GH #10119
                (:file "checkpoint-tests")      ; GH #10119
+               (:file "store-restore-tests")   ; GH #10120
                (:file "disk-room-tests")       ; GH #10008
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340

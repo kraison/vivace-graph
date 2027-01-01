@@ -310,10 +310,10 @@ store that is taken after the gate.  SBCL alone can tell."
         when (sb-thread:holding-mutex-p lock)
           do (error 'gate-order-error :lock name :graph graph)))
 
-(defparameter *gate-free-names* '("transaction-id.dat" "policy.dat")
+(defparameter *gate-free-names* '("transaction-id.dat")
   "The held files that are written outside the gate: the mark of a
-commit without a record, and the recovery policy, replaced whole.  A
-checkpoint writes its own copy of the first (checkpoint.lisp).")
+commit without a record.  A checkpoint writes its own copy of it
+(checkpoint.lisp).")
 
 (defun %gate-free-name-p (relative)
   "True when RELATIVE, a file's name under a store's root, may be

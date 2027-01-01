@@ -2442,7 +2442,8 @@ read it with *READ-EVAL* off, exactly as the plist channel reads itself."
                        (mapcar #'peer-rejection->plist
                                (if given-p
                                    rejections
-                                   (peer-rejections graph)))))
+                                   (peer-rejections graph)))
+                       :flush t))
   graph)
 
 (defun load-peer-rejections (graph)
