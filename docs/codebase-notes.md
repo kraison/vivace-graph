@@ -96,8 +96,9 @@ meanwhile has the old contents or the new. The test systems run with
 of the store's locks in hand signals `graph-db::gate-order-error`, and
 a write to a held file while a checkpoint copies signals
 `graph-db::gate-passed-error`. `tests/store-gate-tests.lisp` has a
-`gate-holds-` test for each writer, by `%sg-held-p`; a new writer gets
-one (#10119; manual Chapter 5, "Who waits during a checkpoint").
+`gate-holds-` test for nearly every writer, by `%sg-held-p`; a new
+writer gets one (#10119; manual Chapter 5, "Who waits during a
+checkpoint").
 
 ## Efficient choices
 

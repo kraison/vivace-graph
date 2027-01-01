@@ -798,6 +798,47 @@ above but where this section says otherwise.
     store's next open** (#10126, commented): the view tests make,
     close and open.
 
+### What the review of the whole branch found
+
+One fresh reviewer read the engine's diff and ran two scripts. No
+critical finding; all of this is fixed on the branch, each with a test
+that failed first:
+
+- a checkpoint, or a close, asked for from inside a write while
+  another thread's checkpoint held the checkpoint lock hung, where the
+  manual said it signals: the check came after the lock;
+- a whole directory of a higher id (files put back by hand, another
+  store's) made a checkpoint delete the one it had just taken;
+- the log's floor read its two slots in an order that could miss a
+  store's first checkpoint as it came into place;
+- a leftover `<id>.old` made every later checkpoint of that id fail;
+  the store's directory was flushed only by the call that made
+  `checkpoints/`; a pipe in the store's directory hung a checkpoint;
+  two writes of the migration record in a migrating open entered no
+  gate;
+- `%sg-held-p` let a writer pass that wrote and then came to the gate,
+  and the test of unflushed pages compared two reads by extents.
+
+Not done, and why: the reviewer's "an open drops a checkpoint whose id
+is above the mark". After a power loss the live mark can be behind the
+checkpoint's own, and that is the checkpoint a restore needs: what an
+open trusts is unit 3's.
+
+Left as they are, each in the handoff: `shadow-store` flushes its copy
+before it reopens the live store, so the store is closed for the flush
+too (not measured); a memory graph's close can fail on the copy of its
+other files after the image is written, and readers wait for that
+copy; on a Lisp but SBCL an interrupt can leak a count of the gate and
+a thread that holds the manager's lock is not refused; a closer that
+closes the gate twice waits for itself.
+
+For unit 3 (#10120): a memory graph whose image is written and whose
+side copy is not has an image position above its checkpoint's id; an
+older engine that opens the store knows no `checkpoints/` and lets its
+log go; a checkpoint holds no empty directory and a link's target, not
+the link; `policy.dat` changed without a pass of the gate leaves the
+last checkpoint standing with the old policy.
+
 ### The numbers
 
 On #10119, two comments (before, after). The commit rate by 1, 4 and
@@ -814,8 +855,8 @@ not differ.
 
 ### What the tests show, and what they do not
 
-- `store-gate-suite` 356 checks, `checkpoint-suite` 2,820 (the count
-  moves with the stress test's length), and twenty neighbouring
+- `store-gate-suite` 362 checks, `checkpoint-suite` about 2,700 (the
+  count moves with the stress test's length), and twenty neighbouring
   suites, each green with the tripwire on.
 - **Seen to fail with the fix removed** (three runs, each of many
   changes at once, read by the failing check): every gate of tasks 4
@@ -827,9 +868,10 @@ not differ.
   collide and the run ends.
 - **No test of its own:** the gate at `peer-sync`'s delete of
   `resync-needed.dat` (one image cannot hold a hub and its device);
-  the gate at `migrate-store`'s last write of a run under way;
-  `compact-edges`' own gate, which its commits' gate hides (with that
-  one removed it is still held).
+  the gates at a migrating open's two writes of the record and at
+  `migrate-store`'s last write of a run under way; `compact-edges`'
+  own gate, which its commits' gate hides (with that one removed it is
+  still held).
 - **Changed lines that no test runs** (`tests/coverage.sh` on sixteen
   suites, `coverage-report.py changed`), each with its reason: the
   `log:debug` of a freed pointer in `gc-heap`; a file system without

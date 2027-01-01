@@ -1248,7 +1248,7 @@ A checkpoint (~checkpoint-graph~, Chapter 11) copies a store's files while the s
 
 A writer's wait at the gate is open to its caller's time limit (~sb-sys:with-deadline~) and to an interrupt, and leaves nothing behind. The gate is fair to writers: each writer that waited while it was closed passes, or gives up, before it closes again, so a program that takes checkpoints in a loop does not starve its commits. An open gate costs a commit two short lock operations, about a quarter of a microsecond. Three writers that can run for minutes under no manager lock pass the gate piece by piece, so a checkpoint comes in between: ~gc-heap~ (runs of 1,024 frees), ~rebuild-vector-segment-batched~ (each vector) and ~replay~ (each batch of a dump).
 
-A checkpoint cannot be asked for from inside a write of the same store: it would wait for itself. From a view's ~:map~ function during a rebuild, a commit validator, or any code that holds the store's manager lock, ~checkpoint-graph~ signals ~checkpoint-inside-write-error~. An after-commit hook is outside the write and may ask.
+A checkpoint cannot be asked for from inside a write of the same store: it would wait for itself. From a view's ~:map~ function during a rebuild, a commit validator, or any code that holds the store's manager lock, ~checkpoint-graph~ signals ~checkpoint-inside-write-error~, and so does ~close-graph~ from there while a checkpoint is being taken, which waits for that very thread. An after-commit hook is outside the write and may ask.
 
 *For code that writes a store's file by itself* (an add-on, a new index): the rule, and the test switch that catches a writer which forgot it, are in ~docs/codebase-notes.md~, "A new writer of a store's file".
 

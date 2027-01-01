@@ -166,6 +166,43 @@ it before the manager's lock and before any lock of one structure
 (docs/codebase-notes.md)."
   `(call-with-store-gate (lambda () ,@body) ,graph))
 
+(defun inside-store-write-p (graph)
+  "True when this thread is past GRAPH's gate or, where that can be
+told (SBCL), holds its manager's lock: a close of the gate waits for
+this thread, so this thread must wait for nothing a closer holds."
+  (let ((gate (graph-gate graph)))
+    (or (and gate (member gate *gates-entered* :test #'eq) t)
+        #+sbcl
+        (let ((manager (and (slot-boundp graph 'transaction-manager)
+                            (transaction-manager graph))))
+          (and manager
+               (sb-thread:holding-mutex-p
+                (tried-lock-mutex (lock manager))))))))
+
+(defun call-with-checkpoint-lock (function graph)
+  "Call FUNCTION with GRAPH's checkpoint lock held: one checkpoint of a
+store at a time, and a close waits for it.  A thread inside a write of
+the store does not wait: the checkpoint that holds the lock waits for
+that thread.  It signals CHECKPOINT-INSIDE-WRITE-ERROR instead (SBCL;
+another Lisp waits)."
+  (let ((lock (checkpoint-lock graph)))
+    #+sbcl
+    (if (inside-store-write-p graph)
+        (let ((got nil) (values '()))
+          (sb-thread:with-recursive-lock (lock :wait-p nil)
+            (setf got t
+                  values (multiple-value-list (funcall function))))
+          (unless got
+            (error 'checkpoint-inside-write-error))
+          (values-list values))
+        (with-recursive-lock-held (lock) (funcall function)))
+    #-sbcl
+    (with-recursive-lock-held (lock) (funcall function))))
+
+(defmacro with-checkpoint-lock ((graph) &body body)
+  "BODY under CALL-WITH-CHECKPOINT-LOCK."
+  `(call-with-checkpoint-lock (lambda () ,@body) ,graph))
+
 (defun open-store-gate (gate)
   "Let the writers that wait at GATE go on.  The next close waits for
 each of them to pass or to give up."
@@ -364,9 +401,11 @@ cannot be read is (NAME :GONE NIL)."
                     (funcall except name)
                     (member name except :test #'string=))
           (push (handler-case
-                    (multiple-value-bind (length crc)
-                        (%fingerprint-file file)
-                      (list name length crc))
+                    (if (%posix-openable-file-p file)
+                        (multiple-value-bind (length crc)
+                            (%fingerprint-file file)
+                          (list name length crc))
+                        (list name :gone nil))
                   (error () (list name :gone nil)))
                 prints))))
     (sort prints #'string< :key #'first)))

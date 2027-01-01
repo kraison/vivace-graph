@@ -1644,10 +1644,12 @@ above its mark, and would apply it unfiltered (GH #10078)."
                                   (namestring
                                    (%directory-pathname
                                     migration-backup)))))
-                   (%set-store-migration-in-progress
-                    location
-                    (store-migration-name (first pending))
-                    bak-str)))
+                   ;; The store is open and registered: past its gate.
+                   (with-store-gate (graph)
+                     (%set-store-migration-in-progress
+                      location
+                      (store-migration-name (first pending))
+                      bak-str))))
                ;; Step 7: :IN-PROGRESS already present.
                (when (and in-prog migration-backup-p)
                  (let ((rec-bak (getf in-prog :backup))
@@ -1661,7 +1663,8 @@ above its mark, and would apply it unfiltered (GH #10078)."
                            arg-bak rec-bak))))
                ;; Step 8: run :before-serving migrations and clear :in-progress.
                (migrate-store graph :phase :before-serving)
-               (%clear-store-migration-in-progress location)
+               (with-store-gate (graph)
+                 (%clear-store-migration-in-progress location))
                (setf returned t)
                graph))
         (unless returned
@@ -1718,8 +1721,10 @@ writes.  Returns the error CLOSE-GRAPH is to signal, or NIL."
   "Settle the .dirty marker once every other method has run, a peer's
 :AFTER among them, and only then signal what was lost (GH #10021).  A graph
 that is closed already is left alone: its store may be open again.  A
-checkpoint that is being taken is waited for (GH #10119)."
-  (with-recursive-lock-held ((checkpoint-lock graph))
+checkpoint that is being taken is waited for, but from inside a write of
+the store, which that checkpoint waits for: then
+CHECKPOINT-INSIDE-WRITE-ERROR (CALL-WITH-CHECKPOINT-LOCK, GH #10119)."
+  (with-checkpoint-lock (graph)
     (if (graph-open-p graph)
         (let* ((*unflushed-files* nil)
                (values (multiple-value-list

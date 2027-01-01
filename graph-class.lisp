@@ -321,8 +321,11 @@ received an UNRESOLVED-NODE marker instead (GH #169, D8)."
 (defun checkpoint-log-floor (graph)
   "The id above which GRAPH's log is kept for a checkpoint, the whole
 one or one being taken, whichever is lower; NIL when it has neither."
-  (let ((whole (graph-checkpoint-id graph))
-        (pending (checkpoint-pending-id graph)))
+  ;; In this order, under no lock: a checkpoint sets its id and then
+  ;; stops being pending, so one that comes into place between the two
+  ;; reads is seen by one of them.
+  (let* ((pending (checkpoint-pending-id graph))
+         (whole (graph-checkpoint-id graph)))
     (if (and whole pending)
         (min whole pending)
         (or whole pending))))
@@ -378,7 +381,8 @@ EPOCH-LEASE-EXHAUSTED in transactions.lisp."
 ;; transactions.lisp.
 (defmacro with-commits-held-off ((graph) &body body)
   "BODY, past GRAPH's gate, with no commit of GRAPH under way.  GRAPH may
-be NIL, or have no transaction manager yet, in an open.  A commit has looked its indexes up
+be NIL, or have no transaction manager yet, in an open.  A commit has
+looked its indexes up
 before it stores: one that is made, dropped or built again must not come in
 between (GH #10061)."
   `(call-with-commits-held-off (lambda () ,@body) ,graph))

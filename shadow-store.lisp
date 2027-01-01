@@ -81,9 +81,10 @@ length (GH #170)."
 
 (defun %copy-directory-tree (source destination &key except flush)
   "Recursive file copy, SOURCE to DESTINATION, preserving sparse holes
-via %COPY-FILE-SPARSE.  Called only while the store is closed, so there
-are no mmap hazards.  NO shell-outs -- UIOP:COLLECT-SUB*DIRECTORIES
-walks SOURCE.
+via %COPY-FILE-SPARSE.  The engine calls it only while the store is
+closed, so there are no mmap hazards; the tests copy an open store
+with it, for the files a kill would leave.  NO shell-outs --
+UIOP:COLLECT-SUB*DIRECTORIES walks SOURCE.
 
 EXCEPT lists names at the top of SOURCE to leave out, files or
 directories with all in them: a copy of a store for another use leaves

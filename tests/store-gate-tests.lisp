@@ -620,9 +620,14 @@ counts who waits at it, so nothing here goes by the clock.  Then the
 gate is opened and THUNK is waited for; an error of its is signalled
 here."
   (let ((gate (graph-db::graph-gate graph))
+        (root (graph-db::%store-root (graph-db::location graph)))
         (failure nil) (thread nil) (held nil)
         (*graph* graph))
     (graph-db::close-store-gate gate)
+    ;; As while a checkpoint copies: a writer that wrote a file of the
+    ;; store's and then came to the gate signals, and fails its test.
+    (bt:with-lock-held (graph-db::*tripwire-roots-lock*)
+      (push root graph-db::*tripwire-roots*))
     (unwind-protect
          (progn
            (setf thread (%sg-thread
@@ -637,6 +642,9 @@ here."
                           (not (bt:thread-alive-p thread))))
                     60)
              (error "A writer neither ended nor came to the gate.")))
+      (bt:with-lock-held (graph-db::*tripwire-roots-lock*)
+        (setf graph-db::*tripwire-roots*
+              (remove root graph-db::*tripwire-roots* :count 1)))
       (graph-db::open-store-gate gate))
     (unless (%sg-ended-p thread)
       (error "A writer did not end once the gate was open."))
@@ -843,6 +851,8 @@ here."
         (graph-db::open-store-gate gate))
       (is (eq :cut result))
       (is (= 0 (%sg-inside (graph-db::graph-gate g))))
+      (is (= 0 (graph-db::store-gate-waiting gate)))
+      (is (= 0 (graph-db::store-gate-owed gate)))
       (is (null (%sg-labels g)))
       (with-transaction () (make-sg-thing :label "after"))
       (is (equal '("after") (%sg-labels g))))))
@@ -1328,3 +1338,43 @@ here."
                                        :graph-db/test
                                        :check-integrity-p nil))))
         (is-false (probe-file record))))))
+
+;;; The floor of the log while a checkpoint comes into place: its two
+;;; slots are read under no lock (the review of the branch, I4).
+
+(defclass sg-racing-graph (graph-db::graph) ())
+
+(defvar *sg-after-a-read* nil
+  "A function to call once, after the next read of either slot.")
+
+(defun %sg-after-a-read ()
+  (let ((then *sg-after-a-read*))
+    (when then
+      (setf *sg-after-a-read* nil)
+      (funcall then))))
+
+(defmethod graph-db:graph-checkpoint-id :after ((g sg-racing-graph))
+  (%sg-after-a-read))
+
+(defmethod graph-db::checkpoint-pending-id :after ((g sg-racing-graph))
+  (%sg-after-a-read))
+
+(test the-logs-floor-sees-a-checkpoint-that-comes-into-place
+  ;; Between the two reads the checkpoint sets its id and stops being
+  ;; pending: the floor is its id, never none.
+  (let ((g (allocate-instance (find-class 'sg-racing-graph))))
+    (setf (slot-value g 'graph-db::checkpoint-id) nil
+          (slot-value g 'graph-db::checkpoint-pending) 5)
+    (let ((*sg-after-a-read*
+            (lambda ()
+              (setf (slot-value g 'graph-db::checkpoint-id) 5
+                    (slot-value g 'graph-db::checkpoint-pending) nil))))
+      (is (eql 5 (graph-db::checkpoint-log-floor g))))
+    ;; And both set, neither, and one alone.
+    (setf (slot-value g 'graph-db::checkpoint-id) 3
+          (slot-value g 'graph-db::checkpoint-pending) 7)
+    (is (eql 3 (graph-db::checkpoint-log-floor g)))
+    (setf (slot-value g 'graph-db::checkpoint-pending) nil)
+    (is (eql 3 (graph-db::checkpoint-log-floor g)))
+    (setf (slot-value g 'graph-db::checkpoint-id) nil)
+    (is (null (graph-db::checkpoint-log-floor g)))))

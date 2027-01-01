@@ -111,7 +111,10 @@ is nothing to do, and makes no checkpoints/."
   "The octets of data in the files under LOCATION that a checkpoint
 holds: what a copy of them writes."
   (loop for file in (%held-files location)
-        sum (or (%posix-allocated-size file)
+        ;; Not a pipe or a file of another user's: the flush walk
+        ;; passes them over too (FLUSH-STORE-FILES).
+        when (%posix-openable-file-p file)
+          sum (or (%posix-allocated-size file)
                 (ignore-errors
                  (%file-size (uiop:parse-native-namestring file)))
                 0)))
@@ -134,9 +137,7 @@ this thread, now (step 1)."
     (unless (and manager (graph-open-p graph))
       (error 'store-not-accepting-error :name (graph-name graph)
                                         :reason :closed))
-    (when (or (member (graph-gate graph) *gates-entered* :test #'eq)
-              #+sbcl (sb-thread:holding-mutex-p
-                      (tried-lock-mutex (lock manager))))
+    (when (inside-store-write-p graph)
       (error 'checkpoint-inside-write-error))
     (unless (eq t (accepting-p manager))
       (error 'store-not-accepting-error
@@ -204,6 +205,7 @@ place, and it is whole before or after.  So are the names of EXCEPT."
       (let ((name (subseq file (length root))))
         (unless (or (string= name "transaction-id.dat")
                     (member name except :test #'string=)
+                    (not (%posix-openable-file-p file))
                     (and (> (length name) 4)
                          (string= ".tmp" name
                                   :start2 (- (length name) 4))))
@@ -217,6 +219,14 @@ place, and it is whole before or after.  So are the names of EXCEPT."
     (%write-mark-file (concatenate 'string to "transaction-id.dat")
                       mark)))
 
+(defun %delete-other-checkpoints (location id)
+  "Delete every whole checkpoint of LOCATION but ID's, the one just
+taken: the ones before, and one of a higher id that files put back by
+hand, or another store's, left there."
+  (dolist (other (%whole-checkpoint-ids location))
+    (unless (eql other id)
+      (%delete-checkpoint-tree (%checkpoint-root location other)))))
+
 (defun %put-checkpoint-in-place (location id)
   "Rename LOCATION's <id>.tmp/ to <id>/ (step 7).  One of the same id
 that is there, the last one, is set aside first and deleted after."
@@ -224,6 +234,11 @@ that is there, the last one, is set aside first and deleted after."
         (whole (%checkpoint-root location id))
         (old (%checkpoint-root location id ".old"))
         (replaced nil))
+    ;; One left by a replacement whose last delete was cut.
+    (when (%posix-directory-p old)
+      (if (%posix-directory-p whole)
+          (%delete-checkpoint-tree old)
+          (%posix-rename (%unslashed old) (%unslashed whole))))
     (when (%posix-directory-p whole)
       (%posix-rename (%unslashed whole) (%unslashed old))
       (setf replaced t))
@@ -248,8 +263,6 @@ checkpoint lock held.  => the id."
   (let* ((location (location graph))
          (gate (graph-gate graph))
          (log (commit-log graph))
-         (made-root-p (not (%posix-directory-p
-                            (%checkpoints-root location))))
          (id nil) (passes nil) (in-place nil))
     (%check-checkpointable graph)
     (%check-checkpoint-room location)
@@ -285,13 +298,12 @@ checkpoint lock held.  => the id."
            (%checkpoint-step 6)
            (%put-checkpoint-in-place location id)
            (setf in-place t)
-           (when made-root-p
-             (%posix-fsync-directory (%store-root location)))
+           ;; Each time: a call that failed may have made checkpoints/.
+           (%posix-fsync-directory (%store-root location))
            (%checkpoint-step 7)
            (setf (graph-checkpoint-id graph) id
                  (checkpoint-passes graph) passes)
-           (dolist (below (rest (%whole-checkpoint-ids location)))
-             (%delete-checkpoint-tree (%checkpoint-root location below)))
+           (%delete-other-checkpoints location id)
            (%posix-fsync-directory (%checkpoints-root location))
            (commit-log-retire-soon log)
            (%checkpoint-step 8)
@@ -311,8 +323,6 @@ written in place as a store on disk's are, and the image, written
 whole, is the rest of its checkpoint (the checkpoint design, section
 16, point 12).  The caller holds GRAPH's gate closed.  => POSITION."
   (let* ((location (location graph))
-         (made-root-p (not (%posix-directory-p
-                            (%checkpoints-root location))))
          (tmp (%checkpoint-root location position ".tmp"))
          (in-place nil))
     (when (%posix-directory-p tmp)
@@ -327,13 +337,11 @@ whole, is the rest of its checkpoint (the checkpoint design, section
            (flush-store-files tmp)
            (%put-checkpoint-in-place location position)
            (setf in-place t)
-           (when made-root-p
-             (%posix-fsync-directory (%store-root location)))
+           (%posix-fsync-directory (%store-root location))
            (setf (graph-checkpoint-id graph) position
                  (checkpoint-passes graph)
                  (store-gate-passes (graph-gate graph)))
-           (dolist (below (rest (%whole-checkpoint-ids location)))
-             (%delete-checkpoint-tree (%checkpoint-root location below)))
+           (%delete-other-checkpoints location position)
            (%posix-fsync-directory (%checkpoints-root location))
            position)
       (unless in-place
@@ -356,5 +364,9 @@ nothing restores from a checkpoint yet (GH #10120), and the store's log
 is kept above its id for as long as it stands."))
 
 (defmethod checkpoint-graph ((graph graph))
+  ;; Before the lock: another checkpoint may hold it and wait for this
+  ;; thread (the review of the branch, I1).
+  (when (inside-store-write-p graph)
+    (error 'checkpoint-inside-write-error))
   (with-recursive-lock-held ((checkpoint-lock graph))
     (%take-checkpoint graph)))

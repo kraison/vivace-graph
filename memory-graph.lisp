@@ -1217,12 +1217,11 @@ is written, and several of their writers hold no manager lock
 (%CHECKPOINT-SIDE-FILES, GH #10119).  From inside a write of the same
 store, or under its manager's lock, signals
 CHECKPOINT-INSIDE-WRITE-ERROR."
+  ;; Before the lock: another checkpoint may hold it and wait for this
+  ;; thread.
+  (when (inside-store-write-p graph)
+    (error 'checkpoint-inside-write-error))
   (with-recursive-lock-held ((checkpoint-lock graph))
-    (when (or (member (graph-gate graph) *gates-entered* :test #'eq)
-              #+sbcl (sb-thread:holding-mutex-p
-                      (tried-lock-mutex
-                       (lock (transaction-manager graph)))))
-      (error 'checkpoint-inside-write-error))
     (with-store-gate-closed ((graph-gate graph))
       (with-transaction-manager-lock ((transaction-manager graph))
         ;; Part of a commit may be in its tables.

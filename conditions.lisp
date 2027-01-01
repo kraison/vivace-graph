@@ -137,10 +137,11 @@ files may be torn; the open goes on with them as after a killed process."
   ()
   (:report (lambda (c stream)
              (declare (ignore c))
-             (format stream "A checkpoint was asked for from inside a ~
-write of the same store (a hook of a commit, a view's map function ~
-during a rebuild), or by a thread that holds the store's transaction ~
-manager lock.  Ask for it once the write is done."))))
+             (format stream "A checkpoint, or a close while one is ~
+being taken, was asked for from inside a write of the same store (a ~
+view's map function during a rebuild, a commit's validator), or by a ~
+thread that holds the store's transaction manager lock.  Ask for it ~
+once the write is done."))))
 
 (define-condition gate-order-error (error)
   ;; The tests' tripwire: a thread entered a store's gate with one of

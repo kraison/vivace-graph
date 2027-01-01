@@ -59,7 +59,8 @@
                ;; What a checkpoint holds, and its flush (GH #10118).
                (:file "store-flush" :depends-on ("utilities"))
                ;; What a checkpoint closes (GH #10119).
-               (:file "store-gate" :depends-on ("utilities" "conditions"))
+               (:file "store-gate"
+                :depends-on ("utilities" "conditions" "store-flush"))
                (:file "tried-lock" :depends-on ("utilities")) ; GH #10056
                (:file "crc32c" :depends-on ("utilities")) ; GH #10077
                (:file "queue" :depends-on ("utilities"))

@@ -89,6 +89,13 @@ namestring bound here too; what is open under its name is closed after."
        (let ((,copy (namestring ,dir)))
          ,@body))))
 
+(defun %ck-head-octets (file count)
+  "The first COUNT octets of FILE, read through, holes and all."
+  (with-open-file (in file :element-type '(unsigned-byte 8))
+    (let ((octets (make-array count :element-type '(unsigned-byte 8))))
+      (read-sequence octets in)
+      octets)))
+
 (defun %ck-mark-of (root)
   "The mark that the mark file at ROOT holds."
   (with-open-file (in (merge-pathnames "transaction-id.dat" root)
@@ -96,6 +103,42 @@ namestring bound here too; what is open under its name is closed after."
     (let ((octets (graph-db::make-byte-vector 8)))
       (read-sequence octets in)
       (graph-db::deserialize-uint64 octets 0))))
+
+;;; A memory graph, for the tests of its checkpoint below.
+
+(def-vertex ck-mem-doc ()
+  ((title :type string)
+   (embedding :vector-index t))
+  :ck-mem-graph)
+
+(defun %ck-mem-reset ()
+  (let ((left (graph-db:lookup-graph :ck-mem-graph)))
+    (when left
+      (ignore-errors
+       (graph-db::open-store-gate (graph-db::graph-gate left)))
+      (ignore-errors (close-graph left :snapshot-p nil)))))
+
+(defmacro with-ck-memory-graph ((g root) &body body)
+  (let ((dir (gensym "DIR")))
+    `(with-temp-directory (,dir)
+       (%ck-mem-reset)
+       (let* ((,root (namestring ,dir))
+              (,g (graph-db::make-memory-graph :ck-mem-graph ,root
+                                               :durability :relaxed)))
+         (declare (ignorable ,root))
+         (unwind-protect (let ((*graph* ,g)) ,@body)
+           (%ck-mem-reset)
+           (collect-garbage))))))
+
+(defun %ck-mem-doc (title)
+  (id (with-transaction ()
+        (make-ck-mem-doc :title title
+                         :embedding (%sg-embedding 1.0)))))
+
+(defun %ck-side-print (location)
+  "What the held files at LOCATION hold, but the image and the mark's."
+  (graph-db::%held-fingerprint
+   location :except '("graph.img" "transaction-id.dat")))
 
 ;;; What it holds.
 
@@ -140,6 +183,17 @@ namestring bound here too; what is open under its name is closed after."
       (is (equal (%ck-print root) (%ck-print (%ck-root root id))))
       (is-true (find "heap.dat" (%ck-print (%ck-root root id))
                      :key #'first :test #'string=))
+      ;; Not by the extents the system reports, which the copy reads
+      ;; too: every octet of the heap that is in use.
+      (let ((used (graph-db::memory-pointer (graph-db::heap g))))
+        (is (< 4096 used))
+        (is (equalp (%ck-head-octets (merge-pathnames "heap.dat" root)
+                                     used)
+                    (%ck-head-octets
+                     (merge-pathnames
+                      "heap.dat"
+                      (graph-db::%checkpoint-directory root id))
+                     used))))
       (is (equalp (%sg-octets (merge-pathnames "schema.dat" root))
                   (%sg-octets (merge-pathnames
                                "schema.dat"
@@ -420,6 +474,139 @@ a function."
       (is (< (abs (- room available)) (max (floor available 10)
                                            (* 64 1024 1024)))
           "%VOLUME-ROOM says ~D, df says ~D" room available))))
+
+;;; From inside a write while another checkpoint is being taken: the
+;;; one in flight waits for this thread, so this thread must not wait
+;;; for it (the review of the branch, I1).
+
+(defun %ck-inside-while-another (g enter ask)
+  "ENTER is called with a function to run inside a write of G; from
+there, once another thread's checkpoint of G is waiting, ASK is called.
+=> what ASK answered, or :HUNG."
+  (let* ((inside (bt:make-semaphore)) (result :hung)
+         (gate (graph-db::graph-gate g))
+         (asker (%sg-thread
+                 (lambda ()
+                   (funcall
+                    enter
+                    (lambda ()
+                      (bt:signal-semaphore inside)
+                      (when (%sg-eventually
+                             (lambda ()
+                               (graph-db::store-gate-closed-p gate)))
+                        ;; The other holds the checkpoint lock by now.
+                        (sleep 0.1)
+                        (setf result
+                              (handler-case (funcall ask)
+                                (graph-db:checkpoint-inside-write-error ()
+                                  :signalled)))))))))
+         (taker nil))
+    (is-true (bt:wait-on-semaphore inside :timeout 10))
+    (setf taker (%sg-thread
+                 (lambda ()
+                   (ignore-errors (graph-db:checkpoint-graph g)))))
+    (is-true (%sg-ended-p asker 15))
+    (is-true (%sg-ended-p taker 15))
+    result))
+
+(test checkpoint-from-inside-a-write-never-waits-for-another
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (is (eq :signalled
+            (%ck-inside-while-another
+             g
+             (lambda (inside) (graph-db::with-store-gate (g)
+                                (funcall inside)))
+             (lambda () (graph-db:checkpoint-graph g)))))
+    ;; A close from there does not wait either.
+    (%ck-commit "b" 2)
+    (is (eq :signalled
+            (%ck-inside-while-another
+             g
+             (lambda (inside) (graph-db::with-store-gate (g)
+                                (funcall inside)))
+             (lambda () (close-graph g :snapshot-p nil)))))
+    (is-true (graph-db::graph-open-p g))
+    (is (= 1 (length (%ck-names root))))
+    (is-false (graph-db::store-gate-closed-p (graph-db::graph-gate g))))
+  (with-ck-memory-graph (g root)
+    (%ck-mem-doc "a")
+    (is (eq :signalled
+            (%ck-inside-while-another
+             g
+             (lambda (inside)
+               (graph-db::with-transaction-manager-lock
+                   ((graph-db::transaction-manager g))
+                 (funcall inside)))
+             (lambda () (graph-db:checkpoint-graph g)))))
+    (is-false (graph-db::store-gate-closed-p (graph-db::graph-gate g)))))
+
+(test checkpoint-keeps-the-one-it-took
+  ;; A whole directory of a higher id, from files put back by hand or
+  ;; another store's: the one just taken is not the one deleted (I2).
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (%ck-make-directory root (%ck-name #xffffff))
+    (let ((id (graph-db:checkpoint-graph g)))
+      (is (< id #xffffff))
+      (is (equal (list (%ck-name id)) (%ck-names root)))
+      (is (eql id (graph-db:graph-checkpoint-id g)))))
+  (with-ck-memory-graph (g root)
+    (%ck-mem-doc "a")
+    (%ck-make-directory root (%ck-name #xffffff) "schema.dat")
+    (let ((id (graph-db:checkpoint-graph g)))
+      (is (equal (list (%ck-name id)) (%ck-names root))))))
+
+(test checkpoint-replaces-over-a-leftover
+  ;; One set aside by a replacement whose last delete was cut (M1).
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (let ((id (graph-db:checkpoint-graph g)))
+      (%ck-make-directory root (concatenate 'string (%ck-name id) ".old")
+                          "junk")
+      (unwind-protect
+           (progn
+             (graph-db:ensure-index 'ck-thing 'label :ck-graph)
+             (is (eql id (graph-db:checkpoint-graph g)))
+             (is (equal (list (%ck-name id)) (%ck-names root))))
+        (graph-db:undef-index ck-thing :ck-graph :slots (label))))))
+
+(test checkpoint-flushes-the-store-directory-each-time
+  ;; checkpoints/ may be there from one that failed before its rename,
+  ;; and the store's directory never flushed since (M2).
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (ensure-directories-exist (merge-pathnames "checkpoints/" root))
+    (let ((events (%ck-events
+                   (lambda () (graph-db:checkpoint-graph g)))))
+      (is-true (member (list :directory (graph-db::%store-root root))
+                       events :test #'equal)))))
+
+#-win32
+(test checkpoint-passes-over-a-pipe
+  ;; A name in the store's directory that is no file of its (M3).
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (let ((pipe (graph-db::%native-path (merge-pathnames "a-pipe" root)))
+          (id nil))
+      (uiop:run-program (list "mkfifo" pipe))
+      (let ((taker (%sg-thread
+                    (lambda ()
+                      (setf id (graph-db:checkpoint-graph g))))))
+        (unless (%sg-eventually
+                 (lambda () (not (bt:thread-alive-p taker))) 10)
+          ;; A writer lets the blocked open go.
+          (ignore-errors
+           (with-open-file (out pipe :direction :output
+                                     :if-exists :append)
+             (write-char #\x out))))
+        (is-true (%sg-ended-p taker 10)))
+      (is (integerp id))
+      (when id
+        (is-false (member "a-pipe" (graph-db::%posix-directory-names
+                                    (%ck-root root id))
+                          :test #'string=)))
+      (delete-file pipe))))
 
 ;;; More refusals, and what a checkpoint finds in its way.
 
@@ -987,40 +1174,6 @@ readers: without a checkpoint it lets go of all but its last segment."
 ;;; A memory graph's other files (the plan's task 9): its image is
 ;;; written whole, and the files beside it are copied at each
 ;;; checkpoint, with the gate closed.
-
-(def-vertex ck-mem-doc ()
-  ((title :type string)
-   (embedding :vector-index t))
-  :ck-mem-graph)
-
-(defun %ck-mem-reset ()
-  (let ((left (graph-db:lookup-graph :ck-mem-graph)))
-    (when left
-      (ignore-errors
-       (graph-db::open-store-gate (graph-db::graph-gate left)))
-      (ignore-errors (close-graph left :snapshot-p nil)))))
-
-(defmacro with-ck-memory-graph ((g root) &body body)
-  (let ((dir (gensym "DIR")))
-    `(with-temp-directory (,dir)
-       (%ck-mem-reset)
-       (let* ((,root (namestring ,dir))
-              (,g (graph-db::make-memory-graph :ck-mem-graph ,root
-                                               :durability :relaxed)))
-         (declare (ignorable ,root))
-         (unwind-protect (let ((*graph* ,g)) ,@body)
-           (%ck-mem-reset)
-           (collect-garbage))))))
-
-(defun %ck-mem-doc (title)
-  (id (with-transaction ()
-        (make-ck-mem-doc :title title
-                         :embedding (%sg-embedding 1.0)))))
-
-(defun %ck-side-print (location)
-  "What the held files at LOCATION hold, but the image and the mark's."
-  (graph-db::%held-fingerprint
-   location :except '("graph.img" "transaction-id.dat")))
 
 (test memory-checkpoint-copies-its-other-files
   (with-ck-memory-graph (g root)

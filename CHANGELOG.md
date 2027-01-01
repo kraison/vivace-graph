@@ -29,7 +29,9 @@ between releases; cutting a release renames it to the new version and dates it.
   that one's id and copies nothing. It refuses a store that is
   closed, stopped or being detached (`store-not-accepting-error`), a
   call from inside a write of the same store
-  (`checkpoint-inside-write-error`), a store without a commit log,
+  (`checkpoint-inside-write-error`, which `close-graph` signals too
+  from inside a write while a checkpoint is being taken), a store
+  without a commit log,
   and a volume that is known to lack room for the copy and a tenth
   more (`disk-room-low-error`). **A store's commit log is kept above
   its checkpoint**, in every role and at an open and a close too: the
@@ -46,9 +48,8 @@ between releases; cutting a release renames it to the new version and dates it.
   slave's apply, a device's pull, an index or a view built again, a
   count rebuild and a vector segment's reset each enter their store's
   gate before they take the transaction manager's lock
-  (`store-gate.lisp`). Nothing closes the gate yet: a checkpoint
-  will, so that it can copy the store's files with no writer in them
-  while readers go on. A transaction that only read is not a writer:
+  (`store-gate.lisp`). A checkpoint closes the gate, so that it can
+  copy the store's files with no writer in them while readers go on. A transaction that only read is not a writer:
   its commit still draws an id and writes the mark, and no longer
   writes a record of an empty plan to `count-journal.dat`. Past
   `*maximum-transaction-attempts*` a transaction enters the gate
