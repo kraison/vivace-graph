@@ -140,6 +140,9 @@
                (:file "commit-log" :depends-on ("serialize" "crc32c" "posix"))
                (:file "transactions" :depends-on ("graph-class" "type-index" "vev-index" "ve-index" "edge" "vertex" "gc" "spatial-index" "posix" "system-clock" "commit-log"))
                (:file "tx-overlay" :depends-on ("transactions")) ; GH #408
+               ;; A whole copy of a store's files (GH #10119).
+               (:file "checkpoint"
+                :depends-on ("transactions" "store-gate" "store-flush"))
                ;; GH #10043: a commit's changes to the views.
                (:file "view-plan" :depends-on ("views" "transactions"))
                (:file "transaction-restore" :depends-on ("transactions"))
@@ -926,6 +929,7 @@ cl-temporal-extent."
                (:file "open-hygiene-tests")    ; GH #222, #224
                (:file "store-flush-tests")     ; GH #10118
                (:file "store-gate-tests")      ; GH #10119
+               (:file "checkpoint-tests")      ; GH #10119
                (:file "disk-room-tests")       ; GH #10008
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340

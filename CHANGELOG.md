@@ -13,6 +13,28 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **`checkpoint-graph` takes a whole copy of a store's files while
+  the store is in use** (#10119). The copy is the directory
+  `checkpoints/<id>/` of the store, `<id>` the store's highest
+  transaction id at the copy in 16 hex digits; it holds every file of
+  the store outside `tx/`, `txn-log/`, `checkpoints/` and a hub's
+  `disclosed/`, and a `transaction-id.dat` of its own. Writers wait at
+  the store's gate while the files are copied; scans, lookups and
+  transactions that only read go on. The copy is flushed to the disk
+  before it is renamed into place, and the checkpoint before it is
+  deleted after. `graph-checkpoint-id` answers the id of a store's
+  whole checkpoint, which an open reads again; an open also clears
+  what a checkpoint that was cut left behind. A checkpoint asked for
+  when nothing was written since the last one of this open returns
+  that one's id and copies nothing. It refuses a store that is
+  closed, stopped or being detached (`store-not-accepting-error`), a
+  call from inside a write of the same store
+  (`checkpoint-inside-write-error`), a store without a commit log,
+  and a volume that is known to lack room for the copy and a tenth
+  more (`disk-room-low-error`). **Nothing restores from a checkpoint
+  yet**: that is the next unit (#10120), and until a later one
+  (#10122) no store takes a checkpoint unless its program calls this.
+  Not run on Windows (#10127).
 - **A store has a gate that its writers pass** (#10119, the second
   unit of the checkpoint work, #10082). A commit that has a record, a
   slave's apply, a device's pull, an index or a view built again, a

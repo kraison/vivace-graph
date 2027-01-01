@@ -1302,7 +1302,11 @@ policy.dat's ~S; the file wins."
         ;; A flagged file is one of a kill's traces only where the store
         ;; was not closed (GH #10027).
         ;; The log is opened by any role: a store that was a plain one
-        ;; may hold a record that is not applied (GH #10077).
+        ;; may hold a record that is not applied (GH #10077).  The
+        ;; checkpoint's id first: the log is kept above it, by this
+        ;; open's retirement too (checkpoint.lisp, GH #10119).
+        (setf (graph-checkpoint-id graph)
+              (%sweep-checkpoints (location graph)))
         (open-store-log graph)
         (check-replay-role graph)
         (let ((crash-recovery-p (and (or (if (%gos-inherited-marker state)
@@ -1708,31 +1712,33 @@ writes.  Returns the error CLOSE-GRAPH is to signal, or NIL."
 (defmethod close-graph :around ((graph graph) &key)
   "Settle the .dirty marker once every other method has run, a peer's
 :AFTER among them, and only then signal what was lost (GH #10021).  A graph
-that is closed already is left alone: its store may be open again."
-  (if (graph-open-p graph)
-      (let* ((*unflushed-files* nil)
-             (values (multiple-value-list
-                      (handler-bind
-                          ((flush-failed-warning
-                             (lambda (c)
-                               (push (namestring (flush-failed-path c))
-                                     *unflushed-files*)
-                               (muffle-warning c))))
-                        (call-next-method))))
-             (snapshot-problem (second values))
-             (problem (progn (%flush-closed-store graph)
-                             (%settle-dirty-marker graph))))
-        ;; Warn only after the close is COMPLETE, so it cannot be mistaken
-        ;; for the close having failed -- and never swallow it silently: the
-        ;; caller asked for a snapshot and did not get one.
-        (when (and snapshot-problem (null *unflushed-files*))
-          (warn "CLOSE-GRAPH: ~A closed cleanly, but its snapshot did not ~
-                 complete: ~A.  The graph's on-disk data is intact; the next ~
-                 REPLAY will start from an older snapshot plus more journal."
-                (graph-name graph) snapshot-problem))
-        (when problem (error problem))
-        (values-list values))
-      (values graph nil)))
+that is closed already is left alone: its store may be open again.  A
+checkpoint that is being taken is waited for (GH #10119)."
+  (with-recursive-lock-held ((checkpoint-lock graph))
+    (if (graph-open-p graph)
+        (let* ((*unflushed-files* nil)
+               (values (multiple-value-list
+                        (handler-bind
+                            ((flush-failed-warning
+                               (lambda (c)
+                                 (push (namestring (flush-failed-path c))
+                                       *unflushed-files*)
+                                 (muffle-warning c))))
+                          (call-next-method))))
+               (snapshot-problem (second values))
+               (problem (progn (%flush-closed-store graph)
+                               (%settle-dirty-marker graph))))
+          ;; Warn only after the close is COMPLETE, so it cannot be mistaken
+          ;; for the close having failed -- and never swallow it silently: the
+          ;; caller asked for a snapshot and did not get one.
+          (when (and snapshot-problem (null *unflushed-files*))
+            (warn "CLOSE-GRAPH: ~A closed cleanly, but its snapshot did not ~
+                   complete: ~A.  The graph's on-disk data is intact; the next ~
+                   REPLAY will start from an older snapshot plus more journal."
+                  (graph-name graph) snapshot-problem))
+          (when problem (error problem))
+          (values-list values))
+        (values graph nil))))
 
 (defun %close-and-clear-marker (graph &key (snapshot-p t))
   "CLOSE-GRAPH, for a caller that goes on with the closed store's files: a

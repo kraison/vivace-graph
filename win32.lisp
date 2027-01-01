@@ -770,6 +770,13 @@ signals when Windows cannot tell."
     (cffi:mem-ref room :uint64)))
 
 ;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline %volume-room))
+(defun %volume-room (path)
+  "The octets this user may still write to the volume of PATH: here
+%DISK-ROOM's answer (posix.lisp has the reason for two names)."
+  (%disk-room path))
+
+;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline boot-identity))
 (defun boot-identity ()
   "A string naming this boot of the machine, or NIL when none can be read.
