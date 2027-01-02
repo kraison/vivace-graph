@@ -270,6 +270,52 @@ its first record that is not whole, a fault in another signalled."
                               highest top))))))))
     found))
 
+(defun check-commit-log-readable (directory)
+  "Signal COMMIT-LOG-DAMAGED-ERROR where an open of the log in
+DIRECTORY, which is not open, would (%READ-SEGMENTS): a header that is
+not whole, a segment that is missing, a record that is not whole in a
+segment that is not the last.  Reads, and writes nothing: a restore
+asks before it replaces the files whose commits the log would have to
+bring back (GH #10120).  => the highest id it holds."
+  (let ((found '()) (before nil) (highest 0))
+    (loop for ((id . file) . more) on (%segment-files
+                                       (uiop:ensure-directory-pathname
+                                        directory))
+          do (multiple-value-bind (before-id before-end)
+                 (%call-with-segment-fd
+                  file +o-rdonly+
+                  (lambda (fd) (%read-segment-header fd id)))
+               (cond ((null before-id)
+                      (when (or more (< +log-header-size+ (%file-size file)))
+                        (error 'commit-log-damaged-error
+                               :file file :offset 0
+                               :detail "its header is not whole")))
+                     (t
+                      (when before
+                        (unless (= before-id (car before))
+                          (error 'commit-log-damaged-error
+                                 :file file :offset 16
+                                 :detail "the segment before it is missing"))
+                        (setf (third before) before-end))
+                      (setf before (list id file nil))
+                      (push before found)))))
+    (loop for ((nil file end) . more) on (nreverse found)
+          do (%call-with-segment-fd
+              file +o-rdonly+
+              (lambda (fd)
+                (let* ((size (%posix-file-size-fd fd))
+                       (limit (if more end size)))
+                  (multiple-value-bind (stop top count)
+                      (%scan-segment fd +log-header-size+
+                                     (min limit size) highest nil)
+                    (when (and more (/= stop limit))
+                      (error 'commit-log-damaged-error
+                             :file file :offset stop
+                             :detail "a record is not whole"))
+                    (when (plusp count)
+                      (setf highest top)))))))
+    highest))
+
 (defun %retire-one (log mark keep)
   "Delete LOG's oldest segment when it is not the last, holds nothing
 above the id MARK, and the segments after it that hold nothing above MARK
@@ -414,8 +460,10 @@ one ends at BEFORE-END.  LOG is not changed.  => its LOG-SEGMENT."
   #-sbcl nil)
 
 (defun %write-note (directory)
-  "Say in DIRECTORY that its log is in doubt.  An error is logged: then
-nothing says so after a restart."
+  "Say in DIRECTORY that its log is in doubt, and in which boot of the
+machine: after a restart the store can be restored from its checkpoint
+(%LOG-NOTE-KIND, GH #10120).  An error is logged: then nothing says so
+after a restart."
   (let ((note (merge-pathnames *log-in-doubt-name* directory)))
     (flet ((try (function path)
              (handler-case (funcall function path)
@@ -424,8 +472,11 @@ nothing says so after a restart."
 says after a restart that the commit log may be behind the store's data"
                             note c)))))
       (try (lambda (note)
-             (%posix-close (%posix-open note
-                                        (logior +o-creat+ +o-wronly+))))
+             (with-open-file (out note :direction :output
+                                       :if-exists :supersede
+                                       :if-does-not-exist :create)
+               (let ((boot (boot-identity)))
+                 (when boot (write-line boot out)))))
            note)
       ;; Both, whatever the first did: POSIX keeps a name by its
       ;; directory's flush, and Windows does not say that it does

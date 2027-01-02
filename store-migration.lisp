@@ -120,12 +120,17 @@ steps, phase inversions, or cycles (spec 4.1)."
             (read in)))
         (list :done nil :in-progress nil))))
 
-(defun write-store-migration-record (location record)
-  "Write RECORD to migrations.sexp at LOCATION via temp+rename (spec 4.2)."
+(defun write-store-migration-record (location record &optional graph)
+  "Write RECORD to migrations.sexp at LOCATION via temp+rename (spec
+4.2), flushed: no checkpoint holds it, and no restore puts it back.
+With GRAPH, the open store there, its commit log is flushed first: the
+record never says more than the log holds (GH #10120, decision 4)."
   (let* ((path (%migrations-record-path location))
          (tmp (make-pathname :name "migrations.sexp.tmp" :type nil
-                             :defaults path)))
+                             :defaults path))
+         (log (and graph (commit-log graph))))
     (when *tripwire-roots* (%tripwire-check path))
+    (when log (commit-log-flush log))
     (with-open-file (out tmp :direction :output
                              :if-exists :supersede
                              :if-does-not-exist :create)
@@ -133,7 +138,11 @@ steps, phase inversions, or cycles (spec 4.1)."
         (prin1 record out)
         (terpri out)
         (finish-output out)))
+    (%flush-written (%native-path (merge-pathnames tmp)))
     (%rename-file (merge-pathnames tmp) (merge-pathnames path))
+    (%posix-fsync-directory
+     (%native-path (uiop:pathname-directory-pathname
+                    (merge-pathnames path))))
     record))
 
 (defun %step-fingerprint (step)
@@ -177,7 +186,7 @@ its gate (store-gate.lisp, GH #10119)."
          (new-rec (list :done (append done (list entry))
                         :in-progress (getf record :in-progress))))
     (with-store-gate (graph)
-      (write-store-migration-record location new-rec))
+      (write-store-migration-record location new-rec graph))
     new-rec))
 
 (defun %sum-counts (total more)
@@ -231,7 +240,7 @@ each call's counts; the record keeps their sum (spec 4.2)."
                        (store-migration-candidates loc)))
       (setf record (list :done (getf record :done) :in-progress nil))
       (with-store-gate (graph)
-        (write-store-migration-record loc record)))
+        (write-store-migration-record loc record graph)))
     record))
 
 (defun stamp-store-migration-record (graph)
@@ -249,7 +258,7 @@ each call's counts; the record keeps their sum (spec 4.2)."
                          (store-migration-order))))
       (with-store-gate (graph)
         (write-store-migration-record
-         loc (list :done done :in-progress nil))))))
+         loc (list :done done :in-progress nil) graph)))))
 
 (defun %set-store-migration-in-progress (location step-name backup-dir)
   "Record :IN-PROGRESS in LOCATION's migrations.sexp (#636)."

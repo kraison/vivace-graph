@@ -13,6 +13,43 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **An open restores a store from its checkpoint after a power loss**
+  (#10120). With `:if-not-closed :recover` from its caller,
+  `open-graph` now looks before it reads a file of the store. When the
+  store's marker is of another boot of the machine, or a flush of its
+  commit log failed in an earlier boot, and the store has a whole
+  checkpoint that its log reaches back to and can be read through
+  above, the open replaces the
+  store's files by the checkpoint's, replays the log above it, and
+  signals `store-restored-warning` with the checkpoint's id and the
+  number of records replayed. The restore notes itself in
+  `checkpoints/restoring` first, so a power loss or a kill during it
+  is met by the next open, which restores again. It leaves the log,
+  the dumps, the checkpoint, and a store's conflicts, rejections,
+  policy and migration record as they were, and asks for the room it
+  needs before it touches anything (`disk-room-low-error`). A store
+  whose checkpoint is older than a change without a log record
+  refuses with `unlogged-change-error` (restarts `restore-anyway` and
+  `trust-files`). A
+  store with no checkpoint that can be used is opened as before, with
+  `files-not-trusted-warning`; under `*refuse-untrusted-files*`, which
+  is off until a store takes checkpoints by itself (#10122), it
+  refuses with `no-whole-checkpoint-error` (restart `trust-files`). A
+  device's store is not restored yet (#10121). An open that fails
+  after its restore leaves a note, and the next open signals the
+  warning. A store whose log was in doubt could not be opened at all
+  before; after a restart it now can, when it has a checkpoint and the
+  note of doubt could be written with its boot (not on a full disk).
+
+- **`store-open-finding` says what an open of a store would find, by
+  its files alone** (#10120): `:restoring` (a restore from a
+  checkpoint was cut), `:log-in-doubt-now` and `:log-in-doubt` (a
+  flush of the commit log failed, in this boot of the machine or an
+  earlier one), `:power-loss`, `:killed` or `:clean`. The log's note
+  of doubt now holds the boot it was written in; an older engine's,
+  which is empty, reads as this boot's. A `make-graph` refuses a
+  directory that holds the note of a restore that was cut.
+
 - **`checkpoint-graph` takes a whole copy of a store's files while
   the store is in use** (#10119). The copy is the directory
   `checkpoints/<id>/` of the store, `<id>` the store's highest
@@ -296,6 +333,56 @@ between releases; cutting a release renames it to the new version and dates it.
   `docs/windows.md`, "REST users", says how to do without `htpasswd`.
 
 ### Changed
+
+- **A memory graph's checkpoint copies the files beside its image
+  first, then writes the image, and its open restores those files
+  after a power loss** (#10120). The image is written whole and is
+  trusted; its schema, views, vector segments and a peer's files are
+  written in place, as a store on disk's are. `open-memory-graph` now
+  puts them back from `checkpoints/<position>/` when the store's
+  marker is of another boot, or a flush of its log failed in an
+  earlier one, and replays the log above the image as before; it
+  signals `store-restored-warning`. The other order of the checkpoint
+  could leave an image ahead of those files, holding ops whose stamps
+  and ids were in no file. A memory device's store is not restored yet
+  (#10121).
+
+- **An open's replay applies each record of the commit log as it reads
+  it** (#10120), where it gathered every record above the store's mark
+  in memory first: above a checkpoint the log has no bound. A replayed
+  vector of another width than its segment's, which a restore across a
+  `reset-vector-segment` can meet, no longer fails the open: the
+  segment is built again from the nodes after the replay.
+  `segment-put` signals `vector-dimension-mismatch`, an `error` as
+  before.
+
+- **In a store that has a checkpoint, `reset-vector-segment`,
+  `delete-view` and `replay` of a dump into the open store each end
+  with a new one** (#10120). No log record says any of the three, so
+  a restore from a checkpoint taken before one would bring back the
+  old segment width, the view, or a store without the dump's nodes.
+  Each takes a checkpoint before it returns, and writers of the store
+  wait for its copy, which needs the room of the store's data. In a
+  store that has no checkpoint the three do what they did before. A store counts
+  such changes in two files, `tx/unlogged`, raised and flushed before
+  the change, and `unlogged.dat`, which a checkpoint copies; a
+  checkpoint whose copy is behind is not restored from. From inside a
+  write of the same store each of the three now signals
+  `checkpoint-inside-write-error`, before anything is changed. A
+  reset with no segment to drop or of a segment in use, a delete of a
+  view that is not there, and a `replay` at a make, do none of this.
+
+- **A checkpoint no longer holds four files, and each is flushed at
+  its write instead** (#10120): a hub's `conflicts.dat` and
+  `rejections.dat`, a store's `policy.dat` and its `migrations.sexp`.
+  Each is the store's record of something that is in no log, so a
+  restore from a checkpoint must not put an older one back. Each is
+  replaced whole by a rename, with the new file flushed before the
+  rename and the directory after; the migration record's write
+  flushes the store's commit log first, so that it never says a step
+  is done before the step's commits are on the disk.
+  `write-store-migration-record` takes the open store as an optional
+  third argument for that.
 
 - **A memory graph's checkpoint copies the files beside its image,
   and holds writers at the gate** (#10119). `checkpoint-memory-graph`,
@@ -855,6 +942,23 @@ between releases; cutting a release renames it to the new version and dates it.
   behind.
 
 ### Fixed
+
+- **A store's marker holds its boot whatever kind of string names it**
+  (#10120). A boot identity that was a base string was printed as an
+  array, which the marker's reader takes for no identity: a power
+  loss then read as a kill. The machine's own identity is not such a
+  string, so no store was misread; the model-based test of restores
+  found it with a made-up one.
+
+- **A replay raises a peer's Lamport counter, and adopts a class the
+  store's schema lacks** (#10120). Neither is in a log record of its
+  own, and a schema or a counter restored from a checkpoint is older
+  than the log above it. A replayed op now raises the counter to its
+  stamp, and an open raises it to the highest stamp among the
+  rejections the store kept: a hub raises it for an op it refuses,
+  which has no record. A replayed node of a class that the store
+  adopted from another store's declaration after the checkpoint is
+  adopted again from the type registry, where the open failed on it.
 
 - **A checkpoint deletes its directories with the store's own
   delete** (`checkpoint.lisp`, #10119). It used UIOP's, which the

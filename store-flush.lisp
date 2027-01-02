@@ -6,11 +6,14 @@
 (in-package :graph-db)
 
 (defparameter *unheld-names*
-  '("tx" "txn-log" "checkpoints" "disclosed" ".dirty")
+  '("tx" "txn-log" "checkpoints" "disclosed" ".dirty"
+    "conflicts.dat" "rejections.dat" "policy.dat" "migrations.sexp")
   "The names at the top of a store's directory that a checkpoint does
-not hold: the log, the dumps, the checkpoints, a hub's lists of what
-each device was sent, which are flushed at each write
-(peer-disclosure.lisp), and the marker (spec 5 and 16, point 14).")
+not hold, and no restore puts back: the log, the dumps, the
+checkpoints, the marker, and the store's records of what is in no
+log, each flushed at its write: a hub's lists of what each device
+was sent, its conflicts and rejections, the recovery policy and the
+migration record (spec 5 and 16, point 14; GH #10120, decision 4).")
 
 (defun %store-root (location)
   "LOCATION, with or without its last slash, as the system reads it and
@@ -95,7 +98,13 @@ what was written is on the disk before what follows (spec 9)."
 (defun %write-marker-to (path)
   (with-open-file (out path :direction :output :if-exists :supersede)
     (with-standard-io-syntax
-      (format out "~S~%~S~%" (get-universal-time) (boot-identity))))
+      (format out "~S~%~S~%" (get-universal-time)
+              ;; As a string of characters: a base string prints as an
+              ;; array, which %READ-MARKER takes for no identity, and a
+              ;; power loss then reads as a kill (GH #10120).
+              (let ((boot (boot-identity)))
+                (and boot
+                     (coerce boot '(simple-array character (*))))))))
   (%posix-fsync-file path))
 
 (defun %write-marker (location)
@@ -163,11 +172,16 @@ flush of its log failed).  A store that a live process holds reads as
                                (concatenate 'string "tx/"
                                             *log-in-doubt-name*)))
       :log-in-doubt
-      (multiple-value-bind (present identity line-p)
-          (%read-marker location)
-        (cond ((not present) :clean)
-              ((not line-p) :killed)
-              ((let ((now (boot-identity)))
-                 (and now identity (equal now identity)))
-               :killed)
-              (t :power-loss)))))
+      (%marker-stop-kind location)))
+
+(defun %marker-stop-kind (location)
+  "STORE-STOP-KIND by LOCATION's marker alone: :CLEAN, :KILLED or
+:POWER-LOSS."
+  (multiple-value-bind (present identity line-p)
+      (%read-marker location)
+    (cond ((not present) :clean)
+          ((not line-p) :killed)
+          ((let ((now (boot-identity)))
+             (and now identity (equal now identity)))
+           :killed)
+          (t :power-loss))))

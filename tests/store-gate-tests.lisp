@@ -1292,11 +1292,13 @@ here."
         (dolist (write (list (lambda () (graph-db:save-views g))
                              (lambda ()
                                (graph-db::save-schema
-                                (graph-db::schema g) g))
-                             (lambda ()
-                               (graph-db::stamp-store-migration-record
-                                g))))
-          (is-true (%sg-passed-error write))))))
+                                (graph-db::schema g) g))))
+          (is-true (%sg-passed-error write)))
+        ;; No checkpoint holds the migration record: its write is
+        ;; flushed instead, and passes (GH #10120, decision 4).
+        (is-false (%sg-passed-error
+                   (lambda ()
+                     (graph-db::stamp-store-migration-record g)))))))
   (with-sg-peer (g :device nil)
     (let ((graph-db::*tripwire-roots*
             (list (graph-db::%store-root (graph-db::location g)))))
@@ -1312,16 +1314,16 @@ here."
                         (lambda ()
                           (graph-db::peer-observe-lamport
                            g (+ 100 (graph-db::lamport-counter g)))))
-                  (list "the rejections"
-                        (lambda ()
-                          (graph-db::clear-peer-rejections g)))
                   (list "the stamps' log"
                         (lambda ()
                           (graph-db::apply-stamp-changes
                            g (list (list (id16 9) 1 (id16 1)
                                          :title))))))
             do (is-true (%sg-passed-error write)
-                        "a write of ~A passed" name))))
+                        "a write of ~A passed" name))
+      ;; Nor the rejections (GH #10120, decision 4).
+      (is-false (%sg-passed-error
+                 (lambda () (graph-db::clear-peer-rejections g))))))
   ;; With no root listed each of them writes.
   (with-sg-peer (g :device nil)
     (graph-db::persist-peer-pull-cursor 5 g)

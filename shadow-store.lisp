@@ -181,9 +181,9 @@ silently authorize the WAL-free path (GH #170)."
   (unless (member policy '(:derivable :authored))
     (error "SET-STORE-RECOVERY-POLICY: POLICY must be :DERIVABLE or ~
 :AUTHORED, got ~S." policy))
-  ;; Replaced whole, and on the disk before it is in place: it is
-  ;; written outside the store's gate, and a checkpoint that copies it
-  ;; meanwhile has the old policy or the new (GH #10119).
+  ;; Replaced whole, and on the disk before it is in place: no
+  ;; checkpoint holds it, and no restore puts an older one back
+  ;; (GH #10119, #10120).
   (let* ((file (%policy-file location))
          (tmp (make-pathname :name "policy.dat.tmp" :type nil
                              :defaults file)))

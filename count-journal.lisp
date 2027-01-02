@@ -367,7 +367,7 @@ as before the journal."
                (count-indexes graph)))
     ok))
 
-(defun prepare-count-recovery (graph replay-p)
+(defun prepare-count-recovery (graph replay-p &key untrusted)
   "Before an open's replay: reopen GRAPH's count roots (C5), open its
 journal and decide whether the replay may trust it (C4, C7).  REPLAY-P
 when there is a log to replay.  Returns true when the count maps must
@@ -376,7 +376,10 @@ first (C8).  A scan an earlier open left owed is FINISH-COUNT-
 RECOVERY's to find."
   (let* ((restored (restore-count-index-roots graph))
          (journal (and (indexes graph) (%open-count-journal graph)))
-         (trusted (and restored journal
+         ;; UNTRUSTED: the files are a checkpoint's, and none of the
+         ;; records to replay is applied, whatever boot stamped the
+         ;; journal (GH #10120).
+         (trusted (and restored journal (not untrusted)
                        (%count-journal-graph-p graph)
                        (%cj-usable-p journal)
                        (%cj-same-boot-p journal)

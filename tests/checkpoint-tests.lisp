@@ -1297,9 +1297,13 @@ readers: without a checkpoint it lets go of all but its last segment."
                              (format nil "checkpoints/~A/" (first names))
                              dir)))
                  ;; Each whole: the list reads, the counter is 8 octets.
+                 ;; The list is the store's own: no checkpoint holds
+                 ;; it (GH #10120, decision 4).
+                 (is-false (probe-file (merge-pathnames "rejections.dat"
+                                                        there)))
                  (is (listp (with-open-file
                                 (in (merge-pathnames "rejections.dat"
-                                                     there))
+                                                     dir))
                               (with-standard-io-syntax
                                 (let ((*package*
                                         (find-package :graph-db))

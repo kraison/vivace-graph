@@ -14,8 +14,9 @@
                 close-count-journal
                 install-spatial-indexes))
 ;; count-journal.lisp (GH #521).
-(declaim (ftype (function (t t) t)
-                prepare-count-recovery finish-count-recovery))
+(declaim (ftype (function (t t) t) finish-count-recovery)
+         (ftype (function (t t &key (:untrusted t)) t)
+                prepare-count-recovery))
 ;; transactions.lisp and tx-overlay.lisp load later too; VECTOR-SEARCH's
 ;; overlay half (GH #410) calls these.
 (declaim (ftype function current-overlay overlay-effective-write
@@ -427,7 +428,10 @@ INHERITED-MARKER is set when a recovering open found a .dirty marker
 already there (GH #518): an abort must leave that one.  MARKER is the
 location whose marker this open or make wrote where none was, before
 its first write (GH #10118)."
-  raw graph mutated inherited-marker marker)
+  raw graph mutated inherited-marker marker
+  ;; (ID RECORDS) once this open restored the store from its checkpoint
+  ;; ID and replayed RECORDS of its log above it (GH #10120).
+  restored)
 
 (defun %close-open-resource (r)
   "Best-effort close of one fd-bearing resource R of unknown runtime
@@ -734,9 +738,12 @@ schema, a memory store's schema and image (GH #587).")
 (defun %refuse-a-store-at (location)
   "Signal STORE-ALREADY-EXISTS-ERROR when directory LOCATION holds any of
 +STORE-FILES+.  For the makes, before they write anything (GH #587)."
-  (when (some (lambda (name)
-                (probe-file (concatenate 'string location name)))
-              +store-files+)
+  ;; Or the note of a restore that was cut: the next open would put
+  ;; the old checkpoint over what is made here (GH #10120).
+  (when (or (some (lambda (name)
+                    (probe-file (concatenate 'string location name)))
+                  +store-files+)
+            (%read-restoring-note location))
     (error 'store-already-exists-error :location location)))
 
 (defun %remove-made-store-files (location)
@@ -993,7 +1000,7 @@ policy.dat's ~S; the file wins."
                               spatial-max-cells system-clock shadow-p
                               recovery-policy initial-accepting-state
                               if-not-closed durability replication-filter
-                              log-keep-size)
+                              log-keep-size restore-p)
   ;; Private body of OPEN-GRAPH (GH #224): everything that opens an fd
   ;; or registers the graph lives here, wrapped by OPEN-GRAPH's
   ;; UNWIND-PROTECT.  STATE is a (RAW . GRAPH) cons this function
@@ -1005,6 +1012,20 @@ policy.dat's ~S; the file wins."
         (schema-file (format nil "~A/schema.dat" location)))
     (unless (probe-file path)
       (error "Unable to open graph location ~A" path))
+    ;; Files that are not trusted are put back from the store's
+    ;; checkpoint before one of them is read, on the caller's own
+    ;; word to recover (store-restore.lisp, GH #10120).  What follows
+    ;; then finds this boot's marker: the open after a kill.
+    (unless shadow-p
+      ;; Or were put back by an open that then failed: its note says
+      ;; so, and this open is the one that tells.
+      (let ((id (or (restore-at-open location
+                                     (and restore-p
+                                          (eq if-not-closed :recover))
+                                     :device-p (eq peer-role :device))
+                    (%read-restored-note location))))
+        (when id
+          (setf (%gos-restored state) (list id 0)))))
     ;; Before anything is touched: the next open is told the same.
     (when (probe-file (format nil "~A/tx/~A" location *log-in-doubt-name*))
       (error 'log-behind-data-error
@@ -1272,7 +1293,8 @@ policy.dat's ~S; the file wins."
                 (let ((loc (format nil "~A/applied-ops/" path)))
                   (if (probe-file (format nil "~Astruct.dat" loc))
                       (open-lhash loc)
-                      (make-lhash :location loc :buckets 8)))))
+                      (make-lhash :location loc :buckets 8))))
+          (peer-observe-rejections graph))
         ;; The unique and ordered indexes are reopened BEFORE the replay
         ;; below: a replayed write is applied to the registry's indexes,
         ;; and with the registry still empty it went into fresh ones that
@@ -1320,11 +1342,17 @@ policy.dat's ~S; the file wins."
           ;; the count journal says whether the replay may settle the
           ;; counts or a scan must (GH #521).
           (setf count-scan-p
-                (prepare-count-recovery graph crash-recovery-p))
+                (prepare-count-recovery
+                 graph crash-recovery-p
+                 :untrusted (and (%gos-restored state) t)))
           (delete-left-files (transaction-manager graph) :wait t)
           ;; The .txn files first: where both are, the files are older.
-          (recover-transactions graph)
-          (replay-commit-log graph)
+          (let ((*replay-segment-rebuilds* '()))
+            (recover-transactions graph)
+            (let ((replayed (replay-commit-log graph)))
+              (when (%gos-restored state)
+                (setf (second (%gos-restored state)) replayed)))
+            (rebuild-mismatched-segments graph))
           ;; What the store holds now may go from its log (GH #10080).
           (if (uses-commit-log-p graph)
               (retire-log-at-open graph)
@@ -1386,6 +1414,10 @@ policy.dat's ~S; the file wins."
           ;; replay could not settle them, then any declaration the
           ;; sidecar did not cover is built.
           (finish-count-recovery graph count-scan-p)))
+      ;; A kill between the two raises of a change without a record
+      ;; left tx/'s count ahead (store-gate.lisp, GH #10120).
+      (when (%gos-inherited-marker state)
+        (settle-unlogged-count location))
       (when slave-p
         (setf (master-host graph) master-host))
       ;; TRANSACTION-MANAGER is already installed -- see above, before the
@@ -1574,9 +1606,19 @@ above its mark, and would apply it unfiltered (GH #10078)."
                         :recovery-policy recovery-policy
                         :initial-accepting-state initial-accepting-state
                         :if-not-closed inc
+                        :restore-p (eq if-not-closed :recover)
                         :durability durability
                         :log-keep-size log-keep-size)
-                     (setf done t))
+                     (setf done t)
+                     ;; Last, with the store open: a handler that
+                     ;; leaves has the store all the same.
+                     (let ((restored (%gos-restored state)))
+                       (when restored
+                         (%clear-restored-note location)
+                         (warn 'store-restored-warning
+                               :location location
+                               :checkpoint (first restored)
+                               :replayed (second restored)))))
                  (unless done (%abort-graph-open state))))))
     ;; Step 1: :SLAVE-P or :SHADOW-P skips the migration check (#636).
     (when (or slave-p shadow-p)

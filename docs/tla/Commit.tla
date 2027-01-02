@@ -52,7 +52,17 @@
 (* be made again.  A store on disk is taken to keep what its log let go    *)
 (* of.                                                                     *)
 (*                                                                         *)
-(* Not modelled: a store on disk after a power loss (#10082), the steps    *)
+(* Checkpoints of a store on disk (#10120).  With DiskCkpt a checkpoint    *)
+(* puts a copy of the places on the disk, whole, with the store's writers  *)
+(* held, and the log is kept above it.  A power loss then leaves the       *)
+(* places torn, the disk's log and the checkpoint: an open puts the        *)
+(* checkpoint's places back, in two steps that a kill or a power loss can  *)
+(* part, and replays the log above it.  A change of the files that no log  *)
+(* record says is counted, and no restore is made from a checkpoint that   *)
+(* is older than one.  Without a checkpoint the store is lost, as before.  *)
+(*                                                                         *)
+(* Not modelled: a store on disk after a power loss that has no checkpoint *)
+(* (#10122), which files a power loss tears, the steps                     *)
 (* inside one structure, the old versions of a node; the slave's or the    *)
 (* device's own disk (their log is this one's code), the steps inside a    *)
 (* slave's apply, a device's merge, what a device pulled, the ops a hub    *)
@@ -103,7 +113,12 @@ CONSTANTS
   Behind,       \* a slave below what the log kept is "fed" what is
                 \* left, or "refused"
   NoteFirst,    \* the store notes how far its log goes before it cuts
-  NoteKept      \* and the note is a file: an open finds it
+  NoteKept,     \* and the note is a file: an open finds it
+  DiskCkpt,     \* a store on disk takes checkpoints, and an open after a
+                \* power loss restores the last (#10120)
+  KeepAbove,    \* its log is kept above its checkpoint
+  CountChecked  \* no restore from a checkpoint that is older than a
+                \* change without a log record
 
 VARIABLES
   node, row, times, highest,   \* times[t]: how often t is in the total
@@ -119,6 +134,10 @@ VARIABLES
   note,         \* how far the store says its log was retired
   lagged,       \* it went on while the slave was away (for a rule)
   low,          \* the least the mark's file holds: what a power loss left
+  ck,           \* a store on disk has a whole checkpoint, which img holds
+  gen,          \* the changes without a log record that its files hold
+  ckgen,        \* and that its checkpoint holds
+  undone,       \* a restore undid one of them (for a rule)
   lvl,          \* each transaction's level
   has, top,     \* what the slave has applied, and its mark
   slog, sat,    \* the slave's own log, and the record it is applying
@@ -142,7 +161,8 @@ VARIABLES
 
 places == <<node, row, times, highest, aside>>
 logs   == <<log, disk, flushed, snap, seg>>
-image  == <<img, base, note, lagged, low>>
+image  == <<img, base, note, lagged, low, ck, gen, ckgen, undone>>
+count  == <<ck, gen, ckgen, undone>>
 mine   == <<has, top, slog, sat, sst>>   \* the slave's own store
 wire   == <<link, mail, sent>>
 peer   == <<pull, dev, told>>
@@ -191,6 +211,7 @@ Init ==
   /\ img = [node |-> 0, row |-> 0, times |-> [t \in Tx |-> 0],
             aside |-> FALSE, pos |-> 0, txs |-> {}]
   /\ base = 0 /\ note = 0 /\ lagged = FALSE /\ low = 0
+  /\ ck = FALSE /\ gen = 0 /\ ckgen = 0 /\ undone = FALSE
   /\ has = {} /\ top = 0 /\ slog = <<>> /\ sat = 0 /\ sst = "up"
   /\ link = FALSE /\ mail = <<>> /\ sent = 0
   /\ pull = {} /\ dev = 0 /\ told = {}
@@ -474,8 +495,8 @@ Halt(s) ==
   /\ times' = IF Memory THEN [t \in Tx |-> 0] ELSE times
   /\ link' = FALSE /\ mail' = <<>> /\ sent' = 0 /\ pull' = {}
   /\ snap' = <<>> /\ flushed' = 0
-  /\ UNCHANGED <<seg, lvl, img, base, note, lagged, mine, dev, told, next,
-                 bad, short>>
+  /\ UNCHANGED <<seg, lvl, img, base, note, lagged, count, mine, dev, told,
+                 next, bad, short>>
 
 End(s) == Halt(s) /\ UNCHANGED <<highest, low, done, ans>>
 
@@ -490,17 +511,82 @@ Left ==
 \* A store whose flush failed says so on the disk, before anything else.
 \* Killed before its new segment is there, it stays shut: the system may
 \* have let go of what it held of the log.
+\* Not of a store that waits for its restore: RestoreCut is that kill.
 Kill ==
-  /\ Can("kill") /\ store \notin {"dead", "lost", "halted"} /\ Hit
+  /\ Can("kill") /\ Hit
+  /\ store \notin {"dead", "lost", "halted", "torn", "restored"}
   /\ IF store = "doubt"
      THEN /\ \E s \in Left : log' = Cut(s)
           /\ End("halted") /\ UNCHANGED disk
      ELSE End("dead") /\ UNCHANGED <<log, disk>>
 
 PowerLoss ==
-  /\ ~Memory /\ Can("power") /\ store # "lost" /\ Hit
+  /\ ~Memory /\ ~(DiskCkpt /\ ck) /\ Can("power") /\ store # "lost" /\ Hit
   /\ \E s \in Left : log' = Cut(s) /\ disk' = Cut(s)
   /\ End("lost")
+
+\* With a checkpoint, a store on disk is opened again after one.  Its
+\* places are torn: nobody reads them before an open has put the
+\* checkpoint's in their place.  What is left of the commits is the
+\* disk's log and the checkpoint; one that is in neither did not happen.
+Torn ==
+  /\ ~Memory /\ DiskCkpt /\ ck /\ Can("power") /\ store # "lost" /\ Hit
+  /\ \E s \in Left :
+       LET l == Cut(s)
+           kept == {t \in done : t \in Ids(l) \cup img.txs}
+       IN /\ log' = l /\ disk' = l
+          /\ done' = kept
+          /\ ans' = [t \in Tx |->
+                      IF t \in done \ kept /\ ans[t] = "ok"
+                         /\ lvl[t] = "relaxed"
+                      THEN "none" ELSE ans[t]]
+  /\ store' = "torn" /\ lock' = "-"
+  /\ pc' = [c \in Clients |-> "idle"] /\ cur' = [c \in Clients |-> 0]
+  /\ at' = 0 /\ owed' = 0
+  /\ node' = 0 /\ row' = 0 /\ times' = [t \in Tx |-> 0] /\ highest' = 0
+  /\ aside' = FALSE
+  /\ link' = FALSE /\ mail' = <<>> /\ sent' = 0 /\ pull' = {}
+  /\ snap' = <<>> /\ flushed' = 0
+  /\ UNCHANGED <<seg, lvl, image, mine, dev, told, next, bad, short>>
+
+\* The restore's first step: the checkpoint's places take the torn
+\* ones' place.  Not from a checkpoint the log does not reach back to,
+\* nor from one that is older than a change without a record.
+CanRestore == /\ base <= img.pos
+              /\ CountChecked => ckgen = gen
+RestoreFiles ==
+  /\ store = "torn" /\ CanRestore
+  /\ node' = img.node /\ row' = img.row /\ times' = img.times
+  /\ aside' = img.aside /\ highest' = img.pos
+  /\ undone' = (undone \/ ckgen # gen) /\ gen' = ckgen
+  /\ store' = "restored"
+  /\ UNCHANGED <<logs, lvl, img, base, note, lagged, low, ck, ckgen, slave,
+                 who, at, owed, next, env, done>>
+
+\* It cannot: the store is given up, as one without a checkpoint is.
+RestoreRefused ==
+  /\ store = "torn" /\ ~CanRestore
+  /\ store' = "lost"
+  /\ UNCHANGED <<places, logs, lvl, image, slave, who, at, owed, next, env,
+                 done>>
+
+\* Its second: the marker is written and the restore's note taken away.
+\* From here it is the open after a kill.
+RestoreDone ==
+  /\ store = "restored"
+  /\ store' = "dead"
+  /\ UNCHANGED <<places, logs, lvl, image, slave, who, at, owed, next, env,
+                 done>>
+
+\* A kill or a power loss between the two: the note is there, and the
+\* next open restores again.
+RestoreCut ==
+  /\ store = "restored" /\ (Can("kill") \/ Can("power")) /\ Hit
+  /\ store' = "torn"
+  /\ node' = 0 /\ row' = 0 /\ times' = [t \in Tx |-> 0] /\ highest' = 0
+  /\ aside' = FALSE
+  /\ UNCHANGED <<logs, lvl, image, slave, who, at, owed, next, bad, short,
+                 done>>
 
 \* A memory graph is opened again after one: from its image, what the
 \* disk had of the log, and a mark that may be an older one, though none
@@ -563,8 +649,8 @@ Open ==
               /\ UNCHANGED <<places, disk, flushed, seg, owed, at>>
   /\ bad' \in IF Can("code") THEN SUBSET Tx ELSE {bad}
   /\ note' = IF NoteKept THEN note ELSE 0
-  /\ UNCHANGED <<snap, lvl, img, base, lagged, low, slave, who, next, short,
-                 done>>
+  /\ UNCHANGED <<snap, lvl, img, base, lagged, low, count, slave, who, next,
+                 short, done>>
 
 Replay ==
   /\ store = "replay" /\ owed # 0 /\ ~short
@@ -612,8 +698,27 @@ Checkpoint ==
      ELSE UNCHANGED <<disk, flushed>>
   /\ img' = [node |-> node, row |-> row, times |-> times, aside |-> aside,
              pos |-> highest, txs |-> done]
-  /\ UNCHANGED <<places, log, snap, seg, lvl, base, note, lagged, low, slave,
-                 store, who, at, owed, next, env, done>>
+  /\ UNCHANGED <<places, log, snap, seg, lvl, base, note, lagged, low, count,
+                 slave, store, who, at, owed, next, env, done>>
+
+\* A checkpoint of a store on disk, with its writers held: the log is
+\* flushed, and a copy of the places is on the disk, whole.
+DiskCheckpoint ==
+  /\ ~Memory /\ DiskCkpt /\ store = "open" /\ lock = "-" /\ snap = <<>>
+  /\ disk' = OnDisk(disk, log) /\ flushed' = Len(log)
+  /\ img' = [node |-> node, row |-> row, times |-> times, aside |-> aside,
+             pos |-> highest, txs |-> done]
+  /\ ck' = TRUE /\ ckgen' = gen
+  /\ UNCHANGED <<places, log, snap, seg, lvl, base, note, lagged, low, gen,
+                 undone, slave, store, who, at, owed, next, env, done>>
+
+\* A change of the files that no log record says: a view deleted, a
+\* vector segment reset.  One in a run.
+Unlogged ==
+  /\ ~Memory /\ DiskCkpt /\ store = "open" /\ lock = "-" /\ gen = 0
+  /\ gen' = 1
+  /\ UNCHANGED <<places, logs, lvl, img, base, note, lagged, low, ck, ckgen,
+                 undone, slave, store, who, at, owed, next, env, done>>
 
 \* That flush fails: no image is written.
 CheckpointFails ==
@@ -632,7 +737,9 @@ Lead(u) == Max({k \in 0..Len(log) :
                   \A i \in 1..k : log[i] # 0 /\ log[i] <= u})
 Old(u) == IF Lead(u) < flushed THEN Lead(u) ELSE flushed
 Tip == Max(Range(slog) \cup {top})
-Own == IF Memory /\ RetireBy = "image" THEN img.pos ELSE highest
+Own == IF Memory /\ RetireBy = "image" THEN img.pos
+       ELSE IF ~Memory /\ DiskCkpt /\ KeepAbove /\ ck THEN img.pos
+       ELSE highest
 Floor == LET had == IF RetireFed = "sent" THEN sent ELSE Tip
          IN IF /\ Slave = "slave" /\ link
                /\ RetireFed \in {"sent", "has"} /\ had < Own
@@ -647,8 +754,8 @@ RetireNote ==
   /\ LET k == Old(Floor)
      IN k > 0 /\ log[k] > note /\ note' = log[k]
   /\ lagged' = (lagged \/ Away)
-  /\ UNCHANGED <<places, logs, lvl, img, base, low, slave, store, who, at,
-                 owed, next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, img, base, low, count, slave, store, who,
+                 at, owed, next, env, done>>
 
 \* Then the records go: those the note has.
 RetireCut ==
@@ -662,15 +769,15 @@ RetireCut ==
                    ELSE SubSeq(disk, k + 1, Len(disk))
         /\ flushed' = less(flushed) /\ seg' = less(seg)
   /\ lagged' = (lagged \/ (~NoteFirst /\ Away))
-  /\ UNCHANGED <<places, snap, lvl, img, note, low, slave, store, who, at,
-                 owed, next, env, done>>
+  /\ UNCHANGED <<places, snap, lvl, img, note, low, count, slave, store, who,
+                 at, owed, next, env, done>>
 
 \* Without the note first, it follows the cut.
 NoteLate ==
   /\ ~NoteFirst /\ store = "open" /\ note < base
   /\ note' = base
-  /\ UNCHANGED <<places, logs, lvl, img, base, lagged, low, slave, store,
-                 who, at, owed, next, env, done>>
+  /\ UNCHANGED <<places, logs, lvl, img, base, lagged, low, count, slave,
+                 store, who, at, owed, next, env, done>>
 
 \* The slave.  It gives the id of its mark, and is sent each record
 \* above that once the engine takes the record to be on the disk.  One
@@ -791,7 +898,9 @@ Flush == FlushStart \/ FlushDone
 Next == \/ \E c \in Clients : TakeLock(c) \/ Commit(c) \/ Trouble(c)
         \/ Flush \/ FlushFails \/ WroteIt \/ Rewrite \/ RewriteFails
         \/ Redo \/ RedoFails \/ Recover \/ Kill \/ PowerLoss \/ Blackout
-        \/ Checkpoint \/ CheckpointFails
+        \/ Torn \/ RestoreFiles \/ RestoreRefused \/ RestoreDone
+        \/ RestoreCut
+        \/ Checkpoint \/ CheckpointFails \/ DiskCheckpoint \/ Unlogged
         \/ RetireNote \/ RetireCut \/ NoteLate
         \/ Close \/ Open \/ Replay \/ ReplayFails \/ Opened \/ Rebuild
         \/ Connect \/ Feed \/ CutOff \/ Take \/ SApply \/ SApplyFails
@@ -803,6 +912,7 @@ Spec == Init /\ [][Next]_vars
 Fair == /\ \A c \in Clients : WF_vars(Commit(c) \/ Trouble(c))
         /\ WF_vars(Flush) /\ WF_vars(Rewrite)
         /\ SF_vars(Redo) /\ WF_vars(Recover) /\ WF_vars(Open)
+        /\ WF_vars(RestoreFiles \/ RestoreRefused) /\ SF_vars(RestoreDone)
         /\ SF_vars(Replay)
         /\ WF_vars(Opened) /\ WF_vars(HasRoom)
         /\ WF_vars(Connect) /\ WF_vars(Feed) /\ WF_vars(Take \/ SApply)
@@ -835,8 +945,10 @@ SeenIsDone == Seen \subseteq done
 \* What a power loss leaves of the commits: the disk's log, and the
 \* image.  What the log of a store on disk let go of is taken to be in
 \* the store's files (#10082).
+\* With a checkpoint it is what the checkpoint holds, and no more.
 Safe == Range(disk) \cup img.txs
-          \cup IF Memory THEN {} ELSE {t \in done : t <= base}
+          \cup IF Memory \/ (DiskCkpt /\ ck) THEN {}
+               ELSE {t \in done : t <= base}
 
 \* A strict commit is on the disk before anybody can read it.
 StrictUnseen ==
@@ -879,6 +991,13 @@ SlaveLogWhole ==
 \* it was away: not for a record on its way, nor for a connection lost.
 Reach == Max(Range(slog) \cup Range(mail) \cup {top})
 NotLeftBehind == Slave = "slave" /\ Reach < note => lagged
+
+\* The log of a store on disk reaches back to its checkpoint: a restore
+\* from it is never refused for the log.
+Reaches == ~Memory /\ DiskCkpt /\ ck => base <= img.pos
+
+\* No restore undoes a change that no log record says.
+NothingUndone == ~undone
 
 \* An id is not given twice.
 FreshIds == store = "open" /\ lock = "-" =>

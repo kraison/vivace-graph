@@ -289,7 +289,9 @@ applied-op-id dedup lhash (opened when MODE is :OPEN and it already exists)."
         (let ((loc (format nil "~A/applied-ops/" path)))
           (if (and (eq mode :open) (probe-file (format nil "~Astruct.dat" loc)))
               (open-lhash loc)
-              (make-lhash :location loc :buckets 8)))))
+              (make-lhash :location loc :buckets 8))))
+  (when (eq mode :open)
+    (peer-observe-rejections graph)))
 
 (defun make-memory-graph (name location
                           &key package replication-port replication-key
@@ -1233,17 +1235,23 @@ CHECKPOINT-INSIDE-WRITE-ERROR."
           ;; log (docs/tla/README.md, "SealImage").
           (when log
             (commit-log-flush log))
+          ;; The files beside the image first: a cut before the image
+          ;; leaves them ahead of it, as a kill leaves them at any
+          ;; time, and the open's replay stands that.  The other order
+          ;; left an image ahead of them, with ops whose stamps and ids
+          ;; were in no file (GH #10120, decision 7).  A device's copy
+          ;; then holds its pull-pending marker: its restore is unit
+          ;; 4's (GH #10121).
+          (%checkpoint-side-files graph position)
+          (%checkpoint-step :memory-image)
           (write-memory-image graph)
           (setf (image-position graph) position)
           ;; Not an open's: what a kill took of a pull is not in this
           ;; image, and START-REPLICATION has yet to see the marker
-          ;; (GH #573, #10080).
+          ;; (GH #573, #10080).  Before the log lets go of anything.
           (when (and (peer-graph-p graph) (eq (peer-role graph) :device)
                      (not opening))
             (clear-peer-pull-pending graph))
-          ;; After the marker, which the copy then lacks as the image's
-          ;; directory does; before the log lets go of anything.
-          (%checkpoint-side-files graph position)
           (clear-memory-journal graph)
           (when log
             (%retire-imaged-segments graph log)))))))
@@ -1330,8 +1338,12 @@ caller's abort guard.  Returns GRAPH."
       (flet ((replay ()
                ;; An older engine's .txn files first: they are older
                ;; than any record.
-               (recover-transactions graph)
-               (replay-commit-log graph)
+               (let ((*replay-segment-rebuilds* '()))
+                 (recover-transactions graph)
+                 (let ((replayed (replay-commit-log graph)))
+                   (when *replay-count-cell*
+                     (setf (car *replay-count-cell*) replayed)))
+                 (rebuild-mismatched-segments graph))
                (if (uses-commit-log-p graph)
                    (retire-log-at-open graph)
                    (close-store-log graph))))
@@ -1348,6 +1360,8 @@ caller's abort guard.  Returns GRAPH."
             ;; (rebuild-on-open fallback).
             (progn (replay)
                    (restore-views graph)))))
+    ;; As OPEN-GRAPH after a kill (store-gate.lisp, GH #10120).
+    (settle-unlogged-count path)
     ;; A changed :SPATIAL-PRECISION declaration re-grids its index here, as
     ;; INSTALL-SPATIAL-INDEXES does on disk; after the journal replay so the
     ;; rebuild sees every node (GH #66).
@@ -1436,7 +1450,16 @@ as OPEN-GRAPH does (GH #176)."
   ;; does (GH #222/#230).
   (setq location (namestring (%directory-pathname location)))
   (ensure-directories-exist location)
-  (let* ((path (pathname location))
+  (let* (;; The image is written whole and is trusted; the files beside
+         ;; it are put back from checkpoints/ where they are not, before
+         ;; one of them is read.  This open never asked for a word to
+         ;; recover (store-restore.lisp; GH #10120, decision 12).
+         (restored (or (restore-at-open location t
+                                        :device-p (eq peer-role :device)
+                                        :except '("graph.img"))
+                       (%read-restored-note location)))
+         (*replay-count-cell* (and restored (list 0)))
+         (path (pathname location))
          (schema-file (format nil "~A/schema.dat" location))
          (dirty-preexisted (probe-file (format nil "~A.dirty" location)))
          (graph (%make-empty-memory-graph
@@ -1473,7 +1496,12 @@ as OPEN-GRAPH does (GH #176)."
           ;; Recovered: the marker found becomes this open's own.
           (when dirty-preexisted
             (%write-dirty-marker path))
-          (setf done t))
+          (setf done t)
+          (when restored
+            (%clear-restored-note location)
+            (warn 'store-restored-warning
+                  :location location :checkpoint restored
+                  :replayed (car *replay-count-cell*))))
       (unless done
         (%abort-memory-graph-open graph dirty-preexisted)))))
 

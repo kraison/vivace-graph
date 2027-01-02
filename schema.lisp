@@ -397,6 +397,20 @@ durably via INSTANTIATE-NODE-TYPE's own SAVE-SCHEMA (GH #167, R3)."
                        (lookup-node-type-by-name name kind
                                                   :graph graph))))))))
 
+(defun adopt-node-type-by-id (id kind &key (graph *graph*))
+  "In an open's replay (*ADOPT-TYPES-AT-DECODE*): the meta of the type
+ID of KIND, :VERTEX or :EDGE, which GRAPH's schema lacks, adopted as
+the first write of such a node adopted it; NIL at any other time, and
+for an id the registry does not hold.  A schema restored from a
+checkpoint is older than the adoption, which no log record says
+(GH #10120, decision 8).  It writes schema.dat: not for a read."
+  (when *adopt-types-at-decode*
+    (let ((name (gethash id (registry-ids-table (ensure-type-registry)
+                                                kind))))
+      (when name
+        (%ensure-type-in-store name kind graph)
+        (lookup-node-type-by-id id kind :graph graph)))))
+
 (defun %default-store-graph (class-name store-name explicit)
   "R1 resolution: EXPLICIT graph if given, else the OPEN graph named
 STORE-NAME, else refuse -- never *GRAPH* (GH #167)."

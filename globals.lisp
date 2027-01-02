@@ -179,6 +179,28 @@ CALL-WITH-TRANSACTION is about to begin; NIL: the store's.")
 commit log did: a .txn file for each commit, and replication logs.  The
 store stays so until it is closed.  Not for an application (GH #10078).")
 
+(defvar *replay-segment-rebuilds* :none
+  "A list, during an open's replay, of the vector segments, (OWNER .
+SLOT), that a replayed vector did not fit: each is built again from the
+nodes after the replay (GH #10120).  :NONE at any other time: then a
+vector of another width than its segment's signals.")
+
+(defvar *adopt-types-at-decode* nil
+  "True while an open's replay decodes a record: a node of a type that
+the store's schema lacks is then adopted from the registry, as its
+first write adopted it (ADOPT-NODE-TYPE-BY-ID, GH #10120).")
+
+(defvar *replay-count-cell* nil
+  "A cons whose car an open of a memory graph sets to the number of
+log records it replayed, when it restored the files beside its image
+(OPEN-MEMORY-GRAPH, GH #10120); NIL at any other time.")
+
+(defvar *refuse-untrusted-files* nil
+  "True when an open under :IF-NOT-CLOSED :RECOVER refuses a store whose
+files may be torn and that has no checkpoint to restore from
+(NO-WHOLE-CHECKPOINT-ERROR), where NIL it warns and goes on.  NIL until
+a store takes checkpoints by itself (GH #10120, #10122).")
+
 (defvar *log-in-doubt-name* "log-in-doubt"
   "The file in tx/ that says a flush of the commit log failed, and that
 the log may be behind the store's data (GH #10077).")

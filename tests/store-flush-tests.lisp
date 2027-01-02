@@ -853,22 +853,36 @@ BOOT, and copy it to COPY while it is open.  => COPY's name."
               (graph-db::%copy-directory-tree root killed)
               (close-graph g)))
           (flet ((warnings-of (boot copy)
+                   ;; => how many FILES-NOT-TRUSTED-WARNINGs, and how
+                   ;; many STORE-RESTORED-WARNINGs.
                    (with-cj-boot (boot)
-                     (let* (g
+                     (let* (g (restored 0)
                             (warnings
                               (%sfl-warnings
                                (lambda ()
-                                 (setf g (graph-db::open-memory-graph
-                                          :sfl-mem-graph
-                                          (namestring copy)))))))
+                                 (handler-bind
+                                     ((graph-db:store-restored-warning
+                                        (lambda (c)
+                                          (incf restored)
+                                          (muffle-warning c))))
+                                   (setf g (graph-db::open-memory-graph
+                                            :sfl-mem-graph
+                                            (namestring copy))))))))
                        (is (= 1 (length
                                  (map-vertices
                                   #'identity g :collect-p t
                                   :vertex-type 'sfl-mem-thing))))
                        (close-graph g :snapshot-p nil)
-                       (length warnings)))))
-            (is (= 1 (warnings-of "boot-b" lost)))
-            (is (= 0 (warnings-of "boot-a" killed))))
+                       (list (length warnings) restored)))))
+            (with-temp-directory (bare)
+              ;; Without a checkpoint it warns and goes on, as before;
+              ;; with the one its make took, the files beside the image
+              ;; are restored from it (GH #10120, decision 12).
+              (graph-db::%copy-directory-tree lost bare
+                                              :except '("checkpoints"))
+              (is (equal '(1 0) (warnings-of "boot-b" bare)))
+              (is (equal '(0 1) (warnings-of "boot-b" lost))))
+            (is (equal '(0 0) (warnings-of "boot-a" killed))))
           (collect-garbage))))))
 
 ;;; The system directory (spec 9; the plan's task 7): each write there
@@ -1099,7 +1113,10 @@ BOOT, and copy it to COPY while it is open.  => COPY's name."
       (let ((root (namestring dir)) (copy (namestring lost)))
         (with-cj-boot ("boot-a")
           (let ((g (graph-db::make-memory-graph :sfl-mem-graph root)))
-            (graph-db::%copy-directory-tree root lost)
+            ;; Without the checkpoint its make took: nothing is
+            ;; restored, and the files stay as they were found.
+            (graph-db::%copy-directory-tree root lost
+                                            :except '("checkpoints"))
             (close-graph g)))
         (with-cj-boot ("boot-b")
           (handler-bind ((graph-db:files-not-trusted-warning
@@ -1108,6 +1125,29 @@ BOOT, and copy it to COPY while it is open.  => COPY's name."
               (signals error
                 (graph-db::open-memory-graph :sfl-mem-graph copy))))
           (is (eq :power-loss (graph-db:store-stop-kind copy))))
+        (collect-garbage)))))
+
+(test a-memory-open-that-fails-after-its-restore-reads-as-killed
+  ;; With a checkpoint the files beside the image are restored before
+  ;; the open reads one: they are whole then, whatever fails after,
+  ;; and the next open has nothing to restore (GH #10120).
+  (with-temp-directory (dir)
+    (with-temp-directory (lost)
+      (%sfl-reset)
+      (let ((root (namestring dir)) (copy (namestring lost)))
+        (with-cj-boot ("boot-a")
+          (let ((g (graph-db::make-memory-graph :sfl-mem-graph root)))
+            (graph-db::%copy-directory-tree root lost)
+            (close-graph g)))
+        (with-cj-boot ("boot-b")
+          (is (eq :power-loss (graph-db:store-stop-kind copy)))
+          (%oh-with-injected-failure 'graph-db::install-views
+            (signals error
+              (graph-db::open-memory-graph :sfl-mem-graph copy)))
+          (is (eq :killed (graph-db:store-stop-kind copy)))
+          (is (equal '(:killed nil)
+                     (multiple-value-list
+                      (graph-db:store-open-finding copy)))))
         (collect-garbage)))))
 
 (test a-marker-is-replaced-by-a-rename

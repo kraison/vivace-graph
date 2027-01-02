@@ -71,8 +71,11 @@
     (declare (ignore ve-written-p vev-written-p))
     (let* ((subclass (if (eq type-id 0)
                          'vertex
-                         (let ((type-meta (lookup-node-type-by-id
-                                           type-id :vertex)))
+                         (let ((type-meta
+                                 (or (lookup-node-type-by-id
+                                      type-id :vertex)
+                                     (adopt-node-type-by-id
+                                      type-id :vertex))))
                            (node-type-name type-meta))))
            ;; The reader sets the id; none is drawn for it (GH #10028).
            (v (%make-vertex :class subclass

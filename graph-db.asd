@@ -144,6 +144,8 @@
                ;; A whole copy of a store's files (GH #10119).
                (:file "checkpoint"
                 :depends-on ("transactions" "store-gate" "store-flush"))
+               ;; The restore from one at an open (GH #10120).
+               (:file "store-restore" :depends-on ("checkpoint"))
                ;; GH #10043: a commit's changes to the views.
                (:file "view-plan" :depends-on ("views" "transactions"))
                (:file "transaction-restore" :depends-on ("transactions"))
@@ -931,6 +933,8 @@ cl-temporal-extent."
                (:file "store-flush-tests")     ; GH #10118
                (:file "store-gate-tests")      ; GH #10119
                (:file "checkpoint-tests")      ; GH #10119
+               (:file "store-restore-tests")   ; GH #10120
+               (:file "restore-model-tests")   ; GH #10120
                (:file "disk-room-tests")       ; GH #10008
                (:file "scratch-cleanup-tests")  ; GH #214
                (:file "ci-tiering-tests")       ; GH #340

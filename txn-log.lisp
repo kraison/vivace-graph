@@ -172,6 +172,13 @@ the cut and report success (GH #127, the #146 chain).  A legacy file
          (warn 'snapshot-refused-warning :file file
                :reason :truncated))))))
 
+(defmethod replay :around ((graph graph) txn-dir package-name
+                           &key check-integrity-p)
+  (declare (ignore txn-dir package-name check-integrity-p))
+  ;; Into an open store: what it makes has no log record, so it
+  ;; counts, and ends with a checkpoint (GH #10120, decision 6).
+  (with-unlogged-change (graph) (call-next-method)))
+
 (defmethod replay ((graph graph) txn-dir package-name &key (check-integrity-p t))
   (let ((rec-path (merge-pathnames
                    "migrations.sexp"
