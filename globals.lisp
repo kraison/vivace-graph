@@ -190,6 +190,14 @@ vector of another width than its segment's signals.")
 the store's schema lacks is then adopted from the registry, as its
 first write adopted it (ADOPT-NODE-TYPE-BY-ID, GH #10120).")
 
+(defvar *mapped-files* (make-hash-table :test 'eq)
+  "Every file this process has mapped, as its mapping: MMAP-FILE puts
+one in and MUNMAP-FILE takes it out.  Here, and not in mmap.lisp:
+store-flush.lisp reads it and is compiled first (GH #10128).")
+
+(defvar *mapped-files-lock* (bt:make-lock "mapped files")
+  "Held to read or change *MAPPED-FILES*.")
+
 (defvar *reconcile-absent-writes* nil
   "The device's graph whose log is being replayed, or NIL: a write to it
 of a node that is not in the store is reconciled

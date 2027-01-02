@@ -246,11 +246,13 @@ Scratch locations differ between the two generations of tests:
   - its twin reads every test file for a folder deleted by UIOP's
     function (`tests-delete-folders-through-one-function`,
     `scratch-cleanup-suite`): a test deletes one with
-    `%delete-temp-directory`; and before a handoff, run the two
-    suites that read the sources, and every suite whose tests call a
-    function the branch changed (`git grep -l NAME tests/`): #10120's
-    merge went red on this and on `commit-plan-suite`, which drops a
-    view inside a commit;
+    `%delete-temp-directory`; and before a handoff, run
+    `tests/check-build-warnings.sh` (CI's first step: #10128's merge
+    went red there, on a variable read by a file compiled before the
+    one that defined it), the two suites that read the sources, and
+    every suite whose tests call a function the branch changed
+    (`git grep -l NAME tests/`): #10120's merge went red on this and
+    on `commit-plan-suite`, which drops a view inside a commit;
   - a test that opens a store in a temporary folder closes it before
     the folder goes: a close after that fails, `ignore-errors` hides
     it, and the store's twenty files stay open until macOS's limit

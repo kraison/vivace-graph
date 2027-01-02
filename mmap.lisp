@@ -170,11 +170,9 @@ as one store; returns WORD."))
 (defmethod size-of ((mmap mapped-file))
   (%file-size (m-path mmap)))
 
-;;; Every file this process has mapped: MMAP-FILE puts one in and
+;;; MMAP-FILE puts each mapping into *MAPPED-FILES* (globals.lisp) and
 ;;; MUNMAP-FILE takes it out, so that a store's mappings can be flushed
 ;;; together (SYNC-MAPPED-FILES-UNDER, store-flush.lisp; GH #10128).
-(defvar *mapped-files* (make-hash-table :test 'eq))
-(defvar *mapped-files-lock* (bt:make-lock "mapped files"))
 
 (defun mmap-file (file &key (create-p t) (size (* 4096 25600)) reservation)
   "Use mmap() to map FILE into memory.
