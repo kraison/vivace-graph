@@ -569,3 +569,61 @@ say `:device-p`.
   `git diff checkpoints-3-10120...HEAD`; one fix pass.
 - [ ] **Step 7: The "Built" section** of this plan, the handoff on
   #10121 (`Ready for review:`), `Where this stands:` on #10085.
+
+## Built (2027-01-02)
+
+Built in one session (executing-plans), tasks 1 to 5, with one fresh
+review of the whole branch and one fix pass. The branch also holds the
+merge of `fix-restore-ci-10120`, the fixes for unit 3's red CI, which
+is not this unit's.
+
+**What differs from the plan above:**
+
+1. **The end of a full sync after a lost pull builds the views and
+   the vector segments once more** (`finish-lost-pull-resync`; not in
+   the plan). Review Focus 5's test showed why: a view's rebuild takes
+   edges by liveness, so the open's repair left out an edge whose end
+   was missing, and nothing put it back when the sync shipped the end.
+   A memory device that lost a pull had the same gap. The first build
+   of it rebuilt every index; the review showed that the unique,
+   secondary and spatial rebuilds empty their index under readers, so
+   it is the two that stand readers. The unique and spatial gap is
+   #10132. A view's function that signals there is logged and leaves
+   the mark.
+2. **Decision 1 was wrong in one point.** "On disk a replay that is no
+   restore never meets a node that is gone" does not hold after a
+   power loss with no usable checkpoint. A write that had to be
+   reconciled now marks the store for a full sync itself, restore or
+   none.
+3. **Review Focus 5** expected one row "gone" in the view after the
+   open. A reader leaves out an edge whose end is missing; the test
+   now says that, and that the row is right after the sync's end.
+4. **Tasks 2 and 3 of the first draft are one task**, as the builder's
+   check asked; the compaction is task 3. Its memory half needed no
+   change: a memory device's compaction kept the mark already.
+5. **The rule is bound to its graph** (`*reconcile-absent-writes*`
+   holds the graph), and returns whether it changed a write.
+
+**Verified on the final tree (472ee0d5, Linux, SBCL):** 32 suites
+green, among them `store-restore-suite` (438), `peer-vector-suite`
+(75), `memory-log-suite` (340), `peer-compact-suite` (145),
+`peer-cut-pull-suite` (40), `checkpoint-suite` (2,954), `commit-plan-
+suite` (1,000), `posix-suite` and `scratch-cleanup-suite`; they are
+every suite whose tests call a function the unit changed, and the two
+that read the sources. `tests/replication-runs.sh here`: four runs
+pass, the peer run with its restore phase (27 checks).
+`tests/check-build-warnings.sh`: none. Twenty mutations in seven
+batches, each caught by its test. Coverage of the changed lines was
+read before the review (one unreachable arm, removed); it was not run
+again after the fix pass, whose lines the mutations cover.
+
+**Not run:** Windows (#10127), macOS (#10128), ECL, CCL, the whole
+main suite (CI's at the push). **No test:** a node that the replay
+made going through a real full sync with a hub; a reader running
+against the sync's last rebuild; the rule's scope to its graph.
+
+**Issues filed:** #10130 (the origin of a node the replay makes),
+#10131 (a filtered slave keeps a node that one transaction made and
+deleted), #10132 (unique and spatial indexes after the full sync).
+The review's findings and what was deferred are in the comment of
+2027-01-02 on #10121.
