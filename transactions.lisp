@@ -2865,8 +2865,9 @@ Bound too while a peer's recovery replays a .txn file, to the op in it.")
   (make-pathname :name "pull-pending" :type "dat" :defaults (location graph)))
 
 (defun peer-resync-needed-file (graph)
-  "Present when an in-memory device lost what it had pulled: its next
-PEER-SYNC is a full resync."
+  "Present when a device lost what it had pulled, in memory by a kill,
+in memory or on disk by a restore from a checkpoint: its next PEER-SYNC
+is a full resync."
   (make-pathname :name "resync-needed" :type "dat" :defaults (location graph)))
 
 (defun %touch-file (path)
@@ -2874,6 +2875,17 @@ PEER-SYNC is a full resync."
                                :if-does-not-exist :create)
     (declare (ignore stream)))
   path)
+
+(defun %mark-device-restored (location)
+  "Put down the two marks of the device's store at LOCATION, which was
+put back from a checkpoint, each flushed: what it pulled since is gone.
+Its open builds its views and indexes again from the nodes
+(REPAIR-CUT-PULL), and its next PEER-SYNC is a full resync.  Before
+anything of the store is open (GH #10121)."
+  (dolist (name '("pull-pending.dat" "resync-needed.dat"))
+    (let ((path (%store-file location name)))
+      (%touch-file path)
+      (%flush-written path :new-p t))))
 
 (defun note-peer-pull-pending (graph)
   "Put the pull-pending marker down for the device GRAPH, before a pulled write

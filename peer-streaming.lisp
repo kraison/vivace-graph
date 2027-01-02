@@ -2295,9 +2295,31 @@ the hub's state of them is still to come"
                 (length deferred) *peer-sync-sessions*))
     ;; A deferred node holds back the purge of the full resync.
     (when (and lost-p (null deferred))
-      (with-store-gate (graph)
-        (%delete-file lost-p)))
+      (finish-lost-pull-resync graph))
     (list :created created :purged purged :deferred deferred)))
+
+(defun %rebuild-from-nodes (graph)
+  "Build the views and indexes of GRAPH again from its nodes."
+  (regenerate-all-views graph)
+  (regenerate-secondary-indexes graph)
+  (regenerate-unique-indexes graph)
+  (rebuild-count-indexes graph)
+  (regenerate-spatial-indexes graph)
+  (regenerate-vector-segments graph))
+
+(defun finish-lost-pull-resync (graph)
+  "The full resync of the device GRAPH, which had lost what it pulled,
+has ended with nothing deferred.  What REPAIR-CUT-PULL built while nodes
+were missing is built again: a view and a vector segment leave out an
+edge whose end is not there, and nothing puts it back when the end is
+shipped again.  Then the mark is taken up, so a kill before that leaves
+a full resync to run again (GH #573, #10121)."
+  (let ((mark (probe-file (peer-resync-needed-file graph))))
+    (when mark
+      (let ((*graph* graph))
+        (%rebuild-from-nodes graph))
+      (with-store-gate (graph)
+        (%delete-file mark)))))
 
 (defun repair-cut-pull (graph)
   "Put right the device GRAPH, which a kill or an error stopped part way
@@ -2313,12 +2335,7 @@ stopped part way is finished first."
     (log:warn "~A: a pull was not finished; rebuilding the views and ~
 indexes" (graph-name graph))
     (finish-cut-purge graph)
-    (regenerate-all-views graph)
-    (regenerate-secondary-indexes graph)
-    (regenerate-unique-indexes graph)
-    (rebuild-count-indexes graph)
-    (regenerate-spatial-indexes graph)
-    (regenerate-vector-segments graph)
+    (%rebuild-from-nodes graph)
     (when (memory-graph-p graph)
       (%touch-file (peer-resync-needed-file graph)))
     ;; The marker stays down: what was built again is safe only at the
