@@ -170,6 +170,12 @@ as one store; returns WORD."))
 (defmethod size-of ((mmap mapped-file))
   (%file-size (m-path mmap)))
 
+;;; Every file this process has mapped: MMAP-FILE puts one in and
+;;; MUNMAP-FILE takes it out, so that a store's mappings can be flushed
+;;; together (SYNC-MAPPED-FILES-UNDER, store-flush.lisp; GH #10128).
+(defvar *mapped-files* (make-hash-table :test 'eq))
+(defvar *mapped-files-lock* (bt:make-lock "mapped files"))
+
 (defun mmap-file (file &key (create-p t) (size (* 4096 25600)) reservation)
   "Use mmap() to map FILE into memory.
 
@@ -238,6 +244,8 @@ store there would take its whole length: ~A" file e)))
                                        :pointer pointer
                                        :reserved-size reserved)))
             (setf ok t)
+            (bt:with-lock-held (*mapped-files-lock*)
+              (setf (gethash mf *mapped-files*) t))
             mf))
       (unless ok
         (when base (ignore-errors (%map-release base reserved)))
@@ -254,6 +262,8 @@ store there would take its whole length: ~A" file e)))
 (defmethod munmap-file ((mapped-file mapped-file) &key (save-p nil))
   "Unmap and close MAPPED-FILE; with SAVE-P, flush it first.  Warns with
 FLUSH-FAILED-WARNING, once it is closed, when that failed."
+  (bt:with-lock-held (*mapped-files-lock*)
+    (remhash mapped-file *mapped-files*))
   (let ((lost-p (and save-p
                      ;; Only the file-backed head is dirty/syncable, not the
                      ;; reserved tail.

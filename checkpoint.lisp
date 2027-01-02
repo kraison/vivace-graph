@@ -194,12 +194,14 @@ here, by what the files hold before and after."
                          :element-type '(unsigned-byte 8))
       (write-sequence octets out))))
 
-(defun %copy-held-files (location to mark &key except)
+(defun %copy-held-files (location to mark &key except clone)
   "Copy each file under LOCATION that a checkpoint holds into TO, a
 directory's name with its last slash, but the mark's, which a commit
 without a record writes meanwhile: TO's is written here, with MARK.
 Names that end in .tmp are left out: a rename puts such a file in
-place, and it is whole before or after.  So are the names of EXCEPT."
+place, and it is whole before or after.  So are the names of EXCEPT.
+With CLONE each file is cloned where the volume can (%POSIX-CLONEFILE),
+and copied where it cannot."
   (let ((root (%store-root location)))
     (dolist (file (%held-files location))
       (let ((name (subseq file (length root))))
@@ -212,8 +214,9 @@ place, and it is whole before or after.  So are the names of EXCEPT."
           (let ((copy (uiop:parse-native-namestring
                        (concatenate 'string to name))))
             (ensure-directories-exist copy)
-            (%copy-file-sparse (uiop:parse-native-namestring file)
-                               copy)))))
+            (let ((source (uiop:parse-native-namestring file)))
+              (unless (and clone (%posix-clonefile source copy))
+                (%copy-file-sparse source copy)))))))
     (ensure-directories-exist
      (uiop:parse-native-namestring to :ensure-directory t))
     (%write-mark-file (concatenate 'string to "transaction-id.dat")
@@ -290,7 +293,15 @@ checkpoint lock held.  => the id."
                (%call-tripwired
                 location
                 (lambda ()
-                  (%copy-held-files location tmp id)
+                  ;; macOS says a mapped file has no holes, so a copy
+                  ;; reads all of each reservation; a clone reads
+                  ;; nothing.  What was written through the mappings
+                  ;; goes to the file system first: the writers are
+                  ;; held, so nothing is written after (GH #10128).
+                  (let ((clone (%posix-clones-files-p)))
+                    (when clone
+                      (sync-mapped-files-under location))
+                    (%copy-held-files location tmp id :clone clone))
                   (%checkpoint-step 4)))))
            (%checkpoint-step 5)
            (%check-store-can-checkpoint graph)
