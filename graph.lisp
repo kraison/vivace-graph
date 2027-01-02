@@ -1025,6 +1025,10 @@ policy.dat's ~S; the file wins."
                                      :device-p (eq peer-role :device))
                     (%read-restored-note location))))
         (when id
+          ;; What a device pulled since the checkpoint is gone: also
+          ;; when another role's open finished a device's cut restore.
+          (when (or (eq peer-role :device) (%device-store-p location))
+            (%mark-device-restored location))
           (setf (%gos-restored state) (list id 0)))))
     ;; Before anything is touched: the next open is told the same.
     (when (probe-file (format nil "~A/tx/~A" location *log-in-doubt-name*))

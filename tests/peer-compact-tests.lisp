@@ -885,3 +885,33 @@ marker; a store made there would be taken for it and deleted."
                     (error (c) (princ-to-string c)))))
       (is-false (probe-file (merge-pathnames "heap.dat" old)))
       (graph-db::%delete-replacement-directory old))))
+
+;;; A compaction keeps the mark of a full sync that is due: a device
+;;; that was put back from a checkpoint has it on disk too (GH #10121).
+
+(test a-compacted-device-is-still-marked-for-a-full-sync
+  (with-pv-device (g dir)
+    (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))
+    (graph-db::%mark-device-restored dir)
+    (graph-db::compact-device g)
+    (is-true (probe-file (merge-pathnames "resync-needed.dat" dir)))
+    (setf g (pv-open #'open-graph dir))
+    (is-true (probe-file (graph-db::peer-resync-needed-file g)))))
+
+(test a-compacted-memory-device-is-still-marked-for-a-full-sync
+  (with-temp-directory (temp)
+    (let* ((dir (namestring temp))
+           (g (pcd-memory-device #'graph-db::make-memory-graph dir)))
+      (unwind-protect
+           (let ((*graph* g))
+             (pv-ship g (gen-id) (pv-data "kept" 0.25 0.75))
+             (graph-db::checkpoint-memory-graph g)
+             (graph-db::%mark-device-restored dir)
+             (graph-db::compact-device g)
+             (is-true (probe-file
+                       (merge-pathnames "resync-needed.dat" dir)))
+             (setf g (pcd-memory-device #'graph-db::open-memory-graph
+                                        dir))
+             (is-true (probe-file
+                       (graph-db::peer-resync-needed-file g))))
+        (ignore-errors (close-graph g :snapshot-p nil))))))

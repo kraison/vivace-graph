@@ -1240,8 +1240,8 @@ CHECKPOINT-INSIDE-WRITE-ERROR."
           ;; time, and the open's replay stands that.  The other order
           ;; left an image ahead of them, with ops whose stamps and ids
           ;; were in no file (GH #10120, decision 7).  A device's copy
-          ;; then holds its pull-pending marker: its restore is unit
-          ;; 4's (GH #10121).
+          ;; then holds its pull-pending marker, which its restore
+          ;; puts down in any case (GH #10121).
           (%checkpoint-side-files graph position)
           (%checkpoint-step :memory-image)
           (write-memory-image graph)
@@ -1469,6 +1469,10 @@ as OPEN-GRAPH does (GH #176)."
                  :replication-key replication-key
                  :replication-port replication-port))
          (done nil))
+    ;; What a device pulled since the checkpoint is gone (GH #10121).
+    (when (and restored
+               (or (eq peer-role :device) (%device-store-p location)))
+      (%mark-device-restored location))
     ;; The image and the log are flushed; the schema, a peer's files
     ;; and the segments are not, and no checkpoint holds them yet
     ;; (GH #10118; the checkpoint design, section 16, point 4).

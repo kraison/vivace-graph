@@ -2273,9 +2273,10 @@ resync with any is to be run again."
   (let ((created '())
         (purged '())
         (deferred '())
-        ;; What an in-memory device pulled since its checkpoint is gone, and
-        ;; what the hub took back since may be here again from that image:
-        ;; a full resync that purges what it does not ship (GH #573, #569).
+        ;; What a device pulled since its checkpoint is gone, in memory
+        ;; after a kill and anywhere after a restore, and what the hub
+        ;; took back since may be here again: a full resync that purges
+        ;; what it does not ship (GH #573, #569, #10121).
         (lost-p (probe-file (peer-resync-needed-file graph))))
     (loop repeat *peer-sync-sessions*
           do (let ((result (peer-sync-session graph
@@ -2293,11 +2294,49 @@ resync with any is to be run again."
       (log:warn "peer-sync: ~D node~:P edited here during each of ~D pulls; ~
 the hub's state of them is still to come"
                 (length deferred) *peer-sync-sessions*))
-    ;; A deferred node holds back the purge of the full resync.
+    ;; A deferred node holds back the purge of the full resync.  At
+    ;; its end the views and vector segments are built once more, and
+    ;; commits wait for that (FINISH-LOST-PULL-RESYNC).
     (when (and lost-p (null deferred))
-      (with-store-gate (graph)
-        (%delete-file lost-p)))
+      (finish-lost-pull-resync graph))
     (list :created created :purged purged :deferred deferred)))
+
+(defun %rebuild-from-nodes (graph)
+  "Build the views and indexes of GRAPH again from its nodes."
+  (regenerate-all-views graph)
+  (regenerate-secondary-indexes graph)
+  (regenerate-unique-indexes graph)
+  (rebuild-count-indexes graph)
+  (regenerate-spatial-indexes graph)
+  (regenerate-vector-segments graph))
+
+;; Tests swap it.
+(declaim (notinline finish-lost-pull-resync))
+(defun finish-lost-pull-resync (graph)
+  "The full resync of the device GRAPH, which had lost what it pulled,
+has ended with nothing deferred.  The views and the vector segments are
+built once more: both leave out an edge whose end is not there, and
+nothing puts it back when the end is shipped again.  Both rebuilds
+stand readers, since the store is in use here.  The unique and spatial
+indexes are not built again: their rebuilds empty them under readers
+(GH #10132).  Then the mark is taken up.  A view's function that
+signals is logged and leaves the mark, and so does a kill: the next
+sync is a full one again.  => true when the mark went (GH #573,
+#10121)."
+  (let ((mark (probe-file (peer-resync-needed-file graph))))
+    (when mark
+      (handler-case
+          (let ((*graph* graph))
+            (regenerate-all-views graph)
+            (regenerate-vector-segments graph)
+            (with-store-gate (graph)
+              (%delete-file mark))
+            t)
+        (error (c)
+          (log:error "~A: its views could not be built again after a ~
+full resync (~A); the next sync is a full one again"
+                     (graph-name graph) c)
+          nil)))))
 
 (defun repair-cut-pull (graph)
   "Put right the device GRAPH, which a kill or an error stopped part way
@@ -2307,18 +2346,15 @@ and the sidecars of a disk device, may not agree with them: they are built
 again from the nodes.  On disk the hub sends again what the cursor has not
 passed.  In memory what was pulled since the last checkpoint is gone,
 while the cursor and the applied op-ids say it is here: the next PEER-SYNC
-is a full resync that purges what the hub does not ship.  A purge that was
+is a full resync that purges what the hub does not ship.  So it is on
+disk after a restore from a checkpoint, whose open has put that mark
+down itself (%MARK-DEVICE-RESTORED, GH #10121).  A purge that was
 stopped part way is finished first."
   (let ((*graph* graph))
     (log:warn "~A: a pull was not finished; rebuilding the views and ~
 indexes" (graph-name graph))
     (finish-cut-purge graph)
-    (regenerate-all-views graph)
-    (regenerate-secondary-indexes graph)
-    (regenerate-unique-indexes graph)
-    (rebuild-count-indexes graph)
-    (regenerate-spatial-indexes graph)
-    (regenerate-vector-segments graph)
+    (%rebuild-from-nodes graph)
     (when (memory-graph-p graph)
       (%touch-file (peer-resync-needed-file graph)))
     ;; The marker stays down: what was built again is safe only at the

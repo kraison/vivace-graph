@@ -1227,3 +1227,54 @@ the segments its image holds, and of the file."
         (is (= 1 (length (%ml-segments loc))))
         (is (null (%ml-files loc "tx/replication-*.log")))
         (is (equal '("a" "b" "c" "d" "e") (%m-names g)))))))
+
+;;; A memory device's own op on a node that a lost pull brought: its
+;;; replay reconciles (GH #10121).
+
+(defun %ml-lost-pull-s-node (change check &key older)
+  "A memory device pulls a node, CHANGE is called with its id in a
+transaction, and the device is killed: CHECK is called with the graph
+of the open after and the id.  With OLDER the store is one of an engine
+that kept a .txn file for each commit."
+  (%ml-with-peer-store (path)
+    (let ((copy nil) (pulled nil))
+      (let ((graph-db::*commits-to-files-p* older))
+        (%rl-with-graph (g (pcd-memory-device
+                            #'graph-db::make-memory-graph path))
+          (setf pulled (pv-ship g (gen-id) (pv-data "pulled" 0.25 0.75)))
+          (with-transaction () (funcall change pulled))
+          (setf copy (%ml-crash g))))
+      (%rl-with-graph (g (pcd-memory-device
+                          #'graph-db::open-memory-graph copy))
+        (funcall check g pulled)))))
+
+(defun %ml-retitle (id)
+  (let ((copy (copy (lookup-vertex id))))
+    (setf (slot-value copy 'title) "edited")
+    (save copy)))
+
+(test a-memory-device-s-edit-of-a-lost-pull-s-node-is-in-its-scans
+  (%ml-lost-pull-s-node
+   #'%ml-retitle
+   (lambda (g pulled)
+     (is-true (lookup-vertex pulled))
+     (is (equal '("edited") (%ml-titles g)))
+     (is (= 1 (pcd-op-count g)))
+     (is-true (probe-file (graph-db::peer-resync-needed-file g))))))
+
+(test a-memory-device-s-delete-of-a-lost-pull-s-node-leaves-nothing
+  (%ml-lost-pull-s-node
+   (lambda (id) (mark-deleted (lookup-vertex id)))
+   (lambda (g pulled)
+     (is (null (lookup-vertex pulled)))
+     (is (equal '() (%ml-titles g)))
+     (is (= 1 (pcd-op-count g))))))
+
+(test an-older-memory-device-s-edit-of-a-lost-pull-s-node-is-made
+  "The .txn files' replay has the rule too."
+  (%ml-lost-pull-s-node
+   #'%ml-retitle
+   (lambda (g pulled)
+     (is-true (lookup-vertex pulled))
+     (is (equal '("edited") (%ml-titles g))))
+   :older t))

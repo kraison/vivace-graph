@@ -13,6 +13,33 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Added
 
+- **A device's store is restored from its checkpoint after a power
+  loss, and then synced in full** (#10121). Units 1 to 3 left a
+  device's store out: what a device pulled has no record in its log,
+  so a checkpoint and the log above it do not hold all of it. An open
+  as a device, on disk under `:if-not-closed :recover` and in memory,
+  now restores the store as any other, replays the device's own ops
+  (see "A device's replay reconciles" under Changed), and leaves two
+  marks: `pull-pending.dat`, by which that open builds the views and
+  indexes again from the nodes, and `resync-needed.dat`, by which the
+  next `peer-sync` is a full resync that brings back what the device
+  had pulled and purges what the hub no longer ships. The device's
+  own ops that were not pushed survive. The mark stays through a clean
+  close, and goes when a sync ends with nothing deferred. At that end
+  the views and the vector segments are built once more
+  (`finish-lost-pull-resync`): both leave out an edge whose end is not
+  in the store, and nothing put such an edge back when its end was
+  shipped again. A memory device that had lost a pull had the same gap.
+  Commits wait for that rebuild; a view's function that signals in it
+  is logged and leaves the mark. The unique and spatial indexes are not
+  built again there (#10132).
+  `compact-device` and `migrate-graph` carry the mark to the store they
+  write: a device on disk had no such file before, and a compaction
+  would have dropped it. A device's
+  files opened in another role are not restored, as before; a restore
+  that was cut is finished by whoever opens the store next, and that
+  open marks a device's files too.
+
 - **An open restores a store from its checkpoint after a power loss**
   (#10120). With `:if-not-closed :recover` from its caller,
   `open-graph` now looks before it reads a file of the store. When the
@@ -35,7 +62,7 @@ between releases; cutting a release renames it to the new version and dates it.
   `files-not-trusted-warning`; under `*refuse-untrusted-files*`, which
   is off until a store takes checkpoints by itself (#10122), it
   refuses with `no-whole-checkpoint-error` (restart `trust-files`). A
-  device's store is not restored yet (#10121). An open that fails
+  device's store has an entry of its own below (#10121). An open that fails
   after its restore leaves a note, and the next open signals the
   warning. A store whose log was in doubt could not be opened at all
   before; after a restart it now can, when it has a checkpoint and the
@@ -334,6 +361,22 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A device's replay reconciles its own ops with what the store
+  holds** (#10121). What a device pulled has no record in its log, so
+  a memory device that is killed, and any device put back from a
+  checkpoint, can replay an op of its own on a node that is not in
+  the store. An update of such a node now makes it, and a delete of
+  one is dropped; the full sync that follows brings the rest. On disk
+  the update failed the open with `nonexistent-key-error`. In memory
+  the edited node was found by its id and was in no scan by type, and
+  a deleted one was found as a tombstone: the edited node is now in
+  the scans, and the deleted one is not in the store. A node that one
+  transaction made and deleted is replayed as before. A write that
+  had to be reconciled shows that a pull was lost: the replay then
+  marks the store for a full sync itself, also where nothing was
+  restored (a power loss with no checkpoint). A hub's, a slave's and a
+  plain store's replay are unchanged.
+
 - **A memory graph's checkpoint copies the files beside its image
   first, then writes the image, and its open restores those files
   after a power loss** (#10120). The image is written whole and is
@@ -344,8 +387,8 @@ between releases; cutting a release renames it to the new version and dates it.
   earlier one, and replays the log above the image as before; it
   signals `store-restored-warning`. The other order of the checkpoint
   could leave an image ahead of those files, holding ops whose stamps
-  and ids were in no file. A memory device's store is not restored yet
-  (#10121).
+  and ids were in no file. A memory device's files are restored the
+  same way since #10121.
 
 - **An open's replay applies each record of the commit log as it reads
   it** (#10120), where it gathered every record above the store's mark

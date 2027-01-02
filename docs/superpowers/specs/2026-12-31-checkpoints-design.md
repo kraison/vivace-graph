@@ -381,13 +381,14 @@ is issued again. A test says so.
 - **A device:** its own ops are in its log; what it pulled since the
   checkpoint is not. So it is marked for a full sync
   (`resync-needed.dat`), as a memory device that lost a pull is now
-  (#573). **The least settled part of this design:** the replay may
-  meet one of the device's own ops on a node that only a lost pull
-  brought. A memory device after a lost pull meets the same case
-  today; the plan's audit reads what its replay does with it, and a
-  test makes the case, before the device's restore is built. If the
-  replay cannot stand it, a pull becomes a change of kind 3, and the
-  device's part comes back to Kevin.
+  (#573). The replay may meet one of the device's own ops on a node
+  that only a lost pull brought. The audit and a test showed that a
+  device on disk did not stand it (section 16, point 16), and Kevin
+  decided the way on 2027-01-01 (#10121): the replay of a device's
+  log reconciles, an update of a node that is not there becoming a
+  create and a delete of one being dropped, and the full sync mends
+  the rest. Built in unit 4
+  (`docs/superpowers/plans/2027-01-01-checkpoints-4-device-restore.md`).
 - **A plain store in a peer's directory**, and each role opened in
   another: by the rules of #10115, unchanged.
 

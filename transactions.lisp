@@ -2143,6 +2143,46 @@ With no FILTER, returns WRITES unchanged."
                               graph)
             when reconciled collect it)))
 
+(defun %device-replay-p (graph)
+  "GRAPH when it is a device's store, whose replay reconciles, else NIL
+(GH #10121)."
+  (and (peer-graph-p graph) (eq (peer-role graph) :device) graph))
+
+(defun reconcile-absent-writes (writes graph)
+  "WRITES as a device's replay applies them (GH #10121).  What a device
+pulled has no log record, so a restore from a checkpoint, or a kill of
+a memory device, leaves ops of its own on nodes that are not in the
+store: an update of one becomes a create, and a delete of one is left
+out.  The full sync that follows brings the rest.  A node that an
+earlier write of WRITES makes is there: a transaction can make a node
+and delete it.  => the writes, and true when one was changed or left
+out: a pull was lost."
+  (let ((made (make-hash-table :test 'equalp))
+        (lost-p nil))
+    (flet ((there-p (node)
+             (or (gethash (id node) made)
+                 (%slave-current-node node graph))))
+      (values
+       (loop for write in writes
+             for node = (node write)
+             ;; TX-DELETE is a TX-UPDATE: it is matched first.
+             append (typecase write
+                      (tx-delete
+                       (cond ((there-p node) (list write))
+                             (t (setf lost-p t)
+                                nil)))
+                      (tx-update
+                       (cond ((there-p node) (list write))
+                             (t (setf (gethash (id node) made) t
+                                      lost-p t)
+                                (list (make-instance 'tx-create
+                                                     :node node)))))
+                      ;; A create: what it makes is there.
+                      (t
+                       (setf (gethash (id node) made) t)
+                       (list write))))
+       lost-p))))
+
 (defgeneric write-plan-of (transaction)
   (:documentation "TRANSACTION's plan, or NIL: a replay, a slave, a
 restore and a pull have none, and call the application's code as they
@@ -2178,6 +2218,17 @@ write (GH #10046).")
         (when (and (slave-graph-p graph) (null plan))
           (setq writes (reconcile-slave-writes
                         writes (replication-filter graph) graph)))
+        ;; A device's replay: what it pulled has no record.  A write
+        ;; that had to be reconciled shows that a pull was lost, with
+        ;; or without a restore: the store is marked for a full sync
+        ;; before the write is applied (GH #10121).
+        (when (eq *reconcile-absent-writes* graph)
+          (multiple-value-bind (reconciled lost-p)
+              (reconcile-absent-writes writes graph)
+            (setq writes reconciled)
+            (when (and lost-p
+                       (not (probe-file (peer-resync-needed-file graph))))
+              (%mark-device-restored (location graph)))))
         ;; The counts are planned and recorded before a write reaches
         ;; the heap, and set in the count pass's place (GH #521).
         (setq count-pass (prepare-count-pass transaction writes graph))
@@ -2831,8 +2882,9 @@ Bound too while a peer's recovery replays a .txn file, to the op in it.")
   (make-pathname :name "pull-pending" :type "dat" :defaults (location graph)))
 
 (defun peer-resync-needed-file (graph)
-  "Present when an in-memory device lost what it had pulled: its next
-PEER-SYNC is a full resync."
+  "Present when a device lost what it had pulled, in memory by a kill,
+in memory or on disk by a restore from a checkpoint: its next PEER-SYNC
+is a full resync."
   (make-pathname :name "resync-needed" :type "dat" :defaults (location graph)))
 
 (defun %touch-file (path)
@@ -2840,6 +2892,18 @@ PEER-SYNC is a full resync."
                                :if-does-not-exist :create)
     (declare (ignore stream)))
   path)
+
+(defun %mark-device-restored (location)
+  "Put down the two marks of the device's store at LOCATION, which was
+put back from a checkpoint, or whose replay met an op of its own on a
+node that is not there, each flushed: what it pulled since is gone.
+Its open builds its views and indexes again from the nodes
+(REPAIR-CUT-PULL), and its next PEER-SYNC is a full resync.  Before
+anything of the store is open (GH #10121)."
+  (dolist (name '("pull-pending.dat" "resync-needed.dat"))
+    (let ((path (%store-file location name)))
+      (%touch-file path)
+      (%flush-written path :new-p t))))
 
 (defun note-peer-pull-pending (graph)
   "Put the pull-pending marker down for the device GRAPH, before a pulled write
@@ -4813,6 +4877,7 @@ newest's count work can be in doubt (GH #521)."
            (*peer-rehome-op* op)
            (*add-to-indexes-unless-present-p* t)
            (*skip-list-sole-writer-p* t)
+           (*reconcile-absent-writes* (%device-replay-p graph))
            (*count-replay* (count-replay-mode graph id newest-p)))
       (with-warnings-after
         (with-id-file (graph)
@@ -4924,6 +4989,7 @@ the newest file's count work can be in doubt (GH #521, design C3)."
          ;; Nothing else writes during a replay, so a half-spliced
          ;; skip-list node is a killed writer's (GH #527).
          (*skip-list-sole-writer-p* t)
+         (*reconcile-absent-writes* (%device-replay-p graph))
          (*count-replay*
            (count-replay-mode graph (transaction-id transaction)
                               newest-p)))
