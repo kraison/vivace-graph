@@ -943,6 +943,18 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A view dropped from inside a commit goes through again in a store
+  that has a checkpoint** (#10120). Since the restore at an open,
+  `delete-view`, `reset-vector-segment` and a dump's `replay` end with
+  a checkpoint in such a store, and from inside a write, where no
+  checkpoint can be taken, each refused with
+  `checkpoint-inside-write-error`. Every memory graph has a checkpoint
+  from its make, so a view's function could no longer drop a view
+  there. The change is now made and counted, with no checkpoint: the
+  checkpoint that is there is behind the count until the next one is
+  taken, and a restore from it says so (`unlogged-change-error`). In
+  no release.
+
 - **A store's marker holds its boot whatever kind of string names it**
   (#10120). A boot identity that was a base string was printed as an
   array, which the marker's reader takes for no identity: a power

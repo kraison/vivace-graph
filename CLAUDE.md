@@ -243,6 +243,14 @@ Scratch locations differ between the two generations of tests:
     function`, `posix-suite`): a new engine file, or a new delete in
     one, is not done until `posix-suite` has run on it (#10119's
     merge went red on `checkpoint.lisp`);
+  - its twin reads every test file for a folder deleted by UIOP's
+    function (`tests-delete-folders-through-one-function`,
+    `scratch-cleanup-suite`): a test deletes one with
+    `%delete-temp-directory`; and before a handoff, run the two
+    suites that read the sources, and every suite whose tests call a
+    function the branch changed (`git grep -l NAME tests/`): #10120's
+    merge went red on this and on `commit-plan-suite`, which drops a
+    view inside a commit;
   - a test cannot cut the power: it copies a store's directory while
     the store is open and opens the copy under another boot identity
     (`with-cj-boot`; `with-sfl-copy` in `tests/store-flush-tests.lisp`;
