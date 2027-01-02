@@ -167,8 +167,13 @@ here, by what the files hold before and after."
   (if (not *gate-tripwire*)
       (funcall function)
       (let ((root (%store-root location))
-            (before (%held-fingerprint location
-                                       :except #'%gate-free-name-p)))
+            (before (progn
+                      ;; The fingerprints are of clones there, which
+                      ;; hold what the file system has (GH #10128).
+                      (when (%posix-clones-files-p)
+                        (sync-mapped-files-under location))
+                      (%held-fingerprint location
+                                         :except #'%gate-free-name-p))))
         (bt:with-lock-held (*tripwire-roots-lock*)
           (push root *tripwire-roots*))
         (unwind-protect (funcall function)

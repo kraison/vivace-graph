@@ -1848,7 +1848,11 @@ flush of the mappings, and the name of each file handed to CLONE."
                  (lambda (location)
                    (push :sync events)
                    (funcall sync location)))
-           (values (graph-db:checkpoint-graph g) (reverse events)))
+           ;; Without the tests' tripwire, which flushes and clones
+           ;; for its fingerprints: the checkpoint's own calls.
+           (values (let ((graph-db::*gate-tripwire* nil))
+                     (graph-db:checkpoint-graph g))
+                   (reverse events)))
       (setf (fdefinition 'graph-db::%posix-clones-files-p) can
             (fdefinition 'graph-db::%posix-clonefile) real
             (fdefinition 'graph-db::sync-mapped-files-under) sync))))
@@ -1925,3 +1929,35 @@ elsewhere."
           (progn (is (< 5 (length answers)))
                  (is-true (every #'identity answers)))
           (is (null answers))))))
+
+(test a-fingerprint-through-a-clone-is-the-files-own
+  "The tests' tripwire reads clones where the system has them: a mapped
+file shows no holes there (GH #10128)."
+  (with-ck-graph (g root)
+    (dotimes (i 20)
+      (%ck-commit (format nil "a~2,'0D" i) i))
+    (let ((direct (graph-db::%held-fingerprint root))
+          (can (fdefinition 'graph-db::%posix-clones-files-p))
+          (real (fdefinition 'graph-db::%posix-clonefile))
+          (clones 0))
+      (flet ((path (name)
+               (if (pathnamep name)
+                   name
+                   (uiop:parse-native-namestring name))))
+        (unwind-protect
+             (progn
+               (setf (fdefinition 'graph-db::%posix-clones-files-p)
+                     (constantly t)
+                     (fdefinition 'graph-db::%posix-clonefile)
+                     (lambda (source destination)
+                       (incf clones)
+                       (graph-db::%copy-file-sparse (path source)
+                                                    (path destination))
+                       t))
+               (is (equal direct (graph-db::%held-fingerprint root))))
+          (setf (fdefinition 'graph-db::%posix-clones-files-p) can
+                (fdefinition 'graph-db::%posix-clonefile) real)))
+      (is (< 5 clones))
+      ;; Each clone is deleted.
+      (is (null (remove-if-not (lambda (file) (search ".print.tmp" file))
+                               (graph-db::%held-files root)))))))

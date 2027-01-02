@@ -401,6 +401,21 @@ system lays it out.  Reads data extents where the system tells them."
                           (incf pos size))))
       (values length crc))))
 
+(defun %fingerprint-held-file (file)
+  "FILE's fingerprint (%FINGERPRINT-FILE).  Where the system has clones
+it is taken of a clone of FILE, made beside it under a name that ends
+in .tmp and deleted after: macOS says of a file that is mapped that it
+has no holes, and the fingerprint would read every reservation whole,
+while its clone shows them (GH #10128).  The caller has flushed the
+store's mappings."
+  (let ((clone (and (%posix-clones-files-p)
+                    (concatenate 'string file ".print.tmp"))))
+    (if (and clone (ignore-errors (%posix-clonefile file clone)))
+        (unwind-protect (%fingerprint-file clone)
+          (ignore-errors
+           (%delete-file (uiop:parse-native-namestring clone))))
+        (%fingerprint-file file))))
+
 (defun %held-fingerprint (location &key except)
   "=> a list of (NAME LENGTH CRC), sorted by NAME, of the files under
 LOCATION that a checkpoint holds, NAME relative to LOCATION.  EXCEPT
@@ -415,7 +430,7 @@ cannot be read is (NAME :GONE NIL)."
           (push (handler-case
                     (if (%posix-openable-file-p file)
                         (multiple-value-bind (length crc)
-                            (%fingerprint-file file)
+                            (%fingerprint-held-file file)
                           (list name length crc))
                         (list name :gone nil))
                   (error () (list name :gone nil)))
