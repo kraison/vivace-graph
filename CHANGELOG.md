@@ -29,7 +29,10 @@ between releases; cutting a release renames it to the new version and dates it.
   the views and indexes are built once more (`finish-lost-pull-resync`):
   a view and a vector segment leave out an edge whose end is not in the
   store, and nothing put such an edge back when its end was shipped
-  again. A memory device that had lost a pull had the same gap. A device's
+  again. A memory device that had lost a pull had the same gap.
+  `compact-device` and `migrate-graph` carry the mark to the store they
+  write: a device on disk had no such file before, and a compaction
+  would have dropped it. A device's
   files opened in another role are not restored, as before; a restore
   that was cut is finished by whoever opens the store next, and that
   open marks a device's files too.

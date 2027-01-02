@@ -362,13 +362,14 @@ failure mode this function exists to prevent.  See GH #100."
 (defparameter +peer-sidecar-files+
   '("lamport.dat" "field-stamps.dat" "field-stamps.log" "node-origins.dat"
     "node-origins.log" "conflicts.dat" "rejections.dat" "pull-cursor.dat"
-    "push-ack.dat")
+    "push-ack.dat" "resync-needed.dat")
   "The single-file peer-replication sidecars a store keeps beside its graph;
 the others are APPLIED-OPS/ (an lhash directory) and DISCLOSED/ (a file for
 each device of a hub, GH #569).  A clean close leaves no .log
 (GH #10041).  Written by the peer-graph open/close paths in
 graph.lisp, transactions.lisp, peer-merge.lisp and peer-streaming.lisp
-(rejections, GH #151; the device's pull-cursor and push-ack, GH #503).")
+(rejections, GH #151; the device's pull-cursor and push-ack, GH #503;
+its mark of a full sync that is due, GH #573, #10121).")
 
 (defun %carry-peer-sidecars (old-location new-location)
   "Copy the peer-replication sidecars present under OLD-LOCATION to
