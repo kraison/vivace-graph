@@ -951,8 +951,11 @@ between releases; cutting a release renames it to the new version and dates it.
   on Linux. Where the system has `clonefile(2)`, a checkpoint now
   writes the store's mappings back to the file system (`msync`) and
   clones each file; a volume that refuses (not APFS) is copied as
-  before. Measured on that laptop: 0.01 s. Linux and Windows are
-  unchanged. In no release.
+  before. Measured on that laptop: 0.01 s. A restore there counts on
+  no room from the files it replaces, which share their blocks with
+  the checkpoint's. The tests' tripwire, which read the store twice
+  more at each checkpoint, reads clones too: the macOS CI lane had run
+  past its 90 minutes. Linux and Windows are unchanged. In no release.
 
 - **A view dropped from inside a commit goes through again in a store
   that has a checkpoint** (#10120). Since the restore at an open,

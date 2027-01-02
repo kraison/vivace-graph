@@ -2100,3 +2100,35 @@ and its warnings."
            (lambda () (graph-db::restore-from-checkpoint copy id)))
           (is (= 1 with-note))
           (is (= 0 without)))))))
+
+(test a-restore-counts-on-no-room-from-files-that-may-be-clones
+  "A checkpoint's files share their blocks with the store's where the
+system has clones, so deleting the store's frees nothing (GH #10128)."
+  (with-rst-store (g root work)
+    (let ((id (%rst-fill g work)))
+      (flet ((needed (copy)
+               (ceiling (* 11 (graph-db::%held-octets
+                               (graph-db::%checkpoint-root copy id)))
+                        10)))
+        ;; Room for the checkpoint only with what its store's files
+        ;; would give back: refused where they may be clones.
+        (with-rst-power-loss (copy root :damage #'%rst-tear)
+          (let ((can (fdefinition 'graph-db::%posix-clones-files-p))
+                (before (%ck-print copy)))
+            (unwind-protect
+                 (progn
+                   (setf (fdefinition 'graph-db::%posix-clones-files-p)
+                         (constantly t))
+                   (signals graph-db:disk-room-low-error
+                     (%ck-call-with-room (1- (needed copy))
+                                         (lambda () (%rst-open copy)))))
+              (setf (fdefinition 'graph-db::%posix-clones-files-p) can))
+            (is (equal before (%ck-print copy)))))
+        ;; And enough where they are not.
+        (unless (graph-db::%posix-clones-files-p)
+          (with-rst-power-loss (copy root :damage #'%rst-tear)
+            (multiple-value-bind (opened warnings)
+                (%ck-call-with-room (1- (needed copy))
+                                    (lambda () (%rst-open copy)))
+              (declare (ignore opened))
+              (is-true (%rst-restored warnings)))))))))
