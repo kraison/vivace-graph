@@ -233,14 +233,27 @@
           (graph-db::with-unlogged-change (g) (setf ran t)))
         (is-true ran)))))
 
-(test a-counted-change-refuses-from-inside-a-write
+(test a-counted-change-inside-a-write-counts-and-takes-no-checkpoint
+  "No checkpoint can end it there: the one that is there is behind the
+count until another is taken (a view's function may drop a view,
+COMMIT-PLAN-SUITE)."
   (with-ck-graph (g root)
     (%ck-commit "a" 1)
-    (graph-db:checkpoint-graph g)
-    (signals graph-db:checkpoint-inside-write-error
+    (let ((id (graph-db:checkpoint-graph g))
+          (ran nil))
       (graph-db::with-store-gate (g)
-        (graph-db::with-unlogged-change (g) nil)))
-    (is (equal '(0 0) (%rst-counts root)))))
+        (graph-db::with-unlogged-change (g) (setf ran t)))
+      (is-true ran)
+      (is (equal '(1 1) (%rst-counts root)))
+      (is (eql id (graph-db:graph-checkpoint-id g)))
+      (is (equal '(nil :unlogged-change)
+                 (subseq (multiple-value-list
+                          (graph-db::usable-checkpoint root))
+                         0 2)))
+      ;; The next checkpoint holds the change.
+      (%ck-commit "b" 2)
+      (graph-db:checkpoint-graph g)
+      (is (integerp (graph-db::usable-checkpoint root))))))
 
 (test each-counted-change-counts
   (dolist (memory '(nil t))
@@ -303,8 +316,12 @@
       (let ((copy (namestring dir)))
         (graph-db::%copy-directory-tree root dir)
         (let ((*graph* (%ck-open copy)))
-          (is (equal '(3 3) (%rst-counts copy)))
-          (is (equal '(("a" . 1)) (%ck-things *graph*))))))))
+          (unwind-protect
+               (progn
+                 (is (equal '(3 3) (%rst-counts copy)))
+                 (is (equal '(("a" . 1)) (%ck-things *graph*))))
+            ;; Before its folder goes (CI run 114).
+            (%ck-reset)))))))
 
 (test gate-holds-a-counted-change
   (dolist (memory '(nil t))
@@ -421,12 +438,14 @@
 
 (defmacro with-rst-copy ((copy root) &body body)
   "BODY with COPY the namestring of a copy of the directory ROOT as it
-is now: what a kill, or a power loss, would leave."
+is now: what a kill, or a power loss, would leave.  A store that BODY
+leaves open in the copy is closed before the copy goes."
   (let ((dir (gensym "DIR")))
     `(with-temp-directory (,dir)
        (graph-db::%copy-directory-tree ,root ,dir)
        (let ((,copy (namestring ,dir)))
-         ,@body))))
+         (unwind-protect (progn ,@body)
+           (%ck-close-under ,dir))))))
 
 (test a-damaged-checkpoint-is-not-used
   (with-ck-graph (g root)
@@ -1103,10 +1122,9 @@ makes of COPY, a copy of ROOT as it was, damaged by DAMAGE."
                :damage
                (lambda (copy)
                  ;; The checkpoint the reset took never became whole.
-                 (uiop:delete-directory-tree
+                 (%delete-temp-directory
                   (uiop:parse-native-namestring (%ck-root copy second)
-                                                :ensure-directory t)
-                  :validate t)
+                                                :ensure-directory t))
                  (graph-db::%copy-directory-tree
                   kept (uiop:parse-native-namestring
                         (%ck-root copy first) :ensure-directory t))))
@@ -1691,10 +1709,9 @@ G's directory."
     (let ((id (%rst-fill g work)))
       (with-rst-power-loss (copy root :damage #'%rst-tear)
         (is-true (%rst-cut-at-two copy))
-        (uiop:delete-directory-tree
+        (%delete-temp-directory
          (uiop:parse-native-namestring (%ck-root copy id)
-                                       :ensure-directory t)
-         :validate t)
+                                       :ensure-directory t))
         (let* ((offered :not-asked)
                (c (handler-case
                       (handler-bind
@@ -2003,10 +2020,9 @@ and its warnings."
               (setf second (graph-db:checkpoint-graph g))
               (is (< first second))
               (with-rst-copy (copy root)
-                (uiop:delete-directory-tree
+                (%delete-temp-directory
                  (uiop:parse-native-namestring (%ck-root copy second)
-                                               :ensure-directory t)
-                 :validate t)
+                                               :ensure-directory t))
                 (graph-db::%copy-directory-tree
                  kept (uiop:parse-native-namestring
                        (%ck-root copy first) :ensure-directory t))

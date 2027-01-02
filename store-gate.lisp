@@ -489,9 +489,10 @@ before this returns, so that none older stands.  The store's
 checkpoint lock is held throughout: no checkpoint is taken meanwhile,
 and one such change runs at a time.  A store without a checkpoint has
 none to be ahead of, and FUNCTION is all that runs: its first
-checkpoint will hold the change.  Signals
-CHECKPOINT-INSIDE-WRITE-ERROR from inside a write of a store that has
-a checkpoint, before anything is done.  Trap: writers of the store
+checkpoint will hold the change.  From inside a write of a store that
+has a checkpoint no checkpoint can be taken: the change counts, and
+the checkpoint that is there is behind it until another is taken (a
+view's function may drop a view).  Trap: writers of the store
 wait for the checkpoint's copy, which needs the room of the store's
 data; a checkpoint that signals leaves the change made, and the one
 before it is not restored from until another is taken (GH #10120,
@@ -501,12 +502,20 @@ decision 6)."
      (funcall function))
     ((inside-store-write-p graph)
      ;; No lock can be waited for here: a checkpoint may hold it and
-     ;; wait for this thread.  One that is only now begun copies after
-     ;; this thread has left the gate, and so holds the change.
-     (when (or (graph-checkpoint-id graph)
-               (checkpoint-pending-id graph))
-       (error 'checkpoint-inside-write-error))
-     (funcall function))
+     ;; wait for this thread, so none ends the change.  It counts, and
+     ;; a restore from the checkpoint that is there refuses until
+     ;; another is taken.  One that is only now begun copies after
+     ;; this thread has left the gate, and so holds the change and
+     ;; its count (GH #10120; CI run 115).
+     (if (or (graph-checkpoint-id graph)
+             (checkpoint-pending-id graph))
+         (let ((location (location graph)))
+           (%write-unlogged location nil
+                            (1+ (unlogged-count location)))
+           (unwind-protect (funcall function)
+             (%write-unlogged location t
+                              (unlogged-count location))))
+         (funcall function)))
     (t
      (with-recursive-lock-held ((checkpoint-lock graph))
        (if (null (graph-checkpoint-id graph))
