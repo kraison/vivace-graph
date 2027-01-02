@@ -224,10 +224,12 @@ twice."
 
 (defun %device-store-p (location)
   "True when the files at LOCATION are a device's, whatever role its
-opener names: it has pulled, or pushed.  What a device pulled has no
-log record, and its restore is not built yet (GH #10121)."
+opener names: it has pulled, or pushed, or was restored as one.  What a
+device pulled has no log record: only an open as a device, whose next
+sync is a full one, restores such a store (GH #10121)."
   (and (some (lambda (name) (probe-file (%store-file location name)))
-             '("pull-cursor.dat" "pull-pending.dat" "push-ack.dat"))
+             '("pull-cursor.dat" "pull-pending.dat" "push-ack.dat"
+               "resync-needed.dat"))
        t))
 
 ;;; The restore (the design's section 6).
@@ -355,8 +357,9 @@ on as it did before.  Signals STORE-NOT-CLOSED-CLEANLY-ERROR for a cut
 restore without RECOVER-P, UNLOGGED-CHANGE-ERROR (restarts
 RESTORE-ANYWAY and TRUST-FILES), and under *REFUSE-UNTRUSTED-FILES*
 NO-WHOLE-CHECKPOINT-ERROR (restart TRUST-FILES, after a power loss).
-A device's store is not restored yet, by DEVICE-P or by its files
-(%DEVICE-STORE-P; GH #10121)."
+A device's store is restored for an opener that is a device
+(DEVICE-P), and for no other (%DEVICE-STORE-P): its caller then marks
+it (%MARK-DEVICE-RESTORED, GH #10121)."
   (multiple-value-bind (finding note-id) (store-open-finding location)
     (flet ((restore (id &optional (from-step 1))
              (restore-from-checkpoint location id :except except
@@ -369,8 +372,8 @@ A device's store is not restored yet, by DEVICE-P or by its files
          (restore (%checkpoint-of-cut-restore location note-id) 2))
         ((:power-loss :log-in-doubt)
          (when (and recover-p
-                    (not device-p)
-                    (not (%device-store-p location)))
+                    (or device-p
+                        (not (%device-store-p location))))
            (multiple-value-bind (id why behind)
                (usable-checkpoint location)
              (cond

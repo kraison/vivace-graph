@@ -235,7 +235,9 @@ there to look up and gone from every walk of its type."
 asks again until one is not."
   (with-ppk-device (g dir)
     (let ((session (fdefinition 'graph-db::peer-sync-session))
+          (finish (fdefinition 'graph-db::finish-lost-pull-resync))
           (calls '())
+          (finished 0)
           (deferred (list (gen-id))))
       (graph-db::%touch-file (merge-pathnames "resync-needed.dat" dir))
       (unwind-protect
@@ -244,12 +246,24 @@ asks again until one is not."
                    (lambda (graph &rest options)
                      (declare (ignore graph))
                      (push (getf options :purge-unshipped) calls)
-                     (list :deferred deferred)))
+                     (list :deferred deferred))
+                   ;; The sync's end builds the views again (GH #10121).
+                   (fdefinition 'graph-db::finish-lost-pull-resync)
+                   (lambda (graph)
+                     (incf finished)
+                     (funcall finish graph)))
              (graph-db::peer-sync g)
              (is-true (and calls (every #'identity calls))
                       "every session purges what is not shipped")
              (is-true (ppk-resync-needed-p dir) "kept while deferred")
+             (is (= 0 finished) "and nothing is built again")
              (setf deferred nil)
              (graph-db::peer-sync g)
-             (is-false (ppk-resync-needed-p dir) "gone once none is"))
-        (setf (fdefinition 'graph-db::peer-sync-session) session)))))
+             (is-false (ppk-resync-needed-p dir) "gone once none is")
+             (is (= 1 finished) "by the sync's end")
+             ;; No mark, no end to make.
+             (graph-db::peer-sync g)
+             (is (= 1 finished)))
+        (setf (fdefinition 'graph-db::peer-sync-session) session
+              (fdefinition 'graph-db::finish-lost-pull-resync)
+              finish)))))

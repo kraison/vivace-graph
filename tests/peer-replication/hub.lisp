@@ -162,7 +162,9 @@
         (write-flag "phase3-ready")
 
         ;; Stay alive until the device finishes, then close cleanly.
-        (wait-flag "device-done")
+        ;; Three minutes: a device on disk ends with a restore and a
+        ;; full sync (GH #10121).
+        (wait-flag "device-done" 180)
         (close-graph g :snapshot-p nil)
         (format t "~&HUB: closed~%") (finish-output)
         (hexit 0)))

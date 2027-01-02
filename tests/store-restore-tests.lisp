@@ -1232,8 +1232,8 @@ makes of COPY, a copy of ROOT as it was, damaged by DAMAGE."
           (%ck-reset))))))
 
 #-ecl
-(test a-device-is-not-restored-yet
-  ;; Unit 4's (GH #10121): until then its open goes on as before.
+(test a-device-without-a-checkpoint-opens-as-before
+  ;; With one it is restored (GH #10121, the tests at the end).
   (with-cj-boot ("boot-a")
     (with-temp-directory (dir)
       (let* ((root (namestring dir))
@@ -1241,7 +1241,6 @@ makes of COPY, a copy of ROOT as it was, damaged by DAMAGE."
              (opened nil))
         (unwind-protect
              (progn
-               (graph-db:checkpoint-graph g)
                (with-rst-copy (copy root)
                  (close-graph g :snapshot-p nil)
                  (let ((checkpoint (%ck-names copy))
@@ -1259,6 +1258,7 @@ makes of COPY, a copy of ROOT as it was, damaged by DAMAGE."
                                (typep
                                 w 'graph-db:files-not-trusted-warning))
                              warnings))
+                   (is (equal '() (%rst-marks copy)))
                    (is (equal checkpoint (%ck-names copy))))))
           (when opened
             (ignore-errors (close-graph opened :snapshot-p nil)))
@@ -1514,32 +1514,6 @@ G's directory."
             (ignore-errors (close-graph opened :snapshot-p nil)))
           (ignore-errors (close-graph g :snapshot-p nil)))))))
 
-#-ecl
-(test a-memory-device-is-not-restored-yet
-  (with-cj-boot ("boot-a")
-    (with-temp-directory (dir)
-      (let* ((root (namestring dir))
-             (g (%ml-make-peer root :device))
-             (opened nil))
-        (unwind-protect
-             (progn
-               (graph-db:checkpoint-graph g)
-               (with-rst-copy (copy root)
-                 (close-graph g :snapshot-p nil)
-                 (let ((names (%ck-names copy))
-                       (warnings '()))
-                   (with-cj-boot ("boot-b")
-                     (setf opened
-                           (handler-bind
-                               ((warning (lambda (w)
-                                           (push w warnings)
-                                           (muffle-warning w))))
-                             (%ml-open-peer copy :device))))
-                   (is (null (%rst-restored warnings)))
-                   (is (equal names (%ck-names copy))))))
-          (when opened
-            (ignore-errors (close-graph opened :snapshot-p nil)))
-          (ignore-errors (close-graph g :snapshot-p nil)))))))
 
 ;;; Found by tests/restore-model-tests.lisp: a boot identity that is a
 ;;; base string was printed as an array, which the marker's reader
@@ -2100,3 +2074,461 @@ and its warnings."
            (lambda () (graph-db::restore-from-checkpoint copy id)))
           (is (= 1 with-note))
           (is (= 0 without)))))))
+
+;;; A device's restore (GH #10121).
+
+(test a-hub-s-replay-does-not-make-up-a-node
+  "Only a device's replay reconciles: nothing takes a node out of a
+hub's files without a record, and a record of one that is gone is
+damage."
+  (with-temp-directory (dir)
+    (%rst-hub-reset)
+    (let* ((root (namestring dir))
+           (g (apply #'make-graph *pv-graph-name* root (%rst-hub-keys)))
+           (made nil))
+      (unwind-protect
+           (let ((*graph* g))
+             (setf made (id (with-transaction ()
+                              (make-pv-doc :title "t"
+                                           :embedding (pv-vec 1 0)))))
+             (with-transaction ()
+               (let ((copy (copy (lookup-vertex made))))
+                 (setf (slot-value copy 'title) "u")
+                 (save copy)))
+             (graph-db::with-pull-lock (g)
+               (graph-db::peer-purge-node g (lookup-vertex made)))
+             (is (null (lookup-vertex made))))
+        (close-graph g :snapshot-p nil))
+      (leave-last-commit-to-replay g)
+      (unwind-protect
+           (signals graph-db::nonexistent-key-error
+             (apply #'open-graph *pv-graph-name* root (%rst-hub-keys)))
+        (%rst-hub-reset)))))
+
+(defun %rst-device-keys ()
+  (list :peer-role :device :origin-id (id16 3) :peer-host "localhost"
+        :replication-port 0 :buffer-pool-size 1000))
+
+(defun %rst-close-named (name)
+  "Close the store of the name NAME that is open, if one is."
+  (let ((left (graph-db:lookup-graph name)))
+    (when left
+      (ignore-errors
+       (graph-db::open-store-gate (graph-db::graph-gate left)))
+      (ignore-errors (close-graph left :snapshot-p nil)))))
+
+(defmacro with-rst-device ((g root &key (name '*pv-graph-name*))
+                           &body body)
+  "BODY with G and *GRAPH* a fresh device's store on disk at ROOT, of
+the schema NAME, made in the boot boot-a, and *RST-LEFT* bound for
+WITH-RST-POWER-LOSS."
+  (let ((dir (gensym "DIR")) (left (gensym "LEFT")))
+    `(with-cj-boot ("boot-a")
+       (with-temp-directory (,left)
+         (let ((*rst-left* (cons nil ,left)))
+           (with-temp-directory (,dir)
+             (%rst-close-named ,name)
+             (let* ((,root (namestring ,dir))
+                    (,g (apply #'make-graph ,name ,root
+                               (%rst-device-keys))))
+               (declare (ignorable ,root))
+               (unwind-protect (let ((*graph* ,g)) ,@body)
+                 (%rst-close-named ,name)
+                 (collect-garbage)))))))))
+
+(defun %rst-open-device (copy &optional (name *pv-graph-name*))
+  "=> the device's store at COPY, opened to recover, and the warnings
+of that open.  The store of that name that is open is closed first."
+  (%rst-close-named name)
+  (let ((warnings '()))
+    (values
+     (handler-bind ((warning (lambda (w)
+                               (push w warnings)
+                               (muffle-warning w))))
+       (apply #'open-graph name copy :if-not-closed :recover
+              (%rst-device-keys)))
+     (reverse warnings))))
+
+(defun %rst-retitle (id title)
+  (with-transaction ()
+    (let ((copy (copy (lookup-vertex id))))
+      (setf (slot-value copy 'title) title)
+      (save copy))))
+
+(defun %rst-marks (copy)
+  "Which of a restored device's two marks are in the directory COPY."
+  (remove-if-not (lambda (name)
+                   (probe-file (concatenate 'string copy name)))
+                 '("pull-pending.dat" "resync-needed.dat")))
+
+(defun %rst-zero-heap (copy)
+  (%rst-zero (concatenate 'string copy "heap.dat") 0 (* 1024 1024)))
+
+(test a-device-is-restored-and-keeps-its-own-ops
+  (with-rst-device (g root)
+    (let ((a (pv-ship g (gen-id) (pv-data "a" 1 0)))
+          (b nil))
+      (graph-db:checkpoint-graph g)
+      ;; Two pulls that the restore loses, then two ops of its own.
+      (setf b (pv-ship g (gen-id) (pv-data "b" 0 1)))
+      (pv-edit g a (pv-data "a" 1 0) (pv-data "a2" 1 0))
+      (with-transaction ()
+        (make-pv-doc :title "mine" :embedding (pv-vec 1 1)))
+      (%rst-retitle b "b-mine")
+      (is (equal '("a2" "b-mine" "mine") (pv-titles g)))
+      (with-rst-power-loss (copy root :damage #'%rst-zero-heap)
+        (multiple-value-bind (again warnings) (%rst-open-device copy)
+          (let ((*graph* again))
+            (is-true (%rst-restored warnings))
+            (is (equal '("a" "b-mine" "mine") (pv-titles again)))
+            (is (= 2 (pv-unpushed again)))
+            (is-true (member "resync-needed.dat" (%rst-marks copy)
+                             :test #'string=))
+            ;; The full sync's part, by hand.
+            (pv-ship again a (pv-data "a2" 1 0))
+            (is (equal '("a2" "b-mine" "mine") (pv-titles again)))))))))
+
+(defun %rst-open-memory-device (copy)
+  "=> the memory device at COPY, opened in the boot boot-b, and the
+warnings of that open."
+  (let ((warnings '()))
+    (values
+     (with-cj-boot ("boot-b")
+       (handler-bind ((warning (lambda (w)
+                                 (push w warnings)
+                                 (muffle-warning w))))
+         (pcd-memory-device #'graph-db::open-memory-graph copy)))
+     (reverse warnings))))
+
+(defmacro with-rst-memory-device ((g root) &body body)
+  "BODY with G and *GRAPH* a fresh memory device at ROOT, made in the
+boot boot-a.  BODY closes what it opens."
+  (let ((dir (gensym "DIR")))
+    `(with-cj-boot ("boot-a")
+       (with-temp-directory (,dir)
+         (let* ((,root (namestring ,dir))
+                (,g (pcd-memory-device #'graph-db::make-memory-graph
+                                       ,root)))
+           (unwind-protect (let ((*graph* ,g)) ,@body)
+             (ignore-errors (close-graph ,g :snapshot-p nil))))))))
+
+(defun %rst-memory-device-tear (g)
+  "=> a function that damages the files beside the image in a copy of
+the memory device G's directory."
+  (let ((segment (file-namestring
+                  (graph-db::%segment-file g 'pv-doc 'embedding))))
+    (lambda (copy)
+      (%rst-cut (concatenate 'string copy "schema.dat"))
+      (%rst-cut (concatenate 'string copy segment)))))
+
+(test a-memory-device-s-files-beside-its-image-are-restored
+  (with-rst-memory-device (g root)
+    (let ((a (pv-ship g (gen-id) (pv-data "a" 1 0)))
+          (b nil))
+      (graph-db::checkpoint-memory-graph g)
+      (with-transaction ()
+        (make-pv-doc :title "mine" :embedding (pv-vec 1 1)))
+      ;; This checkpoint's copy has no pull-pending.dat: the first
+      ;; took the marker up.
+      (graph-db::checkpoint-memory-graph g)
+      (%rst-retitle a "a-mine")
+      (setf b (pv-ship g (gen-id) (pv-data "b" 0 1)))
+      (with-rst-copy (copy root)
+        (funcall (%rst-memory-device-tear g) copy)
+        (close-graph g :snapshot-p nil)
+        (multiple-value-bind (again warnings)
+            (%rst-open-memory-device copy)
+          (unwind-protect
+               (let ((*graph* again))
+                 (is-true (%rst-restored warnings))
+                 (is (equal '("a-mine" "mine") (pv-titles again)))
+                 (is (null (lookup-vertex b)))
+                 (is (equal '("pull-pending.dat" "resync-needed.dat")
+                            (%rst-marks copy)))
+                 (is (= 2 (pv-unpushed again))))
+            (close-graph again :snapshot-p nil)))))))
+
+;;; The marks survive a kill, and a cut restore.
+
+(defun %rst-cut-device-restore (copy step &optional (name *pv-graph-name*))
+  "Open the device's store at COPY, leaving its restore after STEP.
+=> true when cut."
+  (let ((cut nil))
+    (catch 'rst-cut
+      (let ((graph-db::*restore-cut*
+              (lambda (at)
+                (when (eql at step)
+                  (setf cut t)
+                  (throw 'rst-cut nil)))))
+        (%rst-open-device copy name)))
+    (%rst-close-named name)
+    cut))
+
+(defparameter *rst-both-marks* '("pull-pending.dat" "resync-needed.dat"))
+
+(test a-restored-device-is-marked-by-the-open-after-a-kill
+  (with-rst-device (g root)
+    ;; Nodes of its own only before the checkpoint: its copy has no
+    ;; pull-pending.dat, so the marks are this unit's or nobody's.
+    (with-transaction ()
+      (make-pv-doc :title "mine" :embedding (pv-vec 1 1)))
+    (graph-db:checkpoint-graph g)
+    (pv-ship g (gen-id) (pv-data "pulled" 0 1))
+    ;; A kill after the restore's last step: whole, and not marked.
+    (with-rst-power-loss (copy root :damage #'%rst-zero-heap)
+      (is-true (%rst-cut-device-restore copy 4))
+      (is (equal '() (%rst-marks copy)))
+      (multiple-value-bind (again warnings) (%rst-open-device copy)
+        (is-true (%rst-restored warnings))
+        (is (equal *rst-both-marks* (%rst-marks copy)))
+        (is (equal '("mine") (pv-titles again)))))
+    ;; A power loss after its second step: restored again, and marked.
+    (with-rst-power-loss (copy root :damage #'%rst-zero-heap)
+      (is-true (%rst-cut-device-restore copy 2))
+      (multiple-value-bind (again warnings) (%rst-open-device copy)
+        (is-true (%rst-restored warnings))
+        (is (equal *rst-both-marks* (%rst-marks copy)))
+        (is (equal '("mine") (pv-titles again)))))))
+
+(test a-restored-memory-device-is-marked-by-the-open-after-a-kill
+  (with-rst-memory-device (g root)
+    (with-transaction ()
+      (make-pv-doc :title "mine" :embedding (pv-vec 1 1)))
+    (graph-db::checkpoint-memory-graph g)
+    (pv-ship g (gen-id) (pv-data "pulled" 0 1))
+    (with-rst-copy (copy root)
+      (funcall (%rst-memory-device-tear g) copy)
+      (close-graph g :snapshot-p nil)
+      (is-true (catch 'rst-cut
+                 (let ((graph-db::*restore-cut*
+                         (lambda (at)
+                           (when (eql at 4)
+                             (throw 'rst-cut t)))))
+                   (%rst-open-memory-device copy)
+                   nil)))
+      (is (equal '() (%rst-marks copy)))
+      (multiple-value-bind (again warnings)
+          (%rst-open-memory-device copy)
+        (unwind-protect
+             (progn
+               (is-true (%rst-restored warnings))
+               (is (equal *rst-both-marks* (%rst-marks copy)))
+               (is (equal '("mine") (pv-titles again))))
+          (close-graph again :snapshot-p nil))))))
+
+(test a-device-s-cut-restore-finished-in-another-role-is-marked
+  "A restore that was cut has deleted the store's files: whoever opens
+it next finishes it, and marks what is a device's."
+  (with-rst-device (g root)
+    ;; It pulled before its checkpoint and has no op of its own: an
+    ;; open in another role refuses a peer's op to finish (GH #10115).
+    (pv-ship g (gen-id) (pv-data "pulled" 0 1))
+    (graph-db:checkpoint-graph g)
+    (with-rst-power-loss (copy root :damage #'%rst-zero-heap)
+      (is-true (%rst-cut-device-restore copy 2))
+      (let ((plain (handler-bind ((warning #'muffle-warning))
+                     (open-graph *pv-graph-name* copy
+                                 :buffer-pool-size 1000
+                                 :if-not-closed :recover))))
+        (close-graph plain :snapshot-p nil))
+      (is (equal *rst-both-marks* (%rst-marks copy))))))
+
+(test a-restored-device-stays-marked-across-a-clean-close
+  (with-rst-device (g root)
+    (with-transaction ()
+      (make-pv-doc :title "mine" :embedding (pv-vec 1 1)))
+    (graph-db:checkpoint-graph g)
+    (pv-ship g (gen-id) (pv-data "pulled" 0 1))
+    (with-rst-power-loss (copy root :damage #'%rst-zero-heap)
+      (close-graph (%rst-open-device copy) :snapshot-p nil)
+      ;; The close took the pull's marker up, and not the sync's.
+      (is (equal '("resync-needed.dat") (%rst-marks copy)))
+      (let ((third (apply #'open-graph *pv-graph-name* copy
+                          (%rst-device-keys))))
+        (unwind-protect
+             (is-true (probe-file
+                       (graph-db::peer-resync-needed-file third)))
+          (close-graph third :snapshot-p nil))))))
+
+;;; A node that was there at the checkpoint, changed by a lost pull,
+;;; then edited by the device: its indexes are built again.
+
+(defun %rst-ship-as-hub (g class id data)
+  "Apply the vertex ID of CLASS with DATA, an alist, as the hub ships
+it."
+  (let ((n (graph-db::%make-vertex
+            :class class :id id :revision 0
+            :type-id (graph-db::node-type-id
+                      (graph-db::lookup-node-type-by-name
+                       class :vertex :graph g)))))
+    (setf (graph-db::data n) data)
+    (graph-db::apply-peer-create-writes
+     g 7777 (list (make-instance 'graph-db::tx-create :node n))
+     *pu-hub-origin*)
+    id))
+
+(test a-restored-device-s-indexes-are-built-again
+  (with-rst-device (g root :name *pu-graph-name*)
+    (let ((mine (id (with-transaction ()
+                      (make-pu-user :code "c1" :email "v1")))))
+      ;; No pull before it: its copy has no pull-pending.dat.
+      (graph-db:checkpoint-graph g)
+      ;; The hub's edit of the node, which the restore loses.
+      (%rst-ship-as-hub g 'pu-user mine
+                        (list (cons :code "c1") (cons :email "v2")))
+      (with-transaction ()
+        (let ((copy (copy (lookup-vertex mine))))
+          (setf (pu-email copy) "v3")
+          (save copy)))
+      (with-rst-power-loss (copy root :damage #'%rst-zero-heap)
+        (multiple-value-bind (again warnings)
+            (%rst-open-device copy *pu-graph-name*)
+          (let ((*graph* again))
+            (is-true (%rst-restored warnings))
+            (is (equal "v3" (pu-email (lookup-vertex mine))))
+            ;; The checkpoint's value is free, the replayed one held.
+            (finishes (with-transaction ()
+                        (make-pu-user :code "c2" :email "v1")))
+            (signals graph-db:unique-constraint-violation
+              (with-transaction ()
+                (make-pu-user :code "c3" :email "v3")))))))))
+
+;;; The push after a restore: the push-ack goes back, and the log may
+;;; begin above it.
+
+(test a-restored-device-pushes-from-where-its-log-begins
+  (%tl-with ((graph-db::*log-segment-size* 4096))
+    (with-rst-device (g root)
+      (flet ((own (n)
+               (dotimes (i n)
+                 (with-transaction ()
+                   (make-pv-doc :title (format nil "t~D" i)
+                                :embedding (pv-vec 1 0))))))
+        (own 40)
+        (let ((acked (graph-db::commit-log-highest-id
+                      (graph-db::commit-log g))))
+          ;; Its copy holds the push-ack of before any ack.
+          (graph-db:checkpoint-graph g)
+          (graph-db::persist-peer-push-ack acked g)
+          (own 3)
+          (graph-db::retire-log g)
+          (is (plusp (graph-db::commit-log-starts-above
+                      (graph-db::commit-log g)))
+              "no segment went")
+          (with-rst-power-loss (copy root :damage #'%rst-zero-heap)
+            (multiple-value-bind (again warnings)
+                (%rst-open-device copy)
+              (is-true (%rst-restored warnings))
+              (is (= 0 (graph-db::load-peer-push-ack again)))
+              (is (plusp (graph-db::commit-log-starts-above
+                          (graph-db::commit-log again))))
+              (let ((n (pv-unpushed again)))
+                (is (= n (count-if #'third (%pf-ops again))))
+                (is (<= 3 n 42))))))))))
+
+;;; An edge whose end a lost pull brought, under a view that reads the
+;;; end: the engine stands the dangling edge, and so must the view.
+
+(defparameter *rst-view-graph-name* :graph-db-rst-view-test)
+
+(eval-when (:load-toplevel :execute)
+  (setf (gethash *rst-view-graph-name* graph-db::*schema-node-metadata*)
+        nil))
+
+(def-vertex rv-doc ()
+  ((title))
+  :graph-db-rst-view-test)
+
+(def-edge rv-cites ()
+  ((note))
+  :graph-db-rst-view-test)
+
+;; What the view's function yielded, newest first.
+(defvar *rst-rv-yielded* '())
+
+;; True to have the view's function signal.
+(defvar *rst-rv-fail* nil)
+
+(defun %rst-rv-keys (g &rest keys)
+  (apply #'map-view
+         (lambda (key id value)
+           (declare (ignore id value))
+           key)
+         'rv-cites 'rv-end-title :graph g :collect-p t keys))
+
+(test a-view-over-an-edge-whose-end-is-gone-is-built
+  "A reader leaves out an edge whose end is not there, and the view's
+function is called on it all the same: it must stand the missing end."
+  (with-rst-device (g root :name *rst-view-graph-name*)
+    ;; In the store once it is made (GH #10126).
+    (def-view rv-end-title :lessp (rv-cites :graph-db-rst-view-test)
+      (:map
+       (lambda (edge)
+         (when *rst-rv-fail*
+           (error "the view's function fails"))
+         (let* ((end (lookup-vertex (to edge)))
+                (key (if end (slot-value end 'title) "gone")))
+           (push key *rst-rv-yielded*)
+           (yield key nil)))))
+    (let ((mine (with-transaction () (make-rv-doc :title "mine"))))
+      (graph-db:checkpoint-graph g)
+      (let ((pulled (%rst-ship-as-hub g 'rv-doc (gen-id)
+                                      (list (cons :title "pulled")))))
+        (with-transaction ()
+          (make-rv-cites :from mine :to (lookup-vertex pulled)
+                         :note "n"))
+        (is (equal '("pulled") (%rst-rv-keys g)))
+        (with-rst-power-loss (copy root :damage #'%rst-zero-heap)
+          (setf *rst-rv-yielded* '())
+          (multiple-value-bind (again warnings)
+              (%rst-open-device copy *rst-view-graph-name*)
+            (let ((*graph* again))
+              (is-true (%rst-restored warnings))
+              (is (null (lookup-vertex pulled)))
+              (is-true (member "gone" *rst-rv-yielded* :test #'string=))
+              (is (equal '() (%rst-rv-keys again)))
+              ;; The full sync ships the end again, and at its end the
+              ;; view is built once more: it had left the edge out.
+              (%rst-ship-as-hub again 'rv-doc pulled
+                                (list (cons :title "pulled")))
+              ;; A view's function that signals does not fail the
+              ;; sync: the mark stays, for a full sync to come again.
+              (let ((*rst-rv-fail* t))
+                (is (null (graph-db::finish-lost-pull-resync again))))
+              (is-true (member "resync-needed.dat" (%rst-marks copy)
+                               :test #'string=))
+              (is-true (graph-db::finish-lost-pull-resync again))
+              (is (equal '("pulled") (%rst-rv-keys again)))
+              (is (equal '("pull-pending.dat")
+                         (%rst-marks copy))))))))))
+
+(test an-edge-to-a-lost-pull-s-node-is-found-by-its-vector-after-the-sync
+  (with-rst-device (g root)
+    (let ((mine (with-transaction ()
+                  (make-pv-doc :title "mine" :embedding (pv-vec 1 0))))
+          (edge nil))
+      (graph-db:checkpoint-graph g)
+      (let ((pulled (pv-ship g (gen-id) (pv-data "pulled" 0 1))))
+        (setf edge (id (with-transaction ()
+                         (make-pv-cites :from mine
+                                        :to (lookup-vertex pulled)
+                                        :embedding (pv-vec 0.5 0.5)))))
+        (with-rst-power-loss (copy root :damage #'%rst-zero-heap)
+          (multiple-value-bind (again warnings) (%rst-open-device copy)
+            (let ((*graph* again))
+              (is-true (%rst-restored warnings))
+              (pv-ship again pulled (pv-data "pulled" 0 1))
+              (graph-db::finish-lost-pull-resync again)
+              (is (equalp (list edge)
+                          (pv-hits again (pv-vec 0.5 0.5)
+                                   'pv-cites))))))))))
+
+(test a-store-marked-for-a-full-sync-reads-as-a-device-s
+  "Restored from a checkpoint older than its first pull and closed
+cleanly, a device's store has no other file that says so."
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (is-false (graph-db::%device-store-p root))
+      (graph-db::%touch-file
+       (concatenate 'string root "resync-needed.dat"))
+      (is-true (graph-db::%device-store-p root)))))
