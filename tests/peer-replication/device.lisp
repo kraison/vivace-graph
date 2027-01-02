@@ -152,6 +152,11 @@
             (when (and (uiop:getenv "REPL_DEVICE_MEMORY")
                        (not (uiop:getenv "REPL_DEVICE_LAZY")))
               (checkpoint-memory-graph g))
+            ;; On disk, a checkpoint with Item-1: the restore below
+            ;; brings it back, and its full sync must purge it again
+            ;; (GH #10121).
+            (unless (uiop:getenv "REPL_DEVICE_MEMORY")
+              (checkpoint-graph g))
             (write-flag "phase1-verified")
 
             ;; --- PHASE 2: scope exit -> purge ---
@@ -206,6 +211,18 @@
           ;; and confirm (a) OPEN built NO live node (all LZNODE blobs) and (b) the
           ;; retained depot+inspection still materialize correctly on first
           ;; access.
+          ;; --- RESTORE, its first half (GH #10121): an edit of the
+          ;; device's own that the hub has not had, then the store's
+          ;; directory as a power loss at this moment would leave it.
+          (unless (uiop:getenv "REPL_DEVICE_MEMORY")
+            (with-transaction ()
+              (let ((v (copy (first (map-vertices
+                                     #'identity g :collect-p t
+                                     :vertex-type 'p-inspection)))))
+                (setf (slot-value v 'note) "the device's note")
+                (save v)))
+            (ensure-directories-exist (dflag "device-restored/"))
+            (%copy-directory-tree dir (dflag "device-restored/")))
           (if (uiop:getenv "REPL_DEVICE_LAZY")
               (progn
                 (checkpoint-memory-graph g)
@@ -255,6 +272,66 @@
                   (check (= 0 (n 'p-item))
                          "lost pull: the resync purges Item-1 (got ~D)"
                          (n 'p-item))))
+              (close-graph g2 :snapshot-p nil)))
+          ;; --- RESTORE, its second half: the copy is opened in another
+          ;; boot of the machine.  Its files are put back from the
+          ;; checkpoint of phase 1, its own edit is replayed, and its
+          ;; next sync is a full one.
+          (unless (uiop:getenv "REPL_DEVICE_MEMORY")
+            (let* ((copy (dflag "device-restored/"))
+                   (real (fdefinition 'boot-identity))
+                   (restored nil)
+                   (g2 (unwind-protect
+                            (progn
+                              (setf (fdefinition 'boot-identity)
+                                    (constantly "another-boot"))
+                              (handler-bind
+                                  ((store-restored-warning
+                                     (lambda (w)
+                                       (declare (ignore w))
+                                       (setf restored t))))
+                                (open-graph :peer-test-app copy
+                                            :if-not-closed :recover
+                                            :peer-role :device
+                                            :origin-id *device-origin*
+                                            :peer-host host
+                                            :replication-port port
+                                            :replication-key "peer-secret"
+                                            :buffer-pool-size 1000)))
+                         (setf (fdefinition 'boot-identity) real))))
+              (flet ((n (type)
+                       (length (map-vertices #'identity g2 :collect-p t
+                                                           :vertex-type type)))
+                     (inspection (slot)
+                       (let ((v (first (map-vertices
+                                        #'identity g2 :collect-p t
+                                        :vertex-type 'p-inspection))))
+                         (and v (slot-value v slot)))))
+                (let ((*graph* g2))
+                  (check restored
+                         "restore: the store was put back from its checkpoint")
+                  (check (= 1 (n 'p-item))
+                         "restore: the checkpoint's Item-1 is back (got ~D)"
+                         (n 'p-item))
+                  (check (equal "the device's note" (inspection 'note))
+                         "restore: the device's own edit is replayed (~S)"
+                         (inspection 'note))
+                  (check (probe-file (peer-resync-needed-file g2))
+                         "restore: the store is marked for a full sync")
+                  (peer-sync g2)
+                  (check (and (= 1 (n 'p-depot)) (= 1 (n 'p-inspection)))
+                         "restore: the depot and the inspection are there")
+                  (check (= 0 (n 'p-item))
+                         "restore: the full sync purges Item-1 (got ~D)"
+                         (n 'p-item))
+                  (check (equal "the device's note" (inspection 'note))
+                         "restore: the own edit is there after the sync (~S)"
+                         (inspection 'note))
+                  (check (equal "Inspection-9" (inspection 'name))
+                         "restore: with the hub's name of the inspection (~S)"
+                         (inspection 'name))
+                  (check (not (probe-file (peer-resync-needed-file g2)))
+                         "restore: the mark of a full sync is gone")))
               (close-graph g2 :snapshot-p nil)))))
       (write-flag "device-done")
       (if (zerop *fails*)

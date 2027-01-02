@@ -19,7 +19,10 @@
 
 (def-vertex p-inspection ()
   ((name :type string)
-   (disclosable :type integer))
+   (disclosable :type integer)
+   ;; The device's own edit in the restore phase (GH #10121): the hub
+   ;; rewrites NAME and its export reads DISCLOSABLE.
+   (note))
   :peer-test-app)
 
 (def-vertex p-item ()
