@@ -2084,3 +2084,33 @@ and its warnings."
            (lambda () (graph-db::restore-from-checkpoint copy id)))
           (is (= 1 with-note))
           (is (= 0 without)))))))
+
+;;; A device's restore (GH #10121).
+
+(test a-hub-s-replay-does-not-make-up-a-node
+  "Only a device's replay reconciles: nothing takes a node out of a
+hub's files without a record, and a record of one that is gone is
+damage."
+  (with-temp-directory (dir)
+    (%rst-hub-reset)
+    (let* ((root (namestring dir))
+           (g (apply #'make-graph *pv-graph-name* root (%rst-hub-keys)))
+           (made nil))
+      (unwind-protect
+           (let ((*graph* g))
+             (setf made (id (with-transaction ()
+                              (make-pv-doc :title "t"
+                                           :embedding (pv-vec 1 0)))))
+             (with-transaction ()
+               (let ((copy (copy (lookup-vertex made))))
+                 (setf (slot-value copy 'title) "u")
+                 (save copy)))
+             (graph-db::with-pull-lock (g)
+               (graph-db::peer-purge-node g (lookup-vertex made)))
+             (is (null (lookup-vertex made))))
+        (close-graph g :snapshot-p nil))
+      (leave-last-commit-to-replay g)
+      (unwind-protect
+           (signals graph-db::nonexistent-key-error
+             (apply #'open-graph *pv-graph-name* root (%rst-hub-keys)))
+        (%rst-hub-reset)))))

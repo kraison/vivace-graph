@@ -294,3 +294,155 @@ what was purged."
         (is-true (bt:wait-on-semaphore done :timeout 10))
         (is (= 2 (regenerate-vector-segments g))))
       (is (equalp (list b a) (pv-hits g (pv-vec 1 0)))))))
+
+;;; A device's replay of its own op on a node that is not in the store
+;;; (GH #10121): what a restore from an older checkpoint leaves of a pull.
+
+(defun pv-titles (g)
+  (sort (map-vertices (lambda (v) (slot-value v 'title)) g
+                      :collect-p t :vertex-type 'pv-doc)
+        #'string<))
+
+(defun pv-unpushed (g)
+  "How many ops of its own the device G has to push."
+  (let ((n 0))
+    (graph-db::map-unpushed-ops (lambda (&rest packets)
+                                  (declare (ignore packets))
+                                  (incf n))
+                                g)
+    n))
+
+(defun %pv-replay-after-lost-pull (kind check)
+  "Ship a node to a device on disk, make the device's own op of KIND
+on it (:update, :delete or :edge), take the node out of the files with
+no record, and open the store so that the op is replayed.  CHECK is
+called with the open graph, the node's id and the op's own node's id."
+  (with-temp-directory (temp)
+    (let* ((dir (namestring temp))
+           (g (pv-open #'make-graph dir))
+           (pulled (gen-id))
+           (own nil))
+      (unwind-protect
+           (let ((*graph* g))
+             (pv-ship g pulled (pv-data "pulled" 0.5 0.5))
+             (ecase kind
+               (:update
+                (with-transaction ()
+                  (let ((copy (copy (lookup-vertex pulled))))
+                    (setf (slot-value copy 'title) "edited")
+                    (save copy))))
+               (:delete
+                (with-transaction ()
+                  (mark-deleted (lookup-vertex pulled))))
+               (:edge
+                (let ((mine (with-transaction ()
+                              (make-pv-doc :title "mine"
+                                           :embedding (pv-vec 1 0)))))
+                  (setf own
+                        (id (with-transaction ()
+                              (make-pv-cites
+                               :from mine :to (lookup-vertex pulled)
+                               :embedding (pv-vec 0 1))))))))
+             (graph-db::apply-peer-purge g (list pulled))
+             (assert (null (lookup-vertex pulled))))
+        (close-graph g :snapshot-p nil))
+      (leave-last-commit-to-replay g)
+      (let ((again (pv-open #'open-graph dir)))
+        (unwind-protect
+             (let ((*graph* again))
+               (funcall check again pulled own))
+          (close-graph again :snapshot-p nil))))))
+
+(test a-device-s-replayed-update-of-a-node-that-is-gone-makes-it
+  (%pv-replay-after-lost-pull
+   :update
+   (lambda (g pulled own)
+     (declare (ignore own))
+     (let ((node (lookup-vertex pulled)))
+       (is-true node)
+       (is (equal "edited" (and node (slot-value node 'title)))))
+     (is (equal '("edited") (pv-titles g)))
+     (is-true (member pulled (pv-hits g (pv-vec 0.5 0.5))
+                      :test #'equalp))
+     (is (= 1 (pv-unpushed g))))))
+
+(test a-device-s-replayed-delete-of-a-node-that-is-gone-is-dropped
+  (%pv-replay-after-lost-pull
+   :delete
+   (lambda (g pulled own)
+     (declare (ignore own))
+     (is (null (lookup-vertex pulled)))
+     (is (equal '() (pv-titles g)))
+     (is (= 1 (pv-unpushed g))))))
+
+(test a-device-s-replayed-edge-to-a-node-that-is-gone-opens
+  (%pv-replay-after-lost-pull
+   :edge
+   (lambda (g pulled own)
+     (declare (ignore g))
+     (is-true (lookup-edge own))
+     (is (null (lookup-vertex pulled))))))
+
+(test reconcile-absent-writes-keeps-a-delete-of-a-node-the-list-makes
+  "A transaction can make a node and delete it: both writes are in its
+record, the create first, and the node is not in the store yet."
+  (with-pv-device (g dir)
+    (flet ((a-node (id title) (pv-node g id (pv-data title 1 0)))
+           (a-write (class node)
+             (make-instance class :node node :old-node node)))
+      (let* ((x (gen-id)) (y (gen-id)) (z (gen-id))
+             (w (pv-ship g (gen-id) (pv-data "w" 0 1)))
+             (create-x (make-instance 'graph-db::tx-create
+                                      :node (a-node x "x")))
+             (delete-x (a-write 'graph-db::tx-delete (a-node x "x")))
+             (update-y (pv-update g y (pv-data "y" 1 0)
+                                  (pv-data "y2" 1 0)))
+             (delete-z (a-write 'graph-db::tx-delete (a-node z "z")))
+             (update-w (pv-update g w (pv-data "w" 0 1)
+                                  (pv-data "w2" 0 1)))
+             (result (graph-db::reconcile-absent-writes
+                      (list create-x delete-x update-y delete-z update-w)
+                      g)))
+        (is (= 4 (length result)))
+        (is (eq create-x (first result)))
+        (is (eq delete-x (second result)))
+        (is (eq 'graph-db::tx-create (type-of (third result))))
+        (is (equalp y (id (graph-db::node (third result)))))
+        (is (eq update-w (fourth result)))
+        ;; A later write of a node that an update made.
+        (let ((twice (graph-db::reconcile-absent-writes
+                      (list update-y delete-x) g)))
+          (is (= 1 (length twice))))
+        (let ((after (graph-db::reconcile-absent-writes
+                      (list update-y
+                            (a-write 'graph-db::tx-delete (a-node y "y2")))
+                      g)))
+          (is (= 2 (length after)))
+          (is (eq 'graph-db::tx-delete (type-of (second after)))))))))
+
+(test a-device-s-replay-of-a-node-made-and-deleted-leaves-a-tombstone
+  (with-temp-directory (temp)
+    (let* ((dir (namestring temp))
+           (g (pv-open #'make-graph dir))
+           (made nil))
+      (unwind-protect
+           (let ((*graph* g))
+             (with-transaction ()
+               (let ((n (make-pv-doc :title "brief"
+                                     :embedding (pv-vec 1 0))))
+                 (setf made (id n))
+                 (mark-deleted n)))
+             (is-true (lookup-vertex made))
+             ;; As a restore from an older checkpoint leaves it.
+             (graph-db::apply-peer-purge g (list made))
+             (is (null (lookup-vertex made))))
+        (close-graph g :snapshot-p nil))
+      (leave-last-commit-to-replay g)
+      (let ((again (pv-open #'open-graph dir)))
+        (unwind-protect
+             (let* ((*graph* again)
+                    (node (lookup-vertex made)))
+               (is-true node)
+               (is-true (and node (graph-db::deleted-p node)))
+               (is (equal '() (pv-titles again))))
+          (close-graph again :snapshot-p nil))))))

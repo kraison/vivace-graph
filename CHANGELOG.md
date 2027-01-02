@@ -334,6 +334,19 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Changed
 
+- **A device's replay reconciles its own ops with what the store
+  holds** (#10121). What a device pulled has no record in its log, so
+  a memory device that is killed, and any device put back from a
+  checkpoint, can replay an op of its own on a node that is not in
+  the store. An update of such a node now makes it, and a delete of
+  one is dropped; the full sync that follows brings the rest. On disk
+  the update failed the open with `nonexistent-key-error`. In memory
+  the edited node was found by its id and was in no scan by type, and
+  a deleted one was found as a tombstone: the edited node is now in
+  the scans, and the deleted one is not in the store. A node that one
+  transaction made and deleted is replayed as before. A hub's, a
+  slave's and a plain store's replay are unchanged.
+
 - **A memory graph's checkpoint copies the files beside its image
   first, then writes the image, and its open restores those files
   after a power loss** (#10120). The image is written whole and is

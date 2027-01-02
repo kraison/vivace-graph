@@ -190,6 +190,10 @@ vector of another width than its segment's signals.")
 the store's schema lacks is then adopted from the registry, as its
 first write adopted it (ADOPT-NODE-TYPE-BY-ID, GH #10120).")
 
+(defvar *reconcile-absent-writes* nil
+  "True while a device's log is replayed: a write of a node that is
+not in the store is reconciled (RECONCILE-ABSENT-WRITES, GH #10121).")
+
 (defvar *replay-count-cell* nil
   "A cons whose car an open of a memory graph sets to the number of
 log records it replayed, when it restored the files beside its image

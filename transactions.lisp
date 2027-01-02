@@ -2143,6 +2143,37 @@ With no FILTER, returns WRITES unchanged."
                               graph)
             when reconciled collect it)))
 
+(defun %device-replay-p (graph)
+  "True for a device's store, whose replay reconciles (GH #10121)."
+  (and (peer-graph-p graph) (eq (peer-role graph) :device) t))
+
+(defun reconcile-absent-writes (writes graph)
+  "WRITES as a device's replay applies them (GH #10121).  What a device
+pulled has no log record, so a restore from a checkpoint, or a kill of
+a memory device, leaves ops of its own on nodes that are not in the
+store: an update of one becomes a create, and a delete of one is left
+out.  The full sync that follows brings the rest.  A node that an
+earlier write of WRITES makes is there: a transaction can make a node
+and delete it."
+  (let ((made (make-hash-table :test 'equalp)))
+    (flet ((there-p (node)
+             (or (gethash (id node) made)
+                 (%slave-current-node node graph))))
+      (loop for write in writes
+            for node = (node write)
+            ;; TX-DELETE is a TX-UPDATE: it is matched first.
+            append (typecase write
+                     (tx-delete (and (there-p node) (list write)))
+                     (tx-update
+                      (cond ((there-p node) (list write))
+                            (t (setf (gethash (id node) made) t)
+                               (list (make-instance 'tx-create
+                                                    :node node)))))
+                     (tx-create
+                      (setf (gethash (id node) made) t)
+                      (list write))
+                     (t (list write)))))))
+
 (defgeneric write-plan-of (transaction)
   (:documentation "TRANSACTION's plan, or NIL: a replay, a slave, a
 restore and a pull have none, and call the application's code as they
@@ -2178,6 +2209,9 @@ write (GH #10046).")
         (when (and (slave-graph-p graph) (null plan))
           (setq writes (reconcile-slave-writes
                         writes (replication-filter graph) graph)))
+        ;; A device's replay: what it pulled has no record (GH #10121).
+        (when *reconcile-absent-writes*
+          (setq writes (reconcile-absent-writes writes graph)))
         ;; The counts are planned and recorded before a write reaches
         ;; the heap, and set in the count pass's place (GH #521).
         (setq count-pass (prepare-count-pass transaction writes graph))
@@ -4813,6 +4847,7 @@ newest's count work can be in doubt (GH #521)."
            (*peer-rehome-op* op)
            (*add-to-indexes-unless-present-p* t)
            (*skip-list-sole-writer-p* t)
+           (*reconcile-absent-writes* (%device-replay-p graph))
            (*count-replay* (count-replay-mode graph id newest-p)))
       (with-warnings-after
         (with-id-file (graph)
@@ -4924,6 +4959,7 @@ the newest file's count work can be in doubt (GH #521, design C3)."
          ;; Nothing else writes during a replay, so a half-spliced
          ;; skip-list node is a killed writer's (GH #527).
          (*skip-list-sole-writer-p* t)
+         (*reconcile-absent-writes* (%device-replay-p graph))
          (*count-replay*
            (count-replay-mode graph (transaction-id transaction)
                               newest-p)))
