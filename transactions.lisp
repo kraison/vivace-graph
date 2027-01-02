@@ -2169,10 +2169,10 @@ and delete it."
                             (t (setf (gethash (id node) made) t)
                                (list (make-instance 'tx-create
                                                     :node node)))))
-                     (tx-create
+                     ;; A create: what it makes is there.
+                     (t
                       (setf (gethash (id node) made) t)
-                      (list write))
-                     (t (list write)))))))
+                      (list write)))))))
 
 (defgeneric write-plan-of (transaction)
   (:documentation "TRANSACTION's plan, or NIL: a replay, a slave, a
