@@ -1250,6 +1250,8 @@ A writer's wait at the gate is open to its caller's time limit (~sb-sys:with-dea
 
 A checkpoint cannot be asked for from inside a write of the same store: it would wait for itself. From a view's ~:map~ function during a rebuild, a commit validator, or any code that holds the store's manager lock, ~checkpoint-graph~ signals ~checkpoint-inside-write-error~, and so does ~close-graph~ from there while a checkpoint is being taken, which waits for that very thread. An after-commit hook is outside the write and may ask.
 
+*The copy on macOS is a set of clones.* macOS says of a file that some process has mapped that it has no holes, so a copy of a running store's files read every reservation whole: about six seconds for an empty store on a laptop, with its writers held, where Linux takes a tenth of one (#10128). Where the system has ~clonefile~ the checkpoint therefore writes the store's mappings back to the file system (~msync~; its writers are held, so nothing is written after) and clones each file: a clone shares the file's blocks, and the volume copies a block only when the store or the checkpoint is written afterwards. It takes milliseconds and no room at first; the room is used as the store changes, up to what a copy would have taken. A volume that has no clones (one that is not APFS) refuses, and that file is copied as before. Linux and Windows copy as before: Linux reports a mapped file's holes.
+
 *For code that writes a store's file by itself* (an add-on, a new index): the rule, and the test switch that catches a writer which forgot it, are in ~docs/codebase-notes.md~, "A new writer of a store's file".
 
 * Part III: Querying and Indexing
