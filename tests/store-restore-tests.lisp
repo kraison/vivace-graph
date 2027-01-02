@@ -2495,3 +2495,13 @@ function is called on it all the same: it must stand the missing end."
               (is (equalp (list edge)
                           (pv-hits again (pv-vec 0.5 0.5)
                                    'pv-cites))))))))))
+
+(test a-store-marked-for-a-full-sync-reads-as-a-device-s
+  "Restored from a checkpoint older than its first pull and closed
+cleanly, a device's store has no other file that says so."
+  (with-temp-directory (dir)
+    (let ((root (namestring dir)))
+      (is-false (graph-db::%device-store-p root))
+      (graph-db::%touch-file
+       (concatenate 'string root "resync-needed.dat"))
+      (is-true (graph-db::%device-store-p root)))))
