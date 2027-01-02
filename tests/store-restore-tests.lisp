@@ -316,8 +316,12 @@ COMMIT-PLAN-SUITE)."
       (let ((copy (namestring dir)))
         (graph-db::%copy-directory-tree root dir)
         (let ((*graph* (%ck-open copy)))
-          (is (equal '(3 3) (%rst-counts copy)))
-          (is (equal '(("a" . 1)) (%ck-things *graph*))))))))
+          (unwind-protect
+               (progn
+                 (is (equal '(3 3) (%rst-counts copy)))
+                 (is (equal '(("a" . 1)) (%ck-things *graph*))))
+            ;; Before its folder goes (CI run 114).
+            (%ck-reset)))))))
 
 (test gate-holds-a-counted-change
   (dolist (memory '(nil t))
@@ -434,12 +438,14 @@ COMMIT-PLAN-SUITE)."
 
 (defmacro with-rst-copy ((copy root) &body body)
   "BODY with COPY the namestring of a copy of the directory ROOT as it
-is now: what a kill, or a power loss, would leave."
+is now: what a kill, or a power loss, would leave.  A store that BODY
+leaves open in the copy is closed before the copy goes."
   (let ((dir (gensym "DIR")))
     `(with-temp-directory (,dir)
        (graph-db::%copy-directory-tree ,root ,dir)
        (let ((,copy (namestring ,dir)))
-         ,@body))))
+         (unwind-protect (progn ,@body)
+           (%ck-close-under ,dir))))))
 
 (test a-damaged-checkpoint-is-not-used
   (with-ck-graph (g root)

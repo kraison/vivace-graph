@@ -251,6 +251,11 @@ Scratch locations differ between the two generations of tests:
     function the branch changed (`git grep -l NAME tests/`): #10120's
     merge went red on this and on `commit-plan-suite`, which drops a
     view inside a commit;
+  - a test that opens a store in a temporary folder closes it before
+    the folder goes: a close after that fails, `ignore-errors` hides
+    it, and the store's twenty files stay open until macOS's limit
+    stops the suites that follow (`with-rst-copy` and `with-ck-copy`
+    close what is open under their copy; #10120, CI run 114);
   - a test cannot cut the power: it copies a store's directory while
     the store is open and opens the copy under another boot identity
     (`with-cj-boot`; `with-sfl-copy` in `tests/store-flush-tests.lisp`;
