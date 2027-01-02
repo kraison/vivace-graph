@@ -2144,8 +2144,9 @@ With no FILTER, returns WRITES unchanged."
             when reconciled collect it)))
 
 (defun %device-replay-p (graph)
-  "True for a device's store, whose replay reconciles (GH #10121)."
-  (and (peer-graph-p graph) (eq (peer-role graph) :device) t))
+  "GRAPH when it is a device's store, whose replay reconciles, else NIL
+(GH #10121)."
+  (and (peer-graph-p graph) (eq (peer-role graph) :device) graph))
 
 (defun reconcile-absent-writes (writes graph)
   "WRITES as a device's replay applies them (GH #10121).  What a device
@@ -2154,25 +2155,33 @@ a memory device, leaves ops of its own on nodes that are not in the
 store: an update of one becomes a create, and a delete of one is left
 out.  The full sync that follows brings the rest.  A node that an
 earlier write of WRITES makes is there: a transaction can make a node
-and delete it."
-  (let ((made (make-hash-table :test 'equalp)))
+and delete it.  => the writes, and true when one was changed or left
+out: a pull was lost."
+  (let ((made (make-hash-table :test 'equalp))
+        (lost-p nil))
     (flet ((there-p (node)
              (or (gethash (id node) made)
                  (%slave-current-node node graph))))
-      (loop for write in writes
-            for node = (node write)
-            ;; TX-DELETE is a TX-UPDATE: it is matched first.
-            append (typecase write
-                     (tx-delete (and (there-p node) (list write)))
-                     (tx-update
-                      (cond ((there-p node) (list write))
-                            (t (setf (gethash (id node) made) t)
-                               (list (make-instance 'tx-create
-                                                    :node node)))))
-                     ;; A create: what it makes is there.
-                     (t
-                      (setf (gethash (id node) made) t)
-                      (list write)))))))
+      (values
+       (loop for write in writes
+             for node = (node write)
+             ;; TX-DELETE is a TX-UPDATE: it is matched first.
+             append (typecase write
+                      (tx-delete
+                       (cond ((there-p node) (list write))
+                             (t (setf lost-p t)
+                                nil)))
+                      (tx-update
+                       (cond ((there-p node) (list write))
+                             (t (setf (gethash (id node) made) t
+                                      lost-p t)
+                                (list (make-instance 'tx-create
+                                                     :node node)))))
+                      ;; A create: what it makes is there.
+                      (t
+                       (setf (gethash (id node) made) t)
+                       (list write))))
+       lost-p))))
 
 (defgeneric write-plan-of (transaction)
   (:documentation "TRANSACTION's plan, or NIL: a replay, a slave, a
@@ -2209,9 +2218,17 @@ write (GH #10046).")
         (when (and (slave-graph-p graph) (null plan))
           (setq writes (reconcile-slave-writes
                         writes (replication-filter graph) graph)))
-        ;; A device's replay: what it pulled has no record (GH #10121).
-        (when *reconcile-absent-writes*
-          (setq writes (reconcile-absent-writes writes graph)))
+        ;; A device's replay: what it pulled has no record.  A write
+        ;; that had to be reconciled shows that a pull was lost, with
+        ;; or without a restore: the store is marked for a full sync
+        ;; before the write is applied (GH #10121).
+        (when (eq *reconcile-absent-writes* graph)
+          (multiple-value-bind (reconciled lost-p)
+              (reconcile-absent-writes writes graph)
+            (setq writes reconciled)
+            (when (and lost-p
+                       (not (probe-file (peer-resync-needed-file graph))))
+              (%mark-device-restored (location graph)))))
         ;; The counts are planned and recorded before a write reaches
         ;; the heap, and set in the count pass's place (GH #521).
         (setq count-pass (prepare-count-pass transaction writes graph))
@@ -2878,7 +2895,8 @@ is a full resync."
 
 (defun %mark-device-restored (location)
   "Put down the two marks of the device's store at LOCATION, which was
-put back from a checkpoint, each flushed: what it pulled since is gone.
+put back from a checkpoint, or whose replay met an op of its own on a
+node that is not there, each flushed: what it pulled since is gone.
 Its open builds its views and indexes again from the nodes
 (REPAIR-CUT-PULL), and its next PEER-SYNC is a full resync.  Before
 anything of the store is open (GH #10121)."

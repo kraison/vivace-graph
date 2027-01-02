@@ -26,10 +26,13 @@ between releases; cutting a release renames it to the new version and dates it.
   had pulled and purges what the hub no longer ships. The device's
   own ops that were not pushed survive. The mark stays through a clean
   close, and goes when a sync ends with nothing deferred. At that end
-  the views and indexes are built once more (`finish-lost-pull-resync`):
-  a view and a vector segment leave out an edge whose end is not in the
-  store, and nothing put such an edge back when its end was shipped
-  again. A memory device that had lost a pull had the same gap.
+  the views and the vector segments are built once more
+  (`finish-lost-pull-resync`): both leave out an edge whose end is not
+  in the store, and nothing put such an edge back when its end was
+  shipped again. A memory device that had lost a pull had the same gap.
+  Commits wait for that rebuild; a view's function that signals in it
+  is logged and leaves the mark. The unique and spatial indexes are not
+  built again there (#10132).
   `compact-device` and `migrate-graph` carry the mark to the store they
   write: a device on disk had no such file before, and a compaction
   would have dropped it. A device's
@@ -368,8 +371,11 @@ between releases; cutting a release renames it to the new version and dates it.
   the edited node was found by its id and was in no scan by type, and
   a deleted one was found as a tombstone: the edited node is now in
   the scans, and the deleted one is not in the store. A node that one
-  transaction made and deleted is replayed as before. A hub's, a
-  slave's and a plain store's replay are unchanged.
+  transaction made and deleted is replayed as before. A write that
+  had to be reconciled shows that a pull was lost: the replay then
+  marks the store for a full sync itself, also where nothing was
+  restored (a power loss with no checkpoint). A hub's, a slave's and a
+  plain store's replay are unchanged.
 
 - **A memory graph's checkpoint copies the files beside its image
   first, then writes the image, and its open restores those files

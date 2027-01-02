@@ -312,6 +312,12 @@ what was purged."
                                 g)
     n))
 
+(defun pv-marks (g)
+  "Whether the device G's two marks of a lost pull are down: the
+pull's, then the full sync's."
+  (list (and (probe-file (graph-db::peer-pull-pending-file g)) t)
+        (and (probe-file (graph-db::peer-resync-needed-file g)) t)))
+
 (defun %pv-replay-after-lost-pull (kind check)
   "Ship a node to a device on disk, make the device's own op of KIND
 on it (:update, :delete or :edge), take the node out of the files with
@@ -364,7 +370,9 @@ called with the open graph, the node's id and the op's own node's id."
      (is (equal '("edited") (pv-titles g)))
      (is-true (member pulled (pv-hits g (pv-vec 0.5 0.5))
                       :test #'equalp))
-     (is (= 1 (pv-unpushed g))))))
+     (is (= 1 (pv-unpushed g)))
+     ;; A pull was lost, restore or none: a full sync is due.
+     (is (equal '(t t) (pv-marks g))))))
 
 (test a-device-s-replayed-delete-of-a-node-that-is-gone-is-dropped
   (%pv-replay-after-lost-pull
@@ -373,15 +381,74 @@ called with the open graph, the node's id and the op's own node's id."
      (declare (ignore own))
      (is (null (lookup-vertex pulled)))
      (is (equal '() (pv-titles g)))
-     (is (= 1 (pv-unpushed g))))))
+     (is (= 1 (pv-unpushed g)))
+     (is (equal '(t t) (pv-marks g))))))
 
 (test a-device-s-replayed-edge-to-a-node-that-is-gone-opens
+  "It passed before the rule: an edge's create reads no end."
   (%pv-replay-after-lost-pull
    :edge
    (lambda (g pulled own)
-     (declare (ignore g))
      (is-true (lookup-edge own))
-     (is (null (lookup-vertex pulled))))))
+     (is (null (lookup-vertex pulled)))
+     ;; Nothing was reconciled: the replay saw no loss.
+     (is (equal '(nil nil) (pv-marks g))))))
+
+(defun %pv-replay-of-a-lost-edge (kind check)
+  "As %PV-REPLAY-AFTER-LOST-PULL for a pulled edge between two pulled
+vertices: the device's own op of KIND on the edge is replayed when the
+edge is not in the store.  CHECK is called with the open graph, the
+edge's id and its two ends' ids."
+  (with-temp-directory (temp)
+    (let* ((dir (namestring temp))
+           (g (pv-open #'make-graph dir))
+           (from (gen-id)) (to (gen-id)) (edge (gen-id)))
+      (unwind-protect
+           (let ((*graph* g))
+             (pv-ship g from (pv-data "from" 1 0))
+             (pv-ship g to (pv-data "to" 0 1))
+             (pv-ship g edge `((:embedding . ,(pv-vec 0.5 0.5)))
+                      :from from :to to)
+             (ecase kind
+               (:update
+                (with-transaction ()
+                  (let ((copy (copy (lookup-edge edge))))
+                    (setf (slot-value copy 'embedding) (pv-vec 0.25 0.75))
+                    (save copy))))
+               (:delete
+                (with-transaction ()
+                  (mark-deleted (lookup-edge edge)))))
+             (graph-db::apply-peer-purge g (list edge))
+             (assert (null (lookup-edge edge))))
+        (close-graph g :snapshot-p nil))
+      (leave-last-commit-to-replay g)
+      (let ((again (pv-open #'open-graph dir)))
+        (unwind-protect
+             (let ((*graph* again))
+               (funcall check again edge from to))
+          (close-graph again :snapshot-p nil))))))
+
+(test a-device-s-replayed-update-of-an-edge-that-is-gone-makes-it
+  (%pv-replay-of-a-lost-edge
+   :update
+   (lambda (g edge from to)
+     (is-true (lookup-edge edge))
+     (is (equalp (list edge)
+                 (mapcar #'id (outgoing-edges (lookup-vertex from)))))
+     (is (equalp (list edge)
+                 (mapcar #'id (incoming-edges (lookup-vertex to)))))
+     (is (equalp (list edge)
+                 (pv-hits g (pv-vec 0.25 0.75) 'pv-cites)))
+     (is (equal '(t t) (pv-marks g))))))
+
+(test a-device-s-replayed-delete-of-an-edge-that-is-gone-is-dropped
+  (%pv-replay-of-a-lost-edge
+   :delete
+   (lambda (g edge from to)
+     (declare (ignore to))
+     (is (null (lookup-edge edge)))
+     (is (null (outgoing-edges (lookup-vertex from))))
+     (is (equal '(t t) (pv-marks g))))))
 
 (test reconcile-absent-writes-keeps-a-delete-of-a-node-the-list-makes
   "A transaction can make a node and delete it: both writes are in its
@@ -404,6 +471,13 @@ record, the create first, and the node is not in the store yet."
                       (list create-x delete-x update-y delete-z update-w)
                       g)))
         (is (= 4 (length result)))
+        ;; The second value: a write was changed or left out.
+        (is-true (nth-value 1 (graph-db::reconcile-absent-writes
+                               (list update-y) g)))
+        (is-true (nth-value 1 (graph-db::reconcile-absent-writes
+                               (list delete-z) g)))
+        (is-false (nth-value 1 (graph-db::reconcile-absent-writes
+                                (list create-x delete-x update-w) g)))
         (is (eq create-x (first result)))
         (is (eq delete-x (second result)))
         (is (eq 'graph-db::tx-create (type-of (third result))))
@@ -444,5 +518,7 @@ record, the create first, and the node is not in the store yet."
                     (node (lookup-vertex made)))
                (is-true node)
                (is-true (and node (graph-db::deleted-p node)))
-               (is (equal '() (pv-titles again))))
+               (is (equal '() (pv-titles again)))
+               ;; Nothing was reconciled.
+               (is (null (second (pv-marks again)))))
           (close-graph again :snapshot-p nil))))))

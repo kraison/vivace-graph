@@ -302,6 +302,10 @@
               (flet ((n (type)
                        (length (map-vertices #'identity g2 :collect-p t
                                                            :vertex-type type)))
+                     (names (type)
+                       (mapcar (lambda (v) (slot-value v 'name))
+                               (map-vertices #'identity g2 :collect-p t
+                                                           :vertex-type type)))
                      (inspection (slot)
                        (let ((v (first (map-vertices
                                         #'identity g2 :collect-p t
@@ -318,7 +322,23 @@
                          (inspection 'note))
                   (check (probe-file (peer-resync-needed-file g2))
                          "restore: the store is marked for a full sync")
+                  ;; No op of the device touches the depot: only the
+                  ;; full sync brings its later name.
+                  (check (equal '("Depot-1") (names 'p-depot))
+                         "restore: the checkpoint's depot (~S)"
+                         (names 'p-depot))
                   (peer-sync g2)
+                  (check (equal '("Depot-2") (names 'p-depot))
+                         "restore: the full sync brings the depot's name (~S)"
+                         (names 'p-depot))
+                  (check (zerop (let ((n 0))
+                                  (map-unpushed-ops
+                                   (lambda (&rest packets)
+                                     (declare (ignore packets))
+                                     (incf n))
+                                   g2)
+                                  n))
+                         "restore: the hub has had the device's edit")
                   (check (and (= 1 (n 'p-depot)) (= 1 (n 'p-inspection)))
                          "restore: the depot and the inspection are there")
                   (check (= 0 (n 'p-item))
@@ -328,7 +348,7 @@
                          "restore: the own edit is there after the sync (~S)"
                          (inspection 'note))
                   (check (equal "Inspection-9" (inspection 'name))
-                         "restore: with the hub's name of the inspection (~S)"
+                         "restore: and its name is the hub's still (~S)"
                          (inspection 'name))
                   (check (not (probe-file (peer-resync-needed-file g2)))
                          "restore: the mark of a full sync is gone")))

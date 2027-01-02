@@ -2446,6 +2446,9 @@ it."
 ;; What the view's function yielded, newest first.
 (defvar *rst-rv-yielded* '())
 
+;; True to have the view's function signal.
+(defvar *rst-rv-fail* nil)
+
 (defun %rst-rv-keys (g &rest keys)
   (apply #'map-view
          (lambda (key id value)
@@ -2461,6 +2464,8 @@ function is called on it all the same: it must stand the missing end."
     (def-view rv-end-title :lessp (rv-cites :graph-db-rst-view-test)
       (:map
        (lambda (edge)
+         (when *rst-rv-fail*
+           (error "the view's function fails"))
          (let* ((end (lookup-vertex (to edge)))
                 (key (if end (slot-value end 'title) "gone")))
            (push key *rst-rv-yielded*)
@@ -2486,7 +2491,13 @@ function is called on it all the same: it must stand the missing end."
               ;; view is built once more: it had left the edge out.
               (%rst-ship-as-hub again 'rv-doc pulled
                                 (list (cons :title "pulled")))
-              (graph-db::finish-lost-pull-resync again)
+              ;; A view's function that signals does not fail the
+              ;; sync: the mark stays, for a full sync to come again.
+              (let ((*rst-rv-fail* t))
+                (is (null (graph-db::finish-lost-pull-resync again))))
+              (is-true (member "resync-needed.dat" (%rst-marks copy)
+                               :test #'string=))
+              (is-true (graph-db::finish-lost-pull-resync again))
               (is (equal '("pulled") (%rst-rv-keys again)))
               (is (equal '("pull-pending.dat")
                          (%rst-marks copy))))))))))

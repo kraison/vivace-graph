@@ -2294,7 +2294,9 @@ resync with any is to be run again."
       (log:warn "peer-sync: ~D node~:P edited here during each of ~D pulls; ~
 the hub's state of them is still to come"
                 (length deferred) *peer-sync-sessions*))
-    ;; A deferred node holds back the purge of the full resync.
+    ;; A deferred node holds back the purge of the full resync.  At
+    ;; its end the views and vector segments are built once more, and
+    ;; commits wait for that (FINISH-LOST-PULL-RESYNC).
     (when (and lost-p (null deferred))
       (finish-lost-pull-resync graph))
     (list :created created :purged purged :deferred deferred)))
@@ -2308,19 +2310,33 @@ the hub's state of them is still to come"
   (regenerate-spatial-indexes graph)
   (regenerate-vector-segments graph))
 
+;; Tests swap it.
+(declaim (notinline finish-lost-pull-resync))
 (defun finish-lost-pull-resync (graph)
   "The full resync of the device GRAPH, which had lost what it pulled,
-has ended with nothing deferred.  What REPAIR-CUT-PULL built while nodes
-were missing is built again: a view and a vector segment leave out an
-edge whose end is not there, and nothing puts it back when the end is
-shipped again.  Then the mark is taken up, so a kill before that leaves
-a full resync to run again (GH #573, #10121)."
+has ended with nothing deferred.  The views and the vector segments are
+built once more: both leave out an edge whose end is not there, and
+nothing puts it back when the end is shipped again.  Both rebuilds
+stand readers, since the store is in use here.  The unique and spatial
+indexes are not built again: their rebuilds empty them under readers
+(GH #10132).  Then the mark is taken up.  A view's function that
+signals is logged and leaves the mark, and so does a kill: the next
+sync is a full one again.  => true when the mark went (GH #573,
+#10121)."
   (let ((mark (probe-file (peer-resync-needed-file graph))))
     (when mark
-      (let ((*graph* graph))
-        (%rebuild-from-nodes graph))
-      (with-store-gate (graph)
-        (%delete-file mark)))))
+      (handler-case
+          (let ((*graph* graph))
+            (regenerate-all-views graph)
+            (regenerate-vector-segments graph)
+            (with-store-gate (graph)
+              (%delete-file mark))
+            t)
+        (error (c)
+          (log:error "~A: its views could not be built again after a ~
+full resync (~A); the next sync is a full one again"
+                     (graph-name graph) c)
+          nil)))))
 
 (defun repair-cut-pull (graph)
   "Put right the device GRAPH, which a kill or an error stopped part way
