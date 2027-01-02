@@ -94,8 +94,7 @@ the run's from here."
   (let ((old (%rm-root m)))
     (%rm-open m root)
     (ignore-errors
-     (uiop:delete-directory-tree (uiop:ensure-directory-pathname old)
-                                 :validate t))))
+     (%delete-temp-directory (uiop:ensure-directory-pathname old)))))
 
 (defun %rm-new-boot (m)
   (setf *rm-boot* (format nil "rm-boot-~D" (incf (%rm-boots m)))))

@@ -81,13 +81,31 @@ namestring bound here too; what is open under its name is closed after."
   (graph-db::%held-fingerprint location
                                :except '("transaction-id.dat")))
 
+(defun %ck-close-under (dir)
+  "Close every open store whose files are under the directory DIR.  A
+store that outlives its folder cannot be closed, and its files stay
+open: on a system with a low limit the suites after this one then fail
+to open theirs (CI run 114, macOS)."
+  (let ((under (namestring (truename dir))))
+    (dolist (graph (loop for g being the hash-values of graph-db::*graphs*
+                         collect g))
+      (let ((where (ignore-errors
+                    (namestring (truename (graph-db::location graph))))))
+        (when (and where (uiop:string-prefix-p under where))
+          (ignore-errors
+           (graph-db::open-store-gate (graph-db::graph-gate graph)))
+          (ignore-errors (close-graph graph :snapshot-p nil)))))))
+
 (defmacro with-ck-copy ((copy root id) &body body)
-  "BODY with COPY the namestring of a copy of ROOT's checkpoint ID."
+  "BODY with COPY the namestring of a copy of ROOT's checkpoint ID.  A
+store that BODY leaves open in the copy is closed before the copy
+goes."
   (let ((dir (gensym "DIR")))
     `(with-temp-directory (,dir)
        (graph-db::%copy-directory-tree (%ck-root ,root ,id) ,dir)
        (let ((,copy (namestring ,dir)))
-         ,@body))))
+         (unwind-protect (progn ,@body)
+           (%ck-close-under ,dir))))))
 
 (defun %ck-head-octets (file count)
   "The first COUNT octets of FILE, read through, holes and all."
