@@ -2273,9 +2273,10 @@ resync with any is to be run again."
   (let ((created '())
         (purged '())
         (deferred '())
-        ;; What an in-memory device pulled since its checkpoint is gone, and
-        ;; what the hub took back since may be here again from that image:
-        ;; a full resync that purges what it does not ship (GH #573, #569).
+        ;; What a device pulled since its checkpoint is gone, in memory
+        ;; after a kill and anywhere after a restore, and what the hub
+        ;; took back since may be here again: a full resync that purges
+        ;; what it does not ship (GH #573, #569, #10121).
         (lost-p (probe-file (peer-resync-needed-file graph))))
     (loop repeat *peer-sync-sessions*
           do (let ((result (peer-sync-session graph
@@ -2329,7 +2330,9 @@ and the sidecars of a disk device, may not agree with them: they are built
 again from the nodes.  On disk the hub sends again what the cursor has not
 passed.  In memory what was pulled since the last checkpoint is gone,
 while the cursor and the applied op-ids say it is here: the next PEER-SYNC
-is a full resync that purges what the hub does not ship.  A purge that was
+is a full resync that purges what the hub does not ship.  So it is on
+disk after a restore from a checkpoint, whose open has put that mark
+down itself (%MARK-DEVICE-RESTORED, GH #10121).  A purge that was
 stopped part way is finished first."
   (let ((*graph* graph))
     (log:warn "~A: a pull was not finished; rebuilding the views and ~

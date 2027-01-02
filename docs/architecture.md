@@ -98,7 +98,9 @@ log record: `unlogged.dat` in the disk figure, `tx/unlogged`,
 `checkpoints/restoring` and the four files a checkpoint no longer
 holds in its table; a memory graph's checkpoint copies the files
 beside its image before it writes the image, in the commit figure's
-note).
+note), and against the #10121 branch, 2027-01-02 (a device's store is
+restored too: the row of its two marks in the disk figure's table; no
+figure changed).
 Each figure names the files it rests on. The figures are SVG files drawn by
 `docs/architecture/figures.py`, with every box placed by hand, using the
 shared helpers in `svgfig.py` (vendored from the diagrams skill). When a
@@ -221,7 +223,7 @@ migration signal.
 | `checkpoints/<id>/` | a whole copy of every file here but `tx/`, `txn-log/`, `checkpoints/`, `disclosed/` and `.dirty`, with a `transaction-id.dat` of its own that holds `<id>`, the mark at the copy in 16 hex digits; `<id>.tmp/` while it is made. One is kept, the newest. A memory graph's holds the files beside its image, copied before the image is written, and `<id>` is the image's position. An open under `:if-not-closed :recover` restores the store from it after a power loss (`store-restore.lisp`, #10120); `checkpoints/restoring` is the note of a restore under way, with the id, and `checkpoints/restored` that of restored files on which no open has completed yet. The copy does not hold `conflicts.dat`, `rejections.dat`, `policy.dat` or `migrations.sexp`. The log is kept above it | `checkpoint-graph`, with the store's gate closed (`checkpoint.lisp`, #10119); a memory graph's checkpoint and its close; the three changes without a log record, each of which ends with one in a store that has one; an open deletes what a cut one left, and writes and removes the restore's note |
 | `migrations.sexp` | the store migration steps the store has had, each at its fingerprint, and a run under way with the copy that is its way back (#636); in no checkpoint (#10120) | `make-graph` (every declared step done); `open-graph :if-migration-pending :migrate` and `migrate-store`, via a flushed `.tmp` and rename, after a flush of the commit log; a plain open never writes it |
 | peer sidecars, `applied-ops/`, `disclosed/` | Lamport counters, stamps and origins (each with a log of its changes until a clean close, #10041), conflicts, rejections; on a hub, what each device was sent (#569) | the peer roles |
-| `pull-pending.dat`, `resync-needed.dat` | on a device, a pull not yet safe, and in memory a pull lost; an open that finds the first repairs the device (#573) | a device's pull and open |
+| `pull-pending.dat`, `resync-needed.dat` | on a device, a pull not yet safe, and a pull lost: in memory by a kill, anywhere by a restore from a checkpoint, whose open puts both down (#10121); an open that finds the first repairs the device (#573), and the second makes the next sync a full one | a device's pull and open |
 | `replacement.dat` | the store a replacement is of, and how far it got; also in `<dir>.replacement/` and `<dir>.replaced/` beside the directory, while `compact-device` replaces it | `compact-device`; an open or `make-graph` finishes or undoes a replacement a crash cut short (#570) |
 
 Outside the directory, `*system-directory*` holds `type-registry.log`,

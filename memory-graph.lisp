@@ -1240,8 +1240,8 @@ CHECKPOINT-INSIDE-WRITE-ERROR."
           ;; time, and the open's replay stands that.  The other order
           ;; left an image ahead of them, with ops whose stamps and ids
           ;; were in no file (GH #10120, decision 7).  A device's copy
-          ;; then holds its pull-pending marker: its restore is unit
-          ;; 4's (GH #10121).
+          ;; then holds its pull-pending marker, which its restore
+          ;; puts down in any case (GH #10121).
           (%checkpoint-side-files graph position)
           (%checkpoint-step :memory-image)
           (write-memory-image graph)
