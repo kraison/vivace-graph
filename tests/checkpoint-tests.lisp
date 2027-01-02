@@ -1813,3 +1813,151 @@ was shipped before it" id))
                      (close-graph c :snapshot-p nil))))
         ;; For the fixture's close.
         (setf g (pv-open #'open-graph dir))))))
+
+;;; A checkpoint clones the store's files where the system can (GH
+;;; #10128): macOS says a mapped file has no holes, so its copy read
+;;; every reservation whole.
+
+(test mapped-files-are-known-while-they-are-mapped
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (let ((mapped (graph-db::%mapped-files-under root)))
+      (is (< 5 (length mapped)))
+      (is (= (length mapped) (graph-db::sync-mapped-files-under root))))
+    (close-graph g :snapshot-p nil)
+    (is (null (graph-db::%mapped-files-under root)))))
+
+(defun %ck-checkpoint-with-clone (g clone)
+  "Take a checkpoint of G on a system that says it can clone, with
+CLONE, a function of a source and a destination, in its clone's place.
+=> the checkpoint's id, and what happened, oldest first: :SYNC for the
+flush of the mappings, and the name of each file handed to CLONE."
+  (let ((can (fdefinition 'graph-db::%posix-clones-files-p))
+        (real (fdefinition 'graph-db::%posix-clonefile))
+        (sync (fdefinition 'graph-db::sync-mapped-files-under))
+        (events '()))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'graph-db::%posix-clones-files-p)
+                 (constantly t)
+                 (fdefinition 'graph-db::%posix-clonefile)
+                 (lambda (source destination)
+                   (push (file-namestring source) events)
+                   (funcall clone source destination))
+                 (fdefinition 'graph-db::sync-mapped-files-under)
+                 (lambda (location)
+                   (push :sync events)
+                   (funcall sync location)))
+           ;; Without the tests' tripwire, which flushes and clones
+           ;; for its fingerprints: the checkpoint's own calls.
+           (values (let ((graph-db::*gate-tripwire* nil))
+                     (graph-db:checkpoint-graph g))
+                   (reverse events)))
+      (setf (fdefinition 'graph-db::%posix-clones-files-p) can
+            (fdefinition 'graph-db::%posix-clonefile) real
+            (fdefinition 'graph-db::sync-mapped-files-under) sync))))
+
+(defun %ck-check-cloned-checkpoint (clone)
+  "A checkpoint taken through CLONE holds the store, and its mappings
+were flushed before the first file was handed over."
+  (with-ck-graph (g root)
+    (dotimes (i 50)
+      (%ck-commit (format nil "a~2,'0D" i) i))
+    (let ((held (%ck-things g)))
+      (multiple-value-bind (id events) (%ck-checkpoint-with-clone g clone)
+        (is (eq :sync (first events)))
+        (is (= 1 (count :sync events)))
+        (is (< 5 (length (rest events))))
+        (is-true (member "heap.dat" events :test #'equal))
+        ;; The mark is written, never copied.
+        (is-false (member "transaction-id.dat" events :test #'equal))
+        (%ck-commit "later" 1)
+        (with-ck-copy (copy root id)
+          (close-graph g :snapshot-p nil)
+          (let ((c (%ck-open copy)))
+            (is (equal held (%ck-things c)))
+            (is (= id (graph-db::load-highest-transaction-id c)))))))))
+
+(test a-checkpoint-clones-where-the-system-can
+  (%ck-check-cloned-checkpoint
+   (lambda (source destination)
+     (graph-db::%copy-file-sparse source destination)
+     t)))
+
+(test a-checkpoint-copies-what-a-volume-will-not-clone
+  (%ck-check-cloned-checkpoint
+   (lambda (source destination)
+     (declare (ignore source destination))
+     nil)))
+
+(test the-system-s-clone-is-a-whole-copy-or-says-no
+  (with-temp-directory (dir)
+    (let ((a (merge-pathnames "a.dat" dir))
+          (b (merge-pathnames "b.dat" dir))
+          (octets (make-array 5000 :element-type '(unsigned-byte 8)
+                                   :initial-element 7)))
+      (with-open-file (out a :direction :output
+                             :element-type '(unsigned-byte 8))
+        (write-sequence octets out))
+      (let ((cloned (graph-db::%posix-clonefile a b)))
+        (cond ((graph-db::%posix-clones-files-p)
+               ;; A temporary folder there is on a volume with clones.
+               (is-true cloned)
+               (is (equalp octets (alexandria:read-file-into-byte-vector
+                                   b))))
+              (t
+               (is (null cloned))
+               (is (null (probe-file b)))))))))
+
+(test a-checkpoint-clones-only-where-the-system-has-clones
+  "With nothing swapped: every file by a clone on macOS, none
+elsewhere."
+  (with-ck-graph (g root)
+    (%ck-commit "a" 1)
+    (let ((real (fdefinition 'graph-db::%posix-clonefile))
+          (answers '()))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'graph-db::%posix-clonefile)
+                   (lambda (source destination)
+                     (let ((answer (funcall real source destination)))
+                       (push answer answers)
+                       answer)))
+             (graph-db:checkpoint-graph g))
+        (setf (fdefinition 'graph-db::%posix-clonefile) real))
+      (if (graph-db::%posix-clones-files-p)
+          (progn (is (< 5 (length answers)))
+                 (is-true (every #'identity answers)))
+          (is (null answers))))))
+
+(test a-fingerprint-through-a-clone-is-the-files-own
+  "The tests' tripwire reads clones where the system has them: a mapped
+file shows no holes there (GH #10128)."
+  (with-ck-graph (g root)
+    (dotimes (i 20)
+      (%ck-commit (format nil "a~2,'0D" i) i))
+    (let ((direct (graph-db::%held-fingerprint root))
+          (can (fdefinition 'graph-db::%posix-clones-files-p))
+          (real (fdefinition 'graph-db::%posix-clonefile))
+          (clones 0))
+      (flet ((path (name)
+               (if (pathnamep name)
+                   name
+                   (uiop:parse-native-namestring name))))
+        (unwind-protect
+             (progn
+               (setf (fdefinition 'graph-db::%posix-clones-files-p)
+                     (constantly t)
+                     (fdefinition 'graph-db::%posix-clonefile)
+                     (lambda (source destination)
+                       (incf clones)
+                       (graph-db::%copy-file-sparse (path source)
+                                                    (path destination))
+                       t))
+               (is (equal direct (graph-db::%held-fingerprint root))))
+          (setf (fdefinition 'graph-db::%posix-clones-files-p) can
+                (fdefinition 'graph-db::%posix-clonefile) real)))
+      (is (< 5 clones))
+      ;; Each clone is deleted.
+      (is (null (remove-if-not (lambda (file) (search ".print.tmp" file))
+                               (graph-db::%held-files root)))))))

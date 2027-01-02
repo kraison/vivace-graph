@@ -439,6 +439,17 @@ replacing what is there even while it is open or mapped."
                       :int64 handle :int +file-rename-info-ex+
                       :pointer info :uint32 (+ 20 octets) :int))))
 
+;; Tests swap both with (SETF FDEFINITION).
+(declaim (notinline %posix-clones-files-p %posix-clonefile))
+(defun %posix-clones-files-p ()
+  "False: Windows has no clonefile (posix.lisp's twin, GH #10128)."
+  nil)
+
+(defun %posix-clonefile (source destination)
+  "NIL: the caller copies (posix.lisp's twin, GH #10128)."
+  (declare (ignore source destination))
+  nil)
+
 (defun %posix-rename (old new)
   "Rename OLD to NEW, native names as %NATIVE-PATH reads them, replacing
 NEW: atomic,

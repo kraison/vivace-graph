@@ -266,13 +266,20 @@ LOCATION last."
 (defun %check-restore-room (location id except)
   "Signal DISK-ROOM-LOW-ERROR when the volume of LOCATION is known to
 lack the room that checkpoint ID's files need, and a tenth more,
-beyond what the files they replace give back.  Nothing is touched."
+beyond what the files they replace give back.  Nothing is touched.
+Where the system has clones the files they replace give back nothing
+that can be counted on: a checkpoint's files there share their blocks
+with the store's, and a block goes free only when both are gone (GH
+#10128)."
   (let ((room (ignore-errors (%volume-room (%store-root location)))))
     (when room
       (let ((needed (ceiling (* 11 (%held-octets
                                     (%checkpoint-root location id)))
                              10))
-            (freed (%octets-of (%restorable-files location except))))
+            (freed (if (%posix-clones-files-p)
+                       0
+                       (%octets-of
+                        (%restorable-files location except)))))
         (when (< (+ room freed) needed)
           (error 'disk-room-low-error :location location
                                       :room (+ room freed)

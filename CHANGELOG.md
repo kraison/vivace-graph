@@ -986,6 +986,20 @@ between releases; cutting a release renames it to the new version and dates it.
 
 ### Fixed
 
+- **A checkpoint on macOS takes milliseconds, where it took seconds
+  with the store's writers held** (#10128). macOS reports no hole in a
+  file while a process has it mapped, so `checkpoint-graph`'s copy of
+  a running store read all of each file's reservation: about 6 s for
+  an empty store on an M3 laptop, 20 s on the CI runner, against 0.07 s
+  on Linux. Where the system has `clonefile(2)`, a checkpoint now
+  writes the store's mappings back to the file system (`msync`) and
+  clones each file; a volume that refuses (not APFS) is copied as
+  before. Measured on that laptop: 0.01 s. A restore there counts on
+  no room from the files it replaces, which share their blocks with
+  the checkpoint's. The tests' tripwire, which read the store twice
+  more at each checkpoint, reads clones too: the macOS CI lane had run
+  past its 90 minutes. Linux and Windows are unchanged. In no release.
+
 - **A view dropped from inside a commit goes through again in a store
   that has a checkpoint** (#10120). Since the restore at an open,
   `delete-view`, `reset-vector-segment` and a dump's `replay` end with

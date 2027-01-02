@@ -68,6 +68,28 @@ every file under LOCATION (%HELD-FILES)."
         (%posix-fsync-directory directory))
       count)))
 
+(defun %mapped-files-under (location)
+  "=> the files that this process has mapped under the directory
+LOCATION, as their mappings."
+  (let ((root (truename (%directory-pathname location))))
+    (bt:with-lock-held (*mapped-files-lock*)
+      (loop for mapped being the hash-keys of *mapped-files*
+            when (uiop:subpathp (m-path mapped) root)
+              collect mapped))))
+
+;; Tests swap it with (SETF FDEFINITION).
+(declaim (notinline sync-mapped-files-under))
+(defun sync-mapped-files-under (location)
+  "Write what this process changed through its mappings of the files
+under the store at LOCATION back to the file system (msync), so that
+what reads those files another way, a clone among them, has it.  The
+caller holds the store's writers off.  => how many files.  Signals
+when one fails: nothing is then known to be in the file system."
+  (let ((files (%mapped-files-under location)))
+    (dolist (mapped files (length files))
+      (when (minusp (sync-region mapped))
+        (error "msync failed: ~A" (m-path mapped))))))
+
 (defun flush-directory-tree (location)
   "Flush every file under LOCATION, its log among them, then each
 directory, LOCATION last: a copy of a whole store, which is of no use

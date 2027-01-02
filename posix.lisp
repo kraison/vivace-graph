@@ -322,6 +322,39 @@ PATH.  Any file here can have holes; on Windows (win32.lisp) one is made to."
 (defun %posix-fchmod (fd mode)
   (cffi:foreign-funcall "fchmod" :int fd :unsigned-int mode :int))
 
+;; ENOTSUP and EXDEV where clonefile(2) exists.
+(defconstant +darwin-enotsup+ 45)
+(defconstant +darwin-exdev+ 18)
+
+;; Tests swap both with (SETF FDEFINITION).
+(declaim (notinline %posix-clones-files-p %posix-clonefile))
+(defun %posix-clones-files-p ()
+  "True where the system has clonefile(2): macOS.  A volume there may
+still refuse a clone."
+  #+graph-db-posix-linux nil
+  #-graph-db-posix-linux t)
+
+(defun %posix-clonefile (source destination)
+  "clonefile(2): make DESTINATION, which must not exist, a copy-on-write
+clone of the file SOURCE, which shares its blocks until one of the two
+is written.  => true; NIL where the system has no clones, or the volume
+has none or is another one (APFS alone has them): the caller copies.
+Signals for any other failure.  Native names, as %POSIX-RENAME's.  What
+a process wrote through a mapping of SOURCE is flushed by its caller
+first (SYNC-MAPPED-FILES-UNDER, GH #10128)."
+  #+graph-db-posix-linux (declare (ignore source destination))
+  #+graph-db-posix-linux nil
+  #-graph-db-posix-linux
+  (let ((r (cffi:foreign-funcall "clonefile"
+                                 :string (%native-path source)
+                                 :string (%native-path destination)
+                                 :uint32 0
+                                 :int)))
+    (cond ((zerop r) t)
+          ((member (%errno) (list +darwin-enotsup+ +darwin-exdev+)) nil)
+          (t (error "posix clonefile failed (errno ~A): ~A -> ~A"
+                    (%errno) source destination)))))
+
 ;; Tests swap it with (SETF FDEFINITION).
 (declaim (notinline %posix-rename))
 (defun %posix-rename (old new)

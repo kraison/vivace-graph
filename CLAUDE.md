@@ -256,6 +256,12 @@ Scratch locations differ between the two generations of tests:
     it, and the store's twenty files stay open until macOS's limit
     stops the suites that follow (`with-rst-copy` and `with-ck-copy`
     close what is open under their copy; #10120, CI run 114);
+  - macOS says that a file some process has mapped has no holes
+    (`SEEK_HOLE` answers the file's end, to any process), so a copy
+    of a running store's file reads all of its reservation there: a
+    checkpoint clones its files instead (`%posix-clonefile`, after
+    `sync-mapped-files-under`), and anything else that copies a
+    mapped file on macOS pays for the whole length (#10128);
   - a test cannot cut the power: it copies a store's directory while
     the store is open and opens the copy under another boot identity
     (`with-cj-boot`; `with-sfl-copy` in `tests/store-flush-tests.lisp`;
